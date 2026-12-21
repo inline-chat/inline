@@ -1,180 +1,69 @@
 //! Connection policy: when to open a link, when an open link is dead, and how
 //! long to wait before the next attempt.
 //!
-//! [`Link`] knows nothing about sockets or the wire. The host tells it what
-//! happened (the network came back, the link opened, valid data arrived,
+//! [`Link`] knows nothing about sockets or the wire. Its owner tells it what
+//! happened (the network came back, the link is ready, valid data arrived,
 //! something now awaits an answer, the server closed with a code) and does
 //! what it says: open, close, ping. Every attempt has an [`Attempt`] number,
 //! so a late event from a link that was already replaced is ignored.
 //!
-//! Liveness is the part that matters most. [`Liveness::Ping`] is the classic
-//! fixed ping cadence. [`Liveness::Progress`] follows MTProto clients: a link
-//! is dead only when something it sent has gone unanswered (no ack, no pong,
-//! no data at all) for longer than a timeout, and an idle link sends a ping
-//! now and then so that idleness becomes an awaited answer too.
+//! A link is dead only when something it sent has gone unanswered (no ack, no
+//! pong, no data at all) for longer than [`LinkConfig::answer_timeout`]. An
+//! idle link pings now and then, so idleness becomes an awaited answer too.
+//! Whenever a connection is wanted and possible, and none is open, there is a
+//! deadline: this machine cannot get stuck.
+//!
+//! The policy was picked against alternatives (fixed ping cadence, power and
+//! full-jitter backoff, adaptive timeouts) in the December 2026 network lab.
 
 use inline_session::{Instant, Rng};
 use std::collections::VecDeque;
 use std::time::Duration;
 
-/// Tunables. See [`LinkConfig::telegram_like`] and [`LinkConfig::legacy`].
+/// Tunables.
 #[derive(Clone, Debug)]
 pub struct LinkConfig {
-    /// An attempt must open (transport and session ready) within this, counted
-    /// from its last [`Input::Progress`].
+    /// An attempt must become ready within this, counted from its last
+    /// [`Input::Progress`].
     pub connect_timeout: Duration,
-    /// How an open link is judged dead.
-    pub liveness: Liveness,
-    /// Delay before the next attempt after a failure.
-    pub backoff: Backoff,
-    /// Attempts count from zero again once a link has been open this long.
-    /// `None` resets on the first valid data after opening.
-    pub stable_after: Option<Duration>,
+    /// How long an answer may be overdue, with nothing arriving, before the
+    /// link is dead.
+    pub answer_timeout: Duration,
+    /// A link with nothing outstanding pings this often.
+    pub idle_ping: Duration,
+    /// Delay before the next attempt, by consecutive failures; the last one
+    /// repeats.
+    pub backoff: Vec<Duration>,
+    /// Each delay varies by this many thousandths both ways, so clients that
+    /// failed together do not retry together.
+    pub backoff_jitter: u32,
+    /// Failures count from zero again after a link has been good this long.
+    pub settled_after: Duration,
     /// After a draining or restarting server closes (1001, 1012), wait a
-    /// uniform random time up to this before reconnecting, so a fleet of
-    /// clients does not land on the next server at once.
+    /// random time up to this, so a fleet does not land on the next server at
+    /// once.
     pub drain_spread: Duration,
     /// After an overloaded server closes (1013), wait between these.
     pub overload_wait: (Duration, Duration),
-    /// After a wake from sleep, the open link must answer a ping within this.
+    /// After a wake from sleep, an open link must answer within this.
     pub wake_probe: Duration,
-    /// Tear the link down when the device's route changes (Wi-Fi to cellular).
-    pub reconnect_on_route_change: bool,
-}
-
-impl LinkConfig {
-    /// The policy the Apple app ships today: ping every 5 s with a 6 s pong
-    /// timeout, power backoff capped at 8 s, attempts reset after 20 s open.
-    pub fn legacy() -> Self {
-        Self {
-            connect_timeout: Duration::from_secs(10),
-            liveness: Liveness::Ping {
-                interval: Duration::from_secs(5),
-                timeout: Duration::from_secs(6),
-            },
-            backoff: Backoff::Power {
-                base: Duration::from_millis(200),
-                factor: Duration::from_millis(400),
-                exponent: 1.5,
-                cap: Duration::from_secs(8),
-                jitter: 0.25,
-            },
-            stable_after: Some(Duration::from_secs(20)),
-            drain_spread: Duration::ZERO,
-            overload_wait: (Duration::ZERO, Duration::ZERO),
-            wake_probe: Duration::from_secs(2),
-            reconnect_on_route_change: true,
-        }
-    }
-
-    /// MTProto-style: dead only when an answer is overdue (12 s; idle links
-    /// ping every 15 s), Telegram's backoff steps (jittered, so a fleet that
-    /// failed together spreads out), reset on valid data, reconnects spread
-    /// over 5 s after a drain. The connect timeout counts from the last
-    /// [`Input::Progress`], so feed handshake milestones when the transport
-    /// has them. Chosen in `crates/netlab`; see its results.
-    pub fn telegram_like() -> Self {
-        Self {
-            connect_timeout: Duration::from_secs(10),
-            liveness: Liveness::Progress {
-                timeout: Timeout::Fixed(Duration::from_secs(12)),
-                idle_interval: Duration::from_secs(15),
-            },
-            backoff: Backoff::Steps {
-                steps: vec![
-                    Duration::from_secs(1),
-                    Duration::from_secs(1),
-                    Duration::from_secs(1),
-                    Duration::from_secs(1),
-                    Duration::from_secs(1),
-                    Duration::from_secs(4),
-                    Duration::from_secs(8),
-                ],
-                jitter: 0.5,
-            },
-            stable_after: None,
-            drain_spread: Duration::from_secs(5),
-            overload_wait: (Duration::from_secs(5), Duration::from_secs(30)),
-            wake_probe: Duration::from_secs(2),
-            reconnect_on_route_change: true,
-        }
-    }
 }
 
 impl Default for LinkConfig {
     fn default() -> Self {
-        Self::telegram_like()
+        let secs = Duration::from_secs;
+        Self {
+            connect_timeout: secs(10),
+            answer_timeout: secs(12),
+            idle_ping: secs(15),
+            backoff: [1, 1, 1, 1, 1, 4, 8].map(secs).to_vec(),
+            backoff_jitter: 500,
+            settled_after: secs(10),
+            drain_spread: secs(5),
+            overload_wait: (secs(5), secs(30)),
+            wake_probe: secs(2),
+        }
     }
-}
-
-/// How an open link is judged dead.
-#[derive(Clone, Debug)]
-pub enum Liveness {
-    /// Ping every `interval`; a ping unanswered after `timeout` kills the link,
-    /// whatever else is arriving.
-    Ping {
-        /// Time between pings.
-        interval: Duration,
-        /// How long a ping may wait for its pong.
-        timeout: Duration,
-    },
-    /// Kill the link only when something sent has gone unanswered with no
-    /// inbound data for `timeout`. An idle link pings every `idle_interval`.
-    Progress {
-        /// How long an answer may be overdue.
-        timeout: Timeout,
-        /// Ping a link that has nothing outstanding this often.
-        idle_interval: Duration,
-    },
-}
-
-/// How long an answer may take.
-#[derive(Clone, Copy, Debug)]
-pub enum Timeout {
-    /// Always this long.
-    Fixed(Duration),
-    /// A multiple of the smoothed round trip, clamped.
-    Adaptive {
-        /// Never shorter than this.
-        min: Duration,
-        /// Never longer than this.
-        max: Duration,
-        /// Round trips to wait (variance included, as TCP's RTO does).
-        multiplier: u32,
-    },
-}
-
-/// Delay before the next attempt.
-#[derive(Clone, Debug)]
-pub enum Backoff {
-    /// Fixed steps, the last one repeating, each scaled by a random factor in
-    /// `1 ± jitter` so clients that failed together do not retry together.
-    Steps {
-        /// Delays by failure count.
-        steps: Vec<Duration>,
-        /// Relative jitter, both ways.
-        jitter: f64,
-    },
-    /// `base + factor · n^exponent`, capped, with ± `jitter` (a fraction).
-    Power {
-        /// Constant part.
-        base: Duration,
-        /// Growing part.
-        factor: Duration,
-        /// Growth exponent.
-        exponent: f64,
-        /// Upper bound before jitter.
-        cap: Duration,
-        /// Relative jitter, both ways.
-        jitter: f64,
-    },
-    /// Uniform in `[0, min(cap, base · 2^n)]`.
-    FullJitter {
-        /// First ceiling.
-        base: Duration,
-        /// Largest ceiling.
-        cap: Duration,
-    },
 }
 
 /// One connection attempt. Events carry it so a late event from a replaced
@@ -185,38 +74,41 @@ pub struct Attempt(pub u64);
 /// How a link closed, as the host saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Close {
-    /// A transport error: reset, refused, unreachable, TLS failure.
+    /// A transport error: reset, refused, unreachable, TLS failure, or a
+    /// protocol error found on this side.
     Error,
     /// The server closed with this WebSocket code.
     Server(u16),
+    /// The server no longer knows the temporary key (it restarted, or another
+    /// server answered): a new one is negotiated at once.
+    KeyLost,
 }
 
 /// Something that happened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
-    /// Whether the owner wants a connection (signed in, foreground or holding
-    /// work). Wanting it again connects at once.
+    /// Whether the owner wants a connection. Wanting it again connects at
+    /// once.
     Want(bool),
     /// Whether the device has a usable network path. Coming back connects at
     /// once and forgets earlier failures.
     Network(bool),
-    /// The device's route changed (Wi-Fi to cellular, VPN up).
+    /// The device's route changed (Wi-Fi to cellular, VPN up): the old link is
+    /// abandoned.
     RouteChanged,
     /// The device woke from sleep.
     Wake,
-    /// The attempt made progress while opening (TCP connected, TLS done, the
-    /// upgrade answered, a key-exchange round): the connect timeout counts
-    /// from here, so a slow link that is getting somewhere is not abandoned.
+    /// The attempt made progress while opening (TCP connected, TLS done, a
+    /// key-exchange round): the connect timeout counts from here, so a slow
+    /// link that is getting somewhere is not abandoned.
     Progress(Attempt),
-    /// The attempt's transport and session are ready.
-    Opened(Attempt),
+    /// The attempt can carry requests.
+    Ready(Attempt),
     /// The attempt received valid, authenticated data.
-    Data(Attempt),
+    Heard(Attempt),
     /// Whether anything sent on the attempt still awaits its answer (an
     /// unacknowledged request or ping).
     Awaiting(Attempt, bool),
-    /// A round-trip sample from the attempt: an ack or pong after this long.
-    RoundTrip(Attempt, Duration),
     /// The attempt is gone.
     Closed(Attempt, Close),
     /// Time passed.
@@ -226,12 +118,10 @@ pub enum Input {
 /// Why the policy closed an attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// It did not open in time.
+    /// It did not become ready in time.
     ConnectTimeout,
     /// An answer is overdue: the link is dead.
     Unresponsive,
-    /// A ping went unanswered.
-    PingTimeout,
     /// The route changed.
     RouteChanged,
     /// The network went away.
@@ -249,11 +139,11 @@ pub enum Status {
     WaitingForNetwork,
     /// Opening, or waiting to retry.
     Connecting,
-    /// Open.
+    /// Ready.
     Online,
 }
 
-/// What the host must do.
+/// What the owner must do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output {
     /// Open a new link for this attempt.
@@ -272,28 +162,25 @@ pub enum Output {
 enum Phase {
     /// Not connecting: not wanted, or no network.
     Down,
-    /// Waiting until `at` to try again.
-    Waiting { at: Instant },
-    /// Connecting since `since`.
+    /// Waiting until then to try again.
+    Waiting(Instant),
+    /// Connecting; the last sign of progress was at `since`.
     Opening { attempt: Attempt, since: Instant },
-    /// Open.
-    Open(OpenLink),
+    /// Ready.
+    Open(Open),
 }
 
 #[derive(Clone, Copy, Debug)]
-struct OpenLink {
+struct Open {
     attempt: Attempt,
-    opened_at: Instant,
-    /// Valid data has arrived since opening.
+    since: Instant,
+    /// Valid data has arrived.
     proven: bool,
-    /// Something awaits an answer since this time (moved by any data).
+    /// Something awaits an answer since then (moved by any data).
     awaiting_since: Option<Instant>,
-    /// Last time anything at all was sent or received, for idle pings.
+    /// Last time anything was sent or received, for idle pings.
     last_activity: Instant,
-    /// The fixed-cadence ping in flight and when it expires.
-    ping_deadline: Option<Instant>,
-    next_ping_at: Instant,
-    /// A wake probe in flight.
+    /// A wake probe must be answered by then.
     probe_deadline: Option<Instant>,
 }
 
@@ -306,10 +193,8 @@ pub struct Link {
     network: bool,
     phase: Phase,
     next_attempt: u64,
-    /// Consecutive failures since the last proven link.
+    /// Consecutive failures since the last good link.
     failures: u32,
-    /// Smoothed round trip and its variation, in milliseconds.
-    srtt: Option<(f64, f64)>,
     status: Status,
     queue: VecDeque<Output>,
 }
@@ -326,26 +211,25 @@ impl Link {
             phase: Phase::Down,
             next_attempt: 1,
             failures: 0,
-            srtt: None,
             status: Status::Idle,
             queue: VecDeque::new(),
         }
     }
 
-    /// The open attempt, if any.
-    pub fn open_attempt(&self) -> Option<Attempt> {
+    /// The ready attempt, if any.
+    pub fn ready_attempt(&self) -> Option<Attempt> {
         match self.phase {
             Phase::Open(open) => Some(open.attempt),
             _ => None,
         }
     }
 
-    /// The current attempt, opening or open.
+    /// The current attempt, opening or ready.
     pub fn current_attempt(&self) -> Option<Attempt> {
         match self.phase {
             Phase::Open(open) => Some(open.attempt),
             Phase::Opening { attempt, .. } => Some(attempt),
-            _ => None,
+            Phase::Down | Phase::Waiting(_) => None,
         }
     }
 
@@ -354,60 +238,37 @@ impl Link {
         self.status
     }
 
-    /// The current answer timeout for [`Liveness::Progress`].
-    pub fn answer_timeout(&self) -> Option<Duration> {
-        match &self.config.liveness {
-            Liveness::Progress { timeout, .. } => Some(self.resolve(*timeout)),
-            Liveness::Ping { .. } => None,
-        }
-    }
-
     /// Feeds one input at `now`. Drain [`Link::poll_output`] afterwards.
     pub fn handle_input(&mut self, now: Instant, input: Input) {
         self.now = self.now.max(now);
         match input {
             Input::Want(want) => {
-                let was = self.want;
-                self.want = want;
+                let was = std::mem::replace(&mut self.want, want);
                 if want && !was {
-                    self.failures = 0;
-                    self.connect_now();
+                    self.start_over();
                 } else if !want {
                     self.go_down(Why::NotWanted);
                 }
             }
             Input::Network(available) => {
-                let was = self.network;
-                self.network = available;
+                let was = std::mem::replace(&mut self.network, available);
                 if available && !was {
-                    self.failures = 0;
-                    self.connect_now();
+                    self.start_over();
                 } else if !available {
                     self.go_down(Why::NetworkLost);
                 }
             }
             Input::RouteChanged => {
-                if self.config.reconnect_on_route_change {
-                    if let Some(attempt) = self.current_attempt() {
-                        self.queue
-                            .push_back(Output::Close(attempt, Why::RouteChanged));
-                        self.phase = Phase::Down;
-                    }
-                    self.failures = 0;
-                    self.connect_now();
-                }
+                self.go_down(Why::RouteChanged);
+                self.start_over();
             }
             Input::Wake => match &mut self.phase {
                 Phase::Open(open) => {
                     open.probe_deadline = Some(self.now.saturating_add(self.config.wake_probe));
                     open.awaiting_since.get_or_insert(self.now);
-                    let attempt = open.attempt;
-                    self.queue.push_back(Output::Ping(attempt));
+                    self.queue.push_back(Output::Ping(open.attempt));
                 }
-                _ => {
-                    self.failures = 0;
-                    self.connect_now();
-                }
+                _ => self.start_over(),
             },
             Input::Progress(attempt) => {
                 if let Phase::Opening {
@@ -419,63 +280,40 @@ impl Link {
                     *since = self.now;
                 }
             }
-            Input::Opened(attempt) => {
+            Input::Ready(attempt) => {
                 if let Phase::Opening {
                     attempt: current, ..
                 } = self.phase
                     && current == attempt
                 {
-                    let next_ping_at = match &self.config.liveness {
-                        Liveness::Ping { interval, .. } => self.now.saturating_add(*interval),
-                        Liveness::Progress { idle_interval, .. } => {
-                            self.now.saturating_add(*idle_interval)
-                        }
-                    };
-                    self.phase = Phase::Open(OpenLink {
+                    self.phase = Phase::Open(Open {
                         attempt,
-                        opened_at: self.now,
+                        since: self.now,
                         proven: false,
                         awaiting_since: None,
                         last_activity: self.now,
-                        ping_deadline: None,
-                        next_ping_at,
                         probe_deadline: None,
                     });
                 }
             }
-            Input::Data(attempt) => {
-                let reset_on_data = self.config.stable_after.is_none();
-                if let Phase::Open(open) = &mut self.phase
-                    && open.attempt == attempt
-                {
+            Input::Heard(attempt) => {
+                if let Some(open) = self.open_link(attempt) {
                     open.proven = true;
-                    open.last_activity = self.now;
                     open.probe_deadline = None;
-                    // Any authenticated traffic answers the ping.
-                    open.ping_deadline = None;
+                    open.last_activity = now;
                     if open.awaiting_since.is_some() {
-                        open.awaiting_since = Some(self.now);
-                    }
-                    if reset_on_data {
-                        self.failures = 0;
+                        open.awaiting_since = Some(now);
                     }
                 }
             }
             Input::Awaiting(attempt, awaiting) => {
-                if let Phase::Open(open) = &mut self.phase
-                    && open.attempt == attempt
-                {
+                if let Some(open) = self.open_link(attempt) {
                     if awaiting {
-                        open.awaiting_since.get_or_insert(self.now);
-                        open.last_activity = self.now;
+                        open.awaiting_since.get_or_insert(now);
+                        open.last_activity = now;
                     } else if open.probe_deadline.is_none() {
                         open.awaiting_since = None;
                     }
-                }
-            }
-            Input::RoundTrip(attempt, sample) => {
-                if self.open_attempt() == Some(attempt) {
-                    self.sample_rtt(sample);
                 }
             }
             Input::Closed(attempt, close) => {
@@ -496,41 +334,18 @@ impl Link {
             .unwrap_or_else(|| Output::Timeout(self.next_deadline()))
     }
 
-    fn resolve(&self, timeout: Timeout) -> Duration {
-        match timeout {
-            Timeout::Fixed(duration) => duration,
-            Timeout::Adaptive {
-                min,
-                max,
-                multiplier,
-            } => match self.srtt {
-                None => max,
-                Some((srtt, rttvar)) => {
-                    let ms = (srtt + 4.0 * rttvar) * f64::from(multiplier);
-                    Duration::from_millis(ms as u64).clamp(min, max)
-                }
-            },
+    fn open_link(&mut self, attempt: Attempt) -> Option<&mut Open> {
+        match &mut self.phase {
+            Phase::Open(open) if open.attempt == attempt => Some(open),
+            _ => None,
         }
     }
 
-    fn sample_rtt(&mut self, sample: Duration) {
-        let r = sample.as_millis() as f64;
-        self.srtt = Some(match self.srtt {
-            None => (r, r / 2.0),
-            Some((srtt, rttvar)) => {
-                let rttvar = 0.75 * rttvar + 0.25 * (srtt - r).abs();
-                (0.875 * srtt + 0.125 * r, rttvar)
-            }
-        });
-    }
-
-    fn connect_now(&mut self) {
-        if !self.want || !self.network {
-            return;
-        }
-        match self.phase {
-            Phase::Open(_) | Phase::Opening { .. } => {}
-            Phase::Down | Phase::Waiting { .. } => self.open(),
+    /// Circumstances changed: earlier failures say nothing, connect now.
+    fn start_over(&mut self) {
+        self.failures = 0;
+        if self.want && self.network && self.current_attempt().is_none() {
+            self.open();
         }
     }
 
@@ -553,15 +368,9 @@ impl Link {
 
     /// The current attempt failed or closed; schedule the next one.
     fn closed(&mut self, close: Close) {
-        let open_for = match self.phase {
-            Phase::Open(open) => Some((
-                self.now.saturating_duration_since(open.opened_at),
-                open.proven,
-            )),
-            _ => None,
-        };
-        if let (Some(stable), Some((open_for, _))) = (self.config.stable_after, open_for)
-            && open_for >= stable
+        if let Phase::Open(open) = self.phase
+            && open.proven
+            && self.now.saturating_duration_since(open.since) >= self.config.settled_after
         {
             self.failures = 0;
         }
@@ -570,156 +379,78 @@ impl Link {
             return;
         }
         let wait = match close {
-            Close::Server(1001 | 1012) if !self.config.drain_spread.is_zero() => {
-                self.uniform(Duration::ZERO, self.config.drain_spread)
+            Close::Server(1001 | 1012) => {
+                crate::uniform(Duration::ZERO, self.config.drain_spread, self.rng.as_mut())
             }
-            Close::Server(1013) if !self.config.overload_wait.1.is_zero() => {
-                self.uniform(self.config.overload_wait.0, self.config.overload_wait.1)
+            Close::Server(1013) => {
+                let (low, high) = self.config.overload_wait;
+                crate::uniform(low, high, self.rng.as_mut())
             }
             _ => {
-                let wait = self.backoff(self.failures);
+                let failures = self.failures as usize;
                 self.failures = self.failures.saturating_add(1);
-                wait
+                if close == Close::KeyLost && failures == 0 {
+                    Duration::ZERO
+                } else {
+                    let steps = &self.config.backoff;
+                    let step = steps.get(failures).or(steps.last()).copied();
+                    crate::jitter(
+                        step.unwrap_or_default(),
+                        self.config.backoff_jitter,
+                        self.rng.as_mut(),
+                    )
+                }
             }
         };
-        self.phase = Phase::Waiting {
-            at: self.now.saturating_add(wait),
-        };
+        self.phase = Phase::Waiting(self.now.saturating_add(wait));
     }
 
-    fn fail(&mut self, why: Why) {
-        if let Some(attempt) = self.current_attempt() {
-            self.queue.push_back(Output::Close(attempt, why));
-            self.closed(Close::Error);
-        }
-    }
-
-    fn backoff(&mut self, failures: u32) -> Duration {
-        match self.config.backoff.clone() {
-            Backoff::Steps { steps, jitter } => {
-                let step = steps
-                    .get(failures as usize)
-                    .or(steps.last())
-                    .copied()
-                    .unwrap_or_default();
-                let spread = (self.unit() * 2.0 - 1.0) * jitter;
-                Duration::from_secs_f64((step.as_secs_f64() * (1.0 + spread)).max(0.0))
-            }
-            Backoff::Power {
-                base,
-                factor,
-                exponent,
-                cap,
-                jitter,
-            } => {
-                let raw =
-                    base.as_secs_f64() + factor.as_secs_f64() * f64::from(failures).powf(exponent);
-                let raw = raw.min(cap.as_secs_f64());
-                let spread = (self.unit() * 2.0 - 1.0) * jitter;
-                Duration::from_secs_f64((raw * (1.0 + spread)).max(0.0))
-            }
-            Backoff::FullJitter { base, cap } => {
-                let ceiling = base
-                    .saturating_mul(1u32.checked_shl(failures.min(20)).unwrap_or(u32::MAX))
-                    .min(cap);
-                self.uniform(Duration::ZERO, ceiling)
-            }
-        }
-    }
-
-    fn unit(&mut self) -> f64 {
-        let mut bytes = [0; 8];
-        self.rng.fill(&mut bytes);
-        (u64::from_le_bytes(bytes) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn uniform(&mut self, low: Duration, high: Duration) -> Duration {
-        let span = high.saturating_sub(low).as_secs_f64();
-        low + Duration::from_secs_f64(span * self.unit())
+    fn fail(&mut self, attempt: Attempt, why: Why) {
+        self.queue.push_back(Output::Close(attempt, why));
+        self.closed(Close::Error);
     }
 
     fn run_timers(&mut self) {
         let now = self.now;
-        match self.phase {
-            Phase::Waiting { at } if at <= now => {
-                if self.want && self.network {
-                    self.open();
-                } else {
-                    self.phase = Phase::Down;
-                }
-            }
-            Phase::Opening { since, .. }
-                if now.saturating_duration_since(since) >= self.config.connect_timeout =>
+        match &mut self.phase {
+            // `Waiting` exists only while a connection is wanted and possible.
+            Phase::Waiting(at) if *at <= now => self.open(),
+            Phase::Opening { attempt, since }
+                if now.saturating_duration_since(*since) >= self.config.connect_timeout =>
             {
-                self.fail(Why::ConnectTimeout);
+                let attempt = *attempt;
+                self.fail(attempt, Why::ConnectTimeout);
             }
-            Phase::Open(open) => self.check_open(open),
+            Phase::Open(open) => {
+                let attempt = open.attempt;
+                let overdue = open
+                    .awaiting_since
+                    .is_some_and(|at| at.saturating_add(self.config.answer_timeout) <= now);
+                if overdue || open.probe_deadline.is_some_and(|at| at <= now) {
+                    self.fail(attempt, Why::Unresponsive);
+                } else if open.awaiting_since.is_none()
+                    && open.last_activity.saturating_add(self.config.idle_ping) <= now
+                {
+                    open.awaiting_since = Some(now);
+                    open.last_activity = now;
+                    self.queue.push_back(Output::Ping(attempt));
+                }
+            }
             _ => {}
-        }
-    }
-
-    fn check_open(&mut self, open: OpenLink) {
-        let now = self.now;
-        if open.probe_deadline.is_some_and(|at| at <= now) {
-            return self.fail(Why::Unresponsive);
-        }
-        match self.config.liveness.clone() {
-            Liveness::Ping { interval, timeout } => {
-                if open.ping_deadline.is_some_and(|at| at <= now) {
-                    return self.fail(Why::PingTimeout);
-                }
-                if open.ping_deadline.is_none() && open.next_ping_at <= now {
-                    if let Phase::Open(open) = &mut self.phase {
-                        open.ping_deadline = Some(now.saturating_add(timeout));
-                        open.next_ping_at = now.saturating_add(interval);
-                    }
-                    self.queue.push_back(Output::Ping(open.attempt));
-                }
-            }
-            Liveness::Progress {
-                timeout,
-                idle_interval,
-            } => {
-                let timeout = self.resolve(timeout);
-                if let Some(since) = open.awaiting_since {
-                    if now.saturating_duration_since(since) >= timeout {
-                        self.fail(Why::Unresponsive);
-                    }
-                } else if now.saturating_duration_since(open.last_activity) >= idle_interval {
-                    if let Phase::Open(open) = &mut self.phase {
-                        open.awaiting_since = Some(now);
-                        open.last_activity = now;
-                    }
-                    self.queue.push_back(Output::Ping(open.attempt));
-                }
-            }
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
         match self.phase {
             Phase::Down => None,
-            Phase::Waiting { at } => Some(at),
+            Phase::Waiting(at) => Some(at),
             Phase::Opening { since, .. } => Some(since.saturating_add(self.config.connect_timeout)),
             Phase::Open(open) => {
-                let mut deadline = open.probe_deadline;
-                let mut consider = |at: Instant| {
-                    deadline = Some(deadline.map_or(at, |current| current.min(at)));
+                let regular = match open.awaiting_since {
+                    Some(since) => since.saturating_add(self.config.answer_timeout),
+                    None => open.last_activity.saturating_add(self.config.idle_ping),
                 };
-                match &self.config.liveness {
-                    Liveness::Ping { .. } => match open.ping_deadline {
-                        Some(at) => consider(at),
-                        None => consider(open.next_ping_at),
-                    },
-                    Liveness::Progress {
-                        timeout,
-                        idle_interval,
-                    } => match open.awaiting_since {
-                        Some(since) => consider(since.saturating_add(self.resolve(*timeout))),
-                        None => consider(open.last_activity.saturating_add(*idle_interval)),
-                    },
-                }
-                deadline
+                Some(open.probe_deadline.map_or(regular, |at| at.min(regular)))
             }
         }
     }
@@ -746,6 +477,10 @@ mod tests {
     use super::*;
     use inline_session::SeededRng;
 
+    fn at(ms: u64) -> Instant {
+        Instant::from_millis(ms)
+    }
+
     fn drain(link: &mut Link) -> (Vec<Output>, Option<Instant>) {
         let mut out = Vec::new();
         loop {
@@ -756,101 +491,131 @@ mod tests {
         }
     }
 
-    fn at(ms: u64) -> Instant {
-        Instant::from_millis(ms)
+    /// A wanted link with its first attempt opening.
+    fn opening(seed: u64) -> (Link, Attempt) {
+        let mut link = Link::new(
+            LinkConfig::default(),
+            at(0),
+            Box::new(SeededRng::new(seed)),
+        );
+        link.handle_input(at(0), Input::Want(true));
+        let attempt = link.current_attempt().expect("an attempt");
+        drain(&mut link);
+        (link, attempt)
     }
 
     #[test]
-    fn progress_liveness_ignores_a_quiet_idle_link_until_its_ping_goes_unanswered() {
-        let mut link = Link::new(
-            LinkConfig::telegram_like(),
-            at(0),
-            Box::new(SeededRng::new(1)),
-        );
-        link.handle_input(at(0), Input::Want(true));
-        let (out, _) = drain(&mut link);
-        let Output::Open(attempt) = out[0] else {
-            panic!("{out:?}")
-        };
-        link.handle_input(at(100), Input::Opened(attempt));
-        link.handle_input(at(150), Input::Data(attempt));
-        let (_, deadline) = drain(&mut link);
-        assert_eq!(deadline, Some(at(15_150)));
+    fn an_idle_link_pings_and_dies_only_when_the_ping_goes_unanswered() {
+        let (mut link, attempt) = opening(1);
+        link.handle_input(at(100), Input::Ready(attempt));
+        link.handle_input(at(150), Input::Heard(attempt));
+        assert_eq!(drain(&mut link).1, Some(at(15_150)));
         link.handle_input(at(15_150), Input::Timeout);
-        let (out, deadline) = drain(&mut link);
-        assert_eq!(out, vec![Output::Ping(attempt)]);
-        assert_eq!(deadline, Some(at(27_150)));
+        assert_eq!(
+            drain(&mut link),
+            (vec![Output::Ping(attempt)], Some(at(27_150)))
+        );
         link.handle_input(at(27_150), Input::Timeout);
-        let (out, _) = drain(&mut link);
-        assert!(
-            matches!(out[0], Output::Close(a, Why::Unresponsive) if a == attempt),
-            "{out:?}"
+        assert_eq!(
+            drain(&mut link).0[0],
+            Output::Close(attempt, Why::Unresponsive)
         );
     }
 
     #[test]
     fn data_moves_the_answer_deadline_and_a_settled_link_stops_waiting() {
-        let mut link = Link::new(
-            LinkConfig::telegram_like(),
-            at(0),
-            Box::new(SeededRng::new(1)),
-        );
-        link.handle_input(at(0), Input::Want(true));
-        let attempt = link.current_attempt().unwrap();
-        link.handle_input(at(10), Input::Opened(attempt));
+        let (mut link, attempt) = opening(1);
+        link.handle_input(at(10), Input::Ready(attempt));
         link.handle_input(at(1_000), Input::Awaiting(attempt, true));
-        link.handle_input(at(9_000), Input::Data(attempt));
+        link.handle_input(at(9_000), Input::Heard(attempt));
         link.handle_input(at(20_000), Input::Timeout);
-        assert_eq!(link.open_attempt(), Some(attempt));
+        assert_eq!(link.ready_attempt(), Some(attempt));
         link.handle_input(at(20_500), Input::Awaiting(attempt, false));
         link.handle_input(at(40_000), Input::Timeout);
-        assert_eq!(link.open_attempt(), Some(attempt));
+        assert_eq!(link.ready_attempt(), Some(attempt));
     }
 
     #[test]
     fn a_drain_close_spreads_the_reconnect_without_counting_a_failure() {
-        let mut link = Link::new(
-            LinkConfig::telegram_like(),
-            at(0),
-            Box::new(SeededRng::new(7)),
-        );
-        link.handle_input(at(0), Input::Want(true));
-        let attempt = link.current_attempt().unwrap();
-        link.handle_input(at(10), Input::Opened(attempt));
-        link.handle_input(at(20), Input::Data(attempt));
+        let (mut link, attempt) = opening(7);
+        link.handle_input(at(10), Input::Ready(attempt));
         link.handle_input(at(1_000), Input::Closed(attempt, Close::Server(1001)));
-        let (_, deadline) = drain(&mut link);
-        let wait = deadline.unwrap().as_millis() - 1_000;
-        assert!(wait <= 5_000);
+        let wait = drain(&mut link).1.expect("a retry").as_millis() - 1_000;
+        assert!(wait <= 5_000, "{wait}");
         assert_eq!(link.failures, 0);
     }
 
     #[test]
     fn handshake_progress_keeps_a_slow_connect_alive_and_silence_still_times_out() {
-        let mut link = Link::new(
-            LinkConfig::telegram_like(),
-            at(0),
-            Box::new(SeededRng::new(1)),
-        );
-        link.handle_input(at(0), Input::Want(true));
-        let attempt = link.current_attempt().unwrap();
+        let (mut link, attempt) = opening(1);
         link.handle_input(at(8_000), Input::Progress(attempt));
         link.handle_input(at(16_000), Input::Progress(attempt));
         link.handle_input(at(25_000), Input::Timeout);
         assert_eq!(link.current_attempt(), Some(attempt));
         link.handle_input(at(26_000), Input::Timeout);
-        let (out, _) = drain(&mut link);
-        assert!(
-            out.contains(&Output::Close(attempt, Why::ConnectTimeout)),
-            "{out:?}"
+        assert_eq!(
+            drain(&mut link).0[0],
+            Output::Close(attempt, Why::ConnectTimeout)
         );
     }
 
     #[test]
-    fn legacy_backoff_grows_and_caps() {
-        let mut link = Link::new(LinkConfig::legacy(), at(0), Box::new(SeededRng::new(3)));
-        let waits: Vec<_> = (0..12).map(|n| link.backoff(n).as_millis()).collect();
-        assert!(waits[0] < 400, "{waits:?}");
-        assert!(waits[11] <= 10_000 && waits[11] >= 6_000, "{waits:?}");
+    fn a_server_that_accepts_and_drops_still_backs_off() {
+        let (mut link, mut attempt) = opening(3);
+        let mut now = 0;
+        for _ in 0..6 {
+            link.handle_input(at(now), Input::Ready(attempt));
+            link.handle_input(at(now), Input::Heard(attempt));
+            link.handle_input(at(now + 5), Input::Closed(attempt, Close::Server(1002)));
+            now = drain(&mut link).1.expect("a retry").as_millis();
+            link.handle_input(at(now), Input::Timeout);
+            attempt = link.current_attempt().expect("the next attempt");
+            drain(&mut link);
+        }
+        assert_eq!(link.failures, 6);
+        link.handle_input(at(now), Input::Ready(attempt));
+        link.handle_input(at(now + 1), Input::Heard(attempt));
+        link.handle_input(at(now + 11_000), Input::Closed(attempt, Close::Error));
+        assert_eq!(link.failures, 1, "a link that lasted forgives the past");
+    }
+
+    #[test]
+    fn a_lost_key_reconnects_at_once_but_only_once() {
+        let (mut link, attempt) = opening(1);
+        link.handle_input(at(100), Input::Closed(attempt, Close::KeyLost));
+        let next = link.current_attempt().expect("reconnects in the same turn");
+        assert_ne!(next, attempt);
+        link.handle_input(at(200), Input::Closed(next, Close::KeyLost));
+        assert_eq!(link.current_attempt(), None);
+        assert!(drain(&mut link).1.expect("a retry") >= at(700));
+    }
+
+    #[test]
+    fn a_wake_probe_replaces_a_dead_link_quickly() {
+        let (mut link, attempt) = opening(1);
+        link.handle_input(at(10), Input::Ready(attempt));
+        link.handle_input(at(20), Input::Heard(attempt));
+        link.handle_input(at(5_000), Input::Wake);
+        assert_eq!(
+            drain(&mut link),
+            (vec![Output::Status(Status::Online), Output::Ping(attempt)], Some(at(7_000)))
+        );
+        link.handle_input(at(7_000), Input::Timeout);
+        assert_eq!(
+            drain(&mut link).0[0],
+            Output::Close(attempt, Why::Unresponsive)
+        );
+    }
+
+    #[test]
+    fn a_late_event_from_a_replaced_link_is_ignored() {
+        let (mut link, old) = opening(1);
+        link.handle_input(at(5), Input::RouteChanged);
+        let new = link.current_attempt().expect("a new attempt");
+        assert_ne!(old, new);
+        link.handle_input(at(6), Input::Closed(old, Close::Error));
+        link.handle_input(at(7), Input::Ready(old));
+        assert_eq!(link.current_attempt(), Some(new));
+        assert_eq!(link.ready_attempt(), None);
     }
 }

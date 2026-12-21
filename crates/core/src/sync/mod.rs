@@ -1178,10 +1178,7 @@ impl Sync {
             }
         };
         // ±20% so many clients do not retry in step.
-        let mut bytes = [0; 4];
-        self.rng.fill(&mut bytes);
-        let unit = f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX);
-        base.mul_f64(0.8 + 0.4 * unit)
+        crate::jitter(base, 200, self.rng.as_mut())
     }
 
     fn save_checkpoint(&mut self, date: i64) {
