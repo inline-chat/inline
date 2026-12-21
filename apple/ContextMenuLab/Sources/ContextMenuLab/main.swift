@@ -146,11 +146,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSApp.activate(ignoringOtherApps: true)
 
     let out = value(after: "--out")
-    if arguments.contains("--selftest") {
+    let motionOnly = arguments.contains("--motion-test")
+    if arguments.contains("--selftest") || motionOnly {
       // A run-loop timer, not a main-queue block: main-queue work cannot run inside a nested run loop
       // started from another main-queue block, and the checks spin the run loop.
       let timer = Timer(timeInterval: 0.5, repeats: false) { _ in
-        MainActor.assumeIsolated { SelfTest(controller: self.controller).run(out: out) }
+        MainActor.assumeIsolated { SelfTest(controller: self.controller).run(out: out, motionOnly: motionOnly) }
+      }
+      RunLoop.main.add(timer, forMode: .common)
+    } else if let path = value(after: "--record-motion") {
+      let edge = value(after: "--edge") ?? "normal"
+      let dark = arguments.contains("--dark")
+      let timer = Timer(timeInterval: 0.1, repeats: false) { _ in
+        MainActor.assumeIsolated {
+          MenuCompare.recordMotion(controller: self.controller, path: path, edge: edge, dark: dark)
+        }
       }
       RunLoop.main.add(timer, forMode: .common)
     } else if let path = value(after: "--record") {
