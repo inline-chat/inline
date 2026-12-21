@@ -8,7 +8,6 @@ import { macosReleaseSourceDiffPaths, macosReleaseSourceStatusLines } from "./ma
 import {
   appcastXmlForBuildAllocation,
   assertRemoteDmgKeyInUse,
-  childEnv,
   usePinnedCreateDmg,
   assertNightlyMainStillSelected,
   decideAppcastFetch,
@@ -17,6 +16,7 @@ import {
   releaseIntegrityGateErrors,
   safeResumeTask,
 } from "./release-app";
+import { childEnv } from "./child-process";
 
 const releaseAppSource = readFileSync(resolve(import.meta.dir, "release-app.ts"), "utf8");
 const buildDirectSource = readFileSync(resolve(import.meta.dir, "build-direct.sh"), "utf8");
