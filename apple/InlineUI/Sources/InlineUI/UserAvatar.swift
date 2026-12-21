@@ -61,6 +61,9 @@ public struct UserAvatar: View, Equatable {
   let showsPersonSymbol: Bool
 
   @Environment(\.displayScale) private var displayScale
+  /// The photo that failed to load, by cache key. A transparent one then shows what an opaque one
+  /// does, so a broken photo is never just an empty space.
+  @State private var failedCacheKey: String?
 
   public nonisolated static func getNameForInitials(user: User) -> String {
     avatarPresentation(
@@ -236,14 +239,10 @@ public struct UserAvatar: View, Equatable {
     }
   }
 
-  /// The blurred stripped thumbnail when the photo has one, else a gray circle. Nothing for a
-  /// transparent photo: its thumbnail has a solid background, so either would show a circle that
-  /// the photo then replaces.
+  /// The blurred stripped thumbnail when the photo has one, else a gray circle.
   @ViewBuilder
   public var placeholder: some View {
-    if photoTransparent == true {
-      Color.clear.frame(width: size, height: size).fixedSize()
-    } else if let strippedThumb, profilePhotoId != nil {
+    if let strippedThumb, profilePhotoId != nil {
       AvatarStrippedThumbnail(bytes: strippedThumb)
         .frame(width: size, height: size)
         .background(Color.gray.opacity(0.5))
@@ -252,6 +251,14 @@ public struct UserAvatar: View, Equatable {
     } else {
       Circle().fill(Color.gray.opacity(0.5)).frame(width: size, height: size).fixedSize()
     }
+  }
+
+  /// What a photo shows while it loads: the placeholder on the gradient, in its circle.
+  @ViewBuilder
+  private var loadingPlaceholder: some View {
+    placeholder
+      .background(backgroundGradient, in: Circle())
+      .overlay { circleBorderLine }
   }
 
   @ViewBuilder
@@ -347,17 +354,21 @@ public struct UserAvatar: View, Equatable {
         // Finish avatar requests through row reuse so they can populate the shared cache.
         .reducePriorityOnDisappear(true)
         .placeholder {
+          // Nothing while a transparent photo loads: its thumbnail has a solid background, so either
+          // placeholder would show a circle that the photo then replaces.
           if photoTransparent == true {
-            placeholder
+            Color.clear.frame(width: size, height: size).fixedSize()
           } else {
-            placeholder
-              .background(backgroundGradient, in: Circle())
-              .overlay { circleBorderLine }
+            loadingPlaceholder
           }
         }
         .imageModifier(AvatarPhotoShapeRecorder(cacheKey: imageSource.cacheKey, isKnown: photoTransparent != nil))
         .onSuccess { _ in
           cacheRemoteAvatarIfNeeded(source: imageSource)
+        }
+        .onFailure { error in
+          guard !error.isTaskCancelled, !error.isNotCurrentTask else { return }
+          failedCacheKey = imageSource.cacheKey
         }
         .contentConfigure { image in
           let shape = photoTransparent.map { AvatarPhotoShape(transparent: $0) }
@@ -369,6 +380,12 @@ public struct UserAvatar: View, Equatable {
         }
         .frame(width: size, height: size)
         .fixedSize()
+        // KFImage keeps the placeholder it started with, so this one goes behind it.
+        .background {
+          if photoTransparent == true, failedCacheKey == imageSource.cacheKey {
+            loadingPlaceholder
+          }
+        }
     } else if hasConfiguredPhoto {
       placeholder
         .overlay { circleBorderLine }

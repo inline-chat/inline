@@ -141,23 +141,26 @@ public final class UserAvatarLayerView: NSView {
     strippedTask?.cancel()
     strippedTask = nil
     imageLayer.contents = nil
-    // While a photo loads, a gray circle stands in, as in `UserAvatar`, under its blurred stripped
-    // thumbnail when it has one; nothing for a transparent photo.
-    let isTransparent = user.profilePhotoTransparent == true
-    setPhotoShape(AvatarPhotoShape(transparent: isTransparent))
-    let placeholder = isTransparent ? nil : NSColor.gray.withAlphaComponent(0.5).cgColor
+    let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb
     if let source {
       showInitials(false)
       imageLayer.isHidden = false
-      imageLayer.backgroundColor = placeholder
-      if !isTransparent, let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb {
-        showStripped(strippedThumb, signature: signature)
+      // Nothing while a transparent photo loads: its thumbnail has a solid background, so the
+      // placeholder would show a circle that the photo then replaces.
+      if user.profilePhotoTransparent == true {
+        setPhotoShape(.cutout)
+        imageLayer.backgroundColor = nil
+      } else {
+        showPlaceholder(strippedThumb, signature: signature)
       }
-      loadImage(source, signature: signature, userId: user.id, identity: identity, localURL: localURL)
+      loadImage(
+        source, signature: signature, strippedThumb: strippedThumb,
+        userId: user.id, identity: identity, localURL: localURL
+      )
     } else if signature.hasConfiguredPhoto {
       showInitials(false)
       imageLayer.isHidden = false
-      imageLayer.backgroundColor = placeholder
+      showPlaceholder(nil, signature: signature)
     } else {
       setPhotoShape(.circle)
       showInitials(true)
@@ -202,6 +205,14 @@ public final class UserAvatarLayerView: NSView {
     needsLayout = true
   }
 
+  /// As in `UserAvatar`: a gray circle on the gradient, under the photo's blurred stripped thumbnail
+  /// when it has one. What a photo shows while it loads, and a transparent one if it fails to load.
+  private func showPlaceholder(_ strippedThumb: Data?, signature: Signature) {
+    setPhotoShape(.circle)
+    imageLayer.backgroundColor = NSColor.gray.withAlphaComponent(0.5).cgColor
+    if let strippedThumb { showStripped(strippedThumb, signature: signature) }
+  }
+
   private func showInitials(_ shows: Bool) {
     initialsLayer.isHidden = !shows
     symbolLayer.isHidden = !shows
@@ -242,6 +253,7 @@ public final class UserAvatarLayerView: NSView {
   private func loadImage(
     _ source: UserAvatarImageSource,
     signature: Signature,
+    strippedThumb: Data?,
     userId: Int64,
     identity: String?,
     localURL: URL?
@@ -259,7 +271,20 @@ public final class UserAvatarLayerView: NSView {
         .retryStrategy(DelayRetryStrategy(maxRetryCount: 1, retryInterval: .seconds(1))),
       ]
     ) { [weak self] result in
-      guard case let .success(value) = result else { return }
+      guard case let .success(value) = result else {
+        // A transparent photo that fails to load shows what an opaque one does, not an empty space.
+        if case let .failure(error) = result, !error.isTaskCancelled, !error.isNotCurrentTask,
+           signature.photoTransparent == true {
+          MainActor.assumeIsolated {
+            guard let self, self.signature == signature else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.showPlaceholder(strippedThumb, signature: signature)
+            CATransaction.commit()
+          }
+        }
+        return
+      }
       // Kingfisher calls back on the main queue.
       MainActor.assumeIsolated {
         guard let self, self.signature == signature else { return }
