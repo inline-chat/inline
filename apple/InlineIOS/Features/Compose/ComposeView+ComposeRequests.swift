@@ -15,8 +15,8 @@ extension ComposeView {
   /// draft and never sends. Only the composer on screen for that chat takes it, or for the
   /// reply thread whose anchor asked (the anchor message belongs to the parent chat).
   private func acceptComposeRequest(_ request: MessageComposeRequests.Request) {
-    guard window != nil, !isHidden, !isVoiceActive else { return }
-    guard peerId == request.peer || isAnchoredOn(request) else { return }
+    guard window != nil, !isVoiceActive else { return }
+    guard peerId == request.peer || isAnchoredOn(request), takePlace() else { return }
     let current = textView.text ?? ""
     let separator = current.isEmpty || current.hasSuffix("\n") ? "" : "\n"
     autocompleteManager?.dismissCompletion()

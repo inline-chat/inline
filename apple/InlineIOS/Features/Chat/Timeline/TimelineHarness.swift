@@ -27,6 +27,7 @@ import UIKit
 ///   one stray row cached across the hole below it, as paging back over a reply's quoted message does.
 ///   `--timeline-harness-rows-after N` also ends the known history N rows after it, as a jump's window.
 /// - `--timeline-harness-focus ID` asks for a message as the chat opens.
+/// - `--timeline-harness-search TEXT` opens search in the chat with TEXT typed.
 /// - `--timeline-harness-dense` sends the fixture's messages 45 s apart in runs of 12, so long sender groups form.
 /// - `--timeline-harness-preview` shows the chat as the chat list's preview does (no composer, no touches).
 /// - `--compose-agent` makes the chat an Agent thread, so the composer shows the agent card;
@@ -246,6 +247,7 @@ private struct TimelineHarnessScreen: View {
       ToolbarItem(placement: .topBarTrailing) {
         Menu("Script") {
           Button("Receive") { model.run { try $0.receive() } }
+          Button("Search") { model.box.container?.beginSearch() }
           Button("Send and ack") { model.runAsync { try await $0.sendAndAcknowledge() } }
           Button("Edit newest") { model.run { try $0.edit() } }
           // The composer's edit and reply bars. The harness is signed out, so the menu has no Edit item.
@@ -334,6 +336,9 @@ private struct TimelineHarnessChat: UIViewRepresentable {
     // A focus asked for as the chat opens, as a notification or search result opens it.
     if let id = TimelineHarnessRootView.argument("--timeline-harness-focus").flatMap(Int64.init) {
       view.focusMessage(id, requestRevision: 1, requiresExactMessage: false)
+    }
+    if let text = TimelineHarnessRootView.argument("--timeline-harness-search") {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak view] in view?.debugSearch(text) }
     }
     return view
   }

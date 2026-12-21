@@ -195,6 +195,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   }
 
   var onHeightChange: ((CGFloat, ComposeHeightChangeAnimation) -> Void)?
+  /// Something needs the composer: whatever took its place gives it back.
+  var onNeedsPlace: (() -> Void)?
   var executeInlineCommand: ((InlineCommandAction) async throws -> InlineCommandExecution?)?
   private let submitAttachmentSend: (TransactionSendMessage) -> Void
   private var inlineCommandTask: Task<Void, Never>?
@@ -1873,6 +1875,20 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     updateEmbedState(animated: true)
   }
 
+  /// Gets the composer back on screen when search has its place; false when it can't be, as in a
+  /// chat that takes no messages.
+  func takePlace() -> Bool {
+    if window != nil { onNeedsPlace?() }
+    return !isHidden
+  }
+
+  /// Reply, edit and forward continue in the composer.
+  private func focusForEmbed() {
+    guard takePlace() else { return }
+    becomeFirstResponder()
+    textView.becomeFirstResponder()
+  }
+
   private func updateEmbedState(animated: Bool) {
     guard let peerId else {
       hideEmbedView(animated: animated)
@@ -1892,8 +1908,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         mode: .edit,
         animated: animated
       )
-      becomeFirstResponder()
-      textView.becomeFirstResponder()
+      focusForEmbed()
       return
     }
 
@@ -1907,8 +1922,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         mode: .forward,
         animated: animated
       )
-      becomeFirstResponder()
-      textView.becomeFirstResponder()
+      focusForEmbed()
       updateSendButtonVisibility()
       return
     }
@@ -1921,8 +1935,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         mode: .reply,
         animated: animated
       )
-      becomeFirstResponder()
-      textView.becomeFirstResponder()
+      focusForEmbed()
       return
     }
 
