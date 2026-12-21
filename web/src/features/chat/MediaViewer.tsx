@@ -3,12 +3,14 @@
  * showing one photo at fit size (or a video with the browser's controls),
  * with Previous and Next for the media of the loaded window, the position,
  * and Close. A photo the chat already shows is drawn from that image until
- * its large size arrives. Left and Right step (mirrored in right to left),
+ * its large size arrives. Left and Right step (mirrored in right to left; on
+ * a focused video they seek), and a video the browser cannot play says so and
+ * offers its file.
  * Escape and a click beside the media close, focus returns to what opened it (the kit's
  * `DialogController`). No zoom yet. Part of the viewer's chunk.
  */
 
-import { attach, createDerivedModel } from "@inline/reactive/solid"
+import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { ChevronIcon, CloseIcon, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -19,7 +21,7 @@ import { createMemo, Show, untrack } from "solid-js"
 import { RevealController } from "../content/reveal"
 import { shownPhotoUrl } from "../content/shown-photos"
 import type { MediaSource } from "../content/sources"
-import type { MediaViewerModel, ViewerItem } from "./media-viewer"
+import { type MediaViewerModel, VideoPlayback, type ViewerItem } from "./media-viewer"
 
 const directionOf = (element: Element): "ltr" | "rtl" =>
   element.closest("[dir]")?.getAttribute("dir") === "rtl" ||
@@ -34,6 +36,8 @@ const onStage = (event: Event) => event.target instanceof Element && event.targe
 export function MediaViewer(props: { model: MediaViewerModel }) {
   const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDialogElement }) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    // A focused video's own keys: the arrows seek.
+    if (event.target instanceof Element && event.target.localName === "video") return
     if (props.model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
   }
   // The frame fills the window, so the dialog never sees a press outside its surface. A click closes
@@ -121,6 +125,7 @@ function MediaView(props: { source: MediaSource; item: ViewerItem }) {
     return untrack(() => new RevealController({ url: props.item.kind === "photo" ? next : undefined }))
   })
   const failed = () => props.source.state.get().status === "failed" || reveal().status.get() === "failed"
+  const playback = createModel(() => new VideoPlayback())
   const retry = () => {
     props.source.retry()
     reveal().retry()
@@ -156,8 +161,28 @@ function MediaView(props: { source: MediaSource; item: ViewerItem }) {
               />
             )}
           </Show>
-          <Show when={props.item.kind === "video" ? url() : undefined}>
-            {(url) => <video src={url()} controls autoplay playsinline aria-label={label()} {...stylex.attrs(styles.layer)} />}
+          <Show when={props.item.kind === "video" && !playback.unplayable.get() ? url() : undefined}>
+            {(url) => (
+              <video
+                ref={attach<HTMLVideoElement>(playback.part)}
+                src={url()}
+                controls
+                autoplay
+                playsinline
+                aria-label={label()}
+                {...stylex.attrs(styles.layer)}
+              />
+            )}
+          </Show>
+          <Show when={playback.unplayable.get() ? url() : undefined}>
+            {(url) => (
+              <div role="status" {...stylex.attrs(styles.layer, styles.failed)}>
+                <p {...stylex.attrs(styles.failedText)}>This browser can't play this video.</p>
+                <a href={url()} download="video.mp4" {...stylex.attrs(styles.retry, styles.download)}>
+                  Download
+                </a>
+              </div>
+            )}
           </Show>
           <Show when={pending()}>
             {(current) => (
@@ -256,8 +281,10 @@ const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
+    justifyContent: "center",
     gap: space.sm,
   },
+  download: { textDecoration: "none" },
   failedText: {
     margin: 0,
     fontSize: font.sizeBody,

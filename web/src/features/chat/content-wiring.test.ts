@@ -345,12 +345,13 @@ describe("media viewer", () => {
     // The largest stored size, asked with priority and held while shown.
     expect(model.source.peek()?.state.peek()).toEqual({ status: "ready", url: "blob:p3@800" })
     expect(media.opened).toEqual(["p3"])
-    expect(media.held).toEqual(["p3"])
+    // The photos beside it too, so a step shows them at once.
+    expect(media.held).toEqual(["p3", "p4", "p1"])
     expect(model.position.peek()).toBe("2 of 3")
 
     expect(model.key("ArrowRight")).toBe(true)
     expect(model.current.peek()?.rowId).toBe("5:4")
-    expect(media.held).toEqual(["p4"])
+    expect(media.held).toEqual(["p4", "p3"])
     expect(model.canNext.peek()).toBe(false)
     model.key("ArrowRight")
     expect(model.current.peek()?.rowId).toBe("5:4")

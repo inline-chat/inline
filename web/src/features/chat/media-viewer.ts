@@ -7,7 +7,8 @@
  *
  * What it shows comes from the media layer: the photo at its largest stored
  * size, asked with priority `opened` (`sources.open`) and held while shown
- * (`sources.hold`), so it is not dropped for being off the timeline. No zoom
+ * (`sources.hold`), so it is not dropped for being off the timeline. The
+ * photos on either side are held too, so a step shows them at once. No zoom
  * yet; a video plays with the browser's controls.
  */
 
@@ -117,6 +118,34 @@ export type MediaViewerOptions = {
   readonly dialog?: (onOpenChange: (open: boolean) => void) => Pick<DialogController, "open" | "close" | "isOpen">
 }
 
+/**
+ * Whether the browser can play a video, from its element: an error in its
+ * format or its decoding, or sound with no picture (a codec it lacks).
+ */
+export class VideoPlayback {
+  readonly #unplayable = signal(false)
+  readonly unplayable: ReadSignal<boolean> = this.#unplayable
+  /** For the `<video>`'s ref. */
+  readonly part = {
+    attach: (video: HTMLVideoElement): Dispose => {
+      const onError = () => {
+        // 3 is a decoding error, 4 a format it does not take; the others are not about the file.
+        if ((video.error?.code ?? 0) >= 3) this.#unplayable.set(true)
+      }
+      const onMetadata = () => {
+        if (video.videoWidth === 0) this.#unplayable.set(true)
+      }
+      video.addEventListener("error", onError)
+      video.addEventListener("loadedmetadata", onMetadata)
+      if (video.error) onError()
+      return () => {
+        video.removeEventListener("error", onError)
+        video.removeEventListener("loadedmetadata", onMetadata)
+      }
+    },
+  }
+}
+
 export class MediaViewerModel {
   readonly items: readonly ViewerItem[]
   readonly index: ReadSignal<number>
@@ -130,6 +159,7 @@ export class MediaViewerModel {
   readonly dialog: Pick<DialogController, "open" | "close" | "isOpen"> & Partial<Pick<DialogController, "content" | "surface">>
   readonly #index: ReturnType<typeof signal<number>>
   readonly #stop: Dispose
+  readonly #stopBeside: Dispose
   #disposed = false
 
   constructor(options: MediaViewerOptions) {
@@ -164,6 +194,18 @@ export class MediaViewerModel {
       if (!source) return
       sources.open?.(source)
       return sources.hold?.(source)
+    })
+    this.#stopBeside = effect(() => {
+      const at = this.#index.get()
+      const releases = [at + 1, at - 1].flatMap((index) => {
+        const item = this.items[index]
+        if (item?.kind !== "photo" || !item.photo) return []
+        const release = sources.hold?.(sources.photo(item.photo, { width: item.width, height: item.height }, item.owner))
+        return release ? [release] : []
+      })
+      return () => {
+        for (const release of releases) release()
+      }
     })
   }
 
@@ -202,6 +244,7 @@ export class MediaViewerModel {
     if (this.#disposed) return
     this.#disposed = true
     this.#stop()
+    this.#stopBeside()
     this.dialog.close("action")
   }
 }
