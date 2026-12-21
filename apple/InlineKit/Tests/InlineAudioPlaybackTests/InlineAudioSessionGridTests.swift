@@ -571,6 +571,13 @@ private actor GridSessionTestBackend: InlineAudioSessionBackend {
     try? await suspend(.invalidate)
   }
 
+  /// Setting the resting category never waits, so it is counted apart from the operations.
+  private(set) var rests = 0
+
+  func rest() async {
+    rests += 1
+  }
+
   func operation(at index: Int) async -> Operation {
     let id = UUID()
     return await withTaskCancellationHandler {
@@ -715,4 +722,44 @@ struct InlineAudioSessionYieldTests {
 @MainActor
 private final class YieldCount {
   var value = 0
+}
+
+@MainActor
+@Suite("Resting audio category", .timeLimit(.minutes(1)))
+struct InlineAudioSessionRestTests {
+  @Test("Launch sets the resting category, and a media services reset sets it again")
+  func launchAndResetRest() async throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    try await #require(session.restWhenIdle()).value
+    #expect(await backend.rests == 1)
+
+    session.invalidate()
+    try await expectOperation(.invalidate, at: 0, backend: backend)
+    try await backend.completeNext()
+    try await waitForRests(2, backend: backend)
+    #expect(await backend.rests == 2)
+  }
+
+  @Test("A reset during Grid quarantines and leaves the category to Grid")
+  func gridResetDoesNotRest() async throws {
+    let backend = GridSessionTestBackend()
+    let session = InlineAudioSession(backend: backend)
+    defer { Task { await backend.drain() } }
+    _ = try await startGrid(session, backend: backend)
+    session.invalidate()
+    #expect(session.isQuarantined)
+    // Anything queued by the reset would run before this.
+    try await #require(session.restWhenIdle()).value
+    #expect(await backend.rests == 1)
+  }
+
+  private func waitForRests(_ total: Int, backend: GridSessionTestBackend) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while await backend.rests < total {
+      guard ContinuousClock.now < deadline else { Issue.record("rest() was not called"); return }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
 }
