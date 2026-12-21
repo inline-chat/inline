@@ -32,6 +32,43 @@ struct AudioStreamPlaybackTests {
     #expect(fixture.center.isPlaying)
   }
 
+  @Test("audio takes the sound from a video only once it can be heard")
+  func startIsAnnouncedWhenAudible() async throws {
+    let fixture = Fixture()
+    defer { fixture.center.close() }
+    var starts = 0
+    fixture.center.didStartPlaying = { starts += 1 }
+    fixture.streamEngine.isWaiting = true
+    try await fixture.play(fixture.stream(), item: file(1))
+    #expect(fixture.center.isPlaying)
+    fixture.streamEngine.onUpdate?()
+    #expect(starts == 0)
+
+    fixture.streamEngine.isWaiting = false
+    fixture.streamEngine.onUpdate?()
+    #expect(starts == 1)
+    // A stall and its recovery are not a new start.
+    fixture.streamEngine.isWaiting = true
+    fixture.streamEngine.onUpdate?()
+    fixture.streamEngine.isWaiting = false
+    fixture.streamEngine.onUpdate?()
+    #expect(starts == 1)
+
+    // Resumed, then paused before it could be heard, it takes nothing.
+    fixture.center.pause()
+    fixture.streamEngine.isWaiting = true
+    try await fixture.start { try fixture.center.resume(completion: $0) }
+    #expect(fixture.center.isPlaying)
+    fixture.center.pause()
+    fixture.streamEngine.isWaiting = false
+    fixture.streamEngine.onUpdate?()
+    #expect(starts == 1)
+
+    // A local file is heard at once.
+    try await fixture.play(localURL, item: file(2))
+    #expect(starts == 2)
+  }
+
   @Test("an unknown duration allows playing, and arrives later")
   func unknownDuration() async throws {
     let fixture = Fixture()
@@ -313,6 +350,7 @@ private final class FakeEngine: AudioStreamPlaybackEngine {
   var isPlaying = false
   var isWaiting = false
   var isBuffering: Bool { isPlaying && isWaiting }
+  var isAudible: Bool { isPlaying && !isWaiting }
   var playbackRate: Float = 1
   var volume: Float = 1
   var onFinish: ((TimeInterval) -> Void)?

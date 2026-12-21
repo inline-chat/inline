@@ -29,9 +29,10 @@ public final class AudioPlaybackCenter {
   @ObservationIgnored public var canResume: () -> Bool = { true }
   @ObservationIgnored public var onUserIntent: (() -> Void)?
   @ObservationIgnored public var onAudioTakeover: ((InlineAudioSession.Owner) -> Void)?
-  /// Called once audio has started or resumed, never when it failed to. On macOS, which has no
-  /// audio session to share, a video playing with sound pauses here.
+  /// Called once audio that started or resumed can be heard, never when it failed to. On macOS,
+  /// which has no audio session to share, a video playing with sound pauses here.
   @ObservationIgnored public var didStartPlaying: (() -> Void)?
+  @ObservationIgnored private var announcesStart = false
   /// Called with where the current audio is: while it plays, when it pauses, before it is
   /// replaced or closed, and at its end.
   @ObservationIgnored public var onPosition: ((AudioPlaybackItem, _ time: TimeInterval, _ duration: TimeInterval) -> Void)?
@@ -299,8 +300,6 @@ public final class AudioPlaybackCenter {
     // These player controls stay on MainActor, after owned native activation has completed.
     try engine.prepare()
     guard engine.play() else { throw AudioPlaybackError.playbackUnavailable }
-    // Only audio that did start takes the sound from a video.
-    didStartPlaying?()
     playbackError = nil
     isStarting = false
     isPlaying = true
@@ -310,6 +309,16 @@ public final class AudioPlaybackCenter {
     if progressVisible { startProgressTimer() }
     startPositionTimer()
     updateSystemPresentation()
+    announcesStart = true
+    announceStartIfAudible()
+  }
+
+  /// Only audio that can be heard takes the sound from a video: a stream still waiting for data
+  /// is announced once it plays, and one that never does takes nothing.
+  private func announceStartIfAudible() {
+    guard announcesStart, isPlaying, engine.isAudible else { return }
+    announcesStart = false
+    didStartPlaying?()
   }
 
   private func failStart(_ error: Error) {
@@ -466,6 +475,7 @@ public final class AudioPlaybackCenter {
     let wasBuffering = isBuffering
     let oldDuration = duration
     syncPlaybackState()
+    announceStartIfAudible()
     // The system extrapolates the elapsed time, so it has to know when playback waits.
     if isBuffering != wasBuffering || duration != oldDuration { updateSystemPresentation() }
   }
