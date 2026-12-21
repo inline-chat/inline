@@ -1,5 +1,6 @@
 import Foundation
 import Logger
+import Synchronization
 
 protocol GridRTCDriver: Sendable {
   var lifecycleEvents: AsyncStream<GridRTCLifecycleEventEnvelope> { get }
@@ -111,6 +112,13 @@ actor GridRTCEngine {
   private var reconcileRequested = false
   private var backoffTask: Task<Void, Never>?
   private var microphoneRetryTask: Task<Void, Never>?
+  private var localQuiescenceRetryTask: Task<Void, Never>?
+  private var localQuiescenceRetryAttempt = 0
+  private var missingAudioCheckTask: Task<Void, Never>?
+  private var reconnectWatchdogTask: Task<Void, Never>?
+  private var audioReconstructionCount = 0
+  private var lastAudioReconstruction: ContinuousClock.Instant?
+  private var lastAudioPause: ContinuousClock.Instant?
   private var lifecycleEventsTask: Task<Void, Never>?
   private var participantSnapshotsTask: Task<Void, Never>?
   private var retirementTasks: [GridRTCRoomHandle: Task<Void, Never>] = [:]
@@ -146,6 +154,9 @@ actor GridRTCEngine {
     reconcileTask?.cancel()
     backoffTask?.cancel()
     microphoneRetryTask?.cancel()
+    localQuiescenceRetryTask?.cancel()
+    missingAudioCheckTask?.cancel()
+    reconnectWatchdogTask?.cancel()
     lifecycleEventsTask?.cancel()
     participantSnapshotsTask?.cancel()
     screenShareRepublishTimeoutTasks.values.forEach { $0.cancel() }
@@ -162,7 +173,10 @@ actor GridRTCEngine {
       nextDemand.credentials = nil
     }
     if !nextDemand.microphoneCapturePrepared { nextDemand.microphoneEnabled = false }
-    guard nextDemand != demand else { return }
+    guard nextDemand != demand else {
+      await replaceLostAudioLease()
+      return
+    }
     let previousTarget = demand.target
     if previousTarget != nextDemand.target || demand.holdsLocalAudio != nextDemand.holdsLocalAudio {
       mediaDemandEpoch &+= 1
@@ -181,7 +195,12 @@ actor GridRTCEngine {
       cancelReconcile()
     }
     if previousTarget != nextDemand.target {
+      // Another room's failures say nothing about this one.
+      recoveryAttempt = 0
+      audioReconstructionCount = 0
+      lastAudioReconstruction = nil
       startAudioPreparationWait(for: nextDemand.target)
+      if nextDemand.target != nil { retryFailedLocalQuiescence() }
     }
 
     do {
@@ -228,6 +247,7 @@ actor GridRTCEngine {
 
   func networkBecameAvailable() {
     retryFailedLocalQuiescence()
+    recoveryAttempt = 0
     backoffTask?.cancel()
     backoffTask = nil
     microphoneRetryTask?.cancel()
@@ -237,6 +257,7 @@ actor GridRTCEngine {
 
   func applicationDidWake() {
     retryFailedLocalQuiescence()
+    recoveryAttempt = 0
     backoffTask?.cancel()
     backoffTask = nil
     microphoneRetryTask?.cancel()
@@ -354,6 +375,17 @@ actor GridRTCEngine {
     }
   }
 
+  /// A pause takes the lease away. The app then gives the microphone up and asks for it again, but
+  /// when both happen at once only the second request arrives, and it looks like nothing changed.
+  private func replaceLostAudioLease() async {
+    let revision = demandRevision
+    guard let lease = demandAudioLease, !(await audio.holdsCaptureLease(lease)),
+          revision == demandRevision, lease == demandAudioLease
+    else { return }
+    demandAudioLease = nil
+    scheduleReconcile()
+  }
+
   private func releaseSupersededDemandAudioLease(_ lease: GridAudioLease?) async {
     let currentIntent = desiredDemandAudioLease
     if let lease, lease != currentIntent {
@@ -456,6 +488,11 @@ actor GridRTCEngine {
 
       if let room, roomTarget == target {
         if case .reconnecting = state {
+          // Voice can keep flowing while signaling reconnects, so muting never waits for it.
+          if microphonePublished, !microphoneMuted, !demand.microphoneEnabled {
+            guard await reconcileMicrophoneMute(in: room, target: target) else { return }
+            continue
+          }
           emitSnapshot()
           return
         }
@@ -511,43 +548,8 @@ actor GridRTCEngine {
           continue
         }
 
-        let desiredMuted = !demand.microphoneEnabled
-        if microphoneMuted != desiredMuted {
-          let startedAt = Date()
-          let watchdogTask = scheduleMicrophoneMuteWatchdog(
-            for: room,
-            target: target,
-            desiredMuted: desiredMuted,
-            startedAt: startedAt
-          )
-          defer { watchdogTask?.cancel() }
-          do {
-            try await driver.setMicrophoneMuted(desiredMuted, in: room)
-            if self.room == room, roomTarget == target {
-              microphoneMuted = desiredMuted
-              microphoneReconcileFailures = 0
-              lastError = nil
-              log.debug(
-                "GRID_ENGINE phase=rtc_microphone_reconciled session=\(target.rawValue) muted=\(desiredMuted)"
-              )
-            }
-          } catch {
-            lastError = String(describing: error)
-            microphoneReconcileFailures += 1
-            if microphoneReconcileFailures == 3 {
-              log.error(
-                "GRID_ENGINE phase=rtc_microphone_reconcile_persistently_failed failures=3",
-                error: error
-              )
-            } else {
-              log.warning(
-                "GRID_ENGINE phase=rtc_microphone_reconcile_failed failures=\(microphoneReconcileFailures)"
-              )
-            }
-            scheduleMicrophoneRetry(for: target)
-          }
-          emitSnapshot()
-          if microphoneMuted != desiredMuted { return }
+        if microphoneMuted == demand.microphoneEnabled {
+          guard await reconcileMicrophoneMute(in: room, target: target) else { return }
           continue
         }
         state = .connected(target)
@@ -800,15 +802,67 @@ actor GridRTCEngine {
     let timeout = configuration.connection.initialConnectWatchdogTimeout
     guard timeout > 0 else { return nil }
     let remaining = max(timeout - Date().timeIntervalSince(startedAt), 0)
+    let transportGrace = configuration.connection.primaryTransportConnectTimeout
+    let driver = driver
     return Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(Int(remaining * 1_000)))
       guard !Task.isCancelled else { return }
+      // Once the server answered the join, the rest is ICE and publish on a
+      // slow link. Restarting then throws away progress, so the SDK gets its
+      // own transport timeout to finish or fail. A wedged provider gets no
+      // say: an unanswered sample counts as no progress.
+      if transportGrace > 0,
+         await Self.connectPhase(of: room, from: driver, within: .seconds(1))?.signalJoined == true
+      {
+        guard !Task.isCancelled else { return }
+        await self?.initialConnectProgressing(room: room, target: target, startedAt: startedAt)
+        try? await Task.sleep(for: .milliseconds(Int(transportGrace * 1_000)))
+        guard !Task.isCancelled else { return }
+      }
       await self?.initialConnectTimedOut(
         room: room,
         target: target,
         startedAt: startedAt
       )
     }
+  }
+
+  /// Samples how far a connect got, waiting at most `limit` on the provider.
+  private static func connectPhase(
+    of room: GridRTCRoomHandle,
+    from driver: any GridRTCDriver,
+    within limit: Duration
+  ) async -> GridRTCConnectPhase? {
+    let once = GridRTCOnce()
+    return await withCheckedContinuation { continuation in
+      let finish: @Sendable (GridRTCConnectPhase?) -> Void = { phase in
+        guard once.claim() else { return }
+        continuation.resume(returning: phase)
+      }
+      Task { await finish(driver.connectPhase(room)) }
+      Task {
+        try? await Task.sleep(for: limit)
+        finish(nil)
+      }
+    }
+  }
+
+  private func initialConnectProgressing(
+    room: GridRTCRoomHandle,
+    target: InlineRTCSessionID,
+    startedAt: Date
+  ) {
+    guard self.room == room, roomTarget == target, case .connecting = state else { return }
+    let elapsed = elapsedMilliseconds(since: startedAt)
+    log.warning(
+      "GRID_ENGINE phase=rtc_initial_connect_extended session=\(target.rawValue) elapsed_ms=\(elapsed) signal_joined=true"
+    )
+    PerformanceTrace.breadcrumb(
+      "Grid RTC initial connection extended after signal join",
+      category: "Grid.RTC",
+      level: .warning,
+      data: ["elapsed_ms": elapsed, "attempt": recoveryAttempt]
+    )
   }
 
   private func initialConnectIsSlow(
@@ -844,10 +898,13 @@ actor GridRTCEngine {
     let elapsed = elapsedMilliseconds(since: startedAt)
     let error = GridRTCInitialConnectError.timedOut(milliseconds: elapsed)
     lastError = error.localizedDescription
-    log.error(
-      "GRID_ENGINE phase=rtc_initial_connect_watchdog session=\(target.rawValue) elapsed_ms=\(elapsed)",
-      error: error
-    )
+    let message = "GRID_ENGINE phase=rtc_initial_connect_watchdog session=\(target.rawValue) elapsed_ms=\(elapsed)"
+    // A network that blocks calls would otherwise report every retry for as long as you stay.
+    if recoveryAttempt == 1 {
+      log.error(message, error: error)
+    } else {
+      log.warning(message)
+    }
     PerformanceTrace.breadcrumb(
       "Grid RTC initial connection watchdog fired",
       category: "Grid.RTC",
@@ -1111,6 +1168,48 @@ actor GridRTCEngine {
     return true
   }
 
+  /// Applies the wanted mute state to the published track. False leaves the rest to a retry or watchdog.
+  private func reconcileMicrophoneMute(
+    in room: GridRTCRoomHandle,
+    target: InlineRTCSessionID
+  ) async -> Bool {
+    let desiredMuted = !demand.microphoneEnabled
+    let watchdogTask = scheduleMicrophoneMuteWatchdog(
+      for: room,
+      target: target,
+      desiredMuted: desiredMuted,
+      startedAt: Date()
+    )
+    defer { watchdogTask?.cancel() }
+    do {
+      try await driver.setMicrophoneMuted(desiredMuted, in: room)
+      if self.room == room, roomTarget == target {
+        microphoneMuted = desiredMuted
+        microphoneReconcileFailures = 0
+        lastError = nil
+        log.debug(
+          "GRID_ENGINE phase=rtc_microphone_reconciled session=\(target.rawValue) muted=\(desiredMuted)"
+        )
+      }
+    } catch {
+      lastError = String(describing: error)
+      microphoneReconcileFailures += 1
+      if microphoneReconcileFailures == 3 {
+        log.error(
+          "GRID_ENGINE phase=rtc_microphone_reconcile_persistently_failed failures=3",
+          error: error
+        )
+      } else {
+        log.warning(
+          "GRID_ENGINE phase=rtc_microphone_reconcile_failed failures=\(microphoneReconcileFailures)"
+        )
+      }
+      scheduleMicrophoneRetry(for: target)
+    }
+    emitSnapshot()
+    return microphoneMuted == desiredMuted
+  }
+
   private func reconcileScreenShare(
     in room: GridRTCRoomHandle,
     target: InlineRTCSessionID
@@ -1221,6 +1320,15 @@ actor GridRTCEngine {
     if receipt.isQuiescent {
       failedLocalQuiescence[room] = nil
       failedLocalQuiescenceTargets[room] = nil
+      if failedLocalQuiescence.isEmpty {
+        localQuiescenceRetryTask?.cancel()
+        localQuiescenceRetryTask = nil
+        localQuiescenceRetryAttempt = 0
+        if demand.target == nil, case .failed(nil, _) = state {
+          state = .idle
+          lastError = nil
+        }
+      }
       if let lifecycleAudioLease = lifecycleAudioLeases.removeValue(forKey: room) {
         await audio.releaseCaptureLease(lifecycleAudioLease)
       }
@@ -1239,6 +1347,7 @@ actor GridRTCEngine {
         state = .failed(nil, failure)
         lastError = failure
       }
+      scheduleLocalQuiescenceRetry()
     }
     lastDisconnectMilliseconds = elapsedMilliseconds(since: startedAt)
     retirementTasks[room] = nil
@@ -1259,6 +1368,7 @@ actor GridRTCEngine {
     clearScreenShareStopConfirmation(for: detachedRoom)
     room = nil
     roomTarget = nil
+    reconnectWatchdogTask?.cancel()
     microphoneRetryTask?.cancel()
     microphoneRetryTask = nil
     microphonePublicationState = .notRequested
@@ -1302,6 +1412,24 @@ actor GridRTCEngine {
     }
   }
 
+  /// A room that still holds local media keeps every later room from connecting, so this never
+  /// waits for the person to do something first.
+  private func scheduleLocalQuiescenceRetry() {
+    guard localQuiescenceRetryTask == nil else { return }
+    localQuiescenceRetryAttempt += 1
+    let delay = Self.recoveryDelay(attempt: min(localQuiescenceRetryAttempt, 4))
+    localQuiescenceRetryTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(delay))
+      guard !Task.isCancelled else { return }
+      await self?.localQuiescenceRetryFired()
+    }
+  }
+
+  private func localQuiescenceRetryFired() {
+    localQuiescenceRetryTask = nil
+    retryFailedLocalQuiescence()
+  }
+
   private func retryFailedLocalQuiescence() {
     let obligations = failedLocalQuiescenceTargets
     for (room, target) in obligations where retirementTasks[room] == nil {
@@ -1337,6 +1465,7 @@ actor GridRTCEngine {
     emitSnapshot()
     backoffTask = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
+      guard !Task.isCancelled else { return }
       await self?.backoffFinished(target: target)
     }
   }
@@ -1356,6 +1485,7 @@ actor GridRTCEngine {
     )
     microphoneRetryTask = Task { [weak self] in
       try? await Task.sleep(for: .seconds(delay))
+      guard !Task.isCancelled else { return }
       await self?.microphoneRetryFinished(target: target)
     }
   }
@@ -1368,6 +1498,7 @@ actor GridRTCEngine {
     guard demand.target == target, roomTarget == target, microphoneRetryTask == nil else { return }
     microphoneRetryTask = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(25))
+      guard !Task.isCancelled else { return }
       await self?.microphoneRetryFinished(target: target)
     }
   }
@@ -1389,6 +1520,7 @@ actor GridRTCEngine {
     guard eventRoom == room, let target = roomTarget else { return }
     switch event {
     case let .reconnecting(mode):
+      if case .reconnecting = state {} else { scheduleReconnectWatchdog(for: eventRoom, target: target) }
       state = .reconnecting(target)
       if mode == .full, microphonePublished {
         reconnectsAwaitingMicrophonePublication.insert(eventRoom)
@@ -1424,6 +1556,7 @@ actor GridRTCEngine {
       if case .reconnecting = state {
         reconnectCount += 1
       }
+      reconnectWatchdogTask?.cancel()
       state = .connected(target)
       lastError = nil
       log.info(
@@ -1581,6 +1714,25 @@ actor GridRTCEngine {
       }
     }
     emitSnapshot()
+  }
+
+  private func scheduleReconnectWatchdog(for room: GridRTCRoomHandle, target: InlineRTCSessionID) {
+    reconnectWatchdogTask?.cancel()
+    let timeout = configuration.connection.reconnectWatchdogTimeout
+    guard timeout > 0 else { return }
+    reconnectWatchdogTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(timeout))
+      guard !Task.isCancelled else { return }
+      await self?.reconnectTimedOut(room: room, target: target)
+    }
+  }
+
+  private func reconnectTimedOut(room: GridRTCRoomHandle, target: InlineRTCSessionID) {
+    guard self.room == room, roomTarget == target, case .reconnecting = state else { return }
+    log.warning("GRID_ENGINE phase=rtc_reconnect_timed_out session=\(target.rawValue) action=reconstruct")
+    detach(room)
+    beginRetirement(of: room, target: target)
+    scheduleReconcile()
   }
 
   private func scheduleScreenShareRepublishTimeout(
@@ -1800,9 +1952,8 @@ actor GridRTCEngine {
       }
       let disposition = await audio.captureFlowMissing()
       guard disposition == .reconstructRTCSession,
-            self.room == eventRoom,
-            roomTarget == target,
-            demand.target == target
+            // The driver keeps reporting a silent microphone, which is the next check.
+            await claimAudioReconstruction(room: eventRoom, target: target)
       else { return }
       reconstructForLocalAudioFailure(
         room: eventRoom,
@@ -1843,6 +1994,18 @@ actor GridRTCEngine {
         level: .error
       )
     }
+    await recoverMissingRemoteAudio(identity: identity, room: eventRoom, target: target)
+  }
+
+  private func recoverMissingRemoteAudio(
+    identity: String,
+    room eventRoom: GridRTCRoomHandle,
+    target: InlineRTCSessionID
+  ) async {
+    guard await claimAudioReconstruction(room: eventRoom, target: target) else {
+      scheduleMissingRemoteAudioCheck(room: eventRoom, target: target)
+      return
+    }
     reconstructForRemoteAudioFailure(
       identity: identity,
       room: eventRoom,
@@ -1851,16 +2014,56 @@ actor GridRTCEngine {
     )
   }
 
+  /// Audio that goes missing is reported once, so a rebuild that has to wait looks again by itself.
+  private func scheduleMissingRemoteAudioCheck(room eventRoom: GridRTCRoomHandle, target: InlineRTCSessionID) {
+    missingAudioCheckTask?.cancel()
+    guard room == eventRoom, demand.target == target else { return }
+    missingAudioCheckTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(1))
+      guard !Task.isCancelled else { return }
+      await self?.checkMissingRemoteAudio(room: eventRoom, target: target)
+    }
+  }
+
+  private func checkMissingRemoteAudio(room eventRoom: GridRTCRoomHandle, target: InlineRTCSessionID) async {
+    guard room == eventRoom, let missing = remoteAudioFlowStates.first(where: { $0.value == .missing }) else { return }
+    await recoverMissingRemoteAudio(identity: missing.key, room: eventRoom, target: target)
+  }
+
+  /// A rebuild drops the whole call for a moment, so it has to be worth it. Paused audio is
+  /// silent on purpose, and a rebuild that did not help is repeated less and less often.
+  private func claimAudioReconstruction(
+    room eventRoom: GridRTCRoomHandle,
+    target: InlineRTCSessionID
+  ) async -> Bool {
+    if await audio.currentSnapshot().isSafetyPaused {
+      lastAudioPause = .now
+      return false
+    }
+    guard room == eventRoom, roomTarget == target, demand.target == target else { return false }
+    // Sound that comes back with the pause takes a moment to be noticed.
+    if let lastAudioPause, ContinuousClock.now - lastAudioPause < .seconds(3) { return false }
+    if let lastAudioReconstruction {
+      let elapsed = ContinuousClock.now - lastAudioReconstruction
+      if elapsed > .seconds(120) { audioReconstructionCount = 0 }
+      guard audioReconstructionCount == 0
+        || elapsed >= .seconds(Self.recoveryDelay(attempt: audioReconstructionCount + 3))
+      else { return false }
+    }
+    audioReconstructionCount += 1
+    lastAudioReconstruction = .now
+    return true
+  }
+
   private func verifyPhysicalPlayout(
     identity: String,
     room eventRoom: GridRTCRoomHandle,
     target: InlineRTCSessionID
   ) async {
-    guard let disposition = await audio.decodedRemoteAudioObserved(),
-          disposition == .reconstructRTCSession,
-          self.room == eventRoom,
-          roomTarget == target,
-          demand.target == target
+    guard !(await audio.currentSnapshot().isSafetyPaused),
+          await audio.decodedRemoteAudioObserved() == .reconstructRTCSession,
+          // Decoded audio reports again while someone speaks, which is the next check.
+          await claimAudioReconstruction(room: eventRoom, target: target)
     else { return }
 
     reconstructForRemoteAudioFailure(
@@ -2124,8 +2327,10 @@ actor GridRTCEngine {
   }
 }
 
-private enum GridRTCInitialConnectError: LocalizedError {
+private enum GridRTCInitialConnectError: LocalizedError, PrivacySafeErrorCategoryProviding {
   case timedOut(milliseconds: Int)
+
+  var privacySafeErrorCategory: String { "grid_rtc:initial_connect_timeout" }
 
   var errorDescription: String? {
     switch self {
@@ -2148,8 +2353,14 @@ private struct GridScreenShareRepublishExpectation {
   var sawPublicationGap = false
 }
 
-private enum GridRTCProviderOperationError: LocalizedError {
+private enum GridRTCProviderOperationError: LocalizedError, PrivacySafeErrorCategoryProviding {
   case timedOut(operation: GridRTCProviderOperation, milliseconds: Int)
+
+  var privacySafeErrorCategory: String {
+    switch self {
+    case let .timedOut(operation, _): "grid_rtc:\(operation.rawValue)_timeout"
+    }
+  }
 
   var errorDescription: String? {
     switch self {
@@ -2191,10 +2402,27 @@ private enum GridRTCLocalQuiescenceError: LocalizedError {
   }
 }
 
-private enum GridRTCLocalAudioFlowError: Error {
+private enum GridRTCLocalAudioFlowError: Error, PrivacySafeErrorCategoryProviding {
   case missing
+
+  var privacySafeErrorCategory: String { "grid_rtc:microphone_silent" }
 }
 
-private enum GridRTCRemoteAudioFlowError: Error {
+private enum GridRTCRemoteAudioFlowError: Error, PrivacySafeErrorCategoryProviding {
   case missing
+
+  var privacySafeErrorCategory: String { "grid_rtc:incoming_audio_silent" }
+}
+
+/// A one-shot latch for racing a provider call against a deadline.
+final class GridRTCOnce: Sendable {
+  private let settled = Mutex(false)
+
+  func claim() -> Bool {
+    settled.withLock { settled in
+      guard !settled else { return false }
+      settled = true
+      return true
+    }
+  }
 }

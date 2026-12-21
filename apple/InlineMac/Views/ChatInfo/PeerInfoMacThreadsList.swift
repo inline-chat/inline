@@ -28,10 +28,10 @@ struct PeerInfoMacThreadsList: View {
 
   private func row(_ item: PeerInfoThreadsModel.Item) -> some View {
     PeerInfoActionRowButton(
-      title: item.chat.humanReadableTitle ?? "Untitled",
+      title: item.chat.humanReadableTitle ?? String(localized: "Untitled"),
       detail: detail(item),
       kind: .navigation,
-      help: "Open this thread",
+      help: String(localized: "Open this thread"),
       action: { dependencies?.requestOpenChat(peer: item.peer) },
       leading: { ChatIcon(peer: .chat(item.chat), size: 28) },
       trailing: {
@@ -81,12 +81,12 @@ struct PeerInfoMacThreadsList: View {
     case .failed:
       PeerInfoEmptyState(
         systemImage: "exclamationmark.triangle",
-        message: "Couldn’t load threads.",
-        actionTitle: "Try Again",
+        message: String(localized: "Couldn’t load threads."),
+        actionTitle: String(localized: "Try Again"),
         action: model.retry
       )
     case .unsupported where model.items.isEmpty:
-      PeerInfoEmptyState(systemImage: "bubble.left.and.bubble.right", message: "Shared threads need a newer server.")
+      PeerInfoEmptyState(systemImage: "bubble.left.and.bubble.right", message: String(localized: "Shared threads need a newer server."))
     case .loaded where model.items.isEmpty:
       PeerInfoEmptyState(systemImage: "bubble.left.and.bubble.right", message: emptyMessage)
     default:

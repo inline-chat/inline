@@ -216,19 +216,6 @@ export async function disconnectConnector(
   return {}
 }
 
-export async function disconnectSpaceConnectorCredentials(
-  provider: ConnectorOAuthProvider,
-  input: { userId: number; spaceId: number },
-): Promise<void> {
-  await disconnectConnectorCredentials(provider, {
-    type: "space",
-    userId: input.userId,
-    spaceId: input.spaceId,
-  }, {
-    revokeConnection: revokeConnectorConnection,
-  })
-}
-
 async function disconnectConnectorCredentials(
   provider: ConnectorOAuthProvider,
   scope: ConnectorScopeIdentity,

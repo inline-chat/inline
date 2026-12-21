@@ -90,10 +90,10 @@ jobs:
         working-directory: cli
         run: cargo build --locked --target "${{ matrix.target }}"
 
-      # Alpha releases add the Muse bridge (scripts/release-cli.ts).
-      - name: Check Linux musl with alpha features
+      # Muse and Grok Bot are default features; keep the build without them working.
+      - name: Check Linux musl without optional bridges
         working-directory: cli
-        run: cargo check --locked --target "${{ matrix.target }}" --features muse
+        run: cargo check --locked --target "${{ matrix.target }}" --no-default-features
 
       - name: Smoke static Linux CLI
         run: |

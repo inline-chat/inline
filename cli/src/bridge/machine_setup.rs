@@ -72,7 +72,7 @@ pub(crate) async fn setup_machine(
     folder: Option<PathBuf>,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let human = !json;
     // One account check up front: a network or sign-in failure is the same for
     // every agent, so it stops setup instead of being repeated per agent.
@@ -186,7 +186,7 @@ pub(crate) async fn setup_machine(
                 // Nothing changed: leave running sessions alone. Start still
                 // asks parked agents to retry now, without a restart.
                 service::start_service(&loaded.paths, &loaded.account, &loaded.secrets).await?;
-                Ok::<_, Box<dyn std::error::Error>>("running")
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>("running")
             } else {
                 if human {
                     println!("Starting the background bridge...");

@@ -190,6 +190,11 @@ public final class PlatformPhotoView: PlatformView {
     }
   }
 
+  /// Set where the view appears with its content (a message bubble opening with its chat), not where it scrolls in
+  /// fast: a downloaded file and the blurred thumbnail are decoded on the main thread while `FirstFrameRenderBudget`
+  /// has time, so the first frame shows them instead of a placeholder that a later frame swaps out.
+  public var decodesForFirstFrame = false
+
   private let tinyThumbnailBackgroundView = InlineTinyThumbnailBackgroundView()
   private let imageView = ImageContainerView()
   private let placeholderView = ShimmerPlaceholderView()
@@ -345,7 +350,10 @@ public final class PlatformPhotoView: PlatformView {
   }
 
   private func updateTinyThumbnailBackground() {
-    tinyThumbnailBackgroundView.setPhoto(showsTinyThumbnailBackground ? pendingPhotoInfo : nil)
+    tinyThumbnailBackgroundView.setPhoto(
+      showsTinyThumbnailBackground ? pendingPhotoInfo : nil,
+      renderNow: decodesForFirstFrame
+    )
   }
 
   private func updateImageIfNeeded() {
@@ -501,6 +509,30 @@ public final class PlatformPhotoView: PlatformView {
     loadKey: String,
     generation: Int
   ) {
+    let processor = DownsamplingImageProcessor(size: targetSize)
+    let provider = LocalFileImageDataProvider(fileURL: url)
+
+    // Decoded as Kingfisher would, and kept in its memory cache under the same key for the next view.
+    if decodesForFirstFrame, !imageView.hasImage,
+       KingfisherManager.shared.cache.imageCachedType(
+         forKey: provider.cacheKey, processorIdentifier: processor.identifier
+       ) != .memory,
+       let image = FirstFrameRenderBudget.run({ Self.decodeNow(url, targetSize: targetSize, scale: scale) })
+    {
+      KingfisherManager.shared.cache.store(
+        image, forKey: provider.cacheKey, processorIdentifier: processor.identifier, toDisk: false
+      )
+      cancelCurrentTask()
+      clearLoadingState()
+      failedLoadURLs.remove(url)
+      currentLocalUrl = url
+      currentLoadedSize = image.size
+      currentLoadedScale = scale
+      setImage(image, loadedFromMemory: true)
+      hidePlaceholder()
+      return
+    }
+
     currentLoadingKey = loadKey
     currentLoadingGeneration = generation
     currentLoadingUrl = url
@@ -509,12 +541,10 @@ public final class PlatformPhotoView: PlatformView {
 
     // TODO: Show photos faster without blocking the main thread by using small server-generated thumbnails.
     let options: KingfisherOptionsInfo = [
-      .processor(DownsamplingImageProcessor(size: targetSize)),
+      .processor(processor),
       .scaleFactor(scale),
       .cacheMemoryOnly,
     ]
-
-    let provider = LocalFileImageDataProvider(fileURL: url)
 
     let task = KingfisherManager.shared.retrieveImage(
       with: .provider(provider),
@@ -560,6 +590,11 @@ public final class PlatformPhotoView: PlatformView {
     } else {
       task?.cancel()
     }
+  }
+
+  private static func decodeNow(_ url: URL, targetSize: CGSize, scale: CGFloat) -> PlatformImage? {
+    guard let data = try? Data(contentsOf: url) else { return nil }
+    return KingfisherWrapper<KFCrossPlatformImage>.downsampledImage(data: data, to: targetSize, scale: scale)
   }
 
   private func setImage(_ image: PlatformImage?, loadedFromMemory: Bool = false) {

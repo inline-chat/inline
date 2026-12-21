@@ -9,6 +9,11 @@
  * its own directory so one account's failure cannot reach another's files, and
  * do not cache a failure, so the next attempt can succeed once the handles
  * are released.
+ *
+ * A first installation cut short (a reload, a closed tab) leaves a pool with
+ * fewer files than asked for, and SQLite only fills an empty one. With a
+ * single file the replica has no room for its journal and can never open, so
+ * every installation here is filled up.
  */
 
 import { InlineSqliteUnavailableError } from "./errors"
@@ -23,6 +28,12 @@ export type SahPoolInstallOptions = {
   forceReinitIfPreviouslyFailed: true
 }
 
+/** What the registry needs of SQLite's pool. */
+export type SahPool = {
+  /** Adds files until the pool has at least `min`; resolves to how many it has. */
+  reserveMinimumCapacity(min: number): Promise<number>
+}
+
 export type SahPoolInstaller<Pool> = (options: SahPoolInstallOptions) => Promise<Pool>
 
 export type SahPoolLocation = {
@@ -34,7 +45,7 @@ export type SahPoolLocation = {
   namespace?: string
 }
 
-export type SahPoolRegistryOptions<Pool> = {
+export type SahPoolRegistryOptions<Pool extends SahPool> = {
   install: SahPoolInstaller<Pool>
   sleep?: (ms: number) => Promise<void>
   /**
@@ -92,7 +103,7 @@ const defaultSleep = (ms: number) =>
     setTimeout(resolve, ms)
   })
 
-export class SahPoolRegistry<Pool> {
+export class SahPoolRegistry<Pool extends SahPool> {
   private readonly pools = new Map<string, Promise<Pool>>()
   private readonly install: SahPoolInstaller<Pool>
   private readonly sleep: (ms: number) => Promise<void>
@@ -133,13 +144,15 @@ export class SahPoolRegistry<Pool> {
     let attempt = 0
     for (;;) {
       try {
-        return await this.install({
+        const pool = await this.install({
           name: names.name,
           directory: names.directory,
           initialCapacity: this.initialCapacity,
           preserveOnInitFailure: true,
           forceReinitIfPreviouslyFailed: true,
         })
+        await pool.reserveMinimumCapacity(this.initialCapacity)
+        return pool
       } catch (cause) {
         if (cause instanceof InlineSqliteUnavailableError) throw cause
         if (isStoragePermissionDenied(cause)) {

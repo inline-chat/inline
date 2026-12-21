@@ -26,7 +26,9 @@ final class DockMenu: NSObject {
       addAction(title: menuTitle(chat.title), to: menu, perform: chat.open)
     }
     menu.addItem(.separator())
-    let clearTitle = totalCount == 1 ? "Mark Chat as Read" : "Mark All \(totalCount) Chats as Read"
+    let clearTitle = totalCount == 1
+      ? String(localized: "Mark Chat as Read")
+      : String(localized: "Mark All \(totalCount) Chats as Read")
     addAction(title: clearTitle, to: menu, perform: markAllRead)
     return menu
   }
@@ -57,7 +59,7 @@ final class DockMenu: NSObject {
 
   private func menuTitle(_ title: String) -> String {
     let singleLine = title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-    guard !singleLine.isEmpty else { return "Chat" }
+    guard !singleLine.isEmpty else { return String(localized: "Chat") }
     return singleLine.count > 60 ? String(singleLine.prefix(59)) + "…" : singleLine
   }
 

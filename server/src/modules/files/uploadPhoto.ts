@@ -7,6 +7,7 @@ import { FileTypes, type UploadFileResult } from "@in/server/modules/files/types
 import { filePartHashes, files, photos, photoSizes } from "@in/server/db/schema"
 import { db } from "@in/server/db"
 import { encryptBinary } from "@in/server/modules/encryption/encryption"
+import { isPhotoTransparent } from "@in/server/modules/files/photoTransparency"
 import { generateStrippedThumbnail } from "@in/server/modules/files/strippedThumbnail"
 import {
   createFileObjectIdentity,
@@ -68,15 +69,21 @@ export async function uploadPhoto(
     )
     const { fileUniqueId } = prepared
 
-    const strippedThumbnail = await generateStrippedThumbnail(normalized.file).catch((error) => {
-      log.warn("Failed to generate stripped thumbnail", {
-        error,
-        fileUniqueId,
-        userId: context.userId,
-        fileName: normalized.file.name,
-      })
-      return null
-    })
+    const [strippedThumbnail, transparent] = await Promise.all([
+      generateStrippedThumbnail(normalized.file).catch((error) => {
+        log.warn("Failed to generate stripped thumbnail", {
+          error,
+          fileUniqueId,
+          userId: context.userId,
+          fileName: normalized.file.name,
+        })
+        return null
+      }),
+      normalized.file.arrayBuffer().then((bytes) => isPhotoTransparent(new Uint8Array(bytes))).catch((error) => {
+        log.warn("Failed to read photo transparency", { error, fileUniqueId, userId: context.userId })
+        return null
+      }),
+    ])
 
     const encryptedStrippedThumbnail = strippedThumbnail ? encryptBinary(strippedThumbnail.bytes) : null
 
@@ -96,6 +103,7 @@ export async function uploadPhoto(
           format,
           width: normalized.metadata.width,
           height: normalized.metadata.height,
+          transparent,
           stripped: encryptedStrippedThumbnail?.encrypted ?? null,
           strippedIv: encryptedStrippedThumbnail?.iv ?? null,
           strippedTag: encryptedStrippedThumbnail?.authTag ?? null,

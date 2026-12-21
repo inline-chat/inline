@@ -50,9 +50,11 @@ enum ChatDestinationCatalogSnapshotQuery {
   /// `tracking { }` would refetch the whole catalog on the writer, inside every commit (about 1 s per write on a
   /// 1,280-chat phone). `Document` titles an untitled reply thread whose anchor message is a document.
   /// `ObservedRegionTests` checks it covers what the fetch reads.
+  /// Users only through the columns `ChatDestinationUserQuery` reads, so presence (`online`, `lastOnline`, written
+  /// for one user at a time on every presence update) doesn't wake the catalog.
   static let observedRegion: [any DatabaseRegionConvertible] = wholeTables(
-    Dialog.self, DialogCatalogExclusion.self, Chat.self, User.self, Space.self, Message.self, Document.self
-  )
+    Dialog.self, DialogCatalogExclusion.self, Chat.self, Space.self, Message.self, Document.self
+  ) + [ChatDestinationUserQuery.request()]
 
   static func fetchAll(_ db: Database) throws -> [HomeChatListItemSnapshot] {
     let dialogs = try Dialog
@@ -177,7 +179,7 @@ enum ChatDestinationUserQuery {
       .fetchAll(db)
   }
 
-  private static func request() -> QueryInterfaceRequest<User> {
+  static func request() -> QueryInterfaceRequest<User> {
     // Presence is not presentation state for destination catalogs. Excluding it also keeps
     // historical invalid cache values from poisoning Forward and Command-K projections.
     User

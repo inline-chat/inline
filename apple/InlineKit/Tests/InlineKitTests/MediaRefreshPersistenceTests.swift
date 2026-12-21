@@ -47,6 +47,19 @@ struct MediaRefreshPersistenceTests {
     }
   }
 
+  @Test("a photo keeps whether it is transparent, and a payload that doesn't say leaves it")
+  func photoTransparency() throws {
+    try makeInMemoryDB().write { db in
+      var proto = makePhoto(cdnURL: "https://cdn.example.com/photo.png")
+      #expect(try Photo.updateFromProtocol(db, protoPhoto: proto).transparent == nil)
+      proto.transparent = true
+      try Photo.updateFromProtocol(db, protoPhoto: proto)
+      proto.clearTransparent()
+      try Photo.updateFromProtocol(db, protoPhoto: proto)
+      #expect(try Photo.filter(Photo.Columns.photoId == proto.id).fetchOne(db)?.transparent == true)
+    }
+  }
+
   @Test("detached rich photo download updates the existing local size row")
   func detachedRichPhotoDownloadUsesLocalPhotoIdentity() throws {
     let dbQueue = try makeInMemoryDB()

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { InlineSdkClient } from "@inline-chat/realtime-sdk"
 import { createHttpRpcInvoker, type InlineRpcCallOptions, type InlineRpcInvoker } from "./rpc-invoker"
 import { recordRpc } from "./rpc-accounting"
+import { classifyMcpFailure, RequestLog } from "../observability/request-log"
 import {
   CreateChatInput,
   CreateSubthreadInput,
@@ -383,6 +384,23 @@ const rememberSpaceLabel = (key: string, space: Space, nowMs: number): void => {
 /** Test seam. */
 export const resetSpaceLabelsForTests = (): void => spaceLabels.clear()
 
+/** Times every RPC into the current MCP request's log line. */
+function timedRpcInvoker(rpc: InlineRpcInvoker): InlineRpcInvoker {
+  return {
+    async invoke(method, input, options) {
+      const startedAt = performance.now()
+      try {
+        const result = await rpc.invoke(method, input, options)
+        RequestLog.noteRpc(performance.now() - startedAt)
+        return result
+      } catch (error) {
+        RequestLog.noteRpc(performance.now() - startedAt, classifyMcpFailure(error))
+        throw error
+      }
+    },
+  }
+}
+
 export function createInlineApi(params: {
   baseUrl: string
   token: string
@@ -398,11 +416,11 @@ export function createInlineApi(params: {
 }): InlineApi {
   // Every supported read and write is one stateless HTTP RPC: no realtime
   // socket, so the server does no connection, presence or sync work for it.
-  const rpc = params.rpc ?? createHttpRpcInvoker({
+  const rpc = timedRpcInvoker(params.rpc ?? createHttpRpcInvoker({
     baseUrl: params.baseUrl,
     token: params.token,
     ...(params.oauthGrantId ? { oauthGrantId: params.oauthGrantId } : {}),
-  })
+  }))
   const credentialKey = createHash("sha256").update(params.token).digest("hex").slice(0, 32)
   // close() ends this API's lifetime: an interrupted MCP request must not
   // leave its in-flight RPCs running upstream until their own deadline.

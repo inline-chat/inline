@@ -9,10 +9,10 @@ struct MentionedParticipantsPromptView: View {
 
   private var title: String {
     if items.count == 1, let item = items.first {
-      return "Add \(item.title)?"
+      return String(localized: "Add \(item.title)?")
     }
 
-    return "Add \(items.count) mentions?"
+    return String(localized: "Add \(items.count) mentions?")
   }
 
   var body: some View {

@@ -176,9 +176,9 @@ final class CLIUpdateController {
   }
 
   private func bridgeFailureMessage(_ error: Error) -> String {
-    guard let failure = error as? AgentSetupFailure else { return "Inline CLI couldn’t reach the agent bridge." }
-    if failure.timedOut { return "The agent bridge didn’t respond in time. Check its logs, then retry." }
-    if failure.code == "operation_in_progress" { return "Another CLI operation is running. Retry in a moment." }
+    guard let failure = error as? AgentSetupFailure else { return String(localized: "Inline CLI couldn’t reach the agent bridge.") }
+    if failure.timedOut { return String(localized: "The agent bridge didn’t respond in time. Check its logs, then retry.") }
+    if failure.code == "operation_in_progress" { return String(localized: "Another CLI operation is running. Retry in a moment.") }
     return failure.message
   }
 

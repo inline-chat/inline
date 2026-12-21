@@ -11,6 +11,11 @@ export const UPLOAD_BLOCK_BUFFER_IDLE_MS = 10 * 60_000
  * this keeps one sender (blocks it never completes) from filling the buffer for everyone.
  */
 export const UPLOAD_BLOCK_BUFFER_MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+/**
+ * Bytes the uploads of one session may hold together, so one client (many uploads, blocks never
+ * completed) cannot fill the buffer for every other sender on this process.
+ */
+export const UPLOAD_BLOCK_BUFFER_MAX_SESSION_BYTES = 96 * 1024 * 1024
 const SWEEP_INTERVAL_MS = 60_000
 
 export type HeldPart = {
@@ -26,10 +31,13 @@ type HeldUpload = {
   bytes: number
   touchedAt: number
   end?: StreamEnd
+  /** The session whose bytes these count against, when the caller named one. */
+  session?: number
 }
 
 export class UploadBlockBuffer {
   readonly #uploads = new Map<number, HeldUpload>()
+  readonly #sessionBytes = new Map<number, number>()
   #bytes = 0
   #lastSweepAt: number
 
@@ -38,6 +46,7 @@ export class UploadBlockBuffer {
     private readonly idleMs = UPLOAD_BLOCK_BUFFER_IDLE_MS,
     private readonly now: () => number = Date.now,
     private readonly maxUploadBytes = UPLOAD_BLOCK_BUFFER_MAX_UPLOAD_BYTES,
+    private readonly maxSessionBytes = UPLOAD_BLOCK_BUFFER_MAX_SESSION_BYTES,
   ) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError("Invalid upload block buffer capacity")
     this.#lastSweepAt = now()
@@ -47,8 +56,20 @@ export class UploadBlockBuffer {
     return this.#bytes
   }
 
-  /** Retains `bytes` without copying; callers must not mutate them afterwards. */
-  hold(uploadDbId: number, partIndex: number, part: HeldPart): "held" | "present" | "full" {
+  /** Bytes the uploads of `session` hold here. */
+  sessionBytes(session: number): number {
+    return this.#sessionBytes.get(session) ?? 0
+  }
+
+  /**
+   * Retains `bytes` without copying; callers must not mutate them afterwards. `session` counts the
+   * bytes against that session's share; an upload keeps the session it was first held under.
+   * `completesBlock` (the block is written and released right after) counts the bytes without
+   * checking the share.
+   */
+  hold(
+    uploadDbId: number, partIndex: number, part: HeldPart, session?: number, completesBlock = false,
+  ): "held" | "present" | "full" {
     const now = this.now()
     if (now - this.#lastSweepAt >= SWEEP_INTERVAL_MS) this.sweep(now)
     let upload = this.#uploads.get(uploadDbId)
@@ -56,16 +77,18 @@ export class UploadBlockBuffer {
       upload.touchedAt = now
       return "present"
     }
-    if (this.#bytes + part.bytes.byteLength > this.maxBytes ||
-        (upload?.bytes ?? 0) + part.bytes.byteLength > this.maxUploadBytes) return "full"
+    const length = part.bytes.byteLength
+    const owner = upload ? upload.session : session
+    if (this.#bytes + length > this.maxBytes ||
+        (upload?.bytes ?? 0) + length > this.maxUploadBytes ||
+        (!completesBlock && owner !== undefined && this.sessionBytes(owner) + length > this.maxSessionBytes)) return "full"
     if (!upload) {
-      upload = { parts: new Map(), bytes: 0, touchedAt: now }
+      upload = { parts: new Map(), bytes: 0, touchedAt: now, session }
       this.#uploads.set(uploadDbId, upload)
     }
     upload.parts.set(partIndex, part)
-    upload.bytes += part.bytes.byteLength
     upload.touchedAt = now
-    this.#bytes += part.bytes.byteLength
+    this.#count(upload, length)
     return "held"
   }
 
@@ -110,8 +133,7 @@ export class UploadBlockBuffer {
       const part = upload.parts.get(index)
       if (!part) continue
       upload.parts.delete(index)
-      upload.bytes -= part.bytes.byteLength
-      this.#bytes -= part.bytes.byteLength
+      this.#count(upload, -part.bytes.byteLength)
     }
     // The stream end outlives its part until the finish has named the size.
     if (upload.parts.size === 0 && !upload.end) this.#uploads.delete(uploadDbId)
@@ -129,7 +151,16 @@ export class UploadBlockBuffer {
     const upload = this.#uploads.get(uploadDbId)
     if (!upload) return
     this.#uploads.delete(uploadDbId)
-    this.#bytes -= upload.bytes
+    this.#count(upload, -upload.bytes)
+  }
+
+  #count(upload: HeldUpload, delta: number): void {
+    upload.bytes += delta
+    this.#bytes += delta
+    if (upload.session === undefined) return
+    const bytes = (this.#sessionBytes.get(upload.session) ?? 0) + delta
+    if (bytes > 0) this.#sessionBytes.set(upload.session, bytes)
+    else this.#sessionBytes.delete(upload.session)
   }
 
   sweep(now = this.now()): void {

@@ -127,6 +127,10 @@ private struct InlineSceneRoot: View {
         guard scenePhase == .active else { return }
         ToastManager.shared.showToast(notice.message, type: notice.isError ? .error : .info)
       }
+      .onReceive(NotificationCenter.default.publisher(for: ReplyThreadRedirect.notification)) { notification in
+        guard let redirect = notification.object as? ReplyThreadRedirect else { return }
+        router.redirectThread(redirect)
+      }
       .onChange(of: auth.isLoggedIn) { _, isLoggedIn in
         // Signing in while the app is open: start tracking bot access right away.
         if isLoggedIn { AgentGrantStore.shared.start() }

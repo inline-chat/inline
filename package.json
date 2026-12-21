@@ -43,6 +43,7 @@
     "matrix-inline:e2e": "bun run scripts/matrix-inline-e2e.ts",
     "lint:apple": "bash scripts/apple/swiftlint.sh",
     "check": "bun scripts/check/index.ts",
+    "l10n": "bun scripts/l10n/index.ts",
     "check:apple": "bash scripts/apple/check-source-contracts.sh && bash scripts/apple/swiftlint.sh --quiet --reporter summary",
     "db:migrate": "cd server && bun run db:migrate",
     "db:dangerously-reset-db": "cd server && bun run db:dangerously-reset-db",
@@ -87,5 +88,8 @@
   "dependencies": {
     "zustand": "^5.0.9"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "patchedDependencies": {
+    "postgres@3.4.7": "server/patches/postgres@3.4.7.patch"
+  }
 }

@@ -25,6 +25,13 @@ Helper scripts and contract tests for `.github/workflows`.
 - Rust workspace (format, all targets, tests, Clippy): `Rust workspace all targets` in CI.
 - CLI Build: AMD64/ARM64 musl executables, installer checks, native ARM64 CLI tests.
 - Server Tests owns the TypeScript protocol drift check.
+- Server Tests runs lint, typecheck, contracts and the Effect lanes in one job and the Bun
+  suite in three shards split by `server/scripts/test-timings.json`. `Server Typecheck,
+  Lint, and Tests` passes only when all of them pass and the combined reports run every
+  file exactly once. Refresh the record from a main run's `server-test-results` artifact
+  with `bun server/scripts/update-test-timings.ts <dir>` when shard times drift apart.
+- Pull requests that change no server input skip every Server Tests job
+  (`select-server` in `validation-gates.mjs`); main and manual runs always run them.
 - Server deploys wait (`require_green` in `server-deploy.yml`) only on the jobs listed in
   `require-green.ts`: the three Server Tests jobs plus CI's `Shared TypeScript packages`
   and `Packed adapters with local Inline server`. Renaming one of those jobs breaks the

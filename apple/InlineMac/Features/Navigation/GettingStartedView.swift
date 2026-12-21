@@ -23,12 +23,12 @@ enum GettingStartedAction: String, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
-    case .setUpAgent: "Set up your agent"
-    case .inviteFriend: "Invite your team"
-    case .createSpace: "Create a space"
-    case .installTools: "CLI, MCP, and skills"
-    case .messageFounder: "Message Mo"
-    case .joinCommunity: "Join the community"
+    case .setUpAgent: String(localized: "Set up your agent")
+    case .inviteFriend: String(localized: "Invite your team")
+    case .createSpace: String(localized: "Create a space")
+    case .installTools: String(localized: "CLI, MCP, and skills")
+    case .messageFounder: String(localized: "Message Mo")
+    case .joinCommunity: String(localized: "Join the community")
     }
   }
 

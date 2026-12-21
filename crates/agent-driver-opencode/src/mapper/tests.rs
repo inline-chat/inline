@@ -1866,6 +1866,51 @@ fn a_stopped_sub_agent_woken_again_is_handed_back_unless_given_new_work() {
 }
 
 #[test]
+fn a_compaction_next_to_a_stopped_childs_report_is_not_a_stop_wake() {
+    for kind in ["compaction", "move"] {
+        let mut mapper = mapper();
+        stopped_child(&mut mapper);
+        mapper.apply(&report(1, "msg_report", "cancelled"));
+        // `/compact` (or a session move) after Stop: OpenCode runs it as work
+        // of its own, so Inline must not interrupt it.
+        mapper.apply(&durable(
+            2,
+            "session.inbox.enqueued",
+            json!({"inboxID": "msg_structural", "item": {"type": kind, "delivery": "steer"}}),
+        ));
+        mapper.apply(&durable(3, "session.execution.started", json!({})));
+        assert!(mapper.take_stop_wakes().is_empty(), "{kind}");
+    }
+}
+
+#[test]
+fn a_person_prompting_a_stopped_sub_agent_directly_gives_it_new_work() {
+    let mut mapper = mapper();
+    stopped_child(&mut mapper);
+    // Someone opens the sub-agent in the OpenCode TUI and prompts it.
+    mapper.apply(&child_event(
+        2,
+        "session.inbox.enqueued",
+        json!({"inboxID": "msg_direct", "item": {"type": "user", "delivery": "steer",
+            "payload": {"text": "keep going"}}}),
+    ));
+    assert!(!mapper.was_stopped("ses_child"));
+    mapper.apply(&child_event(3, "session.execution.started", json!({})));
+    assert!(mapper.take_stop_wakes().is_empty());
+
+    // Synthetic context alone (its own shell's notice) does not.
+    let mut mapper = self::mapper();
+    stopped_child(&mut mapper);
+    mapper.apply(&child_event(
+        2,
+        "session.inbox.enqueued",
+        json!({"inboxID": "msg_notice", "item": {"type": "synthetic", "delivery": "steer",
+            "payload": {"text": "shell ended"}}}),
+    ));
+    assert!(mapper.was_stopped("ses_child"));
+}
+
+#[test]
 fn a_shell_stopped_without_a_notice_ends_its_child() {
     let mut mapper = mapper();
     backgrounded(&mut mapper, "sh_1");

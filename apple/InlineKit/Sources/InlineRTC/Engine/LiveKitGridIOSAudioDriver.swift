@@ -4,6 +4,7 @@ import Atomics
 import Foundation
 import InlineAudioPlayback
 import LiveKit
+import Logger
 
 /// iOS uses the SDK AudioEngine ADM and its supported session observer chain.
 /// Capture availability is a physical fence: retired room callbacks cannot
@@ -21,6 +22,11 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
   private var prepared = false
   private var safetyPaused = false
   private var interruptionActive = false
+  /// The newest interruption notice handled so far. Each notice crosses into this actor on its own,
+  /// so an old "began" can arrive after the "ended" that answers it.
+  private var lastInterruptionNotice: UInt64 = 0
+  private nonisolated let interruptionNotices = ManagedAtomic<UInt64>(0)
+  private var interruptionRevision: UInt64 = 0
   private var requiresExplicitOutputResume = false
   private var requiresProcessRestart = false
   private var mediaDemandActive = false
@@ -34,6 +40,7 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
   private let bootstrapError: String?
   private let backend: any IOSGridAudioBackend
   private let hasNativeEngine: Bool
+  private let log = Log.scoped("LiveKitGridAudioDriver")
 
   init() {
     backend = LiveKitIOSGridAudioBackend()
@@ -45,7 +52,7 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
     } catch {
       bootstrapError = error.localizedDescription
     }
-    let stream = AsyncStream.makeStream(of: GridAudioDriverEvent.self, bufferingPolicy: .bufferingNewest(16))
+    let stream = AsyncStream.makeStream(of: GridAudioDriverEvent.self)
     events = stream.stream
     continuation = stream.continuation
   }
@@ -57,7 +64,7 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
     hasNativeEngine = false
     bootstrapError = nil
     configured = true
-    let stream = AsyncStream.makeStream(of: GridAudioDriverEvent.self, bufferingPolicy: .bufferingNewest(16))
+    let stream = AsyncStream.makeStream(of: GridAudioDriverEvent.self)
     events = stream.stream
     continuation = stream.continuation
   }
@@ -99,6 +106,7 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
 
   func setMediaDemandActive(_ active: Bool, epoch: UInt64) async throws {
     guard epoch >= mediaDemandEpoch else { return }
+    let startsNewCall = active && !mediaDemandActive
     if mediaDemandActive != active || epoch != mediaDemandEpoch {
       lifecycleEpoch &+= 1
       mediaDemandEpoch = epoch
@@ -112,12 +120,26 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
     do {
       try await backend.setGridDemandActive(active, epoch: epoch)
     } catch {
+      if active, !startsNewCall, epoch == mediaDemandEpoch, safetyPaused, !requiresProcessRestart {
+        // A phone call can refuse the session until it ends. The call it paused stays paused, so it
+        // is still there to resume.
+        return
+      }
       if active, epoch == mediaDemandEpoch {
         mediaDemandActive = false
         lifecycleEpoch &+= 1
         try? backend.setEngineAvailability(.none)
       }
       throw error
+    }
+    if startsNewCall, epoch == mediaDemandEpoch, mediaDemandActive, safetyPaused, !requiresProcessRestart {
+      // Joining is as explicit as Resume, and the system just activated our session, so neither an
+      // unplugged headset nor an interruption from the last call still applies.
+      interruptionActive = false
+      safetyPaused = false
+      requiresExplicitOutputResume = false
+      try backend.setEngineAvailability(Self.listenOnlyAvailability)
+      continuation.yield(.listeningResumed)
     }
   }
 
@@ -192,8 +214,13 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
   }
 
   func recoverPreparedAudio(preserving _: AudioInputRouteTarget?) async throws {
-    guard prepared, mediaDemandActive, !safetyPaused, !interruptionActive else { return }
-    try await setPrepared(false)
+    guard mediaDemandActive, !safetyPaused, !interruptionActive else { return }
+    // The engine only recovers while the call wants capture. A recovery cut
+    // short by a call change leaves this driver unprepared, and the engine
+    // has no other way to bring it back, so recovery prepares either way.
+    if prepared {
+      try await setPrepared(false)
+    }
     let epoch = lifecycleEpoch
     guard mediaDemandActive, !safetyPaused, !interruptionActive else { return }
     try await setPrepared(true)
@@ -203,8 +230,18 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
   func resumeListeningAfterSafetyPause() async throws {
     guard mediaDemandActive, safetyPaused else { return }
     guard !requiresProcessRestart else { throw InlineAudioSessionError.quarantined }
-    guard !interruptionActive else { throw IOSGridAudioError.interrupted }
-    try await resumeListening()
+    guard interruptionActive else { return try await resumeListening() }
+    // iOS does not promise to say when an interruption is over. Ask it for the session instead:
+    // it refuses while a phone call still has the audio.
+    interruptionActive = false
+    let revision = interruptionRevision
+    do {
+      try await resumeListening()
+    } catch {
+      // Unless iOS said meanwhile that it is over, which is newer than this refusal.
+      if safetyPaused, revision == interruptionRevision { interruptionActive = true }
+      throw IOSGridAudioError.interrupted
+    }
   }
 
   func isAudioEngineRunning() async -> Bool { AudioManager.shared.isEngineRunning }
@@ -287,23 +324,27 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
     if #available(iOS 27.0, *) {
       systemObservers.tokens.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: nil) { [weak self] notification in
         guard let context = notification.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext,
-              context.source == .system else { return }
-        Task { await self?.interruptionBegan() }
+              context.source == .system, let self else { return }
+        let notice = nextInterruptionNotice()
+        Task { await self.interruptionBegan(notice: notice) }
       })
       systemObservers.tokens.append(center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification, object: nil, queue: nil) { [weak self] notification in
-        guard let context = notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext else { return }
+        guard let context = notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext,
+              let self else { return }
         let shouldResume = context.recommendation == .shouldResume
-        Task { await self?.interruptionEnded(shouldResume: shouldResume) }
+        let notice = nextInterruptionNotice()
+        Task { await self.interruptionEnded(shouldResume: shouldResume, notice: notice) }
       })
     } else {
       systemObservers.tokens.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] notification in
         guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+              let type = AVAudioSession.InterruptionType(rawValue: rawType), let self else { return }
         let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
         let shouldResume = AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
+        let notice = nextInterruptionNotice()
         Task {
-          if type == .began { await self?.interruptionBegan() }
-          else if type == .ended { await self?.interruptionEnded(shouldResume: shouldResume) }
+          if type == .began { await self.interruptionBegan(notice: notice) }
+          else if type == .ended { await self.interruptionEnded(shouldResume: shouldResume, notice: notice) }
         }
       })
     }
@@ -312,7 +353,12 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
     })
   }
 
-  func interruptionBegan() async {
+  nonisolated func nextInterruptionNotice() -> UInt64 {
+    interruptionNotices.wrappingIncrementThenLoad(ordering: .relaxed)
+  }
+
+  func interruptionBegan(notice: UInt64? = nil) async {
+    guard acceptInterruptionNotice(notice) else { return }
     interruptionActive = true
     await pauseForSafety(requiresExplicitOutputResume: false)
   }
@@ -324,10 +370,30 @@ actor LiveKitGridIOSAudioDriver: GridAudioDriver {
     await pauseForSafety(requiresExplicitOutputResume: true, quarantiningReset: true)
   }
 
-  func interruptionEnded(shouldResume: Bool) async {
+  func interruptionEnded(shouldResume: Bool, notice: UInt64? = nil) async {
+    guard acceptInterruptionNotice(notice) else { return }
     interruptionActive = false
-    guard shouldResume, !requiresExplicitOutputResume, mediaDemandActive, safetyPaused else { return }
-    try? await resumeListening()
+    // The phone app can hold the session a moment longer than it says.
+    for delay in [0, 300, 1_000, 2_500] {
+      if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+      guard shouldResume, !requiresExplicitOutputResume, !interruptionActive,
+            mediaDemandActive, safetyPaused
+      else { return }
+      do {
+        return try await resumeListening()
+      } catch {
+        log.warning("GRID_ENGINE phase=ios_audio_resume_after_interruption_failed error=\(error)")
+      }
+    }
+  }
+
+  private func acceptInterruptionNotice(_ notice: UInt64?) -> Bool {
+    if let notice {
+      guard notice > lastInterruptionNotice else { return false }
+      lastInterruptionNotice = notice
+    }
+    interruptionRevision &+= 1
+    return true
   }
 
   private func resumeListening() async throws {
@@ -500,7 +566,7 @@ private final class IOSGridAudioCallbackProbe: NSObject, AudioRenderer, @uncheck
   }
 }
 
-private enum IOSGridAudioError: LocalizedError {
+private enum IOSGridAudioError: LocalizedError, GridAudioInterruption, PrivacySafeErrorCategoryProviding {
   case bootstrap(String)
   case notConfigured
   case explicitRoute
@@ -515,6 +581,24 @@ private enum IOSGridAudioError: LocalizedError {
     case .superseded: "Audio preparation was superseded by a safety or call change."
     case .safetyPaused: "Resume audio before unmuting."
     case .interrupted: "Audio is interrupted. Try again when the interruption ends."
+    }
+  }
+
+  var isExpectedInterruption: Bool {
+    switch self {
+    case .superseded, .safetyPaused, .interrupted: true
+    case .bootstrap, .notConfigured, .explicitRoute: false
+    }
+  }
+
+  var privacySafeErrorCategory: String {
+    switch self {
+    case .bootstrap: "grid_audio:bootstrap"
+    case .notConfigured: "grid_audio:not_configured"
+    case .explicitRoute: "grid_audio:explicit_route"
+    case .superseded: "grid_audio:superseded"
+    case .safetyPaused: "grid_audio:safety_paused"
+    case .interrupted: "grid_audio:interrupted"
     }
   }
 }

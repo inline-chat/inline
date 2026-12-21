@@ -250,11 +250,11 @@ final class ServiceMessageViewAppKit: NSView, MessageTableRenderableView, NSMenu
   private func makeContextMenu() -> NSMenu {
     let menu = NSMenu()
     if fullMessage.message.isGridTranscript {
-      let copyItem = NSMenuItem(title: "Copy", action: #selector(copyTranscript), keyEquivalent: "")
+      let copyItem = NSMenuItem(title: String(localized: "Copy"), action: #selector(copyTranscript), keyEquivalent: "")
       copyItem.target = self
       menu.addItem(copyItem)
     }
-    let deleteItem = NSMenuItem(title: "Delete", action: #selector(deleteMessage), keyEquivalent: "delete")
+    let deleteItem = NSMenuItem(title: String(localized: "Delete"), action: #selector(deleteMessage), keyEquivalent: "delete")
     deleteItem.target = self
     deleteItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete")
     menu.addItem(deleteItem)

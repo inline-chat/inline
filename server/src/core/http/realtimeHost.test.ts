@@ -105,6 +105,39 @@ describe("raw Bun realtime transport", () => {
     await transport.shutdown()
   })
 
+  it("lets admitted frames finish before closing sockets on shutdown", async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const events: string[] = []
+    const transport = makeCoreRealtimeTransport(makeContext({ open: (peer) => Effect.succeed({
+      connectionId: peer.id, isAuthenticated: () => true,
+      close: Effect.sync(() => { events.push("session.close") }),
+      handle: () => Effect.promise(async () => {
+        events.push("handle.start")
+        await pending
+        events.push("handle.reply")
+      }),
+    }) }))
+    const data = upgrade(transport, new Request("http://inline.test/realtime"))
+    const socket = { data, close: () => { events.push("socket.close") }, sendBinary: () => 1 } as unknown as ServerWebSocket<RealtimeWebSocketData>
+    await transport.websocket.open?.(socket)
+    await data.connection
+    const frame = Buffer.from(ClientMessage.toBinary({ id: 1n, seq: 1, body: { oneofKind: "ping", ping: { nonce: 1n } } }))
+    const received = transport.websocket.message(socket, frame)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(events).toEqual(["handle.start"])
+
+    transport.beginDrain()
+    const shutdown = transport.shutdown()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(events).toEqual(["handle.start"])
+
+    release()
+    await Promise.all([received, shutdown])
+    expect(events.slice(0, 2)).toEqual(["handle.start", "handle.reply"])
+    expect(events).toContain("session.close")
+  })
+
   it("rejects excess upgrades before allocating a protocol session", async () => {
     let upgrades = 0
     const transport = makeCoreRealtimeTransport(makeContext({ open: () => Effect.die("not exercised") }))

@@ -5,7 +5,6 @@ import { handler as createThreadHandler } from "@in/server/methods/createThread"
 import { handler as deleteMessageHandler } from "@in/server/methods/deleteMessage"
 import { handler as getChatHistoryHandler } from "@in/server/methods/getChatHistory"
 import { handler as getDialogsHandler } from "@in/server/methods/getDialogs"
-import { handler as getDraftHandler } from "@in/server/methods/getDraft"
 import { handler as getPrivateChatsHandler } from "@in/server/methods/getPrivateChats"
 import { handler as readMessagesHandler } from "@in/server/methods/readMessages"
 import { handler as sendComposeActionHandler } from "@in/server/methods/sendComposeAction"
@@ -25,7 +24,6 @@ export const V1MessagingOperationsLive = Layer.succeed(
     deleteMessage: (input, context) => deleteMessageHandler({ ...input }, context),
     getChatHistory: (input, context) => getChatHistoryHandler({ ...input }, context),
     getDialogs: (input, context) => getDialogsHandler({ ...input }, context),
-    getDraft: (input, context) => getDraftHandler({ ...input }, context),
     getPrivateChats: (_input, context) => getPrivateChatsHandler({}, context),
     readMessages: (input, context) => readMessagesHandler({ ...input }, context),
     sendComposeAction: (input, context) => sendComposeActionHandler({ ...input }, context),

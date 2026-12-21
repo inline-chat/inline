@@ -6,8 +6,7 @@ import UIKit
 final class MessageTimeView: UIView {
   private let pillView = UIView()
   private let textView = MessageTextView()
-  private let statusView = UIImageView()
-  private var status: MessageSendingStatus?
+  let statusView = MessageDeliveryStatusView()
   private var statusSize: CGSize = .zero
   private var pillPadding: CGSize = .zero
 
@@ -33,58 +32,20 @@ final class MessageTimeView: UIView {
     statusSize: CGSize,
     statusColor: UIColor,
     pillPadding: CGSize?,
-    animated: Bool
+    sameMessage: Bool
   ) {
     self.pillPadding = pillPadding ?? .zero
     pillView.isHidden = pillPadding == nil
     textView.setLayout(time)
     self.statusSize = statusSize
     statusView.tintColor = statusColor
-    statusView.isHidden = status == nil
-    if self.status != status {
-      let previous = statusView.image
-      self.status = status
-      statusView.preferredSymbolConfiguration = Self.symbolConfiguration(for: status, traits: traitCollection)
-      let image = Self.symbolName(for: status).flatMap { UIImage(systemName: $0) }
-      statusView.image = image
-      // Like Telegram, the glyph swaps at once and the check pops in from 130% over 0.1 s.
-      heldPop = false
-      if animated, previous != nil, status == .sent, !UIAccessibility.isReduceMotionEnabled {
-        if holdsStatusPop { heldPop = true } else { popStatus() }
-      }
-    }
+    statusView.configure(status, sameMessage: sameMessage)
     layoutPieces()
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     layoutPieces()
-  }
-
-  /// Set while the message's bubble is out of sight (flying in from the composer): a check that
-  /// arrives meanwhile pops when it is shown again.
-  var holdsStatusPop = false {
-    didSet {
-      guard !holdsStatusPop, heldPop else { return }
-      heldPop = false
-      popStatus()
-    }
-  }
-
-  private var heldPop = false
-
-  /// Forgets a held pop, for a view about to show another message.
-  func dropHeldStatusPop() {
-    heldPop = false
-  }
-
-  private func popStatus() {
-    let pop = CABasicAnimation(keyPath: "transform.scale")
-    pop.fromValue = 1.3
-    pop.toValue = 1
-    pop.duration = 0.1
-    pop.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-    statusView.layer.add(pop, forKey: "statusPop")
   }
 
   private func layoutPieces() {
@@ -108,26 +69,5 @@ final class MessageTimeView: UIView {
   static func symbolSize(traits: UITraitCollection) -> CGSize {
     let side = ChatTypography.font(11, style: .caption2, compatibleWith: traits).pointSize
     return CGSize(width: side, height: side)
-  }
-
-  private static func symbolName(for status: MessageSendingStatus?) -> String? {
-    switch status {
-    case .sent: "checkmark"
-    case .sending: "clock"
-    case .failed: "exclamationmark"
-    case .none: nil
-    }
-  }
-
-  private static func symbolConfiguration(
-    for status: MessageSendingStatus?,
-    traits: UITraitCollection
-  ) -> UIImage.SymbolConfiguration {
-    UIImage.SymbolConfiguration(font: ChatTypography.font(
-      status == .sending ? 10 : 11,
-      weight: .medium,
-      style: .caption2,
-      compatibleWith: traits
-    ))
   }
 }

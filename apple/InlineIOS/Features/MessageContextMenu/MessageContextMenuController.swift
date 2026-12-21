@@ -545,7 +545,7 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
       return document.isEmpty ? nil : document
     }
     var actions = [
-      UIAction(title: "Copy", image: UIImage(systemName: "square.on.square")) { [weak self] _ in
+      UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "square.on.square")) { [weak self] _ in
         guard let document = document() else { return }
         if let copy = self?.content.copySelection {
           copy(document.plainText)
@@ -555,7 +555,7 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
       },
     ]
     if let quote = content.quoteSelection {
-      actions.append(UIAction(title: "Quote", image: UIImage(systemName: "text.quote")) { _ in
+      actions.append(UIAction(title: String(localized: "Quote"), image: UIImage(systemName: "text.quote")) { _ in
         guard let text = document()?.plainText.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return }
         quote(text)
@@ -563,7 +563,7 @@ final class MessageContextMenuController: NSObject, UIGestureRecognizerDelegate,
     }
     if !selectionView.selectsAllText {
       actions.append(UIAction(
-        title: "Select All",
+        title: String(localized: "Select All"),
         image: UIImage(systemName: "selection.pin.in.out"),
         attributes: .keepsMenuPresented
       ) { [weak selectionView] _ in

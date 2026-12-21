@@ -102,36 +102,11 @@ are not required.
 
 ## Bridge runtime
 
-CLI builds use bridge v2 by default for Codex, Claude Code, OpenCode v2, and the
-current verified Amp adapter, on every channel. Existing OpenCode 0.x/v1 and
-older Amp adapters keep bridge v1 until the user upgrades and reruns setup.
-New OpenCode setups require application version 2; the ACP wire protocol is
-still v1. Inline does not upgrade OpenCode or rewrite its configuration.
-
-In the bridge process's environment, `INLINE_BRIDGE_V2=off` selects v1 for
-rollback; a provider list such as `INLINE_BRIDGE_V2=codex` enables v2 only for
-those providers. The background bridge inherits its environment from launchd
-or systemd, not the shell running `inline bridge restart`. For a temporary
-background rollback:
-
-```sh
-# macOS
-launchctl setenv INLINE_BRIDGE_V2 off
-inline bridge restart
-
-# Linux
-systemctl --user set-environment INLINE_BRIDGE_V2=off
-inline bridge restart
-```
-
-These commands set the user service manager's environment until cleared (or
-its session ends). To return to the default, run `launchctl unsetenv
-INLINE_BRIDGE_V2` on macOS or `systemctl --user unset-environment
-INLINE_BRIDGE_V2` on Linux, then `inline bridge restart`. Setting the variable
-only on the restart command does not select the background runtime. A
-foreground `inline bridge run --config /absolute/path/to/config.json` can use
-`INLINE_BRIDGE_V2=off` directly; stop the background bridge first with
-`inline bridge stop`.
+Every provider runs on bridge v2; the v1 bridge and its `INLINE_BRIDGE_V2`
+rollback switch are gone. OpenCode before application version 2 and Amp
+adapters older than the current pin park with a setup notice (the ACP wire
+protocol is still v1). Inline does not upgrade OpenCode or rewrite its
+configuration.
 
 After an upgrade from v1, v2 tries to continue existing conversations in their
 native sessions and folders. Codex and Claude may replace an unavailable v1

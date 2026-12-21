@@ -7,7 +7,9 @@
  * - The day of the topmost visible row floats at the top as a pill. While
  *   that day's own row (its separator) is in sight the row shows the day and
  *   the header hides; the next day's row pushes the header up as it reaches it,
- *   and the header takes the pill over from the row under it.
+ *   and the header takes the pill over from the row under it. It shows only
+ *   while the reader moves the list (`reader-motion.ts`): at rest it would
+ *   cover the message under it.
  *
  * Both are placed by reading a few row boxes after the browser lays them out
  * (a bisection for the edge rows, then walks by item kind) and writing a
@@ -19,13 +21,15 @@
 
 import { effect, signal, type ReadSignal } from "@inline/reactive"
 import { attach } from "@inline/reactive/solid"
-import { browserFrames, type FrameSource, type ItemKey, type TimelineItem } from "@inline/timeline"
+import { browserClock, browserFrames, type Clock, type FrameSource, type ItemKey, type TimelineItem } from "@inline/timeline"
+import { sx } from "@inline/ui/solid"
+import { motion as motionTokens } from "@inline/ui/tokens/motion.stylex"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { Show, untrack, type Accessor } from "solid-js"
+import { createReaderMotion } from "./reader-motion"
 import { DAY_PILL_ATTRIBUTE, PIN_ATTRIBUTE } from "./sticky-attributes"
 import { CONTENT_ATTRIBUTE, type TimelineSurface } from "./surface"
-
 
 /** The pill's distance below the top of a day row and below the usable top. Mac `TimelineDayRowView.pillTop`. */
 export const HEADER_GAP = 7
@@ -56,17 +60,40 @@ export const headerTop = (input: { usableTop: number; ownTop?: number; nextTop?:
   return Math.min(place, input.nextTop + HEADER_GAP - HEADER_HEIGHT)
 }
 
+/**
+ * Whether a resting header stays up: its day's own title is less than half
+ * its height past the header's place, so the header stands where the title
+ * belongs (Mac `scheduleFloatingHeaderHide`).
+ */
+export const headerStays = (input: { top: number; ownTop?: number }): boolean =>
+  input.ownTop !== undefined && input.ownTop + HEADER_GAP > input.top - HEADER_HEIGHT / 2
+
+/**
+ * Whether a day row's own title hides: the header took it over, or, with the
+ * header faded, at least half of it is past the header's place (Mac
+ * `syncSectionRows`).
+ */
+export const ownTitleHides = (input: { usableTop: number; ownTop: number; raised: boolean }): boolean =>
+  input.ownTop <= input.usableTop && (input.raised || input.ownTop <= input.usableTop - HEADER_HEIGHT / 2)
+
 export interface StickyChrome {
   /** The item whose day the header shows (a day row or the top message), or null while it hides. */
   readonly section: ReadSignal<TimelineItem | null>
+  /** The header shows: the reader is moving the list. False fades it out. */
+  readonly raised: ReadSignal<boolean>
   /** Part for the header element, a child of the timeline view's root. It listens to the scroller while attached. */
   readonly part: (element: HTMLElement) => () => void
 }
 
 type Row = { element: HTMLElement; key: ItemKey }
 
-export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource = browserFrames): StickyChrome => {
+export const createStickyChrome = (
+  surface: TimelineSurface,
+  frames: FrameSource = browserFrames,
+  clock: Clock = browserClock,
+): StickyChrome => {
   const section = signal<TimelineItem | null>(null, { equals: (a, b) => a === b || (a !== null && b !== null && dayOf(a) === dayOf(b)) })
+  const raised = signal(false)
   const lifted = new Map<HTMLElement, number>()
   let hiddenPill: HTMLElement | null = null
   let header: HTMLElement | null = null
@@ -143,7 +170,8 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
     if (!element) return
     let shownTop: number | null = null
     let shown: TimelineItem | null = null
-    let ownPill: HTMLElement | null = null
+    let ownRow: Row | undefined
+    let ownTop: number | undefined
     const at = firstBelow(rows, usableTop)
     if (visible && at < rows.length) {
       // The top row's day; the unread line takes the day of the row under it.
@@ -167,16 +195,14 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
             break
           }
         }
-        const ownRow = own === undefined ? undefined : rows[own]!
+        ownRow = own === undefined ? undefined : rows[own]!
+        ownTop = ownRow?.element.getBoundingClientRect().top
         shownTop = headerTop({
           usableTop,
-          ...(ownRow ? { ownTop: ownRow.element.getBoundingClientRect().top } : {}),
+          ...(ownTop === undefined ? {} : { ownTop }),
           ...(next === undefined ? {} : { nextTop: rows[next]!.element.getBoundingClientRect().top }),
         })
-        if (shownTop !== null) {
-          shown = own === undefined ? item : itemOf(ownRow)!
-          ownPill = ownRow?.element.querySelector<HTMLElement>(`[${DAY_PILL_ATTRIBUTE}]`) ?? null
-        }
+        if (shownTop !== null) shown = ownRow ? itemOf(ownRow)! : item
       }
     }
     section.set(shown)
@@ -186,7 +212,13 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
       element.style.visibility = ""
       element.style.transform = `translateY(${shownTop - usableTop}px)`
     }
+    const stays = shownTop !== null && headerStays({ top: shownTop, ...(ownTop === undefined ? {} : { ownTop }) })
+    raised.set(motion.active() || (raised.peek() && stays))
     // The header carries the own row's pill once it took it over; the row's copy would show above it.
+    const ownPill =
+      ownRow && ownTop !== undefined && ownTitleHides({ usableTop, ownTop, raised: raised.peek() })
+        ? ownRow.element.querySelector<HTMLElement>(`[${DAY_PILL_ATTRIBUTE}]`)
+        : null
     if (hiddenPill !== ownPill) {
       if (hiddenPill) hiddenPill.style.visibility = ""
       if (ownPill) ownPill.style.visibility = "hidden"
@@ -211,6 +243,8 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
     if (!cancelFrame) cancelFrame = frames.request(update)
   }
 
+  const motion = createReaderMotion({ clock, jumping: () => surface.controller.mode.peek() === "target", onChange: schedule })
+
   const part = (element: HTMLElement) => {
     header = element
     element.style.visibility = "hidden"
@@ -218,6 +252,7 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
     // Scroll does not bubble; a capturing listener on the root hears the scroller's.
     root?.addEventListener("scroll", schedule, { capture: true, passive: true })
     globalThis.addEventListener?.("resize", schedule, { passive: true })
+    const stopMotion = surface.subscribe(motion.listen)
     const stopKeys = effect(() => {
       surface.keys.get()
       surface.controller.hidden.get()
@@ -226,6 +261,8 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
     return () => {
       root?.removeEventListener("scroll", schedule, { capture: true })
       globalThis.removeEventListener?.("resize", schedule)
+      stopMotion()
+      motion.dispose()
       stopKeys()
       cancelFrame?.()
       cancelFrame = undefined
@@ -236,7 +273,7 @@ export const createStickyChrome = (surface: TimelineSurface, frames: FrameSource
     }
   }
 
-  return { section, part }
+  return { section, raised, part }
 }
 
 const dayOf = (item: TimelineItem): string | undefined => (item.kind === "unread" ? undefined : item.dayKey)
@@ -247,7 +284,7 @@ export function StickyLayer(props: { surface: TimelineSurface; render: ((section
   // It subscribes to nothing until its part is attached; the part's cleanup lets go.
   const sticky = untrack(() => createStickyChrome(props.surface))
   return (
-    <div ref={attach(sticky.part)} aria-hidden="true" {...stylex.attrs(styles.sticky)}>
+    <div ref={attach(sticky.part)} aria-hidden="true" {...sx(styles.sticky, sticky.raised.get() ? styles.raised : styles.faded)}>
       <Show when={props.render ? sticky.section.get() : null}>{(section) => props.render!(section)}</Show>
     </div>
   )
@@ -264,5 +301,16 @@ const styles = stylex.create({
     paddingInline: "12px",
     pointerEvents: "none",
     willChange: "transform",
+    transitionProperty: "opacity",
+    transitionTimingFunction: motionTokens.easeOut,
+  },
+  // Mac: 0.15 s in, 0.3 s out; at once under reduced motion.
+  raised: {
+    opacity: 1,
+    transitionDuration: { default: "150ms", "@media (prefers-reduced-motion: reduce)": "0s" },
+  },
+  faded: {
+    opacity: 0,
+    transitionDuration: { default: "300ms", "@media (prefers-reduced-motion: reduce)": "0s" },
   },
 })

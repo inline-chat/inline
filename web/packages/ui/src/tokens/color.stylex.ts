@@ -73,6 +73,10 @@ export const color = stylex.defineVars({
   controlPressed: "light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.14))",
   controlTrack: "light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.14))",
 
+  // Sidebar (Mac `SidebarItemBackground`, `SidebarUnreadBadge`)
+  rowSelected: "light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.1))",
+  badge: "light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.16))",
+
   // Accent ("System" preset: primary 0x00A7F8 light, 0x0A84FF dark)
   accent: "light-dark(#00a7f8, #0a84ff)",
   accentHover: "light-dark(#009be6, #2190ff)",

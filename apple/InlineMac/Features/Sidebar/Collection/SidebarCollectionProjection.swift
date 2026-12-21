@@ -55,7 +55,7 @@ struct SidebarProjectedFolder: Equatable, Identifiable {
        title.isEmpty == false {
       return title
     }
-    return "New Folder"
+    return String(localized: "New Folder")
   }
 }
 

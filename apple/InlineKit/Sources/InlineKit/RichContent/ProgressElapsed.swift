@@ -22,8 +22,8 @@ public enum ProgressElapsed {
   public static func text(seconds: TimeInterval) -> String {
     let total = Int(max(0, seconds.isFinite ? seconds : 0))
     if total < 60 { return "\(max(1, total))s" }
-    if total < 3600 { return "\(total / 60)m \(total % 60)s" }
-    return "\(total / 3600)h \((total % 3600) / 60)m"
+    if total < 3600 { return String(localized: "\(total / 60)m \(total % 60)s") }
+    return String(localized: "\(total / 3600)h \((total % 3600) / 60)m")
   }
 
   /// The row's time now, or nil when it shouldn't show one.

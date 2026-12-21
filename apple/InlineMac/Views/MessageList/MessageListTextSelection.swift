@@ -200,7 +200,7 @@ final class MessageListTextSelection {
     for item in menu.items where item.keyEquivalent == "c" && item.keyEquivalentModifierMask == .command {
       item.keyEquivalent = ""
     }
-    let item = NSMenuItem(title: "Copy Selected Text", action: copyAction, keyEquivalent: "c")
+    let item = NSMenuItem(title: String(localized: "Copy Selected Text"), action: copyAction, keyEquivalent: "c")
     item.target = owner.host?.textSelectionRows.keyView
     menu.insertItem(item, at: 0)
     if menu.items.count > 1 { menu.insertItem(.separator(), at: 1) }

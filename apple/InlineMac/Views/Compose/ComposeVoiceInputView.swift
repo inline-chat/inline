@@ -1,4 +1,5 @@
 import InlineKit
+import InlineMacUI
 import InlineUI
 import SwiftUI
 
@@ -42,33 +43,34 @@ struct ComposeVoiceInputView: View {
     ZStack {
       if viewModel.phase == .transcribing || viewModel.phase == .finishing ||
         (viewModel.phase == .review && !viewModel.reachedDictationLimit) {
-        Text("Transcribing")
+        Text(transcribingTitle)
           .font(.callout)
+          .monospacedDigit()
           .foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .center)
-          .accessibilityLabel("Transcribing")
+          .accessibilityLabel(transcribingTitle)
       }
       HStack(spacing: rowSpacing) {
-        iconButton("xmark", title: "Cancel dictation", action: onCancel)
+        iconButton("xmark", title: String(localized: "Cancel dictation"), action: onCancel)
         if viewModel.phase == .recording {
           waveform(progress: 0)
-          iconButton("stop.fill", title: "Stop dictation", action: onPause)
-          iconButton("arrow.up", title: "Send", isPrimary: true, action: onSend)
+          iconButton("stop.fill", title: String(localized: "Stop dictation"), action: onPause)
+          iconButton("arrow.up", title: String(localized: "Send"), isPrimary: true, action: onSend)
         } else if viewModel.phase == .review, viewModel.reachedDictationLimit {
           Text("10-minute limit reached")
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
-          iconButton("text.bubble", title: "Transcribe dictation", action: onPause)
-          iconButton("arrow.up", title: "Transcribe and send", isPrimary: true, action: onSend)
+          iconButton("text.bubble", title: String(localized: "Transcribe dictation"), action: onPause)
+          iconButton("arrow.up", title: String(localized: "Transcribe and send"), isPrimary: true, action: onSend)
         } else if viewModel.phase == .transcriptionFailed {
-          Text(viewModel.transcriptionError ?? "Could not transcribe this recording.")
+          Text(viewModel.transcriptionError ?? String(localized: "Could not transcribe this recording."))
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .center)
             .help(viewModel.transcriptionError ?? "")
-          iconButton("arrow.clockwise", title: "Retry transcription") {
+          iconButton("arrow.clockwise", title: String(localized: "Retry transcription")) {
             if viewModel.transcriptionSendsText { onSend() } else { onPause() }
           }
         } else {
@@ -78,6 +80,13 @@ struct ComposeVoiceInputView: View {
     }
     .padding(.horizontal, horizontalPadding)
     .frame(maxWidth: .infinity, minHeight: mode.textMinHeight, maxHeight: mode.textMinHeight)
+  }
+
+  /// First use of an on-device model downloads it here, in place, instead of a toast.
+  private var transcribingTitle: String {
+    guard let progress = viewModel.modelDownloadProgress else { return String(localized: "Transcribing") }
+    let model = viewModel.dictationEngine.title
+    return String(localized: "Downloading \(model) \(Int((progress * 100).rounded(.down)))%")
   }
 
   private var voiceBody: some View {
@@ -92,15 +101,15 @@ struct ComposeVoiceInputView: View {
           .font((isGlass ? Font.caption2 : Font.caption))
           .foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .leading)
-        iconButton("xmark", title: "Cancel", action: onCancel)
+        iconButton("xmark", title: String(localized: "Cancel"), action: onCancel)
 
       case .recording:
-        iconButton("xmark", title: "Discard recording", action: onCancel)
+        iconButton("xmark", title: String(localized: "Discard recording"), action: onCancel)
         recordingIndicator
         waveform(progress: 0)
         durationLabel
-        iconButton("stop.fill", title: "Stop recording", action: onPause)
-        iconButton("arrow.up", title: "Send voice message", isPrimary: true, action: onSend)
+        iconButton("stop.fill", title: String(localized: "Stop recording"), action: onPause)
+        iconButton("arrow.up", title: String(localized: "Send voice message"), isPrimary: true, action: onSend)
 
       case .finishing:
         ProgressView()
@@ -111,20 +120,20 @@ struct ComposeVoiceInputView: View {
           .font((isGlass ? Font.caption2 : Font.caption))
           .foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .leading)
-        iconButton("xmark", title: "Discard recording", action: onCancel)
+        iconButton("xmark", title: String(localized: "Discard recording"), action: onCancel)
 
       case .review:
-        iconButton("xmark", title: "Discard recording", action: onCancel)
+        iconButton("xmark", title: String(localized: "Discard recording"), action: onCancel)
         waveform(progress: viewModel.playbackProgress) { progress in
           viewModel.seekPlayback(to: progress)
         }
         durationLabel
         iconButton(
           viewModel.isPlaying ? "pause.fill" : "play.fill",
-          title: viewModel.isPlaying ? "Pause" : "Play",
+          title: viewModel.isPlaying ? String(localized: "Pause") : String(localized: "Play"),
           action: onPlay
         )
-        iconButton("arrow.up", title: "Send voice message", isPrimary: true, action: onSend)
+        iconButton("arrow.up", title: String(localized: "Send voice message"), isPrimary: true, action: onSend)
 
       case .idle, .transcribing, .transcriptionFailed:
         EmptyView()

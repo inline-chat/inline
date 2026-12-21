@@ -4,12 +4,12 @@ import InlineKit
 @MainActor
 enum ForwardMessageMenu {
   static func make(messages: [FullMessage], dependencies: AppDependencies) -> NSMenu {
-    let menu = NSMenu(title: "Forward")
+    let menu = NSMenu(title: String(localized: "Forward"))
     menu.autoenablesItems = false
     guard let presenter = dependencies.forwardMessages else { return menu }
 
     if !presenter.hasLoadedRecentDestinations {
-      let loading = NSMenuItem(title: "Loading recent chats…", action: nil, keyEquivalent: "")
+      let loading = NSMenuItem(title: String(localized: "Loading recent chats…"), action: nil, keyEquivalent: "")
       loading.isEnabled = false
       menu.addItem(loading)
     }
@@ -22,13 +22,13 @@ enum ForwardMessageMenu {
         systemSymbolName: destination.peerId.isPrivate ? "person.crop.circle" : "bubble.left.and.bubble.right",
         accessibilityDescription: nil
       )
-      item.toolTip = "Forward immediately to \(title)"
+      item.toolTip = String(localized: "Forward immediately to \(title)")
       menu.addItem(item)
     }
     if menu.items.isEmpty == false { menu.addItem(.separator()) }
-    let more = ForwardMenuItem(title: "More…") { presenter.present(messages: messages) }
+    let more = ForwardMenuItem(title: String(localized: "More…")) { presenter.present(messages: messages) }
     more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
-    more.toolTip = "Choose more recipients or add a message"
+    more.toolTip = String(localized: "Choose more recipients or add a message")
     menu.addItem(more)
     return menu
   }

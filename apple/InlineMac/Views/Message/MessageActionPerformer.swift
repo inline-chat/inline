@@ -49,10 +49,10 @@ enum MessageActionPerformer {
     case let .copyText(text):
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(text, forType: .string)
-      ToastCenter.shared.showSuccess("Copied")
+      ToastCenter.shared.showSuccess(String(localized: "Copied"))
     case let .openURL(url, _):
       if !InlineWebLinkOpener.open(url) {
-        ToastCenter.shared.showError("No app can open this link")
+        ToastCenter.shared.showError(String(localized: "No app can open this link"))
       }
     case let .openLink(peer, _):
       openChat(peer)

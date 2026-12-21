@@ -10,18 +10,18 @@ public enum ChatDestructiveAction: Equatable, Sendable {
   public var title: String {
     switch self {
     case .delete:
-      "Delete Chat"
+      String(localized: "Delete Chat")
     case .leave:
-      "Leave Chat"
+      String(localized: "Leave Chat")
     }
   }
 
   public var shortTitle: String {
     switch self {
     case .delete:
-      "Delete"
+      String(localized: "Delete")
     case .leave:
-      "Leave"
+      String(localized: "Leave")
     }
   }
 
@@ -37,36 +37,36 @@ public enum ChatDestructiveAction: Equatable, Sendable {
   public var loadingTitle: String {
     switch self {
     case .delete:
-      "Deleting chat..."
+      String(localized: "Deleting chat...")
     case .leave:
-      "Leaving chat..."
+      String(localized: "Leaving chat...")
     }
   }
 
   public var successTitle: String {
     switch self {
     case .delete:
-      "Chat deleted"
+      String(localized: "Chat deleted")
     case .leave:
-      "Left chat"
+      String(localized: "Left chat")
     }
   }
 
   public var failureTitle: String {
     switch self {
     case .delete:
-      "Failed to delete chat"
+      String(localized: "Failed to delete chat")
     case .leave:
-      "Failed to leave chat"
+      String(localized: "Failed to leave chat")
     }
   }
 
   public func confirmationMessage(chatTitle: String) -> String {
     switch self {
     case .delete:
-      "Delete \"\(chatTitle)\"? This removes it from your chat list."
+      String(localized: "Delete \"\(chatTitle)\"? This removes it from your chat list.")
     case .leave:
-      "Leave \"\(chatTitle)\"? This removes it from your chat list."
+      String(localized: "Leave \"\(chatTitle)\"? This removes it from your chat list.")
     }
   }
 }

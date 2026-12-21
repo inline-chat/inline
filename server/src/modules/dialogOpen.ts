@@ -1,3 +1,4 @@
+import { preparedShape } from "@in/server/db/preparedQueries"
 import { db } from "@in/server/db"
 import { UsersModel } from "@in/server/db/models/users"
 import type { Transaction } from "@in/server/db/types"
@@ -141,50 +142,6 @@ export function dialogOrderAtPlacement(
   return placement === "top" ? FractionalIndex.before(edgeOrder) : FractionalIndex.after(edgeOrder)
 }
 
-export async function openPrimarySpaceChatForUser(input: {
-  spaceId: number
-  userId: number
-  canAccessPublicChats: boolean
-}): Promise<{ chat: DbChat; dialog: DbDialog; changed: boolean } | null> {
-  if (!input.canAccessPublicChats) {
-    return null
-  }
-
-  const [chat] = await db
-    .select()
-    .from(chats)
-    .where(
-      and(
-        eq(chats.spaceId, input.spaceId),
-        eq(chats.type, "thread"),
-        eq(chats.publicThread, true),
-        eq(chats.threadNumber, 1),
-        isNull(chats.parentChatId),
-      ),
-    )
-    .limit(1)
-  if (!chat) {
-    return null
-  }
-
-  const { dialogs: userDialogs, changedDialogs } = await setDialogOpenForUsers({
-    chat,
-    userIds: [input.userId],
-    open: true,
-    showInChatList: true,
-  })
-  const dialog = userDialogs.find((candidate) => candidate.userId === input.userId)
-  if (!dialog) {
-    return null
-  }
-
-  return {
-    chat,
-    dialog,
-    changed: changedDialogs.some((candidate) => candidate.userId === input.userId),
-  }
-}
-
 /**
  * Transactional primary-chat projection for membership mutations that already
  * own and have validated the target user row. Keeping the dialog in the same
@@ -263,10 +220,10 @@ async function setDialogOpenForUsersInTransaction(
     // writers use the same users -> dialogs order, so overlapping batches do
     // not deadlock or derive a stale fractional order. Bind each ID list as one
     // array so varying recipient counts do not consume new prepared SQL shapes.
-    await tx.select({ id: users.id }).from(users)
+    await preparedShape("users.lockOwners", tx.select({ id: users.id }).from(users)
       .where(sql`${users.id} = any(${sql.param(userIds)}::bigint[])`)
       .orderBy(asc(users.id))
-      .for("no key update")
+      .for("no key update"))
 
     const existingDialogs = await tx
       .select()

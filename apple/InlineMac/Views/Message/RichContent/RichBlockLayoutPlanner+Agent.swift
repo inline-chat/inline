@@ -693,7 +693,8 @@ extension RichBlockLayoutPlanner.Builder {
       var otherFrame: CGRect?
       if select.allowOther {
         y += RichBlockAgentMetrics.formChoiceSpacing
-        otherFrame = CGRect(x: 0, y: y, width: min(width, fieldWidth + RichBlockAgentMetrics.formChoiceIndent), height: RichBlockAgentMetrics.formControlHeight)
+        let otherWidth = min(width, fieldWidth + RichBlockAgentMetrics.formChoiceIndent)
+        otherFrame = CGRect(x: isRTL ? width - otherWidth : 0, y: y, width: otherWidth, height: RichBlockAgentMetrics.formControlHeight)
         y += RichBlockAgentMetrics.formControlHeight
       }
       return (.choices(options: options, multiple: select.multiple, defaults: defaults, otherFrame: otherFrame), y)

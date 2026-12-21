@@ -1634,6 +1634,33 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("photo transparent") { db in
+      // Whether some part of the photo is see-through. Existing rows stay nil (not known) until
+      // their users and photos are fetched again; the apps read the pixels until then.
+      try db.alter(table: "user") { table in
+        table.add(column: "profilePhotoTransparent", .boolean)
+      }
+      try db.alter(table: "photo") { table in
+        table.add(column: "transparent", .boolean)
+      }
+    }
+
+    migrator.registerMigration("media playback positions") { db in
+      // Where the user stopped a long video, voice message or audio file, so it continues there.
+      // Local to this device; never synced. Keyed by account, as reading places are. `mediaId`
+      // tells a replaced file from the one the position was for.
+      try db.create(table: "mediaPlaybackPosition") { table in
+        table.column("userId", .integer).notNull()
+        table.column("chatId", .integer).notNull()
+        table.column("messageId", .integer).notNull()
+        table.column("mediaId", .integer).notNull()
+        table.column("position", .double).notNull()
+        table.column("duration", .double).notNull()
+        table.column("updatedAt", .datetime).notNull()
+        table.primaryKey(["userId", "chatId", "messageId"])
+      }
+    }
+
     return migrator
   }
 }
@@ -1684,7 +1711,7 @@ public extension AppDatabase {
       if let table {
         details += " table=\(table)"
       }
-      return "Database logout cleanup failed \(details) reason=\(reason)"
+      return "Database logout cleanup failed \(details) reason=\(reason)" // l10n-ignore: diagnostics
     }
 
     public var privacySafeErrorCategory: String {
@@ -1968,7 +1995,7 @@ public extension AppDatabase {
         throw LogoutCleanupError(
           phase: .openPersistent,
           table: nil,
-          reason: "persistent database unavailable"
+          reason: "persistent database unavailable" // l10n-ignore: diagnostics
         )
       }
       try clearDB()
@@ -2026,7 +2053,7 @@ public extension AppDatabase {
       throw LogoutCleanupError(
         phase: .openPersistent,
         table: nil,
-        reason: "persistent database unavailable"
+        reason: "persistent database unavailable" // l10n-ignore: diagnostics
       )
     }
   }
@@ -2460,7 +2487,7 @@ public extension AppDatabase {
       candidates.append((label: "dbKey", passphrase: dbKey))
     }
     if let token, token != dbKey {
-      candidates.append((label: "token", passphrase: token))
+      candidates.append((label: "token", passphrase: token)) // l10n-ignore: diagnostics
     }
     candidates.append((label: "legacy123", passphrase: "123"))
 
@@ -2612,7 +2639,7 @@ public extension AppDatabase {
     let db = AppDatabase.empty()
     do {
       try db.dbWriter.write { db in
-        let chat = Chat(id: 1_234, date: Date.now, type: .thread, title: "Main", spaceId: nil)
+        let chat = Chat(id: 1_234, date: Date.now, type: .thread, title: String(localized: "Main"), spaceId: nil)
 
         try chat.insert(db)
       }
@@ -2658,9 +2685,9 @@ public extension AppDatabase {
         Chat(id: 2, date: Date(), type: .privateChat, title: nil, spaceId: nil, peerUserId: 3),
 
         // Thread chats
-        Chat(id: 3, date: Date(), type: .thread, title: "General", spaceId: 1),
-        Chat(id: 4, date: Date(), type: .thread, title: "Random", spaceId: 1),
-        Chat(id: 5, date: Date(), type: .thread, title: "Design System", spaceId: 2),
+        Chat(id: 3, date: Date(), type: .thread, title: String(localized: "General"), spaceId: 1),
+        Chat(id: 4, date: Date(), type: .thread, title: String(localized: "Random"), spaceId: 1),
+        Chat(id: 5, date: Date(), type: .thread, title: String(localized: "Design System"), spaceId: 2),
       ]
       try chats.forEach { try $0.save(db) }
 

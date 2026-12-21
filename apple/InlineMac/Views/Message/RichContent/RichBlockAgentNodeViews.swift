@@ -575,7 +575,7 @@ final class RichBlockDiffNodeView: RichBlockRenderableView {
     guard !bodyText.isEmpty else { return }
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(bodyText, forType: .string)
-    ToastCenter.shared.showSuccess("Copied")
+    ToastCenter.shared.showSuccess(String(localized: "Copied"))
   }
 }
 

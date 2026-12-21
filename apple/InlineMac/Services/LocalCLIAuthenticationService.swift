@@ -29,7 +29,7 @@ enum LocalCLIAuthenticationService {
         } catch {
           await LocalCLIAuthBroker.cancel(
             endpoint,
-            detail: "Inline for Mac could not complete the request."
+            detail: String(localized: "Inline for Mac could not complete the request.")
           )
           throw error
         }

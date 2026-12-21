@@ -257,7 +257,7 @@ private struct GroupRow: View {
   }
 
   private var subtitle: String {
-    let count = group.memberCount == 1 ? "1 person" : "\(group.memberCount) people"
+    let count = String(localized: "\(group.memberCount) people")
     guard let description = group.description, !description.isEmpty else {
       return count
     }

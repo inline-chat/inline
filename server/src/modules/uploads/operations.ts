@@ -16,7 +16,6 @@ import {
 } from "@inline-chat/protocol/core"
 import { createHash } from "node:crypto"
 import { MAX_FILE_SIZE } from "@in/server/config"
-import { isProd } from "@in/server/env"
 import { decodedDocumentName, MEDIA_UPLOAD_MAX_BYTES } from "@in/server/modules/files/metadata"
 import {
   BLOCKS_STORAGE_FORMAT,
@@ -87,14 +86,6 @@ const SHUTDOWN_DRAIN_MS = 25_000
 const EARLY_PART_CREATE_WAIT_MS = 3_000
 /** Parts of one session waiting for a create; beyond this a part for an unknown upload fails at once. */
 const MAX_EARLY_PART_WAITS_PER_SESSION = 8
-/**
- * A process creates `blocks_v1` uploads only once it has run this long. A blue-green deploy runs
- * the previous release's machines alongside the new ones until these pass their checks, and a
- * release without `blocks_v1` fails such an upload if its worker claims it. Creates that need the
- * format (no digest or size) take it at once: only a client that already saw it sends one.
- * Remove with the staging path, once its uploads have expired.
- */
-const BLOCKS_CREATE_AFTER_UPTIME_MS = 10 * 60_000
 
 const kindFor = (kind: UploadKind): InlineUploadKind | undefined => {
   switch (kind) {
@@ -240,6 +231,11 @@ export type NativeUploadOperationsOptions = {
   /** See EARLY_PART_CREATE_WAIT_MS. */
   earlyPartCreateWaitMs?: number
   /**
+   * Ends an early part's wait for its create after `ms` unless canceled; returns the cancel.
+   * Defaults to a timer; tests pass their own to decide when a wait ends.
+   */
+  earlyPartWaitTimer?: (expire: () => void, ms: number) => () => void
+  /**
    * How new uploads are stored. `blocks_v1` holds parts here and writes each block once (see
    * BLOCKS_STORAGE_FORMAT); `identity_v1` stages every part. Production uses `blocks_v1`; uploads
    * created before it stay on their format until they finish or expire.
@@ -264,6 +260,7 @@ export class NativeUploadOperations {
   readonly #creating = new Map<string, Promise<void>>()
   readonly #createWaiters = new Map<string, Set<() => void>>()
   readonly #earlyPartCreateWaitMs: number
+  readonly #earlyPartWaitTimer: NonNullable<NativeUploadOperationsOptions["earlyPartWaitTimer"]>
   readonly #earlyPartWaitsBySession = new Map<number, number>()
   readonly #storageFormat: () => InlineUploadStorageFormat
   readonly #blockBuffer: UploadBlockBuffer
@@ -285,6 +282,10 @@ export class NativeUploadOperations {
     this.#intake = options.intake
     this.#pieces = options.intake ? options.pieces : undefined
     this.#earlyPartCreateWaitMs = options.earlyPartCreateWaitMs ?? EARLY_PART_CREATE_WAIT_MS
+    this.#earlyPartWaitTimer = options.earlyPartWaitTimer ?? ((expire, ms) => {
+      const timer = setTimeout(expire, ms)
+      return () => clearTimeout(timer)
+    })
     const storageFormat = options.storageFormat ?? "identity_v1"
     this.#storageFormat = typeof storageFormat === "function" ? storageFormat : () => storageFormat
     this.#blockBuffer = options.blockBuffer ?? new UploadBlockBuffer()
@@ -298,8 +299,7 @@ export class NativeUploadOperations {
 
   async create(input: CreateUploadInput, context: HandlerContext): Promise<CreateUploadResult> {
     throwIfAborted(context.signal)
-    // Only `blocks_v1` takes a create without a digest or size; one that needs it gets it whatever
-    // this process would pick (only a client that saw a `blocks_v1` server sends one).
+    // Only `blocks_v1` takes a create without a digest or size.
     const needsBlocks = input.sha256.length === 0 || input.byteCount === 0n
     const storageFormat = needsBlocks ? BLOCKS_STORAGE_FORMAT : this.#storageFormat()
     const metadata = validateCreate(input, storageFormat === BLOCKS_STORAGE_FORMAT)
@@ -333,10 +333,10 @@ export class NativeUploadOperations {
         const waiters = this.#createWaiters.get(key) ?? new Set<() => void>()
         this.#createWaiters.set(key, waiters)
         const wake = () => {
-          clearTimeout(timer)
+          cancel()
           resolve(true)
         }
-        const timer = setTimeout(() => {
+        const cancel = this.#earlyPartWaitTimer(() => {
           waiters.delete(wake)
           if (waiters.size === 0 && this.#createWaiters.get(key) === waiters) this.#createWaiters.delete(key)
           resolve(false)
@@ -574,7 +574,16 @@ export class NativeUploadOperations {
       data = whole
     }
     const sha256 = createHash("sha256").update(data).digest()
-    const held = this.#blockBuffer.hold(geometry.uploadDbId, input.partIndex, { bytes: data, sha256 })
+    // A part that completes its block is written and released at once, so the session's share
+    // never refuses it: otherwise a session full of partial blocks could not finish any of them.
+    const { first, count } = this.#blockRange(geometry, input.partIndex)
+    let completesBlock = true
+    for (let index = first; index < first + count && completesBlock; index++) {
+      if (index !== input.partIndex && !this.#blockBuffer.has(geometry.uploadDbId, index)) completesBlock = false
+    }
+    const held = this.#blockBuffer.hold(
+      geometry.uploadDbId, input.partIndex, { bytes: data, sha256 }, geometry.owner.accountSessionId, completesBlock,
+    )
     // Full: the client backs off and resends; nothing here is evicted to make room.
     if (held === "full") throw RealtimeRpcError.ServiceUnavailable(RETRY_AFTER_SECONDS)
     if (streamEnd) this.#blockBuffer.setEnd(geometry.uploadDbId, streamEnd)
@@ -586,13 +595,18 @@ export class NativeUploadOperations {
 
   /** Has the worker write the part's block when this process holds all of it. */
   #wakeBlock(geometry: UploadGeometry, partIndex: number): void {
+    const { block, first, count } = this.#blockRange(geometry, partIndex)
+    if (this.#blockBuffer.peek(geometry.uploadDbId, first, count)) this.#wake(geometry.uploadDbId, block + 1)
+  }
+
+  /** The parts of `partIndex`'s block. Unknown size: only whole blocks; the last waits for the finish. */
+  #blockRange(geometry: UploadGeometry, partIndex: number): { block: number; first: number; count: number } {
     const block = Math.floor(partIndex / INLINE_UPLOAD_PARTS_PER_BLOCK)
     const first = block * INLINE_UPLOAD_PARTS_PER_BLOCK
-    // Unknown size: only whole blocks; the last waits for the finish.
     const count = geometry.byteCount === null
       ? INLINE_UPLOAD_PARTS_PER_BLOCK
       : Math.min(INLINE_UPLOAD_PARTS_PER_BLOCK, geometry.partCount - first)
-    if (this.#blockBuffer.peek(geometry.uploadDbId, first, count)) this.#wake(geometry.uploadDbId, block + 1)
+    return { block, first, count }
   }
 
   #countStored(
@@ -1082,9 +1096,7 @@ export const nativeUploadOperations = new NativeUploadOperations(
     storeEarly: (upload, bytes, signal) => nativeUploadWorker.storeEarly(upload, bytes, signal),
     intake: new UploadPartIntake({ isStorageOutage: isPartStorageOutage }),
     pieces: new UploadPieceAssembler(),
-    // Development has no deploy overlap, and `--watch` restarts the process on every edit.
-    storageFormat: () => !isProd ||
-      process.uptime() * 1_000 >= BLOCKS_CREATE_AFTER_UPTIME_MS ? BLOCKS_STORAGE_FORMAT : "identity_v1",
+    storageFormat: BLOCKS_STORAGE_FORMAT,
     blockBuffer: uploadBlockBuffer,
     flush: (uploadDbId, signal) => nativeUploadWorker.flush(uploadDbId, signal),
   },

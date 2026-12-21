@@ -132,7 +132,7 @@ public struct UploadProgressSnapshot: Sendable, Equatable {
     )
   }
 
-  public var pendingRetryDescription: String? { stage == .failed ? "Waiting to retry" : nil }
+  public var pendingRetryDescription: String? { stage == .failed ? String(localized: "Waiting to retry") : nil }
 }
 
 public enum UploadStatus {
@@ -1713,31 +1713,31 @@ public enum FileUploadError: Error, LocalizedError, PrivacySafeErrorCategoryProv
   public var errorDescription: String? {
     switch self {
       case .failedToUpload:
-        "Couldn't upload the file."
+        String(localized: "Couldn't upload the file.")
       case .failedToSave:
-        "The uploaded file couldn't be saved locally."
+        String(localized: "The uploaded file couldn't be saved locally.")
       case .invalidPhoto:
-        "The selected photo couldn't be prepared for upload."
+        String(localized: "The selected photo couldn't be prepared for upload.")
       case .invalidVideo:
-        "The selected video couldn't be prepared for upload."
+        String(localized: "The selected video couldn't be prepared for upload.")
       case .invalidDocument:
-        "The selected file couldn't be prepared for upload."
+        String(localized: "The selected file couldn't be prepared for upload.")
       case .invalidVoice:
-        "The selected voice message couldn't be prepared for upload."
+        String(localized: "The selected voice message couldn't be prepared for upload.")
       case .invalidPhotoId, .invalidDocumentId, .invalidVideoId, .invalidVoiceId:
-        "The local file reference is invalid."
+        String(localized: "The local file reference is invalid.")
       case .invalidVideoMetadata:
-        "The video metadata is invalid."
+        String(localized: "The video metadata is invalid.")
       case .uploadAlreadyInProgress:
-        "This upload is already in progress."
+        String(localized: "This upload is already in progress.")
       case .uploadAlreadyCompleted:
-        "This upload already finished."
+        String(localized: "This upload already finished.")
       case .uploadCancelled:
-        "The upload was cancelled."
+        String(localized: "The upload was cancelled.")
       case .uploadTimeout:
-        "The upload timed out."
+        String(localized: "The upload timed out.")
       case .uploadNotRunning:
-        "The upload stopped before it finished."
+        String(localized: "The upload stopped before it finished.")
     }
   }
 

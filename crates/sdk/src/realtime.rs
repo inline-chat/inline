@@ -484,6 +484,12 @@ impl RealtimeSession {
         *self.closed.borrow()
     }
 
+    /// Whether `other` is a handle to this same session, not merely to one
+    /// on the same server.
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.commands.same_channel(&other.commands)
+    }
+
     /// Invokes a typed Inline RPC while the same transport continues routing
     /// pushed events to subscribers.
     pub async fn call<R>(&self, request: R) -> Result<R::Response, RealtimeError>

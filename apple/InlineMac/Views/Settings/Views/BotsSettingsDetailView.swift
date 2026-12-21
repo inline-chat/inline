@@ -365,7 +365,7 @@ struct BotsSettingsDetailView: View {
       MainWindowOpenCoordinator.shared.openWindow(.chat(peer: peer))
     } catch {
       log.error("Failed to open bot chat", error: error)
-      dependencies?.overlay.showError(message: "The bot was saved, but its chat could not be opened.")
+      dependencies?.overlay.showError(message: String(localized: "The bot was saved, but its chat could not be opened."))
     }
   }
 
@@ -688,7 +688,7 @@ private struct BotRow: View {
 
       if let token {
         TokenRow(
-          title: "Token",
+          title: String(localized: "Token"),
           token: token,
           onCopy: { onCopy(token) },
           onHide: onHide
@@ -915,7 +915,7 @@ private struct ManagedBotOutputSection: View {
           do {
             try await store.updateDefaultOutputMode(mode, botUserID: botUserID)
           } catch {
-            ToastCenter.shared.showError("Couldn’t change the output mode.")
+            ToastCenter.shared.showError(String(localized: "Couldn’t change the output mode."))
           }
         }
       }
@@ -1244,7 +1244,7 @@ private struct MacBotAgentIdentitySection: View {
         EmojiTextFieldPicker(
           emoji: $draft.emoji,
           size: 30,
-          accessibilityLabel: "Skilled Agent icon"
+          accessibilityLabel: String(localized: "Skilled Agent icon")
         )
       }
 

@@ -1,5 +1,6 @@
 import { toFile } from "openai"
 import { openaiClient } from "@in/server/libs/openAI"
+import { recordAIUsage, type AIUsageFeature } from "@in/server/libs/aiUsage"
 import { getSignedUrl } from "@in/server/modules/files/path"
 import type { DbFullVoice } from "@in/server/db/models/files"
 import { Log } from "@in/server/utils/log"
@@ -67,7 +68,10 @@ async function transcribeStoredVoice(voice: DbFullVoice, options?: VoiceTranscri
     languageHintCount: context.languageHintCount,
   })
 
-  const text = await requestTranscription(file, options, voiceMessageTranscriptionRequestOptions)
+  const text = await requestTranscription(file, options, voiceMessageTranscriptionRequestOptions, {
+    feature: "voice_message_transcription",
+    knownSeconds: voice.duration,
+  })
   if (!text) {
     log.warn("OpenAI voice transcription returned empty text", {
       voiceId: voice.id,
@@ -91,17 +95,27 @@ async function transcribeStoredVoice(voice: DbFullVoice, options?: VoiceTranscri
 
 /** Shared GPT provider for stored voice messages and transient compose dictation. */
 export async function transcribeAudioFileWithOpenAI(file: File, options?: VoiceTranscriptionOptions) {
-  return requestTranscription(file, options, options?.signal ? { signal: options.signal, maxRetries: 0 } : undefined)
+  return requestTranscription(file, options, options?.signal ? { signal: options.signal, maxRetries: 0 } : undefined, {
+    feature: "draft_dictation",
+  })
 }
 
 async function requestTranscription(
   file: File,
   options: VoiceTranscriptionOptions | undefined,
   requestOptions: { signal?: AbortSignal; timeout?: number; maxRetries?: number } | undefined,
+  tracking: { feature: AIUsageFeature; knownSeconds?: number | null },
 ) {
   if (!openaiClient) return undefined
   const { request } = buildGptTranscribeRequest(file, options)
   const response = await openaiClient.audio.transcriptions.create(request, requestOptions)
+  const usage = response.usage
+  recordAIUsage({
+    feature: tracking.feature,
+    model: voiceTranscriptionModel,
+    audioSeconds: usage?.type === "duration" ? usage.seconds : tracking.knownSeconds,
+    usage: usage?.type === "tokens" ? { prompt_tokens: usage.input_tokens, completion_tokens: usage.output_tokens } : undefined,
+  })
   return cleanTranscript(response.text)
 }
 

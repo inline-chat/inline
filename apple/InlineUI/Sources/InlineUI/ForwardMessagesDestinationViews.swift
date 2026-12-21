@@ -39,7 +39,7 @@ struct ForwardMessagesAvatarView: View, Equatable {
         )
       case .fallback:
         ThreadIconView(
-          ThreadIconDescriptor(emoji: nil, title: "Chat", accessibilityLabel: "Chat"),
+          ThreadIconDescriptor(emoji: nil, title: String(localized: "Chat"), accessibilityLabel: String(localized: "Chat")),
           size: .compact(size),
           shape: shape.threadIconShape
         )

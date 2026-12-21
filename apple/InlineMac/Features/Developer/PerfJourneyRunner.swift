@@ -45,7 +45,7 @@ enum PerfJourneyRunner {
     // Unattended runs must not be napped or throttled while the window is hidden.
     activity = ProcessInfo.processInfo.beginActivity(
       options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-      reason: "perf journey"
+      reason: "perf journey" // l10n-ignore
     )
     Task { @MainActor in
       await run(open: open)

@@ -113,17 +113,32 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
         api.get("api/experimental/usage/limits", query()),
     );
     // The model list is the one part a catalog cannot do without.
-    let models = models?;
+    let mut models = data(models?);
+    let mut default = default.ok().and_then(|model| model_value(&data(model)));
     // A folder OpenCode has not loaded yet answers before its plugins
     // (which define commands, built-ins included) and its agents activate.
+    // Since 2.5 its model list starts empty there too.
     let mut commands = commands.map(data).unwrap_or_default();
     let mut agents = agents.map(data).unwrap_or_default();
     let empty = |list: &Value| list.as_array().is_none_or(Vec::is_empty);
     for _ in 0..3 {
-        if !empty(&commands) && !empty(&agents) {
+        if !empty(&models) && !empty(&commands) && !empty(&agents) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        if empty(&models)
+            && let Ok(listed) = api.get("api/model", query()).await
+        {
+            models = data(listed);
+            // A cold folder may not know its default until it lists models.
+            if !empty(&models) && default.is_none() {
+                default = api
+                    .get("api/model/default", query())
+                    .await
+                    .ok()
+                    .and_then(|model| model_value(&data(model)));
+            }
+        }
         if empty(&commands) {
             commands = api
                 .get("api/command", query())
@@ -139,15 +154,8 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
                 .unwrap_or_default();
         }
     }
-    let default = default.ok().map(data).and_then(|model| {
-        Some(format!(
-            "{}/{}",
-            model.get("providerID")?.as_str()?,
-            model.get("id")?.as_str()?
-        ))
-    });
     Ok(Catalog {
-        models: models_from(&data(models), default.as_deref()),
+        models: models_from(&models, default.as_deref()),
         speeds: Vec::new(),
         permission_modes: permission_modes(),
         modes: modes_from(&agents),

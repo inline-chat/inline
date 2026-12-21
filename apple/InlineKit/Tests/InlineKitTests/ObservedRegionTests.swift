@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import struct InlineProtocol.AgentThreadContext
 import Testing
 
 @testable import InlineKit
@@ -107,6 +108,103 @@ struct ObservedRegionTests {
       #expect(recorded.isModified(byEventsOfKind: .insert(tableName: table)), "the fixture reaches \(table)")
     }
     try expectDeclared(ChatDestinationCatalogSnapshotQuery.observedRegion, covers: recorded, in: db, "catalog")
+  }
+
+  @Test("Forward catalog ignores presence writes")
+  func destinationCatalogIgnoresPresence() throws {
+    let db = try makeFixture()
+    let count = try changes(in: db, region: ChatDestinationCatalogSnapshotQuery.observedRegion) { db in
+      try User.filter(id: F.dmPeer).updateAll(db, Column("online").set(to: true), Column("lastOnline").set(to: Date()))
+    }
+    #expect(count == 0)
+    let renamed = try changes(in: db, region: ChatDestinationCatalogSnapshotQuery.observedRegion) { db in
+      try User.filter(id: F.dmPeer).updateAll(db, Column("firstName").set(to: "Renamed"))
+    }
+    #expect(renamed == 1)
+  }
+
+  @Test("Chat activity covers its dialog and activity rows, and ignores other chats' dialogs")
+  func chatActivity() throws {
+    let db = try makeFixture()
+    try db.write { db in
+      try db.execute(
+        sql: "INSERT INTO activityItem (chatId, messageId, kind) VALUES (?, 1, 0), (?, 1, 0)",
+        arguments: [F.publicRoot, F.subthread]
+      )
+    }
+    for (peer, chatId) in [(Peer.thread(id: F.publicRoot), F.publicRoot), (.user(id: F.dmPeer), F.dmChat)] {
+      let recorded = try recordedRegion(db) {
+        try ChatActivityNavigator.fetchSnapshot($0, peerId: peer, chatId: chatId).items.count
+      }
+      try expectDeclared(
+        ChatActivityNavigator.observedRegion(peerId: peer, chatId: chatId), covers: recorded, in: db, "\(peer)"
+      )
+    }
+    let region = ChatActivityNavigator.observedRegion(peerId: .thread(id: F.publicRoot), chatId: F.publicRoot)
+    let other = try changes(in: db, region: region) { db in
+      try db.execute(
+        sql: "UPDATE dialog SET unreadCount = 3 WHERE id = ?", arguments: [Dialog.getDialogId(peerThreadId: F.subthread)]
+      )
+    }
+    #expect(other == 0)
+    let own = try changes(in: db, region: region) { db in
+      try db.execute(
+        sql: "UPDATE dialog SET unreadCount = 3 WHERE id = ?", arguments: [Dialog.getDialogId(peerThreadId: F.publicRoot)]
+      )
+    }
+    #expect(own == 1)
+  }
+
+  @Test("Agent thread toolbar covers its chat and bot, and ignores presence and other chats")
+  func agentThreadToolbar() throws {
+    let db = try makeFixture()
+    var context = InlineProtocol.AgentThreadContext()
+    context.botUserID = F.bot
+    try db.write { db in
+      try db.execute(
+        sql: "UPDATE chat SET agentContext = ? WHERE id = ?",
+        arguments: [Chat.serializedAgentContext(context), F.subthread]
+      )
+      try db.execute(sql: "UPDATE user SET profilePhotoId = 77, badge = 'pro' WHERE id = ?", arguments: [F.bot])
+    }
+    // The bot comes with its avatar and badge columns, so the toolbar's first frame has the photo identity.
+    let bot = try db.read { try AgentThreadToolbarModel.fetchSnapshot($0, chatID: F.subthread).bot }
+    #expect(bot?.id == F.bot)
+    #expect(bot?.profilePhotoId == 77)
+    #expect(bot?.badge == .pro)
+    for chatId in [F.subthread, F.dmChat] {
+      let recorded = try recordedRegion(db) { try AgentThreadToolbarModel.fetchSnapshot($0, chatID: chatId).chat?.id }
+      try expectDeclared(AgentThreadToolbarModel.observedRegion(chatID: chatId), covers: recorded, in: db, "\(chatId)")
+    }
+    let region = AgentThreadToolbarModel.observedRegion(chatID: F.subthread)
+    let unrelated = try changes(in: db, region: region) { db in
+      try User.filter(id: F.bot).updateAll(db, Column("online").set(to: true))
+      try db.execute(sql: "UPDATE chat SET title = 'Other' WHERE id = ?", arguments: [F.publicRoot])
+    }
+    #expect(unrelated == 0)
+    let own = try changes(in: db, region: region) { db in
+      try db.execute(sql: "UPDATE chat SET title = 'Agent' WHERE id = ?", arguments: [F.subthread])
+    }
+    #expect(own == 1)
+    let photo = try changes(in: db, region: region) { db in
+      try db.execute(sql: "UPDATE user SET profilePhotoId = 78 WHERE id = ?", arguments: [F.bot])
+    }
+    #expect(photo == 1)
+  }
+
+  /// Commits `write` and counts how many times a region observation of `region` fires.
+  private func changes(
+    in db: DatabaseQueue,
+    region declared: [any DatabaseRegionConvertible],
+    _ write: (Database) throws -> Void
+  ) throws -> Int {
+    let region = try db.read { try declared.union($0) }
+    let changed = Changed()
+    let observer = DatabaseRegionObservation(tracking: region)
+    let cancellable = observer.start(in: db, onError: { Issue.record($0) }, onChange: { _ in changed.count += 1 })
+    defer { cancellable.cancel() }
+    try db.write(write)
+    return changed.count
   }
 
   // MARK: - Recording

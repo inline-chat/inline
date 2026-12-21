@@ -180,6 +180,9 @@ async function runLocal(check: Check, tree: string) {
   const worktreeKey = createHash("sha1").update(root).digest("hex").slice(0, 8)
   const place = { derivedData: path.join(state, "derived-data", `${worktreeKey}-${check.target}`), reports: path.join(logs, `${check.id.replace(":", "-")}-${check.hash}`) }
   mkdirSync(place.reports, { recursive: true })
+  // Tells poo which checkout this DerivedData belongs to, so it is cleaned once that worktree is gone.
+  mkdirSync(place.derivedData, { recursive: true })
+  writeFileSync(path.join(place.derivedData, ".poo.json"), JSON.stringify({ owner: root, kind: "xcode-derived-data", rebuild: "bun run check" }))
   const { cmd, env } = commandFor(check, place)
   const logFile = path.join(place.reports, "check.log")
   const code = await stream(["bash", "-lc", cmd], logFile, env)

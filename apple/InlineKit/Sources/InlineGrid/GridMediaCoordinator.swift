@@ -4,7 +4,6 @@ import InlineRTC
 
 enum GridMediaCoordinatorEvent: Sendable {
   case credentialsNeeded(GridMediaTarget)
-  case connected(GridMediaTarget, rtcConnectMilliseconds: Int?)
   case screenShareContextChanged
   /// The microphone's effective state changed without a user toggle (a
   /// safety pause, its resume, or lost permission); sync it to the room.
@@ -27,6 +26,7 @@ final class GridMediaCoordinator {
 
   private var platformEffects = GridPlatformEffects()
   private let engine: InlineRTCSession
+  private let health: GridHealth
   private let presentationController: GridMediaPresentationController
   private let inputPreferences: AudioInputPreferenceStore
   private let outputPreferences: AudioOutputPreferenceStore
@@ -79,9 +79,11 @@ final class GridMediaCoordinator {
     defaults: UserDefaults,
     inputPreferences: AudioInputPreferenceStore,
     outputPreferences: AudioOutputPreferenceStore,
+    health: GridHealth,
     holdsAudioWhileInRoom: Bool = GridMediaCoordinator.platformHoldsAudioWhileInRoom
   ) {
     self.engine = engine
+    self.health = health
     self.holdsAudioWhileInRoom = holdsAudioWhileInRoom
     self.defaults = defaults
     self.inputPreferences = inputPreferences
@@ -165,10 +167,18 @@ final class GridMediaCoordinator {
     guard held != localAudioHeld else { return }
     localAudioHeld = held
     microphoneCapturePrepared = held
+    if held { endSafetyPause() }
     if held, presentation.microphonePermission == .notDetermined {
       engine.requestMicrophonePermission()
     }
     submitDemand()
+  }
+
+  /// A pause belongs to the call it happened in. Joining another one is a fresh choice.
+  private func endSafetyPause() {
+    guard microphoneSafetyPaused else { return }
+    microphoneSafetyPaused = false
+    presentationController.setMicrophoneEnabled(microphoneEnabled)
   }
 
   func setTarget(_ target: GridMediaTarget?) {
@@ -204,6 +214,9 @@ final class GridMediaCoordinator {
       && (credentials?.expiresAt.timeIntervalSinceNow ?? 0) > minimumRemaining
   }
 
+  /// Whether call audio is running or coming back, which is what keeps a backgrounded app alive.
+  var isAudioEligible: Bool { lastAudioEligibility }
+
   func isConnected(to target: GridMediaTarget) -> Bool {
     connectedTarget == target
   }
@@ -232,7 +245,11 @@ final class GridMediaCoordinator {
 
   func toggleMicrophone() -> Bool {
     // Toggle what the user sees: during a safety pause that is muted.
-    setMicrophoneEnabled(!isMicrophoneEnabled)
+    let enabled = setMicrophoneEnabled(!isMicrophoneEnabled)
+    // The microphone cannot open while audio is paused, so asking for it resumes audio too. Only a
+    // tap does this: a microphone that opens by itself must not bring sound back with it.
+    if enabled, presentation.isAudioSafetyPaused { engine.retryAudio() }
+    return enabled
   }
 
   /// Only the user's own choices are saved. `persist: false` changes this
@@ -530,7 +547,8 @@ final class GridMediaCoordinator {
     let demand = InlineRTCDemand(
       target: rtcTarget,
       credentials: credentials,
-      microphoneEnabled: microphoneEnabled,
+      // What we send is what the person sees: a paused microphone is a muted one.
+      microphoneEnabled: isMicrophoneEnabled,
       microphoneCapturePrepared: microphoneCapturePreparedForDemand,
       holdsLocalAudio: localAudioHeld,
       screenCaptureSource: screenCaptureSource,
@@ -609,6 +627,14 @@ final class GridMediaCoordinator {
     } else {
       connectedTarget = nil
     }
+    health.mediaChanged(GridHealth.Media(
+      isConnected: connectedTarget != nil,
+      connectMilliseconds: snapshot.rtc.lastConnectMilliseconds,
+      reconnectCount: snapshot.rtc.reconnectCount,
+      isMicrophoneSilent: snapshot.rtc.localAudioFlowState == .missing,
+      isSomeoneSilent: snapshot.rtc.remoteAudioFlowStates.values.contains(.missing),
+      hasAudioFailed: snapshot.audio.state.isFailed
+    ))
     // Retain realtime while this call is live or recovering for its target,
     // not only while connected: a background iPhone needs it to renew
     // presence and fetch credentials during a rebuild. A terminal failure
@@ -639,7 +665,6 @@ final class GridMediaCoordinator {
       if playedConnectionSoundKeys.insert(soundKey).inserted {
         platformEffects.playSound?(.connected)
       }
-      broadcast(.connected(target, rtcConnectMilliseconds: snapshot.rtc.lastConnectMilliseconds))
     }
     if case let .waitingForCredentials(sessionID) = snapshot.rtc.state,
        let target,

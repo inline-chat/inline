@@ -30,6 +30,131 @@ struct GridAudioEngineTests {
     _ = await engine.shutdown()
   }
 
+  @Test("a microphone asked for during a pause waits for the pause to end")
+  func microphoneWaitsOutThePause() async throws {
+    let driver = FakeGridAudioDriver()
+    let engine = GridAudioEngine(driver: driver, permissionDriver: TestGridMicrophonePermissionDriver())
+    let lease = GridAudioLease.connectionDemand(.init("grid-test:1:76:1"))
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(lease)
+    try await eventually { await engine.currentSnapshot().isPrepared }
+    let prepareCount = await driver.operations().filter { $0 == "prepared:true" }.count
+    await driver.emit(.safetyPaused)
+    try await eventually { await engine.currentSnapshot().isSafetyPaused }
+
+    await engine.acquireCaptureLease(lease)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await driver.operations().filter { $0 == "prepared:true" }.count == prepareCount)
+
+    await driver.emit(.listeningResumed)
+    try await eventually { await engine.currentSnapshot().isRecording }
+    _ = await engine.shutdown()
+  }
+
+  @Test("resuming after a pause waits for the operation in progress")
+  func resumeRunsAfterTheCurrentOperation() async throws {
+    let driver = FakeGridAudioDriver(blockInputDeviceID: "usb")
+    let engine = GridAudioEngine(driver: driver, permissionDriver: TestGridMicrophonePermissionDriver())
+    let lease = GridAudioLease.connectionDemand(.init("grid-test:1:76:1"))
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(lease)
+    try await eventually { await engine.currentSnapshot().isPrepared }
+    let prepareCount = await driver.operations().filter { $0 == "prepared:true" }.count
+    await driver.emit(.safetyPaused)
+    try await eventually { await engine.currentSnapshot().isSafetyPaused }
+
+    await engine.acquireCaptureLease(lease)
+    await engine.setInput(.device(id: "usb", rememberedName: "USB Microphone"))
+    try await eventually { await engine.currentSnapshot().currentMutationKind == "input" }
+    #expect(await driver.operations().filter { $0 == "prepared:true" }.count == prepareCount)
+    await engine.retry()
+    #expect(await engine.currentSnapshot().isSafetyPaused)
+    if case .failed = await engine.currentSnapshot().state {
+      Issue.record("asking for audio back while the device is busy is not a failure")
+    }
+
+    await driver.releaseInput()
+    try await eventually {
+      let snapshot = await engine.currentSnapshot()
+      return !snapshot.isSafetyPaused && snapshot.isRecording && snapshot.state == .ready
+    }
+    #expect(await driver.operations().filter { $0 == "resume-listening" }.count == 1)
+    _ = await engine.shutdown()
+  }
+
+  @Test("a call joined while the last one's microphone is still closing gets its own")
+  func callJoinedDuringAStopIsPrepared() async throws {
+    let driver = FakeGridAudioDriver(prepareFailuresAfterMutation: [false: 1])
+    let engine = GridAudioEngine(
+      driver: driver,
+      permissionDriver: TestGridMicrophonePermissionDriver(),
+      captureCooldown: .zero
+    )
+    let first = GridAudioLease.connectionDemand(.init("grid-test:1:76:1"))
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(first)
+    try await eventually { await engine.currentSnapshot().isPrepared }
+    await driver.blockNextStop()
+    await engine.releaseCaptureLease(first)
+    try await eventually { await engine.currentSnapshot().currentMutationKind == "stop" }
+
+    await engine.acquireCaptureLease(.connectionDemand(.init("grid-test:1:77:1")))
+    await driver.releaseStop()
+    try await eventually {
+      let snapshot = await engine.currentSnapshot()
+      return snapshot.isRecording && snapshot.state == .ready
+    }
+    _ = await engine.shutdown()
+  }
+
+  @Test("a retry asked for while logout is still finishing is not left waiting")
+  func retryDuringShutdownRunsAfterIt() async throws {
+    let driver = FakeGridAudioDriver(blockInputDeviceID: "usb")
+    let engine = GridAudioEngine(
+      driver: driver,
+      permissionDriver: TestGridMicrophonePermissionDriver(),
+      shutdownTimeout: .milliseconds(20)
+    )
+    await engine.setInput(.device(id: "usb", rememberedName: "USB Microphone"))
+    await engine.acquireCaptureLease(.connectionDemand(.init("grid-test:1:76:1")))
+    try await eventually { await engine.currentSnapshot().currentMutationKind == "input" }
+    #expect(await engine.shutdown().mutationReleased == false)
+
+    await engine.acquireCaptureLease(.connectionDemand(.init("grid-test:1:77:1")))
+    await engine.retry()
+    await driver.releaseInput()
+    try await eventually {
+      let snapshot = await engine.currentSnapshot()
+      return snapshot.isRecording && snapshot.state == .ready
+    }
+    _ = await engine.shutdown()
+  }
+
+  @Test("another pause withdraws a resume that has not run yet")
+  func pauseWithdrawsWaitingResume() async throws {
+    let driver = FakeGridAudioDriver(blockInputDeviceID: "usb")
+    let engine = GridAudioEngine(driver: driver, permissionDriver: TestGridMicrophonePermissionDriver())
+    let lease = GridAudioLease.connectionDemand(.init("grid-test:1:76:1"))
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(lease)
+    try await eventually { await engine.currentSnapshot().isPrepared }
+    await driver.emit(.safetyPaused)
+    try await eventually { await engine.currentSnapshot().isSafetyPaused }
+    await engine.acquireCaptureLease(lease)
+    await engine.setInput(.device(id: "usb", rememberedName: "USB Microphone"))
+    try await eventually { await engine.currentSnapshot().currentMutationKind == "input" }
+    await engine.retry()
+
+    await driver.emit(.safetyPaused)
+    try await eventually { await engine.currentSnapshot().safetyPauseRevision == 2 }
+    await driver.releaseInput()
+    try await eventually { await engine.currentSnapshot().currentMutationKind == nil }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await engine.currentSnapshot().isSafetyPaused)
+    #expect(await driver.operations().contains("resume-listening") == false)
+    _ = await engine.shutdown()
+  }
+
   @Test("a denied microphone does not prevent listening-only safety recovery")
   func safetyRetryWithoutMicrophonePermission() async throws {
     let driver = FakeGridAudioDriver()
@@ -417,9 +542,9 @@ struct GridAudioEngineTests {
         && !health.isRecording
         && !health.isPlaying
     }
-    let eventualSnapshot = await engine.currentSnapshot()
-    #expect(eventualSnapshot.state == .cold)
-    #expect(!eventualSnapshot.isPrepared)
+    // The engine settles a moment after the driver has stopped.
+    try await eventually { await engine.currentSnapshot().state == .cold }
+    #expect(await !engine.currentSnapshot().isPrepared)
 
     let confirmedReceipt = await engine.shutdown()
     #expect(confirmedReceipt.isQuiescent)
@@ -485,9 +610,9 @@ struct GridAudioEngineTests {
         && !health.isRecording
         && !health.isPlaying
     }
-    let eventualSnapshot = await engine.currentSnapshot()
-    #expect(eventualSnapshot.state == .cold)
-    #expect(!eventualSnapshot.isPrepared)
+    // The engine settles a moment after the driver has stopped.
+    try await eventually { await engine.currentSnapshot().state == .cold }
+    #expect(await !engine.currentSnapshot().isPrepared)
   }
 
   @Test("a failed terminal stop remains durable beyond the initial retry window")
@@ -1038,6 +1163,61 @@ struct GridAudioEngineTests {
     #expect(await driver.operations().filter { $0 == "configure" }.count == 2)
   }
 
+  @Test("a call whose audio fails to start tries again by itself")
+  func failedStartRecoversForACall() async throws {
+    let driver = FakeGridAudioDriver(configureFailures: 2)
+    let engine = GridAudioEngine(
+      driver: driver,
+      permissionDriver: TestGridMicrophonePermissionDriver(),
+      transientRouteRetryDelayOverride: .milliseconds(5)
+    )
+
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(.connectionDemand(.init("grid-test:1:2:1")))
+    try await eventually { await engine.currentSnapshot().state == .ready }
+    #expect(await driver.operations().filter { $0 == "configure" }.count == 3)
+  }
+
+  @Test("audio that cannot start stops trying until a device changes")
+  func failedStartRetriesAreBounded() async throws {
+    let driver = FakeGridAudioDriver(configureFailures: 6)
+    let engine = GridAudioEngine(
+      driver: driver,
+      permissionDriver: TestGridMicrophonePermissionDriver(),
+      deviceChangeSettleDelay: .milliseconds(5),
+      transientRouteRetryDelayOverride: .milliseconds(5)
+    )
+
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(.connectionDemand(.init("grid-test:1:2:1")))
+    try await eventually { await driver.operations().filter { $0 == "configure" }.count == 5 }
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(await driver.operations().filter { $0 == "configure" }.count == 5)
+    guard case .failed = await engine.currentSnapshot().state else {
+      Issue.record("audio that never started must say so")
+      return
+    }
+
+    await driver.emit(.devicesChanged)
+    try await eventually { await engine.currentSnapshot().state == .ready }
+  }
+
+  @Test("a speaker that stops is repaired without waiting for someone to speak")
+  func healthCheckRepairsSilentPlayout() async throws {
+    let driver = FakeGridAudioDriver()
+    let engine = GridAudioEngine(driver: driver, permissionDriver: TestGridMicrophonePermissionDriver())
+
+    await engine.setInput(.automatic)
+    await engine.setOutput(.automatic)
+    await engine.acquireCaptureLease(.connectionDemand(.init("grid-test:1:2:1")))
+    try await eventually { await engine.currentSnapshot().state == .ready }
+    await driver.setOutputRouteValid(false)
+
+    await engine.checkRuntimeHealthAfterInterruption()
+    try await eventually { await driver.operations().contains("recover-playout") }
+    #expect(await driver.operations().contains("recover") == false)
+  }
+
   @Test("network and wake health checks do not repeat a quarantined route failure")
   func interruptionHealthChecksPreserveRouteQuarantine() async throws {
     let driver = FakeGridAudioDriver(inputFailures: ["automatic": 1])
@@ -1286,6 +1466,59 @@ struct GridAudioEngineTests {
     #expect(await engine.currentSnapshot().state == .ready)
   }
 
+  @Test("a start that leaves the microphone off is restarted, not asked for again without pause")
+  func startThatLeavesTheMicrophoneOffRecovers() async throws {
+    let driver = FakeGridAudioDriver(prepareLeavesMicrophoneOff: true)
+    let engine = GridAudioEngine(
+      driver: driver,
+      permissionDriver: TestGridMicrophonePermissionDriver(),
+      engineRecoveryDelay: .milliseconds(60)
+    )
+    let lease = GridAudioLease.connectionDemand(.init("grid-test:1:2:1"))
+
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(lease)
+
+    try await eventually { await engine.currentSnapshot().isPrepared }
+    let operations = await driver.operations()
+    #expect(operations.filter { $0 == "prepared:true" }.count == 1)
+    #expect(operations.filter { $0 == "recover" }.count == 1)
+
+    await engine.releaseCaptureLease(lease)
+    _ = await engine.shutdown()
+    #expect(await driver.operations().contains("prepared:false"))
+  }
+
+  @Test("recovery waits for a change that began while it was reading the device")
+  func recoveryYieldsToAChangeThatStartedFirst() async throws {
+    let driver = FakeGridAudioDriver(blockInputDeviceID: "usb")
+    let engine = GridAudioEngine(
+      driver: driver,
+      permissionDriver: TestGridMicrophonePermissionDriver(),
+      engineRecoveryDelay: .milliseconds(500)
+    )
+    let lease = GridAudioLease.connectionDemand(.init("grid-test:1:2:1"))
+
+    await engine.setInput(.automatic)
+    await engine.acquireCaptureLease(lease)
+    try await eventually { await engine.currentSnapshot().isPrepared }
+
+    await driver.setEngineRunning(false)
+    await driver.emit(.engineStopped(playout: true, recording: true))
+    try await eventually { await engine.currentSnapshot().state == .warming }
+    await driver.blockNextHealthRead()
+    try await eventually { await driver.isHealthReadBlocked() }
+    await engine.setInput(.device(id: "usb", rememberedName: "USB Microphone"))
+    try await eventually { await engine.currentSnapshot().currentMutationKind == "input" }
+    await driver.finishHealthRead()
+    try await Task.sleep(for: .milliseconds(30))
+
+    // Asking for recovery now would be refused and show as a failure.
+    #expect(await engine.currentSnapshot().state == .warming)
+    await driver.releaseInput()
+    try await eventually { await engine.currentSnapshot().isPrepared }
+  }
+
   @Test("an audio engine restart cancels a pending recovery request")
   func engineRestartCancelsRecovery() async throws {
     let driver = FakeGridAudioDriver()
@@ -1440,12 +1673,11 @@ struct GridAudioEngineTests {
         && snapshot.input?.activeDeviceID == "built-in"
         && snapshot.input?.isFallingBackToAutomatic == true
     }
-    try await eventually {
-      await driver.operations().filter { $0 == "input:usb" }.count == 2
-    }
+    // The engine shows the new route a moment after the driver was asked for it.
+    try await eventually { await engine.currentSnapshot().input?.isFallingBackToAutomatic == false }
     let recovered = await engine.currentSnapshot()
     #expect(recovered.input?.selection == preferred)
-    #expect(recovered.input?.isFallingBackToAutomatic == false)
+    #expect(await driver.operations().filter { $0 == "input:usb" }.count == 2)
   }
 
   @Test("muted sender-owned capture is healthy idle and does not recover")
@@ -1887,13 +2119,12 @@ struct GridAudioEngineTests {
         && snapshot.output?.activeDeviceID == "built-in-output"
         && snapshot.output?.isFallingBackToAutomatic == true
     }
-    try await eventually {
-      await driver.operations().filter { $0 == "output:airpods" }.count == 2
-    }
+    // The engine shows the new route a moment after the driver was asked for it.
+    try await eventually { await engine.currentSnapshot().output?.activeDeviceID == "airpods" }
     let recovered = await engine.currentSnapshot()
     #expect(recovered.output?.selection == preferred)
-    #expect(recovered.output?.activeDeviceID == "airpods")
     #expect(recovered.output?.isFallingBackToAutomatic == false)
+    #expect(await driver.operations().filter { $0 == "output:airpods" }.count == 2)
   }
 
   @Test("a settled AirPods profile resumes failed Auto output without restarting capture",
@@ -2054,6 +2285,9 @@ private actor FakeGridAudioDriver: GridAudioDriver {
   private var availableOutputDeviceIDs: Set<String>
   private let blockConfigure: Bool
   private let blockPrepare: Bool
+  private let prepareLeavesMicrophoneOff: Bool
+  private var blocksNextHealthRead = false
+  private var healthContinuation: CheckedContinuation<Void, Never>?
   private var configureFailuresRemaining: Int
   private var recoveryRunningResults: [Bool]
   private let blockRecovery: Bool
@@ -2082,6 +2316,8 @@ private actor FakeGridAudioDriver: GridAudioDriver {
   private var processing: InlineRTCAudioProcessingState?
   private var configureContinuation: CheckedContinuation<Void, Never>?
   private var prepareContinuation: CheckedContinuation<Void, Never>?
+  private var blocksStop = false
+  private var stopContinuation: CheckedContinuation<Void, Never>?
   private var recoveryContinuation: CheckedContinuation<Void, Never>?
   private var playoutRecoveryContinuation: CheckedContinuation<Void, Never>?
   private var recoveryCancellationObserved = false
@@ -2096,6 +2332,7 @@ private actor FakeGridAudioDriver: GridAudioDriver {
     availableOutputDeviceIDs: Set<String> = ["built-in-output", "airpods"],
     blockConfigure: Bool = false,
     blockPrepare: Bool = false,
+    prepareLeavesMicrophoneOff: Bool = false,
     configureFailures: Int = 0,
     recoveryRunningResults: [Bool] = [],
     blockRecovery: Bool = false,
@@ -2126,6 +2363,7 @@ private actor FakeGridAudioDriver: GridAudioDriver {
     self.availableOutputDeviceIDs = availableOutputDeviceIDs
     self.blockConfigure = blockConfigure
     self.blockPrepare = blockPrepare
+    self.prepareLeavesMicrophoneOff = prepareLeavesMicrophoneOff
     configureBlocksRemaining = blockConfigure ? 1 : 0
     configureFailuresRemaining = configureFailures
     self.recoveryRunningResults = recoveryRunningResults
@@ -2178,9 +2416,14 @@ private actor FakeGridAudioDriver: GridAudioDriver {
         prepareContinuation = continuation
       }
     }
-    engineRunning = prepared
-    recordingActive = prepared
-    playingActive = prepared
+    if !prepared, blocksStop {
+      blocksStop = false
+      await withCheckedContinuation { stopContinuation = $0 }
+    }
+    let starts = prepared && !prepareLeavesMicrophoneOff
+    engineRunning = starts
+    recordingActive = starts
+    playingActive = starts
     if let failuresRemaining = prepareFailuresAfterMutation[prepared],
        failuresRemaining > 0 {
       prepareFailuresAfterMutation[prepared] = failuresRemaining - 1
@@ -2255,8 +2498,21 @@ private actor FakeGridAudioDriver: GridAudioDriver {
     engineRunning
   }
 
+  func blockNextHealthRead() { blocksNextHealthRead = true }
+
+  func isHealthReadBlocked() -> Bool { healthContinuation != nil }
+
+  func finishHealthRead() {
+    healthContinuation?.resume()
+    healthContinuation = nil
+  }
+
   func runtimeHealth() async -> GridAudioRuntimeHealth {
     runtimeHealthReads += 1
+    if blocksNextHealthRead {
+      blocksNextHealthRead = false
+      await withCheckedContinuation { healthContinuation = $0 }
+    }
     return GridAudioRuntimeHealth(
       isEngineRunning: engineRunning,
       isRecording: recordingActive,
@@ -2381,6 +2637,7 @@ private actor FakeGridAudioDriver: GridAudioDriver {
       )
     }
     let fingerprint = AudioOutputRouteFingerprint(
+      deviceID: 1,
       sampleRate: outputSampleRate,
       channelCount: 2,
       bytesPerPacket: 4,
@@ -2527,6 +2784,13 @@ private actor FakeGridAudioDriver: GridAudioDriver {
 
   func didObserveRecoveryCancellation() -> Bool {
     recoveryCancellationObserved
+  }
+
+  func blockNextStop() { blocksStop = true }
+
+  func releaseStop() {
+    stopContinuation?.resume()
+    stopContinuation = nil
   }
 
   func releaseInput() {

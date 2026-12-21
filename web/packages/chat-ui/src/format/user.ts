@@ -71,3 +71,26 @@ export const avatarPaletteIndex = (seed: string, paletteSize: number = avatarPal
   for (const byte of new TextEncoder().encode(seed)) sum = (sum + byte) % paletteSize
   return sum
 }
+
+/** A person's photo, for the views that show it. */
+export type PersonPhoto = {
+  readonly photoUrl?: string
+  /** Some part of it is see-through, so it shows whole; unset when not known. */
+  readonly photoTransparent?: boolean
+}
+
+export const personPhoto = (user: PersonPhoto | undefined): PersonPhoto =>
+  user?.photoUrl
+    ? {
+        photoUrl: user.photoUrl,
+        ...(user.photoTransparent !== undefined ? { photoTransparent: user.photoTransparent } : {}),
+      }
+    : {}
+
+/** A person's photo as the props of the `Avatar` view. */
+export type AvatarPhotoProps = { readonly src?: string; readonly transparent?: boolean }
+
+export const avatarPhoto = (user: PersonPhoto | undefined): AvatarPhotoProps =>
+  user?.photoUrl
+    ? { src: user.photoUrl, ...(user.photoTransparent !== undefined ? { transparent: user.photoTransparent } : {}) }
+    : {}

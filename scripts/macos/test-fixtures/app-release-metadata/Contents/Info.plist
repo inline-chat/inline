@@ -12,5 +12,7 @@
   <string>https://updates.invalid/mac/tip/appcast.xml</string>
   <key>LSMinimumSystemVersion</key>
   <string>15.2</string>
+  <key>SUPublicEDKey</key>
+  <string>11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=</string>
 </dict>
 </plist>

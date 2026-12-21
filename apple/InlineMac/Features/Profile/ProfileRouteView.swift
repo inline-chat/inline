@@ -9,7 +9,7 @@ struct ProfileRouteView: View {
       UserProfile(userInfo: userInfo)
     } else {
       RoutePlaceholderView(
-        title: "Profile Unavailable",
+        title: String(localized: "Profile Unavailable"),
         systemImage: "person.crop.circle.badge.exclamationmark"
       )
     }

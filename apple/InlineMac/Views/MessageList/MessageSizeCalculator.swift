@@ -35,7 +35,7 @@ class MessageSizeCalculator {
   static let safeAreaWidth: CGFloat = Theme.messageRowSafeAreaInset
   static let extraSafeWidth = 0.0
 
-  static let maxMessageWidth: CGFloat = Theme.messageMaxWidth
+  static var maxMessageWidth: CGFloat { Theme.messageMaxWidth }
   static let minimalMaxMessageWidth: CGFloat = 600
   static let bubbleAvatarLeadingInset = ChatLayoutMetrics.avatarLeadingInset(size: Theme.messageAvatarSize)
   static let minimalAvatarSize: CGFloat = 30
@@ -50,20 +50,29 @@ class MessageSizeCalculator {
   static let minimalHoverSideInset: CGFloat = minimalContentLeadingInset - minimalHoverContentInset
   static let minimalHoverContentInset: CGFloat = 6
   static let minimalInlineTimeSpacing: CGFloat = 6
+  /// Trailing room outgoing minimal text leaves for the send status (`MinimalSendStatusView.side` plus a gap).
+  static let minimalSendStatusReserve: CGFloat = 18
   static let minimalFollowUpTimeTopOffset: CGFloat = 1
   static let minimalInlineTimeVerticalOffset: CGFloat = 1
   static var minimalTextFontSize: Double { Double(ChatTypography.current.pointSize) }
   static let minimalMinTextWidth: CGFloat = 36
-  static let minimalTextOnlyMinHeight: CGFloat = 22
-  static let minimalFollowUpMinHeight: CGFloat = 22
+  static var minimalTextOnlyMinHeight: CGFloat { Theme.messageMinimalTextMinHeight(for: .current) }
+  static var minimalFollowUpMinHeight: CGFloat { minimalTextOnlyMinHeight }
   static let minimalMediaVerticalInset: CGFloat = 4
   static let minimalNameMediaSpacing: CGFloat = 4
   static let minimalReactionTopSpacing: CGFloat = 3
   static let minimalReactionBottomSpacing: CGFloat = 4
   static let minimalNameAvatarOffset: CGFloat = 2
   static let acknowledgementFooterSpacing: CGFloat = 5
-  static let acknowledgementTrailingInset: CGFloat = 6
+  /// Gaps between the time or the Ack pill and the bubble's edges. They grow with the corner radius, so the corner
+  /// never cuts into them.
+  static var acknowledgementTrailingInset: CGFloat { ChatTypography.current.scaled(6) }
+  static var timeBottomSpacing: CGFloat { ChatTypography.current.scaled(5) }
   static let acknowledgementStandaloneFooterHeight: CGFloat = 20
+  /// Room kept between a minimal row's last line and the Ack pill at its trailing edge.
+  static let minimalAcknowledgementLineGap: CGFloat = 8
+  /// Gap between the time and the bubble's edge when they share the text's only line.
+  static var singleLineTimeTrailingSpacing: CGFloat { ChatTypography.current.scaled(9) }
 
   /// Minimal rows close an agent's run with a "Sent via …" footer line.
   static func showsMinimalViaFooter(for message: FullMessage, props: MessageViewInputProps) -> Bool {
@@ -83,16 +92,67 @@ class MessageSizeCalculator {
   static let replyThreadSummaryHeight: CGFloat = ReplyThreadSummaryView.height(hasTitle: false)
   /// The band of the bubble's color around photos, videos and albums in bubbles.
   static let mediaFrameInset: CGFloat = 1
+  /// A single photo or video with a caption is never narrower than this, so its caption has room.
+  static let captionedMediaMinWidth: CGFloat = 170
+  /// How far a picture may fall short of its frame and still fill it (cropping that much) rather than sit fitted
+  /// over its blurred thumbnail.
+  static let mediaFillLeeway: CGFloat = 4
+
+  /// A message's photo's own size in pixels, for `mediaContentRect`.
+  static func naturalPhotoSize(_ message: FullMessage) -> CGSize? {
+    guard let size = message.photoInfo?.bestPhotoSize(), let width = size.width, let height = size.height,
+          width > 0, height > 0
+    else { return nil }
+    return CGSize(width: width, height: height)
+  }
+
+  /// A message's video's own size in pixels (else its thumbnail's), for `mediaContentRect`.
+  static func naturalVideoSize(_ message: FullMessage) -> CGSize? {
+    if let video = message.videoInfo?.video, let width = video.width, let height = video.height, width > 0,
+       height > 0
+    {
+      return CGSize(width: width, height: height)
+    }
+    guard let size = message.videoInfo?.thumbnail?.bestPhotoSize(), let width = size.width,
+          let height = size.height, width > 0, height > 0
+    else { return nil }
+    return CGSize(width: width, height: height)
+  }
+
+  /// The size a single photo or video's picture is drawn (and so loaded) at in a frame of `frameSize`.
+  static func mediaContentSize(naturalSize: CGSize?, frameSize: CGSize?) -> CGSize? {
+    frameSize.map { mediaContentRect(naturalSize: naturalSize, in: NSRect(origin: .zero, size: $0)).size }
+  }
+
+  /// Where a picture of `naturalSize` draws in a media frame `rect`. A caption or link preview can widen a single
+  /// photo or video's frame past its aspect; the picture is then fitted and centered over its blurred thumbnail.
+  /// Otherwise (and with no size known) it fills the frame.
+  static func mediaContentRect(naturalSize: CGSize?, in rect: NSRect) -> NSRect {
+    guard let naturalSize, naturalSize.width > 0, naturalSize.height > 0, rect.width > 0, rect.height > 0 else {
+      return rect
+    }
+    let scale = min(rect.width / naturalSize.width, rect.height / naturalSize.height)
+    let fitted = CGSize(width: ceil(naturalSize.width * scale), height: ceil(naturalSize.height * scale))
+    if fitted.width >= rect.width - mediaFillLeeway, fitted.height >= rect.height - mediaFillLeeway {
+      return rect
+    }
+    return NSRect(
+      x: rect.minX + floor((rect.width - fitted.width) / 2),
+      y: rect.minY + floor((rect.height - fitted.height) / 2),
+      width: fitted.width,
+      height: fitted.height
+    )
+  }
 
   private func hasBubbleColor(
     style: RenderStyle,
     emojiMessage: Bool,
     isSticker: Bool,
-    isPngPhotoWithoutCaption: Bool = false
+    isTransparentPhotoWithoutCaption: Bool = false
   ) -> Bool {
     switch style {
     case .bubble:
-      return !emojiMessage && !isSticker && !isPngPhotoWithoutCaption
+      return !emojiMessage && !isSticker && !isTransparentPhotoWithoutCaption
     case .minimal:
       return false
     }
@@ -103,7 +163,12 @@ class MessageSizeCalculator {
     return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
   }
 
-  private func isPNGPhotoMessage(_ message: FullMessage) -> Bool {
+  /// A photo that shows without a bubble, so its see-through parts aren't filled with the bubble's
+  /// color. A PNG the server hasn't checked is taken to be transparent.
+  private func isTransparentPhotoMessage(_ message: FullMessage) -> Bool {
+    if let transparent = message.photoInfo?.photo.transparent {
+      return transparent
+    }
     if message.photoInfo?.photo.format == .png {
       return true
     }
@@ -235,6 +300,17 @@ class MessageSizeCalculator {
   }
 
   private func getAvailableWidth(tableWidth width: CGFloat, style: RenderStyle) -> CGFloat {
+    let availableWidth = uncappedAvailableWidth(tableWidth: width, style: style)
+    switch style {
+    case .bubble:
+      return min(availableWidth, Self.maxMessageWidth)
+    case .minimal:
+      return AppSettings.shared.centeredChats ? availableWidth : min(availableWidth, Self.minimalMaxMessageWidth)
+    }
+  }
+
+  /// The row's width less its leading and trailing safe areas, before any width cap.
+  private func uncappedAvailableWidth(tableWidth width: CGFloat, style: RenderStyle) -> CGFloat {
     let ceiledWidth = ceil(width)
     let avatarWidth: CGFloat = switch style {
     case .bubble:
@@ -257,13 +333,7 @@ class MessageSizeCalculator {
     // Bubbles keep their width cap in both layouts (the centered column alone let them grow to ~680 pt). Minimal
     // messages in a centered chat use the column as their outer limit; full width keeps their cap.
     let reservedWidth = leadingSafeWidth + trailingSafeWidth + Self.extraSafeWidth
-    let availableWidth = max(0, ceiledWidth - reservedWidth)
-    switch style {
-    case .bubble:
-      return min(availableWidth, Self.maxMessageWidth)
-    case .minimal:
-      return AppSettings.shared.centeredChats ? availableWidth : min(availableWidth, Self.minimalMaxMessageWidth)
-    }
+    return max(0, ceiledWidth - reservedWidth)
   }
 
   func getTextWidthIfSingleLine(_ fullMessage: FullMessage, availableWidth: CGFloat) -> CGFloat? {
@@ -356,6 +426,9 @@ class MessageSizeCalculator {
     var reactionsOutsideBubbleTopInset: CGFloat
     var timeInContentFlow: Bool
     var hasAcknowledgement: Bool
+    /// Minimal rows: how far the Ack pill's bottom sits above the bubble's when it shares the last line. Nil when
+    /// it doesn't: the pill is then on the reactions' row or on a row of its own.
+    var acknowledgementLineInset: CGFloat?
 
     /// time can be beside text or below it. it doesn't define vertical spacing.
     var time: LayoutPlan?
@@ -830,14 +903,18 @@ class MessageSizeCalculator {
     let emojiMessage =
       !hasReply && !hasForwardHeader && !hasReplyThreadSummary && isTextOnly &&
       emojiInfo.isAllEmojis && emojiInfo.count > 0
-    let isPngPhotoWithoutCaption = isPNGPhotoMessage(message) && !hasNonEmptyCaption(message)
+    let isTransparentPhotoWithoutCaption = isTransparentPhotoMessage(message) && !hasNonEmptyCaption(message)
     let hasBubbleColor = hasBubbleColor(
       style: .bubble,
       emojiMessage: emojiMessage,
       isSticker: isSticker,
-      isPngPhotoWithoutCaption: isPngPhotoWithoutCaption
+      isTransparentPhotoWithoutCaption: isTransparentPhotoWithoutCaption
     )
     let usesOutgoingBubbleStyle = isOutgoing && hasBubbleColor
+    // The gap to the Ack pill counts from where the time ends, or from its backdrop over media and bare emoji.
+    let timeHasBackdrop = emojiMessage || (!hasText && !hasDocument)
+    let acknowledgementTimeSpacing = Self.acknowledgementFooterSpacing
+      - (timeHasBackdrop ? 0 : MessageTimeAndState.trailingSlack(for: message.message.date))
     // Media sit inside a thin band of the bubble's color (as on iOS), when the bubble has one,
     // so they are sized for the width less that band.
     let mediaInset: CGFloat = hasBubbleColor ? Self.mediaFrameInset : 0
@@ -928,6 +1005,22 @@ class MessageSizeCalculator {
       }
     }
 
+    // A single photo or video in a bubble follows Telegram: its caption and link preview wrap at the media's max
+    // width rather than its fitted width, and its frame then widens to the bubble they make (`widenedMediaPlan`),
+    // the picture fitted over its blurred thumbnail. A captioned one is at least `captionedMediaMinWidth` wide.
+    let singleMediaMaxWidth: CGFloat? = hasBubbleColor && props.album == nil && !isSticker
+      && (photoSize != nil || videoSize != nil)
+      ? max(1, min(maxMediaSide, parentAvailableWidth - 2 * mediaInset))
+      : nil
+    let singleMediaAspect: CGFloat? = (photoSize ?? videoSize).flatMap { size in
+      size.width > 0 && size.height > 0 ? size.width / size.height : nil
+    }
+    if let singleMediaMaxWidth, hasText {
+      let minWidth = min(Self.captionedMediaMinWidth, singleMediaMaxWidth)
+      if let size = photoSize, size.width < minWidth { photoSize = CGSize(width: minWidth, height: size.height) }
+      if let size = videoSize, size.width < minWidth { videoSize = CGSize(width: minWidth, height: size.height) }
+    }
+
     // Calculate document width first if we have a document
     var documentWidth: CGFloat?
     if hasDocument {
@@ -955,9 +1048,16 @@ class MessageSizeCalculator {
     // Calculate attachments width first if we have attachments
     var attachmentsWidth: CGFloat?
     if hasAttachments {
-      let attachmentAvailableWidth = hasURLPreviewAttachment
+      var attachmentAvailableWidth = hasURLPreviewAttachment
         ? max(1, parentAvailableWidth - (bubbleContentHorizontalInset * 2))
         : parentAvailableWidth
+      // Under a single photo or video they stay within the media's max width.
+      if let singleMediaMaxWidth {
+        attachmentAvailableWidth = min(
+          attachmentAvailableWidth,
+          max(1, singleMediaMaxWidth + 2 * mediaInset - bubbleContentHorizontalInset * 2)
+        )
+      }
       attachmentsWidth = attachmentGroupWidth(
         parentAvailableWidth: attachmentAvailableWidth,
         style: .bubble
@@ -977,10 +1077,12 @@ class MessageSizeCalculator {
     // When we have media that constrains the width, we need to account for bubble padding
     // to ensure text doesn't overflow the bubble bounds
     if hasMedia, let photoSize {
-      // Photos strictly constrain text width
-      availableWidth = photoSize.width + 2 * mediaInset - (bubbleContentHorizontalInset * 2)
+      // Media constrain the caption: to their max width when single, else to their own width.
+      availableWidth = max(photoSize.width, singleMediaMaxWidth ?? 0) + 2 * mediaInset
+        - (bubbleContentHorizontalInset * 2)
     } else if hasMedia, let videoSize {
-      availableWidth = videoSize.width + 2 * mediaInset - (bubbleContentHorizontalInset * 2)
+      availableWidth = max(videoSize.width, singleMediaMaxWidth ?? 0) + 2 * mediaInset
+        - (bubbleContentHorizontalInset * 2)
     } else if hasDocument {
       // Documents don't restrict text width like photos - text can use full parent width
       availableWidth = parentAvailableWidth - (bubbleContentHorizontalInset * 2)
@@ -1101,13 +1203,21 @@ class MessageSizeCalculator {
       documentWidth = max(currentDocumentWidth, min(parentAvailableWidth, textWidthWithPadding))
     }
 
+    // The Ack pill follows the time on the text's only line, and widens the bubble by this much.
+    let acknowledgementInlineWidth = hasAcknowledgement
+      ? acknowledgementWidth + acknowledgementTimeSpacing + Self.acknowledgementTrailingInset
+        - Self.singleLineTimeTrailingSpacing
+      : 0
+
     // Re-evaluate if we are single line based on space left after the text width
-    if isSingleLine, textWidth > availableWidth - MessageTimeAndState.timeWidth - timeViaPrefixWidth {
+    if isSingleLine,
+       textWidth > availableWidth - MessageTimeAndState.timeWidth - timeViaPrefixWidth - acknowledgementInlineWidth
+    {
       isSingleLine = false
     }
 
     let textWasSingleLine = isSingleLine
-    if isSingleLine, hasAcknowledgement || hasActionRows {
+    if isSingleLine, hasActionRows {
       isSingleLine = false
     }
 
@@ -1238,7 +1348,7 @@ class MessageSizeCalculator {
       forwardHeaderPlan!.size.height = Theme.messageNameLabelHeight
       forwardHeaderPlan!.size.width = 0
       forwardHeaderPlan!.spacing = .init(
-        top: 4.0,
+        top: ChatTypography.current.scaled(4),
         left: bubbleContentHorizontalInset,
         bottom: 2.0,
         right: bubbleContentHorizontalInset
@@ -1252,9 +1362,9 @@ class MessageSizeCalculator {
       replyPlan!.size.height = Theme.embeddedMessageHeight
       replyPlan!.size.width = 200
       replyPlan!.spacing = .init(
-        top: 6.0,
+        top: Theme.messageTextOnlyVerticalInsets,
         left: bubbleContentHorizontalInset,
-        bottom: 3.0,
+        bottom: ChatTypography.current.scaled(3),
         right: bubbleContentHorizontalInset
       )
     }
@@ -1381,7 +1491,7 @@ class MessageSizeCalculator {
 
       let reactionsSpacing = 6.0
       let acknowledgementClusterWidth = hasAcknowledgement
-        ? timeWidth + Self.acknowledgementFooterSpacing + acknowledgementWidth
+        ? timeWidth + acknowledgementTimeSpacing + acknowledgementWidth
           + Self.acknowledgementTrailingInset
         : 0
       let reactionLineWidth = max(
@@ -1450,14 +1560,23 @@ class MessageSizeCalculator {
     )
 
     if isSingleLine {
-      timePlan!.spacing = .init(top: 0, left: 0, bottom: 5.0, right: 9.0)
+      timePlan!.spacing = .init(
+        top: 0,
+        left: 0,
+        bottom: Self.timeBottomSpacing,
+        right: Self.singleLineTimeTrailingSpacing
+      )
     } else {
-      //timePlan!.spacing = .init(top: 1.0, left: 9.0, bottom: 5.0, right: 9.0)
-      timePlan!.spacing = .init(top: 1.0, left: 0.0, bottom: 5.0, right: 6.0)
+      timePlan!.spacing = .init(
+        top: 1.0,
+        left: 0.0,
+        bottom: Self.timeBottomSpacing,
+        right: ChatTypography.current.scaled(6)
+      )
     }
     if hasAcknowledgement {
       timePlan!.spacing.right = acknowledgementWidth
-        + Self.acknowledgementFooterSpacing
+        + acknowledgementTimeSpacing
         + Self.acknowledgementTrailingInset
     }
 
@@ -1467,7 +1586,8 @@ class MessageSizeCalculator {
       let timeWidth = timePlan!.size.width + timePlan!.spacing.horizontalTotal
       let totalWidth = textWidth + timeWidth
 
-      let mediaWidth = (photoPlan?.size.width ?? videoPlan?.size.width ?? 0) + 2 * mediaInset
+      let mediaWidth = max(photoPlan?.size.width ?? videoPlan?.size.width ?? 0, singleMediaMaxWidth ?? 0)
+        + 2 * mediaInset
       if totalWidth > mediaWidth {
         isSingleLine = false
       }
@@ -1495,7 +1615,6 @@ class MessageSizeCalculator {
       let timePlan,
       !trailing.isRTL,
       !hasReactions,
-      !hasAcknowledgement,
       !hasAttachments,
       !hasReplyThreadSummary
     {
@@ -1516,7 +1635,10 @@ class MessageSizeCalculator {
       bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal)
 
       if isSingleLine, let timePlan {
-        bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width)
+        bubbleWidth = max(
+          bubbleWidth,
+          textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width + acknowledgementInlineWidth
+        )
       }
     }
     if let forwardHeaderPlan {
@@ -1539,6 +1661,16 @@ class MessageSizeCalculator {
     if let videoPlan {
       bubbleHeight += videoPlan.spacing.top + videoPlan.size.height + videoPlan.spacing.bottom
       bubbleWidth = videoPlan.size.width + videoPlan.spacing.left + videoPlan.spacing.right
+    }
+    // A single photo or video's caption may be wider than the media (`singleMediaMaxWidth`).
+    if singleMediaMaxWidth != nil, let textPlan {
+      bubbleWidth = max(bubbleWidth, textPlan.size.width + textPlan.spacing.horizontalTotal)
+      if isSingleLine, let timePlan {
+        bubbleWidth = max(
+          bubbleWidth,
+          textPlan.size.width + textPlan.spacing.horizontalTotal + timePlan.size.width + acknowledgementInlineWidth
+        )
+      }
     }
     if let documentPlan {
       bubbleHeight += documentPlan.size.height
@@ -1636,6 +1768,24 @@ class MessageSizeCalculator {
       )
     }
 
+    // The single photo or video spans the bubble its caption, link preview, reactions or thread summary made.
+    if let singleMediaMaxWidth, let singleMediaAspect {
+      func widenedMediaPlan(_ plan: LayoutPlan) -> LayoutPlan {
+        let width = bubbleWidth - plan.spacing.left - plan.spacing.right
+        guard width > plan.size.width else { return plan }
+        let height = max(plan.size.height, min(singleMediaMaxWidth, ceil(width / singleMediaAspect)))
+        bubbleHeight += height - plan.size.height
+        var widened = plan
+        widened.size = CGSize(width: width, height: height)
+        return widened
+      }
+      if let plan = photoPlan {
+        photoPlan = widenedMediaPlan(plan)
+      } else if let plan = videoPlan {
+        videoPlan = widenedMediaPlan(plan)
+      }
+    }
+
     if hasActionRows {
       let height = MessageActionRowsView.height(
         rows: renderableActionRows,
@@ -1707,7 +1857,7 @@ class MessageSizeCalculator {
 
     wrapperPlan.size = CGSize(width: wrapperWidth, height: wrapperHeight)
     wrapperPlan.spacing = .init(
-      top: wrapperTopSpacing + Theme.messageOuterVerticalPadding,
+      top: wrapperTopSpacing + Theme.messageBubbleOuterTopPadding,
       left: 0,
       bottom: Theme.messageOuterVerticalPadding,
       right: 0
@@ -1828,7 +1978,11 @@ class MessageSizeCalculator {
     }
 
     let parentAvailableWidth = getAvailableWidth(tableWidth: width, style: .minimal)
-    let textAvailableWidth = max(1, parentAvailableWidth)
+    // Outgoing text wraps short of the trailing edge, where the send status ticks: the clock never covers
+    // a line, and nothing reflows when it shows or goes.
+    let textAvailableWidth = max(1, isOutgoing
+      ? min(parentAvailableWidth, uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve)
+      : parentAvailableWidth)
     var documentWidth: CGFloat?
     var attachmentsWidth: CGFloat?
 
@@ -2395,8 +2549,19 @@ class MessageSizeCalculator {
     plan.bubble.size.height += plan.topMostContentTopSpacing
     plan.wrapper.size.height += plan.topMostContentTopSpacing
 
-    // The standalone Ack pill and "Sent via …" share one footer row.
-    if (hasAcknowledgement && !hasReactions) || Self.showsMinimalViaFooter(for: message, props: props) {
+    let showsViaFooter = Self.showsMinimalViaFooter(for: message, props: props)
+    if hasAcknowledgement, !hasReactions, !showsViaFooter {
+      plan.acknowledgementLineInset = minimalAcknowledgementLineInset(
+        plan,
+        acknowledgementWidth: acknowledgementWidth,
+        rowWidth: uncappedAvailableWidth(tableWidth: width, style: .minimal),
+        text: attributedString,
+        textAvailableWidth: textAvailableWidth,
+        isRtl: props.isRtl
+      )
+    }
+    // An Ack with no room on the last line and "Sent via …" share one footer row.
+    if (hasAcknowledgement && !hasReactions && plan.acknowledgementLineInset == nil) || showsViaFooter {
       plan.wrapper.size.height += Self.acknowledgementStandaloneFooterHeight
     }
     let size = NSSize(width: plan.totalWidth, height: plan.totalHeight)
@@ -2406,6 +2571,52 @@ class MessageSizeCalculator {
     lastHeightForRow.setObject(NSValue(size: size), forKey: NSString(string: "\(message.id)"))
 
     return (size, textSize ?? NSSize.zero, photoSize, plan)
+  }
+
+  /// Where the Ack pill sits on a minimal row's last line, or nil when that line reaches the trailing edge.
+  private func minimalAcknowledgementLineInset(
+    _ plan: LayoutPlans,
+    acknowledgementWidth: CGFloat,
+    rowWidth: CGFloat,
+    text: NSAttributedString,
+    textAvailableWidth: CGFloat,
+    isRtl: Bool
+  ) -> CGFloat? {
+    guard !plan.hasActionsRows else { return nil }
+    let room = rowWidth - acknowledgementWidth - Self.minimalAcknowledgementLineGap
+    let pillHeight = MessageAcknowledgementView.height
+
+    // Only text has a line to share; anything else under or instead of it is as wide as it is.
+    guard let textPlan = plan.text, !plan.hasAttachments, !plan.hasReplyThreadSummary else {
+      guard plan.bubble.size.width <= room else { return nil }
+      guard !plan.hasAttachments, !plan.hasReplyThreadSummary else { return 0 }
+      let contentBottom: CGFloat? = if let document = plan.document {
+        plan.documentContentViewTop + document.size.height
+      } else if let photo = plan.photo {
+        plan.photoContentViewTop + photo.size.height
+      } else if let video = plan.video {
+        plan.videoContentViewTop + video.size.height
+      } else {
+        nil
+      }
+      return contentBottom.map { max(0, plan.bubble.size.height - $0) } ?? 0
+    }
+    let belowText = plan.bubble.size.height - plan.textContentViewTop - textPlan.size.height
+    let trailing = plan.richBlockContent?.trailingTextLine
+    let lineHeight = plan.emojiMessage ? pillHeight : trailing?.height ?? heightForSingleLineText()
+    let inset = max(0, belowText + (lineHeight - pillHeight) / 2)
+
+    // Right-to-left lines start at the trailing edge, where the pill goes.
+    guard !isRtl else { return nil }
+    if textPlan.size.width <= room { return inset }
+    if plan.richBlockContent != nil {
+      guard let trailing, !trailing.isRTL else { return nil }
+      return trailing.usedWidth <= room ? inset : nil
+    }
+    guard CoreTextMessageText.isEnabled, CoreTextMessageText.supports(text),
+          let line = CoreTextMessageText.layout(text, isRtl: isRtl, width: textAvailableWidth).lines.last
+    else { return nil }
+    return line.frame.maxX <= room ? inset : nil
   }
 
   func cachedSize(messageStableId: Int64) -> CGSize? {

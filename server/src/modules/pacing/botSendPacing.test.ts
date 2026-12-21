@@ -41,6 +41,29 @@ describe("BotSendPacer", () => {
     expect(pacer.take(7, 100)).toEqual({ allowed: true })
   })
 
+  test("an album takes all its sends at once or none of them", () => {
+    const { pacer, advance } = makePacer({ perChatBurst: 5, perBotBurst: 20 })
+    expect(pacer.take(7, 100)).toEqual({ allowed: true })
+    expect(pacer.take(7, 100)).toEqual({ allowed: true })
+    // Three tokens left: a four-item album is refused and spends nothing.
+    expect(pacer.take(7, 100, 4)).toEqual({ allowed: false, rule: "per_chat", retryAfterMs: 1000 })
+    expect(pacer.take(7, 100, 3)).toEqual({ allowed: true })
+    // Waiting exactly the retry-after is enough for the album.
+    expect(pacer.take(7, 100, 4)).toEqual({ allowed: false, rule: "per_chat", retryAfterMs: 4000 })
+    advance(4000)
+    expect(pacer.take(7, 100, 4)).toEqual({ allowed: true })
+  })
+
+  test("an album larger than a burst needs only a full bucket", () => {
+    const { pacer, advance } = makePacer({ perChatBurst: 3, perBotBurst: 20 })
+    expect(pacer.take(7, 100, 10)).toEqual({ allowed: true })
+    const rejected = pacer.take(7, 100, 10)
+    expect(rejected.allowed).toBe(false)
+    if (rejected.allowed) return
+    advance(rejected.retryAfterMs)
+    expect(pacer.take(7, 100, 10)).toEqual({ allowed: true })
+  })
+
   test("caps a bot across chats and does not spend from either budget on rejection", () => {
     const { pacer, advance } = makePacer()
     for (let chatId = 1; chatId <= 5; chatId += 1) expect(pacer.take(7, chatId).allowed).toBe(true)

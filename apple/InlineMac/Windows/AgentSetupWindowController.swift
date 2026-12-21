@@ -38,7 +38,7 @@ final class AgentSetupWindowController: NSWindowController, NSWindowDelegate {
     super.init(window: window)
     appBridge.registerWindow(window)
 
-    window.title = "Agent Setup"
+    window.title = String(localized: "Agent Setup")
     window.toolbarStyle = .unified
     window.tabbingMode = .disallowed
     window.contentMinSize = Self.minimumContentSize
@@ -89,10 +89,10 @@ final class AgentSetupWindowController: NSWindowController, NSWindowDelegate {
     isPresentingCancellationAlert = true
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Cancel Agent Setup?"
-    alert.informativeText = "Inline will stop the current setup command. Work that already completed may remain configured."
-    alert.addButton(withTitle: "Keep Setting Up")
-    let cancelButton = alert.addButton(withTitle: "Cancel Setup")
+    alert.messageText = String(localized: "Cancel Agent Setup?")
+    alert.informativeText = String(localized: "Inline will stop the current setup command. Work that already completed may remain configured.")
+    alert.addButton(withTitle: String(localized: "Keep Setting Up"))
+    let cancelButton = alert.addButton(withTitle: String(localized: "Cancel Setup"))
     cancelButton.hasDestructiveAction = true
     alert.beginSheetModal(for: window) { [weak self] response in
       guard let self else { return }

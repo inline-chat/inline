@@ -33,7 +33,7 @@ import type { MemberRow, RowKey, UserGroupRow, UserRow } from "@inline/core-prot
 import type { Trigger } from "@inline/composer"
 import type { SpaceID, UserID } from "@inline/ids"
 import { computed, effect, scope, signal, untracked, type ReadSignal, type StoreClient, type SubscriptionHandle } from "@inline/reactive"
-import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
+import { avatarPhoto, userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import {
   matchField,
   MatchTier,
@@ -230,7 +230,7 @@ export const createMentionSuggestions = (options: MentionSuggestionsOptions): Me
         id: `user:${user.id}`,
         title: name,
         ...(username ? { subtitle: `@${username}` } : {}),
-        avatar: { name, seed: userAvatarSeed(user), ...(user.photoUrl ? { src: user.photoUrl } : {}) },
+        avatar: { name, seed: userAvatarSeed(user), ...avatarPhoto(user) },
         item: { kind: "mention", atom: { type: "mention", userId: user.id }, label: mentionLabel(user) },
         mention: { kind: "user", userId: user.id, bot: user.bot === true, source, hasAccess },
       }

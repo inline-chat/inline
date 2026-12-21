@@ -62,6 +62,10 @@ public struct MessageDraft: Codable, Sendable {
     self.text = text
     self.entities = entities
   }
+
+  var isEmpty: Bool {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 }
 
 public final class Drafts: @unchecked Sendable {
@@ -212,6 +216,20 @@ public final class Drafts: @unchecked Sendable {
       markIntentPersisted(intent)
     }
     return didUpdate
+  }
+
+  /// Saves a draft inside the caller's write, for text that another change in it would remove.
+  func save(_ db: Database, peerId: Peer, draft: MessageDraft) throws {
+    guard var dialog = try Dialog.fetchOne(db, id: Dialog.getDialogId(peerId: peerId)) else { return }
+    let intent = registerIntent(for: peerId, kind: .update)
+    dialog.draftMessage = .with {
+      $0.text = draft.text
+      if let entities = normalizedEntities(draft.entities) {
+        $0.entities = entities
+      }
+    }
+    try dialog.save(db)
+    db.afterNextTransaction { [self] _ in markIntentPersisted(intent) }
   }
 
   @discardableResult

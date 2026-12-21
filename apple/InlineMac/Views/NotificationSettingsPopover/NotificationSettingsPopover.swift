@@ -117,8 +117,8 @@ struct NotificationSettingsButton: View {
       VStack(alignment: .leading, spacing: 1) {
         NotificationSettingsItem(
           systemImage: "bell.fill",
-          title: "All",
-          description: "Receive notifications for every message",
+          title: String(localized: "All"),
+          description: String(localized: "Receive notifications for every message"),
           selected: notificationSettings.mode == .all,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,
@@ -132,8 +132,8 @@ struct NotificationSettingsButton: View {
 
         NotificationSettingsItem(
           systemImage: "at",
-          title: "Any message to you",
-          description: "Mentions, direct messages, and replies to you",
+          title: String(localized: "Any message to you"),
+          description: String(localized: "Mentions, direct messages, and replies to you"),
           selected: notificationSettings.mode == .mentions,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,
@@ -147,8 +147,8 @@ struct NotificationSettingsButton: View {
 
         NotificationSettingsItem(
           systemImage: "at",
-          title: "Only mentions",
-          description: "Mentions and nudges still notify you",
+          title: String(localized: "Only mentions"),
+          description: String(localized: "Mentions and nudges still notify you"),
           selected: notificationSettings.mode == .onlyMentions,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,
@@ -161,8 +161,8 @@ struct NotificationSettingsButton: View {
 
         NotificationSettingsItem(
           systemImage: "bell.slash.fill",
-          title: "None",
-          description: "Zero notifications",
+          title: String(localized: "None"),
+          description: String(localized: "Zero notifications"),
           selected: notificationSettings.mode == .none,
           selectedColor: themeAccentColor,
           selectedForegroundColor: .white,

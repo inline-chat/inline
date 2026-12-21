@@ -45,7 +45,7 @@ public struct QuickForwardMessagesSheet: View {
       HStack {
         VStack(alignment: .leading, spacing: 4) {
           Text(title).font(.system(size: 14, weight: .semibold))
-          Text(preview.isEmpty ? "Choose chats below" : preview)
+          Text(preview.isEmpty ? String(localized: "Choose chats below") : preview)
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -137,13 +137,13 @@ public struct QuickForwardMessagesSheet: View {
         }
 
         HStack {
-          Text(delivery.completedPeers.isEmpty ? "⌘ Return to send" : "Sent to \(delivery.completedPeers.count) chat(s)")
+          Text(delivery.completedPeers.isEmpty ? String(localized: "⌘ Return to send") : String(localized: "Sent to \(delivery.completedPeers.count) chats"))
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
           if delivery.isSending { ProgressView().controlSize(.small) }
           Button(action: send) {
-            Label(delivery.errorMessage == nil ? sendTitle : "Retry Remaining", systemImage: "arrow.up")
+            Label(delivery.errorMessage == nil ? sendTitle : String(localized: "Retry Remaining"), systemImage: "arrow.up")
           }
           .buttonStyle(QuickForwardSendStyle())
           .keyboardShortcut(.return, modifiers: .command)
@@ -172,7 +172,7 @@ public struct QuickForwardMessagesSheet: View {
 
   private var title: String {
     let count = model.selection?.messageIds.count ?? 0
-    return count == 1 ? "Forward Message" : "Forward \(count) Messages"
+    return count == 1 ? String(localized: "Forward Message") : String(localized: "Forward \(count) Messages")
   }
 
   private var selectedDestinations: [ForwardMessagesDestination] {
@@ -213,7 +213,7 @@ public struct QuickForwardMessagesSheet: View {
   }
 
   private var sendTitle: String {
-    model.selectedCount == 0 ? "Send" : "Send to \(model.selectedCount) \(model.selectedCount == 1 ? "Chat" : "Chats")"
+    model.selectedCount == 0 ? String(localized: "Send") : String(localized: "Send to \(model.selectedCount) Chats")
   }
 
   private func moveHighlight(_ offset: Int) -> KeyPress.Result {

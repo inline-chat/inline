@@ -14,7 +14,6 @@ Bun 1.4.4 (CI). Run `bun install --frozen-lockfile` at the root, then from `serv
 | `bun run test:realtime` | `src/realtime` plus realtime and handler tests |
 | `bun run test:repair` | Recovery/repair and discovery query budgets; see [docs/recovery-discovery.md](docs/recovery-discovery.md) |
 | `bun run test:backend` | Hot-path behavior, query budgets, replay, transaction and concurrency contracts |
-| `bun run test:shutdown` | Graceful shutdown lifecycle |
 | `bun run bench:backend` | Backend benchmarks; see [BENCHMARKING.md](BENCHMARKING.md) |
 | `bun run test` | `test:check`, all Bun tests, Effect and preview |
 | `bun run test:list` | Inventory: lane and DB requirement per file |

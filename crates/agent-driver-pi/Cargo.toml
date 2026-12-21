@@ -1,0 +1,30 @@
+[package]
+name = "inline-agent-driver-pi"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Native Pi RPC driver for Inline's local coding-agent bridge."
+readme = "README.md"
+keywords = ["inline", "agent", "pi", "coding-agent"]
+categories = ["development-tools"]
+
+[dependencies]
+base64 = "0.22.1"
+futures-util.workspace = true
+inline-agent-bridge = { version = "0.7.26", path = "../agent-bridge" }
+inline-agent-driver-acp = { version = "0.7.26", path = "../agent-driver-acp" }
+log.workspace = true
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

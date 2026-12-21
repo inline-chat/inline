@@ -2,6 +2,7 @@ import InlineKit
 import InlineUI
 import os.signpost
 import SwiftUI
+import Translation
 
 struct ChatRouteView: View {
   let peer: InlineKit.Peer
@@ -20,11 +21,16 @@ struct ChatRouteView: View {
   @StateObject private var agentThreadToolbarHost: PeerBoundObject<AgentThreadToolbarModel>
   @State private var toolbarDialog: InlineKit.Dialog?
   @State private var navigationTitle = ""
+  /// The translate button shows only when translation is on or the chat is mostly foreign;
+  /// otherwise translation lives in the chat menu.
+  @State private var showsTranslationButton = false
   @State private var userGroupMentionTarget: UserGroupMentionTarget?
   @State private var botAgentMentionTarget: BotAgentMentionTarget?
 
   init(peer: InlineKit.Peer) {
     self.peer = peer
+    // Known before the first frame, so the toolbar doesn't re-lay out when the button arrives.
+    _showsTranslationButton = State(initialValue: TranslationRelevance.isRelevant(peer))
     _botChatSettingsBox = State(initialValue: PeerBoundBox(release: { $0.cancel() }))
     _agentThreadToolbarHost = StateObject(wrappedValue: PeerBoundObject(
       peer: peer,
@@ -49,7 +55,7 @@ struct ChatRouteView: View {
   }
 
   private var fallbackTitle: String {
-    peer.isThread ? "Chat" : "Direct Message"
+    peer.isThread ? String(localized: "Chat") : String(localized: "Direct Message")
   }
 
   private var isOwnedBotChat: Bool {
@@ -191,6 +197,7 @@ struct ChatRouteView: View {
                 anchor: .title,
                 listensForPrompt: true
               ))
+              .trackingTranslationRelevance(for: peer, isRelevant: $showsTranslationButton)
               .modifier(ChatToolbarParticipantsTitlePresentations(
                 peer: peer,
                 dependencies: dependencies,
@@ -265,7 +272,7 @@ struct ChatRouteView: View {
             }
           }
 
-          if settings.translationUIEnabled, peer.isThread {
+          if showsTranslationButton, peer.isThread {
             ToolbarItem {
               ChatToolbarTranslationButton(peer: peer, toolbarState: chatToolbarState)
             }
@@ -340,7 +347,7 @@ struct ChatRouteView: View {
             }
           }
 
-          if settings.translationUIEnabled, !peer.isThread {
+          if showsTranslationButton, !peer.isThread {
             ToolbarItem {
               ChatToolbarTranslationButton(peer: peer, toolbarState: chatToolbarState)
             }
@@ -353,7 +360,7 @@ struct ChatRouteView: View {
       }
     } else {
       RoutePlaceholderView(
-        title: "Missing App Dependencies",
+        title: String(localized: "Missing App Dependencies"),
         systemImage: "exclamationmark.triangle"
       )
     }
@@ -459,7 +466,7 @@ struct ChatRouteView: View {
             || (dialog?.unreadMentionsCount ?? 0) > 0
           if isUnread {
             guard let chatId = dialog?.chatId else {
-              await MainActor.run { ToastCenter.shared.showError("Failed to update read status") }
+              await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to update read status")) }
               return
             }
             UnreadManager.shared.markChatRead(peer, chatId: chatId)
@@ -467,7 +474,7 @@ struct ChatRouteView: View {
             try await dependencies.realtimeV2.send(.markAsUnread(peerId: peer))
           }
         } catch {
-          await MainActor.run { ToastCenter.shared.showError("Failed to update read status") }
+          await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to update read status")) }
         }
       }
     case .toggleFollow:

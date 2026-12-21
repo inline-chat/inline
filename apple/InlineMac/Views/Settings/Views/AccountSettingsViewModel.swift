@@ -32,17 +32,17 @@ final class AccountSettingsViewModel: ObservableObject {
       case .idle:
         nil
       case .checking:
-        "Checking..."
+        String(localized: "Checking...")
       case .available:
-        "Username is available."
+        String(localized: "Username is available.")
       case .unavailable:
-        "Username is already taken."
+        String(localized: "Username is already taken.")
       case .reserved:
-        "Username is reserved."
+        String(localized: "Username is reserved.")
       case .unchanged:
-        "This is your current username."
+        String(localized: "This is your current username.")
       case .willClear:
-        "Username will be removed."
+        String(localized: "Username will be removed.")
       case let .invalid(message):
         message
       }
@@ -72,7 +72,7 @@ final class AccountSettingsViewModel: ObservableObject {
     do {
       sessions = try await realtimeV2.getSessions().sessions
     } catch {
-      showError(title: "Could Not Load Sessions", error: error)
+      showError(title: String(localized: "Could Not Load Sessions"), error: error)
     }
   }
 
@@ -86,7 +86,7 @@ final class AccountSettingsViewModel: ObservableObject {
       _ = try await realtimeV2.revokeSession(session.id)
       sessions.removeAll { $0.id == session.id }
     } catch {
-      showError(title: "Could Not Revoke Session", error: error)
+      showError(title: String(localized: "Could Not Revoke Session"), error: error)
     }
   }
 
@@ -106,7 +106,7 @@ final class AccountSettingsViewModel: ObservableObject {
     let lastName = rawLastName.trimmed
     let bio = rawBio.trimmed
     guard !firstName.isEmpty else {
-      errorState = ErrorState(title: "Name Required", message: "Enter at least a first name.")
+      errorState = ErrorState(title: String(localized: "Name Required"), message: String(localized: "Enter at least a first name."))
       return false
     }
 
@@ -123,7 +123,7 @@ final class AccountSettingsViewModel: ObservableObject {
       try await save(result.user)
       return true
     } catch {
-      showError(title: "Could Not Save Profile", error: error)
+      showError(title: String(localized: "Could Not Save Profile"), error: error)
       return false
     }
   }
@@ -176,7 +176,7 @@ final class AccountSettingsViewModel: ObservableObject {
     } catch {
       guard generation == usernameCheckGeneration, !Task.isCancelled else { return }
       usernameState = .idle
-      showError(title: "Could Not Check Username", error: error)
+      showError(title: String(localized: "Could Not Check Username"), error: error)
     }
   }
 
@@ -203,7 +203,7 @@ final class AccountSettingsViewModel: ObservableObject {
       usernameState = .unchanged
       return true
     } catch {
-      showError(title: "Could Not Save Username", error: error)
+      showError(title: String(localized: "Could Not Save Username"), error: error)
       return false
     }
   }

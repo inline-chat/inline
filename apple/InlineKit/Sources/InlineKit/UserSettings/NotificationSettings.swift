@@ -7,41 +7,21 @@ public class NotificationSettingsManager: ObservableObject, Codable, @unchecked 
   @Published public var mode: NotificationMode
   @Published public var silent: Bool
   @Published public var disableDmNotifications: Bool
+  /// Notify when someone reacts to the user's message. Off by default.
+  @Published public var reactions: Bool
 
   init() {
-    // Initialize with default values
     mode = .all
     silent = false
     disableDmNotifications = false
+    reactions = false
   }
 
-  // MARK: - Protocol
+  // MARK: - Codable
 
-  init(from: InlineProtocol.NotificationSettings) {
-    let mode = NotificationSettingsCompat.mode(from: from.mode, disableDmNotifications: from.disableDmNotifications)
-    self.mode = mode
-    silent = from.silent
-    disableDmNotifications = mode == .onlyMentions
-  }
-
-  func update(from: InlineProtocol.NotificationSettings) {
-    mode = NotificationSettingsCompat.mode(from: from.mode, disableDmNotifications: from.disableDmNotifications)
-    silent = from.silent
-    disableDmNotifications = mode == .onlyMentions
-  }
-
-  func toProtocol() -> InlineProtocol.NotificationSettings {
-    InlineProtocol.NotificationSettings.with {
-      $0.mode = NotificationSettingsCompat.protocolMode(from: mode)
-      $0.silent = silent
-      $0.disableDmNotifications = mode == .onlyMentions
-    }
-  }
-
-  // MARK: - Codable Implementation
-
+  // Kept for caches and queued transactions written by earlier versions.
   private enum CodingKeys: String, CodingKey {
-    case mode, silent, disableDmNotifications
+    case mode, silent, disableDmNotifications, reactions
   }
 
   public required init(from decoder: Decoder) throws {
@@ -53,6 +33,7 @@ public class NotificationSettingsManager: ObservableObject, Codable, @unchecked 
     self.mode = mode
     silent = try container.decode(Bool.self, forKey: .silent)
     disableDmNotifications = mode == .onlyMentions
+    reactions = try container.decodeIfPresent(Bool.self, forKey: .reactions) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -61,6 +42,7 @@ public class NotificationSettingsManager: ObservableObject, Codable, @unchecked 
     try container.encode(mode, forKey: .mode)
     try container.encode(silent, forKey: .silent)
     try container.encode(mode == .onlyMentions, forKey: .disableDmNotifications)
+    try container.encode(reactions, forKey: .reactions)
   }
 }
 

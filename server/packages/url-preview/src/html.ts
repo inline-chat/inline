@@ -83,7 +83,7 @@ function emptyParsedHtml(): ParsedHtml {
   return { meta: new Map(), metaValues: new Map() }
 }
 
-function parseAttributes(input: string): Map<string, string> {
+export function parseAttributes(input: string): Map<string, string> {
   const attrs = new Map<string, string>()
   for (const match of input.matchAll(/([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
     const key = match[1]?.toLowerCase()

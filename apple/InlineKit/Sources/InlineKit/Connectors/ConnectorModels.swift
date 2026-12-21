@@ -10,9 +10,9 @@ public enum ConnectorKind: String, CaseIterable, Identifiable, Sendable {
 
   public var title: String {
     switch self {
-    case .notion: "Notion"
-    case .linear: "Linear"
-    case .github: "GitHub"
+    case .notion: String(localized: "Notion")
+    case .linear: String(localized: "Linear")
+    case .github: String(localized: "GitHub")
     }
   }
 

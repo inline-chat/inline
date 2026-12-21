@@ -34,7 +34,8 @@ use serde_json::Value;
 use tokio::sync::{Mutex, Notify, OwnedRwLockReadGuard, RwLock};
 
 use crate::backend::{
-    retry_after_seconds_from_message, validate_action_toast, validate_message_actions,
+    reply_thread_anchor_from_dialog, retry_after_seconds_from_message, validate_action_toast,
+    validate_message_actions,
 };
 use crate::entities::{entities_to_proto, validate_entities};
 use crate::sync::{SyncBucketRepair, SyncHost, SyncManager};
@@ -53,7 +54,8 @@ use crate::{
     InvokeBotChatSettingsItemRequest, MediaKind, MessageActionKind, MessageActions, MessageContent,
     MessageMutation, MessageRecord, NotificationMode, OperationOutcome, PeerRef, PinMessageRequest,
     RandomId, ReactRequest, ReadRequest, RealtimeConnectRequest, RealtimeConnector,
-    RemoveChatParticipantRequest, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
+    RemoveChatParticipantRequest, ReplyThreadAnchor, ReplyThreadAnchorRequest,
+    ReplyThreadAnchorResult, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
     SendNotificationMode, SendTextOutcome, SendTextRequest, SetDialogArchivedRequest,
     SetDialogPinnedRequest, SetMarkedUnreadRequest, SpaceMemberRecord, SpaceMemberRole,
     SpaceRecord, StoreError, StoredReaction, StoredReadState, StoredSession, StoredTransaction,
@@ -67,9 +69,22 @@ use self::bot_settings::{
     value_to_proto,
 };
 
+/// How long a sync step waits for another caller's realtime (re)connect.
+const SYNC_STEP_REALTIME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Callers queued behind a failed realtime connect share its error for this
+/// long instead of each starting a full connect of its own while offline.
+const REALTIME_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+/// Upper bound on one realtime connect, handshake and authorization included.
+const REALTIME_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 const DEFAULT_API_BASE_URL: &str = "https://api.inline.chat/v1";
 const DEFAULT_REALTIME_URL: &str = "wss://api.inline.chat/realtime";
+/// Text of an urgent nudge, as the server reads it (messages.sendMessage).
+const URGENT_NUDGE_TEXT: &str = "🚨";
 const CHAT_REPAIR_MESSAGE_LIMIT: usize = 100;
+/// Largest page of incoming links the server returns.
+const REPLY_THREAD_ANCHOR_PAGE_LIMIT: i32 = 100;
+/// Bounds the search for a much-linked thread's own reply link.
+const REPLY_THREAD_ANCHOR_MAX_PAGES: usize = 10;
 const CLIENT_EVENT_DELIVERY_PAGE_LIMIT: usize = 256;
 const CLIENT_EVENT_DELIVERY_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -232,6 +247,7 @@ impl SdkBackendBuilder {
             realtime_handshake: self.realtime_handshake,
             realtime_connector: self.realtime_connector,
             realtime: Arc::new(Mutex::new(None)),
+            realtime_failure: Arc::new(StdMutex::new(None)),
             realtime_events: Arc::new(Mutex::new(None)),
             queued_realtime_events: Arc::new(Mutex::new(VecDeque::new())),
             in_flight_deliveries: Arc::new(StdMutex::new(HashSet::new())),
@@ -273,6 +289,7 @@ pub struct SdkBackend {
     realtime_handshake: bool,
     realtime_connector: Option<Arc<dyn RealtimeConnector>>,
     realtime: Arc<Mutex<Option<RealtimeSession>>>,
+    realtime_failure: Arc<StdMutex<Option<(tokio::time::Instant, BackendError)>>>,
     realtime_events: Arc<Mutex<Option<RealtimeEventReceiver>>>,
     queued_realtime_events: Arc<Mutex<VecDeque<RealtimeEvent>>>,
     in_flight_deliveries: Arc<StdMutex<HashSet<u64>>>,
@@ -737,7 +754,7 @@ impl SdkBackend {
             Ok(response) => Ok(response),
             Err(error) => {
                 if realtime_error_closes_session(&error) {
-                    self.clear_realtime().await;
+                    self.clear_realtime_if_current(&realtime).await;
                 }
                 if realtime_error_invalidates_account_authority(&error) {
                     // Logout owns the marker and the final local purge. Do
@@ -844,7 +861,22 @@ impl SdkBackend {
 
     async fn ensure_realtime(&self, session: &StoredSession) -> BackendResult<RealtimeSession> {
         let generation = self.source_generation();
-        let mut realtime = self.realtime.lock().await;
+        let mut realtime = if crate::store::IN_SYNC_BATCH.try_with(|_| ()).is_ok() {
+            // A sync step holds the store's write gate, and a reconnect
+            // holding this lock waits on that gate to check for a logout.
+            // Waiting here without a bound would deadlock both: the step
+            // gives up instead, rolls back, and is fetched again.
+            tokio::time::timeout(SYNC_STEP_REALTIME_WAIT, self.realtime.lock())
+                .await
+                .map_err(|_| {
+                    BackendError::new(
+                        ClientErrorCategory::Timeout,
+                        "realtime connection is reconnecting",
+                    )
+                })?
+        } else {
+            self.realtime.lock().await
+        };
         if generation != self.account_generation.load(Ordering::Acquire) {
             return Err(BackendError::new(
                 ClientErrorCategory::AuthRequired,
@@ -856,9 +888,31 @@ impl SdkBackend {
         {
             return Ok(existing.clone());
         }
+        if let Some(error) = self.recent_realtime_failure() {
+            return Err(error);
+        }
 
-        let (connected, replacement_auth) = match self.connect_realtime_session(&session.auth).await
+        let connect = tokio::time::timeout(
+            REALTIME_CONNECT_DEADLINE,
+            self.connect_realtime_session(&session.auth),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(BackendError::new(
+                ClientErrorCategory::Timeout,
+                "realtime connection timed out",
+            ))
+        });
+        if let Err(error) = &connect
+            && error.category != ClientErrorCategory::AuthExpired
         {
+            *self
+                .realtime_failure
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((tokio::time::Instant::now(), error.clone()));
+        }
+        let (connected, replacement_auth) = match connect {
             Ok(result) => result,
             Err(error) if error.category == ClientErrorCategory::AuthExpired => {
                 drop(realtime);
@@ -893,13 +947,53 @@ impl SdkBackend {
         let receiver = connected.subscribe();
         *self.realtime_events.lock().await = Some(receiver);
         *realtime = Some(connected.clone());
+        *self
+            .realtime_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(connected)
     }
 
+    /// The error of a connect that failed moments ago, shared with callers
+    /// that queued behind it.
+    fn recent_realtime_failure(&self) -> Option<BackendError> {
+        let failure = self
+            .realtime_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failure
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < REALTIME_RETRY_COOLDOWN)
+            .map(|(_, error)| error.clone())
+    }
+
     async fn install_realtime(&self, realtime: RealtimeSession) {
+        *self
+            .realtime_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let receiver = realtime.subscribe();
         *self.realtime.lock().await = Some(realtime);
         *self.realtime_events.lock().await = Some(receiver);
+    }
+
+    /// Clears the session only while it is still the one that failed: a
+    /// call that was in flight on an old socket (one a resume replaced)
+    /// must not tear down the new one.
+    async fn clear_realtime_if_current(&self, failed: &RealtimeSession) {
+        {
+            let mut current = self.realtime.lock().await;
+            if current
+                .as_ref()
+                .is_some_and(|current| !current.same_session(failed))
+            {
+                return;
+            }
+            *current = None;
+            *self.realtime_events.lock().await = None;
+        }
+        self.queued_realtime_events.lock().await.clear();
+        self.sync_required.store(true, Ordering::Release);
     }
 
     async fn clear_realtime(&self) {
@@ -2370,6 +2464,64 @@ impl ClientBackend for SdkBackend {
                 )
                 .await?;
             Ok(created)
+        })
+    }
+
+    fn reply_thread_anchor(
+        &self,
+        request: ReplyThreadAnchorRequest,
+    ) -> BoxFuture<'static, BackendResult<ReplyThreadAnchorResult>> {
+        let backend = self.source_scope();
+        Box::pin(async move {
+            let chat_id = request.chat_id;
+            if chat_id.get() <= 0 {
+                return Err(BackendError::new(
+                    ClientErrorCategory::InvalidInput,
+                    "chat_id must be positive",
+                ));
+            }
+            let stored = backend
+                .store
+                .dialog(chat_id)
+                .await
+                .map_err(store_error_to_backend)?;
+            if let Some(dialog) = stored.filter(|dialog| dialog.structure_known) {
+                return Ok(ReplyThreadAnchorResult {
+                    anchor: reply_thread_anchor_from_dialog(&dialog),
+                });
+            }
+            // getChat would answer this too, but it gives the account a dialog
+            // for a thread it never opened. Incoming links only read.
+            let session = backend.require_session().await?;
+            let mut offset_id = None;
+            for _ in 0..REPLY_THREAD_ANCHOR_MAX_PAGES {
+                let result = backend
+                    .call_realtime(
+                        &session,
+                        proto::GetThreadReferencesInput {
+                            chat_id: chat_id.get(),
+                            offset_id,
+                            limit: Some(REPLY_THREAD_ANCHOR_PAGE_LIMIT),
+                        },
+                    )
+                    .await?;
+                if let Some(anchor) = result
+                    .items
+                    .iter()
+                    .find_map(|item| reply_thread_anchor_from_reference(chat_id, item))
+                {
+                    return Ok(ReplyThreadAnchorResult {
+                        anchor: Some(anchor),
+                    });
+                }
+                // Newest first, so the reply link can follow other links.
+                let next = result.items.last().map(|item| item.id);
+                if next.is_none() || next == offset_id {
+                    break;
+                }
+                offset_id = next;
+            }
+            Ok(ReplyThreadAnchorResult::default())
         })
     }
 
@@ -6965,6 +7117,36 @@ fn message_record_from_proto_message(
     }
 }
 
+fn reply_thread_anchor_from_reference(
+    chat_id: InlineId,
+    item: &proto::ThreadReferenceItem,
+) -> Option<ReplyThreadAnchor> {
+    let parent_message_id = item.from_message_id.filter(|id| *id > 0)?;
+    (item.kind == proto::ThreadReferenceKind::ReplyThread as i32
+        && item.to_chat_id == chat_id.get()
+        && item.from_chat_id > 0)
+        .then(|| ReplyThreadAnchor {
+            chat_id,
+            parent_chat_id: InlineId::new(item.from_chat_id),
+            parent_message_id: InlineId::new(parent_message_id),
+        })
+}
+
+/// `replies` is only set for a thread anchored to this message; a `subthread`
+/// card can also stand for a child chat that is a room of its own.
+fn message_reply_thread_from_proto(
+    message: &proto::Message,
+) -> Option<crate::MessageReplyThreadRecord> {
+    let replies = message
+        .replies
+        .as_ref()
+        .filter(|replies| replies.chat_id > 0)?;
+    Some(crate::MessageReplyThreadRecord {
+        chat_id: InlineId::new(replies.chat_id),
+        reply_count: u32::try_from(replies.reply_count).unwrap_or_default(),
+    })
+}
+
 fn message_metadata_from_proto(message: &proto::Message) -> crate::MessageMetadata {
     crate::MessageMetadata {
         extra: Default::default(),
@@ -7017,7 +7199,24 @@ fn message_metadata_from_proto(message: &proto::Message) -> crate::MessageMetada
         }),
         via: message.via.as_ref().map(message_via_from_proto),
         forward: message.fwd_from.as_ref().map(message_forward_from_proto),
+        reply_thread: message_reply_thread_from_proto(message),
         is_sticker: message.is_sticker == Some(true),
+        silent: message.send_mode == Some(proto::MessageSendMode::ModeSilent as i32),
+        nudge: match message
+            .media
+            .as_ref()
+            .and_then(|media| media.media.as_ref())
+        {
+            Some(proto::message_media::Media::Nudge(_)) => Some(
+                if message.message.as_deref().map(str::trim) == Some(URGENT_NUDGE_TEXT) {
+                    crate::NudgeKind::Urgent
+                } else {
+                    crate::NudgeKind::Normal
+                },
+            ),
+            _ => None,
+        },
+        grouped_id: message.grouped_id,
         is_animated: matches!(
             message.media.as_ref().and_then(|media| media.media.as_ref()),
             Some(proto::message_media::Media::Video(video))
@@ -7626,6 +7825,46 @@ mod tests {
 
         let legacy: crate::MessageMetadata = serde_json::from_str("{}").unwrap();
         assert!(!legacy.is_service);
+    }
+
+    #[test]
+    fn message_projection_keeps_notification_facts() {
+        let plain = message_metadata_from_proto(&proto::Message::default());
+        assert!(!plain.silent);
+        assert_eq!(plain.nudge, None);
+        assert_eq!(plain.grouped_id, None);
+
+        let nudge = |text: &str| proto::Message {
+            message: Some(text.into()),
+            media: Some(proto::MessageMedia {
+                media: Some(proto::message_media::Media::Nudge(Default::default())),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            message_metadata_from_proto(&nudge("👋")).nudge,
+            Some(crate::NudgeKind::Normal)
+        );
+        assert_eq!(
+            message_metadata_from_proto(&nudge("🚨")).nudge,
+            Some(crate::NudgeKind::Urgent)
+        );
+
+        let album = proto::Message {
+            send_mode: Some(proto::MessageSendMode::ModeSilent as i32),
+            grouped_id: Some(77),
+            ..Default::default()
+        };
+        let metadata = message_metadata_from_proto(&album);
+        assert!(metadata.silent);
+        assert_eq!(metadata.grouped_id, Some(77));
+
+        // Older stored rows read as an ordinary message.
+        let legacy: crate::MessageMetadata = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.silent && legacy.nudge.is_none() && legacy.grouped_id.is_none());
+        let round_trip: crate::MessageMetadata =
+            serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+        assert_eq!(round_trip, metadata);
     }
 
     #[test]
@@ -8286,6 +8525,35 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn callers_behind_a_failed_realtime_connect_share_its_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicU64::new(0));
+        let server_accepted = accepted.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                server_accepted.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        let backend = SdkBackend::builder()
+            .realtime_url(format!("ws://{address}/realtime"))
+            .build()
+            .unwrap();
+        let session = StoredSession {
+            auth: AuthCredential::AccessToken {
+                token: AuthToken::try_new("synthetic-offline").unwrap(),
+            },
+            account_namespace: None,
+        };
+        let first = backend.ensure_realtime(&session).await.unwrap_err();
+        let second = backend.ensure_realtime(&session).await.unwrap_err();
+        assert_eq!(first, second);
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
     #[test]
     fn sdk_backend_debug_redacts_realtime_url_credentials() {
         let backend = SdkBackend::builder()
@@ -8890,6 +9158,183 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[test]
+    fn message_metadata_carries_only_an_anchored_reply_thread() {
+        let replies = |chat_id| proto::MessageReplies {
+            chat_id,
+            reply_count: 3,
+            ..Default::default()
+        };
+        let metadata = message_metadata_from_proto(&proto::Message {
+            replies: Some(replies(9)),
+            ..Default::default()
+        });
+        assert_eq!(
+            metadata.reply_thread,
+            Some(crate::MessageReplyThreadRecord {
+                chat_id: InlineId::new(9),
+                reply_count: 3,
+            })
+        );
+        // A card for a child chat that isn't anchored here is its own room.
+        let card = message_metadata_from_proto(&proto::Message {
+            subthread: Some(proto::MessageSubthread {
+                chat_id: 9,
+                kind: proto::message_subthread::Kind::Subthread as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(card.reply_thread, None);
+        assert_eq!(
+            message_metadata_from_proto(&proto::Message {
+                replies: Some(replies(0)),
+                ..Default::default()
+            })
+            .reply_thread,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_thread_anchor_reads_links_without_opening_the_thread() {
+        let link = |id, kind: proto::ThreadReferenceKind, from_chat_id, from_message_id| {
+            proto::ThreadReferenceItem {
+                id,
+                kind: kind as i32,
+                from_chat_id,
+                from_message_id,
+                to_chat_id: 9,
+                date: None,
+            }
+        };
+        let thread_link = proto::ThreadReferenceKind::ThreadLink;
+        let reply = proto::ThreadReferenceKind::ReplyThread;
+        for (pages, expected) in [
+            // The reply link is the oldest, so it can sit behind other links.
+            (
+                vec![
+                    vec![
+                        link(8, thread_link, 4, Some(2)),
+                        link(7, thread_link, 5, Some(3)),
+                    ],
+                    vec![link(1, reply, 5, Some(6))],
+                ],
+                Some((5, 6)),
+            ),
+            (vec![vec![link(8, thread_link, 4, Some(2))], vec![]], None),
+            // A child chat with no anchor message is not a reply thread.
+            (vec![vec![link(1, reply, 5, None)], vec![]], None),
+            (vec![vec![]], None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(stream).await.unwrap();
+                let _init = read_test_client_message(&mut ws).await;
+                send_test_server_message(
+                    &mut ws,
+                    proto::ServerProtocolMessage {
+                        id: 1,
+                        body: Some(proto::server_protocol_message::Body::ConnectionOpen(
+                            proto::ConnectionOpen::default(),
+                        )),
+                    },
+                )
+                .await;
+                let mut offset = None;
+                for (index, items) in pages.into_iter().enumerate() {
+                    let call = read_test_client_message(&mut ws).await;
+                    // Anything but this read would open the thread for the account.
+                    let Some(proto::client_message::Body::RpcCall(proto::RpcCall {
+                        input: Some(proto::rpc_call::Input::GetThreadReferences(input)),
+                        ..
+                    })) = &call.body
+                    else {
+                        panic!("unexpected call {:?}", call.body);
+                    };
+                    assert_eq!((input.chat_id, input.offset_id), (9, offset));
+                    offset = items.last().map(|item| item.id);
+                    send_test_server_message(
+                        &mut ws,
+                        rpc_result_message(
+                            index as u64 + 2,
+                            call.id,
+                            proto::rpc_result::Result::GetThreadReferences(
+                                proto::GetThreadReferencesResult {
+                                    items,
+                                    ..Default::default()
+                                },
+                            ),
+                        ),
+                    )
+                    .await;
+                }
+            });
+            let store = InMemoryStore::new();
+            store.save_session(connect_session()).await.unwrap();
+            // What a message from an unopened thread leaves behind.
+            store
+                .record_dialog(DialogRecord::new(InlineId::new(9)))
+                .await
+                .unwrap();
+            let backend = SdkBackend::builder()
+                .store(store)
+                .realtime_url(format!("ws://{addr}/realtime"))
+                .without_realtime_handshake()
+                .build()
+                .unwrap();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                backend.reply_thread_anchor(ReplyThreadAnchorRequest {
+                    chat_id: InlineId::new(9),
+                }),
+            )
+            .await
+            .expect("anchor lookup should finish")
+            .unwrap();
+            assert_eq!(
+                result
+                    .anchor
+                    .map(|anchor| (anchor.parent_chat_id.get(), anchor.parent_message_id.get())),
+                expected
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn reply_thread_anchor_of_a_known_chat_needs_no_request() {
+        for (parent, expected) in [(Some((5, 6)), Some((5, 6))), (None, None)] {
+            let store = InMemoryStore::new();
+            store
+                .record_dialog(DialogRecord {
+                    structure_known: true,
+                    kind: ConversationKind::Chat,
+                    parent_chat_id: parent.map(|(chat, _)| InlineId::new(chat)),
+                    parent_message_id: parent.map(|(_, message)| InlineId::new(message)),
+                    ..DialogRecord::new(InlineId::new(9))
+                })
+                .await
+                .unwrap();
+            // No session: a request would fail.
+            let backend = SdkBackend::builder().store(store).build().unwrap();
+            let result = backend
+                .reply_thread_anchor(ReplyThreadAnchorRequest {
+                    chat_id: InlineId::new(9),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                result
+                    .anchor
+                    .map(|anchor| (anchor.parent_chat_id.get(), anchor.parent_message_id.get())),
+                expected
+            );
+        }
+    }
+
     #[tokio::test]
     async fn agent_session_parent_recovery_uses_authoritative_chat_without_a_cache() {
         // Missing cache, a legacy response, and a root chat must all resolve
@@ -9297,6 +9742,230 @@ mod tests {
         assert!(first.unwrap().dialogs.is_empty());
         assert!(second.unwrap().dialogs.is_empty());
         server.await.unwrap();
+    }
+
+    /// What a fake legacy realtime server does with the first held RPC.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum HeldRpc {
+        /// Never answered; the socket stays healthy and answers pings.
+        Slow,
+        /// The server closes the socket 1 s after the call reaches it.
+        SocketDrops,
+        /// The server goes silent (no results, no pongs) but keeps TCP open.
+        HalfOpen,
+    }
+
+    /// Serves one fake realtime connection: answers pings and `getChat`,
+    /// and holds `held_method` on the first connection as `held` says.
+    async fn serve_resume_lab_connection(
+        stream: tokio::net::TcpStream,
+        first: bool,
+        held: HeldRpc,
+        held_method: proto::Method,
+    ) {
+        let mut ws = accept_async(stream).await.unwrap();
+        let _ = read_test_client_message(&mut ws).await;
+        send_test_server_message(
+            &mut ws,
+            proto::ServerProtocolMessage {
+                id: 1,
+                body: Some(proto::server_protocol_message::Body::ConnectionOpen(
+                    proto::ConnectionOpen::default(),
+                )),
+            },
+        )
+        .await;
+        let mut next_id = 2;
+        let mut silent = false;
+        while let Some(Ok(frame)) = ws.next().await {
+            let WsMessage::Binary(data) = frame else {
+                continue;
+            };
+            if silent {
+                continue;
+            }
+            let message = proto::ClientMessage::decode(&*data).unwrap();
+            next_id += 1;
+            match message.body {
+                Some(proto::client_message::Body::Ping(ping)) => {
+                    send_test_server_message(
+                        &mut ws,
+                        proto::ServerProtocolMessage {
+                            id: next_id,
+                            body: Some(proto::server_protocol_message::Body::Pong(proto::Pong {
+                                nonce: ping.nonce,
+                            })),
+                        },
+                    )
+                    .await;
+                }
+                Some(proto::client_message::Body::RpcCall(call))
+                    if first && call.method == held_method as i32 =>
+                {
+                    match held {
+                        HeldRpc::Slow => {}
+                        HeldRpc::SocketDrops => {
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            let _ = ws.close(None).await;
+                            return;
+                        }
+                        HeldRpc::HalfOpen => silent = true,
+                    }
+                }
+                Some(proto::client_message::Body::RpcCall(call))
+                    if call.method == proto::Method::GetChat as i32 =>
+                {
+                    send_test_server_message(
+                        &mut ws,
+                        rpc_result_message(
+                            next_id,
+                            message.id,
+                            proto::rpc_result::Result::GetChat(proto::GetChatResult::default()),
+                        ),
+                    )
+                    .await;
+                }
+                // Sync and everything else stay unanswered: only the
+                // runner's own waits are measured.
+                _ => {}
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    #[allow(dead_code)] // Read through Debug in the lab's report.
+    struct ResumeLab {
+        resume: std::time::Duration,
+        later_rpc: std::time::Duration,
+        held_outcome: String,
+        held_settled: std::time::Duration,
+        connections: usize,
+    }
+
+    /// One RPC is in flight on a real socket when the bridge resumes the
+    /// client (as `keep_connected` does after a Disconnected status). The
+    /// backend is built like the bridge's (no handshake on resume).
+    async fn real_socket_resume_lab(held: HeldRpc, held_method: proto::Method) -> ResumeLab {
+        use std::sync::atomic::AtomicUsize;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counted = connections.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let first = counted.fetch_add(1, Ordering::AcqRel) == 0;
+                tokio::spawn(serve_resume_lab_connection(
+                    stream,
+                    first,
+                    held,
+                    held_method,
+                ));
+            }
+        });
+        let store = InMemoryStore::new();
+        store.save_session(connect_session()).await.unwrap();
+        let backend = SdkBackend::builder()
+            // Nothing listens here: the event receiver's sync fails fast and
+            // never reaches a real API.
+            .api_base_url("http://127.0.0.1:9")
+            .store(store)
+            .realtime_url(format!("ws://{addr}/realtime"))
+            .build()
+            .unwrap();
+        let client = InlineClient::builder().backend(backend).build().spawn();
+        let origin = tokio::time::Instant::now();
+        let held_call = {
+            let client = client.clone();
+            let input = match held_method {
+                proto::Method::SendMessage => {
+                    proto::rpc_call::Input::SendMessage(Default::default())
+                }
+                _ => proto::rpc_call::Input::GetChatHistory(Default::default()),
+            };
+            tokio::spawn(async move {
+                let result = client.invoke_rpc(held_method, input).await;
+                (
+                    match result {
+                        Ok(_) => "ok".to_owned(),
+                        Err(crate::ClientRequestError::Backend(error)) => {
+                            format!("{:?}", error.category)
+                        }
+                        Err(error) => error.to_string(),
+                    },
+                    origin.elapsed(),
+                )
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let started = tokio::time::Instant::now();
+        let resume = {
+            let client = client.clone();
+            tokio::spawn(async move {
+                let _ = client.resume_session().await;
+                started.elapsed()
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        client
+            .invoke_rpc(
+                proto::Method::GetChat,
+                proto::rpc_call::Input::GetChat(Default::default()),
+            )
+            .await
+            .unwrap();
+        let later_rpc = started.elapsed();
+        let resume = resume.await.unwrap();
+        let (held_outcome, held_settled) = held_call.await.unwrap();
+        // A call after the held one settled: does it still find the session
+        // the resume made, or open another?
+        client
+            .invoke_rpc(
+                proto::Method::GetChat,
+                proto::rpc_call::Input::GetChat(Default::default()),
+            )
+            .await
+            .unwrap();
+        server.abort();
+        ResumeLab {
+            resume,
+            later_rpc,
+            held_outcome,
+            held_settled,
+            connections: connections.load(Ordering::Acquire),
+        }
+    }
+
+    /// Lab (2026-12-10, rust-reconnect): real sockets, real timeouts (the
+    /// slow case takes the SDK's full 60 s). Run with `--ignored`.
+    #[tokio::test]
+    #[ignore = "lab: real sockets, about 80 s"]
+    async fn lab_resume_with_an_rpc_in_flight_on_a_real_socket() {
+        for (held, method) in [
+            (HeldRpc::SocketDrops, proto::Method::SendMessage),
+            (HeldRpc::HalfOpen, proto::Method::SendMessage),
+            (HeldRpc::HalfOpen, proto::Method::GetChatHistory),
+            (HeldRpc::Slow, proto::Method::SendMessage),
+        ] {
+            let lab = real_socket_resume_lab(held, method).await;
+            eprintln!("resume-lab: {held:?} {}: {lab:?}", method.as_str_name());
+        }
+    }
+
+    /// A read-only call that was in flight on the old socket fails when that
+    /// socket closes; it must not tear down the session the resume made.
+    #[tokio::test]
+    async fn a_resume_is_not_held_by_an_rpc_on_a_dropping_socket() {
+        let lab = real_socket_resume_lab(HeldRpc::SocketDrops, proto::Method::GetChatHistory).await;
+        assert!(
+            lab.resume < std::time::Duration::from_millis(500),
+            "{lab:?}"
+        );
+        assert!(
+            lab.later_rpc < std::time::Duration::from_millis(500),
+            "{lab:?}"
+        );
+        assert_eq!(lab.connections, 2, "{lab:?}");
     }
 
     #[tokio::test]

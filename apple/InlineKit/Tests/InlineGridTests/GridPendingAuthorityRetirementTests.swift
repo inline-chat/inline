@@ -143,7 +143,7 @@ struct GridPendingAuthorityRetirementTests {
     )
     let oldEvent = kind.event(operation: oldOperation, result: oldResponse)
     await fixture.service.handle(oldEvent)
-    await fixture.service.handle(.failed(oldOperation, message: "old queued failure"))
+    await fixture.service.handle(.failed(oldOperation, .rejected("old queued failure")))
     #expect(fixture.service.membershipMutationInFlight)
     #expect(fixture.service.grid(spaceID: 42)?.revision == confirmed.revision)
     #expect(fixture.service.currentCall?.membershipID == "membership-a")
@@ -161,7 +161,7 @@ struct GridPendingAuthorityRetirementTests {
     // Normal responses above really admitted media. An older success or failure may neither
     // replace its snapshot nor tear it down after the original sender finally returns.
     await fixture.service.handle(oldEvent)
-    await fixture.service.handle(.failed(oldOperation, message: "old queued failure"))
+    await fixture.service.handle(.failed(oldOperation, .rejected("old queued failure")))
     #expect(fixture.service.hasLocalAdmission)
     #expect(fixture.service.mediaSessionIdentity == successorIdentity)
     #expect(fixture.service.currentCall?.membershipID == "successor")

@@ -20,7 +20,7 @@
 
 import { browserClock, signal } from "@inline/reactive"
 import { attach, createModel } from "@inline/reactive/solid"
-import { SplitView, ToastRegion } from "@inline/ui/solid"
+import { Button, SplitView, ToastRegion } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import type { AccountSession } from "@inline/view/features"
@@ -34,7 +34,6 @@ import type { AppServices } from "./services"
 import type { StatusScreenKind } from "./status"
 import { MAIN_PANE, ShellModel, SIDEBAR_PANE } from "./shell-model"
 import { SidebarColumn } from "./SidebarColumn"
-import { NotificationPromptBanner, StatusBanner } from "./StatusSurfaces"
 import { queueShellWarmup, shellWarmers } from "./shell-warmup"
 
 /** The session is the shell's for its life: the gate keys the shell by it (`App.tsx`), so the model is built once. */
@@ -69,7 +68,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
           return (current) =>
             chunk.wireSessionQuickSearch(current, {
               clock: browserClock(),
-              storage: localStorage,
+              ...(services.runtime.storage ? { storage: services.runtime.storage } : {}),
               keyboard: services.runtime.app.keyboard,
               onPerform: (outcome) => {
                 if (outcome.kind === "openUser" || (outcome.kind === "open" && outcome.intent === "here")) {
@@ -80,6 +79,8 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         },
       })
     opened.model = model
+    // The chat a window opens with takes typing at once, with its caret showing.
+    model.focusComposerWhenReady()
     return model
   })
   const marker = (_element: HTMLElement) => {
@@ -94,6 +95,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         content: () => views.content.load(),
         layers: () => shell.messageActions.loadLayers(),
         quickSearch: () => shell.loadQuickSearch(),
+        chatInfo: () => views.chatInfo.load(),
         settings: () => views.settings.load(),
         accountPanes: () => views.accountPanes.load(),
         ...(shell.emoji ? { emoji: shell.emoji } : {}),
@@ -188,17 +190,11 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
     const current = surface()
     return current.kind === "screen" ? current.screen : undefined
   }
-  const banner = () => {
-    const current = surface()
-    return current.kind === "banner" ? current.banner : undefined
-  }
   return (
     <Show
       when={screen()}
       fallback={
         <main {...stylex.attrs(styles.main)}>
-          <Show when={banner()}>{(kind) => <StatusBanner banner={kind()} />}</Show>
-          <NotificationPromptBanner services={props.services} />
           <div {...stylex.attrs(styles.panes)}>
             <PaneArea services={props.services} shell={props.shell} />
           </div>
@@ -219,9 +215,11 @@ function MainColumn(props: { services: AppServices; shell: ShellModel }) {
 /**
  * The full-pane status screens are a chunk of their own (`StatusScreen.tsx`):
  * rare, and kept out of the first paint's code. Loaded when one shows; the
- * window is empty for the moment it takes.
+ * window is empty for the moment it takes. When it cannot load (offline, or a
+ * deploy replaced it) the window says so: these are the states with nothing
+ * else to show.
  */
-const statusScreens = signal<typeof import("./StatusScreen") | null>(null)
+const statusScreens = signal<typeof import("./StatusScreen") | "failed" | null>(null)
 let statusScreensRequested = false
 
 function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; failure?: string | undefined }) {
@@ -231,10 +229,31 @@ function StatusScreen(props: { services: AppServices; screen: StatusScreenKind; 
       (module) => statusScreens.set(module),
       () => {
         statusScreensRequested = false
+        statusScreens.set("failed")
       },
     )
   }
-  return <Show when={statusScreens.get()}>{(module) => <Dynamic component={module().StatusScreen} {...props} />}</Show>
+  const loaded = () => {
+    const module = statusScreens.get()
+    return module === "failed" ? null : module
+  }
+  return (
+    <Show
+      when={loaded()}
+      fallback={
+        <Show when={statusScreens.get() === "failed"}>
+          <div role="alert" {...stylex.attrs(styles.stopped)}>
+            <p>Inline needs to reload.</p>
+            <Button variant="primary" onClick={() => props.services.reload()}>
+              Reload
+            </Button>
+          </div>
+        </Show>
+      }
+    >
+      {(module) => <Dynamic component={module().StatusScreen} {...props} />}
+    </Show>
+  )
 }
 
 const styles = stylex.create({
@@ -257,5 +276,13 @@ const styles = stylex.create({
   panes: {
     flexGrow: 1,
     minBlockSize: 0,
+  },
+  stopped: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    blockSize: "100%",
+    color: color.secondaryLabel,
   },
 })

@@ -44,10 +44,10 @@ public enum DraftVoiceTranscription {
 
     var errorDescription: String? {
       switch self {
-      case .recordingTooLong: "Dictation must be 10 minutes or less."
-      case .invalidAudio: "This recording is empty or too large. Please record a shorter dictation."
-      case .invalidResponse: "Could not transcribe this recording. Please try again."
-      case .emptyTranscript: "No speech was recognized. Try again or record another dictation."
+      case .recordingTooLong: String(localized: "Dictation must be 10 minutes or less.")
+      case .invalidAudio: String(localized: "This recording is empty or too large. Please record a shorter dictation.")
+      case .invalidResponse: String(localized: "Could not transcribe this recording. Please try again.")
+      case .emptyTranscript: String(localized: "No speech was recognized. Try again or record another dictation.")
       }
     }
   }

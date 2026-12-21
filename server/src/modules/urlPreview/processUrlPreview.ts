@@ -1,6 +1,5 @@
 import {
   extractPreviewRoutes,
-  extractPreviewUrls,
   fetchAuthenticatedUrlPreview,
   fetchBinary,
   fetchUrlPreview,
@@ -181,16 +180,6 @@ const previewImageTypes = [
 let activePreviewJobs = 0
 const queuedPreviewJobs: Array<() => void> = []
 
-export function getPreviewUrlFromMessage(text: string, entities?: MessageEntities | null): string | null {
-  return getPreviewUrlsFromMessage(text, entities)[0] ?? null
-}
-
-export function getPreviewUrlsFromMessage(text: string, entities?: MessageEntities | null): string[] {
-  return extractPreviewUrls(previewCandidateText(text, entities), collectEntityUrls(text, entities), {
-    limit: urlPreviewCandidatePolicy.maxUrls,
-  })
-}
-
 export function getPreviewRoutesFromMessage(
   text: string,
   entities?: MessageEntities | null,
@@ -259,7 +248,7 @@ export async function resolveUrlPreview(input: ResolveUrlPreviewInput): Promise<
       onDiagnostic: previewDiagnostics(previewRoute.url, { chatId: input.chatId }),
     }).catch(() => null)
     if (!metadata) {
-      return cached ? resolvedPreviewFromCache(cached, previewRoute.url) : null
+      return cached && !isEmptyXCard(cached, previewRoute.url) ? resolvedPreviewFromCache(cached, previewRoute.url) : null
     }
 
     const resolved = await hydrateResolvedPreview(metadata, input.currentUserId)
@@ -344,7 +333,7 @@ export async function processUrlPreview(input: ProcessUrlPreviewInput): Promise<
       onDiagnostic: previewDiagnostics(previewRoute.url, { chatId: input.chatId, messageId: input.message.messageId }),
     }).catch(() => null)
     if (!metadata) {
-      if (cached) {
+      if (cached && !isEmptyXCard(cached, previewRoute.url)) {
         await insertCachedPreviewAttachment(input, previewRoute, cached)
       }
       return
@@ -355,7 +344,7 @@ export async function processUrlPreview(input: ProcessUrlPreviewInput): Promise<
     const resolvedMetadata = resolvedImage.metadata
     const photoId = resolvedImage.photoId
     const authorPhotoId = metadata.authorPhotoUrl
-      ? await getOrSavePreviewImage(metadata.authorPhotoUrl, input.currentUserId)
+      ? await getOrSavePreviewImage(metadata.authorPhotoUrl, input.currentUserId, metadata.provider)
       : null
     if (cached && shouldKeepCachedAuthorImageFallback(cached, photoId, authorPhotoId)) {
       await insertCachedPreviewAttachment(input, previewRoute, cached)
@@ -478,6 +467,14 @@ function isLetterboxedYouTubeThumbnailUrl(value: string): boolean {
   }
 }
 
+// Older generic fetches cached the logged-out page's bare title for a week.
+// Keep real stale previews when X is unavailable, but never attach that shell.
+function isEmptyXCard(cache: DbUrlPreviewCache, url: string): boolean {
+  if (cache.description || cache.photoId || !isStaleXPreviewCache(cache) || !isXStatusUrl(url)) return false
+  const title = decryptCacheValue(cache.title, cache.titleIv, cache.titleTag)
+  return !title || /^(X|Twitter)$/i.test(title)
+}
+
 function isStaleXPreviewCache(cache: DbUrlPreviewCache): boolean {
   return (
     cache.author == null &&
@@ -561,7 +558,7 @@ async function processAuthenticatedUrlPreview(
   const resolvedMetadata = resolvedImage.metadata
   const photoId = resolvedImage.photoId
   const authorPhotoId = metadata.authorPhotoUrl
-    ? await getOrSavePreviewImage(metadata.authorPhotoUrl, input.currentUserId)
+    ? await getOrSavePreviewImage(metadata.authorPhotoUrl, input.currentUserId, metadata.provider)
     : null
   const inserted = await insertPreviewAttachment(
     input.message,
@@ -581,7 +578,7 @@ async function hydrateResolvedPreview(
 ): Promise<ResolvedUrlPreview> {
   const resolvedImage = await resolvePreviewImage(metadata, currentUserId)
   const authorPhotoId = metadata.authorPhotoUrl
-    ? await getOrSavePreviewImage(metadata.authorPhotoUrl, currentUserId)
+    ? await getOrSavePreviewImage(metadata.authorPhotoUrl, currentUserId, metadata.provider)
     : null
 
   return {
@@ -1212,7 +1209,11 @@ async function loadProcessedAttachment(attachmentId: number): Promise<ProcessedM
   return MessageModel.processAttachments([attachment])[0] ?? null
 }
 
-async function getOrSavePreviewImage(url: string, currentUserId: number): Promise<number | null> {
+async function getOrSavePreviewImage(
+  url: string,
+  currentUserId: number,
+  provider: UrlPreviewResult["provider"],
+): Promise<number | null> {
   const cachedPhotoId = await getCachedPreviewPhotoId(url).catch((error) => {
     log.warn("Failed to read URL preview image cache", { error, host: previewLogHost(url) })
     return null
@@ -1221,7 +1222,7 @@ async function getOrSavePreviewImage(url: string, currentUserId: number): Promis
     return cachedPhotoId
   }
 
-  return downloadAndSavePreviewImage(url, currentUserId)
+  return downloadAndSavePreviewImage(url, currentUserId, provider)
 }
 
 async function resolvePreviewImage(
@@ -1237,7 +1238,7 @@ async function resolvePreviewImage(
   ).slice(0, maxImageCandidates)
 
   for (const candidate of candidates) {
-    const photoId = await getOrSavePreviewImage(candidate, currentUserId)
+    const photoId = await getOrSavePreviewImage(candidate, currentUserId, metadata.provider)
     if (!photoId) {
       continue
     }
@@ -1259,9 +1260,15 @@ async function resolvePreviewImage(
   return { metadata, photoId: null }
 }
 
-async function downloadAndSavePreviewImage(url: string, currentUserId: number): Promise<number | null> {
+async function downloadAndSavePreviewImage(
+  url: string,
+  currentUserId: number,
+  provider: UrlPreviewResult["provider"],
+): Promise<number | null> {
   try {
     const image = await fetchBinary(url, {
+      // X provides direct CDN URLs. Never follow them to another host.
+      maxRedirects: provider === "x" ? 0 : undefined,
       maxBytes: maxImageBytes,
       allowedContentTypes: previewImageTypes,
       onDiagnostic: previewDiagnostics(url),

@@ -277,10 +277,6 @@ export async function loadChatParticipantGroups(chatId: number): Promise<GroupWi
   return loadGroupsWithMembers(rows.map((row) => row.group))
 }
 
-export async function loadGroupsByIds(groupIds: number[], currentUserId: number): Promise<UserGroup[]> {
-  return (await loadGroupsByIdsWithUsers(groupIds, currentUserId)).groups
-}
-
 export async function loadGroupsByIdsWithUsers(
   groupIds: number[],
   currentUserId: number,

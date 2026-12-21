@@ -285,6 +285,8 @@ private extension NotificationService {
     let isThread: Bool
     let isReplyThread: Bool?
     let threadEmoji: String?
+    let titleLoc: PushTextLoc?
+    let bodyLoc: PushTextLoc?
   }
 
   struct DecryptedAlertPayload: Decodable {
@@ -295,6 +297,8 @@ private extension NotificationService {
     let threadId: String
     let isThread: Bool
     let isReplyThread: Bool?
+    let titleLoc: PushTextLoc?
+    let bodyLoc: PushTextLoc?
   }
 
   /// Photo capabilities and sync ops are accepted only from authenticated encrypted content,
@@ -338,8 +342,8 @@ private extension NotificationService {
       let payloadData = try decryptEnvelope(envelope, privateKey: privateKey)
       if let alert = try? JSONDecoder().decode(DecryptedAlertPayload.self, from: payloadData), alert.kind == "alert" {
         // Invites, integrations and agent attention: plain text, no sender or communication styling.
-        content.title = alert.title
-        content.body = alert.body
+        content.title = PushTextLocalization.localize(alert.title, loc: alert.titleLoc)
+        content.body = PushTextLocalization.localize(alert.body, loc: alert.bodyLoc)
         content.subtitle = alert.subtitle ?? ""
         var userInfo = content.userInfo
         userInfo["threadId"] = alert.threadId
@@ -354,8 +358,8 @@ private extension NotificationService {
         return Hydration(outcome: .unsupportedPayload)
       }
 
-      content.title = payload.title
-      content.body = payload.body
+      content.title = PushTextLocalization.localize(payload.title, loc: payload.titleLoc)
+      content.body = PushTextLocalization.localize(payload.body, loc: payload.bodyLoc)
       content.subtitle = payload.subtitle ?? ""
 
       var userInfo = content.userInfo

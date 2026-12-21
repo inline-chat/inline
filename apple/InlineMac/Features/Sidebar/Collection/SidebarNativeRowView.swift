@@ -35,6 +35,7 @@ struct SidebarNativeRowConfiguration {
     let stableAvatarIdentity: String?
     let profilePhotoID: Int64?
     let profileStrippedThumb: Data?
+    let profilePhotoTransparent: Bool?
     let remoteURL: URL?
     let localURL: URL?
 
@@ -47,6 +48,7 @@ struct SidebarNativeRowConfiguration {
       stableAvatarIdentity = descriptor.stableAvatarIdentity
       profilePhotoID = descriptor.profilePhotoID
       profileStrippedThumb = descriptor.profileStrippedThumb
+      profilePhotoTransparent = descriptor.profilePhotoTransparent
       remoteURL = descriptor.remoteURL
       localURL = descriptor.localURL
     }
@@ -60,6 +62,7 @@ struct SidebarNativeRowConfiguration {
       stableAvatarIdentity = user.stableAvatarIdentity
       profilePhotoID = user.profilePhotoId
       profileStrippedThumb = user.profileStrippedThumb
+      profilePhotoTransparent = user.profilePhotoTransparent
       remoteURL = user.getRemoteURL()
       localURL = user.getLocalURL()
     }
@@ -863,7 +866,7 @@ private final class SidebarNativeNavigationRowView: SidebarNativeInteractiveCont
         weight: configuration.iconStyle == .newThread ? .regular : .medium
       )
     }
-    toolTip = configuration.title == "New thread" ? "New Thread" : configuration.title
+    toolTip = configuration.iconStyle == .newThread ? String(localized: "New Thread") : configuration.title
     configureAvatars(configuration.avatars)
     setAccessibilityLabel(configuration.title)
     setAccessibilityValue(configuration.accessibilityValue)
@@ -1040,7 +1043,7 @@ private final class SidebarNativeHeaderRowView: SidebarNativeInteractiveContentV
     separatorView.setAccessibilityElement(false)
     separatorView.setAccessibilityHidden(true)
     cleanupView.configure { SidebarSectionCleanupIcon() }
-    cleanupView.toolTip = "Open Chats Cleanup"
+    cleanupView.toolTip = String(localized: "Open Chats Cleanup")
     setAccessibilityRole(.group)
   }
 
@@ -1359,7 +1362,7 @@ private final class SidebarNativeHeaderRowView: SidebarNativeInteractiveContentV
       return
     }
     if configuration.style == .openSeparator {
-      setAccessibilityLabel("Open Chats Cleanup")
+      setAccessibilityLabel(String(localized: "Open Chats Cleanup"))
       setAccessibilityValue(nil)
       return
     }
@@ -1369,8 +1372,8 @@ private final class SidebarNativeHeaderRowView: SidebarNativeInteractiveContentV
       return
     }
     setAccessibilityLabel(displayedIsExpanded
-      ? "Collapse \(configuration.title)"
-      : "Expand \(configuration.title)")
+      ? String(localized: "Collapse \(configuration.title)")
+      : String(localized: "Expand \(configuration.title)"))
     setAccessibilityValue(displayedIsExpanded ? "Expanded" : "Collapsed")
   }
 
@@ -1379,24 +1382,24 @@ private final class SidebarNativeHeaderRowView: SidebarNativeInteractiveContentV
           let onCleanUp = configuration.onCleanUp,
           let onCloseAll = configuration.onCloseAll
     else { return }
-    let menu = NSMenu(title: "Open Chats Cleanup")
+    let menu = NSMenu(title: String(localized: "Open Chats Cleanup"))
     if let onMarkAllRead = configuration.onMarkAllRead {
       menu.addItem(SidebarNativeMenuItem(
-        title: "Mark All as Read",
+        title: String(localized: "Mark All as Read"),
         systemImage: "checkmark.message",
         action: onMarkAllRead
       ))
       menu.addItem(.separator())
     }
     menu.addItem(SidebarNativeMenuItem(
-      title: "Cleanup…",
-      subtitle: "Closes inactive chats; deletes empty folders",
+      title: String(localized: "Cleanup…"),
+      subtitle: String(localized: "Closes inactive chats; deletes empty folders"),
       systemImage: "eraser.line.dashed",
       action: onCleanUp
     ))
     menu.addItem(.separator())
     menu.addItem(SidebarNativeMenuItem(
-      title: "Close All",
+      title: String(localized: "Close All"),
       systemImage: "xmark.circle",
       action: onCloseAll
     ))
@@ -1415,7 +1418,7 @@ private final class SidebarNativePinDropGuideRowView: SidebarNativeContentView {
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     addSubview(hostedView)
-    setAccessibilityLabel("Move here to pin")
+    setAccessibilityLabel(String(localized: "Move here to pin"))
   }
 
   @available(*, unavailable)
@@ -1862,11 +1865,11 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
     addSubview(newThreadButton)
     titleField.font = .systemFont(ofSize: 13)
     newThreadButton.configureSidebarPlus(
-      label: "New Thread in Folder",
+      label: String(localized: "New Thread in Folder"),
       target: self,
       action: #selector(newThreadButtonPressed)
     )
-    newThreadButton.toolTip = "New thread in this folder"
+    newThreadButton.toolTip = String(localized: "New thread in this folder")
     setAccessibilityRole(.button)
   }
 
@@ -1987,24 +1990,24 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
     let menu = NSMenu()
     if let newThread = configuration.actions.newThread {
       menu.addItem(SidebarNativeMenuItem(
-        title: "New Thread in Folder",
+        title: String(localized: "New Thread in Folder"),
         systemImage: "square.and.pencil",
         action: newThread
       ))
       menu.addItem(.separator())
     }
     menu.addItem(SidebarNativeMenuItem(
-      title: configuration.presentation.isPinned ? "Unpin" : "Pin",
+      title: configuration.presentation.isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
       systemImage: configuration.presentation.isPinned ? "pin.slash.fill" : "pin.fill",
       action: configuration.actions.togglePin
     ))
     menu.addItem(SidebarNativeMenuItem(
-      title: "Rename Folder…",
+      title: String(localized: "Rename Folder…"),
       systemImage: "pencil",
       action: configuration.actions.rename
     ))
     menu.addItem(SidebarNativeMenuItem(
-      title: "Change Emoji…",
+      title: String(localized: "Change Emoji…"),
       systemImage: "face.smiling"
     ) { [weak self] in
       DispatchQueue.main.async {
@@ -2013,27 +2016,27 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
     })
     menu.addItem(.separator())
     menu.addItem(SidebarNativeMenuItem(
-      title: "Mark All Read",
+      title: String(localized: "Mark All Read"),
       systemImage: "checkmark.message.fill",
       action: configuration.actions.markAllRead
     ))
     menu.addItem(.separator())
     if configuration.presentation.childCount == 0 {
       menu.addItem(SidebarNativeMenuItem(
-        title: "Delete Folder",
+        title: String(localized: "Delete Folder"),
         systemImage: "trash",
         action: configuration.actions.ungroup
       ))
       return menu
     }
     menu.addItem(SidebarNativeMenuItem(
-      title: "Ungroup (Keep Chats)",
+      title: String(localized: "Ungroup (Keep Chats)"),
       systemImage: "folder.badge.minus",
       action: configuration.actions.ungroup
     ))
     menu.addItem(.separator())
     menu.addItem(SidebarNativeMenuItem(
-      title: "Close Folder and Chats",
+      title: String(localized: "Close Folder and Chats"),
       systemImage: "xmark",
       action: configuration.actions.close
     ))
@@ -2084,7 +2087,7 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
 
   private func configureFolderIcon() {
     guard let configuration else { return }
-    folderIconView.toolTip = displayedExpanded ? "Collapse folder" : "Expand folder"
+    folderIconView.toolTip = displayedExpanded ? String(localized: "Collapse folder") : String(localized: "Expand folder")
     folderIconView.configure {
       SidebarFolderIcon(
         emoji: configuration.presentation.emoji,
@@ -2095,7 +2098,7 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
 
   private func configureDisclosureVisual() {
     guard let configuration else { return }
-    disclosureView.toolTip = displayedExpanded ? "Collapse folder" : "Expand folder"
+    disclosureView.toolTip = displayedExpanded ? String(localized: "Collapse folder") : String(localized: "Expand folder")
     disclosureView.configure {
       SidebarChatDisclosureIcon(
         isExpanded: displayedExpanded,
@@ -2189,9 +2192,8 @@ private final class SidebarNativeFolderRowView: SidebarNativeInteractiveContentV
   private func folderDetail(
     _ presentation: SidebarNativeRowConfiguration.FolderPresentation
   ) -> String {
-    let chats = "\(presentation.childCount) chat\(presentation.childCount == 1 ? "" : "s")"
-    guard presentation.unreadCount > 0 else { return chats }
-    return "\(chats), \(presentation.unreadCount) unread"
+    guard presentation.unreadCount > 0 else { return String(localized: "\(presentation.childCount) chats") }
+    return String(localized: "\(presentation.childCount) chats, \(presentation.unreadCount) unread")
   }
 
   private func folderIconHitRect() -> CGRect {
@@ -2314,7 +2316,7 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
 
     titleField.font = .systemFont(ofSize: 13)
     newSubthreadButton.configureSidebarPlus(
-      label: "New Thread",
+      label: String(localized: "New Thread"),
       target: self,
       action: #selector(newSubthreadButtonPressed)
     )
@@ -2327,8 +2329,8 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
     closeButton.contentTintColor = .secondaryLabelColor
     closeButton.target = self
     closeButton.action = #selector(closeButtonPressed)
-    closeButton.toolTip = "Close from Sidebar. Find this chat again in All Chats."
-    closeButton.setAccessibilityLabel("Close from Sidebar")
+    closeButton.toolTip = String(localized: "Close from Sidebar. Find this chat again in All Chats.")
+    closeButton.setAccessibilityLabel(String(localized: "Close from Sidebar"))
     closeButton.isHidden = true
     titleActivityView.visibilityChanged = { [weak self] in
       self?.needsLayout = true
@@ -2796,24 +2798,24 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
       menu.addItem(.separator())
     }
     menu.addItem(SidebarNativeMenuItem(
-      title: "Open in New Tab",
+      title: String(localized: "Open in New Tab"),
       systemImage: "plus.rectangle.on.rectangle",
       action: actions.openInNewTab
     ))
     menu.addItem(SidebarNativeMenuItem(
-      title: "Open in New Window",
+      title: String(localized: "Open in New Window"),
       systemImage: "macwindow",
       action: actions.openInNewWindow
     ))
     menu.addItem(SidebarNativeMenuItem(
-      title: "Copy Link",
+      title: String(localized: "Copy Link"),
       systemImage: "link"
     ) {
       ChatMenuActions.copyLink(for: presentation.peerID)
     })
     if presentation.parentChatID != nil {
       menu.addItem(SidebarNativeMenuItem(
-        title: "Rename Thread…",
+        title: String(localized: "Rename Thread…"),
         systemImage: "pencil",
         action: actions.rename
       ))
@@ -2822,7 +2824,7 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
 
     if configuration.isTemporary, configuration.canCloseFromSidebar {
       menu.addItem(SidebarNativeMenuItem(
-        title: "Close from Sidebar",
+        title: String(localized: "Close from Sidebar"),
         systemImage: "xmark",
         action: actions.close
       ))
@@ -2831,13 +2833,13 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
 
     if configuration.isTemporary {
       menu.addItem(SidebarNativeMenuItem(
-        title: "Keep in Sidebar",
+        title: String(localized: "Keep in Sidebar"),
         systemImage: "sidebar.left",
         action: actions.persist
       ))
       if let markAllRead = actions.markAllRead {
         menu.addItem(SidebarNativeMenuItem(
-          title: "Mark All Read",
+          title: String(localized: "Mark All Read"),
           systemImage: "checkmark.message.fill",
           action: markAllRead
         ))
@@ -2845,13 +2847,13 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
     } else {
       if presentation.pinned || presentation.folderID == nil {
         menu.addItem(SidebarNativeMenuItem(
-          title: presentation.pinned ? "Unpin" : "Pin",
+          title: presentation.pinned ? String(localized: "Unpin") : String(localized: "Pin"),
           systemImage: presentation.pinned ? "pin.slash.fill" : "pin.fill",
           action: actions.togglePin
         ))
       }
       menu.addItem(SidebarNativeMenuItem(
-        title: presentation.unread || presentation.activityBadge != nil ? "Mark Read" : "Mark Unread",
+        title: presentation.unread || presentation.activityBadge != nil ? String(localized: "Mark Read") : String(localized: "Mark Unread"),
         systemImage: presentation.unread || presentation.activityBadge != nil
           ? "checkmark.message.fill"
           : "envelope.badge.fill",
@@ -2859,28 +2861,28 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
       ))
       if let markAllRead = actions.markAllRead {
         menu.addItem(SidebarNativeMenuItem(
-          title: "Mark All Read",
+          title: String(localized: "Mark All Read"),
           systemImage: "checkmark.message.fill",
           action: markAllRead
         ))
       }
       if configuration.canCloseFromSidebar {
         menu.addItem(SidebarNativeMenuItem(
-          title: "Close from Sidebar",
+          title: String(localized: "Close from Sidebar"),
           systemImage: "xmark",
           action: actions.close
         ))
       }
       menu.addItem(SidebarNativeMenuItem(
-        title: presentation.archived ? "Unarchive" : "Archive",
+        title: presentation.archived ? String(localized: "Unarchive") : String(localized: "Archive"),
         systemImage: "archivebox",
         action: actions.toggleArchive
       ))
       if let folderMenu = actions.folderMenu() {
         menu.addItem(.separator())
-        let moveItem = NSMenuItem(title: "Move to Folder", action: nil, keyEquivalent: "")
+        let moveItem = NSMenuItem(title: String(localized: "Move to Folder"), action: nil, keyEquivalent: "")
         moveItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-        let moveMenu = NSMenu(title: "Move to Folder")
+        let moveMenu = NSMenu(title: String(localized: "Move to Folder"))
         for destination in folderMenu.destinations {
           moveMenu.addItem(SidebarNativeMenuItem(
             title: destination.title,
@@ -2889,20 +2891,20 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
           ))
         }
         if folderMenu.destinations.isEmpty {
-          let empty = NSMenuItem(title: "No other folders", action: nil, keyEquivalent: "")
+          let empty = NSMenuItem(title: String(localized: "No other folders"), action: nil, keyEquivalent: "")
           empty.isEnabled = false
           moveMenu.addItem(empty)
         }
         menu.setSubmenu(moveMenu, for: moveItem)
         menu.addItem(moveItem)
         menu.addItem(SidebarNativeMenuItem(
-          title: "New Folder with Chat",
+          title: String(localized: "New Folder with Chat"),
           systemImage: "folder.badge.plus",
           action: folderMenu.create
         ))
         if let removeFromFolder = folderMenu.removeFromFolder {
           menu.addItem(SidebarNativeMenuItem(
-            title: "Remove from Folder",
+            title: String(localized: "Remove from Folder"),
             systemImage: "folder.badge.minus",
             action: removeFromFolder
           ))
@@ -2910,11 +2912,11 @@ private final class SidebarNativeChatRowView: SidebarNativeInteractiveContentVie
       } else {
         menu.addItem(.separator())
         let newFolderItem = NSMenuItem(
-          title: "New Folder with Chat",
+          title: String(localized: "New Folder with Chat"),
           action: nil,
           keyEquivalent: ""
         )
-        newFolderItem.subtitle = "Available from Home"
+        newFolderItem.subtitle = String(localized: "Available from Home")
         newFolderItem.image = NSImage(
           systemSymbolName: "folder.badge.plus",
           accessibilityDescription: nil
@@ -3900,6 +3902,7 @@ private final class SidebarNativeIdentityView: NSView {
         stableAvatarIdentity: user.stableAvatarIdentity,
         profilePhotoID: user.profilePhotoID,
         strippedThumb: user.profileStrippedThumb,
+        photoTransparent: user.profilePhotoTransparent,
         remoteURL: user.remoteURL,
         localURL: user.localURL,
         size: size

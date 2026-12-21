@@ -169,6 +169,23 @@ describe("DemoServerModel", () => {
     const next = restored.server.postMessage({ chatId: busiest.id, fromId: busiest.others[0]!, text: "after" })
     expect(next.id).toBe(BigInt(busiest.count) + 2n + BigInt(DEMO_RESTORE_MARGIN))
   })
+
+  it("restores the sequences of chats it has no record of, so a kept replica takes their next message", () => {
+    const { server, busiest, account } = model()
+    server.assumeUnknownPast()
+    server.postMessage({ chatId: busiest.id, fromId: busiest.others[0]!, text: "new" })
+    const quiet = account.chats.find((plan) => plan.id !== busiest.id)!
+    const state = JSON.parse(JSON.stringify(server.persistedState())) as { chats: { id: string }[] }
+    expect(isDemoPersistedState(state)).toBe(true)
+    expect(state.chats.map((chat) => chat.id)).toEqual([busiest.id.toString()])
+
+    const restored = model()
+    restored.server.restore(state as never)
+    expect(restored.server.bucketSeq(`chat:${quiet.id}`)).toBe(server.bucketSeq(`chat:${quiet.id}`))
+    expect(restored.server.bucketSeq("user")).toBe(server.bucketSeq("user"))
+    const chat = server.postMessage({ chatId: quiet.id, fromId: quiet.others[0]!, text: "next" })
+    expect(restored.server.postMessage({ chatId: quiet.id, fromId: quiet.others[0]!, text: "next" }).id).toBe(chat.id)
+  })
 })
 
 describe("demo protocol", () => {

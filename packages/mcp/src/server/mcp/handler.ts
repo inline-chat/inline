@@ -8,6 +8,8 @@ import { createInlineApi } from "../inline/inline-api"
 import type { McpGrant } from "./grant"
 import { createEventsProxy } from "./events-proxy"
 import { handleModernRequest, isModernRequest } from "./modern"
+import { RequestLog } from "../observability/request-log"
+import { reportUnexpected } from "../observability/sentry"
 
 const DEFAULT_REQUIRED_SCOPE = MCP_DEFAULT_SCOPE
 
@@ -30,6 +32,7 @@ type IntrospectionSuccess = {
 }
 
 function json(status: number, body: unknown, headers?: HeadersInit): Response {
+  if (status >= 400 && body && typeof body === "object") RequestLog.noteError((body as { error?: unknown }).error)
   const responseHeaders = new Headers({ "content-type": "application/json" })
   if (headers) {
     for (const [key, value] of new Headers(headers)) {
@@ -116,6 +119,7 @@ async function introspectAccessToken(
   }
 
   let response: Response
+  const startedAt = performance.now()
   try {
     response = await fetch(config.oauthIntrospectionUrl, {
       method: "POST",
@@ -127,12 +131,14 @@ async function introspectAccessToken(
       signal: AbortSignal.timeout(10_000),
     })
   } catch {
+    RequestLog.noteIntrospection(performance.now() - startedAt, null)
     return {
       ok: false,
       status: 502,
       body: { error: "oauth_introspection_unavailable" },
     }
   }
+  RequestLog.noteIntrospection(performance.now() - startedAt, response.status)
 
   if (response.status === 401 || response.status === 403) {
     return {
@@ -236,6 +242,8 @@ async function buildAuthInfo(
     viaApp: introspectionRes.introspection.via_app,
     allowUnsigned: introspectionRes.introspection.allow_unsigned === true,
   }
+
+  RequestLog.noteGrant(grant)
 
   const auth: AuthInfo = {
     token,
@@ -399,7 +407,8 @@ export const Mcp = {
             await close().catch(() => undefined)
             throw error
           }
-        } catch {
+        } catch (error) {
+          reportUnexpected(error, "mcp.handler")
           return json(500, { error: "mcp_internal_error" })
         }
       },

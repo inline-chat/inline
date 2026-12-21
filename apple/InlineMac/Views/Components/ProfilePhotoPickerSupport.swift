@@ -1,4 +1,5 @@
 import AppKit
+import InlineAvatarCore
 import InlineKit
 import InlineProtocol
 import InlineUI
@@ -153,10 +154,34 @@ private struct ProfileAvatarSurface<AvatarContent: View>: View {
 
   var body: some View {
     ZStack {
-      avatar(size)
-        .frame(width: size, height: size)
-        .clipped()
+      // A profile photo draws its own shape: a circle, or a cutout shown whole.
+      if cornerRadius == nil {
+        avatar(size)
+          .frame(width: size, height: size)
+      } else {
+        avatar(size)
+          .frame(width: size, height: size)
+          .clipShape(avatarShape)
+      }
 
+      controls
+        .frame(width: size, height: size)
+        .clipShape(avatarShape)
+    }
+    .frame(width: size, height: size)
+    .contentShape(avatarShape)
+    .overlay {
+      avatarShape.stroke(
+        isDropTargeted ? Color.accentColor : .clear,
+        lineWidth: 2
+      )
+    }
+    .animation(.easeOut(duration: 0.12), value: isHovering)
+    .animation(.easeOut(duration: 0.12), value: isDropTargeted)
+  }
+
+  private var controls: some View {
+    ZStack {
       VStack(spacing: 0) {
         Spacer(minLength: 0)
         ZStack(alignment: .bottom) {
@@ -182,17 +207,6 @@ private struct ProfileAvatarSurface<AvatarContent: View>: View {
           .tint(.white)
       }
     }
-    .frame(width: size, height: size)
-    .clipShape(avatarShape)
-    .contentShape(avatarShape)
-    .overlay {
-      avatarShape.stroke(
-        isDropTargeted ? Color.accentColor : .clear,
-        lineWidth: 2
-      )
-    }
-    .animation(.easeOut(duration: 0.12), value: isHovering)
-    .animation(.easeOut(duration: 0.12), value: isDropTargeted)
   }
 
   private var avatarShape: AnyShape {
@@ -224,7 +238,7 @@ private struct ProfileAvatarMenuControl: NSViewRepresentable {
     let button = CircularAvatarMenuButton()
     button.focusRingType = .none
     button.setAccessibilityLabel(photoLabel)
-    button.setAccessibilityHelp("Opens photo options")
+    button.setAccessibilityHelp(String(localized: "Opens photo options"))
     button.onHover = { [weak coordinator = context.coordinator] isHovering in
       coordinator?.parent.isHovering = isHovering
     }
@@ -257,21 +271,21 @@ private struct ProfileAvatarMenuControl: NSViewRepresentable {
       menu.minimumWidth = 240
       menu.addItem(NSMenuItem(title: "", action: nil, keyEquivalent: ""))
       menu.addItem(item(
-        "Choose Photo…",
-        subtitle: "Select an image from your Mac.",
+        String(localized: "Choose Photo…"),
+        subtitle: String(localized: "Select an image from your Mac."),
         symbol: "photo",
         action: #selector(choosePhoto)
       ))
       menu.addItem(item(
-        "From X…",
-        subtitle: "Find your public X profile photo.",
+        String(localized: "From X…"),
+        subtitle: String(localized: "Find your public X profile photo."),
         symbol: "at",
         action: #selector(chooseX)
       ))
       if parent.showsMemoji {
         menu.addItem(item(
-          "Memoji",
-          subtitle: "Choose from your saved Memoji.",
+          String(localized: "Memoji"),
+          subtitle: String(localized: "Choose from your saved Memoji."),
           symbol: "face.smiling",
           action: #selector(chooseMemoji)
         ))
@@ -279,8 +293,8 @@ private struct ProfileAvatarMenuControl: NSViewRepresentable {
       if parent.hasPhoto {
         menu.addItem(.separator())
         menu.addItem(item(
-          "Remove Photo",
-          subtitle: "Use your initials instead.",
+          String(localized: "Remove Photo"),
+          subtitle: String(localized: "Use your initials instead."),
           symbol: "trash",
           action: #selector(removePhoto)
         ))
@@ -554,13 +568,11 @@ private struct XProfilePhotoPreview: View {
 
   var body: some View {
     ZStack {
-      Circle()
-        .fill(.primary.opacity(0.07))
-
       if let image {
-        Image(nsImage: image)
-          .resizable()
-          .scaledToFill()
+        AvatarPhotoView(image: image, size: size)
+      } else {
+        Circle()
+          .fill(.primary.opacity(0.07))
       }
 
       if isLoading {
@@ -569,7 +581,6 @@ private struct XProfilePhotoPreview: View {
       }
     }
     .frame(width: size, height: size)
-    .clipShape(Circle())
     .fixedSize()
     .overlay { Circle().stroke(.primary.opacity(0.10), lineWidth: 1) }
   }
@@ -628,10 +639,10 @@ enum ProfilePhotoProcessor {
   enum ProcessingError: LocalizedError {
     case invalidImage
 
-    var errorDescription: String? { "That image could not be used." }
+    var errorDescription: String? { String(localized: "That image could not be used.") }
   }
 
-  /// A square photo ready to upload: JPEG, or PNG when the image has transparency (logos).
+  /// A square photo ready to upload: JPEG, or PNG when the image has transparency (logos, characters).
   struct Prepared: Sendable {
     let data: Data
     let isPNG: Bool
@@ -653,44 +664,10 @@ enum ProfilePhotoProcessor {
       throw ProcessingError.invalidImage
     }
 
-    let side = min(source.width, source.height)
-    let cropRect = CGRect(
-      x: (source.width - side) / 2,
-      y: (source.height - side) / 2,
-      width: side,
-      height: side
-    )
-    guard let cropped = source.cropping(to: cropRect) else { throw ProcessingError.invalidImage }
-
-    let outputSide = min(side, maximumSide)
-    guard let context = CGContext(
-      data: nil,
-      width: outputSide,
-      height: outputSide,
-      bitsPerComponent: 8,
-      bytesPerRow: 0,
-      space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else { throw ProcessingError.invalidImage }
-
-    context.interpolationQuality = .high
-    context.clear(CGRect(x: 0, y: 0, width: outputSide, height: outputSide))
-    context.draw(cropped, in: CGRect(x: 0, y: 0, width: outputSide, height: outputSide))
-    guard let output = context.makeImage() else { throw ProcessingError.invalidImage }
-    let rep = NSBitmapImageRep(cgImage: output)
-    let isPNG = hasTransparency(source)
-    guard let encoded = isPNG
-      ? rep.representation(using: .png, properties: [:])
-      : rep.representation(using: .jpeg, properties: [.compressionFactor: 0.86])
-    else { throw ProcessingError.invalidImage }
-    return Prepared(data: encoded, isPNG: isPNG)
-  }
-
-  private nonisolated static func hasTransparency(_ image: CGImage) -> Bool {
-    switch image.alphaInfo {
-    case .none, .noneSkipFirst, .noneSkipLast: false
-    default: true
+    guard let encoded = AvatarPhoto.encodeSquare(source, maximumSide: maximumSide) else {
+      throw ProcessingError.invalidImage
     }
+    return Prepared(data: encoded.data, isPNG: encoded.isPNG)
   }
 }
 

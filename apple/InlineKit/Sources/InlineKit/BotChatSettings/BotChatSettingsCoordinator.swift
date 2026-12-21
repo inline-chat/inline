@@ -20,7 +20,7 @@ public struct BotChatSettingsBot: Equatable, Identifiable, Sendable {
     let name = [user.firstName.nilIfEmpty, user.lastName.nilIfEmpty]
       .compactMap { $0 }
       .joined(separator: " ")
-    return name.nilIfEmpty ?? username.map { "@\($0)" } ?? "Bot"
+    return name.nilIfEmpty ?? username.map { "@\($0)" } ?? String(localized: "Bot")
   }
 
   public var username: String? { user.username.nilIfEmpty }
@@ -39,7 +39,7 @@ public enum BotChatSettingsProblem: Equatable, Sendable {
 
   public var message: String {
     switch self {
-    case .unreachable: "Bot unreachable"
+    case .unreachable: String(localized: "Bot unreachable")
     case let .failed(message): message
     }
   }

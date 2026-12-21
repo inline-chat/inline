@@ -110,7 +110,7 @@ struct AccountSessionsSettingsView: View {
       loadError = error.localizedDescription
       if !sessions.isEmpty {
         ToastManager.shared.showToast(
-          "Could not refresh sessions",
+          String(localized: "Could not refresh sessions"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -130,7 +130,7 @@ struct AccountSessionsSettingsView: View {
         Log.scoped("IOSSettings.Sessions").error("Failed to revoke session", error: error)
         loadError = error.localizedDescription
         ToastManager.shared.showToast(
-          "Could not sign out session",
+          String(localized: "Could not sign out session"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -212,12 +212,12 @@ private struct AccountSessionRow: View {
 
   private var clientTitle: String {
     switch session.clientType {
-    case "macos": "Inline for Mac"
-    case "ios": "Inline for iOS"
-    case "web": "Inline Web"
-    case "cli": "Inline CLI"
-    case "api": "API"
-    default: "Unknown Client"
+    case "macos": String(localized: "Inline for Mac")
+    case "ios": String(localized: "Inline for iOS")
+    case "web": String(localized: "Inline Web")
+    case "cli": String(localized: "Inline CLI")
+    case "api": String(localized: "API")
+    default: String(localized: "Unknown Client")
     }
   }
 

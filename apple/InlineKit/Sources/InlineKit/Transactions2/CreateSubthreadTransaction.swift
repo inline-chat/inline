@@ -12,6 +12,12 @@ public struct CreateSubthreadTransaction: Transaction2 {
   public var context: Context
   public var type: TransactionKindType = .mutation()
 
+  /// The server keeps one reply thread per parent message and returns it when asked again, so a
+  /// creation whose answer was lost with the connection can be sent again.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? {
+    context.parentMessageId == nil ? .neverReplay : .replaySafe
+  }
+
   public struct Context: Sendable, Codable {
     public var parentChatId: Int64
     public var parentMessageId: Int64?
@@ -85,25 +91,31 @@ public struct CreateSubthreadTransaction: Transaction2 {
   // Dependents (history, first sends) wait on `.chatCreated(reservedChatId)`.
   // Not marking it satisfied here makes them consult the database instead: the
   // confirmed chat satisfies it, while a reservation that lost the race to an
-  // existing reply thread is deleted locally and fails them.
+  // existing reply thread is deleted locally: sends follow their messages to that
+  // thread, anything else fails.
   public var satisfiedBlockersOnSuccess: [TransactionBlocker] { [] }
 
   public func optimistic() async {
     guard context.reservedChatId != nil else { return }
     do {
       let currentUserId = Auth.shared.getCurrentUserId()
-      try await AppDatabase.shared.dbWriter.write { db in
+      let moved = try await AppDatabase.shared.dbWriter.write { db in
         try saveOptimisticState(db, currentUserId: currentUserId)
+      }
+      if let reservedChatId = context.reservedChatId {
+        await Self.finishMove(from: moved, to: reservedChatId)
       }
     } catch {
       log.error("Failed to create optimistic subthread", error: error)
     }
   }
 
-  func saveOptimisticState(_ db: Database, currentUserId: Int64?) throws {
+  /// Returns the earlier shells whose content the new one took over.
+  @discardableResult
+  func saveOptimisticState(_ db: Database, currentUserId: Int64?) throws -> [Int64] {
     guard let reservedChatId = context.reservedChatId,
           let parentChat = try Chat.fetchOne(db, key: context.parentChatId)
-    else { return }
+    else { return [] }
 
     let title = context.title?.trimmingCharacters(in: .whitespacesAndNewlines)
     let hasTitle = title?.isEmpty == false
@@ -128,6 +140,27 @@ public struct CreateSubthreadTransaction: Transaction2 {
 
     try chat.save(db)
     try dialog.save(db)
+
+    // An earlier attempt that failed may hold messages and a draft. Nothing else leads back to it.
+    return try otherShells(db, than: reservedChatId).filter { shellId in
+      do {
+        try Self.moveShell(db, from: shellId, to: reservedChatId)
+        return true
+      } catch let error as MoveError {
+        log.error("Kept an earlier shell that could not be moved", error: error)
+        return false
+      }
+    }
+  }
+
+  /// Local threads for the same message that the server hasn't confirmed.
+  private func otherShells(_ db: Database, than chatId: Int64) throws -> [Int64] {
+    guard let parentMessageId = context.parentMessageId else { return [] }
+    return try Chat
+      .filter(Chat.Columns.parentChatId == context.parentChatId && Chat.Columns.parentMessageId == parentMessageId)
+      .filter(Chat.Columns.createState != nil && Chat.Columns.id != chatId)
+      .select(Chat.Columns.id, as: Int64.self)
+      .fetchAll(db)
   }
 
   public func validateOptimisticState() async -> Bool {
@@ -148,39 +181,40 @@ public struct CreateSubthreadTransaction: Transaction2 {
     }
 
     let redirectedFrom = context.reservedChatId.flatMap { $0 == response.chat.id ? nil : $0 }
+    // Its latest text may not be saved yet. Asked first, so that it moves in the same write.
+    let openDraft = if let redirectedFrom {
+      await OpenComposerDraftRequest.send(for: .thread(id: redirectedFrom))
+    } else {
+      MessageDraft?.none
+    }
     do {
-      let unsentTexts = try await AppDatabase.shared.dbWriter.write { db -> [String] in
+      let moved = try await AppDatabase.shared.dbWriter.write { db -> [Int64] in
         var chat = Chat(from: response.chat)
-        if let existingChat = try Chat.fetchOne(db, key: chat.id), chat.lastMsgId == nil {
-          chat.lastMsgId = existingChat.lastMsgId
-        }
-        _ = try chat.saveFull(db)
+        // A thread that already existed names a last message this device may not have yet.
+        try chat.saveWithValidLastMsg(db, keepingLocalLastMessage: true)
 
         if response.hasDialog {
           _ = try response.dialog.saveFull(db)
         }
 
-        let unsentTexts: [String]
-        if let redirectedFrom {
-          // Save the target before moving rows, so its foreign keys exist. Queued
-          // sends keep their old dependency and fail; the moved rows are explicit retries.
-          unsentTexts = try Self.removeShell(db, chatId: redirectedFrom, redirectingTo: chat.id)
-        } else {
-          unsentTexts = []
-        }
-
         // The returned anchor is owned by the parent bucket. Creation's
         // child metadata does not witness its freshness; parent navigation
         // hydrates through the parent's guarded getMessages/history path.
-        return unsentTexts
-      }
-      if let redirectedFrom {
-        Self.moveDraft(from: redirectedFrom, to: response.chat.id, unsentTexts: unsentTexts)
-        let redirect = ReplyThreadRedirect(reservedChatId: redirectedFrom, chatId: response.chat.id)
-        await MainActor.run {
-          NotificationCenter.default.post(name: ReplyThreadRedirect.notification, object: redirect)
+
+        // Save the target before moving rows, so its foreign keys exist.
+        var shells = try otherShells(db, than: chat.id)
+        if let redirectedFrom, !shells.contains(redirectedFrom) {
+          // Already moved, but a screen may still need to follow.
+          shells.append(redirectedFrom)
         }
+        for shellId in shells {
+          try Self.moveShell(
+            db, from: shellId, to: chat.id, openDraft: shellId == redirectedFrom ? openDraft : nil
+          )
+        }
+        return shells
       }
+      await Self.finishMove(from: moved, to: response.chat.id)
     } catch {
       log.error("Failed to save createSubthread result", error: error)
       throw TransactionExecutionError.invalid
@@ -201,13 +235,25 @@ public struct CreateSubthreadTransaction: Transaction2 {
     guard let reservedChatId = context.reservedChatId else { return }
     do {
       try await AppDatabase.shared.dbWriter.write { db in
-        guard let chat = try Chat.fetchOne(db, key: reservedChatId), chat.createState == .pending else { return }
-        try Dialog.deleteOne(db, key: Dialog.getDialogId(peerThreadId: reservedChatId))
-        try Chat.deleteOne(db, key: reservedChatId)
+        try Self.removeCancelledShell(db, chatId: reservedChatId)
       }
     } catch {
       log.error("Failed to remove cancelled optimistic subthread", error: error)
     }
+  }
+
+  static func removeCancelledShell(_ db: Database, chatId: Int64) throws {
+    guard var chat = try Chat.fetchOne(db, key: chatId), chat.createState == .pending else { return }
+    // It may have taken over an earlier shell's content. As a failed one, the next attempt does too.
+    guard try Message.filter(Message.Columns.chatId == chatId).isEmpty(db),
+          try dialogDraft(db, chatId: chatId)?.isEmpty ?? true
+    else {
+      chat.createState = .failed
+      try chat.update(db)
+      return
+    }
+    try Dialog.deleteOne(db, key: Dialog.getDialogId(peerThreadId: chatId))
+    try Chat.deleteOne(db, key: chatId)
   }
 
   private func markOptimisticCreationFailed() async {
@@ -223,85 +269,113 @@ public struct CreateSubthreadTransaction: Transaction2 {
     }
   }
 
-  /// Retains media sends as recoverable failed rows in the existing thread and returns
-  /// plain queued text for its draft, as before. Queued sends still name the deleted shell,
-  /// so they fail their `.chatCreated` dependency instead of posting twice.
-  static func removeShell(_ db: Database, chatId: Int64, redirectingTo targetChatId: Int64) throws -> [String] {
+  /// Moves what a local shell holds into the thread that replaces it, then removes the shell.
+  /// Messages still being sent stay so: their queued sends look up where the message went
+  /// (`Message.unsentPeer`) and deliver it there. Ones that had failed stay failed, to retry.
+  /// `openDraft`, the text in the shell's open composer, replaces the shell's saved draft.
+  static func moveShell(
+    _ db: Database, from chatId: Int64, to targetChatId: Int64, openDraft: MessageDraft? = nil
+  ) throws {
     let unsent = try Message
       .filter(Message.Columns.chatId == chatId)
-      .order(Message.Columns.date.asc)
+      .order(Message.Columns.date.asc, Message.Columns.globalId.asc)
       .fetchAll(db)
-    guard try Chat.fetchOne(db, key: targetChatId) != nil else { throw RedirectError.targetMissing }
+    guard let target = try Chat.fetchOne(db, key: targetChatId) else { throw MoveError.targetMissing }
     for message in unsent {
       guard message.messageId < 0, message.out == true,
             message.status == .sending || message.status == .failed
-      else { throw RedirectError.unexpectedMessage }
+      else { throw MoveError.unexpectedMessage }
       // The local key is per chat and uses ON CONFLICT REPLACE. Never let an
       // improbable negative-ID collision erase a different target message.
-      if hasRecoverableMedia(message) {
-        guard try Message.fetchOne(db, key: ["messageId": message.messageId, "chatId": targetChatId]) == nil else {
-          throw RedirectError.messageIdentityConflict
-        }
+      guard try Message.fetchOne(db, key: ["messageId": message.messageId, "chatId": targetChatId]) == nil else {
+        throw MoveError.messageIdentityConflict
       }
     }
-    for var message in unsent where hasRecoverableMedia(message) {
+    // The shell's reference to its last message is a key on (id, lastMsgId): moving that message
+    // would also change the shell's id. Clear it first.
+    try Chat.filter(Chat.Columns.id == chatId).updateAll(db, Chat.Columns.lastMsgId.set(to: nil))
+    for var message in unsent {
       message.chatId = targetChatId
       message.peerThreadId = targetChatId
       message.peerUserId = nil
-      message.status = .failed
       try message.update(db)
+      try Chat.updateLastMsgId(db, chatId: targetChatId, lastMsgId: message.messageId, date: message.date)
     }
-    // Rehomed media rows are no longer in this selection. Only plain queued text remains.
-    try Message.filter(Message.Columns.chatId == chatId).deleteAll(db)
+
+    if let shellDraft = try openDraft ?? dialogDraft(db, chatId: chatId), !shellDraft.isEmpty {
+      if try Dialog.fetchOne(db, key: Dialog.getDialogId(peerThreadId: targetChatId)) == nil {
+        var dialog = Dialog(optimisticForChat: target)
+        dialog.chatListHidden = true
+        try dialog.save(db)
+      }
+      let drafts = try [shellDraft, dialogDraft(db, chatId: targetChatId)].compactMap(\.self)
+      if let draft = joinedDraft(drafts) {
+        try Drafts.shared.save(db, peerId: .thread(id: targetChatId), draft: draft)
+      }
+    }
     try Dialog.deleteOne(db, key: Dialog.getDialogId(peerThreadId: chatId))
     try Chat.deleteOne(db, key: chatId)
-    return unsent.compactMap { message in
-      guard !hasRecoverableMedia(message),
-            let text = message.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
-      else { return nil }
-      return text
+  }
+
+  /// After the write that moved shells: macOS keeps drafts apart from the dialog, and open screens
+  /// and navigation history follow.
+  private static func finishMove(from shellIds: [Int64], to chatId: Int64) async {
+    #if os(macOS)
+    for shellId in shellIds {
+      moveDraft(from: shellId, to: chatId)
+    }
+    #endif
+    await MainActor.run {
+      for shellId in shellIds {
+        let redirect = ReplyThreadRedirect(reservedChatId: shellId, chatId: chatId)
+        NotificationCenter.default.post(name: ReplyThreadRedirect.notification, object: redirect)
+      }
     }
   }
 
-  private static func hasRecoverableMedia(_ message: Message) -> Bool {
-    message.hasPhoto || message.hasVideo || message.documentId != nil || message.hasVoice
-  }
-
-  private enum RedirectError: Error {
+  private enum MoveError: Error {
     case targetMissing
     case unexpectedMessage
     case messageIdentityConflict
   }
 
-  /// Carries plain queued text and the remaining composer draft into the existing thread.
-  /// Media messages remain failed rows, so their captions are not duplicated in this draft.
-  static func moveDraft(from reservedChatId: Int64, to chatId: Int64, unsentTexts: [String] = [], drafts: Drafts2 = .shared) {
+  private static func dialogDraft(_ db: Database, chatId: Int64) throws -> MessageDraft? {
+    try Dialog.fetchOne(db, key: Dialog.getDialogId(peerThreadId: chatId))?.draftMessage.map {
+      MessageDraft(text: $0.text, entities: $0.hasEntities ? $0.entities : nil)
+    }
+  }
+
+  /// Joins drafts in order, shifting each one's formatting to its place in the joined text.
+  static func joinedDraft(_ drafts: [MessageDraft]) -> MessageDraft? {
+    let parts = drafts.filter { !$0.isEmpty }
+    guard !parts.isEmpty else { return nil }
+    var entities: [InlineProtocol.MessageEntity] = []
+    var offset: Int64 = 0
+    for part in parts {
+      entities += (part.entities?.entities ?? []).map { entity in
+        var entity = entity
+        entity.offset += offset
+        return entity
+      }
+      offset += Int64(part.text.utf16.count) + 2
+    }
+    return MessageDraft(
+      text: parts.map(\.text).joined(separator: "\n\n"),
+      entities: entities.isEmpty ? nil : MessageEntities.with { $0.entities = entities }
+    )
+  }
+
+  /// Carries the composer draft and its attachments into the thread that replaces the shell.
+  static func moveDraft(from reservedChatId: Int64, to chatId: Int64, drafts: Drafts2 = .shared) {
     let reservedPeer = Peer.thread(id: reservedChatId)
     let targetPeer = Peer.thread(id: chatId)
     let reservedDraft = drafts.load(peer: reservedPeer)
-    let draftParts = [reservedDraft, drafts.load(peer: targetPeer)].compactMap { draft -> (text: String, entities: MessageEntities?)? in
-      guard let draft, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-      return (draft.text, draft.entities)
+    let draftParts = [reservedDraft, drafts.load(peer: targetPeer)].compactMap { draft in
+      draft.map { MessageDraft(text: $0.text, entities: $0.entities) }
     }
-    let parts = unsentTexts.map { (text: $0, entities: Optional<MessageEntities>.none) } + draftParts
-    if !parts.isEmpty {
-      let text = parts.map(\.text).joined(separator: "\n\n")
-      var entities: [InlineProtocol.MessageEntity] = []
-      var offset: Int64 = 0
-      for part in parts {
-        entities += (part.entities?.entities ?? []).map { entity in
-          var entity = entity
-          entity.offset += offset
-          return entity
-        }
-        offset += Int64(part.text.utf16.count) + 2
-      }
-      let revision = drafts.updateText(peer: targetPeer, text: text)
-      drafts.updateEntities(
-        peer: targetPeer,
-        entities: entities.isEmpty ? nil : MessageEntities.with { $0.entities = entities },
-        forRevision: revision
-      )
+    if let joined = joinedDraft(draftParts) {
+      let revision = drafts.updateText(peer: targetPeer, text: joined.text)
+      drafts.updateEntities(peer: targetPeer, entities: joined.entities, forRevision: revision)
     }
     for attachment in reservedDraft?.attachments ?? [] {
       drafts.appendAttachment(peer: targetPeer, media: attachment.media, id: attachment.id)
@@ -317,6 +391,33 @@ public struct ReplyThreadRedirect: Sendable, Equatable {
 
   public let reservedChatId: Int64
   public let chatId: Int64
+}
+
+/// Asks the composer open on a chat for its text, which may not be saved yet.
+@MainActor
+public final class OpenComposerDraftRequest {
+  public static let notification = Notification.Name("inline.openComposerDraftRequest")
+
+  public let peer: Peer
+  /// Nil when no composer is open; empty text when the open one is empty.
+  private(set) var draft: MessageDraft?
+
+  private init(peer: Peer) {
+    self.peer = peer
+  }
+
+  /// With the chat open in several windows, the one with text in it answers.
+  public func answer(_ draft: MessageDraft) {
+    if self.draft?.text.isEmpty != false {
+      self.draft = draft
+    }
+  }
+
+  static func send(for peer: Peer) -> MessageDraft? {
+    let request = OpenComposerDraftRequest(peer: peer)
+    NotificationCenter.default.post(name: notification, object: request)
+    return request.draft
+  }
 }
 
 public extension Transaction2 where Self == CreateSubthreadTransaction {

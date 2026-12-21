@@ -29,9 +29,11 @@ targets:
       - path: ../InlineIOS/UI/OnboardingUtils.swift
       - path: ../InlineIOS/UI/ButtonStyles.swift
       - path: ../InlineIOS/UI/PhoneNumberField.swift
-      - path: ../InlineIOS/UI/Countries.swift
+      - path: ../InlineUI/Sources/InlineUI/Countries.swift
       - path: ../InlineIOS/UI/CircularCropView.swift
       - path: ../InlineIOS/Utils/ImagePicker.swift
+      - path: ../InlineKit/Sources/InlineAvatarCore/AvatarPhoto.swift
+      - path: ../InlineKit/Sources/InlineAvatarCore/AvatarPhotoView.swift
       - path: ../InlineKit/Sources/InlineKit/FormState.swift
       - path: ../InlineKit/Sources/InlineKit/Auth/ProviderSignInProvider.swift
       - path: ../InlineIOS/Assets.xcassets

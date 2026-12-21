@@ -79,9 +79,6 @@ export const UNREAD_SPINNER_DELAY_MS = 250
  */
 export const UNREAD_FETCH_IDLE_GIVE_UP_MS = 3000
 
-/** Fade-in of a list revealed after placement, for the view. Mac: `revealListAfterLayout`, 0.2 s ease-out. */
-export const REVEAL_FADE_MS = 200
-
 // ---------------------------------------------------------------------------
 // Jumps
 

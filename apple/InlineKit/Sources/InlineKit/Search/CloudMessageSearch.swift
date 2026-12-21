@@ -36,7 +36,7 @@ public struct CloudMessageSearchResult: Sendable, Hashable, Identifiable {
     if let peerUser {
       return peerUser.displayName
     }
-    return chat?.humanReadableTitle ?? "Chat"
+    return chat?.humanReadableTitle ?? String(localized: "Chat")
   }
 
   public var contextTitle: String? {

@@ -39,9 +39,9 @@ final class ComposeCommandArgsHintView {
     let font = textView.font ?? ComposeTextEditor.font
     label.font = font
     label.textColor = isFlagged ? .systemRed : .placeholderTextColor
-    label.stringValue = isFlagged ? "\(shown.placeholder) required" : shown.placeholder
+    label.stringValue = isFlagged ? String(localized: "\(shown.placeholder) required") : shown.placeholder
     label.setAccessibilityLabel(
-      isFlagged ? "\(shown.placeholder) is required" : "Command argument: \(shown.placeholder)"
+      isFlagged ? String(localized: "\(shown.placeholder) is required") : String(localized: "Command argument: \(shown.placeholder)")
     )
 
     guard position(in: textView, font: font) else {

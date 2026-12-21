@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { constantTimeEqual, createInternalClipboard, hmacSha256, sha256 } from "./internal"
-import { parseInternal, sanitizePaste, serializeInternal, type PastedContent } from "./paste"
+import { defaultHtmlParser, parseInternal, sanitizePaste, serializeInternal, type PastedContent } from "./paste"
 
 /** The test URL policy: http, https and mailto only. The app's real one lives in chat-ui. */
 const safeUrl = (raw: string): string | null => {
@@ -152,6 +152,38 @@ describe("sanitizePaste: plain text and fallbacks", () => {
 
   it("inserts nothing for HTML-only content it cannot use", () => {
     expect(sanitizePaste({ html: "<b>x</b>" }, { safeUrl, parseHtml: () => null })).toEqual({ text: "", entities: [] })
+  })
+})
+
+describe("the page's HTML parser", () => {
+  const page = globalThis as { DOMParser?: unknown }
+  const pageDocument = Document as unknown as { parseHTML?: (html: string, options: unknown) => Document }
+  const RealParser = page.DOMParser as typeof DOMParser
+  const refusing = class {
+    parseFromString(): never {
+      throw new TypeError("This document requires 'TrustedHTML' assignment.")
+    }
+  }
+  afterEach(() => {
+    page.DOMParser = RealParser
+    delete pageDocument.parseHTML
+  })
+
+  it("keeps formatting where Trusted Types refuse DOMParser, through Document.parseHTML", () => {
+    const calls: unknown[] = []
+    pageDocument.parseHTML = (markup, options) => {
+      calls.push(options)
+      return new RealParser().parseFromString(markup, "text/html")
+    }
+    page.DOMParser = refusing
+    expect(shape(html("<b>bold</b> text", "bold text"))).toEqual({ text: "bold text", entities: [["bold", 0, 4]] })
+    expect(calls).toEqual([{ sanitizer: {} }])
+  })
+
+  it("pastes plain text where Trusted Types refuse DOMParser and there is no parseHTML", () => {
+    page.DOMParser = refusing
+    expect(defaultHtmlParser("<b>bold</b>")).toBeNull()
+    expect(shape(html("<b>bold</b> text", "bold text"))).toEqual({ text: "bold text", entities: [] })
   })
 })
 

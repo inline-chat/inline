@@ -105,6 +105,8 @@ export interface User extends DbModelBase<DbObjectKind.User> {
     photoId?: PhotoID
     cdnUrl?: string
     strippedThumb?: Uint8Array
+    /** Some part of it is see-through; unset when the server hasn't checked. */
+    transparent?: boolean
   }
 }
 

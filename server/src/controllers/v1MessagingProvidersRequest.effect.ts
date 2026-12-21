@@ -9,7 +9,6 @@ const queryNumberFields: Partial<Record<V1MessagingProvidersOperation, ReadonlyA
   createLinearIssue: ["messageId", "chatId", "fromId", "spaceId"],
   createNotionTask: ["spaceId", "messageId", "chatId"],
   deleteAttachment: ["externalTaskId", "messageId", "chatId"],
-  disconnectIntegration: ["spaceId"],
   getLinearTeams: ["spaceId"],
   getNotionDatabases: ["spaceId"],
 }
@@ -129,7 +128,6 @@ const bodyToInput = async (request: Request, operation: V1MessagingProvidersOper
     ? Object.fromEntries(new URL(request.url).searchParams)
     : await parseLegacyElysiaBody(request)
   const acceptsAbsentObject =
-    operation === "getAlphaText" ||
     operation === "getChatHistory" ||
     operation === "getPrivateChats"
   return normalizeV1MessagingProvidersInput(

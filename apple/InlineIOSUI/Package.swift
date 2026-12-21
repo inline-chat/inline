@@ -12,6 +12,7 @@ let baseDependencies: [Target.Dependency] = [
 
 let package = Package(
   name: "InlineIOSUI",
+  defaultLocalization: "en",
 
   platforms: [
     // Keep macOS here so `swift build`/`swift test` works on dev machines without needing an iOS destination.

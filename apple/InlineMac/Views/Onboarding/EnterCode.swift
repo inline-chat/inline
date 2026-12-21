@@ -20,11 +20,11 @@ struct OnboardingEnterCode: View {
   var buttonLabel: String {
     switch onboardingViewModel.existingUser {
     case .none:
-      "Continue"
+      String(localized: "Continue")
     case .some(true):
-      "Log In"
+      String(localized: "Log In")
     case .some(false):
-      "Sign Up"
+      String(localized: "Sign Up")
     }
   }
 
@@ -119,7 +119,7 @@ struct OnboardingEnterCode: View {
             inviteCode: onboardingViewModel.inviteCode
           )
         } else {
-          throw APIError.error(error: "INVALID_REQUEST", errorCode: 401, description: "Email and phone empty")
+          throw APIError.error(error: "INVALID_REQUEST", errorCode: 401, description: String(localized: "Email and phone empty"))
         }
 
         guard let accountMutationToken = result.accountMutationToken else {

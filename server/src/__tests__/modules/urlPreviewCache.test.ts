@@ -13,6 +13,7 @@ import {
   getPreviewRoutesFromMessage,
   processUrlPreview,
   processUrlPreviews,
+  resolveUrlPreview,
 } from "@in/server/modules/urlPreview/processUrlPreview"
 import {
   getCachedPreviewPhotoId,
@@ -140,10 +141,10 @@ describe("URL preview cache", () => {
   // Exercise real parsing/cache behavior through the package's explicit transport seam.
   // Replacing global fetch alone must not disable production DNS pinning.
   const lookup: urlPreview.LookupFn = async () => [{ address: "93.184.216.34", family: 4 }]
-  const fetchImpl: urlPreview.FetchImpl = (input, init) => globalThis.fetch(input, init)
   let previewSpy: ReturnType<typeof spyOn<typeof urlPreview, "fetchUrlPreview">>
   let binarySpy: ReturnType<typeof spyOn<typeof urlPreview, "fetchBinary">>
   beforeEach(() => {
+    const fetchImpl: urlPreview.FetchImpl = (input, init) => globalThis.fetch(input, init)
     globalThis.fetch = Object.assign(
       async () => {
         throw new Error("Unexpected preview network request in cache test")
@@ -544,6 +545,71 @@ describe("URL preview cache", () => {
     expect(otherPreview?.showLargeMedia).toBeNull()
   })
 
+  it("replaces a cached X shell with a real video card and reuses it in compose", async () => {
+    const { space, users } = await testUtils.createSpaceWithMembers("X recovery", ["x-recovery@example.com"])
+    const user = users[0]
+    if (!space || !user) throw new Error("Missing X recovery test fixtures")
+    const chat = await testUtils.createChat(space.id, "Preview Thread", "thread", true, user.id)
+    if (!chat) throw new Error("Missing X recovery chat")
+    const url = "https://x.com/inline/status/123"
+    const message = await testUtils.createTestMessage({ chatId: chat.id, fromId: user.id, messageId: 1, text: url })
+    const compose = { url, chatId: chat.id, currentUserId: user.id }
+    const send = () => processUrlPreview({
+      message, previewUrl: url, chatId: chat.id, currentUserId: user.id,
+      inputPeer: { type: { oneofKind: "chat", chat: { chatId: BigInt(chat.id) } } },
+    })
+    const shell = await upsertPreviewCache({
+      photoId: null, metadata: { url, finalUrl: url, title: "X", provider: "x" },
+    })
+    const [poster, avatar] = await db.insert(schema.photos).values([{ format: "jpeg" }, { format: "jpeg" }]).returning()
+    if (!poster || !avatar) throw new Error("Missing cached images")
+    const imageUrl = "https://pbs.twimg.com/ext_tw_video_thumb/123/img/poster.jpg?name=medium"
+    const authorPhotoUrl = "https://pbs.twimg.com/profile_images/123/inline_200x200.jpg"
+    await upsertPreviewCache({
+      photoId: poster.id,
+      authorPhotoId: avatar.id,
+      metadata: { url: url + "4", finalUrl: url + "4", provider: "x", imageUrl, authorPhotoUrl },
+    })
+
+    let available = false
+    const requests: string[] = []
+    globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+      const request = String(input)
+      requests.push(request)
+      if (request.includes("cdn.syndication.twimg.com")) return new Response(null, { status: 403 })
+      if (request === imageUrl.replace("medium", "large")) return Response.redirect("https://example.org/poster")
+      if (request !== url) return Response.json({})
+      return new Response(available ? `<script data-tsr-stream-part="">
+        router({metadata:$R[8]={focalTweetId:"123",status:"available",authorName:"Inline",screenName:"inline",
+        authorAvatarUrl:"${authorPhotoUrl}",headMetadata:$R[25]={description:"Recovered post",
+        image:$R[28]={isContent:!0,url:"${imageUrl.replace("medium", "large")}",preloadUrl:"${imageUrl}",width:640,height:360}}}})
+        </script>` : "<title>X</title>", { headers: { "content-type": "text/html" } })
+    }, { preconnect: originalFetch.preconnect })
+
+    expect(await resolveUrlPreview(compose)).toBeNull()
+    await send()
+    expect(await db.select().from(schema.messageAttachments)).toHaveLength(0)
+    available = true
+    requests.length = 0
+    await send()
+    const cached = await getFreshPreviewCache(url)
+    expect(cached).toMatchObject({
+      id: shell.id, mediaKind: "embed", embedWidth: 640, embedHeight: 360, photoId: poster.id, authorPhotoId: avatar.id,
+    })
+    const attachments = await db._query.messageAttachments.findMany({ with: { linkEmbed: true } })
+    expect(MessageModel.processAttachments(attachments)[0]?.linkEmbed?.description).toBe("Recovered post")
+    expect(await resolveUrlPreview(compose)).toMatchObject({
+      metadata: {
+        author: "Inline", description: "Recovered post", mediaType: "video", imageUrl,
+        media: { kind: "embed", url: "https://x.com/i/videos/tweet/123" },
+        layout: { hasLargeMedia: true, showLargeMedia: true },
+      },
+      photoId: poster.id,
+      authorPhotoId: avatar.id,
+    })
+    expect(requests).toEqual([url, imageUrl.replace("medium", "large")])
+  })
+
   it("uses the single-link X/Twitter large preview policy for cached rows", async () => {
     const { space, users } = await testUtils.createSpaceWithMembers(
       "X Preview Layout",
@@ -914,6 +980,18 @@ describe("URL preview cache", () => {
     expect(preview?.authorPhotoId).toBe(avatar.id)
     expect(preview?.hasLargeMedia).toBe(false)
     expect(preview?.showLargeMedia).toBe(false)
+  })
+
+  it("reuses the canonical YouTube preview for short links without bypassing URL filtering", async () => {
+    const url = "https://www.youtube.com/watch?v=abcDEF12345"
+    const cache = await upsertPreviewCache({
+      photoId: null,
+      metadata: { url, finalUrl: url, provider: "youtube", title: "Demo video" },
+    })
+    expect(await getFreshPreviewCache("https://youtu.be/abcDEF12345?token=private")).toBeNull()
+    expect(await getFreshPreviewCache("https://youtu.be/abcDEF12346")).toBeNull()
+    expect((await getFreshPreviewCache("https://youtu.be/abcDEF12345?si=share"))?.id).toBe(cache.id)
+    expect((await getFreshPreviewCache("https://www.youtube.com/shorts/abcDEF12345"))?.id).toBe(cache.id)
   })
 
   it("moves stale cached YouTube channel avatars out of primary preview media", async () => {

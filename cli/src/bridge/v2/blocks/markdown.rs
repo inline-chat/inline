@@ -426,7 +426,9 @@ fn write_inline(source: &str, out: &mut Styled, utf16: &mut i64, depth: usize) {
         {
             let start = *utf16;
             write_inline(label, out, utf16, depth + 1);
-            entity(out, Type::TextUrl, start, *utf16 - start, Some(url));
+            if let Some(url) = url {
+                entity(out, Type::TextUrl, start, *utf16 - start, Some(url));
+            }
             rest = &rest[used..];
             previous = Some(')');
             continue;
@@ -532,9 +534,59 @@ fn emphasis_close(rest: &str, marker: &str) -> Option<usize> {
     None
 }
 
+/// The agent's Markdown with every link to a local file (`file://…` or a
+/// path) replaced by its label, outside code. Inline parses the rest
+/// itself, and would otherwise link the label to a path that means nothing
+/// on another device.
+pub(crate) fn unlink_local_files(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut fence: Option<&str> = None;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| trimmed.starts_with(marker));
+        match (fence, marker) {
+            (None, Some(marker)) => fence = Some(marker),
+            (Some(open), Some(marker)) if open == marker => fence = None,
+            _ => {}
+        }
+        if fence.is_some() || marker.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let mut rest = line;
+        while let Some(character) = rest.chars().next() {
+            if character == '`' {
+                let ticks = rest.len() - rest.trim_start_matches('`').len();
+                let end =
+                    code_close(&rest[ticks..], ticks).map_or(ticks, |close| ticks + close + ticks);
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+                continue;
+            }
+            let image = character == '!' && rest[1..].starts_with('[');
+            let start = usize::from(image);
+            if (character == '[' || image)
+                && let Some((label, None, used)) = link(&rest[start..])
+            {
+                out.push_str(label);
+                rest = &rest[start + used..];
+                continue;
+            }
+            out.push(character);
+            rest = &rest[character.len_utf8()..];
+        }
+    }
+    out
+}
+
 /// `[label](https://…)` at the start of `rest`: the label, the URL and the
-/// bytes used. Only web and mail links; anything else reads as written.
-fn link(rest: &str) -> Option<(&str, &str, usize)> {
+/// bytes used. Web and mail links keep their URL. A link to a local file
+/// (`file://…` or a path, as agents cite the files they touched) is just its
+/// label: the path means nothing on another device. Anything else reads as
+/// written.
+fn link(rest: &str) -> Option<(&str, Option<&str>, usize)> {
     let close = rest.find("](")?;
     let label = &rest[1..close];
     if label.is_empty() || label.contains(['[', ']', '\n']) {
@@ -543,13 +595,28 @@ fn link(rest: &str) -> Option<(&str, &str, usize)> {
     let after = &rest[close + 2..];
     let end = after.find(')')?;
     let url = &after[..end];
-    let allowed = ["https://", "http://", "mailto:"]
-        .iter()
-        .any(|scheme| url.starts_with(scheme));
-    if !allowed || url.contains(char::is_whitespace) {
+    if url.is_empty() || url.contains(char::is_whitespace) {
         return None;
     }
-    Some((label, url, close + 2 + end + 1))
+    let used = close + 2 + end + 1;
+    let web = ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme));
+    if web {
+        return Some((label, Some(url), used));
+    }
+    (url.starts_with("file://") || !has_scheme(url)).then_some((label, None, used))
+}
+
+/// Whether `url` starts with a URI scheme (`name:` before any `/`).
+fn has_scheme(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        let mut characters = scheme.chars();
+        characters
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+            && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 #[cfg(test)]
@@ -614,9 +681,40 @@ mod tests {
     }
 
     #[test]
+    fn answers_lose_their_local_file_links_outside_code() {
+        let answer = "Fixed [`parse`](file:///repo/src/parser.py#L1-L4) and [NOTES.md](/repo/NOTES.md), \
+                      see [docs](https://docs.python.org) and `[x](file:///kept)`.\n\
+                      ![shot](file:///repo/shot.png)\n\
+                      ```md\n[kept](file:///repo/a.md)\n```\n\
+                      [mail](mailto:a@b.c) [other](javascript:alert)";
+        assert_eq!(
+            unlink_local_files(answer),
+            "Fixed `parse` and NOTES.md, see [docs](https://docs.python.org) and `[x](file:///kept)`.\n\
+             shot\n\
+             ```md\n[kept](file:///repo/a.md)\n```\n\
+             [mail](mailto:a@b.c) [other](javascript:alert)"
+        );
+    }
+
+    #[test]
+    fn local_file_links_read_as_their_label() {
+        let parsed = inline(
+            "Fixed [`parse`](file:///repo/src/parser.py#L1-L4) in [src/parser.py](/repo/src/parser.py:3), \
+             see [tests](tests/test_parser.py) and [NOTES.md](./NOTES.md).",
+        );
+        assert_eq!(
+            parsed.text,
+            "Fixed parse in src/parser.py, see tests and NOTES.md."
+        );
+        // Only the code style of `parse`: no link to a path.
+        assert_eq!(parsed.entities.len(), 1);
+        assert_eq!(parsed.entities[0].r#type, Type::Code as i32);
+    }
+
+    #[test]
     fn links_carry_their_url_and_only_web_links_count() {
-        let parsed = inline("See [the docs](https://inline.chat/docs) or [x](file:///etc).");
-        assert_eq!(parsed.text, "See the docs or [x](file:///etc).");
+        let parsed = inline("See [the docs](https://inline.chat/docs) or [x](javascript:alert).");
+        assert_eq!(parsed.text, "See the docs or [x](javascript:alert).");
         assert_eq!(parsed.entities.len(), 1);
         assert_eq!(
             parsed.entities[0].entity,

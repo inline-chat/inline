@@ -171,8 +171,6 @@ final class ChatInfoMediaCellView: ChatInfoThumbnailLayerView, NSDraggingSource 
   private var badgeBackground: CALayer?
   private var badgeText: CATextLayer?
   private var badgeSize: CGSize = .zero
-  private var transferBackground: CALayer?
-  private var transferRing: CAShapeLayer?
   private var mouseDownPoint: NSPoint?
 
   override init(frame frameRect: NSRect) {
@@ -194,7 +192,6 @@ final class ChatInfoMediaCellView: ChatInfoThumbnailLayerView, NSDraggingSource 
     if previousID != model.media.id {
       if let previousID { controller?.unregister(self, id: previousID) }
       controller?.register(self, id: model.media.id)
-      setTransferProgress(controller?.transferProgress(for: model.media.id))
     }
     setThumbnail(model.thumbnail, pointSide: side, message: model.media.message)
     updateBadge(model.badge)
@@ -225,14 +222,6 @@ final class ChatInfoMediaCellView: ChatInfoThumbnailLayerView, NSDraggingSource 
       badgeBackground.cornerRadius = frame.height / 2
       let textHeight = ceil(Self.badgeFont.ascender - Self.badgeFont.descender)
       badgeText.frame = frame.insetBy(dx: 6, dy: (frame.height - textHeight) / 2)
-    }
-    if let transferBackground, let transferRing {
-      let diameter: CGFloat = 36
-      let frame = CGRect(x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2, width: diameter, height: diameter)
-      transferBackground.frame = frame
-      transferBackground.cornerRadius = diameter / 2
-      transferRing.frame = frame
-      transferRing.path = CGPath(ellipseIn: CGRect(x: 6, y: 6, width: diameter - 12, height: diameter - 12), transform: nil)
     }
     CATransaction.commit()
   }
@@ -288,32 +277,6 @@ final class ChatInfoMediaCellView: ChatInfoThumbnailLayerView, NSDraggingSource 
     badgeText?.string = string
     let size = string.size()
     badgeSize = CGSize(width: ceil(size.width) + 12, height: 18)
-  }
-
-  /// Shows a ring while the video downloads for preview; nil hides it.
-  func setTransferProgress(_ progress: Double?) {
-    guard let progress else {
-      transferBackground?.removeFromSuperlayer()
-      transferRing?.removeFromSuperlayer()
-      transferBackground = nil
-      transferRing = nil
-      return
-    }
-    if transferRing == nil {
-      let background = CALayer()
-      background.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
-      let ring = CAShapeLayer()
-      ring.fillColor = nil
-      ring.strokeColor = NSColor.white.cgColor
-      ring.lineWidth = 2
-      ring.lineCap = .round
-      layer?.addSublayer(background)
-      layer?.addSublayer(ring)
-      transferBackground = background
-      transferRing = ring
-      needsLayout = true
-    }
-    transferRing?.strokeEnd = max(0.05, min(progress, 1))
   }
 
   // MARK: Mouse
@@ -385,8 +348,8 @@ final class ChatInfoMediaCellView: ChatInfoThumbnailLayerView, NSDraggingSource 
 
 // MARK: - Controller
 
-/// Actions for one media grid: preview, downloads, menus. Cells register by message ID so
-/// Quick Look can zoom from the right cell and download progress reaches it.
+/// Actions for one media grid: photo previews, the video viewer, menus. Cells register by message ID so
+/// Quick Look can zoom from the right cell.
 @MainActor
 final class ChatInfoMediaGridController {
   private struct WeakCell {
@@ -397,7 +360,6 @@ final class ChatInfoMediaGridController {
   var onShowInChat: (Message) -> Void = { _ in }
 
   private var cells: [Int64: WeakCell] = [:]
-  private var transfers: [Int64: Double] = [:]
   private var openGeneration = 0
 
   func update(mediaMessages: [MediaMessage], onShowInChat: @escaping (Message) -> Void) {
@@ -417,28 +379,36 @@ final class ChatInfoMediaGridController {
     cells[id]?.view
   }
 
-  func transferProgress(for id: Int64) -> Double? {
-    transfers[id]
-  }
-
-  /// A click previews the item; clicking a video that is downloading cancels it.
+  /// A click previews a photo, or plays a video at once while it downloads.
   func activate(_ media: MediaMessage) {
-    if let video = media.video, transfers[media.id] != nil {
-      FileDownloader.shared.cancelVideoDownload(videoId: video.id)
-      setTransfer(nil, for: media.id)
+    openGeneration += 1
+    if let video = media.video {
+      let cell = self.cell(for: media.id)
+      VideoViewerController.open(
+        video: video,
+        message: media.message,
+        title: Self.title(for: media),
+        thumbnail: cell?.displayedImage.map { NSImage(cgImage: $0, size: .zero) },
+        from: cell?.window ?? NSApp.keyWindow
+      )
       return
     }
-    openGeneration += 1
+    guard let photo = media.photo else { return }
     let generation = openGeneration
     Task { @MainActor [weak self] in
-      guard let self, let url = await localFile(for: media), generation == openGeneration else { return }
+      let url = await ChatInfoResourceFiles.ensurePhoto(photo, message: media.message)
+      if url == nil { ToastCenter.shared.showError(String(localized: "Couldn’t load this photo")) }
+      guard let self, let url, generation == openGeneration else { return }
       presentPreview(selecting: media, resolvedURL: url)
     }
   }
 
   func menu(for media: MediaMessage, in cell: ChatInfoMediaCellView) -> NSMenu {
     let menu = NSMenu()
-    menu.addItem(ChatInfoMenuAction.item(String(localized: "Quick Look"), symbol: "eye") { [weak self] in
+    menu.addItem(ChatInfoMenuAction.item(
+      media.video != nil ? String(localized: "Open Video") : String(localized: "Quick Look"),
+      symbol: media.video != nil ? "play.circle" : "eye"
+    ) { [weak self] in
       self?.activate(media)
     })
     menu.addItem(ChatInfoMenuAction.item(String(localized: "Show in Chat"), symbol: "text.bubble") { [weak self] in
@@ -472,42 +442,12 @@ final class ChatInfoMediaGridController {
 
   // MARK: Private
 
-  private func localFile(for media: MediaMessage) async -> URL? {
-    if let photo = media.photo {
-      let url = await ChatInfoResourceFiles.ensurePhoto(photo, message: media.message)
-      if url == nil { ToastCenter.shared.showError("Couldn’t load this photo") }
-      return url
-    }
-    guard let video = media.video else { return nil }
-    do {
-      let url = try await ChatInfoResourceFiles.ensureVideo(video, message: media.message) { [weak self] progress in
-        // A late progress event must not bring back a ring the user cancelled.
-        guard let self, progress == 0 || transfers[media.id] != nil else { return }
-        setTransfer(progress, for: media.id)
-      }
-      setTransfer(nil, for: media.id)
-      return url
-    } catch {
-      let wasCancelled = transfers[media.id] == nil
-      setTransfer(nil, for: media.id)
-      if !wasCancelled, !FileDownloader.isCancellation(error) {
-        Log.shared.error("Failed to download video for preview", error: error)
-        ToastCenter.shared.showError("Couldn’t download this video")
-      }
-      return nil
-    }
-  }
-
-  private func setTransfer(_ progress: Double?, for id: Int64) {
-    transfers[id] = progress
-    cell(for: id)?.setTransferProgress(progress)
-  }
-
   private func presentPreview(selecting media: MediaMessage, resolvedURL: URL) {
     let directories = ChatInfoResourceFiles.Directories()
     var items: [ChatInfoResourcePreview.Item] = []
     items.reserveCapacity(mediaMessages.count)
-    for row in mediaMessages {
+    // Videos open in their own viewer.
+    for row in mediaMessages where row.video == nil {
       let url = row.id == media.id ? resolvedURL : directories.recordedURL(for: row)
       guard let url else { continue }
       items.append(ChatInfoResourcePreview.Item(id: row.id, url: url, title: Self.title(for: row)))

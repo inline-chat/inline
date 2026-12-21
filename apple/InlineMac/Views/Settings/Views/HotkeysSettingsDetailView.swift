@@ -120,8 +120,8 @@ private enum HotkeyAction: CaseIterable, Equatable {
 
   var displayName: String {
     switch self {
-    case .focusInline: "Focus Inline"
-    case .gridMicrophone: "Grid Microphone"
+    case .focusInline: String(localized: "Focus Inline")
+    case .gridMicrophone: String(localized: "Grid Microphone")
     }
   }
 }
@@ -162,12 +162,12 @@ private struct GlobalHotkeySettingsRow: View {
 
   private var currentHotkeyLabel: String {
     if isRecording {
-      return "Type shortcut (Esc to cancel)"
+      return String(localized: "Type shortcut (Esc to cancel)")
     }
     if let hotkey = configuration.hotkey {
       return hotkey.displayString
     }
-    return "Not set"
+    return String(localized: "Not set")
   }
 }
 

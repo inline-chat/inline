@@ -30,7 +30,7 @@ enum NewThreadAction {
       guard let currentUserId = dependencies.auth.currentUserId else {
         await MainActor.run {
           ToastCenter.shared.dismiss()
-          ToastCenter.shared.showError("You're signed out. Please log in again.")
+          ToastCenter.shared.showError(String(localized: "You're signed out. Please log in again."))
         }
         return
       }
@@ -65,7 +65,7 @@ enum NewThreadAction {
       } catch {
         await MainActor.run {
           ToastCenter.shared.dismiss()
-          ToastCenter.shared.showError("Failed to create thread.")
+          ToastCenter.shared.showError(String(localized: "Failed to create thread."))
         }
       }
     }
@@ -127,7 +127,7 @@ enum NewThreadAction {
       } catch {
         await MainActor.run {
           ToastCenter.shared.dismiss()
-          ToastCenter.shared.showError("Failed to create thread.")
+          ToastCenter.shared.showError(String(localized: "Failed to create thread."))
         }
       }
     }

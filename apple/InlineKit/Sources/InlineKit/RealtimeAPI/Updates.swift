@@ -16,6 +16,7 @@ public actor UpdatesEngine: Sendable {
   private let applyUserSettings:
     @MainActor @Sendable (InlineProtocol.UserSettings, Int64, AuthAccountMutationToken) async throws -> Void
   private let applyDeferredEffects: @Sendable ([DeferredUpdateEffect]) async -> Void
+  private let enqueueCatchUpReloads: @Sendable (Set<Peer>) -> Void
   private var userBucketCriticalSectionOwned = false
   private let log = Log.scoped("RealtimeUpdates")
 
@@ -37,6 +38,9 @@ public actor UpdatesEngine: Sendable {
       for effect in effects {
         effect.perform()
       }
+    },
+    enqueueCatchUpReloads: @escaping @Sendable (Set<Peer>) -> Void = { peers in
+      CatchUpReloadCoalescer.shared.enqueue(peers)
     }
   ) {
     self.database = database
@@ -44,6 +48,7 @@ public actor UpdatesEngine: Sendable {
     self.validateAccountMutation = validateAccountMutation
     self.applyUserSettings = applyUserSettings
     self.applyDeferredEffects = applyDeferredEffects
+    self.enqueueCatchUpReloads = enqueueCatchUpReloads
   }
 
   private nonisolated func apply(
@@ -150,10 +155,18 @@ public actor UpdatesEngine: Sendable {
           }
 
         case let .updateReaction(updateReaction):
-          try updateReaction.apply(db)
+          // Catch-up reloads each touched chat once after the batch instead of a main-actor
+          // message update per reaction; live reactions still show at once.
+          let peer = try updateReaction.apply(db, publishChanges: source != .syncCatchup)
+          if source == .syncCatchup, let peer {
+            reloadPeers.insert(peer)
+          }
 
         case let .deleteReaction(deleteReaction):
-          try deleteReaction.apply(db)
+          let peer = try deleteReaction.apply(db, publishChanges: source != .syncCatchup)
+          if source == .syncCatchup, let peer {
+            reloadPeers.insert(peer)
+          }
 
         case let .editMessage(editMessage):
           if source == .syncCatchup {
@@ -413,6 +426,9 @@ public actor UpdatesEngine: Sendable {
     bucketCommit: UpdateBucketCommit? = nil,
     mutationToken: AuthAccountMutationToken? = nil
   ) async -> UpdateApplyResult {
+    // Chat lists pace their deliveries while catch-up pages land (see `SyncCatchUpActivity`).
+    if source == .syncCatchup { SyncCatchUpActivity.begin() }
+    defer { if source == .syncCatchup { SyncCatchUpActivity.end() } }
     let receivingUserID = mutationToken?.userID ?? Auth.shared.getCurrentUserId()
     let validateAccountMutation = validateAccountMutation
     let applyUserSettings = applyUserSettings
@@ -823,7 +839,7 @@ public actor UpdatesEngine: Sendable {
       // Enqueue the reload without waiting for the main actor: the next page can apply while the UI is
       // busy. Pages that land before the main actor runs merge into one pending reload per peer, and
       // each reload reads the latest committed rows when it runs.
-      CatchUpReloadCoalescer.shared.enqueue(reloadPeers)
+      enqueueCatchUpReloads(reloadPeers)
       let durationMs = PerformanceTrace.elapsedMilliseconds(since: reloadStartedAt)
       reloadSpan.end("peers=\(reloadPeers.count) duration_ms=\(durationMs)")
       PerformanceTrace.slowBreadcrumb(
@@ -1739,8 +1755,9 @@ public actor UpdatesEngine: Sendable {
       // Enrichment has no User-bucket sequence, so a delayed Chat page must not undo newer
       // archive/read/open/folder state. Its count applies only at the same read frontier and
       // exact Chat sequence; an unpushed local read puts the cursor ahead, so its count stays.
+      // The server leaves `readMaxID` out for a chat that was never read, and it then reads as 0.
       guard dialog.hasUnreadCount, dialog.unreadCount >= 0,
-            dialog.hasReadMaxID, dialog.readMaxID >= 0,
+            dialog.readMaxID >= 0,
             dialog.readMaxID == max(0, existing.readInboxMaxId ?? 0),
             dialog.hasChatID, existing.chatId == dialog.chatID,
             let snapshot = chatSnapshots[dialog.chatID],
@@ -2788,6 +2805,23 @@ extension InlineProtocol.UpdateMessageId {
       .fetchOne(db, key: ["fromId": currentUserId, "randomId": randomID])
 
     if var message {
+      // Sync can deliver the server's copy before this acknowledgement, usually when a reconnect
+      // replays the send. That copy already owns the id, so the pending row goes instead of
+      // being renamed onto it.
+      if message.messageId != messageID,
+         try Message.exists(db, key: ["messageId": messageID, "chatId": message.chatId])
+      {
+        let pendingId = message.messageId
+        let peer = message.peerId
+        try Message.deleteMessages(db, messageIds: [pendingId], chatId: message.chatId)
+        db.afterNextTransaction { _ in
+          Task { @MainActor in
+            MessagesPublisher.shared.messagesDeleted(messageIds: [pendingId], peer: peer)
+          }
+        }
+        return
+      }
+
       message.status = .sent
       message.messageId = messageID
       message.randomId = nil // should we do this?
@@ -2996,8 +3030,10 @@ extension InlineProtocol.UpdateMessageAttachment {
 }
 
 extension InlineProtocol.UpdateReaction {
-  func apply(_ db: Database) throws {
-    _ = try Reaction.save(db, protocolMessage: reaction)
+  /// Returns the reacted message's peer when the message is stored here.
+  @discardableResult
+  func apply(_ db: Database, publishChanges: Bool = true) throws -> Peer? {
+    let inserted = try Reaction.save(db, protocolMessage: reaction)
     let message = try Message
       .filter(Column("messageId") == reaction.messageID)
       .filter(Column("chatId") == reaction.chatID)
@@ -3005,18 +3041,27 @@ extension InlineProtocol.UpdateReaction {
         db
       )
 
-    if let message {
+    guard let message else { return nil }
+    if publishChanges {
       db.afterNextTransaction { _ in
         Task(priority: .userInitiated) { @MainActor in
           MessagesPublisher.shared.messageUpdatedSync(message: message, peer: message.peerId, animated: true)
         }
       }
     }
+    #if os(macOS)
+    if inserted {
+      MacNotifications.scheduleReactionNotification(db, reaction: reaction, message: message)
+    }
+    #endif
+    return message.peerId
   }
 }
 
 extension InlineProtocol.UpdateDeleteReaction {
-  func apply(_ db: Database) throws {
+  /// Returns the message's peer when the message is stored here.
+  @discardableResult
+  func apply(_ db: Database, publishChanges: Bool = true) throws -> Peer? {
     _ = try Reaction.filter(
       Column("messageId") == messageID
     ).filter(Column("chatId") == chatID)
@@ -3032,13 +3077,15 @@ extension InlineProtocol.UpdateDeleteReaction {
         db
       )
 
-    if let message {
+    guard let message else { return nil }
+    if publishChanges {
       db.afterNextTransaction { _ in
         Task(priority: .userInitiated) { @MainActor in
           MessagesPublisher.shared.messageUpdatedSync(message: message, peer: message.peerId, animated: true)
         }
       }
     }
+    return message.peerId
   }
 }
 

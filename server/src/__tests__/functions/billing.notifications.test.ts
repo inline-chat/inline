@@ -154,6 +154,8 @@ describe("billing notifications", () => {
 
     remote = { ...remote, status: "active" }
     await applyNotification(config, event({ type: "customer.subscription.updated", orderId, plan: "team-monthly", subscriptionId: "sub_3ds" }))
+    expect((await db.select().from(billingSubscriptions).where(isNull(billingSubscriptions.endedAt))).map((sub) => sub.funding)).toEqual(["comp"])
+    await applyNotification(config, event({ type: "invoice.paid", orderId, plan: "team-monthly", subscriptionId: "sub_3ds" }))
     live = await db.select().from(billingSubscriptions).where(and(eq(billingSubscriptions.spaceId, space.id), isNull(billingSubscriptions.endedAt)))
     expect(live.map((sub) => sub.funding)).toEqual(["stripe"])
     ;[row] = await db.select().from(spaces).where(eq(spaces.id, space.id))
@@ -176,6 +178,52 @@ describe("billing notifications", () => {
     const [old] = await db.select().from(billingOrders).where(eq(billingOrders.id, first.orderId))
     expect(old!.status).toBe("expired")
     expire.mockRestore()
+  })
+
+  test("a full refund of a subscription payment ends the plan until Stripe collects a new period", async () => {
+    const { orderId } = await startCheckout("team-monthly", space.id) as any
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86_400
+    let remote = { id: "sub_refund", status: "active", cancelAtPeriodEnd: false, currentPeriodEnd: periodEnd, quantity: 1, orderId, plan: "team-monthly" }
+    const get = spyOn(checkoutService, "getSubscription").mockImplementation(async () => remote)
+    const isPro = async () => (await db.select().from(spaces).where(eq(spaces.id, space.id)))[0]!.isPro
+
+    await applyNotification(config, event({ type: "checkout.session.completed", orderId, plan: "team-monthly", subscriptionId: "sub_refund", paymentStatus: "paid" }))
+    expect(await isPro()).toBe(true)
+
+    // Partial: the plan stays.
+    await applyNotification(config, event({ type: "charge.refunded", orderId, plan: "team-monthly", subscriptionId: "sub_refund", amountRefunded: 500, fullyRefunded: false }))
+    expect(await isPro()).toBe(true)
+
+    // Full, while Stripe still reports the subscription active (not canceled).
+    await applyNotification(config, event({ type: "charge.refunded", orderId, plan: "team-monthly", subscriptionId: "sub_refund", amountRefunded: 2_000, fullyRefunded: true }))
+    expect(await isPro()).toBe(false)
+    const [sub] = await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.stripeSubscriptionId, "sub_refund"))
+    expect(sub).toMatchObject({ status: "refunded", funding: "stripe" })
+    expect(sub!.endedAt).not.toBeNull()
+
+    // A later event for the same refunded period doesn't bring it back.
+    await applyNotification(config, event({ type: "customer.subscription.updated", orderId, plan: "team-monthly", subscriptionId: "sub_refund" }))
+    expect(await isPro()).toBe(false)
+
+    // A renewal Stripe collected after the refund does.
+    remote = { ...remote, currentPeriodEnd: periodEnd + 30 * 86_400 }
+    await applyNotification(config, event({ type: "invoice.paid", orderId, plan: "team-monthly", subscriptionId: "sub_refund" }))
+    expect(await isPro()).toBe(true)
+    const [renewed] = await db.select().from(billingSubscriptions).where(eq(billingSubscriptions.stripeSubscriptionId, "sub_refund"))
+    expect(renewed).toMatchObject({ status: "active", endedAt: null })
+    get.mockRestore()
+  })
+
+  test("a subscription refund without a subscription id still ends the plan through its order", async () => {
+    const { orderId } = await startCheckout("team-monthly", space.id) as any
+    const remote = { id: "sub_noid", status: "active", cancelAtPeriodEnd: false, currentPeriodEnd: Math.floor(Date.now() / 1000) + 30 * 86_400, quantity: 1, orderId, plan: "team-monthly" }
+    const get = spyOn(checkoutService, "getSubscription").mockImplementation(async () => remote)
+    await applyNotification(config, event({ type: "checkout.session.completed", orderId, plan: "team-monthly", subscriptionId: "sub_noid", paymentStatus: "paid" }))
+    get.mockRestore()
+
+    await applyNotification(config, event({ type: "charge.refunded", orderId, plan: "team-monthly", amountRefunded: 2_000 }))
+    const [row] = await db.select().from(spaces).where(eq(spaces.id, space.id))
+    expect(row!.isPro).toBe(false)
   })
 
   test("a partial refund keeps a one-time plan", async () => {

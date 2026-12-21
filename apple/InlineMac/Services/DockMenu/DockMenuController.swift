@@ -51,7 +51,7 @@ final class DockMenuController {
       UnreadManager.shared.markChatRead(chat.peer, chatId: chatID)
     }
     if hasUnavailableChat {
-      ToastCenter.shared.showError("Some chats are still loading. Open Inline and try again.")
+      ToastCenter.shared.showError(String(localized: "Some chats are still loading. Open Inline and try again."))
     }
   }
 }

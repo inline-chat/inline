@@ -172,7 +172,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
               let accountForError,
               (try? auth.validateAccountMutation(accountForError)) != nil
         else { return }
-        ToastManager.shared.showToast("Couldn’t open chat link", type: .error)
+        ToastManager.shared.showToast(String(localized: "Couldn’t open chat link"), type: .error)
       }
     }
   }

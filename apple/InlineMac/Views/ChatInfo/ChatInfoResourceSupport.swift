@@ -235,29 +235,6 @@ enum ChatInfoResourceFiles {
     return await FileCache.shared.downloadAndWait(photo: photo, reloadMessageOnFinish: message)
   }
 
-  static func ensureVideo(
-    _ video: VideoInfo,
-    message: Message,
-    progress: @escaping @MainActor (Double) -> Void
-  ) async throws -> URL {
-    let recorded = localURL(.videos, path: video.video.localPath)
-    if await fileExists(recorded), let recorded { return recorded }
-
-    progress(0)
-    let subscription = FileDownloader.shared.videoProgressPublisher(videoId: video.id)
-      .receive(on: DispatchQueue.main)
-      .sink { value in
-        guard value.error == nil, value.totalBytes > 0 else { return }
-        MainActor.assumeIsolated { progress(value.progress) }
-      }
-    defer { subscription.cancel() }
-    return try await withCheckedThrowingContinuation { continuation in
-      FileDownloader.shared.downloadVideo(video: video, for: message, priority: .userInitiated) {
-        continuation.resume(with: $0)
-      }
-    }
-  }
-
   static func ensureDocument(_ document: DocumentInfo, message: Message) async throws -> URL {
     let recorded = recordedURL(for: document)
     if await fileExists(recorded), let recorded { return recorded }
@@ -270,7 +247,7 @@ enum ChatInfoResourceFiles {
 
   static func open(_ url: URL) {
     if !NSWorkspace.shared.open(url) {
-      ToastCenter.shared.showError("Couldn’t open this file")
+      ToastCenter.shared.showError(String(localized: "Couldn’t open this file"))
     }
   }
 
@@ -286,7 +263,7 @@ enum ChatInfoResourceFiles {
           NSWorkspace.shared.activateFileViewerSelecting([destination])
         case let .failure(error):
           Log.shared.error("Failed to copy file to Downloads", error: error)
-          ToastCenter.shared.showError("Couldn’t save to Downloads")
+          ToastCenter.shared.showError(String(localized: "Couldn’t save to Downloads"))
       }
     }
   }
@@ -309,7 +286,7 @@ enum ChatInfoResourceFiles {
             NSWorkspace.shared.activateFileViewerSelecting([destination])
           case let .failure(error):
             Log.shared.error("Failed to save file", error: error)
-            ToastCenter.shared.showError("Couldn’t save this file")
+            ToastCenter.shared.showError(String(localized: "Couldn’t save this file"))
         }
       }
     }
@@ -337,7 +314,7 @@ enum ChatInfoResourceFiles {
         return (data, type.identifier, tiff)
       }.value
       guard let (data, typeIdentifier, tiff) = encoded else {
-        ToastCenter.shared.showError("Couldn’t copy this image")
+        ToastCenter.shared.showError(String(localized: "Couldn’t copy this image"))
         return
       }
       let item = NSPasteboardItem()
@@ -347,7 +324,7 @@ enum ChatInfoResourceFiles {
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
       pasteboard.writeObjects([item])
-      ToastCenter.shared.showSuccess("Copied image")
+      ToastCenter.shared.showSuccess(String(localized: "Copied image"))
     }
   }
 
@@ -483,13 +460,14 @@ final class ChatInfoMenuAction: NSObject {
     self.handler = handler
   }
 
-  @objc func perform(_: Any?) {
+  // Not `perform(_:)`: `#selector` takes NSObject's `performSelector:` for it, and choosing an item crashed.
+  @objc func runHandler(_: Any?) {
     handler()
   }
 
   static func item(_ title: String, symbol: String, handler: @escaping () -> Void) -> NSMenuItem {
     let action = ChatInfoMenuAction(handler)
-    let item = NSMenuItem(title: title, action: #selector(perform(_:)), keyEquivalent: "")
+    let item = NSMenuItem(title: title, action: #selector(runHandler(_:)), keyEquivalent: "")
     item.target = action
     item.representedObject = action
     item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)

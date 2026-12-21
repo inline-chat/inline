@@ -1,5 +1,6 @@
 import AppKit
 import InlineKit
+import InlineMacUI
 import InlineUI
 import Logger
 import Nuke
@@ -98,8 +99,8 @@ final class NewPhotoView: NSView {
       backgroundView.isHidden = isVisible
     }
 
-    // setupImage()
     updateTinyThumbnailBackground()
+    // Waits for the message view to give it a frame (`setFrameSize`), which says which size to load.
     updateImage()
     setupMasks()
     setupDragSource()
@@ -130,8 +131,24 @@ final class NewPhotoView: NSView {
     }
   }
 
+  /// Set for a message's single photo, whose frame a caption or link preview can widen past the photo's aspect: the
+  /// image is then fitted and centered over its blurred thumbnail (`MessageSizeCalculator.mediaContentRect`). Album
+  /// tiles keep filling (cropping to) their frames.
+  var fitsImageToFrame = false {
+    didSet {
+      guard fitsImageToFrame != oldValue else { return }
+      layoutParts()
+      updateImageLayerFrame()
+    }
+  }
+
+  private var naturalImageSize: CGSize? {
+    MessageSizeCalculator.naturalPhotoSize(fullMessage)
+  }
+
   /// The image, its placeholder and the tiny thumbnail: full height, and past the leading and trailing edges by the
-  /// bubble bleed (mirrored in right-to-left, as their leading and trailing constraints were).
+  /// bubble bleed (mirrored in right-to-left, as their leading and trailing constraints were). A fitted image
+  /// (`fitsImageToFrame`) sits centered in the view.
   private func layoutParts() {
     let leadingBleed = bubbleBleed?.leadingBleed ?? 0
     let trailingBleed = bubbleBleed?.trailingBleed ?? 0
@@ -139,9 +156,18 @@ final class NewPhotoView: NSView {
     let left = rightToLeft ? trailingBleed : leadingBleed
     let right = rightToLeft ? leadingBleed : trailingBleed
     let frame = NSRect(x: -left, y: 0, width: bounds.width + left + right, height: bounds.height)
-    for view in [tinyThumbnailBackgroundView, backgroundView, imageView] where view.frame != frame {
+    let imageFrame = fittedImageRect() ?? frame
+    for view in [tinyThumbnailBackgroundView, backgroundView] where view.frame != frame {
       view.frame = frame
     }
+    if imageView.frame != imageFrame { imageView.frame = imageFrame }
+  }
+
+  /// The image's rect when it is fitted inside a wider frame, else nil (it fills the frame and its bleed).
+  private func fittedImageRect() -> NSRect? {
+    guard fitsImageToFrame else { return nil }
+    let rect = MessageSizeCalculator.mediaContentRect(naturalSize: naturalImageSize, in: bounds)
+    return rect == bounds ? nil : rect
   }
 
   // Call for updating image when the message is updated
@@ -152,22 +178,23 @@ final class NewPhotoView: NSView {
     updateMasks()
     updateTinyThumbnailBackground()
 
-    // Only reload if file id or image source has changed
-    if
-      prev.photoInfo?.id == fullMessage.photoInfo?.id,
-      // and the size it shows wasn't downloaded to cache
-      displayedPhotoInfo(prev)?.displayPhotoSize()?.localPath
-        == displayedPhotoInfo(fullMessage)?.displayPhotoSize()?.localPath
-    {
+    // Same photo, and the frame still calls for the size (and file) last loaded. Compared with what was loaded, not
+    // with the previous message: a view sized before it joined a window loaded at the main screen's scale, and the
+    // download that finishes later reloads a message whose old and new snapshots agree on the size it now wants.
+    if prev.photoInfo?.id == fullMessage.photoInfo?.id, !displayedSizeChanged() {
       Log.shared.debug("not reloading image view")
       return
     }
 
-    updateImage()
+    // The same photo, downloaded while its placeholder was on screen: it fades in over it.
+    updateImage(fadesIn: prev.photoInfo?.id == fullMessage.photoInfo?.id && currentImage == nil)
   }
 
   private func updateTinyThumbnailBackground() {
-    tinyThumbnailBackgroundView.setPhoto(fullMessage.message.isSticker == true ? nil : fullMessage.photoInfo)
+    tinyThumbnailBackgroundView.setPhoto(
+      fullMessage.message.isSticker == true ? nil : fullMessage.photoInfo,
+      renderNow: shouldLoadSync()
+    )
 
     if currentImage == nil {
       backgroundView.isHidden = tinyThumbnailBackgroundView.isShowingThumbnail
@@ -212,19 +239,24 @@ final class NewPhotoView: NSView {
     self.isScrolling = isScrolling
   }
 
-  private func updateImage() {
+  /// Shows the photo the frame calls for. A local file is decoded before the frame is drawn when it can be
+  /// (`ImageCacheManager`), so a chat opens with its photos in place; one that arrives on a later turn, or that
+  /// `fadesIn` (it finished downloading under the placeholder), fades in over the blurred thumbnail.
+  private func updateImage(fadesIn: Bool = false) {
     imageLoadGeneration += 1
     let generation = imageLoadGeneration
+    // Before the message view places it, the view would guess a size, load it, and load again at its real one.
+    guard bounds.width > 0, bounds.height > 0 else {
+      shownSize = nil
+      return
+    }
     shownSize = displayedPhotoInfo(fullMessage)?.displayPhotoSize()
 
     if let url = displayLocalUrl() {
       let targetSize = preferredImageTargetSize()
       let scale = backingScale
-      let isMemoryCached = ImageCacheManager.shared.cachedImage(
-        for: url,
-        targetSize: targetSize,
-        scale: scale
-      ) != nil
+      var isLoading = true
+      defer { isLoading = false }
 
       ImageCacheManager.shared.image(
         for: url,
@@ -241,7 +273,8 @@ final class NewPhotoView: NSView {
 
         addImageView()
 
-        if !isMemoryCached, shouldFadeImageIn {
+        // Called back before `image` returned: the photo is drawn in the same frame as the view.
+        if (fadesIn || !isLoading), shouldFadeImageIn {
           animateImageTransition(to: image)
         } else {
           setImage(image)
@@ -250,6 +283,13 @@ final class NewPhotoView: NSView {
       }
 
     } else {
+      // Outside a window the scale is a guess (the main screen's), and the size it picks may not be the one the
+      // window needs: download once the view joins one (`viewDidMoveToWindow`).
+      guard window != nil else {
+        shownSize = nil
+        showLoadingView()
+        return
+      }
       // If no URL, trigger download and show loading
       if let photoInfo = displayedPhotoInfo(fullMessage) {
         Task.detached { [weak self] in
@@ -287,7 +327,7 @@ final class NewPhotoView: NSView {
 
   private func preferredImageTargetSize(for message: FullMessage) -> CGSize {
     if bounds.width > 0, bounds.height > 0 {
-      return bounds.size
+      return fittedImageRect()?.size ?? bounds.size
     }
 
     guard let photoSize = message.photoInfo?.bestPhotoSize(),
@@ -375,12 +415,32 @@ final class NewPhotoView: NSView {
     updateMasks()
     updateImageLayerFrame()
     // A larger frame (an album tile, a wider window) may need a larger size.
-    if displayedPhotoInfo(fullMessage)?.displayPhotoSize() != shownSize { updateImage() }
+    if displayedSizeChanged() { updateImage() }
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    guard window != nil else { return }
+    updateLayerScaling()
+    // Sized before it joined the window, it chose at the main screen's scale.
+    if displayedSizeChanged() { updateImage() }
   }
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
     updateLayerScaling()
+    // Moved between a 1x and a 2x display: the size that fills the frame changed.
+    if displayedSizeChanged() { updateImage() }
+  }
+
+  /// Whether the frame now calls for another size, or another file of it, than `updateImage` last loaded. A new
+  /// link matters only while the file is still to download, so a failed download retries with it.
+  private func displayedSizeChanged() -> Bool {
+    let wanted = displayedPhotoInfo(fullMessage)?.displayPhotoSize()
+    guard wanted?.photoId == shownSize?.photoId, wanted?.type == shownSize?.type,
+          wanted?.localPath == shownSize?.localPath
+    else { return true }
+    return wanted?.localPath == nil && wanted?.cdnUrl != shownSize?.cdnUrl
   }
 
   // Update the mask path based on current bounds
@@ -611,15 +671,13 @@ final class NewPhotoView: NSView {
   private func handleClickAction() {
     guard let panel = QLPreviewPanel.shared() else { return }
 
-    if panel.isVisible {
+    // A click on the photo Quick Look shows closes it; from anything else, Quick Look moves here.
+    if panel.isShowing(self) {
       MessageGestureTrace.debug("NewPhotoView.handleClickAction action=closeQuickLook")
       panel.orderOut(nil)
     } else {
-      // Update the responder chain
       MessageGestureTrace.debug("NewPhotoView.handleClickAction action=openQuickLook")
-      window?.makeFirstResponder(self)
-      panel.updateController()
-      panel.makeKeyAndOrderFront(nil)
+      panel.show(self)
       fetchFullPhotoForPreview()
     }
   }
@@ -759,7 +817,7 @@ extension NewPhotoView {
       let png = bitmap.representation(using: .png, properties: [:])
     else {
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to copy image")
+        ToastCenter.shared.showError(String(localized: "Failed to copy image"))
       }
       return
     }
@@ -776,7 +834,7 @@ extension NewPhotoView {
     } catch {
       Log.shared.error("Failed to write temp image for pasteboard: \(error)")
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to copy image")
+        ToastCenter.shared.showError(String(localized: "Failed to copy image"))
       }
       return
     }
@@ -795,14 +853,14 @@ extension NewPhotoView {
     pasteboard.writeObjects([item])
 
     Task { @MainActor in
-      ToastCenter.shared.showSuccess("Copied image")
+      ToastCenter.shared.showSuccess(String(localized: "Copied image"))
     }
   }
 
   @objc func saveImage() {
     guard currentImage != nil else {
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to save image")
+        ToastCenter.shared.showError(String(localized: "Failed to save image"))
       }
       return
     }
@@ -830,7 +888,7 @@ extension NewPhotoView {
           localUrl = await FileCache.shared.downloadAndWait(photo: photoInfo, reloadMessageOnFinish: self.fullMessage.message)
         }
         guard let localUrl else {
-          ToastCenter.shared.showError("Image isn’t downloaded yet")
+          ToastCenter.shared.showError(String(localized: "Image isn’t downloaded yet"))
           return
         }
         self.copySavedImage(from: localUrl, to: url)
@@ -846,14 +904,14 @@ extension NewPhotoView {
         }
         try fileManager.copyItem(at: localUrl, to: url)
         Task { @MainActor in
-          ToastCenter.shared.showSuccess("Image saved", actionTitle: "Show") {
+          ToastCenter.shared.showSuccess(String(localized: "Image saved"), actionTitle: String(localized: "Show")) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
           }
         }
       } catch {
         Log.shared.error("Failed to save image: \(error)")
         Task { @MainActor in
-          ToastCenter.shared.showError("Failed to save image")
+          ToastCenter.shared.showError(String(localized: "Failed to save image"))
         }
       }
   }

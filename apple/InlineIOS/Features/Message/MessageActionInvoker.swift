@@ -55,7 +55,7 @@ enum MessageActionInvoker {
       } catch {
         await MainActor.run {
           MessageActionInteractionState.shared.fail(key: key)
-          ToastManager.shared.showToast("Action failed", type: .error, systemImage: "exclamationmark.triangle")
+          ToastManager.shared.showToast(String(localized: "Action failed"), type: .error, systemImage: "exclamationmark.triangle")
         }
       }
     }

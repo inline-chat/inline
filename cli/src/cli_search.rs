@@ -79,6 +79,7 @@ const KEYWORDS: &[(&str, &[&str])] = &[
     ("setup amp", &["agent", "bot", "coding", "ai"]),
     ("agents discover", &["installed", "detect", "find", "harness", "ai"]),
     ("agents setup", &["bot", "install", "configure", "ai"]),
+    ("sessions open", &["claude", "codex", "session", "phone", "continue", "resume", "import", "mirror", "sync", "current"]),
     ("bridge status", &["agent", "health", "running", "daemon", "service"]),
     ("bridge logs", &["agent", "debug", "output", "daemon"]),
     ("bridge workspace add", &["project", "folder", "repo", "directory"]),
@@ -645,6 +646,11 @@ mod tests {
             ("rename a thread", "inline chats rename", 1),
             ("upgrade the cli", "inline update", 1),
             ("get a bot token", "inline bots reveal-token", 1),
+            (
+                "continue this claude session from my phone",
+                "inline sessions open",
+                1,
+            ),
             ("rotate a bot token", "inline bots rotate-token", 1),
             ("change bot photo", "inline bots set-photo", 1),
             (

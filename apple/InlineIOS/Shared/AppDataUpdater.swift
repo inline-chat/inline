@@ -2,6 +2,7 @@ import Auth
 import Foundation
 import GRDB
 import ImageIO
+import InlineAvatarCore
 import InlineAvatarRendering
 import InlineIntents
 import InlineKit
@@ -500,10 +501,17 @@ actor AppDataUpdater {
 
     // File names carry the photo's identity, so an existing file already holds this avatar.
     // Skips decoding and re-encoding every avatar on each refresh.
-    if let identity = existingIntentAvatarIdentity(for: user) {
-      let relativePath = "\(BridgeManager.shared.intentAvatarDirectoryName)/\(intentAvatarFileName(for: user, identity: identity.identity, filenameExtension: identity.filenameExtension))"
-      if FileManager.default.fileExists(atPath: containerURL.appendingPathComponent(relativePath).path) {
-        return relativePath
+    if let existing = existingIntentAvatarIdentity(for: user) {
+      for filenameExtension in existing.filenameExtensions {
+        let fileName = intentAvatarFileName(
+          for: user,
+          identity: existing.identity,
+          filenameExtension: filenameExtension
+        )
+        let relativePath = "\(BridgeManager.shared.intentAvatarDirectoryName)/\(fileName)"
+        if FileManager.default.fileExists(atPath: containerURL.appendingPathComponent(relativePath).path) {
+          return relativePath
+        }
       }
     }
 
@@ -555,11 +563,11 @@ actor AppDataUpdater {
   private static func intentAvatarExport(for user: User) -> IntentAvatarExport? {
     if let sourceURL = user.getLocalURL(),
        FileManager.default.fileExists(atPath: sourceURL.path),
-       let data = intentAvatarJPEGData(from: sourceURL) {
+       let photo = intentAvatarPhoto(from: sourceURL) {
       return IntentAvatarExport(
-        data: data,
-        identity: user.profileFileUniqueId ?? user.profileLocalPath ?? "profile",
-        filenameExtension: "jpg"
+        data: photo.data,
+        identity: intentAvatarPhotoIdentity(for: user),
+        filenameExtension: photo.isPNG ? "png" : "jpg"
       )
     }
 
@@ -593,12 +601,19 @@ actor AppDataUpdater {
   }
 
   /// The identity `intentAvatarExport` would name the file with, without decoding anything.
-  private static func existingIntentAvatarIdentity(for user: User) -> (identity: String, filenameExtension: String)? {
+  private static func existingIntentAvatarIdentity(
+    for user: User
+  ) -> (identity: String, filenameExtensions: [String])? {
     if let sourceURL = user.getLocalURL(), FileManager.default.fileExists(atPath: sourceURL.path) {
-      return (user.profileFileUniqueId ?? user.profileLocalPath ?? "profile", "jpg")
+      return (intentAvatarPhotoIdentity(for: user), ["jpg", "png"])
     }
     guard !hasConfiguredProfilePhoto(user) else { return nil }
-    return ("fallback-\(intentAvatarFallbackIdentity(for: user))", "png")
+    return ("fallback-\(intentAvatarFallbackIdentity(for: user))", ["png"])
+  }
+
+  /// "v2": exports without it were always JPEG, which filled in transparent photos.
+  private static func intentAvatarPhotoIdentity(for user: User) -> String {
+    "v2-\(user.profileFileUniqueId ?? user.profileLocalPath ?? "profile")"
   }
 
   private static func hasConfiguredProfilePhoto(_ user: User) -> Bool {
@@ -633,7 +648,7 @@ actor AppDataUpdater {
     return identity.isEmpty ? String(user.id) : identity
   }
 
-  private static func intentAvatarJPEGData(from sourceURL: URL) -> Data? {
+  private static func intentAvatarPhoto(from sourceURL: URL) -> AvatarPhoto.Encoded? {
     let sourceOptions: [CFString: Any] = [
       kCGImageSourceShouldCache: false,
     ]
@@ -651,7 +666,7 @@ actor AppDataUpdater {
       return nil
     }
 
-    return UIImage(cgImage: cgImage).jpegData(compressionQuality: intentAvatarJPEGQuality)
+    return AvatarPhoto.encode(cgImage, jpegQuality: intentAvatarJPEGQuality)
   }
 
   private static func intentAvatarFileName(

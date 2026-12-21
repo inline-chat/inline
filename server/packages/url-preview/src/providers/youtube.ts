@@ -14,7 +14,8 @@ import type { FetchUrlPreviewOptions, UrlPreviewResult } from "../types.js"
 import type { UrlPreviewProvider } from "./types.js"
 
 const YOUTUBE_OEMBED_URL = "https://www.youtube.com/oembed"
-const YOUTUBE_PAGE_PREFIX_BYTES = 900 * 1024
+// The channel owner data can follow roughly 975 kB of player configuration.
+const YOUTUBE_PAGE_PREFIX_BYTES = 1024 * 1024
 
 type YouTubePageInfo = {
   title?: string
@@ -64,6 +65,7 @@ async function fetchYouTubePreview(
   }).catch(() => null)
 
   if (!response?.response.ok) {
+    void response?.response.body?.cancel().catch(() => undefined)
     return fetchYouTubePagePreview(normalized, options)
   }
 
@@ -83,7 +85,7 @@ async function fetchYouTubePreview(
 
   const author = cleanField(asString(data["author_name"]), options.maxSiteNameLength ?? 80)
   const thumbnailUrl = normalizeMetadataUrl(asString(data["thumbnail_url"]), response.finalUrl)
-  const pageInfo = await fetchYouTubePageInfo(normalized, options).catch(() => null)
+  const pageInfo = await fetchYouTubePageInfo(normalized, options)
   const id = getYouTubeVideoId(normalized)
   if (!id) {
     return null
@@ -97,7 +99,7 @@ async function fetchYouTubePreview(
     siteName: "YouTube",
     title,
     author: author ?? undefined,
-    imageUrl: preferredThumbnailUrl(id, pageInfo?.imageUrl, thumbnailUrl),
+    ...youtubeThumbnails(id, pageInfo?.imageUrl, thumbnailUrl),
     authorPhotoUrl: pageInfo?.authorPhotoUrl,
     mediaType: "video",
     media: {
@@ -124,20 +126,7 @@ async function fetchYouTubePagePreview(
     return null
   }
 
-  const response = await fetchWithRedirects(normalized, {
-    fetchImpl: options.fetchImpl ?? fetch,
-    lookup: options.lookup ?? defaultLookup,
-    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    maxRedirects: options.maxRedirects ?? DEFAULT_MAX_REDIRECTS,
-    userAgent: options.userAgent ?? DEFAULT_USER_AGENT,
-    accept: "text/html,application/xhtml+xml",
-  }).catch(() => null)
-
-  if (!response?.response.ok) {
-    return fallbackYouTubePreview(normalized, id)
-  }
-
-  const pageInfo = await readYouTubePageInfo(response.response, response.finalUrl, options)
+  const pageInfo = await fetchYouTubePageInfo(normalized, options)
   if (!pageInfo?.title && !pageInfo?.imageUrl && !pageInfo?.authorPhotoUrl) {
     return fallbackYouTubePreview(normalized, id)
   }
@@ -147,7 +136,7 @@ async function fetchYouTubePagePreview(
     finalUrl: normalized,
     siteName: "YouTube",
     title: pageInfo.title ?? "YouTube video",
-    imageUrl: preferredThumbnailUrl(id, pageInfo.imageUrl),
+    ...youtubeThumbnails(id, pageInfo.imageUrl),
     authorPhotoUrl: pageInfo.authorPhotoUrl,
     mediaType: "video",
     media: {
@@ -177,10 +166,11 @@ async function fetchYouTubePageInfo(
   }).catch(() => null)
 
   if (!response?.response.ok) {
+    void response?.response.body?.cancel().catch(() => undefined)
     return null
   }
 
-  return readYouTubePageInfo(response.response, response.finalUrl, options)
+  return readYouTubePageInfo(response.response, response.finalUrl, options).catch(() => null)
 }
 
 async function readYouTubePageInfo(
@@ -188,7 +178,8 @@ async function readYouTubePageInfo(
   finalUrl: string,
   options: FetchUrlPreviewOptions,
 ): Promise<YouTubePageInfo | null> {
-  const html = await readResponseTextPrefix(response, YOUTUBE_PAGE_PREFIX_BYTES)
+  const limit = Math.min(options.maxHtmlBytes ?? YOUTUBE_PAGE_PREFIX_BYTES, YOUTUBE_PAGE_PREFIX_BYTES)
+  const html = await readResponseTextPrefix(response, limit)
   const meta = await parseHtml(html)
   const title = cleanField(
     firstMeta(meta, ["og:title", "twitter:title", "title"]) ?? meta.title?.replace(/\s+-\s+YouTube$/i, ""),
@@ -214,7 +205,7 @@ function fallbackYouTubePreview(normalized: string, id: string): UrlPreviewResul
     finalUrl: normalized,
     siteName: "YouTube",
     title: "YouTube video",
-    imageUrl: preferredThumbnailUrl(id),
+    imageUrl: thumbnailUrl(id),
     mediaType: "video",
     media: {
       kind: "embed",
@@ -233,15 +224,15 @@ function thumbnailUrl(id: string): string {
   return `https://i.ytimg.com/vi/${id}/mqdefault.jpg`
 }
 
-function preferredThumbnailUrl(id: string, ...candidates: Array<string | null | undefined>): string {
+function youtubeThumbnails(id: string, ...candidates: Array<string | null | undefined>) {
+  const urls = new Set<string>()
   for (const candidate of candidates) {
     const url = normalizeMetadataUrl(candidate ?? undefined, `https://www.youtube.com/watch?v=${id}`)
-    if (url) {
-      return normalizeYouTubeThumbnailUrl(url, id)
-    }
+    if (url) urls.add(normalizeYouTubeThumbnailUrl(url, id))
   }
-
-  return thumbnailUrl(id)
+  urls.add(thumbnailUrl(id))
+  const [imageUrl, ...fallbackImageUrls] = urls
+  return { imageUrl, fallbackImageUrls: fallbackImageUrls.length ? fallbackImageUrls : undefined }
 }
 
 function normalizeYouTubeThumbnailUrl(value: string, id: string): string {

@@ -207,13 +207,6 @@ export async function removeGridMemberPresenceInTransaction(
   return removeGridPresenceInTransaction(tx, { spaceId, userId })
 }
 
-export async function removeGridSessionPresence(
-  userId: number,
-  ownerSessionId: number,
-): Promise<GridPresenceRemovalState> {
-  return removeGridPresence({ userId, ownerSessionId })
-}
-
 /**
  * Transactional form used by session termination so authentication and Grid
  * media ownership change atomically under the same mutation lock.

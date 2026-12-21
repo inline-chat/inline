@@ -187,8 +187,8 @@ public class ChatContainerView: UIView {
     while let current = responder {
       if let controller = current as? UIViewController {
         guard controller.presentedViewController == nil else { return }
-        let alert = UIAlertController(title: "Voice playback failed", message: error, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+        let alert = UIAlertController(title: String(localized: "Audio playback failed"), message: error, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { _ in
           SharedAudioPlayer.shared.clearPlaybackError()
         })
         controller.present(alert, animated: true)
@@ -490,7 +490,7 @@ public class ChatContainerView: UIView {
       self?.jumpToNextActivity()
     }
     mentionButton.setMenu(UIMenu(children: [
-      UIAction(title: "Mark All Mentions as Read", image: UIImage(systemName: "checkmark.message")) { [weak self] _ in
+      UIAction(title: String(localized: "Mark All Mentions as Read"), image: UIImage(systemName: "checkmark.message")) { [weak self] _ in
         self?.activityNavigator?.markAllMentionsRead()
       },
     ]))
@@ -499,7 +499,7 @@ public class ChatContainerView: UIView {
       self?.jumpToNextReaction()
     }
     reactionButton.setMenu(UIMenu(children: [
-      UIAction(title: "Mark All Reactions as Seen", image: UIImage(systemName: "checkmark")) { [weak self] _ in
+      UIAction(title: String(localized: "Mark All Reactions as Seen"), image: UIImage(systemName: "checkmark")) { [weak self] _ in
         self?.activityNavigator?.markAllReactionsRead()
       },
     ]))

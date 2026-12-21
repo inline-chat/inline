@@ -19,6 +19,8 @@ public actor ReservedChatIDPool {
 
   private let lowWatermark = 1
   private let targetCount = 3
+  /// Refill replaces ids with less than this left, so the pool doesn't run dry when they expire.
+  static let minimumFreshLifetime: TimeInterval = 24 * 60 * 60
   private let log = Log.scoped("ReservedChatIDPool")
   private var nextRefillID: UInt64 = 0
   private var scheduledRefill: ScheduledRefill?
@@ -37,7 +39,7 @@ public actor ReservedChatIDPool {
       try checkOperation(mutationToken)
       try await pruneExpiredReservations(mutationToken: mutationToken)
       try checkOperation(mutationToken)
-      let reservedChatId = try await popOldestReservation(mutationToken: mutationToken)
+      let reservedChatId = try await popReservation(mutationToken: mutationToken)
       scheduleRefill(realtimeV2: realtimeV2)
       return reservedChatId
     } catch is CancellationError {
@@ -87,6 +89,20 @@ public actor ReservedChatIDPool {
     isPaused = true
     await cancelScheduledRefill()
     await waitForOperationsToFinish()
+  }
+}
+
+extension ReservedChatID {
+  static func freshCount(_ db: Database, now: Date) throws -> Int {
+    try filter(Columns.expiresAt > now.addingTimeInterval(ReservedChatIDPool.minimumFreshLifetime)).fetchCount(db)
+  }
+
+  /// Takes the id that expires last: a thread created offline claims its id only after reconnecting,
+  /// and the server refuses an expired one.
+  static func take(_ db: Database) throws -> Int64? {
+    guard let reservation = try order(Columns.expiresAt.desc).fetchOne(db) else { return nil }
+    try reservation.delete(db)
+    return reservation.chatId
   }
 }
 
@@ -150,7 +166,7 @@ private extension ReservedChatIDPool {
     try checkOperation(mutationToken)
     let currentCount = try await AppDatabase.shared.reader.read { db in
       try Auth.shared.handle.validateAccountMutation(mutationToken)
-      return try ReservedChatID.fetchCount(db)
+      return try ReservedChatID.freshCount(db, now: Date())
     }
     try checkOperation(mutationToken)
     guard currentCount < lowWatermark else { return }
@@ -200,19 +216,11 @@ private extension ReservedChatIDPool {
     return reservations
   }
 
-  func popOldestReservation(mutationToken: AuthAccountMutationToken) async throws -> Int64? {
+  func popReservation(mutationToken: AuthAccountMutationToken) async throws -> Int64? {
     try checkOperation(mutationToken)
     return try await AppDatabase.shared.dbWriter.write { db in
       try Auth.shared.handle.validateAccountMutation(mutationToken)
-      guard let reservation = try ReservedChatID
-        .order(ReservedChatID.Columns.createdAt.asc)
-        .fetchOne(db)
-      else {
-        return nil
-      }
-
-      try reservation.delete(db)
-      return reservation.chatId
+      return try ReservedChatID.take(db)
     }
   }
 

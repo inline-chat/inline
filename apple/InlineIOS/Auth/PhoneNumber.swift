@@ -1,5 +1,6 @@
 #if !IOS_ONBOARDING_GALLERY_APP
 import InlineKit
+import InlineUI
 import Logger
 #endif
 import SwiftUI

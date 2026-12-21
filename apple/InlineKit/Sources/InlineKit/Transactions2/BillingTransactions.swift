@@ -33,6 +33,7 @@ public struct GetBillingTransaction: Transaction2 {
   }
 
   public func failed(error: TransactionError2) async {
+    guard BillingError.reason(of: error) != "billing_unavailable" else { return }
     log.error("Failed to get billing", error: error)
   }
 

@@ -13,29 +13,24 @@ use super::ProviderInstallationConfig;
 use super::{
     AccountBridgeConfig, BridgePaths, adapter::prepare_pinned_adapter, read_optional_json,
 };
-use inline_agent_bridge::{
-    AgentDriver, ApprovalDecision, DirectionId, DriverCapabilities, DriverFuture, DriverResult,
-    DriverSettingsCatalog, ProcessHostConfig, ProviderSessionId, QuestionAnswer, ResumeSessionSpec,
-    SessionInputCorrelation, SessionSpec, StartedTurn, TurnId, TurnInput, TurnOptions,
-};
+use inline_agent_bridge::ProcessHostConfig;
 use inline_agent_driver_acp::{
-    AcpDistribution, AcpDriver, AcpLaunchDescriptor, AcpProcessStatus, AcpProviderSupport,
-    VersionDiscovery, provider_support, provider_support_catalog,
-    should_scrub_acp_environment_name, spawn_acp_driver,
+    AcpDistribution, AcpLaunchDescriptor, VersionDiscovery, provider_support,
+    provider_support_catalog, should_scrub_acp_environment_name,
 };
 #[cfg(test)]
 use inline_agent_driver_codex::CodexVersionPolicy;
 use inline_agent_driver_codex::{
-    CodexAppServerDriver, CodexAppServerTransport, CodexDriverWriter, CodexLaunchConfig,
-    CodexProcessStatus, CodexRuntimeDiscoveryConfig, RedactedStderrTail,
+    CodexAppServerTransport, CodexLaunchConfig, CodexRuntimeDiscoveryConfig,
     discover_codex_turn_runtime, discover_codex_turn_runtime_in_paths, is_compatible_codex_version,
-    parse_codex_version, should_scrub_codex_environment_name, spawn_codex_driver,
+    parse_codex_version, should_scrub_codex_environment_name,
 };
 use sha2::{Digest, Sha256};
 
 const PROVIDER_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROVIDER_PROBE_OUTPUT_BYTES: usize = 64 * 1024;
 const PROVIDER_PROBE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+const GROK_WHOAMI_TIMEOUT: Duration = Duration::from_secs(10);
 const AMP_ADAPTER_INCOMPATIBLE_MESSAGE: &str = "the pinned Amp ACP adapter is incompatible with the installed Amp CLI; update Amp or Inline, then rerun setup";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +69,12 @@ pub(crate) fn bridge_provider_setup_descriptors() -> Vec<BridgeProviderSetupDesc
             runtime_executable: support.login_program,
         }
     }));
+    // Pi has no ACP route; its native driver is listed after them.
+    descriptors.push(BridgeProviderSetupDescriptor {
+        provider_id: "pi",
+        display_name: "Pi",
+        runtime_executable: "pi",
+    });
     descriptors
 }
 
@@ -103,6 +104,18 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "inline-amp-avatar.png",
             include_bytes!("../../assets/provider-avatars/amp.png"),
         ),
+        "antigravity" => (
+            "inline-antigravity-avatar.png",
+            include_bytes!("../../assets/provider-avatars/antigravity.png"),
+        ),
+        "pi" => (
+            "inline-pi-avatar.png",
+            include_bytes!("../../assets/provider-avatars/pi.png"),
+        ),
+        "grok" => (
+            "inline-grok-avatar.png",
+            include_bytes!("../../assets/provider-avatars/grok.png"),
+        ),
         "dots" => (
             "inline-dots-avatar.png",
             include_bytes!("../../assets/provider-avatars/dots.png"),
@@ -110,6 +123,10 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
         "muse" => (
             "inline-muse-avatar.png",
             include_bytes!("../../assets/provider-avatars/muse.png"),
+        ),
+        "grokbot" => (
+            "inline-grokbot-avatar.png",
+            include_bytes!("../../assets/provider-avatars/grokbot.png"),
         ),
         _ => return None,
     };
@@ -119,8 +136,12 @@ pub(super) fn provider_profile_asset(provider_id: &str) -> Option<ProviderProfil
             "claude" => "claude",
             "opencode" => "opencode",
             "amp" => "amp",
+            "antigravity" => "antigravity",
+            "pi" => "pi",
+            "grok" => "grok",
             "dots" => "dots",
             "muse" => "muse",
+            "grokbot" => "grokbot",
             _ => unreachable!(),
         },
         file_name,
@@ -159,30 +180,18 @@ pub(super) fn provider_profile_asset_digest(asset: ProviderProfileAsset) -> Stri
 pub(super) fn provider_display_name(provider_id: &str) -> Option<&'static str> {
     match provider_id {
         "codex" => Some("Codex"),
+        "pi" => Some("Pi"),
         super::dots::DOTS_PROVIDER_ID => Some(super::dots::DOTS_DISPLAY_NAME),
         super::muse::MUSE_PROVIDER_ID => Some(super::muse::MUSE_DISPLAY_NAME),
+        super::grok_bot::GROKBOT_PROVIDER_ID => Some(super::grok_bot::GROKBOT_DISPLAY_NAME),
         provider_id => provider_support(provider_id).map(|support| support.display_name),
     }
 }
 
 /// Validates the local prerequisites that Claude setup will need without
 /// installing an adapter or changing the bridge account.
-pub(super) fn preflight_claude_setup(allow_install: bool) -> Result<(), String> {
-    if super::v2_enabled_for("claude") {
-        return probe_native_claude(None).map(|_| ());
-    }
-    let support = verified_acp_support("claude")?;
-    let AcpDistribution::NpmAdapter(adapter) = support.distribution else {
-        return Err("Claude has no verified npm adapter installation plan".to_string());
-    };
-    if !adapter.is_verified_install_pin() {
-        return Err("Claude's curated ACP adapter is missing an integrity pin".to_string());
-    }
-    if allow_install {
-        super::resolve_executable(std::path::Path::new("npm"))
-            .map_err(|_| "npm is required to install the curated Claude ACP adapter".to_string())?;
-    }
-    probe_claude_host_requirements(support)
+pub(super) fn preflight_claude_setup() -> Result<(), String> {
+    probe_native_claude(None).map(|_| ())
 }
 
 /// Verifies the exact executable setup will persist, its version surface, and
@@ -197,6 +206,8 @@ pub(super) fn probe_provider(provider_id: &str) -> Result<ProviderProbe, String>
     }
     let (display_name, executable, aliases) = if provider_id == "codex" {
         ("Codex", "codex", &[][..])
+    } else if provider_id == "pi" {
+        ("Pi", "pi", &[][..])
     } else {
         let support = verified_acp_support(provider_id)?;
         (
@@ -265,6 +276,17 @@ pub(super) async fn prepare_setup_provider(
         debug_assert!(runtime.capabilities().existing_turn_driver);
         return probe_configured_provider_async(provider_id, runtime.executable()).await;
     }
+    if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
+        // Grok Bot needs no local runtime once signed in; Grok itself is
+        // checked live by the relays and shown in `/status`.
+        return Ok(ProviderProbe {
+            provider_id: super::grok_bot::GROKBOT_PROVIDER_ID,
+            display_name: super::grok_bot::GROKBOT_DISPLAY_NAME,
+            executable: super::grok_bot::runtime_executable()?,
+            provider_runtime: None,
+            version: "web".to_string(),
+        });
+    }
     if provider_id == super::muse::MUSE_PROVIDER_ID {
         // The Muse bridge drives the owner's own Chrome profile; Muse itself
         // is checked live by the relay and shown in `/status`.
@@ -299,7 +321,7 @@ pub(super) async fn prepare_setup_provider(
             version: runtime.version().to_string(),
         });
     }
-    if provider_id == "claude" && super::v2_enabled_for(provider_id) {
+    if provider_id == "claude" {
         return probe_native_claude(None);
     }
     let Some(support) = provider_support(provider_id) else {
@@ -345,8 +367,11 @@ fn probe_configured_provider_with_runtime(
     executable: &std::path::Path,
     configured_runtime: Option<&std::path::Path>,
 ) -> Result<ProviderProbe, String> {
-    if provider_id == "claude" && super::v2_enabled_for(provider_id) {
+    if provider_id == "claude" {
         return probe_native_claude(Some(executable));
+    }
+    if provider_id == "pi" {
+        return probe_pi(executable);
     }
     if provider_id == "codex" {
         let version = probe_command(provider_id, executable, &["--version"], "Codex version")?;
@@ -390,30 +415,15 @@ fn probe_configured_provider_with_runtime(
             &format!("{} version", support.display_name),
         )?,
         VersionDiscovery::InitializeAgentInfo => match support.distribution {
-            AcpDistribution::NpmAdapter(adapter) if adapter.is_verified_install_pin() => {
-                if !super::is_executable_file(executable) {
+            AcpDistribution::EmbeddedAdapter(adapter) => {
+                if !super::adapter::targets_current_pinned_adapter(provider_id, executable) {
                     return Err(format!(
-                        "the configured {} adapter is unavailable; rerun setup",
+                        "this {} setup uses an adapter Inline no longer runs; rerun `inline setup {provider_id}`",
                         support.display_name
                     ));
                 }
-                match super::adapter::verify_pinned_adapter_executable(provider_id, executable) {
-                    Ok(_) => adapter.registry_version.to_string(),
-                    Err(error)
-                        if super::adapter::targets_current_pinned_adapter(
-                            provider_id,
-                            executable,
-                        ) =>
-                    {
-                        return Err(format!(
-                            "the configured {} adapter failed current-pin verification: {error}; rerun setup",
-                            support.display_name
-                        ));
-                    }
-                    Err(_) => "configured legacy adapter".to_string(),
-                }
+                adapter.version.to_string()
             }
-            AcpDistribution::EmbeddedAdapter(adapter) => adapter.version.to_string(),
             _ => {
                 return Err(format!(
                     "{} has no verified version source",
@@ -423,9 +433,33 @@ fn probe_configured_provider_with_runtime(
         },
     };
     if provider_id == "opencode" {
-        // This probe also serves existing accounts and doctor. New setup is
-        // gated separately in probe_provider before reaching authentication.
-        inline_agent_driver_acp::require_supported_opencode_version(&version)?;
+        // Doctor and the service agree with setup: only OpenCode v2 runs.
+        inline_agent_driver_acp::require_opencode_v2(&version)?;
+    }
+    if provider_id == "antigravity" {
+        // `agy acp` and `session/resume` arrived together in 1.5.0.
+        inline_agent_driver_acp::require_antigravity_acp(&version)?;
+    }
+    if provider_id == "grok" {
+        inline_agent_driver_acp::require_grok_acp(&version)?;
+        // `grok whoami` exits 0 when signed out; an API key needs no sign-in.
+        // Only an explicit "Not logged in" fails: the service repeats this
+        // probe at start, and an offline `whoami` must not block it.
+        if std::env::var_os("XAI_API_KEY").is_none_or(|key| key.is_empty())
+            && let Ok(whoami) = probe_command_output_with_timeout(
+                provider_id,
+                executable,
+                &["whoami"],
+                "Grok Build authentication",
+                GROK_WHOAMI_TIMEOUT,
+            )
+            && inline_agent_driver_acp::grok_signed_out(&strip_ansi(&whoami.value))
+        {
+            return Err(
+                "Grok Build is signed out on this computer; run `grok login`, then rerun `inline setup grok`"
+                    .to_string(),
+            );
+        }
     }
     let mut provider_runtime = None;
     if provider_id == "opencode" {
@@ -451,26 +485,20 @@ fn probe_configured_provider_with_runtime(
             }
         }
     } else if let Some(auth_probe) = support.auth_probe {
-        if provider_id == "claude" {
-            probe_claude_host_requirements(support)?;
-        } else {
-            let auth_executable = super::resolve_executable(std::path::Path::new(
-                auth_probe.program,
-            ))
+        let auth_executable = super::resolve_executable(std::path::Path::new(auth_probe.program))
             .map_err(|_| {
-                format!(
-                    "{} requires the {} CLI; install it and run its login flow first",
-                    support.display_name, auth_probe.program
-                )
-            })?;
-            let auth_label = format!("{} authentication", support.display_name);
-            probe_command(
-                provider_id,
-                &auth_executable,
-                auth_probe.arguments,
-                &auth_label,
-            )?;
-        }
+            format!(
+                "{} requires the {} CLI; install it and run its login flow first",
+                support.display_name, auth_probe.program
+            )
+        })?;
+        let auth_label = format!("{} authentication", support.display_name);
+        probe_command(
+            provider_id,
+            &auth_executable,
+            auth_probe.arguments,
+            &auth_label,
+        )?;
     } else if provider_id == "amp" {
         let amp = if let Some(runtime) = configured_runtime {
             if !super::is_executable_file(runtime) {
@@ -517,6 +545,43 @@ fn probe_configured_provider_with_runtime(
         display_name: support.display_name,
         executable: executable.to_path_buf(),
         provider_runtime,
+        version,
+    })
+}
+
+/// Pi's version, checked against the oldest release the driver supports.
+pub(super) fn pi_version(executable: &std::path::Path) -> Result<String, String> {
+    let version = probe_command("pi", executable, &["--version"], "Pi version")?;
+    let parsed = inline_agent_driver_pi::version::parse(&version).ok_or_else(|| {
+        format!(
+            "the executable at {} did not report a Pi version",
+            executable.display()
+        )
+    })?;
+    if !inline_agent_driver_pi::version::supported(&parsed) {
+        return Err(format!(
+            "Pi {parsed} is too old for this Inline bridge; update Pi to {} or later (`npm install -g @earendil-works/pi-coding-agent`), then retry",
+            inline_agent_driver_pi::CORE_FLOOR
+        ));
+    }
+    Ok(parsed.to_string())
+}
+
+/// Pi has no login status command: it can work once it lists a model.
+fn probe_pi(executable: &std::path::Path) -> Result<ProviderProbe, String> {
+    let version = pi_version(executable)?;
+    let models = probe_command_allow_empty("pi", executable, &["--list-models"], "Pi models")?;
+    if models.trim().is_empty() || models.contains("No models available") {
+        return Err(
+            "Pi has no models it can use; run `pi`, sign in with /login (or set a provider API key), then rerun setup"
+                .to_string(),
+        );
+    }
+    Ok(ProviderProbe {
+        provider_id: "pi",
+        display_name: "Pi",
+        executable: executable.to_path_buf(),
+        provider_runtime: None,
         version,
     })
 }
@@ -611,47 +676,21 @@ fn probe_native_claude(configured: Option<&std::path::Path>) -> Result<ProviderP
     })
 }
 
-fn probe_claude_host_requirements(support: &AcpProviderSupport) -> Result<(), String> {
-    let node = super::resolve_executable(std::path::Path::new("node")).map_err(|_| {
-        "Claude bridge requires Node.js 22 or newer; install or update Node.js, then retry"
-            .to_string()
-    })?;
-    let node_version = probe_command(
-        "claude",
-        &node,
-        &["--version"],
-        "Claude bridge Node.js version",
-    )?;
-    if !supported_claude_node_version(&node_version) {
-        return Err(format!(
-            "Claude bridge requires Node.js 22 or newer; found {}",
-            node_version.trim()
-        ));
-    }
-    let auth_probe = support
-        .auth_probe
-        .ok_or_else(|| "Claude has no authentication probe".to_string())?;
-    let auth_executable = super::resolve_executable(std::path::Path::new(auth_probe.program))
-        .map_err(|_| {
-            format!(
-                "{} requires the {} CLI; install it and run its login flow first",
-                support.display_name, auth_probe.program
-            )
-        })?;
-    let auth_label = format!("{} authentication", support.display_name);
-    let auth = probe_command_capture_status(
-        "claude",
-        &auth_executable,
-        auth_probe.arguments,
-        &auth_label,
-    )?;
-    validate_claude_auth_status(&auth, &auth_label)
-}
-
 fn claude_auth_is_logged_in(output: &str) -> Option<bool> {
     serde_json::from_str::<serde_json::Value>(output)
         .ok()
         .and_then(|value| value.get("loggedIn").and_then(serde_json::Value::as_bool))
+}
+
+/// Claude keeps its sign-in in the macOS login keychain, which an SSH session
+/// usually can't read, so `claude auth status` there reports signed out even
+/// when the bridge (in the owner's login session) is signed in.
+const CLAUDE_UNREADABLE_OVER_SSH: &str = "Claude looks signed out from this SSH session, which usually can't read the login keychain; \
+     check on the Mac itself, or see `inline bridge status` for what the running bridge reports";
+
+fn over_ssh_on_macos() -> bool {
+    cfg!(target_os = "macos")
+        && (std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some())
 }
 
 fn validate_claude_auth_status(output: &ProbeCommandOutput, label: &str) -> Result<(), String> {
@@ -663,23 +702,13 @@ fn validate_claude_auth_status(output: &ProbeCommandOutput, label: &str) -> Resu
     }
     match (output.success, logged_in) {
         (true, Some(true)) => Ok(()),
+        (_, Some(false)) if over_ssh_on_macos() => Err(CLAUDE_UNREADABLE_OVER_SSH.to_string()),
         (_, Some(false)) => {
             Err("Claude is not authenticated; run `claude` and `/login`, then retry".to_string())
         }
         (false, _) => Err(format!("{label} probe failed")),
         (true, None) => Err(format!("{label} probe returned an invalid result")),
     }
-}
-
-fn supported_claude_node_version(output: &str) -> bool {
-    output
-        .trim()
-        .strip_prefix('v')
-        .unwrap_or(output.trim())
-        .split('.')
-        .next()
-        .and_then(|major| major.parse::<u64>().ok())
-        .is_some_and(|major| major >= 22)
 }
 
 pub(super) async fn probe_configured_provider_async(
@@ -689,36 +718,20 @@ pub(super) async fn probe_configured_provider_async(
     probe_configured_provider_async_with_runtime(provider_id, executable, None).await
 }
 
-/// Revalidates the exact persisted runtime immediately before the background
-/// service launches it. Codex discovery checks the version floor and, for a
-/// ChatGPT-bundled executable, OpenAI signature verification. The selected
-/// app-server validates its read-only contract at launch; discovery must not
-/// silently fall through to another installation.
-pub(super) async fn probe_service_provider_async(
-    provider_id: &str,
-    executable: &std::path::Path,
-) -> Result<ProviderProbe, String> {
-    if provider_id == "codex" {
-        discover_codex_turn_runtime(&CodexRuntimeDiscoveryConfig {
-            configured_executable: Some(executable.to_path_buf()),
-            search_path: false,
-            search_chatgpt_app: false,
-        })
-        .await
-        .map_err(|error| {
-            format!(
-                "the configured Codex runtime failed validation: {error}; rerun Inline agent setup"
-            )
-        })?;
-    }
-    probe_configured_provider_async(provider_id, executable).await
-}
-
 pub(super) async fn probe_configured_provider_async_with_runtime(
     provider_id: &str,
     executable: &std::path::Path,
     configured_runtime: Option<std::path::PathBuf>,
 ) -> Result<ProviderProbe, String> {
+    if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
+        return Ok(ProviderProbe {
+            provider_id: super::grok_bot::GROKBOT_PROVIDER_ID,
+            display_name: super::grok_bot::GROKBOT_DISPLAY_NAME,
+            executable: executable.to_path_buf(),
+            provider_runtime: None,
+            version: "web".to_string(),
+        });
+    }
     if provider_id == super::muse::MUSE_PROVIDER_ID {
         // The Muse bridge drives the owner's own Chrome profile; Muse itself
         // is checked live by the relay and shown in `/status`.
@@ -766,15 +779,6 @@ pub(super) async fn probe_configured_provider_async_with_runtime(
     .map_err(|error| format!("provider probe task failed: {error}"))?
 }
 
-/// Whether the long-lived service should repeat setup's provider probe before
-/// starting ACP. Amp is already verified during setup, and current Amp builds
-/// can leave informational commands such as `--version` blocked indefinitely
-/// when launched by a background service. The ACP adapter itself is the
-/// authoritative runtime check and reports turn failures normally.
-pub(super) fn requires_service_prelaunch_probe(provider_id: &str) -> bool {
-    provider_id != "amp"
-}
-
 fn validate_amp_adapter_cli_contract(help: &str) -> Result<(), String> {
     let help = strip_ansi(help);
     let supports_archive_flag = help.contains("--no-archive-after-execute");
@@ -786,10 +790,6 @@ fn validate_amp_adapter_cli_contract(help: &str) -> Result<(), String> {
     } else {
         Err(AMP_ADAPTER_INCOMPATIBLE_MESSAGE.to_string())
     }
-}
-
-pub(super) fn provider_probe_requires_bridge_update(provider_id: &str, error: &str) -> bool {
-    provider_id == "amp" && error == AMP_ADAPTER_INCOMPATIBLE_MESSAGE
 }
 
 fn verified_acp_support(
@@ -1179,38 +1179,16 @@ impl ProviderLaunch {
                 let executable = (!installation.executable.as_os_str().is_empty())
                     .then(|| installation.executable.clone());
                 let mut descriptor = support.launch_descriptor(executable);
-                if matches!(provider_id, "claude" | "amp") {
-                    if provider_id == "claude"
-                        && !super::v2_enabled_for(provider_id)
-                        && is_native_claude_path(&installation.executable)
-                    {
-                        return Err(
-                            "this Claude setup has no ACP adapter for the previous bridge; rerun setup with INLINE_BRIDGE_V2=off"
-                                .to_string(),
-                        );
-                    }
-                    match super::adapter::verify_pinned_adapter_executable(
+                if provider_id == "amp" {
+                    super::adapter::verify_pinned_adapter_executable(
                         provider_id,
                         &descriptor.program,
-                    ) {
-                        Ok(_) => {}
-                        Err(error)
-                            if super::adapter::targets_current_pinned_adapter(
-                                provider_id,
-                                &descriptor.program,
-                            ) =>
-                        {
-                            return Err(format!(
-                                "the configured {provider_id} adapter failed current-pin verification: {error}; rerun setup"
-                            ));
-                        }
-                        Err(_) => {
-                            // Keep older configured adapters runnable for compatibility,
-                            // but never describe their identity as the current verified pin.
-                            descriptor.adapter_version = None;
-                            descriptor.adapter_checksum = None;
-                        }
-                    }
+                    )
+                    .map_err(|error| {
+                        format!(
+                            "the configured {provider_id} adapter failed current-pin verification: {error}; rerun `inline setup amp`"
+                        )
+                    })?;
                 }
                 if provider_id == "amp" {
                     descriptor.provider_runtime = Some(
@@ -1242,267 +1220,6 @@ impl ProviderLaunch {
             }
         }
     }
-
-    pub(super) fn provider_name(&self) -> &'static str {
-        match self {
-            Self::Codex(_) => "Codex",
-            Self::Acp(descriptor) => {
-                provider_display_name(descriptor.provider_id.as_str()).unwrap_or("Agent")
-            }
-        }
-    }
-
-    pub(super) async fn spawn(
-        &self,
-        bridge_version: &str,
-    ) -> Result<SpawnedProvider, Box<dyn std::error::Error>> {
-        match self {
-            Self::Codex(config) => {
-                let spawned = spawn_codex_driver(config.clone(), bridge_version).await?;
-                Ok(SpawnedProvider {
-                    driver: ProviderDriver::Codex(
-                        spawned.driver.with_application_instructions(
-                            super::context::INLINE_DELIVERY_GUIDANCE,
-                        ),
-                    ),
-                    process_status: ProviderProcessStatus::Codex {
-                        status: spawned.process_status,
-                        stderr_tail: spawned.stderr_tail,
-                    },
-                })
-            }
-            Self::Acp(descriptor) => {
-                let spawned = spawn_acp_driver(descriptor.clone(), bridge_version)
-                    .await
-                    .map_err(|error| -> Box<dyn std::error::Error> {
-                        match error {
-                            inline_agent_driver_acp::AcpLaunchError::UnsupportedOpenCodeVersion(
-                                message,
-                            ) => Box::new(crate::errors::BridgeSetupRequired::new(
-                                "opencode_version_unsupported",
-                                message,
-                            )),
-                            other => Box::new(other),
-                        }
-                    })?;
-                Ok(SpawnedProvider {
-                    driver: ProviderDriver::Acp(Box::new(spawned.driver)),
-                    process_status: ProviderProcessStatus::Acp(spawned.process_status),
-                })
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum ProviderProcessStatus {
-    Codex {
-        status: CodexProcessStatus,
-        stderr_tail: RedactedStderrTail,
-    },
-    Acp(AcpProcessStatus),
-}
-
-impl ProviderProcessStatus {
-    pub(super) fn exit_description(&self) -> Option<String> {
-        match self {
-            Self::Codex {
-                status,
-                stderr_tail,
-            } => status.exit_description().map(|exit| {
-                let detail = crate::diagnostics::safe_text(&stderr_tail.snapshot().join("\n"));
-                if detail.is_empty() {
-                    exit
-                } else {
-                    format!("{exit}: {detail}")
-                }
-            }),
-            Self::Acp(status) => status.exit_description(),
-        }
-    }
-
-    pub(super) async fn wait_for_exit(self) -> String {
-        loop {
-            if let Some(description) = self.exit_description() {
-                return description;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct SpawnedProvider {
-    pub(super) driver: ProviderDriver,
-    pub(super) process_status: ProviderProcessStatus,
-}
-
-#[derive(Debug)]
-pub(super) enum ProviderDriver {
-    Codex(CodexAppServerDriver<CodexDriverWriter>),
-    Acp(Box<AcpDriver>),
-}
-
-impl AgentDriver for ProviderDriver {
-    fn migration_guidance(&self) -> Option<&str> {
-        match self {
-            Self::Codex(driver) => driver.migration_guidance(),
-            Self::Acp(driver) => driver.migration_guidance(),
-        }
-    }
-
-    fn capabilities(&self) -> DriverCapabilities {
-        match self {
-            Self::Codex(driver) => driver.capabilities(),
-            Self::Acp(driver) => driver.capabilities(),
-        }
-    }
-
-    fn session_input_correlation(
-        &self,
-        direction_id: &DirectionId,
-    ) -> Option<SessionInputCorrelation> {
-        match self {
-            Self::Codex(driver) => driver.session_input_correlation(direction_id),
-            Self::Acp(driver) => driver.session_input_correlation(direction_id),
-        }
-    }
-
-    fn configure_host_tools(
-        &self,
-        configuration: inline_agent_bridge::HostToolConfiguration,
-    ) -> DriverResult<()> {
-        match self {
-            Self::Codex(driver) => driver.configure_host_tools(configuration),
-            Self::Acp(driver) => driver.configure_host_tools(configuration),
-        }
-    }
-
-    fn settings_catalog<'a>(
-        &'a self,
-        cwd: &'a std::path::Path,
-    ) -> DriverFuture<'a, DriverSettingsCatalog> {
-        match self {
-            Self::Codex(driver) => driver.settings_catalog(cwd),
-            Self::Acp(driver) => driver.settings_catalog(cwd),
-        }
-    }
-
-    fn session_commands<'a>(
-        &'a self,
-        session_id: &'a ProviderSessionId,
-    ) -> DriverFuture<'a, Vec<inline_agent_bridge::DriverCommand>> {
-        match self {
-            Self::Codex(driver) => driver.session_commands(session_id),
-            Self::Acp(driver) => driver.session_commands(session_id),
-        }
-    }
-
-    fn start_session<'a>(&'a self, spec: SessionSpec) -> DriverFuture<'a, ProviderSessionId> {
-        match self {
-            Self::Codex(driver) => driver.start_session(spec),
-            Self::Acp(driver) => driver.start_session(spec),
-        }
-    }
-
-    fn resume_session<'a>(&'a self, spec: ResumeSessionSpec) -> DriverFuture<'a, ()> {
-        match self {
-            Self::Codex(driver) => driver.resume_session(spec),
-            Self::Acp(driver) => driver.resume_session(spec),
-        }
-    }
-
-    fn start_turn<'a>(
-        &'a self,
-        session_id: &'a ProviderSessionId,
-        input: TurnInput,
-        options: TurnOptions,
-    ) -> DriverFuture<'a, StartedTurn> {
-        match self {
-            Self::Codex(driver) => driver.start_turn(session_id, input, options),
-            Self::Acp(driver) => driver.start_turn(session_id, input, options),
-        }
-    }
-
-    fn set_session_permissions<'a>(
-        &'a self,
-        session_id: &'a ProviderSessionId,
-        mode: &'a str,
-    ) -> DriverFuture<'a, ()> {
-        match self {
-            Self::Codex(driver) => driver.set_session_permissions(session_id, mode),
-            Self::Acp(driver) => driver.set_session_permissions(session_id, mode),
-        }
-    }
-
-    fn steer_turn<'a>(
-        &'a self,
-        session_id: &'a ProviderSessionId,
-        turn_id: &'a TurnId,
-        input: TurnInput,
-    ) -> DriverFuture<'a, ()> {
-        match self {
-            Self::Codex(driver) => driver.steer_turn(session_id, turn_id, input),
-            Self::Acp(driver) => driver.steer_turn(session_id, turn_id, input),
-        }
-    }
-
-    fn cancel_turn<'a>(
-        &'a self,
-        session_id: &'a ProviderSessionId,
-        turn_id: &'a TurnId,
-    ) -> DriverFuture<'a, ()> {
-        match self {
-            Self::Codex(driver) => driver.cancel_turn(session_id, turn_id),
-            Self::Acp(driver) => driver.cancel_turn(session_id, turn_id),
-        }
-    }
-
-    fn compact_session<'a>(
-        &'a self,
-        session_id: &'a ProviderSessionId,
-    ) -> DriverFuture<'a, inline_agent_bridge::StartedTurn> {
-        match self {
-            Self::Codex(driver) => driver.compact_session(session_id),
-            Self::Acp(driver) => driver.compact_session(session_id),
-        }
-    }
-
-    fn usage_limits(&self) -> DriverFuture<'_, Vec<inline_agent_bridge::DriverUsageWindow>> {
-        match self {
-            Self::Codex(driver) => driver.usage_limits(),
-            Self::Acp(driver) => driver.usage_limits(),
-        }
-    }
-
-    fn resolve_approval<'a>(
-        &'a self,
-        approval_id: &'a str,
-        decision: ApprovalDecision,
-    ) -> DriverFuture<'a, ()> {
-        match self {
-            Self::Codex(driver) => driver.resolve_approval(approval_id, decision),
-            Self::Acp(driver) => driver.resolve_approval(approval_id, decision),
-        }
-    }
-
-    fn resolve_question<'a>(
-        &'a self,
-        request_id: &'a str,
-        answers: Vec<QuestionAnswer>,
-    ) -> DriverFuture<'a, ()> {
-        match self {
-            Self::Codex(driver) => driver.resolve_question(request_id, answers),
-            Self::Acp(driver) => driver.resolve_question(request_id, answers),
-        }
-    }
-
-    fn shutdown<'a>(&'a self) -> DriverFuture<'a, ()> {
-        match self {
-            Self::Codex(driver) => driver.shutdown(),
-            Self::Acp(driver) => driver.shutdown(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1511,8 +1228,6 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use inline_agent_driver_codex::CodexPeer;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[test]
     fn the_newest_claude_wins_over_the_saved_or_first_found() {
@@ -1540,53 +1255,6 @@ mod tests {
         );
         assert_eq!(newest_claude(vec![broken.clone()], |_| None), Some(broken));
         assert_eq!(newest_claude(Vec::new(), version), None);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn amp_v2_requires_verified_current_pin_and_preserves_old_installs() {
-        use std::os::unix::fs::PermissionsExt;
-        let old = installation(
-            "amp",
-            "/bridge/adapters/amp/0.8.1+e4ccce1.inline1/dist/index.js",
-        );
-        assert!(!super::super::installation_uses_v2(&old).await.unwrap());
-        let AcpDistribution::EmbeddedAdapter(pin) = provider_support("amp").unwrap().distribution
-        else {
-            unreachable!()
-        };
-        let root = tempfile::tempdir().unwrap();
-        let install = root.path().join("adapters/amp").join(pin.version);
-        std::fs::create_dir_all(install.join("dist")).unwrap();
-        for (file, bytes) in [
-            (
-                "package.json",
-                include_bytes!("adapter_locks/amp/package.json").as_slice(),
-            ),
-            (
-                "package-lock.json",
-                include_bytes!("adapter_locks/amp/package-lock.json").as_slice(),
-            ),
-            (
-                "LICENSE",
-                include_bytes!("adapter_locks/amp/LICENSE").as_slice(),
-            ),
-            (
-                "dist/index.js",
-                include_bytes!("adapter_locks/amp/dist/index.js").as_slice(),
-            ),
-        ] {
-            std::fs::write(install.join(file), bytes).unwrap();
-        }
-        let executable = install.join("dist/index.js");
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let current = installation("amp", executable.to_str().unwrap());
-        assert_eq!(
-            super::super::installation_uses_v2(&current).await.unwrap(),
-            super::super::v2_enabled_for("amp")
-        );
-        std::fs::write(&executable, "tampered").unwrap();
-        assert!(super::super::installation_uses_v2(&current).await.is_err());
     }
 
     #[cfg(unix)]
@@ -1645,39 +1313,17 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn unrecognized_opencode_startup_version_fails_without_parking_or_fallback() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let executable = temp.path().join("opencode");
-        std::fs::write(&executable, "#!/bin/sh\necho unknown\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let installation = installation("opencode", executable.to_str().unwrap());
-        let error = super::super::installation_uses_v2(&installation)
-            .await
-            .expect_err("an unrecognized version must not pick a bridge route");
-        assert!(matches!(
-            error.downcast_ref::<OpenCodeVersionProbeError>(),
-            Some(OpenCodeVersionProbeError::Unrecognized),
-        ));
-        assert_eq!(
-            super::super::classify_failure(error.as_ref()),
-            super::super::FailureClass::Transient,
-        );
-    }
-
-    #[cfg(unix)]
     #[test]
-    fn existing_opencode_v1_remains_usable_even_under_the_v2_alias() {
+    fn doctor_rejects_opencode_v1_even_under_the_v2_alias() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let executable = temp.path().join("opencode2");
         std::fs::write(&executable, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.19.4; else echo '1 credential'; fi\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(opencode_version(&executable).as_deref(), Some("1.19.4"));
-        let probe = probe_configured_provider("opencode", &executable).unwrap();
-        assert_eq!(probe.version, "1.19.4");
-        assert!(inline_agent_driver_acp::require_opencode_v2(&probe.version).is_err());
+        let error = probe_configured_provider("opencode", &executable)
+            .expect_err("doctor agrees with the bridge: OpenCode 1.x does not run");
+        assert!(error.contains("requires OpenCode v2"));
     }
 
     #[cfg(unix)]
@@ -1692,47 +1338,6 @@ mod tests {
         let probe = probe_configured_provider("opencode", &executable).unwrap();
         assert_eq!(probe.executable, executable);
         assert_eq!(probe.version, "opencode v2.0.32");
-    }
-
-    #[tokio::test]
-    async fn codex_wrapper_preserves_provider_history_correlation() {
-        let (client, mut server) = tokio::io::duplex(16 * 1024);
-        let (reader, writer) = tokio::io::split(client);
-        let peer = CodexPeer::new(reader, Box::new(writer) as CodexDriverWriter, 16);
-        let server_task = tokio::spawn(async move {
-            let (reader, mut writer) = tokio::io::split(&mut server);
-            let mut lines = BufReader::new(reader).lines();
-            let initialize = lines
-                .next_line()
-                .await
-                .expect("read initialize")
-                .expect("initialize frame");
-            assert!(initialize.contains("\"method\":\"initialize\""));
-            writer
-                .write_all(b"{\"id\":1,\"result\":{\"userAgent\":\"codex\"}}\n")
-                .await
-                .expect("initialize response");
-            let initialized = lines
-                .next_line()
-                .await
-                .expect("read initialized")
-                .expect("initialized frame");
-            assert!(initialized.contains("\"method\":\"initialized\""));
-        });
-        let driver = ProviderDriver::Codex(
-            CodexAppServerDriver::initialize(peer, "0.7.4")
-                .await
-                .expect("initialize driver"),
-        );
-        let direction_id = DirectionId::new("inline-message-881-7").expect("direction");
-
-        assert_eq!(
-            driver
-                .session_input_correlation(&direction_id)
-                .map(|correlation| correlation.as_str().to_owned()),
-            Some("inline-agent-bridge:v1:inline-message-881-7".to_string())
-        );
-        server_task.await.expect("server task");
     }
 
     #[test]
@@ -1885,6 +1490,152 @@ mod tests {
         }
     }
 
+    fn current_amp_pin() -> &'static str {
+        let AcpDistribution::EmbeddedAdapter(pin) = provider_support("amp").unwrap().distribution
+        else {
+            unreachable!()
+        };
+        pin.version
+    }
+
+    /// Writes the embedded Amp adapter into its current managed slot under `root`.
+    #[cfg(unix)]
+    fn install_current_amp_adapter(root: &std::path::Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let install = root.join("adapters/amp").join(current_amp_pin());
+        std::fs::create_dir_all(install.join("dist")).unwrap();
+        for (file, bytes) in [
+            (
+                "package.json",
+                include_bytes!("adapter_locks/amp/package.json").as_slice(),
+            ),
+            (
+                "package-lock.json",
+                include_bytes!("adapter_locks/amp/package-lock.json").as_slice(),
+            ),
+            (
+                "LICENSE",
+                include_bytes!("adapter_locks/amp/LICENSE").as_slice(),
+            ),
+            (
+                "dist/index.js",
+                include_bytes!("adapter_locks/amp/dist/index.js").as_slice(),
+            ),
+        ] {
+            std::fs::write(install.join(file), bytes).unwrap();
+        }
+        let executable = install.join("dist/index.js");
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        executable
+    }
+
+    #[cfg(unix)]
+    fn write_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        // Replace rather than rewrite: Linux refuses to write a script that
+        // was just run (ETXTBSY).
+        let staged = path.with_extension("new");
+        std::fs::write(&staged, body).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(&staged, path).unwrap();
+    }
+
+    fn route_paths(root: &std::path::Path) -> super::super::BridgePaths {
+        super::super::BridgePaths::from_root(root.to_path_buf(), root.join("unused"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn amp_follows_the_current_pin_and_needs_setup_only_without_it() {
+        use super::super::check_provider_route;
+        let root = tempfile::tempdir().unwrap();
+        let paths = route_paths(root.path());
+        // Setup saved an adapter from an older pin; this CLI pins a newer one.
+        let old_path = root
+            .path()
+            .join("adapters/amp/0.8.1+e4ccce1.inline1/dist/index.js");
+        let old = installation("amp", old_path.to_str().unwrap());
+        assert!(ProviderLaunch::from_installation(&old).is_err());
+
+        // A re-probe only looks: without the current pin installed, Amp
+        // needs setup (or the install a provider start makes).
+        let error = check_provider_route(&paths, &old, false)
+            .await
+            .expect_err("no current pin installed");
+        assert_eq!(
+            super::super::classify_failure(error.as_ref()),
+            super::super::FailureClass::NeedsSetup,
+        );
+
+        // With the current pin in the account folder, the old setup runs it.
+        let executable = install_current_amp_adapter(root.path());
+        let route = check_provider_route(&paths, &old, false)
+            .await
+            .expect("the current pin runs for an old setup");
+        assert_eq!(
+            std::fs::canonicalize(&route.executable).unwrap(),
+            std::fs::canonicalize(&executable).unwrap()
+        );
+        super::super::adapter::verify_pinned_adapter_executable("amp", &route.executable)
+            .expect("verified current pin");
+
+        let current = installation("amp", executable.to_str().unwrap());
+        assert_eq!(
+            check_provider_route(&paths, &current, false)
+                .await
+                .expect("the current pin runs")
+                .executable,
+            executable
+        );
+        std::fs::write(&executable, "tampered").unwrap();
+        assert!(check_provider_route(&paths, &current, false).await.is_err());
+        assert!(check_provider_route(&paths, &old, false).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_before_v2_needs_setup_and_v2_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("opencode");
+        let installation = installation("opencode", executable.to_str().unwrap());
+
+        write_script(&executable, "#!/bin/sh\necho 1.19.4\n");
+        let error =
+            super::super::check_provider_route(&route_paths(temp.path()), &installation, true)
+                .await
+                .expect_err("OpenCode 1.x is not served");
+        assert_eq!(
+            super::super::classify_failure(error.as_ref()),
+            super::super::FailureClass::NeedsSetup,
+        );
+
+        write_script(&executable, "#!/bin/sh\necho 2.2.0\n");
+        super::super::check_provider_route(&route_paths(temp.path()), &installation, true)
+            .await
+            .expect("OpenCode 2 runs");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unrecognized_opencode_startup_version_is_transient() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("opencode");
+        write_script(&executable, "#!/bin/sh\necho unknown\n");
+        let installation = installation("opencode", executable.to_str().unwrap());
+        let error =
+            super::super::check_provider_route(&route_paths(temp.path()), &installation, true)
+                .await
+                .expect_err("an unrecognized version must not pick a route");
+        assert!(matches!(
+            error.downcast_ref::<OpenCodeVersionProbeError>(),
+            Some(OpenCodeVersionProbeError::Unrecognized),
+        ));
+        assert_eq!(
+            super::super::classify_failure(error.as_ref()),
+            super::super::FailureClass::Transient,
+        );
+    }
+
     #[test]
     fn codex_exclusive_continuity_uses_a_private_turn_epoch() {
         let launch = ProviderLaunch::from_installation(&installation("codex", "/opt/codex"))
@@ -1942,32 +1693,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn all_acp_providers_share_one_launch_path() {
-        for (provider_id, executable, expected_argument) in [
-            ("opencode", "/opt/opencode", Some("acp")),
-            ("claude", "/opt/claude", None),
-        ] {
-            let launch = ProviderLaunch::from_installation(&installation(provider_id, executable))
-                .expect("ACP launch");
-            let ProviderLaunch::Acp(descriptor) = launch else {
-                panic!("expected shared ACP launch for {provider_id}");
-            };
-            assert_eq!(descriptor.provider_id.as_str(), provider_id);
-            assert_eq!(
-                descriptor.arguments.first().map(String::as_str),
-                expected_argument
-            );
-            assert!(descriptor.provider_runtime.is_none());
-            if provider_id == "claude" {
-                assert_eq!(descriptor.adapter_version, None);
-                assert_eq!(descriptor.adapter_checksum, None);
-            }
-            assert_eq!(
-                descriptor.process_host.expect("process host").lock_file,
-                PathBuf::from(format!(
-                    "/tmp/providers/{provider_id}/provider.process.lock"
-                ))
-            );
-        }
+        let launch = ProviderLaunch::from_installation(&installation("opencode", "/opt/opencode"))
+            .expect("ACP launch");
+        let ProviderLaunch::Acp(descriptor) = launch else {
+            panic!("expected shared ACP launch for OpenCode");
+        };
+        assert_eq!(descriptor.provider_id.as_str(), "opencode");
+        assert_eq!(
+            descriptor.arguments.first().map(String::as_str),
+            Some("acp")
+        );
+        assert!(descriptor.provider_runtime.is_none());
+        assert_eq!(
+            descriptor.process_host.expect("process host").lock_file,
+            PathBuf::from("/tmp/providers/opencode/provider.process.lock")
+        );
 
         use std::os::unix::fs::PermissionsExt;
         let runtime = tempfile::tempdir().expect("runtime directory");
@@ -1976,7 +1716,8 @@ mod tests {
         let mut permissions = std::fs::metadata(&amp).expect("metadata").permissions();
         permissions.set_mode(0o700);
         std::fs::set_permissions(&amp, permissions).expect("executable fixture");
-        let mut amp_installation = installation("amp", "/bridge/adapters/amp/0.8.1/dist/index.js");
+        let adapter = install_current_amp_adapter(runtime.path());
+        let mut amp_installation = installation("amp", adapter.to_str().unwrap());
         amp_installation.provider_runtime = Some(amp.clone());
         amp_installation.provider_path = "/path/that/must/not/be/searched".to_string();
         let ProviderLaunch::Acp(descriptor) =
@@ -1992,17 +1733,6 @@ mod tests {
         let error = ProviderLaunch::from_installation(&installation("unknown", "/opt/unknown"))
             .expect_err("unknown provider must fail");
         assert_eq!(error, "unsupported agent provider: unknown");
-    }
-
-    #[test]
-    fn current_claude_adapter_integrity_failure_is_not_treated_as_legacy() {
-        let installation = installation(
-            "claude",
-            "/private/bridge/adapters/claude/0.73.0/node_modules/.bin/claude-agent-acp",
-        );
-        let error = ProviderLaunch::from_installation(&installation)
-            .expect_err("current managed adapter must verify before launch");
-        assert!(error.contains("failed current-pin verification"));
     }
 
     #[test]
@@ -2032,7 +1762,15 @@ mod tests {
     #[test]
     fn every_provider_has_a_distinct_valid_512_profile_asset() {
         let mut digests = HashSet::new();
-        for provider_id in ["codex", "claude", "opencode", "amp"] {
+        for provider_id in [
+            "codex",
+            "claude",
+            "opencode",
+            "amp",
+            "antigravity",
+            "pi",
+            "grok",
+        ] {
             let asset = provider_profile_asset(provider_id).expect("profile asset");
             validate_provider_profile_asset(asset).expect("valid profile asset");
             assert_eq!(asset.provider_id, provider_id);
@@ -2098,32 +1836,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn claude_adapter_node_version_gate_matches_its_engine_contract() {
-        for version in ["v22.0.0", "22.12.1", "v26.4.0\n"] {
-            assert!(supported_claude_node_version(version));
-        }
-        for version in ["v21.9.0", "18.20.8", "node 22", "", "vnext"] {
-            assert!(!supported_claude_node_version(version));
-        }
-    }
-
-    #[test]
-    fn amp_adapter_cli_contract_rejects_drifted_flags_and_modes() {
-        let compatible = "--no-archive-after-execute --mode <low|medium|high|ultra>";
-        assert_eq!(validate_amp_adapter_cli_contract(compatible), Ok(()));
-
-        let current_incompatible = "--archive --mode <deep|large|rush|smart>";
-        let error = validate_amp_adapter_cli_contract(current_incompatible)
-            .expect_err("drifted Amp CLI must fail closed");
-        assert!(error.contains("incompatible"));
-        assert!(!error.contains(current_incompatible));
-        assert!(provider_probe_requires_bridge_update("amp", &error));
-        assert!(!provider_probe_requires_bridge_update("claude", &error));
-        assert!(!requires_service_prelaunch_probe("amp"));
-        assert!(requires_service_prelaunch_probe("claude"));
-    }
-
     #[cfg(unix)]
     #[test]
     fn amp_probe_checks_the_configured_runtime_instead_of_searching_path() {
@@ -2140,21 +1852,17 @@ mod tests {
         permissions.set_mode(0o700);
         std::fs::set_permissions(&runtime, permissions).expect("executable fixture");
 
-        let probe = probe_configured_provider_with_runtime(
-            "amp",
-            std::path::Path::new("/unused/embedded-adapter"),
-            Some(&runtime),
-        )
-        .expect("configured Amp runtime probe");
+        let adapter = PathBuf::from(format!(
+            "/bridge/adapters/amp/{}/dist/index.js",
+            current_amp_pin()
+        ));
+        let probe = probe_configured_provider_with_runtime("amp", &adapter, Some(&runtime))
+            .expect("configured Amp runtime probe");
         assert_eq!(probe.provider_runtime, Some(runtime));
 
         let missing = directory.path().join("missing-amp");
-        let error = probe_configured_provider_with_runtime(
-            "amp",
-            std::path::Path::new("/unused/embedded-adapter"),
-            Some(&missing),
-        )
-        .expect_err("missing configured runtime must not fall back to PATH");
+        let error = probe_configured_provider_with_runtime("amp", &adapter, Some(&missing))
+            .expect_err("missing configured runtime must not fall back to PATH");
         assert!(error.contains("configured Amp CLI"));
         assert!(error.contains("rerun setup"));
     }

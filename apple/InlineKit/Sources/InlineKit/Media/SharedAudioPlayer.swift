@@ -59,6 +59,8 @@ public final class SharedAudioPlayer: ObservableObject {
   @Published public private(set) var isStartingPlayback = false
 
   public var isVoiceSelected: Bool { loadingVoice != nil || state.item?.kind == .voice }
+  /// A voice message or an audio file is loading, playing or paused.
+  public var isAudioSelected: Bool { loadingVoice != nil || state.item != nil }
 
   private struct PendingVoiceRequest {
     let revision: UInt64
@@ -70,6 +72,10 @@ public final class SharedAudioPlayer: ObservableObject {
   private var intentRevision: UInt64 = 0
   private var selectedAccount: AuthAccountMutationToken?
   private var localDataMaintenanceDepth = 0
+  /// Streams that failed, for example over a wrong file type. The next try downloads the file first.
+  private var failedStreams: Set<AudioPlaybackItem> = []
+  /// Called with what to tell the user when audio fails after it was admitted.
+  public var onFailure: ((String) -> Void)?
   private var progressSubscription: AnyCancellable?
   private var accountTask: Task<Void, Never>?
   private let auth: AuthHandle
@@ -78,6 +84,8 @@ public final class SharedAudioPlayer: ObservableObject {
   private let voiceProgressPublisher: (Int64) -> AnyPublisher<DownloadProgress, Never>
   private let voicePresentationOverride: ((Message) -> AudioPlaybackPresentation)?
   private let isForeground: () -> Bool
+  private let audioStream: (DocumentInfo, Message) -> AudioPlaybackStream?
+  private let positions: MediaPlaybackPositionStore
   private let center: AudioPlaybackCenter
   private let log = Log.scoped("SharedAudioPlayer")
 
@@ -99,7 +107,13 @@ public final class SharedAudioPlayer: ObservableObject {
       #else
       true
       #endif
-    }
+    },
+    audioStream: @escaping (DocumentInfo, Message) -> AudioPlaybackStream? = { document, message in
+      FileDownloader.shared.audioStream(document: document, for: message).map { stream in
+        AudioPlaybackStream(asset: stream.asset, onClose: { stream.close() })
+      }
+    },
+    positions: MediaPlaybackPositionStore = .shared
   ) {
     self.center = center
     self.auth = auth
@@ -108,7 +122,22 @@ public final class SharedAudioPlayer: ObservableObject {
     self.voiceProgressPublisher = voiceProgressPublisher
     voicePresentationOverride = voicePresentation
     self.isForeground = isForeground
+    self.audioStream = audioStream
+    self.positions = positions
     state = center.state
+    center.positionReportInterval = MediaPlaybackPositionStore.saveInterval
+    center.onPosition = { [weak self] item, time, duration in
+      // The store writes to the account signed in now, which may no longer be the one that played.
+      guard let self, let account = selectedAccount, (try? auth.validateAccountMutation(account)) != nil,
+            let key = MediaPlaybackKey(item)
+      else { return }
+      positions.report(key, time: time, duration: duration)
+    }
+    center.onFailure = { [weak self] item, message in
+      guard let self else { return }
+      if item.kind == .audioFile { failedStreams.insert(item) }
+      onFailure?(message)
+    }
     center.onUserIntent = { [weak self] in self?.invalidatePendingVoice(cancelTransfer: false) }
     center.onAudioTakeover = { [weak self] _ in self?.invalidatePendingVoice(cancelTransfer: true) }
     center.canResume = { [weak self] in
@@ -178,21 +207,24 @@ public final class SharedAudioPlayer: ObservableObject {
     if localDataMaintenanceDepth > 0 { localDataMaintenanceDepth -= 1 }
   }
 
-  /// Navigation uses the selected voice's authority rather than the current account's fresh token.
+  /// Navigation uses the selected audio's authority rather than the current account's fresh token.
   public func voiceNavigationAccount(for target: AudioPlaybackOpenTarget) -> AuthAccountMutationToken? {
     guard localDataMaintenanceDepth == 0, let account = selectedAccount,
           (try? auth.validateAccountMutation(account)) != nil
     else { return nil }
-    if let pendingVoice, pendingVoice.item.kind == .voice,
-       pendingVoice.presentation.openTarget == target { return account }
-    if center.item?.kind == .voice, center.openTarget == target { return account }
+    if let pendingVoice, pendingVoice.presentation.openTarget == target { return account }
+    if center.item != nil, center.openTarget == target { return account }
     return nil
   }
 
-  public func reportPlaybackError(_ error: Error) {
+  public func reportPlaybackError(_ error: Error, kind: AudioPlaybackItem.Kind = .voice) {
     syncStateFromCenter()
-    playbackError = (error as? AudioPlaybackError)?.localizedDescription
-      ?? "Couldn't play this voice message. Try again."
+    playbackError = AudioPlaybackError.message(for: error, kind: kind)
+  }
+
+  /// Where this audio was left, or 0 to start from the beginning.
+  private func startTime(for item: AudioPlaybackItem) -> TimeInterval {
+    MediaPlaybackKey(item).flatMap { positions.position(for: $0) }?.time ?? 0
   }
 
   private func completeVoiceRequest(_ request: PendingVoiceRequest, result: Result<URL, Error>) {
@@ -204,7 +236,8 @@ public final class SharedAudioPlayer: ObservableObject {
     switch result {
     case let .success(url):
       do {
-        try center.prepare(fileURL: url, item: request.item, presentation: request.presentation)
+        try center.prepare(fileURL: url, item: request.item, presentation: request.presentation,
+                           startTime: startTime(for: request.item))
         if isForeground() { try center.resume(completion: playbackCompletion) }
       } catch { reportPlaybackError(error) }
       syncStateFromCenter()
@@ -252,7 +285,8 @@ public final class SharedAudioPlayer: ObservableObject {
     let fileURL = try resolvedVoiceURL(for: message, fileURLOverride: fileURLOverride)
     let presentation = presentation ?? voicePresentation(for: message)
 
-    try center.toggleOrPlay(fileURL: fileURL, item: item, presentation: presentation, completion: playbackCompletion)
+    try center.toggleOrPlay(fileURL: fileURL, item: item, presentation: presentation,
+                            startTime: startTime(for: item), completion: playbackCompletion)
     playbackError = center.playbackError
     syncStateFromCenter()
   }
@@ -267,7 +301,8 @@ public final class SharedAudioPlayer: ObservableObject {
     let fileURL = try resolvedVoiceURL(for: message, fileURLOverride: fileURLOverride)
     let presentation = presentation ?? voicePresentation(for: message)
 
-    try center.play(fileURL: fileURL, item: item, presentation: presentation, completion: playbackCompletion)
+    try center.play(fileURL: fileURL, item: item, presentation: presentation,
+                    startTime: startTime(for: item), completion: playbackCompletion)
     playbackError = center.playbackError
     syncStateFromCenter()
   }
@@ -283,7 +318,7 @@ public final class SharedAudioPlayer: ObservableObject {
     if center.item == item, center.sourceURL == fileURL { return }
     let presentation = presentation ?? voicePresentation(for: message)
 
-    try center.prepare(fileURL: fileURL, item: item, presentation: presentation)
+    try center.prepare(fileURL: fileURL, item: item, presentation: presentation, startTime: startTime(for: item))
     playbackError = center.playbackError
     syncStateFromCenter()
   }
@@ -294,7 +329,8 @@ public final class SharedAudioPlayer: ObservableObject {
     presentation: SharedAudioPlayerPresentation
   ) throws {
     selectedAccount = try beginSelectionAccount()
-    try center.play(fileURL: fileURL, item: item, presentation: presentation, completion: playbackCompletion)
+    try center.play(fileURL: fileURL, item: item, presentation: presentation,
+                    startTime: startTime(for: item), completion: playbackCompletion)
     playbackError = center.playbackError
     syncStateFromCenter()
   }
@@ -305,11 +341,13 @@ public final class SharedAudioPlayer: ObservableObject {
     presentation: SharedAudioPlayerPresentation
   ) throws {
     selectedAccount = try beginSelectionAccount()
-    try center.prepare(fileURL: fileURL, item: item, presentation: presentation)
+    try center.prepare(fileURL: fileURL, item: item, presentation: presentation, startTime: startTime(for: item))
     playbackError = center.playbackError
     syncStateFromCenter()
   }
 
+  /// Plays, pauses or continues an audio file. One that is not downloaded plays at once while it
+  /// downloads; when that is not possible this throws `missingLocalFile`.
   public func toggleAudioDocumentPlayback(
     for message: Message,
     document: DocumentInfo,
@@ -320,16 +358,58 @@ public final class SharedAudioPlayer: ObservableObject {
     let item = try audioDocumentItem(for: message, document: document)
     let hasDifferentSourceOverride = fileURLOverride.map { center.sourceURL != $0 } ?? false
 
-    if center.item == item, !hasDifferentSourceOverride {
+    if center.item == item, center.isStreaming || !hasDifferentSourceOverride {
       try toggleCurrentPlaybackThrowing()
       return
     }
+    #if os(iOS)
+    if let denial = InlineAudioSession.shared.voiceDenial { throw denial }
+    #endif
 
-    let fileURL = try resolvedAudioDocumentURL(document, fileURLOverride: fileURLOverride)
     let presentation = presentation ?? audioDocumentPresentation(for: message, document: document)
-    try center.toggleOrPlay(fileURL: fileURL, item: item, presentation: presentation, completion: playbackCompletion)
+    if let fileURL = existingFile(fileURLOverride) ?? existingFile(AudioDocumentSupport.localURL(for: document))
+      ?? savedFile(forDocument: document.id) {
+      try center.toggleOrPlay(fileURL: fileURL, item: item, presentation: presentation,
+                              startTime: startTime(for: item), completion: playbackCompletion)
+    } else if failedStreams.remove(item) == nil, let stream = audioStream(document, message) {
+      try center.play(stream: stream, item: item, presentation: presentation,
+                      startTime: startTime(for: item), completion: playbackCompletion)
+    } else {
+      throw SharedAudioPlayerError.missingLocalFile
+    }
     playbackError = center.playbackError
     syncStateFromCenter()
+  }
+
+  public func isCurrentAudioDocument(_ document: DocumentInfo, in message: Message) -> Bool {
+    guard let item = center.item else { return false }
+    return item == AudioDocumentSupport.playbackItem(for: message, document: document)
+  }
+
+  /// The current audio's file. Audio that plays while it downloads has one once it is complete.
+  public func currentLocalFileURL() -> URL? {
+    if let sourceURL = center.sourceURL { return sourceURL }
+    guard let item = center.item, item.kind == .audioFile else { return nil }
+    return savedFile(forDocument: item.mediaId)
+  }
+
+  private func existingFile(_ url: URL?) -> URL? {
+    url.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+  }
+
+  /// The file of a document whose download finished after the caller's copy of it was read.
+  /// `id` is a `DocumentInfo.id`.
+  public func savedFile(forDocument id: Int64) -> URL? {
+    do {
+      let document = try AppDatabase.shared.dbWriter.read { db in
+        try Document.filter(Document.Columns.id == id).fetchOne(db)
+          ?? Document.filter(Document.Columns.documentId == id).fetchOne(db)
+      }
+      return document.flatMap { existingFile(AudioDocumentSupport.localURL(for: DocumentInfo(document: $0))) }
+    } catch {
+      log.error("Failed to find a downloaded audio file", error: error)
+      return nil
+    }
   }
 
   public func pause() {
@@ -340,9 +420,10 @@ public final class SharedAudioPlayer: ObservableObject {
 
   public func stop() {
     invalidatePendingVoice(cancelTransfer: true)
+    // Closing reports where playback was, which needs the account that played it.
+    center.close()
     selectedAccount = nil
     playbackError = nil
-    center.close()
     syncStateFromCenter()
   }
 
@@ -365,8 +446,7 @@ public final class SharedAudioPlayer: ObservableObject {
     do {
       try toggleCurrentPlaybackThrowing()
     } catch {
-      syncStateFromCenter()
-      reportPlaybackError(error)
+      reportPlaybackError(error, kind: center.item?.kind ?? .voice)
       log.error("Failed to toggle current audio", error: error)
     }
   }
@@ -429,7 +509,7 @@ public final class SharedAudioPlayer: ObservableObject {
     { [weak self] result in
       guard let self else { return }
       if case let .failure(error) = result, !(error is CancellationError) {
-        reportPlaybackError(error)
+        reportPlaybackError(error, kind: center.item?.kind ?? .voice)
       } else { syncStateFromCenter() }
     }
   }
@@ -482,8 +562,14 @@ public final class SharedAudioPlayer: ObservableObject {
       includesEmoji: false
     )
 
+    let sender = fetchUser(id: message.fromId)
     return SharedAudioPlayerPresentation(
-      display: SharedAudioPlayerDisplay(title: title),
+      display: SharedAudioPlayerDisplay(
+        title: title,
+        parentTitle: fetchPeerDisplayTitle(message.peerId),
+        senderName: sender?.displayName,
+        artworkURL: sender?.getLocalURL()
+      ),
       openTarget: SharedAudioPlayerOpenTarget(
         peer: AudioPlaybackPeer(message.peerId),
         chatId: message.chatId,
@@ -568,21 +654,6 @@ public final class SharedAudioPlayer: ObservableObject {
     }
 
     guard let localURL = message.voiceLocalURL else {
-      throw SharedAudioPlayerError.missingLocalFile
-    }
-
-    return localURL
-  }
-
-  private func resolvedAudioDocumentURL(
-    _ document: DocumentInfo,
-    fileURLOverride: URL?
-  ) throws -> URL {
-    if let fileURLOverride {
-      return fileURLOverride
-    }
-
-    guard let localURL = AudioDocumentSupport.localURL(for: document) else {
       throw SharedAudioPlayerError.missingLocalFile
     }
 

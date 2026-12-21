@@ -63,31 +63,31 @@ struct SharedContent: @unchecked Sendable {
 
   var summaryTitle: String {
     if photoCount > 0, videoCount == 0, documentCount == 0, !hasText, !hasUrls {
-      return "\(photoCount) photo\(photoCount == 1 ? "" : "s")"
+      return String(localized: "\(photoCount) photos")
     }
     if videoCount > 0, photoCount == 0, documentCount == 0, !hasText, !hasUrls {
-      return "\(videoCount) video\(videoCount == 1 ? "" : "s")"
+      return String(localized: "\(videoCount) videos")
     }
     if documentCount > 0, photoCount == 0, videoCount == 0, !hasText, !hasUrls {
-      return "\(documentCount) file\(documentCount == 1 ? "" : "s")"
+      return String(localized: "\(documentCount) files")
     }
     if hasUrls, !hasMedia, !hasText {
-      return "\(urls.count) link\(urls.count == 1 ? "" : "s")"
+      return String(localized: "\(urls.count) links")
     }
     if hasText, !hasMedia, !hasUrls {
-      return "Message"
+      return String(localized: "Message")
     }
-    return "\(totalItemCount) item\(totalItemCount == 1 ? "" : "s")"
+    return String(localized: "\(totalItemCount) items")
   }
 
   var summaryDetail: String {
     var parts: [String] = []
-    if photoCount > 0 { parts.append("\(photoCount) photo\(photoCount == 1 ? "" : "s")") }
-    if videoCount > 0 { parts.append("\(videoCount) video\(videoCount == 1 ? "" : "s")") }
-    if documentCount > 0 { parts.append("\(documentCount) file\(documentCount == 1 ? "" : "s")") }
-    if hasUrls { parts.append("\(urls.count) link\(urls.count == 1 ? "" : "s")") }
-    if hasText { parts.append("text") }
-    return parts.isEmpty ? "Ready to share" : parts.joined(separator: " + ")
+    if photoCount > 0 { parts.append(String(localized: "\(photoCount) photos")) }
+    if videoCount > 0 { parts.append(String(localized: "\(videoCount) videos")) }
+    if documentCount > 0 { parts.append(String(localized: "\(documentCount) files")) }
+    if hasUrls { parts.append(String(localized: "\(urls.count) links")) }
+    if hasText { parts.append(String(localized: "text", comment: "Share summary part, as in 2 photos + text")) }
+    return parts.isEmpty ? String(localized: "Ready to share") : parts.joined(separator: " + ")
   }
 }
 
@@ -844,7 +844,7 @@ class ShareState: ObservableObject {
        fileSize > Self.maxFileSizeBytes {
       throw shareError(
         code: 3,
-        message: "\(file.fileName) is too large. Maximum size is \(Self.maxFileSizeDisplay(for: Self.maxFileSizeBytes))."
+        message: String(localized: "\(file.fileName) is too large. Maximum size is \(Self.maxFileSizeDisplay(for: Self.maxFileSizeBytes)).")
       )
     }
 
@@ -945,7 +945,7 @@ class ShareState: ObservableObject {
           return
         }
         guard let url else {
-          continuation.resume(throwing: shareError(code: 16, message: "Unable to read shared file."))
+          continuation.resume(throwing: shareError(code: 16, message: String(localized: "Unable to read shared file.")))
           return
         }
 
@@ -1041,7 +1041,7 @@ class ShareState: ObservableObject {
           return
         }
         guard let data else {
-          continuation.resume(throwing: shareError(code: 16, message: "Unable to read shared file data."))
+          continuation.resume(throwing: shareError(code: 16, message: String(localized: "Unable to read shared file data.")))
           return
         }
 
@@ -1065,7 +1065,7 @@ class ShareState: ObservableObject {
   ) throws -> TemporarySharedFile {
     if let url = item as? URL {
       guard url.isFileURL else {
-        throw shareError(code: 16, message: "The shared URL is not a file.")
+        throw shareError(code: 16, message: String(localized: "The shared URL is not a file."))
       }
       let tempURL = try copyToTemporaryLocation(
         from: url,
@@ -1111,13 +1111,13 @@ class ShareState: ObservableObject {
       guard Int64(data.count) <= Self.maxFileSizeBytes else {
         throw shareError(
           code: 3,
-          message: "\(stagedFile.fileName) is too large. Maximum size is \(Self.maxFileSizeDisplay(for: Self.maxFileSizeBytes))."
+          message: String(localized: "\(stagedFile.fileName) is too large. Maximum size is \(Self.maxFileSizeDisplay(for: Self.maxFileSizeBytes)).")
         )
       }
 
       if stagedFile.fileType == .photo {
         guard let imageTypeIdentifier = imageTypeIdentifier(for: data) else {
-          throw shareError(code: 16, message: "The shared image data is invalid.")
+          throw shareError(code: 16, message: String(localized: "The shared image data is invalid."))
         }
         let fileName = imageFileName(
           from: stagedFile.fileName,
@@ -1153,7 +1153,7 @@ class ShareState: ObservableObject {
 
     if let image = item as? UIImage, stagedFile.fileType == .photo {
       guard let data = image.pngData() else {
-        throw shareError(code: 16, message: "Unable to encode the shared image.")
+        throw shareError(code: 16, message: String(localized: "Unable to encode the shared image."))
       }
       return try temporaryFile(
         fromLoadedItem: data as NSData,
@@ -1162,7 +1162,7 @@ class ShareState: ObservableObject {
       )
     }
 
-    throw shareError(code: 16, message: "Unable to read the shared file.")
+    throw shareError(code: 16, message: String(localized: "Unable to read the shared file."))
   }
 
   private nonisolated func prepareFileForUpload(_ file: SharedFile) async throws -> PreparedSharedFile {
@@ -1748,12 +1748,12 @@ class ShareState: ObservableObject {
     totalItems: Int
   ) -> String {
     let itemName: String = switch fileType {
-    case .photo: "Photo"
-    case .video: "Video"
-    case .document: "File"
-    case .voice: "Audio"
+    case .photo: String(localized: "Photo")
+    case .video: String(localized: "Video")
+    case .document: String(localized: "File")
+    case .voice: String(localized: "Audio")
     }
-    return totalItems > 1 ? "\(itemName) \(itemNumber) of \(totalItems)" : itemName
+    return totalItems > 1 ? String(localized: "\(itemName) \(itemNumber) of \(totalItems)") : itemName
   }
 
   /// Monotonic whole-share estimate for the extension's interleaved upload-then-send flow.
@@ -1779,8 +1779,8 @@ class ShareState: ObservableObject {
     if sharedData == nil {
       log.warning(tagged("No shared data available"))
       errorState = ErrorState(
-        title: "No Chats Available",
-        message: "Unable to load your chats for sharing.",
+        title: String(localized: "No Chats Available"),
+        message: String(localized: "Unable to load your chats for sharing."),
         suggestion: "Please open the main Inline app first, then try sharing again."
       )
     } else {
@@ -1792,8 +1792,8 @@ class ShareState: ObservableObject {
     if isSending {
       activeProgressUploadID = nil
       sendProgress = ShareProgressState(
-        title: "Canceling",
-        detail: "Stopping upload",
+        title: String(localized: "Canceling"),
+        detail: String(localized: "Stopping upload"),
         fractionCompleted: uploadProgress
       )
     }
@@ -1816,7 +1816,7 @@ class ShareState: ObservableObject {
     errorState = nil
     sharedContent = nil
     contentWarnings = []
-    sendProgress = ShareProgressState(title: "Preparing", detail: "Reading shared content", fractionCompleted: nil)
+    sendProgress = ShareProgressState(title: String(localized: "Preparing"), detail: String(localized: "Reading shared content"), fractionCompleted: nil)
     let group = DispatchGroup()
     let accumulator = SharedContentAccumulator(
       maxMedia: Self.maxMedia,
@@ -1921,7 +1921,7 @@ class ShareState: ObservableObject {
         self.contentWarnings.append("Only the first \(Self.maxUrls) links will be sent.")
       }
       if unsupportedAttachmentCount > 0 {
-        self.contentWarnings.append("\(unsupportedAttachmentCount) unsupported item\(unsupportedAttachmentCount == 1 ? "" : "s") skipped.")
+        self.contentWarnings.append(String(localized: "\(unsupportedAttachmentCount) unsupported items skipped."))
       }
       if totalTextAttachments == 0, content.totalItemCount == 0 {
         self.log.warning(self.tagged("No usable share content found"))
@@ -1938,8 +1938,8 @@ class ShareState: ObservableObject {
     guard let sharedContent else {
       log.error(tagged("No content to share"))
       errorState = ErrorState(
-        title: "No Content",
-        message: "No content was selected to share.",
+        title: String(localized: "No Content"),
+        message: String(localized: "No content was selected to share."),
         suggestion: "Please select something to share."
       )
       return
@@ -1948,8 +1948,8 @@ class ShareState: ObservableObject {
     let destinationChats = uniqueSendableChats(from: selectedChats)
     guard !destinationChats.isEmpty else {
       errorState = ErrorState(
-        title: "No Destination",
-        message: "Choose at least one chat before sending.",
+        title: String(localized: "No Destination"),
+        message: String(localized: "Choose at least one chat before sending."),
         suggestion: nil
       )
       return
@@ -1964,8 +1964,8 @@ class ShareState: ObservableObject {
     uploadProgress = 0
     activeProgressUploadID = nil
     sendProgress = ShareProgressState(
-      title: "Preparing",
-      detail: destinationChats.count == 1 ? "Preparing share" : "Preparing share for \(destinationChats.count) chats",
+      title: String(localized: "Preparing"),
+      detail: destinationChats.count == 1 ? String(localized: "Preparing share") : String(localized: "Preparing share for \(destinationChats.count) chats"),
       fractionCompleted: nil
     )
 
@@ -2062,7 +2062,7 @@ class ShareState: ObservableObject {
               let visibleFraction = max(self.uploadProgress, overallFraction)
               self.uploadProgress = visibleFraction
               self.sendProgress = ShareProgressState(
-                title: "Uploading \(itemIndex + 1) of \(totalUploadItems)",
+                title: String(localized: "Uploading \(itemIndex + 1) of \(totalUploadItems)"),
                 detail: uploadDetail,
                 fractionCompleted: visibleFraction,
                 transfer: .init(
@@ -2110,7 +2110,7 @@ class ShareState: ObservableObject {
             await MainActor.run {
               self.uploadProgress = max(self.uploadProgress, sendFraction)
               self.sendProgress = ShareProgressState(
-                title: "Sending \(operationNumber) of \(totalSendOperations)",
+                title: String(localized: "Sending \(operationNumber) of \(totalSendOperations)"),
                 detail: destinationName,
                 fractionCompleted: sendFraction
               )
@@ -2145,7 +2145,7 @@ class ShareState: ObservableObject {
             await MainActor.run {
               self.uploadProgress = sendFraction
               self.sendProgress = ShareProgressState(
-                title: "Sending \(operationNumber) of \(totalSendOperations)",
+                title: String(localized: "Sending \(operationNumber) of \(totalSendOperations)"),
                 detail: destinationName,
                 fractionCompleted: sendFraction
               )
@@ -2180,8 +2180,8 @@ class ShareState: ObservableObject {
           self.isSent = true
           self.uploadProgress = 1.0
           self.sendProgress = ShareProgressState(
-            title: "Sent",
-            detail: destinationChats.count == 1 ? self.displayName(for: destinationChats[0]) : "\(destinationChats.count) chats",
+            title: String(localized: "Sent"),
+            detail: destinationChats.count == 1 ? self.displayName(for: destinationChats[0]) : String(localized: "\(destinationChats.count) chats"),
             fractionCompleted: 1
           )
           let feedback = UINotificationFeedbackGenerator()
@@ -2242,8 +2242,8 @@ class ShareState: ObservableObject {
   ) -> ErrorPresentation {
     if didPartiallySend {
       return ErrorPresentation(
-        title: "Share Partially Sent",
-        message: "Some messages may have already been sent before the failure.",
+        title: String(localized: "Share Partially Sent"),
+        message: String(localized: "Some messages may have already been sent before the failure."),
         suggestion: "Open Inline to verify the chat before trying again.",
         retryable: false
       )
@@ -2253,44 +2253,44 @@ class ShareState: ObservableObject {
       switch apiError {
       case .networkError:
         return ErrorPresentation(
-          title: "Connection Error",
-          message: "Unable to connect to the server.",
+          title: String(localized: "Connection Error"),
+          message: String(localized: "Unable to connect to the server."),
           suggestion: "Check your internet connection and try again.",
           retryable: true
         )
       case .rateLimited:
         return ErrorPresentation(
-          title: "Rate Limited",
-          message: "Too many requests. Please wait a moment.",
+          title: String(localized: "Rate Limited"),
+          message: String(localized: "Too many requests. Please wait a moment."),
           suggestion: "Try again in a few seconds.",
           retryable: true
         )
       case let .httpError(statusCode):
         if statusCode == 401 || statusCode == 403 {
           return ErrorPresentation(
-            title: "Sign In Required",
-            message: "Your session has expired.",
+            title: String(localized: "Sign In Required"),
+            message: String(localized: "Your session has expired."),
             suggestion: "Open the Inline app and try again.",
             retryable: false
           )
         }
         return ErrorPresentation(
-          title: "Server Error",
-          message: "Server returned error code \(statusCode).",
+          title: String(localized: "Server Error"),
+          message: String(localized: "Server returned error code \(statusCode)."),
           suggestion: "Please try again later.",
           retryable: true
         )
       case let .error(error, _, description):
         return ErrorPresentation(
-          title: "Share Failed",
+          title: String(localized: "Share Failed"),
           message: description ?? error,
           suggestion: "Please try again.",
           retryable: true
         )
       default:
         return ErrorPresentation(
-          title: "Share Failed",
-          message: "Could not share the content.",
+          title: String(localized: "Share Failed"),
+          message: String(localized: "Could not share the content."),
           suggestion: "Please check your connection and try again.",
           retryable: true
         )
@@ -2301,42 +2301,42 @@ class ShareState: ObservableObject {
       switch realtimeError {
       case .notAuthorized:
         return ErrorPresentation(
-          title: "Sign In Required",
-          message: "Your session has expired.",
+          title: String(localized: "Sign In Required"),
+          message: String(localized: "Your session has expired."),
           suggestion: "Open the Inline app and try again.",
           retryable: false
         )
       case .notConnected:
         return ErrorPresentation(
-          title: "Connection Error",
-          message: "Inline couldn't reach the server.",
+          title: String(localized: "Connection Error"),
+          message: String(localized: "Inline couldn't reach the server."),
           suggestion: "Check your internet connection and try again.",
           retryable: true
         )
       case .timeout, .commitOutcomeUnknown:
         return ErrorPresentation(
-          title: "Delivery Uncertain",
+          title: String(localized: "Delivery Uncertain"),
           message: realtimeError.localizedDescription,
           suggestion: "Open Inline to verify the chat before trying again.",
           retryable: false
         )
       case .capacityExceeded:
         return ErrorPresentation(
-          title: "Inline Is Busy",
+          title: String(localized: "Inline Is Busy"),
           message: realtimeError.localizedDescription,
           suggestion: "Wait a moment and try again.",
           retryable: true
         )
       case let .rpcError(_, message, _):
         return ErrorPresentation(
-          title: "Share Failed",
-          message: message ?? "The server rejected the message.",
+          title: String(localized: "Share Failed"),
+          message: message ?? String(localized: "The server rejected the message."),
           suggestion: "Please try again.",
           retryable: true
         )
       case .unknown:
         return ErrorPresentation(
-          title: "Share Failed",
+          title: String(localized: "Share Failed"),
           message: realtimeError.localizedDescription,
           suggestion: "Please try again.",
           retryable: true
@@ -2349,35 +2349,35 @@ class ShareState: ObservableObject {
       switch nsError.code {
       case 3:
         return ErrorPresentation(
-          title: "File Too Large",
+          title: String(localized: "File Too Large"),
           message: nsError.localizedDescription,
           suggestion: "Choose a smaller file and try again.",
           retryable: false
         )
       case 13:
         return ErrorPresentation(
-          title: "Sign In Required",
+          title: String(localized: "Sign In Required"),
           message: nsError.localizedDescription,
           suggestion: "Open the Inline app and try again.",
           retryable: false
         )
       case 14:
         return ErrorPresentation(
-          title: "Connection Error",
+          title: String(localized: "Connection Error"),
           message: nsError.localizedDescription,
           suggestion: "Check your internet connection and try again.",
           retryable: true
         )
       case 15:
         return ErrorPresentation(
-          title: "Delivery Uncertain",
-          message: "Inline couldn't confirm whether the message was sent.",
+          title: String(localized: "Delivery Uncertain"),
+          message: String(localized: "Inline couldn't confirm whether the message was sent."),
           suggestion: "Open Inline to verify the chat before trying again.",
           retryable: false
         )
       default:
         return ErrorPresentation(
-          title: "Share Failed",
+          title: String(localized: "Share Failed"),
           message: nsError.localizedDescription,
           suggestion: "Please try again.",
           retryable: true
@@ -2386,8 +2386,8 @@ class ShareState: ObservableObject {
     }
 
     return ErrorPresentation(
-      title: "Share Failed",
-      message: "An unexpected error occurred.",
+      title: String(localized: "Share Failed"),
+      message: String(localized: "An unexpected error occurred."),
       suggestion: "Please try again.",
       retryable: true
     )
@@ -2420,6 +2420,6 @@ class ShareState: ObservableObject {
         return email
       }
     }
-    return "Chat"
+    return String(localized: "Chat")
   }
 }

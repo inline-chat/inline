@@ -30,14 +30,14 @@ final class LoggingOutWindowController: NSWindowController {
       backing: .buffered,
       defer: false
     )
-    label = NSTextField(labelWithString: "Logging out…")
+    label = NSTextField(labelWithString: String(localized: "Logging out…"))
     label.font = .systemFont(ofSize: 13, weight: .medium)
     label.alignment = .center
     label.textColor = .secondaryLabelColor
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.setAccessibilityLabel("Logging out")
+    label.setAccessibilityLabel(String(localized: "Logging out"))
 
-    quitButton = NSButton(title: "Quit Inline", target: nil, action: nil)
+    quitButton = NSButton(title: String(localized: "Quit Inline"), target: nil, action: nil)
     quitButton.bezelStyle = .rounded
     quitButton.isHidden = true
     quitButton.translatesAutoresizingMaskIntoConstraints = false
@@ -125,7 +125,7 @@ final class LoggingOutWindowController: NSWindowController {
     label.maximumNumberOfLines = 3
     label.lineBreakMode = .byWordWrapping
     label.setAccessibilityLabel(
-      "Inline couldn’t finish logging out. Quit and reopen Inline to complete recovery safely."
+      String(localized: "Inline couldn’t finish logging out. Quit and reopen Inline to complete recovery safely.")
     )
     quitButton.isHidden = false
     window.setContentSize(NSSize(width: 380, height: 150))

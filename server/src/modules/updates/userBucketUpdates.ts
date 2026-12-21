@@ -2,7 +2,7 @@ import { db } from "@in/server/db"
 import type { Transaction } from "@in/server/db/types"
 import { UpdatesModel } from "@in/server/db/models/updates"
 import { updates, UpdateBucket, users } from "@in/server/db/schema"
-import { eq, sql } from "drizzle-orm"
+import { asc, eq, inArray, sql } from "drizzle-orm"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
@@ -178,21 +178,116 @@ const insertUserUpdate = async (
   return { seq: nextSeq, date }
 }
 
+// Rows per journal INSERT; 5 parameters each keeps a chunk far below the
+// 65,535 bind-parameter limit.
+const JOURNAL_INSERT_CHUNK = 1_000
+
 const insertUserUpdates = async (
   tx: Transaction,
   inputs: EnqueueUserUpdateInput[],
   options?: EnqueueUserUpdateOptions,
 ): Promise<UpdateSeqAndDate[]> => {
+  if (inputs.length === 1) {
+    return [await insertUserUpdate(tx, inputs[0]!, options)]
+  }
+
   const indexed = inputs.map((input, index) => ({ input, index }))
   // Deterministic ordering:
   // - Sort by userId to avoid deadlocks when multiple users are updated in one tx
   // - Tie-break by original index so updates for the same user keep their caller order
   indexed.sort((a, b) => a.input.userId - b.input.userId || a.index - b.index)
 
-  const results: UpdateSeqAndDate[] = new Array(inputs.length)
+  const counts = new Map<number, number>()
+  for (const { input } of indexed) counts.set(input.userId, (counts.get(input.userId) ?? 0) + 1)
+  const userIds = [...counts.keys()]
 
+  // Same fence-then-clock order as a single enqueue. One shared hold covers
+  // every allocation in this transaction, and GREATEST below keeps each
+  // owner's dates monotonic exactly as the per-update allocation does.
+  const databaseDate = await acquireUpdateDiscoveryWriterFence(tx)
+  // Lock owners in ascending id order before touching them, the order the
+  // per-update loop used; a multi-row UPDATE alone does not fix its order.
+  const locked = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(inArray(users.id, userIds))
+    .orderBy(asc(users.id))
+    .for("update")
+  if (locked.length !== userIds.length) {
+    throw new Error(`Failed to allocate user-bucket seq: ${userIds.filter((id) => !locked.some((row) => row.id === id)).join(",")}`)
+  }
+
+  // Reserve each owner's whole range in one statement: the new update_seq is
+  // the last seq of the range, reconciled with the persisted journal exactly
+  // as allocateNextSeq does for one update.
+  const allocated = await tx
+    .update(users)
+    .set({
+      updateSeq: sql<number>`
+        GREATEST(
+          COALESCE(${users.updateSeq}, 0),
+          COALESCE(
+            (
+              SELECT ${updates.seq}
+              FROM ${updates}
+              WHERE ${updates.bucket} = ${UpdateBucket.User}
+                AND ${updates.entityId} = ${users.id}
+              ORDER BY ${updates.seq} DESC
+              LIMIT 1
+            ),
+            0
+          )
+        ) + batch.n
+      `,
+      lastUpdateDate: sql<Date>`
+        GREATEST(
+          COALESCE(${users.lastUpdateDate}, '-infinity'::timestamp),
+          ${databaseDate.toISOString()}::timestamp
+        )
+      `,
+    })
+    .from(sql`unnest(${`{${userIds.join(",")}}`}::int[], ${`{${userIds.map((id) => counts.get(id)!).join(",")}}`}::int[]) as batch(id, n)`)
+    .where(sql`${users.id} = batch.id`)
+    .returning({ id: users.id, seq: users.updateSeq, date: users.lastUpdateDate })
+
+  const ranges = new Map<number, { next: number; date: Date }>()
+  for (const row of allocated) {
+    if (row.seq === null || row.seq === undefined || !row.date) {
+      throw new Error(`Failed to allocate user-bucket seq: ${row.id}`)
+    }
+    ranges.set(row.id, { next: row.seq - counts.get(row.id)! + 1, date: row.date })
+  }
+
+  const results: UpdateSeqAndDate[] = new Array(inputs.length)
+  const rows: (typeof updates.$inferInsert)[] = []
+  const frontiers = new Map<number, number>()
   for (const { input, index } of indexed) {
-    results[index] = await insertUserUpdate(tx, input, options)
+    const range = ranges.get(input.userId)
+    if (!range) throw new Error(`Failed to allocate user-bucket seq: ${input.userId}`)
+    const seq = range.next++
+    const serverUpdate: ServerUpdate = { seq, date: encodeDateStrict(range.date), update: input.update }
+    rows.push({
+      bucket: UpdateBucket.User,
+      entityId: input.userId,
+      seq,
+      payload: UpdatesModel.build(serverUpdate).encrypted,
+      date: range.date,
+    })
+    frontiers.set(input.userId, seq)
+    results[index] = { seq, date: range.date }
+  }
+
+  for (let start = 0; start < rows.length; start += JOURNAL_INSERT_CHUNK) {
+    await tx.insert(updates).values(rows.slice(start, start + JOURNAL_INSERT_CHUNK))
+  }
+  if (isDistributedRealtimeEnabled()) {
+    await RecentRealtimeBuckets.recordMany(
+      tx,
+      [...frontiers].map(([entityId, seq]) => ({ bucket: UpdateBucket.User, entityId, seq })),
+    )
+  }
+  for (const { input, index } of indexed) {
+    registerUserFrontierPublication(tx, input.userId, results[index]!.seq, options)
   }
 
   return results

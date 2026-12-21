@@ -150,7 +150,7 @@ let package = Package(
     // extension sources, so tests can render every widget from sample snapshots.
     .target(
       name: "InlineWidgetUI",
-      dependencies: ["InlineSharedSnapshot"],
+      dependencies: ["InlineAvatarCore", "InlineSharedSnapshot"],
       swiftSettings: swiftSettings
     ),
 
@@ -373,7 +373,7 @@ let package = Package(
 
     .testTarget(
       name: "InlineGridTests",
-      dependencies: ["InlineGrid", "InlineKit", "InlineProtocol", "InlineRTC", "Auth", "RealtimeV2"],
+      dependencies: ["InlineGrid", "InlineKit", "InlineProtocol", "InlineRTC", "Auth", "Logger", "RealtimeV2"],
       swiftSettings: swiftSettings
     ),
 

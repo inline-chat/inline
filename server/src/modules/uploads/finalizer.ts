@@ -25,6 +25,7 @@ import {
 import { FILES_PATH_PREFIX } from "@in/server/modules/files/path"
 import { generateStrippedThumbnail } from "@in/server/modules/files/strippedThumbnail"
 import { DERIVED_PHOTO_SIZES, renderPhotoSizes } from "@in/server/modules/files/photoSizes"
+import { isPhotoTransparent } from "@in/server/modules/files/photoTransparency"
 import { FileTypes } from "@in/server/modules/files/types"
 import { FileByteLengthError } from "@in/server/modules/files/readFileBytes"
 import { encodeDocument } from "@in/server/realtime/encoders/encodeDocument"
@@ -472,7 +473,7 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
         // before hashing; the HTTP upload path still strips on the server.
         const sizesStartedAt = Date.now()
         let sizesMs = 0
-        const [strippedResult, fileResult, sizesResult] = await Promise.allSettled([
+        const [strippedResult, fileResult, sizesResult, transparentResult] = await Promise.allSettled([
           generateStrippedThumbnail(file).catch((error) => {
             log.warn("Failed to generate stripped thumbnail for native upload", {
               error,
@@ -482,6 +483,10 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
           }),
           this.#prepareFileObject(file, FileTypes.PHOTO, metadata, upload, signal, alreadyStored),
           this.#photoSizesFor(file, upload, signal).finally(() => { sizesMs = Date.now() - sizesStartedAt }),
+          file.arrayBuffer().then((bytes) => isPhotoTransparent(new Uint8Array(bytes))).catch((error) => {
+            log.warn("Failed to read transparency for native upload", { error, userId: upload.userId })
+            return null
+          }),
         ])
         // Every write settled first, so a failure leaves no size landing after its discard.
         if (fileResult.status === "rejected") throw fileResult.reason
@@ -500,6 +505,7 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
             format: metadata.mimeType === "image/jpeg" ? "jpeg" : "png",
             width: metadata.width,
             height: metadata.height,
+            transparent: transparentResult.status === "fulfilled" ? transparentResult.value : null,
             stripped: encryptedStripped?.encrypted ?? null,
             strippedIv: encryptedStripped?.iv ?? null,
             strippedTag: encryptedStripped?.authTag ?? null,

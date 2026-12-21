@@ -38,7 +38,7 @@ public struct PrivacyPeopleEditor: View {
             }
           }
           if !model.unresolvedIDs.isEmpty {
-            Text(model.unresolvedIDs.count == 1 ? "1 more person" : "\(model.unresolvedIDs.count) more people")
+            Text("\(model.unresolvedIDs.count) more people")
               .foregroundStyle(.secondary)
           }
         } footer: {

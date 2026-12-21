@@ -34,6 +34,7 @@ mod output;
 mod owner_session;
 mod peer;
 mod plugin;
+mod session_open;
 mod session_output;
 mod sidebar;
 mod skill;
@@ -343,7 +344,7 @@ async fn regenerate_inline_protocol_temporary(
     permanent: &inline_sdk::InlineProtocolAuthorization,
     auth_store: &AuthStore,
 ) -> Result<InlineProtocolV3Connection, Box<dyn std::error::Error>> {
-    let keys = identity::resolve_inline_protocol_public_ring()?;
+    let keys = identity::resolve_inline_protocol_public_ring().map_err(crate::errors::widen)?;
     let mut regenerated = identity::connect_inline_protocol_fresh(url, keys, true).await?;
     if let Err(error) = regenerated.bind_temporary(permanent).await {
         if error.is_authorization_invalidated() {
@@ -569,6 +570,11 @@ enum Command {
         #[command(subcommand)]
         command: BridgeCommand,
     },
+    #[command(about = "Open Claude Code or Codex sessions from this machine in Inline")]
+    Sessions {
+        #[command(subcommand)]
+        command: SessionsCommand,
+    },
     #[command(
         about = "List chats and threads",
         visible_aliases = ["chat", "thread", "threads"]
@@ -686,7 +692,7 @@ One-pass review:
 enum ComputerUseCommand {
     #[command(
         about = "Serve computer-use tools over stdio MCP",
-        after_help = "Inline's agent bridge gives this server to Claude, OpenCode and Amp sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
+        after_help = "Inline's agent bridge gives this server to Claude, OpenCode, Amp, Antigravity, Pi and Grok Build sessions.\nTo use it in another agent:\n  claude mcp add computer -- inline computer-use mcp"
     )]
     Mcp,
 }
@@ -736,12 +742,19 @@ impl Command {
                 Some(SetupCommand::Opencode(_)) => "setup_opencode",
                 Some(SetupCommand::Claude(_)) => "setup_claude",
                 Some(SetupCommand::Amp(_)) => "setup_amp",
+                Some(SetupCommand::Antigravity(_)) => "setup_antigravity",
+                Some(SetupCommand::Pi(_)) => "setup_pi",
+                Some(SetupCommand::Grok(_)) => "setup_grok",
                 Some(SetupCommand::Dots(_)) => "setup_dots",
                 Some(SetupCommand::Muse(_)) => "setup_muse",
+                Some(SetupCommand::GrokBot(_)) => "setup_grokbot",
                 Some(SetupCommand::Hermes(_)) => "setup_hermes",
                 Some(SetupCommand::Openclaw(_)) => "setup_openclaw",
             },
             Self::ComputerUse { .. } => "computer_use_mcp",
+            Self::Sessions { command } => match command {
+                SessionsCommand::Open(_) => "sessions_open",
+            },
             Self::Agents { command } => match command {
                 agents::AgentsCommand::Discover => "agents_discover",
                 agents::AgentsCommand::Setup(_) => "agents_setup",
@@ -797,11 +810,27 @@ enum SetupCommand {
     Claude(SetupAgentArgs),
     #[command(about = "Set up Amp as an experimental personal Inline bot")]
     Amp(SetupAgentArgs),
+    #[command(about = "Set up Antigravity as an experimental personal Inline bot")]
+    Antigravity(SetupAgentArgs),
+    #[command(about = "Set up Pi as an experimental personal Inline bot")]
+    Pi(SetupAgentArgs),
+    #[command(about = "Set up Grok Build as an experimental personal Inline bot")]
+    Grok(SetupAgentArgs),
     #[command(about = "Bridge your ChatGPT Dot into Inline as a personal bot")]
     Dots(SetupDotsArgs),
-    /// Personal alpha: bridge your Meta Muse main chat into Inline.
-    #[command(hide = true)]
+    /// Bridge your Muse (by Meta) main chat into Inline as a personal bot (experimental)
+    ///
+    /// Experimental and unofficial: not affiliated with or endorsed by Meta. It
+    /// uses Muse's private web-app protocol, may stop working at any time, and
+    /// is used at your own risk.
     Muse(SetupMuseArgs),
+    /// Bridge each of your Grok bots into Inline as its own bot (experimental)
+    ///
+    /// Experimental and unofficial: not affiliated with or endorsed by xAI. It
+    /// uses Grok Bot's private web-app protocol, may stop working at any time,
+    /// and is used at your own risk.
+    #[command(name = "grok-bot", alias = "grokbot")]
+    GrokBot(SetupGrokBotArgs),
     #[command(about = "Set up Hermes as an Inline bot")]
     Hermes(agents::AgentsSetupArgs),
     #[command(about = "Set up OpenClaw as an Inline bot")]
@@ -862,17 +891,28 @@ struct SetupMuseArgs {
     #[arg(
         long,
         value_name = "HOST:PORT",
-        help = "SOCKS5 proxy for Muse traffic (Muse is only served in some regions)"
+        help = "SOCKS5 proxy for Muse traffic (Muse is only served in some regions); kept for later runs"
     )]
     socks5: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "socks5",
+        help = "Stop using a saved SOCKS5 proxy"
+    )]
+    no_socks5: bool,
     #[arg(long, value_name = "PATH", help = "Chrome or Chromium executable")]
     chrome: Option<PathBuf>,
     #[arg(
         long,
         value_name = "PATH",
-        help = "Import a muse.ai session exported as DevTools cookie JSON instead of signing in"
+        help = "Import muse.ai and meta.com cookies (a JSON list, or Playwright storage state) instead of signing in"
     )]
     import_cookies: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Sign in to Muse with questions in this terminal instead of a Chrome window (automatic over SSH and without a display)"
+    )]
+    terminal: bool,
     #[arg(long, help = "Configure without installing a launchd/systemd service")]
     no_service: bool,
 }
@@ -896,6 +936,30 @@ struct SetupMachineArgs {
 }
 
 #[derive(Args)]
+struct SetupGrokBotArgs {
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Name of the main bot (defaults to your main Grok bot's name)"
+    )]
+    name: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Chrome or Chromium executable for sign-in"
+    )]
+    chrome: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Import a grok.com session exported as DevTools cookie JSON instead of signing in"
+    )]
+    import_cookies: Option<PathBuf>,
+    #[arg(long, help = "Configure without installing a launchd/systemd service")]
+    no_service: bool,
+}
+
+#[derive(Args)]
 struct SetupAgentArgs {
     #[arg(long, value_name = "PATH")]
     folder: Option<PathBuf>,
@@ -903,6 +967,43 @@ struct SetupAgentArgs {
     name: Option<String>,
     #[command(flatten)]
     sharing: bot_sharing::BotSharingArgs,
+}
+
+#[derive(Subcommand)]
+enum SessionsCommand {
+    #[command(
+        about = "Open a session in an Inline thread that keeps syncing, to continue it from anywhere",
+        after_help = "Examples:\n  inline sessions open --current\n  inline sessions open 75f54ba4-1558-4ce9-abba-d981a9582dfa --agent codex\n\nThe bridge on this machine opens it in your DM with the agent's bot, with the whole conversation. A session open in Claude's desktop app can be continued there with Continue here."
+    )]
+    Open(SessionsOpenArgs),
+}
+
+#[derive(Args)]
+struct SessionsOpenArgs {
+    #[arg(
+        value_name = "SESSION_ID",
+        help = "The session's id (as in `claude --resume <id>`)"
+    )]
+    session: Option<String>,
+    #[arg(
+        long,
+        help = "The Claude Code or Codex session this command runs inside"
+    )]
+    current: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "AGENT",
+        help = "claude or codex (detected inside either)"
+    )]
+    agent: Option<session_open::SessionAgent>,
+    #[arg(
+        long,
+        default_value = "90s",
+        value_name = "DURATION",
+        help = "How long to wait for the bridge's answer"
+    )]
+    timeout: String,
 }
 
 #[derive(Subcommand)]
@@ -1043,8 +1144,6 @@ enum BridgeDevCommand {
     #[command(hide = true)]
     Settings(BridgeDevSettingsArgs),
     #[command(hide = true)]
-    WorkspacePicker(BridgeDevWorkspacePickerArgs),
-    #[command(hide = true)]
     ObserveTyping(BridgeDevObserveTypingArgs),
 }
 
@@ -1068,16 +1167,6 @@ struct BridgeDevSettingsArgs {
     string_value: Option<String>,
     #[arg(long, conflicts_with = "string_value", requires = "item")]
     bool_value: Option<bool>,
-}
-
-#[derive(Args)]
-struct BridgeDevWorkspacePickerArgs {
-    #[arg(long)]
-    bot_user_id: i64,
-    #[arg(long)]
-    chat_id: i64,
-    #[arg(long, value_name = "PATH")]
-    folder: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -2298,6 +2387,9 @@ const MESSAGE_SEND_HELP: &str = r#"Rich text formatting (parsed by the server au
   Footers: <footer>Attribution or brief metadata</footer> on its own line.
 
 Text and attachment captions use the same formatting. Whitespace is preserved.
+Put pasted logs, terminal output, HTTP headers, diffs and stack traces in a
+fenced code block: unfenced, lines starting with >, *, - or # become quotes,
+lists or headings, and */* turns into italics. Or send with --plain-text.
 With --mention, Markdown is kept literal so UTF-16 offsets stay valid; use
 Markdown mention links to combine mentions with formatting instead.
 Escape punctuation with a backslash for literal syntax. Footnotes and arbitrary
@@ -2383,6 +2475,12 @@ struct MessagesSendArgs {
         help = "Attachment path (file or folder). Repeatable; folders are zipped before upload."
     )]
     attachments: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Send the text exactly as written, without Markdown formatting (for logs and terminal output)"
+    )]
+    plain_text: bool,
 
     #[arg(
         long,
@@ -2814,6 +2912,12 @@ struct MessagesEditArgs {
         help = "New message text"
     )]
     text: Option<String>,
+
+    #[arg(
+        long,
+        help = "Send the text exactly as written, without Markdown formatting (for logs and terminal output)"
+    )]
+    plain_text: bool,
 
     #[arg(
         long,
@@ -3286,10 +3390,10 @@ fn main() {
     run_on_large_stack(move || run_cli(cli, flags, started_at));
 }
 
-/// Stack for the thread that runs a command. Every command's future is
-/// polled from one function, and in debug builds its frame grows with each
-/// bridge compiled in; 8 MiB on the process's main thread is not enough.
-/// Only the pages touched are committed.
+/// Stack for the thread that runs a command, and for the runtime's worker
+/// threads. Every command's future is polled from one function, and in
+/// debug builds its frame grows with each bridge compiled in; 8 MiB on the
+/// process's main thread is not enough. Only the pages touched are committed.
 const CLI_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn run_on_large_stack(run: impl FnOnce() + Send + 'static) {
@@ -3354,8 +3458,24 @@ fn finish_offline_command(
     std::process::exit(1);
 }
 
-#[tokio::main]
-async fn run_cli(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
+/// The command's runtime. Worker threads get the same large stack as the
+/// command thread: each bridge provider runs as its own task on them, and a
+/// debug build's Grok Bot or Muse relay overflows tokio's 2 MiB default.
+fn run_cli(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(CLI_STACK_BYTES)
+        .build();
+    match runtime {
+        Ok(runtime) => runtime.block_on(run_cli_async(cli, flags, started_at)),
+        Err(error) => {
+            eprintln!("Error: could not start: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run_cli_async(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
     // clap's global Count action keeps the innermost count when flags occur
     // at multiple command levels; preserve all explicit verbosity requests.
     diagnostics::init(flags.verbose.max(cli.verbose));
@@ -3430,6 +3550,11 @@ async fn run_cli(cli: Cli, flags: DetectedGlobalFlags, started_at: Instant) {
     }
 }
 
+/// How long a command that stops itself on SIGTERM gets to finish: the
+/// supervisor waits up to 30s for its worker to drain.
+#[cfg(unix)]
+const SELF_STOP_GRACE: Duration = Duration::from_secs(35);
+
 #[cfg(unix)]
 async fn run_until_terminated(
     cli: Cli,
@@ -3440,14 +3565,36 @@ async fn run_until_terminated(
     // A closed terminal or SSH session ends a foreground bridge as a reported
     // failure that says how to keep it running.
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
-    tokio::select! {
-        result = run(cli, started_at) => result,
-        _ = termination.recv() => Err(CliError {
+    // The bridge service and its supervisor stop themselves on the same
+    // signal: they drain turns and stop their worker. Dropping them here
+    // instead would kill the worker mid-turn, so they get time to finish.
+    let owns_termination = matches!(
+        &cli.command,
+        Command::Bridge {
+            command: BridgeCommand::Run(_) | BridgeCommand::Supervise(_),
+        }
+    );
+    let mut command = Box::pin(run(cli, started_at));
+    let cancelled = || -> Box<dyn std::error::Error> {
+        CliError {
             code: "setup_cancelled",
             message: "The command was cancelled.".to_string(),
             hint: None,
             examples: Vec::new(),
-        }.into()),
+        }
+        .into()
+    };
+    tokio::select! {
+        result = &mut command => result,
+        _ = termination.recv() => {
+            if owns_termination {
+                tokio::time::timeout(SELF_STOP_GRACE, &mut command)
+                    .await
+                    .unwrap_or_else(|_| Err(cancelled()))
+            } else {
+                Err(cancelled())
+            }
+        }
         _ = hangup.recv() => Err(CliError {
             code: "terminal_hangup",
             message: "The terminal session ended.".to_string(),
@@ -3611,7 +3758,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     cli.json,
                     json_format,
                 ))
-                .await?;
+                .await.map_err(crate::errors::widen)?;
             }
             Command::Setup {
                 command: Some(command),
@@ -3658,12 +3805,16 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     }
                     legacy => {
                         let manage_service = !matches!(&legacy, SetupCommand::Dots(args) if args.no_service)
-                            && !matches!(&legacy, SetupCommand::Muse(args) if args.no_service);
+                            && !matches!(&legacy, SetupCommand::Muse(args) if args.no_service)
+                            && !matches!(&legacy, SetupCommand::GrokBot(args) if args.no_service);
                         let (provider_id, args) = match legacy {
                             SetupCommand::Codex(args) => ("codex", args),
                             SetupCommand::Opencode(args) => ("opencode", args),
                             SetupCommand::Claude(args) => ("claude", args),
                             SetupCommand::Amp(args) => ("amp", args),
+                            SetupCommand::Antigravity(args) => ("antigravity", args),
+                            SetupCommand::Pi(args) => ("pi", args),
+                            SetupCommand::Grok(args) => ("grok", args),
                             SetupCommand::Dots(args) => (
                                 "dots",
                                 SetupAgentArgs {
@@ -3673,24 +3824,73 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                 },
                             ),
                             SetupCommand::Muse(args) => {
+                                // Before any sign-in: a setup that can't
+                                // install its service would fail after the
+                                // person typed their codes.
+                                if manage_service
+                                    && let Some(reason) = bridge::service_unavailable_reason()
+                                {
+                                    return Err(format!("Muse setup can't finish here: {reason}").into());
+                                }
+                                // Re-running setup (say, after a sign-out)
+                                // keeps the proxy and Chrome given before.
+                                let saved = bridge::muse_load_settings();
+                                let socks5 = args
+                                    .socks5
+                                    .as_deref()
+                                    .map(bridge::muse_normalize_socks5)
+                                    .transpose()?;
                                 let settings = bridge::MuseLocalSettings {
-                                    socks5: args.socks5.clone(),
-                                    chrome: args.chrome.clone(),
+                                    socks5: if args.no_socks5 {
+                                        None
+                                    } else {
+                                        socks5.or(saved.socks5)
+                                    },
+                                    chrome: args.chrome.clone().or(saved.chrome),
                                 };
+                                let sign_in = bridge::MuseSignIn::choose(
+                                    !cli.json && is_interactive_terminal(),
+                                    args.terminal,
+                                    auth_flow::remote_terminal_session(),
+                                );
                                 let muse_name = bridge::muse_prepare(
                                     &settings,
                                     args.import_cookies.as_deref(),
-                                    !cli.json,
+                                    sign_in,
                                 )
                                 .await
                                 .map_err(|error| -> Box<dyn std::error::Error> {
-                                    format!("Muse sign-in failed: {error}").into()
+                                    format!("Muse setup failed: {error}").into()
                                 })?;
                                 (
                                     bridge::MUSE_PROVIDER_ID,
                                     SetupAgentArgs {
                                         folder: None,
                                         name: args.name.or(Some(muse_name)),
+                                        sharing: Default::default(),
+                                    },
+                                )
+                            }
+                            SetupCommand::GrokBot(args) => {
+                                let settings = bridge::GrokBotLocalSettings {
+                                    chrome: args.chrome.clone(),
+                                };
+                                // Boxed: sign-in and the avatar read are a
+                                // large future for the main thread's stack.
+                                let main_name = Box::pin(bridge::grokbot_prepare(
+                                    &settings,
+                                    args.import_cookies.as_deref(),
+                                    !cli.json,
+                                ))
+                                .await
+                                .map_err(|error| -> Box<dyn std::error::Error> {
+                                    format!("Grok Bot sign-in failed: {error}").into()
+                                })?;
+                                (
+                                    bridge::GROKBOT_PROVIDER_ID,
+                                    SetupAgentArgs {
+                                        folder: None,
+                                        name: args.name.or(Some(main_name)),
                                         sharing: Default::default(),
                                     },
                                 )
@@ -3717,7 +3917,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             cli.json,
                             json_format,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                 }
             }
@@ -3738,38 +3938,43 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     .await?;
                 }
             },
+            Command::Sessions { command } => match command {
+                SessionsCommand::Open(args) => {
+                    handle_sessions_open(args, &config, &auth_store, cli.json, json_format).await?;
+                }
+            },
             Command::Bridge { command } => match command {
                 BridgeCommand::Status => {
-                    bridge::status(&config, cli.json, json_format).await?;
+                    bridge::status(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Start => {
-                    bridge::start(&config, &auth_store, cli.json, json_format).await?;
+                    bridge::start(&config, &auth_store, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Stop => {
-                    bridge::stop(&config, cli.json, json_format).await?;
+                    bridge::stop(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Restart => {
-                    bridge::restart(&config, &auth_store, cli.json, json_format).await?;
+                    bridge::restart(&config, &auth_store, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Refresh => {
-                    bridge::refresh(&config, cli.json, json_format).await?;
+                    bridge::refresh(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
-                BridgeCommand::Rollback => bridge::rollback(&config, cli.json, json_format)?,
+                BridgeCommand::Rollback => bridge::rollback(&config, cli.json, json_format).map_err(crate::errors::widen)?,
                 BridgeCommand::Doctor => {
-                    bridge::doctor(&config, cli.json, json_format).await?;
+                    bridge::doctor(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Logs { lines } => {
-                    bridge::logs(&config, lines as usize, cli.json, json_format)?;
+                    bridge::logs(&config, lines as usize, cli.json, json_format).map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Uninstall => {
-                    bridge::uninstall(&config, cli.json, json_format).await?;
+                    bridge::uninstall(&config, cli.json, json_format).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Workspace { command } => match command {
                     BridgeWorkspaceCommand::Add { path, provider } => {
-                        bridge::workspace_add(&config, provider.as_deref(), path, cli.json, json_format)?;
+                        bridge::workspace_add(&config, provider.as_deref(), path, cli.json, json_format).map_err(crate::errors::widen)?;
                     }
                     BridgeWorkspaceCommand::List { provider } => {
-                        bridge::workspace_list(&config, provider.as_deref(), cli.json, json_format)?;
+                        bridge::workspace_list(&config, provider.as_deref(), cli.json, json_format).map_err(crate::errors::widen)?;
                     }
                 },
                 BridgeCommand::Operators { command } => match command {
@@ -3779,7 +3984,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             provider.as_deref(),
                             cli.json,
                             json_format,
-                        )?;
+                        ).map_err(crate::errors::widen)?;
                     }
                     BridgeOperatorsCommand::Add { user_id, provider } => {
                         bridge::operators_mutate(
@@ -3790,7 +3995,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             cli.json,
                             json_format,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                     BridgeOperatorsCommand::Remove { user_id, provider } => {
                         bridge::operators_mutate(
@@ -3801,14 +4006,14 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             cli.json,
                             json_format,
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                 },
                 BridgeCommand::Supervise(args) => {
-                    bridge::supervise_service(args.config).await?;
+                    bridge::supervise_service(args.config).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::Run(args) => {
-                    bridge::run_service(args.config, args.trace || cfg!(debug_assertions)).await?;
+                    bridge::run_service(args.config, args.trace || cfg!(debug_assertions)).await.map_err(crate::errors::widen)?;
                 }
                 BridgeCommand::ProviderHost(args) => {
                     inline_agent_bridge::run_process_host(&args.lock_file, &args.command)?;
@@ -3819,7 +4024,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                 BridgeCommand::Dev { command } => match command {
                     BridgeDevCommand::Codex(args) => {
                         let owner_auth = require_owner_credential(&auth_store)?;
-                        bridge::run_codex_dev(&config, owner_auth, args.folder).await?;
+                        bridge::run_codex_dev(&config, owner_auth, args.folder).await.map_err(crate::errors::widen)?;
                     }
                     BridgeDevCommand::Settings(args) => {
                         let owner_auth = require_owner_credential(&auth_store)?;
@@ -3836,18 +4041,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             },
                             json_format,
                         )
-                        .await?;
-                    }
-                    BridgeDevCommand::WorkspacePicker(args) => {
-                        let owner_auth = require_owner_credential(&auth_store)?;
-                        bridge::debug_probe_workspace_picker(
-                            &config,
-                            owner_auth,
-                            args.bot_user_id,
-                            args.chat_id,
-                            args.folder,
-                        )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                     BridgeDevCommand::ObserveTyping(args) => {
                         let owner_auth = require_owner_credential(&auth_store)?;
@@ -3857,7 +4051,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             args.bot_user_id,
                             Duration::from_secs(args.timeout_seconds),
                         )
-                        .await?;
+                        .await.map_err(crate::errors::widen)?;
                     }
                 },
             },
@@ -4947,6 +5141,8 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     let peer = input_peer_from_args(args.chat_id, args.user_id)?;
                     let caption = resolve_message_source(args.text, args.stdin, args.text_file.as_deref())?;
                     let mention_entities = parse_mention_entities(&args.mentions)?;
+                    let parse_markdown =
+                        !args.plain_text && parse_markdown_for_entities(&mention_entities);
                     let via = args.signature.input()?;
                     let via_label = message_via_label(&via);
                     if mention_entities.is_some() && caption.is_none() {
@@ -4992,7 +5188,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             &peer,
                             Some(text),
                             None,
-                            parse_markdown_for_entities(&mention_entities),
+                            parse_markdown,
                             reply_to,
                             mention_entities,
                             via,
@@ -5012,6 +5208,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             &mut realtime,
                             &peer,
                             caption,
+                            parse_markdown,
                             reply_to,
                             mention_entities,
                             via,
@@ -5285,7 +5482,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         .ok_or_else(CliError::missing_text_or_stdin)?;
                     let mut realtime =
                         connect_authenticated_realtime(&config, &auth_store).await?;
-                    let input = edit_message_input(peer, message_id, text);
+                    let input = edit_message_input(peer, message_id, text, !args.plain_text);
                     let payload = realtime.call(input).await?;
                     if cli.json {
                         output::print_json(&payload, json_format)?;
@@ -5805,6 +6002,166 @@ fn wait_duration_arg(flag: &str, raw: &str) -> Result<Duration, CliError> {
     message_wait::parse_wait_duration(flag, raw).map_err(CliError::invalid_args)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionsOpenOutput {
+    agent: &'static str,
+    session_id: String,
+    /// The thread that has the session, when the bridge named one.
+    chat_id: Option<i64>,
+    /// The bridge's answer, as it wrote it.
+    answer: String,
+}
+
+/// Sends the session's resume line to the agent's bot as the owner and waits
+/// for the bridge's answer to it.
+async fn handle_sessions_open(
+    args: SessionsOpenArgs,
+    config: &Config,
+    auth_store: &AuthStore,
+    json: bool,
+    json_format: output::JsonFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (agent, session_id) =
+        session_open::target(args.session.as_deref(), args.current, args.agent, |name| {
+            std::env::var(name).ok()
+        })
+        .map_err(CliError::invalid_args)?;
+    let timeout = wait_duration_arg("--timeout", &args.timeout)?;
+    if timeout.is_zero() || timeout > Duration::from_secs(15 * 60) {
+        return Err(CliError::invalid_args("--timeout must be between 1s and 15m").into());
+    }
+    let Some(bot_user_id) = bridge::provider_bot_user_id(config, agent.provider_id())
+        .map_err(|error| -> Box<dyn std::error::Error> { error })?
+    else {
+        return Err(CliError {
+            code: "bridge_not_set_up",
+            message: format!(
+                "{} isn't set up as an Inline bot on this machine.",
+                agent.product()
+            ),
+            hint: Some(format!("Run `inline setup {}` first.", agent.provider_id())),
+            examples: Vec::new(),
+        }
+        .into());
+    };
+    let started = tokio::time::Instant::now();
+    let peer = proto::InputPeer {
+        r#type: Some(proto::input_peer::Type::User(proto::InputPeerUser {
+            user_id: bot_user_id,
+        })),
+    };
+    let mut session = WaitSession::connect(config, auth_store).await?;
+    let after_id = session
+        .rpc(proto::GetChatHistoryInput {
+            peer_id: Some(peer.clone()),
+            mode: Some(proto::GetChatHistoryMode::HistoryModeLatest as i32),
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .messages
+        .iter()
+        .map(|message| message.id)
+        .max()
+        .unwrap_or(0);
+    // Sent plain, as the owner: the bridge opens a pasted resume line only
+    // from its owner.
+    let random_id = ((rand::random::<u64>() >> 1) as i64).max(1);
+    let sent = session
+        .rpc(proto::SendMessageInput {
+            peer_id: Some(peer.clone()),
+            message: Some(agent.resume_line(&session_id)),
+            random_id: Some(random_id),
+            temporary_send_date: Some(current_epoch_seconds() as i64),
+            parse_markdown: Some(false),
+            ..Default::default()
+        })
+        .await?;
+    let sent_id = sent.updates.iter().find_map(|update| match &update.update {
+        Some(proto::update::Update::NewMessage(new)) => new
+            .message
+            .as_ref()
+            .filter(|message| message.out)
+            .map(|message| message.id),
+        Some(proto::update::Update::UpdateMessageId(update)) if update.random_id == random_id => {
+            Some(update.message_id)
+        }
+        _ => None,
+    });
+
+    let mut plan = message_wait::WaitPlan {
+        after_id,
+        filter: message_wait::SenderFilter::Sender(bot_user_id),
+        started,
+        timeout,
+        settle: Duration::ZERO,
+        poll_interval: Duration::from_secs(2),
+    };
+    let mut source = RealtimeHistorySource {
+        config,
+        auth_store,
+        session: Some(session),
+        peer: peer.clone(),
+        target: message_wait::WaitTarget {
+            chat_id: None,
+            peer_user_id: Some(bot_user_id),
+        },
+    };
+    let answer = loop {
+        let result = message_wait::wait_for_messages(&mut source, &plan).await?;
+        let found = result.messages.into_iter().find(|message| match sent_id {
+            Some(sent_id) => message.reply_to_msg_id == Some(sent_id),
+            None => true,
+        });
+        if let Some(found) = found {
+            break Some(found.message.unwrap_or_default());
+        }
+        if result.timed_out {
+            break None;
+        }
+        plan.after_id = result.cursor;
+    };
+    let Some(answer) = answer else {
+        return Err(CliError {
+            code: "bridge_no_answer",
+            message: format!(
+                "The {} bridge on this machine didn't answer within {}.",
+                agent.product(),
+                args.timeout
+            ),
+            hint: Some("Check it with `inline bridge status`.".to_owned()),
+            examples: Vec::new(),
+        }
+        .into());
+    };
+    let Some(chat_id) = session_open::answered_chat_id(&answer) else {
+        // The bridge answered with why it could not open the session.
+        return Err(CliError {
+            code: "session_not_opened",
+            message: answer,
+            hint: None,
+            examples: Vec::new(),
+        }
+        .into());
+    };
+    let chat_id = Some(chat_id);
+    if json {
+        output::print_json(
+            &SessionsOpenOutput {
+                agent: agent.provider_id(),
+                session_id,
+                chat_id,
+                answer,
+            },
+            json_format,
+        )?;
+    } else {
+        println!("{answer}");
+    }
+    Ok(())
+}
+
 async fn handle_messages_wait(
     args: MessagesWaitArgs,
     config: &Config,
@@ -6115,13 +6472,14 @@ fn edit_message_input(
     peer: proto::InputPeer,
     message_id: i64,
     text: String,
+    parse_markdown: bool,
 ) -> proto::EditMessageInput {
     proto::EditMessageInput {
         message_id,
         peer_id: Some(peer),
         text,
         entities: None,
-        parse_markdown: Some(true),
+        parse_markdown: Some(parse_markdown),
         actions: None,
         ..Default::default()
     }
@@ -6132,6 +6490,7 @@ async fn send_messages_with_attachments(
     realtime: &mut AuthenticatedRealtime,
     peer: &proto::InputPeer,
     caption: Option<String>,
+    parse_markdown: bool,
     reply_to_msg_id: Option<i64>,
     mention_entities: Option<proto::MessageEntities>,
     via: Option<proto::InputMessageVia>,
@@ -6161,7 +6520,7 @@ async fn send_messages_with_attachments(
             peer,
             caption.clone(),
             Some(media),
-            caption.is_some() && parse_markdown_for_entities(&mention_entities),
+            caption.is_some() && parse_markdown,
             reply_to_msg_id,
             mention_entities.clone(),
             via.clone(),
@@ -6621,7 +6980,9 @@ async fn owner_credential_or_login(
     json: bool,
     json_format: output::JsonFormat,
 ) -> Result<inline_client::AuthCredential, Box<dyn std::error::Error>> {
-    if let Some(credential) = owner_session::resolve_owner_credential(auth_store)? {
+    if let Some(credential) =
+        owner_session::resolve_owner_credential(auth_store).map_err(crate::errors::widen)?
+    {
         return Ok(credential);
     }
     // Boxed: two setup paths await this, and an inline login future in each
@@ -6647,7 +7008,8 @@ async fn owner_credential_or_login(
         json_format,
     ))
     .await?;
-    Ok(owner_session::resolve_owner_credential(auth_store)?
+    Ok(owner_session::resolve_owner_credential(auth_store)
+        .map_err(crate::errors::widen)?
         .ok_or_else(CliError::not_authenticated)?)
 }
 
@@ -6673,7 +7035,7 @@ async fn run_agents_setup_command(
         return agents::setup(config, None, resolved, json, json_format).await;
     }
     let owner_auth: Result<_, Box<dyn std::error::Error>> = async {
-        match owner_session::resolve_owner_credential(auth_store)? {
+        match owner_session::resolve_owner_credential(auth_store).map_err(crate::errors::widen)? {
             Some(credential) => Ok(credential),
             None if resolved.non_interactive => Err(CliError::not_authenticated().into()),
             None => {
@@ -6698,7 +7060,8 @@ async fn run_agents_setup_command(
                     json_format,
                 )
                 .await?;
-                owner_session::resolve_owner_credential(auth_store)?
+                owner_session::resolve_owner_credential(auth_store)
+                    .map_err(crate::errors::widen)?
                     .ok_or_else(|| CliError::not_authenticated().into())
             }
         }
@@ -6743,7 +7106,8 @@ async fn perform_auth_logout(
                 let now_seconds = inline_sdk::inline_protocol_estimated_server_unix_seconds();
                 let mut connection =
                     if auth::temporary_authorization_needs_regeneration(&temporary, now_seconds) {
-                        let keys = identity::resolve_inline_protocol_public_ring()?;
+                        let keys = identity::resolve_inline_protocol_public_ring()
+                            .map_err(crate::errors::widen)?;
                         let mut fresh =
                             identity::connect_inline_protocol_fresh(&url, keys, true).await?;
                         fresh.bind_temporary(&permanent).await?;
@@ -6791,7 +7155,8 @@ async fn heal_bridge_after_login(config: &Config, auth_store: &AuthStore, json: 
 fn require_owner_credential(
     auth_store: &AuthStore,
 ) -> Result<inline_client::AuthCredential, Box<dyn std::error::Error>> {
-    owner_session::resolve_owner_credential(auth_store)?
+    owner_session::resolve_owner_credential(auth_store)
+        .map_err(crate::errors::widen)?
         .ok_or_else(|| CliError::not_authenticated().into())
 }
 
@@ -9858,36 +10223,6 @@ mod cli_parsing_tests {
     }
 
     #[test]
-    fn parses_hidden_workspace_picker_probe_without_exposing_endpoint_fields() {
-        let cli = Cli::try_parse_from([
-            "inline",
-            "bridge",
-            "dev",
-            "workspace-picker",
-            "--bot-user-id",
-            "17",
-            "--chat-id",
-            "42",
-            "--folder",
-            "/tmp/project",
-        ])
-        .unwrap();
-        match cli.command {
-            Command::Bridge {
-                command:
-                    BridgeCommand::Dev {
-                        command: BridgeDevCommand::WorkspacePicker(args),
-                    },
-            } => {
-                assert_eq!(args.bot_user_id, 17);
-                assert_eq!(args.chat_id, 42);
-                assert_eq!(args.folder, Some(PathBuf::from("/tmp/project")));
-            }
-            _ => panic!("expected hidden workspace picker development command"),
-        }
-    }
-
-    #[test]
     fn parses_hidden_typing_observer() {
         let cli = Cli::try_parse_from([
             "inline",
@@ -9980,7 +10315,15 @@ mod cli_parsing_tests {
 
     #[test]
     fn parses_all_provider_setup_and_bridge_lifecycle_commands() {
-        for provider in ["codex", "opencode", "claude", "amp"] {
+        for provider in [
+            "codex",
+            "opencode",
+            "claude",
+            "amp",
+            "antigravity",
+            "pi",
+            "grok",
+        ] {
             let cli = Cli::try_parse_from([
                 "inline",
                 "setup",
@@ -10006,6 +10349,18 @@ mod cli_parsing_tests {
                 }
                 | Command::Setup {
                     command: Some(SetupCommand::Amp(args)),
+                    ..
+                }
+                | Command::Setup {
+                    command: Some(SetupCommand::Antigravity(args)),
+                    ..
+                }
+                | Command::Setup {
+                    command: Some(SetupCommand::Pi(args)),
+                    ..
+                }
+                | Command::Setup {
+                    command: Some(SetupCommand::Grok(args)),
                     ..
                 } => args,
                 _ => panic!("expected provider setup command"),
@@ -10378,9 +10733,35 @@ mod cli_parsing_tests {
     #[test]
     fn message_edit_enables_inline_markdown_parsing() {
         let peer = input_peer_from_args(Some(1), None).unwrap();
-        let input = edit_message_input(peer, 2, "updated **Markdown**".to_string());
+        let input = edit_message_input(peer, 2, "updated **Markdown**".to_string(), true);
 
         assert_eq!(input.parse_markdown, Some(true));
+    }
+
+    #[test]
+    fn plain_text_sends_and_edits_without_markdown_parsing() {
+        let cli = Cli::try_parse_from([
+            "inline",
+            "messages",
+            "send",
+            "-c",
+            "1",
+            "--plain-text",
+            "--text",
+            "> Accept: */*",
+        ])
+        .unwrap();
+        let Command::Messages {
+            command: MessagesCommand::Send(args),
+        } = cli.command
+        else {
+            panic!("expected message send")
+        };
+        assert!(args.plain_text);
+
+        let peer = input_peer_from_args(Some(1), None).unwrap();
+        let input = edit_message_input(peer, 2, "> Accept: */*".to_string(), false);
+        assert_eq!(input.parse_markdown, Some(false));
     }
 
     #[test]

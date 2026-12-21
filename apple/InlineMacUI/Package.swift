@@ -18,6 +18,7 @@ let swiftSettings: [SwiftSetting] = [
 
 let package = Package(
   name: "InlineMacUI",
+  defaultLocalization: "en",
 
   platforms: [
     .macOS(.v15),
@@ -28,7 +29,6 @@ let package = Package(
     .library(name: "InlineMacUI", targets: ["InlineMacUI"]),
     .library(name: "InlineMacTabStrip", targets: ["InlineMacTabStrip"]),
     .library(name: "InlineMacHotkeys", targets: ["InlineMacHotkeys"]),
-    .library(name: "InlineMacWindow", targets: ["InlineMacWindow"]),
     .library(name: "MacDevtools", targets: ["MacDevtools"]),
     .library(name: "MacTheme", targets: ["MacTheme"]),
   ],
@@ -39,6 +39,7 @@ let package = Package(
     .package(name: "InlineUI", path: "../InlineUI"),
     .package(name: "InlineContextMenu", path: "../InlineContextMenu"),
     .package(name: "InlineTimeline", path: "../InlineTimeline"),
+    .package(name: "InlineSpeech", path: "../InlineSpeech"),
     // .package(url: "https://github.com/kean/Nuke", from: "12.8.0"),
   ],
 
@@ -68,18 +69,13 @@ let package = Package(
         "InlineMacTabStrip",
         "MacTheme",
         .product(name: "InlineContextMenu", package: "InlineContextMenu"),
+        .product(name: "InlineSpeech", package: "InlineSpeech"),
       ],
       swiftSettings: swiftSettings
     ),
 
     .target(
       name: "InlineMacHotkeys",
-      dependencies: [],
-      swiftSettings: swiftSettings
-    ),
-
-    .target(
-      name: "InlineMacWindow",
       dependencies: [],
       swiftSettings: swiftSettings
     ),

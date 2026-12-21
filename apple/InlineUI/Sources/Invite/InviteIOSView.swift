@@ -119,9 +119,9 @@ private struct InviteIOSNavigationTitle: View {
 
   private var subtitle: String {
     if selectedCount > 0 {
-      return selectedCount == 1 ? "1 selected" : "\(selectedCount) selected"
+      return String(localized: "\(selectedCount) selected")
     }
-    return isSpaceInvite ? (destinationName ?? "to a space") : "to Inline"
+    return isSpaceInvite ? (destinationName ?? String(localized: "to a space")) : String(localized: "to Inline")
   }
 }
 
@@ -634,7 +634,7 @@ private struct InviteIOSDestinationSection: View {
   }
 
   private var destinationTitle: String {
-    model.destinationName ?? "Inline"
+    model.destinationName ?? String(localized: "Inline")
   }
 
   private var destinationSymbol: String {
@@ -669,7 +669,7 @@ private struct InviteIOSDestinationPicker: View {
     List {
       Section {
         InviteIOSDestinationOption(
-          title: "Inline",
+          title: String(localized: "Inline"),
           subtitle: "Start a direct chat",
           systemImage: "message",
           isSelected: model.destination == .inline

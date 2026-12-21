@@ -124,7 +124,7 @@ private enum SharedDataBridgeError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .containerUnavailable:
-      "The Inline app-group container is unavailable."
+      String(localized: "The Inline app-group container is unavailable.")
     }
   }
 }

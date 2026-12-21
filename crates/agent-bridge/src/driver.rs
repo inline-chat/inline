@@ -651,6 +651,9 @@ pub struct ApprovalRequest {
     pub command: Option<String>,
     /// Optional local directory associated with the operation.
     pub cwd: Option<PathBuf>,
+    /// Absolute local files a file-change approval would touch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PathBuf>,
     /// Decisions accepted by the provider for this request.
     pub options: Vec<ApprovalOption>,
 }
@@ -2147,6 +2150,7 @@ mod tests {
             summary: "Run tests?".to_string(),
             command: Some("cargo test".to_string()),
             cwd: None,
+            paths: Vec::new(),
             options: vec![ApprovalOption::ApproveOnce, ApprovalOption::Reject],
         })));
         sender.send(Ok(AgentEvent::TurnCompleted {

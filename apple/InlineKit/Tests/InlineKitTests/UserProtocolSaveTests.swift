@@ -142,4 +142,115 @@ struct UserProtocolSaveTests {
       #expect(saved.timeZone == "Asia/Tehran")
     }
   }
+
+  private func sidecarUser(id: Int64, firstName: String = "Sender") -> InlineProtocol.User {
+    .with {
+      $0.id = id
+      $0.firstName = firstName
+      $0.username = "sender\(id)"
+      $0.min = true
+      $0.bot = true
+      $0.status = .with {
+        $0.online = .online
+        $0.lastOnline = .with { $0.date = 1_700_000_000 }
+      }
+      $0.profilePhoto = .with {
+        $0.photoID = 9
+        $0.strippedThumb = Data([1, 2, 3])
+        $0.cdnURL = "https://cdn.inline.chat/p.jpg"
+        $0.fileUniqueID = "unique-\(id)"
+      }
+    }
+  }
+
+  @Test("an unchanged min user from a sync page writes nothing and keeps every merged field")
+  func unchangedMinUserIsNotRewritten() throws {
+    let dbQueue = try makeInMemoryDB()
+
+    try dbQueue.write { db in
+      var full = sidecarUser(id: 200)
+      full.min = false
+      full.email = "sender@example.com"
+      full.timeZone = "Europe/Berlin"
+      _ = try User.save(db, user: full)
+      // Fields only the client sets, which a min user never carries.
+      try User.filter(id: 200).updateAll(db, User.Columns.profileLocalPath.set(to: "avatar-200.jpg"))
+      let before = try #require(try User.fetchOne(db, id: 200))
+
+      let changes = db.totalChangesCount
+      let returned = try User.save(db, user: sidecarUser(id: 200))
+      #expect(db.totalChangesCount == changes)
+
+      let after = try #require(try User.fetchOne(db, id: 200))
+      #expect(after == before)
+      #expect(returned == before)
+      #expect(after.email == "sender@example.com")
+      #expect(after.timeZone == "Europe/Berlin")
+      #expect(after.bot)
+      #expect(after.profilePhotoId == 9)
+      #expect(after.profileLocalPath == "avatar-200.jpg")
+    }
+  }
+
+  @Test("a changed min user updates only the columns that changed")
+  func changedMinUserUpdatesOnlyChangedColumns() throws {
+    let dbQueue = try makeInMemoryDB()
+
+    try dbQueue.write { db in
+      _ = try User.save(db, user: sidecarUser(id: 201))
+
+      var statements: [String] = []
+      db.trace { event in
+        if case let .statement(statement) = event { statements.append(statement.sql) }
+      }
+      _ = try User.save(db, user: sidecarUser(id: 201, firstName: "Renamed"))
+      db.trace(options: [], nil)
+
+      let updates = statements.filter { $0.hasPrefix("UPDATE \"user\"") }
+      #expect(updates.count == 1)
+      #expect(updates.first?.contains("\"firstName\"") == true)
+      #expect(updates.first?.contains("\"profilePhotoId\"") == false)
+      #expect(updates.first?.contains("\"online\"") == false)
+
+      let saved = try #require(try User.fetchOne(db, id: 201))
+      #expect(saved.firstName == "Renamed")
+      #expect(saved.profilePhotoId == 9)
+      #expect(saved.bot)
+      #expect(saved.online == true)
+    }
+  }
+
+  @Test("a user seen for the first time is inserted")
+  func missingUserIsInserted() throws {
+    let dbQueue = try makeInMemoryDB()
+
+    try dbQueue.write { db in
+      _ = try User.save(db, user: sidecarUser(id: 202))
+      let saved = try #require(try User.fetchOne(db, id: 202))
+      #expect(saved.firstName == "Sender")
+      #expect(saved.profilePhotoId == 9)
+      #expect(saved.date != nil)
+    }
+  }
+
+  @Test("an unchanged focus status writes nothing")
+  func unchangedFocusIsNotRewritten() throws {
+    let dbQueue = try makeInMemoryDB()
+
+    try dbQueue.write { db in
+      var user = sidecarUser(id: 203)
+      user.status.focus = .with {
+        $0.focused = true
+        $0.updatedAt = 1_700_000_100
+      }
+      _ = try User.save(db, user: user)
+      let changes = db.totalChangesCount
+      _ = try User.save(db, user: user)
+      #expect(db.totalChangesCount == changes)
+
+      user.status.focus.focused = false
+      _ = try User.save(db, user: user)
+      #expect(try UserFocus.fetchOne(db, key: 203)?.focused == false)
+    }
+  }
 }

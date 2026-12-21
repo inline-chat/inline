@@ -679,11 +679,16 @@ function findEmails(text: string, matches: Match[]): void {
   }
 }
 
+const punctuationOnly = /^[\p{P}\p{S}\s]+$/u
+
 function findEmphasis(text: string, depth: number, references: MarkdownReference[], inlineCodes: MarkdownInlineCode[], emphasis: MarkdownEmphasis[], inlineRanges?: EntityRange[], characterReferences: MarkdownCharacterReference[] = []): Match[] {
   const matches: Match[] = []
   let end = -1
   for (const span of emphasis) {
     if (span.start < end) continue // Children are handled by the nested projection.
+    // Chat text is often pasted output (`Accept: */*`). CommonMark would italicize
+    // a lone `/` there; keep emphasis around only punctuation literal instead.
+    if (punctuationOnly.test(text.slice(span.contentStart, span.contentEnd))) continue
     const parsed = parseNestedContent(text.slice(span.contentStart, span.contentEnd), depth, {
       references: relativeReferences(references, span.contentStart, span.contentEnd),
       inlineCodes: relativeInlineCodes(inlineCodes, span.contentStart, span.contentEnd),

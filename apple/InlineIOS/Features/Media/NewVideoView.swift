@@ -101,6 +101,79 @@ private final class InlineAnimatedVideoPlayerView: UIView {
   }
 }
 
+/// Holds the layer of a video playing silently in the chat, fitted to its bounds.
+private final class InlineVideoLayerView: UIView {
+  private var videoLayer: CALayer?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    isUserInteractionEnabled = false
+    alpha = 0
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  /// The view stays transparent until the caller shows it, on the video's first frame.
+  func setVideoLayer(_ videoLayer: CALayer?) {
+    self.videoLayer?.removeFromSuperlayer()
+    self.videoLayer = videoLayer
+    layer.removeAllAnimations()
+    alpha = 0
+    guard let videoLayer else { return }
+    layer.addSublayer(videoLayer)
+    fitVideoLayer()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    fitVideoLayer()
+  }
+
+  private func fitVideoLayer() {
+    guard let videoLayer, videoLayer.frame != bounds else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    videoLayer.frame = bounds
+    CATransaction.commit()
+  }
+}
+
+/// How much of a video was played, along the bottom of its picture.
+private final class VideoPlaybackProgressLine: UIView {
+  static let height: CGFloat = 3
+  private let fill = UIView()
+
+  var fraction: Double = 0 {
+    didSet { if fraction != oldValue { setNeedsLayout() } }
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    isUserInteractionEnabled = false
+    isHidden = true
+    backgroundColor = UIColor.black.withAlphaComponent(0.4)
+    fill.backgroundColor = .white
+    addSubview(fill)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let width = bounds.width * fraction
+    let isRightToLeft = effectiveUserInterfaceLayoutDirection == .rightToLeft
+    fill.frame = CGRect(x: isRightToLeft ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
+  }
+}
+
 final class NewVideoView: UIView {
   // MARK: - Properties
 
@@ -178,7 +251,7 @@ final class NewVideoView: UIView {
   private var activeTransfer: ActiveTransfer?
   private var isDownloading = false
   private var isPresentingViewer = false
-  private var pendingViewerURL: URL?
+  private var pendingViewerItem: MediaGalleryItem?
   private var downloadProgress: Double = 0
   private var resolvedVideoLocalPath: String?
 
@@ -203,6 +276,12 @@ final class NewVideoView: UIView {
   }()
 
   private let animatedPlayerView = InlineAnimatedVideoPlayerView()
+  private let inlinePlayerView = InlineVideoLayerView()
+  private let progressLine = VideoPlaybackProgressLine()
+  /// The video playing silently here, chosen by `InlineVideoPlayback`.
+  private var inlinePlayer: InlineVideoPlayer?
+  private var inlineRemainingTime: Double?
+  private var playbackPositionCancellable: AnyCancellable?
 
   private let tinyThumbnailBackgroundView: InlineTinyThumbnailBackgroundView = {
     let view = InlineTinyThumbnailBackgroundView()
@@ -249,13 +328,13 @@ final class NewVideoView: UIView {
     button.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
     button.tintColor = .white
     button.isHidden = true
-    button.accessibilityLabel = "Cancel transfer"
+    button.accessibilityLabel = String(localized: "Cancel transfer")
     return button
   }()
 
   private let durationBadge: PillLabel = {
     let label = PillLabel()
-    label.font = .systemFont(ofSize: 10, weight: .semibold)
+    label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
     label.textColor = .white
     label.backgroundColor = UIColor.black.withAlphaComponent(0.55)
     label.layer.masksToBounds = true
@@ -294,6 +373,10 @@ final class NewVideoView: UIView {
     super.init(frame: .zero)
 
     setupViews()
+    playbackPositionCancellable = MediaPlaybackPositionStore.shared.changes.sink { [weak self] key in
+      guard let self, key == playbackKey else { return }
+      updateProgressLine()
+    }
   }
 
   @available(*, unavailable)
@@ -330,6 +413,20 @@ final class NewVideoView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     updateAnimatedPlayback()
+    if window == nil {
+      // Unregistering stops the video without telling this view, which is no longer a host.
+      InlineVideoPlayback.shared.unregister(self)
+      inlineVideoDidStop()
+    } else {
+      InlineVideoPlayback.shared.register(self)
+    }
+  }
+
+  /// UIKit dims the tint behind a sheet or an alert and restores it after, which is the only word
+  /// a row gets of something covering the chat.
+  override func tintColorDidChange() {
+    super.tintColorDidChange()
+    if window != nil { InlineVideoPlayback.shared.setNeedsUpdate() }
   }
 
   private func requestAutoDownloadIfNeeded() {
@@ -339,9 +436,15 @@ final class NewVideoView: UIView {
     guard !FileDownloader.shared.isVideoDownloadActive(videoId: videoInfo.id) else { return }
 
     let sizeBytes = videoInfo.video.size.map(Int64.init)
-    guard AutoDownloadPolicy.shouldDownload(kind: .media, sizeBytes: sizeBytes) else { return }
+    guard AutoDownloadPolicy.shouldDownload(kind: .media, sizeBytes: sizeBytes) else {
+      // Too large to download by itself: its start on disk lets a tap play at once.
+      if AutoDownloadPolicy.shouldPreloadVideoStart(sizeBytes: sizeBytes) {
+        FileDownloader.shared.preloadVideoStart(videoInfo, for: fullMessage.message)
+      }
+      return
+    }
 
-    startDownloadIfNeeded(priority: .visible)
+    startDownload()
   }
 
   // MARK: - Setup
@@ -438,6 +541,8 @@ final class NewVideoView: UIView {
     addSubview(tinyThumbnailBackgroundView)
     addSubview(thumbnailView)
     addSubview(animatedPlayerView)
+    addSubview(inlinePlayerView)
+    addSubview(progressLine)
     addSubview(highlightOverlay)
     addSubview(overlayBackground)
     overlayBackground.addSubview(overlayIconView)
@@ -448,11 +553,15 @@ final class NewVideoView: UIView {
     bleedLeadingConstraints = [
       tinyThumbnailBackgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
       animatedPlayerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      inlinePlayerView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      progressLine.leadingAnchor.constraint(equalTo: leadingAnchor),
       highlightOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
     ]
     bleedTrailingConstraints = [
       tinyThumbnailBackgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
       animatedPlayerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      inlinePlayerView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      progressLine.trailingAnchor.constraint(equalTo: trailingAnchor),
       highlightOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
     ]
     NSLayoutConstraint.activate(bleedLeadingConstraints + bleedTrailingConstraints + [
@@ -461,6 +570,12 @@ final class NewVideoView: UIView {
 
       animatedPlayerView.topAnchor.constraint(equalTo: topAnchor),
       animatedPlayerView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+      inlinePlayerView.topAnchor.constraint(equalTo: topAnchor),
+      inlinePlayerView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+      progressLine.bottomAnchor.constraint(equalTo: bottomAnchor),
+      progressLine.heightAnchor.constraint(equalToConstant: VideoPlaybackProgressLine.height),
 
       overlayBackground.centerXAnchor.constraint(equalTo: centerXAnchor),
       overlayBackground.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -557,6 +672,8 @@ final class NewVideoView: UIView {
     } else if let localPath = fullMessage.videoInfo?.video.localPath {
       resolvedVideoLocalPath = localPath
     }
+    // Stops a video playing here that is no longer this message's.
+    if window != nil { InlineVideoPlayback.shared.register(self) }
     updateMask()
     updateTinyThumbnailBackground()
     syncUploadProgressBinding()
@@ -578,6 +695,7 @@ final class NewVideoView: UIView {
     updateDurationLabel()
     updateOverlay()
     updateAnimatedPlayback()
+    if superview != nil, prev.videoInfo?.id != fullMessage.videoInfo?.id { requestAutoDownloadIfNeeded() }
   }
 
   // MARK: - Thumbnail Loading
@@ -642,7 +760,7 @@ final class NewVideoView: UIView {
       } else {
         activeTransfer = nil
       }
-    } else if downloading {
+    } else if downloading, !showsInlineVideo {
       let progress = currentDownloadProgressSnapshot()
       downloadProgressSnapshot = progress
       downloadProgress = progress?.progress ?? 0
@@ -659,15 +777,32 @@ final class NewVideoView: UIView {
         bindProgressIfNeeded(videoId: videoId)
       }
     } else {
-      overlayIconView.image = Self.overlaySymbolImage(named: isVideoDownloaded ? "play.fill" : "arrow.down")
       overlayIconView.isHidden = false
       transferProgressView.isHidden = true
       cancelTransferButton.isHidden = true
       activeTransfer = nil
     }
 
-    overlayBackground.isHidden = shouldHideAnimatedOverlay
+    // Once it plays, also while it downloads, nothing is left to wait for.
+    overlayBackground.isHidden = shouldHideAnimatedOverlay || (showsInlineVideo && !isUploading)
     updateAnimatedPlayback()
+    updateProgressLine()
+  }
+
+  private var playbackKey: MediaPlaybackKey? {
+    fullMessage.videoInfo.flatMap { MediaPlaybackKey(video: $0, in: fullMessage.message) }
+  }
+
+  /// Shows how far a video was watched, while it is not playing here.
+  private func updateProgressLine() {
+    guard !showsInlineVideo, !isPendingUpload(),
+          let position = playbackKey.flatMap({ MediaPlaybackPositionStore.shared.position(for: $0) })
+    else {
+      progressLine.isHidden = true
+      return
+    }
+    progressLine.fraction = position.fraction
+    progressLine.isHidden = false
   }
 
   private func updateDurationLabel() {
@@ -683,15 +818,21 @@ final class NewVideoView: UIView {
       if let uploadProgressSnapshot {
         switch uploadProgressSnapshot.stage {
         case .processing:
-          durationBadge.text = "Processing"
+          durationBadge.text = String(localized: "Processing")
         case .uploading, .completed:
           durationBadge.text = uploadProgressLabel(uploadProgressSnapshot)
         case .failed:
           durationBadge.text = uploadProgressSnapshot.pendingRetryDescription
         }
       } else {
-        durationBadge.text = "Processing"
+        durationBadge.text = String(localized: "Processing")
       }
+      return
+    }
+
+    if showsInlineVideo, let inlineRemainingTime {
+      durationBadge.isHidden = false
+      durationBadge.text = formatDuration(seconds: Int(inlineRemainingTime.rounded(.up)))
       return
     }
 
@@ -736,7 +877,7 @@ final class NewVideoView: UIView {
       return "\(percent)%"
     }
 
-    return "Uploading"
+    return String(localized: "Uploading")
   }
 
   private func downloadProgressLabel(_ progress: DownloadProgress) -> String {
@@ -750,7 +891,7 @@ final class NewVideoView: UIView {
       return "\(percent)%"
     }
 
-    return "Downloading"
+    return String(localized: "Downloading")
   }
 
   private func formatTransferBytes(_ bytes: Int64) -> String {
@@ -799,34 +940,34 @@ final class NewVideoView: UIView {
       return
     }
 
-    if let local = videoLocalUrl(), FileManager.default.fileExists(atPath: local.path) {
-      presentViewer(url: local)
+    guard let item = MediaGalleryItem(message: fullMessage.message, photo: nil, video: fullMessage.videoInfo) else {
       return
     }
-
-    startDownloadIfNeeded()
+    presentViewer(item)
   }
 
-  private func presentViewer(url: URL) {
+  private func presentViewer(_ item: MediaGalleryItem) {
     guard let viewController = findViewController() else { return }
     guard !isPresentingViewer else { return }
     if viewController.presentedViewController != nil || viewController.isBeingPresented || viewController.isBeingDismissed {
-      pendingViewerURL = url
+      pendingViewerItem = item
       return
     }
 
     let controller = MediaGalleryViewController(
-      videoURL: url,
-      sourceView: thumbnailView,
-      sourceImage: snapshotThumbnail()
+      source: StaticMediaGallerySource(items: [item]),
+      initialItemID: item.id,
+      sourceImage: snapshotThumbnail(),
+      actions: .init(canDelete: { _ in false }),
+      sourceViewProvider: { [weak self] _ in self?.thumbnailView }
     )
     controller.onDismiss = { [weak self] in
       guard let self else { return }
       self.isPresentingViewer = false
-      if let pending = self.pendingViewerURL {
-        self.pendingViewerURL = nil
+      if let pending = self.pendingViewerItem {
+        self.pendingViewerItem = nil
         DispatchQueue.main.async { [weak self] in
-          self?.presentViewer(url: pending)
+          self?.presentViewer(pending)
         }
       }
     }
@@ -846,8 +987,8 @@ final class NewVideoView: UIView {
     return nil
   }
 
-  /// A tap downloads at user priority; automatic downloads pass `.visible`.
-  private func startDownloadIfNeeded(priority: NativeDownloadPriority = .userInitiated) {
+  /// The automatic download. A tap plays the video in the gallery, which downloads it meanwhile.
+  private func startDownload() {
     guard let videoInfo = fullMessage.videoInfo else { return }
     guard videoInfo.video.cdnUrl != nil else { return }
 
@@ -868,12 +1009,15 @@ final class NewVideoView: UIView {
     transferProgressView.setProgress(downloadProgress)
     updateDurationLabel()
     updateOverlay()
-    FileDownloader.shared.downloadVideo(video: videoInfo, for: fullMessage.message, priority: priority) { [weak self] result in
+    FileDownloader.shared.downloadVideo(video: videoInfo, for: fullMessage.message, priority: .visible) { [weak self] result in
       DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
+        // The view may show another message by now.
+        guard let self, self.fullMessage.videoInfo?.id == videoInfo.id else { return }
         switch result {
         case let .success(localURL):
           self.resolvedVideoLocalPath = localURL.lastPathComponent
+          // One too large to play by itself can play now.
+          if self.window != nil { InlineVideoPlayback.shared.register(self) }
         case .failure:
           self.clearDownloadProgressBinding(resetState: true)
           self.updateDurationLabel()
@@ -902,7 +1046,15 @@ final class NewVideoView: UIView {
 
     downloadProgressCancellable = FileDownloader.shared.videoProgressPublisher(videoId: videoId)
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] progress in
+      .sink { [weak self] _ in
+        // A download that only a player was waiting on stops with it and reports no failure.
+        guard let self, self.fullMessage.videoInfo?.id == videoId,
+              !FileDownloader.shared.isVideoDownloadActive(videoId: videoId)
+        else { return }
+        self.clearDownloadProgressBinding(resetState: true)
+        self.updateDurationLabel()
+        self.updateOverlay()
+      } receiveValue: { [weak self] progress in
         guard let self else { return }
         guard self.fullMessage.videoInfo?.id == videoId, progress.id == "video_\(videoId)" else { return }
 
@@ -936,6 +1088,7 @@ final class NewVideoView: UIView {
     switch activeTransfer {
     case let .downloading(videoId):
       FileDownloader.shared.cancelVideoDownload(videoId: videoId)
+      InlineVideoPlayback.shared.skip(self)
       guard !FileDownloader.shared.isVideoDownloadActive(videoId: videoId) else { return }
       clearDownloadProgressBinding(resetState: true)
       transferProgressView.setProgress(0)
@@ -1065,12 +1218,103 @@ final class NewVideoView: UIView {
 
   // MARK: - Snapshot
 
+  /// The picture as it looks now, which the gallery opens from.
   private func snapshotThumbnail() -> UIImage? {
     guard thumbnailView.bounds.width > 0, thumbnailView.bounds.height > 0 else { return nil }
+    if showsInlineVideo, let frame = snapshotInlineVideo() { return frame }
     let renderer = UIGraphicsImageRenderer(bounds: thumbnailView.bounds)
     return renderer.image { context in
       thumbnailView.layer.render(in: context.cgContext)
     }
+  }
+
+  /// A video layer draws only through the view hierarchy, not through `render(in:)`.
+  private func snapshotInlineVideo() -> UIImage? {
+    let bounds = inlinePlayerView.bounds
+    guard bounds.width > 0, bounds.height > 0 else { return nil }
+    var didDraw = false
+    let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+      didDraw = inlinePlayerView.drawHierarchy(in: bounds, afterScreenUpdates: false)
+    }
+    return didDraw ? image : nil
+  }
+}
+
+// MARK: - Silent playback
+
+extension NewVideoView: InlineVideoHost {
+  var inlineVideoItem: InlineVideoItem? {
+    guard !isPendingUpload(), var videoInfo = fullMessage.videoInfo else { return nil }
+    // A download can report the file before the message does.
+    if videoInfo.video.localPath == nil { videoInfo.video.localPath = resolvedVideoLocalPath }
+    return InlineVideoItem(video: videoInfo, message: fullMessage.message)
+  }
+
+  func inlineVideoVisibility() -> InlineVideoVisibility? {
+    guard let window, window.windowScene?.activationState == .foregroundActive, !bounds.isEmpty,
+          let list = enclosingMediaGalleryPresenter(), !isCovered
+    else { return nil }
+    // Window coordinates, because the chat list may be flipped upside down.
+    var viewport = list.convert(list.mediaViewport, to: nil).intersection(window.bounds)
+    var isInsideList = true
+    var ancestor: UIView? = self
+    while let view = ancestor {
+      guard !view.isHidden, view.alpha > 0.01 else { return nil }
+      if view === list { isInsideList = false }
+      // An album can scroll sideways inside its row.
+      if isInsideList, let scrollView = view as? UIScrollView {
+        viewport = viewport.intersection(scrollView.convert(scrollView.bounds, to: nil))
+      }
+      ancestor = view.superview
+    }
+    guard !viewport.isNull, !viewport.isEmpty else { return nil }
+    return InlineVideoVisibility(picture: convert(bounds, to: nil), viewport: viewport)
+  }
+
+  func inlineVideoDidStart(_ player: InlineVideoPlayer) {
+    inlinePlayer = player
+    inlineRemainingTime = nil
+    inlinePlayerView.setVideoLayer(player.layer)
+    player.onRemainingTime = { [weak self] seconds in
+      self?.inlineRemainingTime = seconds
+      self?.updateDurationLabel()
+    }
+    player.onFirstFrame = { [weak self, weak player] in
+      guard let self, let player, inlinePlayer === player else { return }
+      UIView.animate(withDuration: 0.15, delay: 0, options: [.allowUserInteraction]) {
+        self.inlinePlayerView.alpha = 1
+      }
+      updateOverlay()
+      updateDurationLabel()
+    }
+  }
+
+  func inlineVideoDidStop() {
+    guard inlinePlayer != nil else { return }
+    inlinePlayer = nil
+    inlineRemainingTime = nil
+    inlinePlayerView.setVideoLayer(nil)
+    updateOverlay()
+    updateDurationLabel()
+  }
+
+  /// The video is on screen here, not only loading.
+  private var showsInlineVideo: Bool {
+    inlinePlayer?.hasFirstFrame == true
+  }
+
+  /// Something is presented over the chat. A search field presents itself too, but covers nothing.
+  private var isCovered: Bool {
+    var controller = findViewController()
+    while let current = controller {
+      if let presented = current.presentedViewController, !presented.isBeingDismissed,
+         !(presented is UISearchController)
+      {
+        return true
+      }
+      controller = current.parent
+    }
+    return false
   }
 }
 

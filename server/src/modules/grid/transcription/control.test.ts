@@ -229,7 +229,7 @@ describe("Grid transcription control and worker authorization", () => {
     expect((await f.segment()).state).toBe("finalized")
   })
 
-  test("cloud owner takeover stops admitted capture without requiring a media generation change", async () => {
+  test("a device takeover drops only the old device's speech and keeps the room transcribing", async () => {
     const f = await fixture("cloud-capture-takeover")
     providerSpy!.mockReturnValue({
       serverUrl: "wss://local.test",
@@ -254,22 +254,23 @@ describe("Grid transcription control and worker authorization", () => {
     const room = joined.grids[0]!.rooms.find((value) => value.id === f.roomId)!
     expect(room.connection!.generation).toBe(generation)
     const [run] = await db.select().from(gridTranscriptionRuns).where(eq(gridTranscriptionRuns.id, claim.runId))
-    expect(run).toMatchObject({ state: "stopping", interruptionReason: "authority_lost" })
+    expect(run).toMatchObject({ state: "active", interruptionReason: null })
     const [segment] = await db.select().from(gridTranscriptionSegments).where(eq(gridTranscriptionSegments.id, segmentId))
     expect(segment!.state).toBe("discarded")
     expect((await api("admit", { ...admission, sourceTurnKey: "late-old-turn" }, claim.runToken)).status).toBe(409)
     const [presence] = await db.select().from(gridPresence).where(eq(gridPresence.userId, f.users[1].id))
     expect(presence!.mediaMembershipId).not.toBe(oldSpeaker.membershipId)
     const identity = livekit.gridParticipantIdentity(f.users[1].id, presence!.mediaMembershipId)
-    expect((await api("admit", { ...admission, participantIdentity: identity, sourceTurnKey: "new-turn" }, claim.runToken)).status).toBe(409)
     const final = await api("final", { segmentId, text: "Must not survive ownership replacement" }, claim.runToken)
     expect(final.status).toBe(200)
     expect(await final.json()).toEqual({ messageId: null })
     expect(await transcriptSpeech(run!.transcriptChatId)).toHaveLength(0)
-    expect((await (await api("renew", {}, claim.runToken)).json()) as object).toMatchObject({
-      state: "stopping",
-      allowFinalFlush: false,
-    })
+    expect((await (await api("renew", {}, claim.runToken)).json()) as object).toMatchObject({ state: "active" })
+    const newTurn = await api("admit", { ...admission, participantIdentity: identity, sourceTurnKey: "new-turn" }, claim.runToken)
+    expect(newTurn.status).toBe(200)
+    const { segmentId: newSegmentId } = (await newTurn.json()) as { segmentId: string }
+    const newFinal = await api("final", { segmentId: newSegmentId, text: "From the new device" }, claim.runToken)
+    expect(((await newFinal.json()) as { messageId: number | null }).messageId).not.toBeNull()
   })
 
   test("matching session cleanup discards its membership and preserves an earlier ordinary Leave final", async () => {

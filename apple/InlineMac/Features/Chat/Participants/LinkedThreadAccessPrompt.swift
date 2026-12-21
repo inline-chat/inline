@@ -110,11 +110,11 @@ struct ChatToolbarLinkAccessPromptPresentation: ViewModifier {
 
       toolbarState.dismissPresentation()
       guard !added.isEmpty else {
-        ToastCenter.shared.showError("Couldn't add them to \(gap.chatTitle)")
+        ToastCenter.shared.showError(String(localized: "Couldn't add them to \(gap.chatTitle)"))
         return
       }
       let who = added.count == 1 ? (added[0].user.firstName ?? added[0].user.displayName) : "\(added.count) people"
-      ToastCenter.shared.showSuccess("Added \(who) to \(gap.chatTitle)")
+      ToastCenter.shared.showSuccess(String(localized: "Added \(who) to \(gap.chatTitle)"))
     }
   }
 }

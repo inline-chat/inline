@@ -10,6 +10,7 @@ import type {
   ButtonModel,
   ForwardHeaderModel,
   FormSubmissionValue,
+  PersonPhoto,
   SafeLinkOptions,
   ServiceLink,
   TextRenderOptions,
@@ -75,7 +76,7 @@ export type ContentHandlers = MessageTextHandlers & {
   readonly onCopyText?: (text: string) => void
 }
 
-export type PersonPresentation = { readonly name: string; readonly seed?: string; readonly photoUrl?: string }
+export type PersonPresentation = { readonly name: string; readonly seed?: string } & PersonPhoto
 
 /** Names come from the caller, so the content views stay free of app state. */
 export type ContentNames = {
@@ -125,20 +126,39 @@ export type ContentEnv = {
 
 export type ContentEnvInput = Partial<ContentEnv>
 
+/**
+ * Which URLs already showed, per media layer: a pane that is built again over
+ * the same layer (back from Settings or Chat Info) knows what it had on
+ * screen, and the list goes with the session's layer.
+ */
+const loadedBySources = new WeakMap<MediaSources, LoadedMedia>()
+
+const loadedOf = (sources: MediaSources): LoadedMedia => {
+  let loaded = loadedBySources.get(sources)
+  if (!loaded) {
+    loaded = new LoadedMedia()
+    loadedBySources.set(sources, loaded)
+  }
+  return loaded
+}
+
 /** An environment with defaults: the CDN sources stand-in, fresh shared controllers, no handlers. */
-export const createContentEnv = (input: ContentEnvInput = {}): ContentEnv => ({
-  sources: input.sources ?? cdnMediaSources(),
-  previews: input.previews ?? new PreviewUrls(),
-  loaded: input.loaded ?? new LoadedMedia(),
-  playback: input.playback ?? new PlaybackGroup(),
-  gif: input.gif ?? new GifPlaybackController(),
-  handlers: input.handlers ?? {},
-  names: input.names ?? {},
-  me: input.me,
-  canUse: input.canUse,
-  layout: input.layout ?? {},
-  text: input.text,
-  links: input.links,
-  now: input.now,
-  debug: input.debug,
-})
+export const createContentEnv = (input: ContentEnvInput = {}): ContentEnv => {
+  const sources = input.sources ?? cdnMediaSources()
+  return {
+    sources,
+    previews: input.previews ?? new PreviewUrls(),
+    loaded: input.loaded ?? loadedOf(sources),
+    playback: input.playback ?? new PlaybackGroup(),
+    gif: input.gif ?? new GifPlaybackController(),
+    handlers: input.handlers ?? {},
+    names: input.names ?? {},
+    me: input.me,
+    canUse: input.canUse,
+    layout: input.layout ?? {},
+    text: input.text,
+    links: input.links,
+    now: input.now,
+    debug: input.debug,
+  }
+}

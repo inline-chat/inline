@@ -53,7 +53,7 @@ final class RichBlockAlbumNodeView: RichBlockRenderableView {
     clipsToBounds = true
     addSubview(scrollView)
     setAccessibilityRole(.group)
-    setAccessibilityLabel("Image album")
+    setAccessibilityLabel(String(localized: "Image album"))
   }
 
   @available(*, unavailable)

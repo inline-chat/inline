@@ -258,8 +258,8 @@ public struct MemojiPicker: View {
     switch model.phase {
     case .loading:
       ProgressState(
-        title: "Loading saved Memoji…",
-        detail: "The system avatar library is preparing your Memoji."
+        title: String(localized: "Loading saved Memoji…"),
+        detail: String(localized: "The system avatar library is preparing your Memoji.")
       )
     case let .failed(message):
       ContentUnavailableView(
@@ -360,8 +360,8 @@ public struct MemojiPicker: View {
   private var poseContent: some View {
     if model.isLoadingPoses {
       ProgressState(
-        title: "Rendering Apple Memoji poses…",
-        detail: "Each pose is generated on this Mac."
+        title: String(localized: "Rendering Apple Memoji poses…"),
+        detail: String(localized: "Each pose is generated on this Mac.")
       )
     } else if let error = model.poseError {
       ContentUnavailableView(
@@ -413,8 +413,8 @@ public struct MemojiPicker: View {
   private var styleContent: some View {
     if model.isLoadingStyles {
       ProgressState(
-        title: "Preparing backgrounds…",
-        detail: "Rendering previews for the selected avatar."
+        title: String(localized: "Preparing backgrounds…"),
+        detail: String(localized: "Rendering previews for the selected avatar.")
       )
     } else if source == .memoji, model.selectedPose == nil {
       ContentUnavailableView(
@@ -508,21 +508,21 @@ public struct MemojiPicker: View {
   private var footerText: String {
     if source == .emoji {
       return section == .style
-        ? "Choose a background."
-        : "Choose an emoji, then adjust the crop preview."
+        ? String(localized: "Choose a background.")
+        : String(localized: "Choose an emoji, then adjust the crop preview.")
     }
 
     switch section {
     case .subject:
       return model.memoji.isEmpty
-        ? "Choose a Memoji to begin."
-        : "\(model.memoji.count) characters available."
+        ? String(localized: "Choose a Memoji to begin.")
+        : String(localized: "\(model.memoji.count) characters available.")
     case .pose:
       return model.poses.isEmpty
-        ? "Choose a Memoji to see its poses."
-        : "\(model.poses.count) poses available."
+        ? String(localized: "Choose a Memoji to see its poses.")
+        : String(localized: "\(model.poses.count) poses available.")
     case .style:
-      return "Choose a background."
+      return String(localized: "Choose a background.")
     }
   }
 }
@@ -543,9 +543,9 @@ private enum MemojiPickerSection: Hashable, Identifiable {
 
   func title(for source: MemojiPickerSource) -> String {
     switch self {
-    case .subject: source == .memoji ? "Memoji" : "Emoji"
-    case .pose: "Pose"
-    case .style: "Style"
+    case .subject: source == .memoji ? String(localized: "Memoji") : String(localized: "Emoji")
+    case .pose: String(localized: "Pose")
+    case .style: String(localized: "Style")
     }
   }
 

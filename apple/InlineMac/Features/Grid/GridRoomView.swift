@@ -71,10 +71,9 @@ struct GridContent: View {
   let didFailLoading: Bool
   let localRoomID: Int64?
   let roomIdentity: (Int64) -> Int64
-  let isJoiningDisabled: Bool
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let connectionState: GridMediaConnectionStatus
+  let isConnecting: Bool
   let onCreate: () -> Void
   let onRetry: () -> Void
   let onJoin: (Int64) -> Void
@@ -88,35 +87,34 @@ struct GridContent: View {
 
   /// Your face is one view across rooms, so switching flies it over.
   @Namespace private var faces
+  @State private var travel = GridFaceTravel()
 
   var body: some View {
     ScrollView {
       if let grid {
-        GridGlassGroup(spacing: 12) {
-          GridRoomFlowLayout(spacing: 12, lineSpacing: 12) {
-            ForEach(grid.rooms.map { (roomIdentity($0.id), $0) }, id: \.0) { item in
-              let room = item.1
-              GridRoomCard(
-                room: room,
-                isCurrent: localRoomID == room.id || room.isLocalPlaceholder,
-                isJoiningDisabled: isJoiningDisabled,
-                faces: faces,
-                audioLevel: audioLevel,
-                isScreenSharing: isScreenSharing,
-                connectionState: connectionState,
-                onJoin: { onJoin(room.id) },
-                onLeave: onLeave,
-                onToggleMicrophone: onToggleMicrophone,
-                onOpenScreenShare: onOpenScreenShare,
-                onStopScreenShare: onStopScreenShare,
-                onSetTitle: { onSetTitle(room.id, $0) },
-                onSetLocked: { onSetLocked(room.id, $0) },
-                onDelete: { onDelete(room.id) }
-              )
-            }
-            GridCreateRoomCard(action: onCreate)
-              .disabled(isJoiningDisabled)
+        let travellers = travel.travellers(in: grid, slots: GridRoomAvatars.maximumVisibleAvatarCount)
+        GridRoomFlowLayout(spacing: 12, lineSpacing: 12) {
+          ForEach(grid.rooms.map { (roomIdentity($0.id), $0) }, id: \.0) { item in
+            let room = item.1
+            GridRoomCard(
+              room: room,
+              isCurrent: localRoomID == room.id || room.isLocalPlaceholder,
+              faces: faces,
+              travellers: travellers,
+              audioLevel: audioLevel,
+              isScreenSharing: isScreenSharing,
+              isConnecting: isConnecting,
+              onJoin: { onJoin(room.id) },
+              onLeave: onLeave,
+              onToggleMicrophone: onToggleMicrophone,
+              onOpenScreenShare: onOpenScreenShare,
+              onStopScreenShare: onStopScreenShare,
+              onSetTitle: { onSetTitle(room.id, $0) },
+              onSetLocked: { onSetLocked(room.id, $0) },
+              onDelete: { onDelete(room.id) }
+            )
           }
+          GridCreateRoomCard(action: onCreate)
         }
         .animation(GridMotion.move, value: grid.gridLayoutKey)
       } else if isLoading {
@@ -168,18 +166,18 @@ private struct GridCreateRoomCard: View {
     .gridHoverLift()
     .help("Create and join a room")
     .accessibilityLabel("Create and join a Grid room")
-    .transition(.gridRoom)
+    .transition(.gridRoom())
   }
 }
 
 private struct GridRoomCard: View {
   let room: GridRoom
   let isCurrent: Bool
-  let isJoiningDisabled: Bool
   let faces: Namespace.ID
+  let travellers: Set<Int64>
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let connectionState: GridMediaConnectionStatus
+  let isConnecting: Bool
   let onJoin: () -> Void
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
@@ -195,38 +193,24 @@ private struct GridRoomCard: View {
 
   var body: some View {
     ZStack(alignment: .topTrailing) {
-      if isCurrent {
-        GridRoomSurface(
-          room: room,
-          isCurrent: true,
-          faces: faces,
-          audioLevel: audioLevel,
-          isScreenSharing: isScreenSharing,
-          connectionState: connectionState,
-          onLeave: onLeave,
-          onToggleMicrophone: onToggleMicrophone,
-          onOpenScreenShare: onOpenScreenShare,
-          onStopScreenShare: onStopScreenShare
-        )
-      } else {
-        Button(action: onJoin) {
-          GridRoomSurface(
-            room: room,
-            isCurrent: false,
-            faces: faces,
-            audioLevel: audioLevel,
-            isScreenSharing: isScreenSharing,
-            connectionState: .disconnected,
-            onLeave: onLeave,
-            onToggleMicrophone: onToggleMicrophone,
-            onOpenScreenShare: onOpenScreenShare,
-            onStopScreenShare: onStopScreenShare
-          )
-        }
-        .buttonStyle(GridPressStyle())
-        .gridHoverLift()
-        .disabled(room.locked || isJoiningDisabled)
+      GridRoomSurface(
+        room: room,
+        isCurrent: isCurrent,
+        faces: faces,
+        travellers: travellers,
+        audioLevel: audioLevel,
+        isScreenSharing: isScreenSharing,
+        isConnecting: isConnecting,
+        onLeave: onLeave,
+        onToggleMicrophone: onToggleMicrophone,
+        onOpenScreenShare: onOpenScreenShare,
+        onStopScreenShare: onStopScreenShare
+      )
+      .gridRoomButton(label: joinLabel, action: isCurrent ? nil : onJoin) {
+        GridRoomTooltips(room: room)
       }
+      .gridHoverLift(isActive: !isCurrent)
+      .disabled(!isCurrent && room.locked)
 
       // A room still being made has nothing to name, lock or delete yet.
       if !room.isLocalPlaceholder {
@@ -262,10 +246,12 @@ private struct GridRoomCard: View {
         .transition(.scale(scale: 0.88).combined(with: .opacity))
       }
     }
+    // A face crosses over other rooms on its way here.
+    .zIndex(room.isReceiving(travellers) ? 2 : isCurrent ? 1 : 0)
     .onHover { isHovered = $0 }
     .animation(.smoothSnappy, value: room.hasTitle ? room.title : "")
     .animation(.smoothSnappy, value: room.locked)
-    .transition(.gridRoom)
+    .transition(.gridRoom(isReceiving: room.isReceiving(travellers)))
     .alert("Name Room", isPresented: $isRenaming) {
       TextField("Room name", text: $titleDraft)
       Button("Cancel", role: .cancel) {}
@@ -273,6 +259,11 @@ private struct GridRoomCard: View {
     } message: {
       Text("Named rooms stay in the Grid when everyone leaves.")
     }
+  }
+
+  private var joinLabel: String {
+    if room.hasTitle { return room.title }
+    return room.avatars.map { InlineKit.User(from: $0.user).displayName }.formatted(.list(type: .and))
   }
 
   private func beginRenaming() {
@@ -292,9 +283,10 @@ private struct GridRoomSurface: View {
   let room: GridRoom
   let isCurrent: Bool
   let faces: Namespace.ID
+  let travellers: Set<Int64>
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let connectionState: GridMediaConnectionStatus
+  let isConnecting: Bool
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
   let onOpenScreenShare: (GridAvatar) -> Void
@@ -306,10 +298,11 @@ private struct GridRoomSurface: View {
         GridRoomAvatars(
           avatars: room.avatars,
           faces: faces,
+          travellers: travellers,
           allowsLocalControls: isCurrent,
           audioLevel: audioLevel,
           isScreenSharing: isScreenSharing,
-          showsLocalConnectingIndicator: isCurrent && connectionState == .connecting,
+          isConnecting: isCurrent && isConnecting,
           onLeave: onLeave,
           onToggleMicrophone: onToggleMicrophone,
           onOpenScreenShare: onOpenScreenShare,
@@ -388,10 +381,11 @@ private struct GridRoomAvatars: View {
 
   let avatars: [GridAvatar]
   let faces: Namespace.ID
+  let travellers: Set<Int64>
   let allowsLocalControls: Bool
   let audioLevel: (Int64) -> Float
   let isScreenSharing: (GridAvatar) -> Bool
-  let showsLocalConnectingIndicator: Bool
+  let isConnecting: Bool
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
   let onOpenScreenShare: (GridAvatar) -> Void
@@ -405,14 +399,14 @@ private struct GridRoomAvatars: View {
           allowsLocalControls: allowsLocalControls,
           audioLevel: audioLevel(avatar.user.id),
           isScreenSharing: isScreenSharing(avatar),
-          showsConnectingIndicator: showsLocalConnectingIndicator && avatar.ownedByCurrentSession,
+          showsConnectingDot: isConnecting && !avatar.ownedByCurrentSession,
           onLeave: onLeave,
           onToggleMicrophone: onToggleMicrophone,
           onOpenScreenShare: { onOpenScreenShare(avatar) },
           onStopScreenShare: onStopScreenShare
         )
         .matchedGeometryEffect(id: avatar.user.id, in: faces)
-        .transition(.gridFace)
+        .transition(.gridFace(isTravelling: travellers.contains(avatar.user.id)))
       }
       if hiddenAvatarCount > 0 {
         if hiddenScreenSharingAvatars.isEmpty {
@@ -472,7 +466,39 @@ private struct GridRoomAvatars: View {
       .background(Color.primary.opacity(0.08), in: Circle())
       .padding(2)
       .contentTransition(.numericText())
-      .transition(.gridFace)
+      .transition(.gridFace())
+  }
+}
+
+/// What the pointer finds over a room you aren't in: each person's name where
+/// their face is, and what the marks in the corner mean.
+private struct GridRoomTooltips: View {
+  let room: GridRoom
+
+  var body: some View {
+    let visible = GridRoomFaces.visible(room.avatars, slots: GridRoomAvatars.maximumVisibleAvatarCount)
+    HStack(spacing: 4) {
+      ForEach(visible, id: \.user.id) { avatar in
+        Color.clear
+          .frame(width: 49, height: 49)
+          .help(InlineKit.User(from: avatar.user).displayName)
+      }
+      if room.avatars.count > visible.count {
+        Color.clear.frame(width: 49, height: 49)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .overlay(alignment: .bottomTrailing) {
+      HStack(spacing: 0) {
+        if room.transcriptionIsRunning {
+          Color.clear.frame(width: 14, height: 14).help("This room is being transcribed")
+        }
+        if room.locked {
+          Color.clear.frame(width: 14, height: 14).help("This room is locked")
+        }
+      }
+      .padding(4)
+    }
   }
 }
 
@@ -481,7 +507,7 @@ private struct GridSpeakingAvatar: View {
   let allowsLocalControls: Bool
   let audioLevel: Float
   let isScreenSharing: Bool
-  let showsConnectingIndicator: Bool
+  let showsConnectingDot: Bool
   let onLeave: () -> Void
   let onToggleMicrophone: () -> Void
   let onOpenScreenShare: () -> Void
@@ -497,23 +523,26 @@ private struct GridSpeakingAvatar: View {
             user: avatar.user,
             audioLevel: audioLevel,
             microphoneEnabled: avatar.microphoneEnabled,
-            showsConnectingIndicator: showsConnectingIndicator,
+            showsConnectingDot: false,
             isScreenSharing: isScreenSharing,
             size: 45
           )
         }
         .buttonStyle(GridPressStyle(pressedScale: 0.86))
         .help(helpText)
+        // Becoming a button changes nothing you can see, so it shouldn't fade.
+        .transition(.identity)
       } else {
         GridAvatarImage(
           user: avatar.user,
           audioLevel: audioLevel,
           microphoneEnabled: avatar.ownedByCurrentSession && !allowsLocalControls ? false : avatar.microphoneEnabled,
-          showsConnectingIndicator: false,
+          showsConnectingDot: showsConnectingDot,
           isScreenSharing: isScreenSharing,
           size: 45
         )
         .help(helpText)
+        .transition(.identity)
       }
 
       if isScreenSharing {
@@ -532,15 +561,16 @@ private struct GridSpeakingAvatar: View {
           .transition(.scale(scale: 0.72).combined(with: .opacity))
       }
     }
+    .gridIgnoresDoubleTap(isActive: avatar.ownedByCurrentSession && allowsLocalControls)
     .onHover { isHovered = $0 }
     .animation(.smoothSnappy, value: isHovered)
   }
 
   private var helpText: String {
     if avatar.ownedByCurrentSession && allowsLocalControls {
-      return isScreenSharing ? "You’re sharing · mute or unmute" : "Mute or unmute"
+      return isScreenSharing ? String(localized: "You’re sharing · mute or unmute") : String(localized: "Mute or unmute")
     }
-    if isScreenSharing { return "Open screen" }
+    if isScreenSharing { return String(localized: "Open screen") }
     return InlineKit.User(from: avatar.user).displayName
   }
 }
@@ -576,7 +606,7 @@ private struct GridAvatarImage: View {
   let user: InlineProtocol.User
   let audioLevel: Float
   let microphoneEnabled: Bool
-  let showsConnectingIndicator: Bool
+  let showsConnectingDot: Bool
   let isScreenSharing: Bool
   let size: CGFloat
 
@@ -594,15 +624,21 @@ private struct GridAvatarImage: View {
           // to the ring so avatar loading/content never inherits the animation.
           .animation(.easeOut(duration: 0.12), value: audioLevel)
       )
-      .overlay(alignment: .bottomTrailing) {
-        if showsConnectingIndicator {
-          GridAvatarConnectingIndicator()
+      // Someone you can't hear yet.
+      .overlay(alignment: .topTrailing) {
+        ZStack {
+          if showsConnectingDot {
+            GridConnectingDot(accent: Color(nsColor: Theme.accentColor))
+              .transition(.gridBadge)
+          }
         }
+        .offset(x: 2, y: -2)
+        .animation(.smoothSnappy, value: showsConnectingDot)
       }
       // The screen share badge holds the trailing corner, so muted moves over.
       .overlay(alignment: isScreenSharing ? .bottomLeading : .bottomTrailing) {
         ZStack {
-          if !microphoneEnabled, !showsConnectingIndicator {
+          if !microphoneEnabled {
             GridMutedBadge(diameter: 16)
               .transition(.gridBadge)
           }
@@ -687,25 +723,5 @@ private struct GridAvatarScreenShareControl: View {
       }
       .scaleEffect(isHovered ? 1.06 : 1)
       .frame(width: 32, height: 32)
-  }
-}
-
-private struct GridAvatarConnectingIndicator: View {
-  @State private var isPulsing = false
-
-  var body: some View {
-    Circle()
-      .fill(Color(nsColor: Theme.accentColor))
-      .frame(width: 7, height: 7)
-      .scaleEffect(isPulsing ? 1.2 : 0.85)
-      .opacity(isPulsing ? 1 : 0.55)
-      .padding(2)
-      .background(.regularMaterial, in: Circle())
-      .transition(.scale.combined(with: .opacity))
-      .onAppear {
-        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-          isPulsing = true
-        }
-      }
   }
 }

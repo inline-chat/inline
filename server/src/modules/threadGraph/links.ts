@@ -130,16 +130,6 @@ export async function replaceMessageThreadLinks(input: ReplaceMessageThreadLinks
   return rows
 }
 
-export async function deleteBacklinkMessagesForSourceMessages(input: {
-  chatId: number
-  messageIds: bigint[]
-  currentUserId?: number
-}): Promise<void> {
-  await deleteBacklinkMessages(await getBacklinkMessagesForSourceMessages(input), {
-    currentUserId: input.currentUserId,
-  })
-}
-
 export async function getBacklinkMessagesForSourceMessages(input: {
   chatId: number
   messageIds: bigint[]

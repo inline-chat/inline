@@ -1304,19 +1304,21 @@ export async function handleToken(
   const nowMs = Date.now()
   const clientIp = resolveClientIp(clientIpOverride)
 
+  const params = parseRequestParams(body)
+  const grantType = params?.["grant_type"]
+  // Refreshes are limited per grant below; hosted clients send every user's
+  // refresh from shared IPs, so the per-IP bound for them is only a backstop.
+  const isRefresh = grantType === "refresh_token"
   const endpointRate = rateLimiter.consume({
-    key: `oauth:endpoint:token:${clientIp}`,
+    key: isRefresh ? `oauth:endpoint:token-refresh:${clientIp}` : `oauth:endpoint:token:${clientIp}`,
     nowMs,
-    rule: config.endpointRateLimits.token,
+    rule: isRefresh ? config.endpointRateLimits.tokenRefreshPerIp : config.endpointRateLimits.token,
   })
   if (!endpointRate.allowed) {
     return rateLimitedJson(endpointRate.retryAfterSeconds, "Too many token requests.")
   }
 
-  const params = parseRequestParams(body)
   if (!params) return json(400, { error: "invalid_json" })
-
-  const grantType = params["grant_type"]
   if (grantType === "authorization_code") {
     const code = params["code"]
     const clientId = params["client_id"]
@@ -1387,9 +1389,17 @@ export async function handleToken(
     }
 
     const refreshHash = await sha256Hex(refreshToken)
-    const result = await OauthModel.getGrantForRefreshTokenHash(refreshHash, nowMs)
+    const result = await OauthModel.getGrantForRefreshTokenHash(refreshHash, nowMs, config.refreshTokenGraceMs)
     if (!result) {
       return json(400, { error: "invalid_grant" })
+    }
+    const grantRate = rateLimiter.consume({
+      key: `oauth:grant:token-refresh:${result.grant.id}`,
+      nowMs,
+      rule: config.endpointRateLimits.tokenRefreshPerGrant,
+    })
+    if (!grantRate.allowed) {
+      return rateLimitedJson(grantRate.retryAfterSeconds, "Too many token requests.")
     }
     if (result.grant.clientId !== clientId) {
       return json(400, { error: "invalid_grant" })
@@ -1409,6 +1419,7 @@ export async function handleToken(
       replacementTokenHash: newRefreshHash,
       grantId: result.grant.id,
       nowMs,
+      graceMs: config.refreshTokenGraceMs,
       accessTokenHash: accessHash,
       accessTokenExpiresAtMs: nowMs + config.accessTokenTtlMs,
       refreshTokenExpiresAtMs: nowMs + config.refreshTokenTtlMs,

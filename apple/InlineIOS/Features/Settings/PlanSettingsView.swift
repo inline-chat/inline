@@ -1,30 +1,36 @@
 import Auth
 import GRDB
+import GRDBQuery
 import InlineKit
 import InlineProtocol
+import InlineUI
 import Logger
 import RealtimeV2
 import SwiftUI
 
-/// Read-only plan status. Purchases and plan changes aren't offered in the iOS app.
+/// Read-only plan status. Purchases and plan changes happen in the Mac app.
 struct PlanSettingsView: View {
   @Environment(\.realtimeV2) private var realtimeV2
+  @Query(CurrentUser()) private var currentUser: UserInfo?
+  @Environment(\.scenePhase) private var scenePhase
   @State private var model = PlanSettingsModel()
 
   var body: some View {
     List {
       if let billing = model.billing {
-        Section("Your Plan") {
+        Section {
           accountRows(billing.me)
+        } header: {
+          Text("Personal Plan")
         }
-        if !billing.spaces.isEmpty {
-          Section("Spaces You Manage") {
-            ForEach(billing.spaces, id: \.spaceID) { account in
+        if !billing.visibleSpaceAccounts.isEmpty {
+          Section {
+            ForEach(billing.visibleSpaceAccounts, id: \.spaceID) { account in
               VStack(alignment: .leading, spacing: 2) {
-                Text(model.spaceNames[account.spaceID] ?? "Space")
+                Text(model.spaceNames[account.spaceID] ?? String(localized: "Space"))
                 Text(status(account))
                   .font(.subheadline)
-                  .foregroundStyle(.secondary)
+                  .foregroundStyle(account.hasSubscription && BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
                 if account.hasWallet {
                   Text("Credit: \(BillingFormat.wallet(account.wallet))")
                     .font(.subheadline)
@@ -32,6 +38,10 @@ struct PlanSettingsView: View {
                 }
               }
             }
+          } header: {
+            Text("Space Plans")
+          } footer: {
+            Text(BillingFormat.spacePitch)
           }
         }
       } else if model.failed {
@@ -51,20 +61,26 @@ struct PlanSettingsView: View {
     }
     .navigationTitle("Plan")
     .navigationBarTitleDisplayMode(.inline)
-    .task { await model.load(realtimeV2) }
+    .task(id: currentUser?.user.badge) { await model.load(realtimeV2) }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active { Task { await model.load(realtimeV2) } }
+    }
     .refreshable { await model.load(realtimeV2) }
   }
 
   @ViewBuilder
   private func accountRows(_ account: BillingAccount) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(account.isPro && account.hasSubscription
-        ? BillingFormat.planTitle(account.subscription.plan, interval: account.subscription.interval)
-        : "Free")
+      HStack(spacing: 5) {
+        Text(account.isPro && account.hasSubscription ? BillingFormat.planName(account.subscription.plan) : String(localized: "Free"))
+        if account.isPro, let badge = UserBadgeKind(rawValue: account.subscription.plan) {
+          UserBadgeView(badge, size: 16)
+        }
+      }
       if account.isPro, account.hasSubscription {
         Text(BillingFormat.status(account.subscription))
           .font(.subheadline)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
       }
     }
     if account.hasWallet {
@@ -73,9 +89,8 @@ struct PlanSettingsView: View {
   }
 
   private func status(_ account: BillingAccount) -> String {
-    guard account.isPro, account.hasSubscription else { return "Free" }
-    let sub = account.subscription
-    return "\(BillingFormat.planTitle(sub.plan, interval: sub.interval)) · \(BillingFormat.status(sub))"
+    guard account.isPro, account.hasSubscription else { return String(localized: "Free") }
+    return BillingFormat.summary(account.subscription)
   }
 }
 
@@ -95,20 +110,32 @@ final class PlanSettingsModel {
   private(set) var spaceNames: [Int64: String] = PlanSettingsModel.cachedForCurrentUser?.spaceNames ?? [:]
   private(set) var failed = false
 
+  @ObservationIgnored private var loadSequence = 0
+  private let ownerID = Auth.shared.getCurrentUserId()
+
   func load(_ realtime: RealtimeV2) async {
+    guard let userID = ownerID, userID == Auth.shared.getCurrentUserId() else { return }
+    loadSequence += 1
+    let sequence = loadSequence
     do {
       let result = try await realtime.send(.getBilling())
       guard case let .getBilling(response) = result else { return }
       let ids = response.spaces.map(\.spaceID)
       let spaces = (try? await AppDatabase.shared.reader.read { db in try Space.fetchAll(db, ids: ids) }) ?? []
+      guard sequence == loadSequence, userID == Auth.shared.getCurrentUserId() else { return }
       spaceNames = Dictionary(uniqueKeysWithValues: spaces.map { ($0.id, $0.name) })
       billing = response
       failed = false
-      if let userID = Auth.shared.getCurrentUserId() {
-        Self.cached = (userID, response, spaceNames)
-      }
+      BillingAvailability.shared.record(open: true, userID: userID)
+      Self.cached = (userID, response, spaceNames)
     } catch {
+      guard sequence == loadSequence, userID == Auth.shared.getCurrentUserId() else { return }
       log.error("Failed to load plan", error: error)
+      if BillingError.reason(of: error) == "billing_unavailable" {
+        Self.cached = nil
+        billing = nil
+        BillingAvailability.shared.record(open: false, userID: userID)
+      }
       if billing == nil { failed = true }
     }
   }

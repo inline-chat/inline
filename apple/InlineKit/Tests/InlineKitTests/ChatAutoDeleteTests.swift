@@ -20,8 +20,8 @@ struct ChatAutoDeleteTests {
     #expect(ChatAutoDelete.shortLabel(30 * day) == "1m")
     #expect(ChatAutoDelete.shortLabel(90 * day) == "90d")
     #expect(ChatAutoDelete.menuTitle(0) == "Off")
-    #expect(ChatAutoDelete.serviceText(period: 7 * day) == "set messages to auto-delete after 1 week")
-    #expect(ChatAutoDelete.serviceText(period: 0) == "turned off auto-delete")
+    #expect(ChatAutoDelete.serviceText(period: 7 * day) == "Set messages to auto-delete after 1 week")
+    #expect(ChatAutoDelete.serviceText(period: 0) == "Turned off auto-delete")
   }
 
   @Test("turning it on or shortening it asks first; lengthening or turning it off does not")

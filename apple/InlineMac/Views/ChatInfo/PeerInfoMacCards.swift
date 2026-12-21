@@ -446,13 +446,13 @@ struct PeerInfoMacDeveloperIDs: View {
 
   var body: some View {
     if developerMode, !entries.isEmpty {
-      PeerInfoCard("Developer") {
+      PeerInfoCard(String(localized: "Developer")) {
         ForEach(entries, id: \.label) { entry in
           PeerInfoActionRowButton(
             caption: entry.label,
             value: String(entry.id),
             actionSymbol: "doc.on.doc",
-            help: "Copy the \(entry.label.lowercased())",
+            help: String(localized: "Copy \(entry.label)", comment: "Tooltip on a copy button; the argument is a field name such as Email"),
             action: { DeveloperIDs.copy(entry.id, label: entry.label) }
           )
         }

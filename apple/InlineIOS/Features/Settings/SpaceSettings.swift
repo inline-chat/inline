@@ -58,12 +58,12 @@ struct SpaceSettingsView: View {
               .padding(.trailing, 6)
           }
           VStack(alignment: .leading, spacing: 0) {
-            Text(viewModel.space?.nameWithoutEmoji ?? "Space")
+            Text(viewModel.space?.nameWithoutEmoji ?? String(localized: "Space"))
               .font(.body)
               .fontWeight(.medium)
                 
 
-            Text("\(viewModel.members.count) \(viewModel.members.count == 1 ? "member" : "members")")
+            Text("\(viewModel.members.count) members")
               .font(.callout)
                 
           }
@@ -144,7 +144,7 @@ struct SpaceSettingsView: View {
       : "Are you sure you want to leave this space?"
 
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
     alert.addAction(UIAlertAction(title: title, style: .destructive) { _ in
       Task {
         do {

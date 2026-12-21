@@ -93,7 +93,7 @@ enum MessageFormController {
       var other = ""
       if case let .selection(_, text)? = value { other = text ?? "" }
       let editOther = {
-        let editor = MessageFormFieldEditor(title: title, detail: detail, kind: .singleLine, text: other, placeholder: "Your answer") { text in
+        let editor = MessageFormFieldEditor(title: title, detail: detail, kind: .singleLine, text: other, placeholder: String(localized: "Your answer")) { text in
           // Re-read: the answer may have changed while the editor was open.
           store.setValue(MessageFormAnswers.withOther(text, in: select, from: MessageFormAnswers.value(field, key: key)), key: key, fieldID: field.fieldID)
           onChange()
@@ -114,9 +114,9 @@ enum MessageFormController {
         })
       }
       if select.allowOther {
-        sheet.addAction(UIAlertAction(title: "Other…", style: .default) { _ in editOther() })
+        sheet.addAction(UIAlertAction(title: String(localized: "Other…"), style: .default) { _ in editOther() })
       }
-      sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+      sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
       sheet.popoverPresentationController?.sourceView = view
       sheet.popoverPresentationController?.sourceRect = view.bounds
       present(sheet, from: view)
@@ -179,7 +179,7 @@ enum MessageFormController {
     let answers: [MessageFormAnswers.Answer]
     switch MessageFormAnswers.submission(form, key: key) {
     case let .missing(_, label):
-      alert("Answer “\(text(label, in: message))” first", from: view)
+      alert(String(localized: "Answer “\(text(label, in: message))” first"), from: view)
       return
     case let .ready(ready):
       answers = ready
@@ -221,7 +221,7 @@ enum MessageFormController {
 
   private static func alert(_ text: String, from view: UIView) {
     let controller = UIAlertController(title: text, message: nil, preferredStyle: .alert)
-    controller.addAction(UIAlertAction(title: "OK", style: .default))
+    controller.addAction(UIAlertAction(title: String(localized: "OK"), style: .default))
     present(controller, from: view)
   }
 
@@ -371,16 +371,17 @@ final class MessageFormFieldEditor: UIViewController, UITextFieldDelegate, UITex
 
   private var rangeHint: String? {
     guard case let .number(minimum, maximum, integer) = kind else { return nil }
-    let kind = integer ? "A whole number" : "A number"
-    switch (minimum, maximum) {
-    case let (minimum?, maximum?):
-      return "\(kind) from \(MessageFormController.format(minimum, integer: integer)) to \(MessageFormController.format(maximum, integer: integer))."
-    case let (minimum?, nil):
-      return "\(kind), at least \(MessageFormController.format(minimum, integer: integer))."
-    case let (nil, maximum?):
-      return "\(kind), at most \(MessageFormController.format(maximum, integer: integer))."
-    case (nil, nil):
-      return integer ? "\(kind)." : nil
+    let low = minimum.map { MessageFormController.format($0, integer: integer) }
+    let high = maximum.map { MessageFormController.format($0, integer: integer) }
+    switch (low, high, integer) {
+    case let (low?, high?, true): return String(localized: "A whole number from \(low) to \(high).")
+    case let (low?, high?, false): return String(localized: "A number from \(low) to \(high).")
+    case let (low?, nil, true): return String(localized: "A whole number, at least \(low).")
+    case let (low?, nil, false): return String(localized: "A number, at least \(low).")
+    case let (nil, high?, true): return String(localized: "A whole number, at most \(high).")
+    case let (nil, high?, false): return String(localized: "A number, at most \(high).")
+    case (nil, nil, true): return String(localized: "A whole number.")
+    case (nil, nil, false): return nil
     }
   }
 
@@ -401,7 +402,7 @@ final class MessageFormFieldEditor: UIViewController, UITextFieldDelegate, UITex
             minimum.map({ value >= $0 }) ?? true,
             maximum.map({ value <= $0 }) ?? true
       else {
-        footnote.text = rangeHint ?? "Enter a number."
+        footnote.text = rangeHint ?? String(localized: "Enter a number.")
         footnote.textColor = .systemRed
         footnote.isHidden = false
         UINotificationFeedbackGenerator().notificationOccurred(.error)

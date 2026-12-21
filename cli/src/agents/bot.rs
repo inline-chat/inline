@@ -40,7 +40,7 @@ async fn apply_inline_access(
         sharing.share_users.extend(args.allow_users.iter().copied());
     }
     for grant in sharing.grants(bot_user_id)? {
-        owner.call(grant).await?;
+        owner.call(grant).await.map_err(crate::errors::widen)?;
     }
     if args.access == super::AccessMode::Open {
         // Best effort: an older server has no such setting and leaves the bot as it was.
@@ -63,22 +63,26 @@ pub(super) async fn ensure_gateway_bot(
     args: &AgentsSetupArgs,
     configured_bot_id: Option<i64>,
 ) -> Result<ManagedBot, Box<dyn std::error::Error>> {
-    let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
+    let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth)
+        .await
+        .map_err(crate::errors::widen)?;
     let owner_user = owner
         .call(proto::GetMeInput {})
-        .await?
+        .await
+        .map_err(crate::errors::widen)?
         .user
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "GetMe returned no user"))?;
     if owner_user.id <= 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "owner id is invalid").into());
     }
 
-    let mapping = agent_setup_installation(target.id, instance)?;
+    let mapping = agent_setup_installation(target.id, instance).map_err(crate::errors::widen)?;
     let bots = owner
         .call(proto::ListBotsInput {
             include_managed: None,
         })
-        .await?
+        .await
+        .map_err(crate::errors::widen)?
         .bots;
     let requested_username = args
         .bot_username
@@ -183,7 +187,8 @@ pub(super) async fn ensure_gateway_bot(
                 username: username.clone(),
                 add_to_space: None,
             })
-            .await?;
+            .await
+            .map_err(crate::errors::widen)?;
         let bot = created.bot.ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "CreateBot returned no bot")
         })?;
@@ -200,7 +205,8 @@ pub(super) async fn ensure_gateway_bot(
                 photo_file_unique_id: None,
                 username: None,
             })
-            .await?
+            .await
+            .map_err(crate::errors::widen)?
             .bot
             .ok_or_else(|| {
                 io::Error::new(
@@ -224,7 +230,8 @@ pub(super) async fn ensure_gateway_bot(
                 .call(proto::RevealBotTokenInput {
                     bot_user_id: bot.id,
                 })
-                .await?
+                .await
+                .map_err(crate::errors::widen)?
                 .token
         }
     };
@@ -256,7 +263,8 @@ pub(super) async fn ensure_gateway_bot(
             bot_user_id: bot.id,
             bot_username: username.clone(),
         },
-    )?;
+    )
+    .map_err(crate::errors::widen)?;
     Ok(ManagedBot {
         owner_user_id: owner_user.id,
         id: bot.id,

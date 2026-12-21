@@ -77,7 +77,7 @@ public enum BotChatSettingsModel {
     public let pickerTitle = "Pick a Folder…"
 
     public var remotePickerMessage: String {
-      "Add the folder on \(hostLabel), then it will appear here."
+      String(localized: "Add the folder on \(hostLabel), then it will appear here.")
     }
 
     public let commandFallback = "inline bridge workspace add PATH"

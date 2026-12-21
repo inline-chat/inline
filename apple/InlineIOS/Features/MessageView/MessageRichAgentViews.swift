@@ -752,7 +752,7 @@ final class RichDiffView: UIView, RichScrollResetting {
   @objc private func copyDiff() {
     guard let text = diff?.body?.text.string, !text.isEmpty else { return }
     UIPasteboard.general.string = text
-    ToastManager.shared.showToast("Copied", type: .success, systemImage: "doc.on.doc")
+    ToastManager.shared.showToast(String(localized: "Copied"), type: .success, systemImage: "doc.on.doc")
   }
 }
 

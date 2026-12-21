@@ -182,7 +182,7 @@ struct PeerInfoMacEditThreadSheet: View {
           emoji: $emoji,
           targetSize: CGSize(width: 72, height: 72),
           isDisabled: !canEditInfo || isSaving,
-          accessibilityLabel: "Thread icon"
+          accessibilityLabel: String(localized: "Thread icon")
         ) { _, _, _ in
           ChatIcon(peer: .chat(previewChat), size: 72)
         }
@@ -210,7 +210,7 @@ struct PeerInfoMacEditThreadSheet: View {
               )
               .foregroundStyle(.secondary)
               if canToggleVisibility {
-                Button(chat.isPublic == true ? "Make Private…" : "Make Public…") {
+                Button(chat.isPublic == true ? String(localized: "Make Private…") : String(localized: "Make Public…")) {
                   if chat.isPublic == true { onMakePrivate() } else { onMakePublic() }
                 }
               }
@@ -268,7 +268,7 @@ struct PeerInfoMacEditThreadSheet: View {
         Log.shared.error("Failed to update thread info", error: error)
         await MainActor.run {
           isSaving = false
-          ToastCenter.shared.showError("Couldn’t save the thread. Try again.")
+          ToastCenter.shared.showError(String(localized: "Couldn’t save the thread. Try again."))
         }
       }
     }

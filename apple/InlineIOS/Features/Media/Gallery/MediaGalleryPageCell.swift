@@ -1,4 +1,5 @@
 import AVFoundation
+import InlineKit
 import Nuke
 import UIKit
 
@@ -12,13 +13,17 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
   /// Moves and scales as one piece during the dismiss drag.
   let scrollView = UIScrollView()
   let imageView = UIImageView()
-  private let playerView = MediaGalleryPlayerView()
+  /// The video playing on this page, its view above the poster.
+  private var video: MediaGalleryVideo?
   private let downloadRing = MediaGalleryDownloadRing()
   private let retryButton = UIButton(type: .system)
   private let playButton = UIButton(type: .custom)
 
   private(set) var item: MediaGalleryItem?
   private var imageTask: ImageTask?
+  /// The native download of a photo that isn't on disk, before its link is tried.
+  private var nativeTask: Task<Void, Never>?
+  private var triedNative = false
   private var fullResolutionTask: ImageTask?
   /// The page shows its final image for zoom 1: a photo decoded at page size, or a video's poster.
   private(set) var hasFullImage = false
@@ -87,7 +92,6 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     imageView.clipsToBounds = true
     imageView.isUserInteractionEnabled = true
     scrollView.addSubview(imageView)
-    imageView.addSubview(playerView)
 
     contentView.addSubview(downloadRing)
 
@@ -157,6 +161,9 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     super.prepareForReuse()
     imageTask?.cancel()
     imageTask = nil
+    nativeTask?.cancel()
+    nativeTask = nil
+    triedNative = false
     fullResolutionTask?.cancel()
     fullResolutionTask = nil
     isFullResolution = false
@@ -252,7 +259,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
       imageView.frame = CGRect(origin: .zero, size: fitted)
       scrollView.contentSize = fitted
     }
-    playerView.frame = imageView.bounds
+    video?.view.frame = imageView.bounds
 
     // Zoom to at least 3x, and further for large photos. The page shows a decode sized to the
     // screen, so the original's pixel size decides how far zooming stays sharp.
@@ -273,12 +280,15 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
 
   // MARK: - Configuration
 
-  /// Shows `item`. `placeholder` covers the page until the full image arrives.
-  func configure(item: MediaGalleryItem, placeholder: UIImage?, pageGap: CGFloat, displayScale: CGFloat) {
+  /// Shows `item`. `placeholder` covers the page until the full image arrives. `isCurrentFrame`
+  /// says it is the frame a video continues from, which the poster would only interrupt.
+  func configure(
+    item: MediaGalleryItem, placeholder: UIImage?, isCurrentFrame: Bool = false, pageGap: CGFloat, displayScale: CGFloat
+  ) {
     self.pageGap = pageGap
     self.displayScale = displayScale
     updateAccessibility(item)
-    if self.item == item, hasFullImage || imageTask != nil {
+    if self.item == item, hasFullImage || imageTask != nil || nativeTask != nil {
       return
     }
     // The same media with new details (its download landed, a fresh link, an edited caption)
@@ -289,6 +299,9 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     }
     imageTask?.cancel()
     imageTask = nil
+    nativeTask?.cancel()
+    nativeTask = nil
+    triedNative = false
     fullResolutionTask?.cancel()
     fullResolutionTask = nil
     cancelPendingSpinner()
@@ -321,7 +334,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
       case .video:
         // The poster loads even under a bubble snapshot: the snapshot is the bubble's crop at
         // the bubble's resolution, not the video's frame.
-        if item.thumbnailURL != nil {
+        if item.thumbnailURL != nil, !(isCurrentFrame && placeholder != nil) {
           load(url: item.thumbnailURL)
         } else {
           hasFullImage = placeholderImage != nil
@@ -370,6 +383,21 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
     if let cached = Self.cachedImage(request) {
       loadedURL = url
       show(cached, animated: false)
+      return
+    }
+
+    // A full photo that isn't on disk downloads natively into the media cache first (resumable,
+    // kept for the next open); its link is only the fallback.
+    if !triedNative, item.kind == .photo, url == item.mediaURL, !url.isFileURL, item.photo != nil {
+      triedNative = true
+      scheduleSpinner()
+      let itemID = item.id
+      nativeTask = Task { [weak self] in
+        let local = await item.downloadFullPhoto()
+        guard let self, !Task.isCancelled, self.item?.id == itemID else { return }
+        self.nativeTask = nil
+        self.load(url: local ?? url)
+      }
       return
     }
 
@@ -555,29 +583,43 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
       return
     }
     triedFallback = false
+    triedNative = false
     retryButton.isHidden = true
     load(url: item.kind == .photo ? item.mediaURL : item.thumbnailURL)
   }
 
   // MARK: - Video
 
-  func attach(player: MediaGalleryVideoPlayer) {
-    guard playerView.playerLayer.player !== player.player else { return }
+  func attach(_ video: MediaGalleryVideo) {
+    guard self.video !== video || video.view.superview !== imageView else { return }
     readyObservation?.invalidate()
-    playerView.playerLayer.player = player.player
-    playerView.alpha = playerView.playerLayer.isReadyForDisplay ? 1 : 0
-    readyObservation = playerView.playerLayer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] layer, _ in
-      let ready = layer.isReadyForDisplay
-      Task { @MainActor [weak self] in
-        UIView.animate(withDuration: 0.15) { self?.playerView.alpha = ready ? 1 : 0 }
-      }
+    if let previous = self.video, previous !== video { removeView(of: previous) }
+    self.video = video
+    video.view.frame = imageView.bounds
+    video.view.alpha = video.showsPicture ? 1 : 0
+    imageView.addSubview(video.view)
+    readyObservation = video.view.playerLayer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] _, _ in
+      Task { @MainActor [weak self] in self?.updatePicture() }
     }
+  }
+
+  /// The poster stays until the player has a frame to show, so the page never flashes black.
+  func updatePicture() {
+    guard let video, video.view.superview === imageView else { return }
+    let alpha: CGFloat = video.showsPicture ? 1 : 0
+    guard video.view.alpha != alpha else { return }
+    UIView.animate(withDuration: 0.15) { video.view.alpha = alpha }
+  }
+
+  /// The view may already be on another page, which keeps it.
+  private func removeView(of video: MediaGalleryVideo) {
+    if video.view.superview === imageView { video.view.removeFromSuperview() }
   }
 
   /// What the page shows now: the video's current frame once it has played, else the image.
   func displayedImage() -> UIImage? {
-    guard playerView.playerLayer.player != nil, playerView.playerLayer.isReadyForDisplay, playerView.alpha > 0,
-          let time = playerView.playerLayer.player?.currentTime().seconds, time.isFinite, time > 0.05,
+    guard let video, video.showsPicture, video.view.superview === imageView, video.view.alpha > 0,
+          case let time = video.player.player.currentTime().seconds, time.isFinite, time > 0.05,
           imageView.bounds.width > 0, imageView.bounds.height > 0
     else { return imageView.image }
     let renderer = UIGraphicsImageRenderer(bounds: imageView.bounds)
@@ -590,7 +632,8 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
   func detachPlayer() {
     readyObservation?.invalidate()
     readyObservation = nil
-    playerView.playerLayer.player = nil
+    if let video { removeView(of: video) }
+    video = nil
     setVideoState(VideoState())
     playButton.alpha = showsPlayButton ? 1 : 0
     playButton.isHidden = !showsPlayButton
@@ -607,7 +650,7 @@ final class MediaGalleryPageCell: UICollectionViewCell, UIScrollViewDelegate {
         systemName: state.isAtEnd ? "arrow.counterclockwise" : "play.fill",
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)
       )
-      playButton.accessibilityLabel = state.isAtEnd ? "Replay" : "Play"
+      playButton.accessibilityLabel = state.isAtEnd ? String(localized: "Replay") : String(localized: "Play")
     }
     if showsPlay { playButton.isHidden = false }
     UIView.animate(withDuration: 0.15) {

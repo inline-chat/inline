@@ -280,12 +280,12 @@ describe("composer model", () => {
     expect(doc.entities).toEqual([{ type: "mention", offset: 3, length: 12, userId: userId("2") }])
   })
 
-  it("sends with the controller's key rule and keeps text after a rejection, in words", async () => {
+  it("sends with the controller's key rule and returns the text after a rejection, in words", async () => {
     const { model, sent, settle } = setup()
     model.composer.insertText("hello")
     expect(model.composer.handleKeyDown(plain("Enter"))).toBe(true)
     expect(sent).toHaveLength(1)
-    expect(model.composer.sending.peek()).toBe(true)
+    expect(model.composer.doc.peek().text).toBe("")
     settle.shift()!({ status: "rejected", reason: "storageFull" })
     await flush()
     expect(model.composer.doc.peek().text).toBe("hello")
@@ -298,12 +298,10 @@ describe("composer model", () => {
     expect(model.composer.doc.peek().text).toBe("")
   })
 
-  it("follows a send key signal for the controller and the hint", () => {
+  it("follows a send key signal", () => {
     const sendKey = signal<SendKey>("enter")
     const { model, sent } = setup({ sendKey })
-    expect(model.sendHint.peek()).toBe("↩ to send, ⇧↩ for a new line")
     sendKey.set("modEnter")
-    expect(model.sendHint.peek()).toBe("⌘↩ to send")
     model.composer.insertText("x")
     model.composer.handleKeyDown(plain("Enter"))
     expect(sent).toHaveLength(0)

@@ -76,7 +76,7 @@ final class RichBlockMathNodeView: RichBlockRenderableView {
     setAccessibilityElement(rendered)
     if rendered {
       setAccessibilityRole(.image)
-      setAccessibilityLabel("Formula: \(source)")
+      setAccessibilityLabel(String(localized: "Formula: \(source)"))
       setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Copy LaTeX", target: self, selector: #selector(copySource))])
     } else {
       setAccessibilityLabel(nil)
@@ -105,7 +105,7 @@ final class RichBlockMathNodeView: RichBlockRenderableView {
       ancestor = view.superview
     }
     let menu = inherited ?? ContextMenu()
-    let item = NSMenuItem(title: "Copy LaTeX", action: #selector(copySource), keyEquivalent: "")
+    let item = NSMenuItem(title: String(localized: "Copy LaTeX"), action: #selector(copySource), keyEquivalent: "")
     item.target = self
     item.image = NSImage(systemSymbolName: "function", accessibilityDescription: nil)
     if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }

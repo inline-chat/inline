@@ -321,12 +321,12 @@ final class MessageRichView: UIView {
       (view as? RichImageView)?.configure(photos[id], palette: palette)
       view.isAccessibilityElement = true
       view.accessibilityTraits = .image
-      view.accessibilityLabel = "Image"
+      view.accessibilityLabel = String(localized: "Image")
     case let .album(items):
       (view as? RichAlbumView)?.configure(items, photos: photos, palette: palette)
       view.isAccessibilityElement = true
       view.accessibilityTraits = .image
-      view.accessibilityLabel = items.count == 1 ? "Image" : "\(items.count) images"
+      view.accessibilityLabel = items.count == 1 ? String(localized: "Image") : String(localized: "\(items.count) images")
     case let .disclosure(disclosure):
       let disclosureView = view as? RichDisclosureView
       disclosureView?.configure(disclosure, palette: palette)
@@ -401,7 +401,7 @@ private final class RichCodeView: UIView, RichScrollResetting {
     scroll.addSubview(body)
     copyButton.setImage(UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)), for: .normal)
     copyButton.addTarget(self, action: #selector(copyCode), for: .touchUpInside)
-    copyButton.accessibilityLabel = "Copy code"
+    copyButton.accessibilityLabel = String(localized: "Copy code")
     addSubview(copyButton)
     // Reads the code, then offers the copy button.
     body.isAccessibilityElement = true
@@ -521,7 +521,7 @@ private final class RichCodeView: UIView, RichScrollResetting {
   @objc private func copyCode() {
     guard let code else { return }
     UIPasteboard.general.string = code.text.text.string
-    ToastManager.shared.showToast("Copied", type: .success, systemImage: "doc.on.doc")
+    ToastManager.shared.showToast(String(localized: "Copied"), type: .success, systemImage: "doc.on.doc")
   }
 }
 

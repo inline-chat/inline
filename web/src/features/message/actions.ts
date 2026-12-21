@@ -15,7 +15,7 @@
 
 import type { MessageRowId } from "@inline/core-protocol"
 import { computed, type ReadSignal, signal } from "@inline/reactive"
-import { LazyContextMenu, type MenuEntry, type MenuKitSource, type Part, type Rect } from "@inline/ui"
+import { detectPlatform, LazyContextMenu, type MenuEntry, type MenuKitSource, type Part, type Rect } from "@inline/ui"
 
 /** Icons the row views know how to draw. */
 export type MessageActionIcon =
@@ -129,6 +129,10 @@ const isLinkOrEditable = (target: EventTarget | null): boolean => {
   if (!target || typeof (target as Element).closest !== "function") return false
   return (target as Element).closest('a[href], input, textarea, [contenteditable=""], [contenteditable="true"]') !== null
 }
+
+/** The press that asks for a context menu: the secondary button, or Control-click on a Mac. */
+const isMenuPress = (event: MouseEvent): boolean =>
+  event.button === 2 || (event.button === 0 && event.ctrlKey && detectPlatform() === "mac")
 
 export class MessageActionsController {
   readonly #options: MessageActionsOptions
@@ -283,6 +287,12 @@ export class MessageActionsController {
       }
       element.addEventListener("pointerover", onPointerOver)
       element.addEventListener("pointerleave", onPointerLeave)
+      // A press for the menu leaves focus where it is (the composer, with its caret), so the menu
+      // gives focus back there. Other presses keep their default: dragging selects text.
+      const onMouseDown = (event: MouseEvent) => {
+        if (isMenuPress(event) && !isLinkOrEditable(event.target) && rowIdOf(event.target) !== null) event.preventDefault()
+      }
+      element.addEventListener("mousedown", onMouseDown)
       element.addEventListener("focusin", onFocusIn)
       element.addEventListener("focusout", onFocusOut)
       const detachMenu = this.contextMenu.target.attach(element)
@@ -292,6 +302,7 @@ export class MessageActionsController {
         detachMenu()
         element.removeEventListener("pointerover", onPointerOver)
         element.removeEventListener("pointerleave", onPointerLeave)
+        element.removeEventListener("mousedown", onMouseDown)
         element.removeEventListener("focusin", onFocusIn)
         element.removeEventListener("focusout", onFocusOut)
         this.#hovered.set(null)

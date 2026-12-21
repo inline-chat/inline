@@ -36,7 +36,7 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
 
   private struct PendingNavigation {
     let id: UUID
-    let destination: Destination
+    var destination: Destination
   }
 
   private var pendingNavigation: PendingNavigation?
@@ -145,6 +145,31 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
     // Cleanup may leave the current route at the top of either history stack.
     while backHistory.last == currentHistoryEntry { backHistory.removeLast() }
     while forwardHistory.last == currentHistoryEntry { forwardHistory.removeLast() }
+  }
+
+  /// Swaps destinations for others wherever they appear, including one still being prepared.
+  /// The user stays where they are, so this is not a visit.
+  public func replaceDestinations(_ replacement: (Destination) -> Destination) {
+    func replaced(_ history: [HistoryEntry]) -> [HistoryEntry] {
+      history.map { HistoryEntry(tab: $0.tab, path: $0.path.map(replacement)) }
+    }
+    backHistory = replaced(backHistory)
+    forwardHistory = replaced(forwardHistory)
+
+    var pending = pendingNavigation
+    if let destination = pending?.destination {
+      pending?.destination = replacement(destination)
+    }
+    let replacedPaths = paths.mapValues { $0.map(replacement) }
+    if replacedPaths != paths {
+      isApplyingHistory = true
+      paths = replacedPaths
+      isApplyingHistory = false
+    }
+    // Writing the paths dropped it as superseded.
+    if pending?.destination != pendingNavigation?.destination {
+      pendingNavigation = pending
+    }
   }
 
   private var currentHistoryEntry: HistoryEntry {
@@ -327,31 +352,31 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
   }
 
   public func push(_ destination: Destination, for tab: Tab? = nil) {
-    afterPreparing(destination) { [weak self] in
+    afterPreparing(destination) { [weak self] destination in
       self?.append(destination, for: tab)
     }
   }
 
-  /// Runs `show` once the destination's preparation finishes, however long it takes, as Telegram
+  /// Runs `show` with the destination once its preparation finishes, however long it takes, as Telegram
   /// waits for a controller to be ready before pushing it. The main thread stays free, and any
   /// navigation in the meantime, including a tab change, supersedes it.
   ///
   /// Only for navigation the app requests. SwiftUI applies NavigationStack path and List
   /// selection writes itself; deferring those leaves its stack disagreeing with the binding,
   /// and it pops what it just pushed.
-  public func afterPreparing(_ destination: Destination, show: @escaping () -> Void) {
+  public func afterPreparing(_ destination: Destination, show: @escaping (Destination) -> Void) {
     guard let prepare = destination.preparationBeforeShowing() else {
       cancelPendingNavigation()
-      show()
+      show(destination)
       return
     }
     let id = UUID()
     pendingNavigation = PendingNavigation(id: id, destination: destination)
     Task { [weak self] in
       await prepare()
-      guard let self, pendingNavigation?.id == id else { return }
+      guard let self, let pending = pendingNavigation, pending.id == id else { return }
       pendingNavigation = nil
-      show()
+      show(pending.destination)
     }
   }
 

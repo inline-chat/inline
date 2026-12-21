@@ -8,12 +8,6 @@
 import type { Platform, SendKey } from "@inline/composer"
 import type { IntentRejection } from "@inline/core-protocol"
 
-/** The hint shown in an empty composer: which keys send. Mirrors `keys.ts` in the composer package. */
-export const sendHint = (sendKey: SendKey, platform: Platform): string => {
-  if (platform === "mac") return sendKey === "enter" ? "↩ to send, ⇧↩ for a new line" : "⌘↩ to send"
-  return sendKey === "enter" ? "Enter to send, Shift+Enter for a new line" : "Ctrl+Enter to send"
-}
-
 /** The shortcut for `aria-keyshortcuts` on the send button. */
 export const sendShortcut = (sendKey: SendKey, platform: Platform): string =>
   sendKey === "enter" ? "Enter" : platform === "mac" ? "Meta+Enter" : "Control+Enter"
@@ -79,17 +73,20 @@ export const shouldFocusForKey = (event: KeyFacts, context: { targetIsEditable: 
   return isTypingKey(event.key)
 }
 
-/**
- * Escape in an empty composer hands focus back to the message list. Only when
- * nothing else took the key first (the binding takes it to dismiss an
- * autocomplete, cancel an edit, or clear a reply) and no modifier is held.
- */
-export const escapeLeavesComposer = (event: KeyFacts & { shiftKey: boolean }, context: { empty: boolean }): boolean =>
+/** Escape alone, that nothing took first and no composition needs. */
+export const isPlainEscape = (event: KeyFacts & { shiftKey: boolean }): boolean =>
   event.key === "Escape" &&
-  context.empty &&
   !event.defaultPrevented &&
   !event.isComposing &&
   !event.ctrlKey &&
   !event.metaKey &&
   !event.altKey &&
   !event.shiftKey
+
+/**
+ * Escape in an empty composer hands focus back to the message list. Only when
+ * nothing else took the key first (the binding takes it to dismiss an
+ * autocomplete, cancel an edit, or clear a reply) and no modifier is held.
+ */
+export const escapeLeavesComposer = (event: KeyFacts & { shiftKey: boolean }, context: { empty: boolean }): boolean =>
+  context.empty && isPlainEscape(event)

@@ -1,6 +1,7 @@
-//! Bridge v2: Codex, Claude, OpenCode application v2 and qualified Amp ACP.
+//! Bridge v2, the only bridge: every provider's session contract.
 //!
-//! OpenCode v1 and older Amp adapters stay on v1; INLINE_BRIDGE_V2 can roll back.
+//! OpenCode before v2 and Amp adapters older than the current pin park with a
+//! setup notice (`check_provider_route`).
 
 pub(crate) mod api;
 pub(crate) mod blocks;

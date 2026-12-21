@@ -54,12 +54,8 @@ public final class AgentThreadToolbarModel: ObservableObject {
     guard chatID > 0 else { return }
 
     let chatID = chatID
-    observation = ValueObservation.tracking { db in
-      let chat = try Chat.fetchOne(db, id: chatID)
-      let bot = try chat?.agentThreadContext.flatMap { context in
-        try User.fetchOne(db, id: context.botUserID)
-      }
-      return Snapshot(chat: chat, bot: bot)
+    observation = ValueObservation.tracking(regions: Self.observedRegion(chatID: chatID)) { db in
+      try Self.fetchSnapshot(db, chatID: chatID)
     }
     .start(
       in: database.reader,
@@ -78,6 +74,31 @@ public final class AgentThreadToolbarModel: ObservableObject {
         }
       }
     )
+  }
+
+  /// The chat by row, and users through the columns `botRequest()` reads (the bot's row is only known after the
+  /// chat is read). Declared, so it is fetched on a reader after a commit instead of on the writer inside it;
+  /// presence writes don't wake it.
+  nonisolated static func observedRegion(chatID: Int64) -> [any DatabaseRegionConvertible] {
+    [Chat.filter(id: chatID), botRequest()]
+  }
+
+  /// The bot's row without presence (`online`, `lastOnline`), keeping the avatar and badge columns the toolbar
+  /// shows, so its first frame has the photo identity and stripped thumb a full read would give.
+  nonisolated static func botRequest() -> QueryInterfaceRequest<User> {
+    ChatDestinationUserQuery.request()
+      .annotated(
+        with: User.Columns.profilePhotoId, User.Columns.profileStrippedThumb,
+        User.Columns.profilePhotoTransparent, User.Columns.badge
+      )
+  }
+
+  nonisolated static func fetchSnapshot(_ db: Database, chatID: Int64) throws -> Snapshot {
+    let chat = try Chat.fetchOne(db, id: chatID)
+    let bot = try chat?.agentThreadContext.flatMap { context in
+      try botRequest().filter(id: context.botUserID).fetchOne(db)
+    }
+    return Snapshot(chat: chat, bot: bot)
   }
 
   public func cancel() {

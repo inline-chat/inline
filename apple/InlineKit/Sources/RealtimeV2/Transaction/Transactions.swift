@@ -245,8 +245,11 @@ actor Transactions {
       return .capacityLimited(pressure)
     }
 
+    var blockedKeys: Set<TransactionExecutionKey> = []
     for transactionId in Array(_queue.keys) {
       guard let wrapper = _queue[transactionId] else { continue }
+      // A dependency can settle in the middle of this pass; work behind a blocked one still waits.
+      if let key = wrapper.transaction.executionKey, blockedKeys.contains(key) { continue }
       if wrapper.transaction.historyReadBucket != nil,
          !canAdmitHistory(keys: wrapper.transaction.historyReadExecutionKeys)
       {
@@ -255,17 +258,19 @@ actor Transactions {
 
       switch await blockerState(for: wrapper) {
         case .ready:
-          guard acquireExecutionKey(for: wrapper) else { continue }
+          // Read again: it may have been redirected while its dependency was checked.
+          guard let wrapper = _queue[transactionId], acquireExecutionKey(for: wrapper) else { continue }
           _queue.removeValue(forKey: transactionId)
           rescheduleEphemeralExpiryTimer()
           inFlight[transactionId] = wrapper
           return .ready(wrapper)
         case .failed:
-          _queue.removeValue(forKey: transactionId)
+          guard let wrapper = _queue.removeValue(forKey: transactionId) else { continue }
           rescheduleEphemeralExpiryTimer()
           deleteFromDisk(transactionId: transactionId)
           return .failed(wrapper)
         case .blocked:
+          if let key = wrapper.transaction.executionKey { blockedKeys.insert(key) }
           continue
       }
     }
@@ -286,8 +291,11 @@ actor Transactions {
       return .capacityLimited(pressure)
     }
 
+    var blockedKeys: Set<TransactionExecutionKey> = []
     for transactionId in Array(_queue.keys) {
       guard let wrapper = _queue[transactionId] else { continue }
+      // A dependency can settle in the middle of this pass; work behind a blocked one still waits.
+      if let key = wrapper.transaction.executionKey, blockedKeys.contains(key) { continue }
       if wrapper.transaction.historyReadBucket != nil,
          !canAdmitHistory(keys: wrapper.transaction.historyReadExecutionKeys)
       {
@@ -302,17 +310,19 @@ actor Transactions {
 
       switch state {
         case .ready:
-          guard acquireExecutionKey(for: wrapper) else { continue }
+          // Read again: it may have been redirected while its dependency was checked.
+          guard let wrapper = _queue[transactionId], acquireExecutionKey(for: wrapper) else { continue }
           _queue.removeValue(forKey: transactionId)
           rescheduleEphemeralExpiryTimer()
           inFlight[transactionId] = wrapper
           return .ready(wrapper)
         case .failed:
-          _queue.removeValue(forKey: transactionId)
+          guard let wrapper = _queue.removeValue(forKey: transactionId) else { continue }
           rescheduleEphemeralExpiryTimer()
           deleteFromDisk(transactionId: transactionId)
           return .failed(wrapper)
         case .blocked:
+          if let key = wrapper.transaction.executionKey { blockedKeys.insert(key) }
           continue
       }
     }
@@ -494,10 +504,8 @@ actor Transactions {
     signalQueue: Bool = true
   ) -> Bool {
     guard acceptsTransactions, owner == expectedOwner else { return false }
-    guard wrapper.rpcErrorRetryCount < maxRetries else {
-      deleteFromDisk(transactionId: wrapper.id)
-      return false
-    }
+    // The caller settles the transaction, then deletes its saved record.
+    guard wrapper.rpcErrorRetryCount < maxRetries else { return false }
 
     let retried = wrapper.incrementingRpcErrorRetryCount()
     _queue[retried.id] = retried
@@ -766,6 +774,10 @@ actor Transactions {
     deleteFromDisk(transactionId: transactionId)
   }
 
+  func contains(where predicate: @Sendable (TransactionWrapper) -> Bool) -> Bool {
+    uniqueTransactions().contains(where: predicate)
+  }
+
   private func uniqueTransactions() -> [TransactionWrapper] {
     var seen = Set<TransactionId>()
     var wrappers: [TransactionWrapper] = []
@@ -847,7 +859,23 @@ actor Transactions {
         case .blocked:
           return .blocked
         case .failed:
-          return .failed
+          let redirected: (any Transaction)?
+          do {
+            redirected = try await wrapper.transaction.redirectedAfterFailedDependency()
+          } catch {
+            log.warning("Could not look up a redirect, keeping transaction \(wrapper.id) queued")
+            return .blocked
+          }
+          guard let redirected else { return .failed }
+          guard owner == expectedOwner, _queue[wrapper.id]?.id == wrapper.id else { return .blocked }
+          // Same id, date and place in the queue, so later sends stay behind it.
+          let replacement = TransactionWrapper(
+            id: wrapper.id, date: wrapper.date, transaction: redirected,
+            rpcErrorRetryCount: wrapper.rpcErrorRetryCount, dispatchPhase: wrapper.dispatchPhase
+          )
+          _queue[wrapper.id] = replacement
+          saveToDisk(transaction: replacement)
+          return await blockerState(for: replacement)
       }
     }
 

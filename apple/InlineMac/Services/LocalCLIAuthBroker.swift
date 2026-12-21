@@ -273,10 +273,10 @@ enum LocalCLIAuthBroker {
 
     var errorDescription: String? {
       switch self {
-      case .unavailable: "The requesting Inline CLI is no longer available."
-      case .unsupportedVersion: "The requesting Inline CLI needs an update."
-      case .invalidResponse: "The requesting Inline CLI returned an invalid response."
-      case let .rejected(detail): detail ?? "The requesting Inline CLI rejected the handoff."
+      case .unavailable: String(localized: "The requesting Inline CLI is no longer available.")
+      case .unsupportedVersion: String(localized: "The requesting Inline CLI needs an update.")
+      case .invalidResponse: String(localized: "The requesting Inline CLI returned an invalid response.")
+      case let .rejected(detail): detail ?? String(localized: "The requesting Inline CLI rejected the handoff.")
       }
     }
   }

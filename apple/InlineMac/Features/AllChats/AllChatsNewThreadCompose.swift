@@ -282,8 +282,8 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   }
 
   var destinationTitle: String {
-    guard let spaceID = destination.spaceID else { return "Home" }
-    return spaces.first(where: { $0.id == spaceID })?.title ?? "Space"
+    guard let spaceID = destination.spaceID else { return String(localized: "Home") }
+    return spaces.first(where: { $0.id == spaceID })?.title ?? String(localized: "Space")
   }
 
   var isDestinationLocked: Bool {
@@ -318,8 +318,8 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
 
   var agentPickerTitle: String {
     if let choice = selectedAgentChoice { return choice.title }
-    guard rememberedAgentChoiceID != nil else { return "None" }
-    return isLoadingAgentChoices ? "Loading…" : "Unavailable agent"
+    guard rememberedAgentChoiceID != nil else { return String(localized: "None") }
+    return isLoadingAgentChoices ? String(localized: "Loading…") : String(localized: "Unavailable agent")
   }
 
   var effectiveProjectID: String? {
@@ -527,7 +527,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       submit: { [weak self, draftStore] draft, intent in
         guard let self else {
           return .failure(NewThreadComposeSubmissionFailure(
-            message: "The new thread composer is no longer available.",
+            message: String(localized: "The new thread composer is no longer available."),
             createdPeer: nil
           ))
         }
@@ -758,14 +758,14 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   ) async -> Result<InlineKit.Peer, NewThreadComposeSubmissionFailure> {
     guard !isSubmitting else {
       return .failure(NewThreadComposeSubmissionFailure(
-        message: "This thread is already being created.",
+        message: String(localized: "This thread is already being created."),
         createdPeer: nil
       ))
     }
 
     if agentPickerEnabled, rememberedAgentChoiceID != nil, selectedAgentChoice == nil {
       return .failure(NewThreadComposeSubmissionFailure(
-        message: "Your selected agent isn't available yet. Retry loading agents, choose another agent, or select None.",
+        message: String(localized: "Your selected agent isn't available yet. Retry loading agents, choose another agent, or select None."),
         createdPeer: nil
       ))
     }
@@ -792,13 +792,13 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       try await validateGroupMentions(in: draft)
     } catch NewThreadComposeSubmitError.invalidGroupMentionDestination {
       return .failure(NewThreadComposeSubmissionFailure(
-        message: "A group mention doesn't belong to the selected space. Remove it or choose its space.",
+        message: String(localized: "A group mention doesn't belong to the selected space. Remove it or choose its space."),
         createdPeer: nil
       ))
     } catch {
       log.error("New-thread group mention validation failed", error: error)
       return .failure(NewThreadComposeSubmissionFailure(
-        message: "Couldn't verify the mentioned groups. Your message is still here.",
+        message: String(localized: "Couldn't verify the mentioned groups. Your message is still here."),
         createdPeer: nil
       ))
     }
@@ -808,7 +808,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     // composer cannot turn an offline click into an indefinite spinner.
     guard dependencies.realtimeV2.stateObject.connectionState != .connecting else {
       return .failure(NewThreadComposeSubmissionFailure(
-        message: "You're offline. Reconnect and try again; your message is still here.",
+        message: String(localized: "You're offline. Reconnect and try again; your message is still here."),
         createdPeer: nil
       ))
     }
@@ -885,7 +885,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
         )
         await Drafts2.shared.flush()
         return .failure(NewThreadComposeSubmissionFailure(
-          message: "The thread was created, but the message couldn't be queued. It was saved as a draft.",
+          message: String(localized: "The thread was created, but the message couldn't be queued. It was saved as a draft."),
           createdPeer: peer
         ))
       }
@@ -913,7 +913,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       return .failure(NewThreadComposeSubmissionFailure(
         message: createdPeer == nil
           ? creationFailureMessage(error)
-          : "The thread was created, but the message couldn't be sent. It was saved as a draft.",
+          : String(localized: "The thread was created, but the message couldn't be sent. It was saved as a draft."),
         createdPeer: createdPeer
       ))
     }
@@ -985,7 +985,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
         )
         await Drafts2.shared.flush()
         return .failure(NewThreadComposeSubmissionFailure(
-          message: "The thread was created, but the message couldn't be queued. It was saved as a draft.",
+          message: String(localized: "The thread was created, but the message couldn't be queued. It was saved as a draft."),
           createdPeer: peer
         ))
       }
@@ -1026,7 +1026,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       return .failure(NewThreadComposeSubmissionFailure(
         message: createdPeer == nil
           ? creationFailureMessage(error)
-          : "The thread was created, but the message couldn't be sent. It was saved as a draft.",
+          : String(localized: "The thread was created, but the message couldn't be sent. It was saved as a draft."),
         createdPeer: createdPeer
       ))
     }
@@ -1038,9 +1038,9 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     }
     if let transactionError = error as? TransactionError2,
        case .commitOutcomeUnknownAfterReconnect = transactionError {
-      return "Couldn't confirm whether the thread was created. Check All Chats before trying again. Your message is still here."
+      return String(localized: "Couldn't confirm whether the thread was created. Check All Chats before trying again. Your message is still here.")
     }
-    return "Failed to create thread. Your message is still here."
+    return String(localized: "Failed to create thread. Your message is still here.")
   }
 
   private func validateGroupMentions(in draft: PreparedNewThreadDraft) async throws {
@@ -1085,7 +1085,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     } catch {
       log.error("Could not read the new thread's space members", error: error)
       return NewThreadComposeSubmissionFailure(
-        message: "Couldn't check who's in \(destinationTitle). Your message is still here.",
+        message: String(localized: "Couldn't check who's in \(destinationTitle). Your message is still here."),
         createdPeer: nil
       )
     }
@@ -1101,7 +1101,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
       let names = missingIDs.compactMap { ownedBots[$0] }.map { InlineKit.User(from: $0).displayName }
       guard await confirmAddingBots(named: names, isPublic: draft.destination.isPublic) else {
         return NewThreadComposeSubmissionFailure(
-          message: "Not sent. Choose Home or remove the mention; your message is still here.",
+          message: String(localized: "Not sent. Choose Home or remove the mention; your message is still here."),
           createdPeer: nil
         )
       }
@@ -1116,7 +1116,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     } catch {
       log.error("Could not add owned bots to the new thread's space", error: error)
       return NewThreadComposeSubmissionFailure(
-        message: "Couldn't add the agent to \(destinationTitle). You may need to be a space admin; your message is still here.",
+        message: String(localized: "Couldn't add the agent to \(destinationTitle). You may need to be a space admin; your message is still here."),
         createdPeer: nil
       )
     }
@@ -1130,8 +1130,8 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     alert.informativeText = isPublic
       ? "It joins this space and can read its public threads. Everyone in the space can see it."
       : "It joins this space and can read only the threads it's added to. Everyone in the space can see it."
-    alert.addButton(withTitle: "Add and Send")
-    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: String(localized: "Add and Send"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
     guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible) else {
       return alert.runModal() == .alertFirstButtonReturn
     }
@@ -1146,7 +1146,7 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     let normalized = draft.text
       .split(whereSeparator: \Character.isWhitespace)
       .joined(separator: " ")
-    guard !normalized.isEmpty else { return "Message" }
+    guard !normalized.isEmpty else { return String(localized: "Message") }
     return String(normalized.prefix(60))
   }
 
@@ -1324,6 +1324,11 @@ private final class NewThreadGlassComposeHostView: ChatDropView {
         tooltipPlacement: placement.tooltipPlacement
       )
     )
+    // The pills' widths must not become a minimum width for Compose: in a
+    // narrow window that pushed Compose past both edges of the page. The row
+    // takes the slot's width and drops pills that don't fit.
+    supplementaryAccessoryView.sizingOptions = []
+    supplementaryAccessoryView.clipsToBounds = true
     compose = GlassComposeAppKit(
       newThread: model.makeContext(
         overlayHost: {
@@ -1571,9 +1576,30 @@ private struct AllChatsComposeAccessoryView: View {
   @ObservedObject var model: AllChatsNewThreadComposeModel
   let tooltipPlacement: InlineTooltipPlacement
 
+  /// How much of the row is shown. A narrow window drops the trailing agent
+  /// settings first, then the visibility and folder pills, so the destination
+  /// and agent stay readable.
+  private enum Detail {
+    case full
+    case leading
+    case compact
+  }
+
   var body: some View {
-    // This view fills the AppKit accessory slot. Controls hug their contents;
-    // Agent choice labels cap long titles at 112 points.
+    // This view fills the AppKit accessory slot, which has no minimum width of
+    // its own. Controls hug their contents; Agent choice labels cap long
+    // titles at 112 points.
+    ViewThatFits(in: .horizontal) {
+      row(.full)
+      row(.leading)
+      row(.compact)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(height: 24)
+    .animation(.easeOut(duration: 0.16), value: model.showsVisibility)
+  }
+
+  private func row(_ detail: Detail) -> some View {
     HStack(spacing: 4) {
       Menu {
         Button("Home", action: model.selectHome)
@@ -1599,9 +1625,9 @@ private struct AllChatsComposeAccessoryView: View {
         placement: tooltipPlacement
       )
 
-      if model.showsVisibility {
+      if detail != .compact, model.showsVisibility {
         Button(action: model.toggleVisibility) {
-          AllChatsComposePillLabel(title: model.isPublic ? "Public" : "Private")
+          AllChatsComposePillLabel(title: model.isPublic ? String(localized: "Public") : String(localized: "Private"))
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: true, vertical: true)
@@ -1618,7 +1644,7 @@ private struct AllChatsComposeAccessoryView: View {
         agentPicker
       }
 
-      if let projects = model.agentCatalog?.projects, let title = model.projectTitle {
+      if detail != .compact, let projects = model.agentCatalog?.projects, let title = model.projectTitle {
         AgentConfigurationMenu(
           title: title,
           automaticTitle: nil,
@@ -1635,34 +1661,8 @@ private struct AllChatsComposeAccessoryView: View {
 
       Spacer(minLength: 0)
 
-      if #available(macOS 26.0, *), let usage = model.agentUsage {
-        ComposeAgentUsageButton(model: usage, showsContext: false)
-      }
-
-      if let models = model.agentCatalog?.models, let title = model.modelTitle {
-        AgentModelConfigurationMenu(
-          title: title,
-          automaticTitle: model.automaticModelTitle,
-          options: models,
-          selection: model.selectedModelID,
-          isDisabled: model.isSubmitting,
-          tooltipPlacement: tooltipPlacement,
-          select: model.selectModel
-        )
-      }
-
-      if let title = model.reasoningTitle {
-        AgentConfigurationMenu(
-          title: title,
-          automaticTitle: model.automaticReasoningTitle,
-          options: model.availableReasoningOptions ?? [],
-          selection: model.selectedReasoningID,
-          isDisabled: model.isSubmitting,
-          tooltipTitle: "Reasoning",
-          tooltipDescription: "Choose reasoning effort for this thread only.",
-          tooltipPlacement: tooltipPlacement,
-          select: model.selectReasoning
-        )
+      if detail == .full {
+        agentSettings
       }
 
       if model.isSubmitting {
@@ -1670,8 +1670,39 @@ private struct AllChatsComposeAccessoryView: View {
           .controlSize(.mini)
       }
     }
-    .frame(height: 24)
-    .animation(.easeOut(duration: 0.16), value: model.showsVisibility)
+  }
+
+  @ViewBuilder
+  private var agentSettings: some View {
+    if #available(macOS 26.0, *), let usage = model.agentUsage {
+      ComposeAgentUsageButton(model: usage, showsContext: false)
+    }
+
+    if let models = model.agentCatalog?.models, let title = model.modelTitle {
+      AgentModelConfigurationMenu(
+        title: title,
+        automaticTitle: model.automaticModelTitle,
+        options: models,
+        selection: model.selectedModelID,
+        isDisabled: model.isSubmitting,
+        tooltipPlacement: tooltipPlacement,
+        select: model.selectModel
+      )
+    }
+
+    if let title = model.reasoningTitle {
+      AgentConfigurationMenu(
+        title: title,
+        automaticTitle: model.automaticReasoningTitle,
+        options: model.availableReasoningOptions ?? [],
+        selection: model.selectedReasoningID,
+        isDisabled: model.isSubmitting,
+        tooltipTitle: "Reasoning",
+        tooltipDescription: "Choose reasoning effort for this thread only.",
+        tooltipPlacement: tooltipPlacement,
+        select: model.selectReasoning
+      )
+    }
   }
 
   private var agentPicker: some View {
@@ -1680,7 +1711,7 @@ private struct AllChatsComposeAccessoryView: View {
         model.selectAgent(nil)
       } label: {
         AgentConfigurationOptionMenuLabel(
-          title: "None", description: nil, isSelected: model.rememberedAgentChoiceID == nil
+          title: String(localized: "None"), description: nil, isSelected: model.rememberedAgentChoiceID == nil
         )
       }
       Divider()
@@ -1720,7 +1751,7 @@ private struct AllChatsComposeAccessoryView: View {
     .accessibilityValue(model.agentPickerTitle)
     .inlineTooltip(
       verbatim: "New thread agent",
-      description: "Remember this agent for future threads. Choose None to stop adding an agent automatically.",
+      description: String(localized: "Remember this agent for future threads. Choose None to stop adding an agent automatically."),
       placement: tooltipPlacement
     )
   }
@@ -1826,7 +1857,7 @@ struct AgentModelConfigurationMenu: View {
     .disabled(isDisabled)
     .inlineTooltip(
       verbatim: "Model",
-      description: "Choose the provider model for this thread only.",
+      description: String(localized: "Choose the provider model for this thread only."),
       placement: tooltipPlacement
     )
   }

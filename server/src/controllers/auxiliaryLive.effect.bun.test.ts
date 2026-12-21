@@ -126,15 +126,43 @@ describe(
           })
         }
 
-        const effectReadiness = await live.handler(
-          new Request(
-            "http://localhost/readyz",
-          ),
-        )
-        const effectReadinessBody =
-          await effectReadiness.json()
+        // Pin the realtime transport mode per request so the result does not
+        // depend on whether the runner set INLINE_TEST_REDIS_URL (REDIS_URL).
+        const readiness = async (distributed: "0" | "1") => {
+          const previousMode = process.env["INLINE_REALTIME_DISTRIBUTED"]
+          process.env["INLINE_REALTIME_DISTRIBUTED"] = distributed
+          try {
+            const response = await live.handler(
+              new Request(
+                "http://localhost/readyz",
+              ),
+            )
+            return { status: response.status, body: await response.json() }
+          } finally {
+            if (previousMode === undefined) delete process.env["INLINE_REALTIME_DISTRIBUTED"]
+            else process.env["INLINE_REALTIME_DISTRIBUTED"] = previousMode
+          }
+        }
 
-        expect(effectReadiness.status).toBe(200)
+        const singleNode = await readiness("0")
+        expect(singleNode.status).toBe(200)
+        expect(singleNode.body).toMatchObject({
+          ok: true,
+          status: "ok",
+          draining: false,
+          checks: {
+            database: { ok: true },
+            lifecycle: { ok: true },
+          },
+        })
+        // Without a configured broker there is nothing to report.
+        expect(singleNode.body.checks.broker).toBeUndefined()
+
+        // Distributed mode with a broker that never started in this process.
+        const { status: effectReadinessStatus, body: effectReadinessBody } =
+          await readiness("1")
+
+        expect(effectReadinessStatus).toBe(200)
         expect(effectReadinessBody).toMatchObject({
           ok: true,
           // The production adapter reports optional-broker degradation

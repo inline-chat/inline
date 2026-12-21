@@ -232,6 +232,7 @@ private struct ExperimentalAuthedRootView: View {
           .environmentObject(compactSpaceList)
           .environment(\.auth, auth)
           .environment(\.realtimeV2, realtimeV2)
+          .toastView()
         }
       }
       .onReceive(NewThreadLinkRouter.shared.$pending.compactMap(\.self)) { link in
@@ -1032,7 +1033,7 @@ private struct ExperimentalAuthedRootView: View {
     guard !isCreatingThread else { return }
     guard let currentUserId = auth.currentUserId else {
       ToastManager.shared.showToast(
-        "You're signed out. Please log in again.",
+        String(localized: "You're signed out. Please log in again."),
         type: .error,
         systemImage: "exclamationmark.triangle"
       )
@@ -1065,7 +1066,7 @@ private struct ExperimentalAuthedRootView: View {
         await MainActor.run {
           isCreatingThread = false
           ToastManager.shared.showToast(
-            "Failed to create thread.",
+            String(localized: "Failed to create thread."),
             type: .error,
             systemImage: "exclamationmark.triangle"
           )
@@ -1079,7 +1080,7 @@ private struct ExperimentalAuthedRootView: View {
     guard !isCleaningOpenChats else { return }
     guard let currentUserID = auth.currentUserId else {
       ToastManager.shared.showToast(
-        "You're signed out. Please log in again.",
+        String(localized: "You're signed out. Please log in again."),
         type: .error,
         systemImage: "exclamationmark.triangle"
       )
@@ -1087,7 +1088,7 @@ private struct ExperimentalAuthedRootView: View {
     }
     guard case .connected = realtimeState.connectionState else {
       ToastManager.shared.showToast(
-        "Cleanup isn’t available right now.",
+        String(localized: "Cleanup isn’t available right now."),
         type: .info,
         systemImage: "wifi.exclamationmark"
       )
@@ -1141,7 +1142,7 @@ private struct ExperimentalAuthedRootView: View {
       } catch {
         Log.shared.error("Failed to clean up Open Chats", error: error)
         ToastManager.shared.showToast(
-          "Couldn’t clean up chats and folders.",
+          String(localized: "Couldn’t clean up chats and folders."),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -1152,13 +1153,13 @@ private struct ExperimentalAuthedRootView: View {
   private func openChatsCleanupResultMessage(chats: Int, folders: Int) -> String {
     switch (chats, folders) {
     case (0, 0):
-      "No chats or folders to clean up."
+      String(localized: "No chats or folders to clean up.")
     case (let chats, 0):
-      "Cleaned up \(chats) \(chats == 1 ? "chat" : "chats")."
+      String(localized: "Cleaned up \(chats) chats.")
     case (0, let folders):
-      "Deleted \(folders) empty \(folders == 1 ? "folder" : "folders")."
+      String(localized: "Deleted \(folders) empty folders.")
     case let (chats, folders):
-      "Cleaned up \(chats) \(chats == 1 ? "chat" : "chats") and deleted \(folders) empty \(folders == 1 ? "folder" : "folders")."
+      String(localized: "Cleaned up \(chats) chats and deleted \(folders) empty folders.")
     }
   }
 
@@ -1570,7 +1571,7 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
     configuration.contentInsets = .zero
     button.configuration = configuration
     button.showsMenuAsPrimaryAction = true
-    button.accessibilityLabel = "More"
+    button.accessibilityLabel = String(localized: "More")
     return button
   }
 
@@ -1585,19 +1586,19 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
       }
     }
     let archivedChats = UIAction(
-      title: "Archived Chats",
+      title: String(localized: "Archived Chats"),
       image: UIImage(systemName: "archivebox")
     ) { _ in
       onArchive()
     }
     let invite = UIAction(
-      title: "Invite",
+      title: String(localized: "Invite"),
       image: UIImage(systemName: "person.badge.plus")
     ) { _ in
       onInvite()
     }
     let itemSizeMenu = UIMenu(
-      title: "Item Size",
+      title: String(localized: "Item Size"),
       subtitle: itemSize.title,
       image: UIImage(systemName: "textformat.size"),
       options: .singleSelection,
@@ -1608,7 +1609,7 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
       }
     )
     let sortMenu = UIMenu(
-      title: "Sort",
+      title: String(localized: "Sort"),
       subtitle: sortMode.title,
       image: UIImage(systemName: "arrow.up.arrow.down"),
       options: .singleSelection,
@@ -1620,13 +1621,13 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
     )
     let filterMenu = allChatsFilter.map { currentFilter in
       UIMenu(
-        title: "Filter",
-        subtitle: currentFilter == .unread ? "Unread" : "All Chats",
+        title: String(localized: "Filter"),
+        subtitle: currentFilter == .unread ? String(localized: "Unread") : String(localized: "All Chats"),
         image: UIImage(systemName: "line.3.horizontal.decrease"),
         options: .singleSelection,
         children: ChatListFilter.allCases.map { filter in
           UIAction(
-            title: filter == .unread ? "Unread" : "All Chats",
+            title: filter == .unread ? String(localized: "Unread") : String(localized: "All Chats"),
             state: filter == currentFilter ? .on : .off
           ) { _ in
             onSelectAllChatsFilter(filter)
@@ -1644,7 +1645,7 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
       default: "\(excludedCount) spaces excluded"
       }
       return UIMenu(
-        title: "Exclude Spaces from Home",
+        title: String(localized: "Exclude Spaces from Home"),
         subtitle: excludedSubtitle,
         image: UIImage(systemName: "eye.slash"),
         children: configuration.spaces.map { space in
@@ -1658,7 +1659,7 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
       )
     }
     let viewOptions = UIMenu(
-      title: "View Options",
+      title: String(localized: "View Options"),
       image: UIImage(systemName: "slider.horizontal.3"),
       children: [itemSizeMenu, sortMenu] + (excludedSpacesMenu.map { [$0] } ?? [])
     )
@@ -1673,8 +1674,8 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
         options: .displayInline,
         children: [
           UIAction(
-            title: "Cleanup…",
-            subtitle: "Closes inactive chats; deletes empty folders",
+            title: String(localized: "Cleanup…"),
+            subtitle: String(localized: "Closes inactive chats; deletes empty folders"),
             image: UIImage(systemName: "eraser.line.dashed")
           ) { _ in
             onCleanup()
@@ -1690,8 +1691,8 @@ private struct ExperimentalOverflowMenuButton: UIViewRepresentable {
         options: .displayInline,
         children: [
           invite,
-          UIAction(title: "Members", image: UIImage(systemName: "person.2")) { _ in onMembers() },
-          UIAction(title: "Manage", image: UIImage(systemName: "gearshape.2")) { _ in onManage() },
+          UIAction(title: String(localized: "Members"), image: UIImage(systemName: "person.2")) { _ in onMembers() },
+          UIAction(title: String(localized: "Manage"), image: UIImage(systemName: "gearshape.2")) { _ in onManage() },
         ]
       )
     } else {

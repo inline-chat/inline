@@ -11,7 +11,7 @@ public struct LinkedThreadAccessGap: Sendable, Identifiable {
 
   public var chatTitle: String {
     let title = chat.humanReadableTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    return title.isEmpty ? "this thread" : title
+    return title.isEmpty ? String(localized: "this thread") : title
   }
 }
 

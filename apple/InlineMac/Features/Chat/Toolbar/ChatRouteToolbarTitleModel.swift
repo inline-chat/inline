@@ -146,7 +146,7 @@ final class ChatRouteToolbarTitleModel {
   /// - Parameter initialSnapshot: The prepared chat open's snapshot. Without one, the first
   ///   snapshot is read synchronously so the title is right on the first frame.
   init(peer: Peer, db: AppDatabase, contextSpaceId: Int64? = nil, initialSnapshot: Snapshot? = nil) {
-    let initialTitle = peer.isThread ? "Chat" : "Direct Message"
+    let initialTitle = peer.isThread ? String(localized: "Chat") : String(localized: "Direct Message")
     self.peer = peer
     self.db = db
     self.contextSpaceId = contextSpaceId
@@ -282,7 +282,7 @@ final class ChatRouteToolbarTitleModel {
         _ = try await Api.realtime.send(.updateBotProfile(botUserId: botUserId, name: name))
       } catch {
         log.error("Failed to rename bot", error: error)
-        ToastCenter.shared.showError("Couldn’t rename bot. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t rename bot. Please try again."))
         sync()
       }
     }
@@ -388,7 +388,7 @@ final class ChatRouteToolbarTitleModel {
       return ReplyThreadTitleFallback.title(for: chat, anchorText: loadedAnchorText)
     }
 
-    return peer.isThread ? "Chat" : "Direct Message"
+    return peer.isThread ? String(localized: "Chat") : String(localized: "Direct Message")
   }
 
   private func resolvedInlineTeamBadgeVisibility() -> Bool {
@@ -405,7 +405,7 @@ final class ChatRouteToolbarTitleModel {
 
   private func shouldApplyResolvedTitle(_ nextTitle: String) -> Bool {
     guard ReplyThreadTitleFallback.isGenericFallback(nextTitle) else { return true }
-    return title == "Chat" || ReplyThreadTitleFallback.isGenericFallback(title)
+    return title == String(localized: "Chat") || ReplyThreadTitleFallback.isGenericFallback(title)
   }
 
   private func resolvedIconPeer() -> ChatIcon.PeerType? {
@@ -486,8 +486,8 @@ final class ChatRouteToolbarTitleModel {
 
   /// "notifications silenced", with local time when that is shown too.
   static func focusSubtitle(localTime: String?) -> String {
-    guard let localTime else { return "notifications silenced" }
-    return "notifications silenced · \(localTime)"
+    guard let localTime else { return String(localized: "notifications silenced") }
+    return String(localized: "notifications silenced · \(localTime)")
   }
 
   private func resolvedUserInfo() -> UserInfo? {
@@ -540,7 +540,7 @@ final class ChatRouteToolbarTitleModel {
       if let userInfo = parentUserInfo(for: chat) {
         return userInfo.user.displayName
       }
-      return "Direct Message"
+      return String(localized: "Direct Message")
     }
 
     return ReplyThreadTitleFallback.title(for: chat, anchorText: nil)

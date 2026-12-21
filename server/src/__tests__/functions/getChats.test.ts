@@ -473,6 +473,17 @@ describe("getChats", () => {
     expect(revoked.dialogs.some((d) => Number(d.chatId) === child.id)).toBe(false)
     expect(revoked.messages.some((m) => Number(m.chatId) === child.id)).toBe(false)
     expect(revoked.users.some((u) => Number(u.id) === owner.id)).toBe(false)
+    // The candidate rows are read alongside the access check: a denied one must not leak
+    // through any sidecar in either catalog mode.
+    for (const includeSubthreads of [false, true]) {
+      const result = await getChats({ includeSubthreads }, makeHandlerContext(member.id))
+      expect(result.chats.map((c) => Number(c.id))).not.toContain(child.id)
+      expect(result.chats.map((c) => Number(c.id))).not.toContain(parent.id)
+      expect(result.dialogs.map((d) => Number(d.chatId))).not.toContain(child.id)
+      expect(result.messages).toEqual([])
+      expect(result.users.map((u) => Number(u.id))).not.toContain(owner.id)
+      expect(result.spaces).toEqual([])
+    }
   })
 
   test("excludes linked subthreads whose dialog is hidden from chat list", async () => {

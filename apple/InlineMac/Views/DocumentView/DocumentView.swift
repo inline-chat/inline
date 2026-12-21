@@ -107,6 +107,9 @@ class DocumentView: NSView {
   private var uploadProgressLocalId: Int64?
   private var uploadProgressSnapshot: UploadProgressSnapshot?
   private var audioPlaybackObservationGeneration = 0
+  private var savedPositionSubscription: AnyCancellable?
+  /// What the icon and the ring show, nil while this document is not the current audio.
+  private var shownAudioPlayback: AudioPlaybackControls?
   private var white = false
   private var locallyAvailableFileURL: URL?
   private var actionColor: NSColor {
@@ -134,17 +137,35 @@ class DocumentView: NSView {
     fullMessage != nil && AudioDocumentSupport.isPlayableAudio(document: documentInfo)
   }
 
-  private var isCurrentAudioDocument: Bool {
-    guard let message = fullMessage?.message,
-          let item = AudioDocumentSupport.playbackItem(for: message, document: documentInfo)
-    else {
-      return false
-    }
-    return AudioPlaybackCenter.shared.item == item
+  private var audioItem: AudioPlaybackItem? {
+    guard let message = fullMessage?.message else { return nil }
+    return AudioDocumentSupport.playbackItem(for: message, document: documentInfo)
   }
 
-  private var isAudioPlaying: Bool {
-    isCurrentAudioDocument && AudioPlaybackCenter.shared.isPlaying
+  private var isCurrentAudioDocument: Bool {
+    guard let audioItem else { return false }
+    return AudioPlaybackCenter.shared.item == audioItem
+  }
+
+  private struct AudioPlaybackControls: Equatable {
+    var isPlaying: Bool
+    var isBuffering: Bool
+  }
+
+  private var audioPlayback: AudioPlaybackControls? {
+    guard isCurrentAudioDocument else { return nil }
+    let center = AudioPlaybackCenter.shared
+    return AudioPlaybackControls(isPlaying: center.isPlaying, isBuffering: center.isBuffering)
+  }
+
+  /// Audio that can be heard: not while it uploads, when the icon cancels or resends it.
+  private var showsAudioControls: Bool {
+    switch documentState {
+    case .locallyAvailable, .needsDownload, .downloading:
+      isPlayableAudioMessage
+    case .uploadFailed, .uploadProcessing, .uploading:
+      false
+    }
   }
 
   override func viewDidChangeEffectiveAppearance() {
@@ -170,6 +191,7 @@ class DocumentView: NSView {
     view.translatesAutoresizingMaskIntoConstraints = true
     view.autoresizingMask = [.width, .height]
     view.photoContentMode = .aspectFit
+    view.decodesForFirstFrame = true
     view.showsTinyThumbnailBackground = true
     view.showsLoadingPlaceholder = true
     return view
@@ -242,7 +264,7 @@ class DocumentView: NSView {
   }()
 
   private lazy var fileNameLabel: NSTextField = {
-    let label = NSTextField(labelWithString: "File")
+    let label = NSTextField(labelWithString: String(localized: "File"))
     label.font = DocumentPresentationPlan.fileNameFont
     label.maximumNumberOfLines = 1
     label.lineBreakMode = .byTruncatingTail
@@ -254,7 +276,7 @@ class DocumentView: NSView {
   }()
 
   private lazy var fileSizeLabel: NSTextField = {
-    let label = NSTextField(labelWithString: "2 MB")
+    let label = NSTextField(labelWithString: String(localized: "2 MB"))
     label.font = DocumentPresentationPlan.metadataFont
     label.maximumNumberOfLines = 1
     label.lineBreakMode = .byTruncatingTail
@@ -264,8 +286,10 @@ class DocumentView: NSView {
     return label
   }()
 
+  private let audioProgressLine = DocumentAudioProgressLine()
+
   private lazy var actionButton: NSButton = {
-    let button = NSButton(title: "– Download", target: nil, action: #selector(actionButtonTapped))
+    let button = NSButton(title: String(localized: "– Download"), target: nil, action: #selector(actionButtonTapped))
     button.isBordered = false
     button.font = DocumentPresentationPlan.actionFont
     button.alignment = .left
@@ -345,6 +369,19 @@ class DocumentView: NSView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  // MARK: - Clicks
+
+  /// Whether a click on `hit`, found inside `container`, does something of its own: a file's name, icon, thumbnail
+  /// or a button. The rest of a row (its background, the size) is the message's, for double-click, hold and selection.
+  static func takesClick(_ hit: NSView, in container: NSView) -> Bool {
+    var current: NSView? = hit
+    while let view = current, view !== container {
+      if view is NSButton || !view.gestureRecognizers.isEmpty { return true }
+      current = view.superview
+    }
+    return false
+  }
+
   // MARK: - Setup
 
   private func setupView() {
@@ -366,6 +403,8 @@ class DocumentView: NSView {
     addSubview(fileNameLabel)
     addSubview(fileSizeLabel)
     addSubview(actionButton)
+    audioProgressLine.isHidden = true
+    addSubview(audioProgressLine)
     if removeAction != nil { addSubview(closeButton) }
 
     // Add gesture recognizer to cancel icon
@@ -418,6 +457,10 @@ class DocumentView: NSView {
     fileSizeLabel.frame = plan.fileSizeFrame
     actionButton.frame = plan.actionFrame
     actionButton.isHidden = !plan.showsAction
+    audioProgressLine.frame = NSRect(
+      x: plan.fileSizeFrame.minX, y: plan.fileSizeFrame.minY,
+      width: max(0, plan.fileNameFrame.maxX - plan.fileSizeFrame.minX), height: DocumentAudioProgressLine.height
+    )
     if let closeFrame = plan.closeFrame { closeButton.frame = closeFrame }
   }
 
@@ -431,7 +474,7 @@ class DocumentView: NSView {
   }
 
   private func updateUI() {
-    fileNameLabel.stringValue = documentInfo.document.fileName ?? "Unknown File"
+    fileNameLabel.stringValue = documentInfo.document.fileName ?? String(localized: "Unknown File")
     updateThumbnail()
     updateButtonState()
     updateIconForCurrentState()
@@ -451,21 +494,18 @@ class DocumentView: NSView {
     iconView.contentTintColor = hasDocumentThumbnail ? .white : (white ? .white : .secondaryLabelColor)
 
     switch documentState {
+      case _ where showsAudioControls:
+        let isPlaying = shownAudioPlayback?.isPlaying == true
+        iconView.image = NSImage(
+          systemSymbolName: isPlaying ? "pause.fill" : "play.fill",
+          accessibilityDescription: isPlaying ? "Pause audio" : "Play audio"
+        )
       case .uploadFailed:
         iconView.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: "Failed to send")
       case .needsDownload:
         iconView.image = NSImage(systemSymbolName: Symbol.download, accessibilityDescription: "Download")
       case .locallyAvailable:
-        let symbolName = isPlayableAudioMessage
-          ? (isAudioPlaying ? "pause.fill" : "play.fill")
-          : fileTypeSymbolName()
-        let accessibilityDescription = isPlayableAudioMessage
-          ? (isAudioPlaying ? "Pause audio" : "Play audio")
-          : nil
-        iconView.image = NSImage(
-          systemSymbolName: symbolName,
-          accessibilityDescription: accessibilityDescription
-        )
+        iconView.image = NSImage(systemSymbolName: fileTypeSymbolName(), accessibilityDescription: nil)
       case .downloading:
         iconView.image = NSImage(systemSymbolName: fileTypeSymbolName(), accessibilityDescription: nil)
       case .uploadProcessing, .uploading:
@@ -487,6 +527,7 @@ class DocumentView: NSView {
   }
 
   private func updateButtonState() {
+    shownAudioPlayback = audioPlayback
     switch documentState {
       case .locallyAvailable:
         // Show normal document view
@@ -495,7 +536,7 @@ class DocumentView: NSView {
         uploadCancelButton.isHidden = true
         cancelIcon.isHidden = true
         fileSizeLabel.stringValue = FileHelpers.formatFileSize(UInt64(documentInfo.document.size ?? 0))
-        actionButton.title = "– Show in Finder"
+        actionButton.title = String(localized: "– Show in Finder")
         actionButton.contentTintColor = actionColor
         updateIconForCurrentState()
 
@@ -506,14 +547,15 @@ class DocumentView: NSView {
         uploadCancelButton.isHidden = true
         cancelIcon.isHidden = true
         fileSizeLabel.stringValue = FileHelpers.formatFileSize(UInt64(documentInfo.document.size ?? 0))
-        actionButton.title = "– Download"
+        actionButton.title = String(localized: "– Download")
         actionButton.contentTintColor = actionColor
         updateIconForCurrentState()
 
       case let .downloading(bytesReceived, totalBytes):
-        iconView.isHidden = true
+        // Audio keeps its play button inside the ring; its menu cancels the download.
+        iconView.isHidden = !showsAudioControls
         uploadProgressRing.isHidden = false
-        uploadCancelButton.isHidden = false
+        uploadCancelButton.isHidden = showsAudioControls
         cancelIcon.isHidden = true
         let fractionCompleted = totalBytes > 0 ? CGFloat(Double(bytesReceived) / Double(totalBytes)) : 0
         uploadProgressRing.setProgress(fractionCompleted)
@@ -528,7 +570,7 @@ class DocumentView: NSView {
         cancelIcon.isHidden = true
         uploadProgressRing.isHidden = true
         uploadCancelButton.isHidden = true
-        fileSizeLabel.stringValue = "Failed to send"
+        fileSizeLabel.stringValue = String(localized: "Failed to send")
         updateIconForCurrentState()
 
       case .uploadProcessing:
@@ -537,7 +579,7 @@ class DocumentView: NSView {
         uploadProgressRing.isHidden = false
         uploadCancelButton.isHidden = false
         uploadProgressRing.setProgress(0)
-        fileSizeLabel.stringValue = uploadProgressSnapshot?.pendingRetryDescription ?? "Processing"
+        fileSizeLabel.stringValue = uploadProgressSnapshot?.pendingRetryDescription ?? String(localized: "Processing")
 
       case let .uploading(bytesSent, totalBytes):
         iconView.isHidden = true
@@ -549,8 +591,14 @@ class DocumentView: NSView {
         fileSizeLabel.stringValue = uploadProgressLabel(bytesSent: bytesSent, totalBytes: totalBytes)
     }
 
+    if showsAudioControls, shownAudioPlayback?.isBuffering == true, uploadProgressRing.isHidden {
+      uploadProgressRing.isHidden = false
+      uploadProgressRing.setProgress(0)
+    }
+
     needsLayout = true
     updateMediaOverlayAppearance()
+    updateAudioProgressLine()
   }
 
   private func updateMediaOverlayAppearance() {
@@ -570,6 +618,9 @@ class DocumentView: NSView {
   @objc private func cancelDownload() {
     // Only cancel if we're in downloading state
     if case .downloading = documentState {
+      // The player would report its missing bytes as a failure.
+      if isCurrentAudioDocument, AudioPlaybackCenter.shared.isStreaming { SharedAudioPlayer.shared.stop() }
+
       // Cancel the download
       FileDownloader.shared.cancelDocumentDownload(documentId: documentInfo.id)
 
@@ -616,9 +667,6 @@ class DocumentView: NSView {
     // Set initial downloading state
     documentState = .downloading(bytesReceived: 0, totalBytes: Int64(documentInfo.document.size ?? 0))
 
-    // Start monitoring progress
-    startMonitoringProgress()
-
     // Start the download
     FileDownloader.shared.downloadDocument(document: documentInfo, for: fullMessage.message, priority: priority) { [weak self] result in
       guard let self else { return }
@@ -638,12 +686,15 @@ class DocumentView: NSView {
           self.stopMonitoringProgress()
           if !FileDownloader.isCancellation(error) {
             ToastCenter.shared.showError(
-              "File download failed. Please try again."
+              String(localized: "File download failed. Please try again.")
             )
           }
         }
       }
     }
+
+    // After the start, which clears the failure a retry would otherwise read here.
+    startMonitoringProgress()
   }
 
   @objc private func actionButtonTapped() {
@@ -668,47 +719,47 @@ class DocumentView: NSView {
     switch state {
     case .uploadFailed:
       menu.addItem(documentMenuItem(
-        title: "Resend", symbolName: "arrow.clockwise", action: #selector(resendFailedDocument)
+        title: String(localized: "Resend"), symbolName: "arrow.clockwise", action: #selector(resendFailedDocument)
       ))
       if currentLocalDocumentURL() != nil {
         menu.addItem(documentMenuItem(
-          title: "Open Document", symbolName: "doc.text.magnifyingglass", action: #selector(openDocumentFromMenu)
+          title: String(localized: "Open Document"), symbolName: "doc.text.magnifyingglass", action: #selector(openDocumentFromMenu)
         ))
         menu.addItem(documentMenuItem(
-          title: "Show in Finder", symbolName: "folder", action: #selector(showDocumentInFinderFromMenu)
+          title: String(localized: "Show in Finder"), symbolName: "folder", action: #selector(showDocumentInFinderFromMenu)
         ))
       }
     case .locallyAvailable:
       menu.addItem(documentMenuItem(
-        title: "Open Document",
+        title: String(localized: "Open Document"),
         symbolName: "doc.text.magnifyingglass",
         action: #selector(openDocumentFromMenu)
       ))
       menu.addItem(documentMenuItem(
-        title: "Show in Finder",
+        title: String(localized: "Show in Finder"),
         symbolName: "folder",
         action: #selector(showDocumentInFinderFromMenu)
       ))
       menu.addItem(documentMenuItem(
-        title: "Save Document As…",
+        title: String(localized: "Save Document As…"),
         symbolName: "square.and.arrow.down",
         action: #selector(saveDocumentFromMenu)
       ))
     case .needsDownload:
       menu.addItem(documentMenuItem(
-        title: "Download Document",
+        title: String(localized: "Download Document"),
         symbolName: "arrow.down.circle",
         action: #selector(downloadDocumentFromMenu)
       ))
     case .downloading:
       menu.addItem(documentMenuItem(
-        title: "Cancel Download",
+        title: String(localized: "Cancel Download"),
         symbolName: "xmark.circle",
         action: #selector(cancelDocumentTransferFromMenu)
       ))
     case .uploadProcessing, .uploading:
       menu.addItem(documentMenuItem(
-        title: "Cancel Upload",
+        title: String(localized: "Cancel Upload"),
         symbolName: "xmark.circle",
         action: #selector(cancelDocumentTransferFromMenu)
       ))
@@ -760,6 +811,7 @@ class DocumentView: NSView {
 
     if superview == nil {
       audioPlaybackObservationGeneration &+= 1
+      savedPositionSubscription = nil
       stopMonitoringProgress()
       clearUploadProgressBinding(resetState: false)
     } else {
@@ -790,13 +842,14 @@ class DocumentView: NSView {
   }
 
   @objc private func handleIconOrNameClick() {
+    if showsAudioControls {
+      toggleAudioPlayback()
+      return
+    }
+
     switch documentState {
     case .locallyAvailable:
-      if isPlayableAudioMessage {
-        toggleAudioPlayback()
-      } else {
-        openQuickLook()
-      }
+      openQuickLook()
     case .needsDownload:
       downloadAction(saveToDownloadsWhenFinished: false)
     case .uploadFailed:
@@ -909,28 +962,57 @@ class DocumentView: NSView {
 
   private func restartAudioPlaybackObservation() {
     audioPlaybackObservationGeneration &+= 1
-    guard isPlayableAudioMessage, superview != nil else { return }
+    savedPositionSubscription = nil
+    guard let audioItem, superview != nil else { return }
     observeAudioPlaybackState(generation: audioPlaybackObservationGeneration)
+    guard let key = MediaPlaybackKey(audioItem) else { return }
+    savedPositionSubscription = MediaPlaybackPositionStore.shared.changes
+      .filter { $0 == key }
+      .sink { [weak self] _ in self?.updateAudioProgressLine() }
   }
 
   private func observeAudioPlaybackState(generation: Int) {
     withObservationTracking {
-      _ = AudioPlaybackCenter.shared.item
-      _ = AudioPlaybackCenter.shared.isPlaying
+      updateAudioPlayback()
     } onChange: { [weak self] in
       Task { @MainActor [weak self] in
         guard let self, generation == self.audioPlaybackObservationGeneration else { return }
-        self.updateIconForCurrentState()
         self.observeAudioPlaybackState(generation: generation)
       }
     }
   }
 
+  private func updateAudioPlayback() {
+    if shownAudioPlayback != audioPlayback {
+      updateButtonState()
+    } else {
+      updateAudioProgressLine()
+    }
+  }
+
+  /// How far the current audio is, or where a long file was left.
+  private func updateAudioProgressLine() {
+    var fraction: Double?
+    if showsAudioControls {
+      if isCurrentAudioDocument {
+        let center = AudioPlaybackCenter.shared
+        if center.duration > 0 { fraction = center.currentTime / center.duration }
+      } else if let key = audioItem.flatMap({ MediaPlaybackKey($0) }) {
+        fraction = MediaPlaybackPositionStore.shared.position(for: key)?.fraction
+      }
+    }
+    audioProgressLine.isHidden = fraction == nil
+    if let fraction { audioProgressLine.show(fraction, color: actionColor) }
+  }
+
+  /// Plays at once. A file that is not here yet plays while it downloads.
   private func toggleAudioPlayback() {
-    guard let message = fullMessage?.message,
-          let fileURL = currentLocalDocumentURL()
-    else {
-      return
+    guard let message = fullMessage?.message else { return }
+    let fileURL = currentLocalDocumentURL()
+    if fileURL == nil, case .locallyAvailable = documentState {
+      // Removed from disk while its row was on screen, such as by clearing the cache.
+      locallyAvailableFileURL = nil
+      documentState = determineDocumentState(documentInfo)
     }
 
     do {
@@ -939,9 +1021,15 @@ class DocumentView: NSView {
         document: documentInfo,
         fileURLOverride: fileURL
       )
+      if case .needsDownload = documentState {
+        documentState = determineDocumentState(documentInfo)
+        if case .downloading = documentState { startMonitoringProgress() }
+      }
+    } catch AudioPlaybackError.missingLocalFile {
+      downloadAction(saveToDownloadsWhenFinished: false)
     } catch {
       Log.shared.error("Failed to toggle document audio playback", error: error)
-      ToastCenter.shared.showError("Failed to play audio")
+      ToastCenter.shared.showError(String(localized: "Failed to play audio"))
     }
   }
 
@@ -959,7 +1047,13 @@ class DocumentView: NSView {
 
     downloadProgressSubscription = FileDownloader.shared.documentProgressPublisher(documentId: documentId)
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] progress in
+      .sink { [weak self] _ in
+        // A stream's download ends with playback, with no error to show.
+        guard let self, self.documentInfo.id == documentId, case .downloading = self.documentState,
+              !FileDownloader.shared.isDocumentDownloadActive(documentId: documentId)
+        else { return }
+        self.documentState = .needsDownload
+      } receiveValue: { [weak self] progress in
         guard let self else { return }
 
         Log.shared.trace("Document \(documentId) progress: \(progress)")
@@ -1065,6 +1159,56 @@ class DocumentView: NSView {
   }
 }
 
+/// How far audio was played, as a thin line under the file's details.
+private final class DocumentAudioProgressLine: NSView {
+  static let height: CGFloat = 2
+
+  private let fillLayer = CALayer()
+  private var fraction: Double = 0
+
+  init() {
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.cornerRadius = Self.height / 2
+    layer?.masksToBounds = true
+    layer?.addSublayer(fillLayer)
+  }
+
+  @available(*, unavailable)
+  required init?(coder _: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func hitTest(_: NSPoint) -> NSView? { nil }
+
+  func show(_ fraction: Double, color: NSColor) {
+    self.fraction = min(max(fraction, 0), 1)
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = color.withAlphaComponent(0.25).cgColor
+      withoutAnimation { fillLayer.backgroundColor = color.cgColor }
+    }
+    layoutFill()
+  }
+
+  override func layout() {
+    super.layout()
+    layoutFill()
+  }
+
+  private func layoutFill() {
+    withoutAnimation {
+      fillLayer.frame = CGRect(x: 0, y: 0, width: bounds.width * fraction, height: bounds.height)
+    }
+  }
+
+  private func withoutAnimation(_ changes: () -> Void) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    changes()
+    CATransaction.commit()
+  }
+}
+
 extension DocumentView: AppThemeRefreshable {
   func refreshAppTheme() {
     uploadProgressRing.setStrokeColor(actionColor)
@@ -1075,16 +1219,33 @@ extension DocumentView: AppThemeRefreshable {
 
 //
 extension DocumentView {
+  /// The file was removed from disk while its row was on screen, such as by clearing the cache: the click fetches
+  /// it again, as it does on a file that was never here.
+  private func downloadRemovedFile(saveToDownloadsWhenFinished: Bool) {
+    locallyAvailableFileURL = nil
+    documentState = determineDocumentState(documentInfo)
+    switch documentState {
+    case .needsDownload:
+      downloadAction(saveToDownloadsWhenFinished: saveToDownloadsWhenFinished)
+    case .downloading:
+      // Another row of the same file already asked for it.
+      startMonitoringProgress()
+    case .locallyAvailable, .uploadProcessing, .uploading, .uploadFailed:
+      break
+    }
+  }
+
   private func openQuickLook() {
-    guard let sourceURL = currentLocalDocumentURL(),
-          let panel = QLPreviewPanel.shared()
-    else {
+    guard let sourceURL = currentLocalDocumentURL() else {
+      downloadRemovedFile(saveToDownloadsWhenFinished: false)
       return
     }
+    guard let panel = QLPreviewPanel.shared() else { return }
 
     locallyAvailableFileURL = sourceURL
     window?.makeFirstResponder(self)
     panel.updateController()
+    if panel.isVisible, !panel.isShowing(self) { beginPreviewPanelControl(panel) }
     panel.reloadData()
     if !panel.isVisible {
       panel.makeKeyAndOrderFront(nil)
@@ -1094,7 +1255,10 @@ extension DocumentView {
   }
 
   private func showInFinder() {
-    guard let sourceURL = currentLocalDocumentURL() else { return }
+    guard let sourceURL = currentLocalDocumentURL() else {
+      downloadRemovedFile(saveToDownloadsWhenFinished: true)
+      return
+    }
     let fileName = documentInfo.document.fileName ?? "Unknown File"
     Task { @MainActor in
       let result = await Task.detached(priority: .userInitiated) {

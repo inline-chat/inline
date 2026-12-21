@@ -9,50 +9,25 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use inline_agent_bridge::{
-    Acknowledgement, ActivityDetail, ActivityDetailStyle, ActivitySemanticKind, ActivityStatus,
-    ActivityTextStream, ActivityUpsert, AddressSignals, Addressing, AgentDriver, AgentEvent,
-    AgentMessagePhase, AgentMessageUpdate, ApprovalClaimContext, ApprovalClaimOutcome,
-    ApprovalDecision, ApprovalOption, ApprovalRecord, BindingKey, BridgeStore, ChatSettingsField,
-    ChatSettingsRecord, CommandChoiceAction, CommandChoiceClaimContext, CommandChoiceClaimOutcome,
-    CommandChoiceRequest, CommandInvocation, CoordinatorEffect, Direction, DirectionDisposition,
-    DirectionId, DriverError, DriverSettingsCatalog, FileChange, HistoryImportState, HostToolCall,
-    HostToolCallClaim, HostToolCallRecord, HostToolConfiguration, HostToolHandler, HostToolResult,
-    HostToolSpec, HostToolTransport, InboundEnvelope, InboundRecord, InboundState,
-    InboundUndoOutcome, InstallationId, InstallationRecord, MAX_RECENT_WORKSPACES,
-    MAX_SESSION_PICKER_ITEMS, OperatorAllowlistClaimContext, OperatorAllowlistClaimOutcome,
-    OperatorAllowlistDecision, OperatorPolicy, OutputAttachment, OutputAttachmentKind,
-    PendingApproval, PendingCommandChoiceRequest, PendingOperatorAllowlistRequest, PendingQuestion,
-    PendingSessionPicker, PlanStep, PlanStepStatus, ProviderId, ProviderSessionManager, Question,
-    QuestionAnswer, QuestionClaimContext, QuestionClaimLocator, QuestionClaimOutcome,
-    QuestionRequest, QuestionResolution, QuestionState, QueueItemId, ReplyThreadMode,
-    ReplyThreadOverrideUpdateOutcome, SESSION_PICKER_PAGE_SIZE, SessionManagerError,
-    SessionPickerAction, SessionPickerClaimContext, SessionPickerClaimOutcome,
-    SessionPickerCompletion, SessionPickerRecord, SessionPickerState, SessionPickerThreadGate,
-    SettingsUpdateOutcome, SteeringSupport, StoreError, StreamingPresenter, TriggerDecision,
-    TriggerResolver, TurnContext, TurnCoordinator, TurnInput, TurnOptions, TurnOutcome, TurnTiming,
-    UpdatePriority, ValidationSummary, VisibilityMode, WORKING_CONTINUED_STATUS, WORKING_STATUS,
-    WorkspaceChoice, WorkspaceId, WorkspaceRecord, format_elapsed_compact, parse_command,
-    reap_stale_process_host, sanitize_visible_command, sanitize_visible_transcript,
+    ActivityDetail, ActivityDetailStyle, ActivitySemanticKind, ActivityStatus, AgentMessagePhase,
+    ApprovalRecord, BridgeStore, HostToolResult, InboundRecord, InboundState, InstallationId,
+    InstallationRecord, MAX_SESSION_PICKER_ITEMS, OperatorPolicy, OutputAttachment,
+    OutputAttachmentKind, PlanStepStatus, ProviderId, ReplyThreadMode, SESSION_PICKER_PAGE_SIZE,
+    SessionPickerRecord, SessionPickerState, VisibilityMode, WorkspaceChoice, WorkspaceId,
+    reap_stale_process_host,
 };
+#[cfg(test)]
+use inline_agent_bridge::{BindingKey, Direction, DirectionId, WORKING_STATUS};
+#[cfg(test)]
+use inline_client::ClientErrorCategory;
 use inline_client::{
-    AgentConfigurationCatalog, AgentModelCatalog, AgentModelOption, AgentProjectCatalog,
-    AgentProjectOption, AgentReasoningCatalog, AgentReasoningEffortOption,
-    AgentThreadConfiguration, AgentThreadContext, AnswerBotChatSettingsRequest, AuthCredential,
-    AuthToken, BotCapability, BotCapabilityKind, BotChatSettingsControl, BotChatSettingsDocument,
-    BotChatSettingsFolder, BotChatSettingsFolderOption, BotChatSettingsInfoTone,
-    BotChatSettingsItem, BotChatSettingsProblem, BotChatSettingsProblemCode,
-    BotChatSettingsResponse, BotChatSettingsSection, BotChatSettingsSelectOption,
-    BotInteractionEvent, BotSettingsValue, ClientErrorCategory, ClientEvent, ClientIdentity,
-    ClientRequestError, ClientStore, ConnectRequest, CreateReplyThreadRequest, DialogFollowMode,
-    DialogRecord, DialogsOrder, DialogsRequest, EditInteractiveMessageRequest, EditMessageRequest,
-    ExternalId, HistoryRequest, InlineClient, InlineId, LosslessEventDelivery, MediaKind,
-    MessageActionButton, MessageActionKind, MessageActionRow, MessageActions, MessageContent,
-    MessageRecord, PeerRef, RandomId, ReactRequest, SdkBackend, SendInteractiveTextRequest,
-    SendNotificationMode, SendTextRequest, SqliteStore, TypingRequest, UploadRequest,
-    UploadThumbnail,
+    AuthCredential, AuthToken, ClientEvent, ClientIdentity, ClientRequestError, ConnectRequest,
+    EditInteractiveMessageRequest, EditMessageRequest, ExternalId, InlineClient, InlineId,
+    MediaKind, MessageActionButton, MessageActionKind, MessageActionRow, MessageActions,
+    MessageContent, PeerRef, RandomId, SdkBackend, SendInteractiveTextRequest,
+    SendNotificationMode, SendTextRequest, SqliteStore, UploadRequest, UploadThumbnail,
 };
 use inline_protocol::proto;
-use inline_sdk::RealtimeClient;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -65,10 +40,16 @@ use crate::output::{self, JsonFormat};
 use crate::state::LocalDb;
 
 mod adapter;
-mod allowlist_ui;
 mod approval_ui;
 mod copy;
+#[cfg(test)]
+use copy::BridgeNotice;
 mod dots;
+#[cfg(feature = "grokbot")]
+mod grok_bot;
+#[cfg(not(feature = "grokbot"))]
+#[path = "bridge/grok_bot_unavailable.rs"]
+mod grok_bot;
 mod inline_tools;
 mod login_path;
 mod machine_setup;
@@ -79,7 +60,6 @@ mod muse;
 mod muse;
 mod provider;
 mod question_ui;
-mod reply_threads;
 mod service;
 mod stream_ui;
 mod supervisor;
@@ -88,23 +68,22 @@ mod update_supervisor;
 // Bridge v2 runtime pieces; wired in behind the per-provider flag.
 #[allow(dead_code)]
 mod v2;
-use allowlist_ui::*;
 use approval_ui::*;
-use copy::{BridgeNotice, failure_message, session_open_notice};
 pub(crate) use dots::{DOTS_DISPLAY_NAME, DOTS_PROVIDER_ID, available as dots_available};
-use inline_tools::*;
+pub(crate) use grok_bot::{GROKBOT_PROVIDER_ID, GrokBotLocalSettings, prepare as grokbot_prepare};
 pub(crate) use machine_setup::{MachineSetupCandidate, setup_machine};
-pub(crate) use muse::{MUSE_PROVIDER_ID, MuseLocalSettings, prepare as muse_prepare};
+pub(crate) use muse::{
+    MUSE_PROVIDER_ID, MuseLocalSettings, MuseSignIn, load_settings as muse_load_settings,
+    normalize_socks5 as muse_normalize_socks5, prepare as muse_prepare,
+};
 pub(crate) use provider::bridge_provider_setup_descriptors;
 pub(crate) use provider::opencode_startup_version;
 pub(crate) use provider::opencode_version;
 use provider::*;
 use question_ui::*;
-use reply_threads::*;
 use stream_ui::*;
 use supervisor::{
-    ProviderConnectionLease, ProviderReadiness, ProviderSupervisor, ResponsiveProviderLaunch,
-    launch_provider_responsively, shutdown_requested,
+    ProviderConnectionLease, ProviderReadiness, ProviderSupervisor, shutdown_requested,
 };
 mod recovery;
 use recovery::*;
@@ -114,9 +93,7 @@ pub(crate) use user_config::{
 };
 pub use user_config::{OperatorMutation, operators_list, operators_mutate};
 use user_config::{
-    ReplyThreadDefault, ReplyThreadDefaultSource, add_operator_for_provider,
-    ensure_operator_user_config, operator_policy_for_provider, reply_thread_default_for_provider,
-    set_provider_operator_ids,
+    ensure_operator_user_config, operator_policy_for_provider, set_provider_operator_ids,
 };
 
 const INSTALLATION_ID: &str = "codex";
@@ -127,91 +104,25 @@ const ACCOUNT_SECRETS_VERSION: u32 = 2;
 /// A file of this name in the account folder makes the service log trace
 /// detail (scrubbed metadata only) without a flag.
 const TRACE_MARKER: &str = "trace";
-const SCHEDULING_SCAN_BATCH_SIZE: usize = 64;
-const TURN_LANE_PROMOTION_QUEUE_CAPACITY: usize = 32;
-// Interactive settings should fail fast, but a cold Claude session can need
-// longer than that to publish the model catalog during service startup.
-const INITIAL_PROVIDER_CATALOG_DEADLINE: Duration = Duration::from_secs(15);
 
 mod account;
 use account::*;
-mod commands;
-use commands::*;
-mod claude_history;
-use claude_history::*;
 mod session_browser;
 use session_browser::*;
 mod filesystem;
-mod settings;
-use settings::*;
 mod owner_control;
 mod projects;
 use owner_control::{
     OwnerConnectionEnd, OwnerControl, owner_control_error_invalidates_authentication,
 };
-mod workspace_rpc;
-use workspace_rpc::*;
 mod routing;
-use routing::*;
-mod context;
-use context::*;
 mod text_links;
 use text_links::*;
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum CallbackDecision {
-    Option { index: usize },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ApprovalCallback {
-    version: u32,
-    token: String,
-    decision: CallbackDecision,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum QuestionCallbackChoice {
-    Option { index: usize },
-    Other,
-    Skip,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct QuestionCallback {
-    version: u32,
-    token: String,
-    choice: QuestionCallbackChoice,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct QueueUndoCallback {
-    version: u32,
-    event_id: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SettingsCommandChoiceCallbackAction {
-    Select { value: String },
-    Page { page: i64 },
-    Cancel,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct SettingsCommandChoiceCallback {
-    version: u32,
-    token: String,
-    action: SettingsCommandChoiceCallbackAction,
-}
-
+mod workspace_rpc;
+use workspace_rpc::*;
 mod dev;
-pub use dev::{
-    DebugSettingsRequest, debug_observe_typing, debug_probe_workspace_picker,
-    debug_request_settings, run_codex_dev,
-};
+pub use dev::{DebugSettingsRequest, debug_observe_typing, debug_request_settings, run_codex_dev};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,7 +173,7 @@ pub async fn setup_provider(
     manage_service: bool,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let outcome = setup_provider_core(
         config,
         owner_auth,
@@ -299,7 +210,10 @@ pub async fn setup_provider(
             "Provider: {} ({})",
             result.provider, result.provider_version
         );
-        if result.provider != dots::DOTS_PROVIDER_ID && result.provider != muse::MUSE_PROVIDER_ID {
+        if result.provider != dots::DOTS_PROVIDER_ID
+            && result.provider != muse::MUSE_PROVIDER_ID
+            && result.provider != grok_bot::GROKBOT_PROVIDER_ID
+        {
             println!("Workspace: {}", workspace_label(&outcome.workspace));
         }
         println!("Background service: {}", result.background_service);
@@ -322,7 +236,7 @@ pub(crate) async fn setup_provider_core(
     folder: Option<PathBuf>,
     name: Option<String>,
     options: ProviderSetupOptions,
-) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error>> {
+) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error + Send + Sync>> {
     setup_provider_core_with_progress(
         config,
         owner_auth,
@@ -335,10 +249,13 @@ pub(crate) async fn setup_provider_core(
     .await
 }
 
-pub(crate) fn preflight_claude_setup(
-    allow_adapter_install: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    provider::preflight_claude_setup(allow_adapter_install)
+/// Why `inline setup` can't install the bridge service here, if it can't.
+pub(crate) fn service_unavailable_reason() -> Option<String> {
+    service::service_unavailable_reason()
+}
+
+pub(crate) fn preflight_claude_setup() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    provider::preflight_claude_setup()
         .map_err(|error| CliError::provider_integration_failed(error).into())
 }
 
@@ -350,7 +267,7 @@ pub(crate) async fn setup_provider_core_with_progress<F>(
     name: Option<String>,
     options: ProviderSetupOptions,
     mut progress: F,
-) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error>>
+) -> Result<ProviderSetupOutcome, Box<dyn std::error::Error + Send + Sync>>
 where
     F: FnMut(ProviderSetupProgress),
 {
@@ -421,7 +338,7 @@ where
     for grant in options.sharing.grants(bot_user_id)? {
         owner.call(grant).await?;
     }
-    if provider_id == dots::DOTS_PROVIDER_ID || provider_id == muse::MUSE_PROVIDER_ID {
+    if is_relay_bot(provider_id) {
         // A Dot answers only its owner and the people it is shared with, so
         // nobody else should see a composer for it. Other bridges report a
         // runtime, which makes them private on its own; the Dots relay doesn't.
@@ -529,8 +446,6 @@ fn install_bridge_logger(trace: bool) {
 
 /// How often a standby service retries the account lock held by another process.
 const INSTANCE_LOCK_STANDBY_POLL: Duration = Duration::from_secs(2);
-/// How often a running agent re-reads its operator allowlist.
-const POLICY_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Runs the account service under launchd/systemd. Both restart a failed exit
 /// every ten seconds, so failures that a restart cannot fix end successfully:
@@ -539,7 +454,7 @@ const POLICY_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
 pub async fn run_service(
     config_path: PathBuf,
     trace: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config_path = match fs::canonicalize(&config_path) {
         Ok(config_path) => config_path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -618,12 +533,23 @@ pub async fn run_service(
             // restart, then wait out the persisted, jittered backoff.
             let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
             service_ledger.record_error(&failure, error.as_ref(), unix_now());
+            if is_typed_transient(error.as_ref()) {
+                // A proven network or server outage is not a bad build: exit
+                // 75 so the update supervisor does not count it toward rollback.
+                eprintln!(
+                    "The bridge could not reach Inline and will restart: {}",
+                    safe_diagnostic(&error.to_string())
+                );
+                return Err(crate::errors::ReportedExit(SERVICE_RETRY_EXIT).into());
+            }
             Err(error)
         }
     }
 }
 
-pub async fn supervise_service(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn supervise_service(
+    config_path: PathBuf,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     update_supervisor::run(config_path).await
 }
 
@@ -647,6 +573,7 @@ fn provider_park_reason(
 /// Holds a parked agent until shutdown (false) or, for a missing runtime,
 /// until a periodic re-probe finds it launchable again (true).
 async fn park_until_runtime_recovers(
+    paths: &BridgePaths,
     installation: &ProviderInstallationConfig,
     reason: &str,
     reprobe_interval: Duration,
@@ -656,7 +583,10 @@ async fn park_until_runtime_recovers(
         tokio::select! {
             _ = wait_for_control_shutdown(shutdown) => return false,
             _ = tokio::time::sleep(reprobe_interval) => {
-                if reason == PROVIDER_RUNTIME_SETUP && provider_runtime_recovered(installation) {
+                if reason == PROVIDER_RUNTIME_SETUP
+                    && let Ok(route) = check_provider_route(paths, installation, false).await
+                    && provider_runtime_recovered(&route)
+                {
                     return true;
                 }
             }
@@ -700,8 +630,8 @@ fn stop_service_for_setup(paths: Option<&BridgePaths>, setup: &BridgeSetupRequir
 fn service_setup_required(
     reason: &'static str,
     message: &str,
-    error: Box<dyn std::error::Error>,
-) -> Box<dyn std::error::Error> {
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> Box<dyn std::error::Error + Send + Sync> {
     BridgeSetupRequired::new(
         reason,
         format!("{message}: {}", safe_diagnostic(&error.to_string())),
@@ -765,20 +695,82 @@ fn owner_end_after_probe(probe: SessionProbe) -> OwnerConnectionEnd {
     }
 }
 
-/// Ends the service so the service manager restarts it; the persisted,
-/// jittered service backoff paces the reconnect.
-fn owner_connection_lost_error() -> Box<dyn std::error::Error> {
-    io::Error::new(
-        io::ErrorKind::ConnectionAborted,
-        "the owner connection stopped receiving; restarting the bridge",
-    )
-    .into()
+/// Exit status contract for `bridge run`: 0 stopped or parked for setup, this
+/// one (EX_TEMPFAIL) for a failure a restart is expected to heal, anything
+/// else a crash. Both service managers restart it, and the update supervisor
+/// does not count it toward crash-loop rollback.
+pub(crate) const SERVICE_RETRY_EXIT: i32 = 75;
+
+type OwnerReconnect = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>>,
+>;
+
+/// Rebuilds the owner connection in place, as a service restart would, while
+/// the agents keep running. Retries with the service backoff, starting after
+/// `unstable_ends` connections that ended soon after they were rebuilt;
+/// returns an error only when the sign-in is proven revoked.
+async fn reconnect_owner_control(
+    control: Arc<OwnerControl>,
+    config: Config,
+    paths: BridgePaths,
+    owner_user_id: i64,
+    owner_auth: AuthCredential,
+    unstable_ends: u32,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if unstable_ends > 0 {
+        tokio::time::sleep(SERVICE_BACKOFF.jittered(unstable_ends)).await;
+    }
+    let mut failures = unstable_ends;
+    loop {
+        let error = match control
+            .reconnect(&config, &paths, owner_user_id, &owner_auth)
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        let class = match classify_failure(error.as_ref()) {
+            FailureClass::AuthSuspect => {
+                settle_auth_suspect(probe_session(&config, &owner_auth).await)
+            }
+            class => class,
+        };
+        if class == FailureClass::NeedsSetup {
+            return Err(error);
+        }
+        failures = failures.saturating_add(1);
+        crate::telemetry::report_bridge_runtime_error(
+            "owner",
+            "owner_reconnect",
+            error.as_ref(),
+            Some(failures),
+        );
+        let delay = match class {
+            FailureClass::ServerWait(wait) => wait,
+            _ => SERVICE_BACKOFF.jittered(failures),
+        };
+        eprintln!(
+            "Owner connection unavailable; agents keep running, retrying in {}: {}",
+            describe_delay(delay),
+            safe_diagnostic(&error.to_string())
+        );
+        tokio::time::sleep(delay).await;
+    }
+}
+
+async fn finish_owner_reconnect(
+    reconnect: &mut Option<OwnerReconnect>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    match reconnect {
+        Some(reconnect) => reconnect.await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn run_owned_service(
     paths: &BridgePaths,
     trace: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let paths = paths.clone();
     let (mut account, secrets) = load_account_files(&paths).map_err(|error| {
         service_setup_required(
@@ -806,7 +798,7 @@ async fn run_owned_service(
     for installation in &account.providers {
         ensure_private_dir(&installation.state_dir)?;
         BridgeStore::open(paths.provider_paths(installation).bridge_db)?;
-        if v2_enabled_for(&installation.provider_id) {
+        if !is_relay_bot(&installation.provider_id) {
             v2::ledger::Ledger::open(&installation.state_dir.join("v2-ledger.sqlite"))?;
         }
     }
@@ -921,22 +913,8 @@ async fn run_owned_service(
             .expect("connected service owner control"),
     )
     .await?;
-    let workspace_registrar = match WorkspaceRegistrar::bind(&paths, account.clone()).await {
-        Ok(registrar) => registrar,
-        Err(error) => {
-            eprintln!(
-                "Host-local folder picker is unavailable: {}",
-                safe_diagnostic(&error.to_string())
-            );
-            None
-        }
-    };
-    let workspace_picker = workspace_registrar
-        .as_ref()
-        .map(WorkspaceRegistrar::endpoint);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let manifest_write = Arc::new(tokio::sync::Mutex::new(()));
-    let provider_probe_capacity = Arc::new(tokio::sync::Semaphore::new(1));
     let mut providers = futures_util::stream::FuturesUnordered::new();
     let mut supervisor = ProviderSupervisor::new(
         account
@@ -953,14 +931,16 @@ async fn run_owned_service(
         let provider_shutdown = shutdown_rx.clone();
         let provider_owner_control = owner_control.clone();
         let provider_manifest_write = manifest_write.clone();
-        let provider_probe_capacity = provider_probe_capacity.clone();
         let provider_readiness = provider_readiness.clone();
-        let provider_workspace_picker = workspace_picker.clone();
         let installation_id = installation.installation_id.clone();
         let provider_name = installation.display_name.clone();
-        providers.push(Box::pin(async move {
+        // Each provider runs as its own task, so a provider that blocks or
+        // stalls cannot hold up its siblings or the owner connection.
+        let task_installation = installation.clone();
+        let provider_task = tokio::spawn(async move {
+            let installation = task_installation;
             let mut failures = 0_u32;
-            let result: Result<(), Box<dyn std::error::Error>> = loop {
+            let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = loop {
                 if *provider_shutdown.borrow() {
                     break Ok(());
                 }
@@ -972,14 +952,11 @@ async fn run_owned_service(
                         paths: provider_paths.clone(),
                         account: provider_account.clone(),
                         credentials: credentials.clone(),
-                        background_service: true,
                         external_shutdown: Some(provider_shutdown.clone()),
                         shared_owner_control: provider_owner_control.clone(),
                         owner_control_managed: true,
                         shared_manifest_write: Some(provider_manifest_write.clone()),
-                        shared_probe_capacity: provider_probe_capacity.clone(),
                         shared_provider_readiness: Some(provider_readiness.clone()),
-                        workspace_picker: provider_workspace_picker.clone(),
                     },
                 )
                 .await;
@@ -1021,6 +998,7 @@ async fn run_owned_service(
                             safe_diagnostic(&message)
                         );
                         let recovered = park_until_runtime_recovers(
+                            &provider_paths,
                             &installation,
                             reason,
                             PARKED_REPROBE_INTERVAL,
@@ -1060,11 +1038,23 @@ async fn run_owned_service(
                     }
                 }
             };
-            (installation_id, provider_name, result)
-        }));
+            (
+                installation_id,
+                provider_name,
+                result.map_err(|error| error.to_string()),
+            )
+        });
+        providers.push(join_provider_task(
+            installation.installation_id.clone(),
+            installation.display_name.clone(),
+            provider_task,
+        ));
     }
 
-    let run_result: Result<(), Box<dyn std::error::Error>> = loop {
+    let mut owner_reconnect: Option<OwnerReconnect> = None;
+    let mut owner_restored_at: Option<tokio::time::Instant> = None;
+    let mut owner_unstable_ends = 0_u32;
+    let run_result: Result<(), Box<dyn std::error::Error + Send + Sync>> = loop {
         tokio::select! {
             completed = providers.next(), if !providers.is_empty() => {
                 let Some((installation_id, provider_name, result)) = completed else {
@@ -1091,7 +1081,9 @@ async fn run_owned_service(
                     ).into());
                 }
             }
-            end = wait_for_owner_connection_end(&mut owner_connection_end) => {
+            end = wait_for_owner_connection_end(&mut owner_connection_end),
+                if owner_reconnect.is_none() =>
+            {
                 let end = match end {
                     // Park only on an explicit revocation; otherwise rebuild
                     // the connection, since the owner client stopped listening.
@@ -1100,20 +1092,45 @@ async fn run_owned_service(
                     }
                     end => end,
                 };
-                break Err(match end {
+                match end {
                     OwnerConnectionEnd::Revoked => {
-                        match clear_bridge_owner_authority(&paths, &owner_auth) {
-                            Ok(_) => BridgeSetupRequired::new(
-                                "owner_credential_expired",
-                                OWNER_SIGN_IN_EXPIRED,
-                            ).into(),
-                            Err(error) => error,
-                        }
+                        break Err(owner_sign_in_revoked(&paths, &owner_auth));
                     }
                     OwnerConnectionEnd::Suspect | OwnerConnectionEnd::Lost => {
-                        owner_connection_lost_error()
+                        // A connection that ends right after a rebuild backs
+                        // off like the restart it replaces.
+                        owner_unstable_ends = match owner_restored_at {
+                            Some(at) if at.elapsed() < STABLE_AFTER => {
+                                owner_unstable_ends.saturating_add(1)
+                            }
+                            _ => 0,
+                        };
+                        eprintln!(
+                            "The owner connection stopped receiving; reconnecting it without stopping agents."
+                        );
+                        let control = owner_control
+                            .clone()
+                            .expect("connected service owner control");
+                        owner_reconnect = Some(Box::pin(reconnect_owner_control(
+                            control,
+                            runtime_config.clone(),
+                            paths.clone(),
+                            account.owner_user_id,
+                            owner_auth.clone(),
+                            owner_unstable_ends,
+                        )));
                     }
-                });
+                }
+            }
+            reconnected = finish_owner_reconnect(&mut owner_reconnect) => {
+                owner_reconnect = None;
+                match reconnected {
+                    Ok(()) => {
+                        owner_restored_at = Some(tokio::time::Instant::now());
+                        eprintln!("Owner connection restored.");
+                    }
+                    Err(_) => break Err(owner_sign_in_revoked(&paths, &owner_auth)),
+                }
             }
             _ = &mut service_stable, if service_recovery_pending => {
                 service_ledger.clear();
@@ -1124,6 +1141,8 @@ async fn run_owned_service(
         }
     };
 
+    // An unfinished reconnect must not leave a half-built owner client.
+    drop(owner_reconnect);
     let _ = shutdown_tx.send(true);
     let provider_shutdown_timed_out = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some((installation_id, _, result)) = providers.next().await {
@@ -1162,9 +1181,6 @@ async fn run_owned_service(
     }
     health.mark_stopped();
     control_server.close().await;
-    if let Some(workspace_registrar) = workspace_registrar {
-        workspace_registrar.close().await;
-    }
     if let Some(owner_control) = owner_control {
         owner_control.shutdown().await?;
     }
@@ -1180,7 +1196,7 @@ fn replace_owner_dm_chat_id(
     installation_id: &str,
     bot_user_id: i64,
     dm_chat_id: i64,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if dm_chat_id <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1218,7 +1234,7 @@ async fn reconcile_owner_dm_chat_ids(
     account: &mut AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     owner_control: &OwnerControl,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _account_mutation_lock = acquire_account_mutation_lock(paths)?;
     let mut latest: AccountBridgeConfig = read_required_json(&paths.config)?;
     let mut repaired_providers = Vec::new();
@@ -1276,6 +1292,45 @@ async fn reconcile_owner_dm_chat_ids(
         );
     }
     Ok(())
+}
+
+type ProviderTaskEnd = (String, String, Result<(), String>);
+
+/// Awaits a provider task, aborting it if the service drops it unfinished,
+/// and reports a panic as that provider's failure.
+fn join_provider_task(
+    installation_id: String,
+    provider_name: String,
+    task: tokio::task::JoinHandle<ProviderTaskEnd>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProviderTaskEnd> + Send>> {
+    struct AbortOnDrop(tokio::task::JoinHandle<ProviderTaskEnd>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let mut task = AbortOnDrop(task);
+    Box::pin(async move {
+        match (&mut task.0).await {
+            Ok(end) => end,
+            Err(error) => (
+                installation_id,
+                provider_name,
+                Err(format!("the provider task ended unexpectedly: {error}")),
+            ),
+        }
+    })
+}
+
+/// Clears the revoked owner sign-in and parks the service for setup.
+fn owner_sign_in_revoked(
+    paths: &BridgePaths,
+    owner_auth: &AuthCredential,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    match clear_bridge_owner_authority(paths, owner_auth) {
+        Ok(_) => BridgeSetupRequired::new("owner_credential_expired", OWNER_SIGN_IN_EXPIRED).into(),
+        Err(error) => error,
+    }
 }
 
 async fn wait_for_owner_connection_end(
@@ -1340,6 +1395,23 @@ fn bridge_roots(config: &Config) -> Vec<PathBuf> {
     roots
 }
 
+/// The bot this machine's bridge runs `provider_id` as, for the signed-in
+/// owner: `None` when that agent isn't set up here.
+pub(crate) fn provider_bot_user_id(
+    config: &Config,
+    provider_id: &str,
+) -> Result<Option<i64>, Box<dyn std::error::Error + Send + Sync>> {
+    let Some(loaded) = load_installed_account(config)? else {
+        return Ok(None);
+    };
+    Ok(loaded
+        .account
+        .providers
+        .iter()
+        .find(|provider| provider.provider_id == provider_id)
+        .map(|provider| provider.bot_user_id))
+}
+
 pub(crate) fn update_statuses(config: &Config) -> Vec<BridgeUpdateStatus> {
     bridge_roots(config)
         .into_iter()
@@ -1399,7 +1471,7 @@ pub async fn status(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(loaded) = load_installed_account(config)? else {
         let result = service::not_installed_status();
         print_status(&result, json, json_format)?;
@@ -1426,7 +1498,7 @@ pub fn workspace_add(
     path: PathBuf,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let provider = select_workspace_provider(&loaded.account, provider_id)?;
     let record = register_workspace(
@@ -1459,7 +1531,7 @@ pub fn workspace_list(
     provider_id: Option<&str>,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let provider = select_workspace_provider(&loaded.account, provider_id)?;
     let installation_id = InstallationId::new(provider.installation_id.clone())?;
@@ -1510,7 +1582,7 @@ pub fn workspace_list(
 fn select_workspace_provider<'a>(
     account: &'a AccountBridgeConfig,
     requested_provider_id: Option<&str>,
-) -> Result<&'a ProviderInstallationConfig, Box<dyn std::error::Error>> {
+) -> Result<&'a ProviderInstallationConfig, Box<dyn std::error::Error + Send + Sync>> {
     match requested_provider_id {
         Some(provider_id) => account
             .providers
@@ -1537,7 +1609,7 @@ pub async fn start(
     auth_store: &AuthStore,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut loaded = load_installation(config)?;
     restore_owner_sign_in(config, auth_store, &mut loaded).await?;
     service::start_service(&loaded.paths, &loaded.account, &loaded.secrets).await?;
@@ -1551,7 +1623,7 @@ pub async fn stop(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let installation = primary_installation(&loaded.account)?;
     service::stop_service(
@@ -1569,7 +1641,7 @@ pub fn rollback(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let version = update_supervisor::request_rollback(
         &loaded.paths,
@@ -1591,7 +1663,7 @@ pub async fn restart(
     auth_store: &AuthStore,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut loaded = load_installation(config)?;
     restore_owner_sign_in(config, auth_store, &mut loaded).await?;
     // A manual archive install may have updated only the invoking CLI. An
@@ -1607,7 +1679,7 @@ pub async fn refresh(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let status =
         service::refresh_supervisor(&loaded.paths, &loaded.account, &loaded.secrets).await?;
@@ -1627,7 +1699,7 @@ async fn adopt_owner_sign_in(
     config: &Config,
     owner_auth: AuthCredential,
     loaded: &LoadedAccount,
-) -> Result<Option<AccountBridgeSecrets>, Box<dyn std::error::Error>> {
+) -> Result<Option<AccountBridgeSecrets>, Box<dyn std::error::Error + Send + Sync>> {
     let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
     let me = owner
         .call(proto::GetMeInput {})
@@ -1654,7 +1726,7 @@ async fn restore_owner_sign_in(
     config: &Config,
     auth_store: &AuthStore,
     loaded: &mut LoadedAccount,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !owner_signed_out(&loaded.secrets) {
         return Ok(());
     }
@@ -1706,7 +1778,7 @@ fn login_heal_plan(
 pub(crate) async fn heal_after_login(
     config: &Config,
     owner_auth: AuthCredential,
-) -> Result<Option<&'static str>, Box<dyn std::error::Error>> {
+) -> Result<Option<&'static str>, Box<dyn std::error::Error + Send + Sync>> {
     let Some(loaded) = load_installed_account(config)? else {
         return Ok(None);
     };
@@ -1737,7 +1809,7 @@ pub async fn doctor(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let mut results = Vec::with_capacity(loaded.account.providers.len());
     for installation in &loaded.account.providers {
@@ -1799,7 +1871,7 @@ pub async fn uninstall(
     config: &Config,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installation(config)?;
     let installation = primary_installation(&loaded.account)?;
     let definition = service::uninstall_service(
@@ -1845,7 +1917,7 @@ fn print_provider_statuses(
     results: &[service::BridgeStatus],
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if json {
         output::print_json(results, json_format)?;
         return Ok(());
@@ -1862,7 +1934,7 @@ fn print_provider_statuses(
 
 fn ensure_provider_statuses_healthy(
     results: &[service::BridgeStatus],
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if results.iter().all(|result| result.healthy) {
         Ok(())
     } else {
@@ -1875,7 +1947,7 @@ pub fn logs(
     maximum_lines: usize,
     json: bool,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let loaded = load_installed_account(config)?;
     let (paths, account) = match loaded {
         Some(loaded) => (loaded.paths, Some(loaded.account)),
@@ -1903,7 +1975,7 @@ async fn persist_provider_update(
     paths: &BridgePaths,
     installation: &ProviderInstallationConfig,
     manifest_write: &tokio::sync::Mutex<()>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _guard = manifest_write.lock().await;
     let _account_mutation_lock = acquire_account_mutation_lock(paths)?;
     let mut latest: AccountBridgeConfig = read_required_json(&paths.config)?;
@@ -1924,155 +1996,18 @@ struct ProviderRuntimeContext {
     paths: BridgePaths,
     account: AccountBridgeConfig,
     credentials: ProviderCredentials,
-    background_service: bool,
     external_shutdown: Option<tokio::sync::watch::Receiver<bool>>,
     shared_owner_control: Option<Arc<OwnerControl>>,
     owner_control_managed: bool,
     shared_manifest_write: Option<Arc<tokio::sync::Mutex<()>>>,
-    shared_probe_capacity: Arc<tokio::sync::Semaphore>,
     shared_provider_readiness: Option<ProviderReadiness>,
-    workspace_picker: Option<WorkspacePickerEndpoint>,
-}
-
-async fn settle_nonfatal_turn_error(
-    bot: &InlineClient,
-    store: &BridgeStore,
-    installation_id: &InstallationId,
-    provider_id: &ProviderId,
-    event_id: &str,
-    error: &(dyn std::error::Error + 'static),
-) {
-    let record = match store.get_inbound(event_id) {
-        Ok(Some(record)) if record.state == InboundState::Started => record,
-        Ok(_) => return,
-        Err(store_error) => {
-            crate::telemetry::report_bridge_runtime_error(
-                provider_id.as_str(),
-                "turn_recovery_store",
-                &store_error,
-                None,
-            );
-            eprintln!(
-                "Failed turn could not be reconciled from the durable inbox: {}",
-                safe_diagnostic(&store_error.to_string())
-            );
-            return;
-        }
-    };
-    let failure = safe_diagnostic(&error.to_string());
-    if let Err(recovery_error) = publish_inbound_final_send(
-        bot,
-        store,
-        event_id,
-        record.delivery_chat_id,
-        record.stream_message_id.map(InlineId::new),
-        "Failed.",
-        &failure_message(BridgeNotice::AgentTurnFailed, Some(&error.to_string())),
-        InboundState::Failed,
-        Some(&failure),
-    )
-    .await
-    {
-        crate::telemetry::report_bridge_runtime_error(
-            provider_id.as_str(),
-            "turn_recovery_delivery",
-            recovery_error.as_ref(),
-            None,
-        );
-        eprintln!(
-            "Failed turn recovery is pending; later work can continue: {}",
-            safe_diagnostic(&recovery_error.to_string())
-        );
-        if let Err(pending_error) = recover_pending_final_sends_with_transport(
-            &InlineStreamMessageTransport(bot),
-            store,
-            installation_id,
-            message_retry_delay,
-        )
-        .await
-        {
-            crate::telemetry::report_bridge_runtime_error(
-                provider_id.as_str(),
-                "turn_recovery_pending_delivery",
-                pending_error.as_ref(),
-                None,
-            );
-            eprintln!(
-                "Pending failed-turn notice could not be delivered yet; later work can continue: {}",
-                safe_diagnostic(&pending_error.to_string())
-            );
-        }
-    }
-}
-
-fn active_bound_sessions(
-    store: &BridgeStore,
-    bindings: &HashMap<i64, BindingKey>,
-) -> Result<HashSet<(ProviderId, inline_agent_bridge::ProviderSessionId)>, StoreError> {
-    let mut sessions = HashSet::new();
-    for binding in bindings.values() {
-        if let Some(session) = store.get_binding(binding)? {
-            sessions.insert(session);
-        }
-    }
-    Ok(sessions)
-}
-
-fn pending_binding_has_free_lane(
-    store: &BridgeStore,
-    binding: &BindingKey,
-    lanes: &HashMap<i64, tokio::sync::mpsc::Sender<LosslessEventDelivery>>,
-    active_sessions: &HashSet<(ProviderId, inline_agent_bridge::ProviderSessionId)>,
-) -> Result<bool, StoreError> {
-    if lanes.contains_key(&binding.chat_id) {
-        return Ok(false);
-    }
-    Ok(!store
-        .get_binding(binding)?
-        .is_some_and(|session| active_sessions.contains(&session)))
-}
-
-fn promote_turn_lane(
-    lanes: &mut HashMap<i64, tokio::sync::mpsc::Sender<LosslessEventDelivery>>,
-    bindings: &mut HashMap<i64, BindingKey>,
-    source_chat_id: i64,
-    target: BindingKey,
-    sender: tokio::sync::mpsc::Sender<LosslessEventDelivery>,
-) -> bool {
-    if !lanes
-        .get(&source_chat_id)
-        .is_some_and(|current| current.same_channel(&sender))
-        || lanes.contains_key(&target.chat_id)
-    {
-        return false;
-    }
-    lanes.remove(&source_chat_id);
-    lanes.insert(target.chat_id, sender);
-    bindings.remove(&source_chat_id);
-    bindings.insert(target.chat_id, target);
-    true
-}
-
-fn release_turn_lane(
-    lanes: &mut HashMap<i64, tokio::sync::mpsc::Sender<LosslessEventDelivery>>,
-    bindings: &mut HashMap<i64, BindingKey>,
-    chat_id: i64,
-    sender: &tokio::sync::mpsc::Sender<LosslessEventDelivery>,
-) {
-    if lanes
-        .get(&chat_id)
-        .is_some_and(|current| current.same_channel(sender))
-    {
-        lanes.remove(&chat_id);
-        bindings.remove(&chat_id);
-    }
 }
 
 async fn run_provider_installation(
     config: &Config,
     mut installation: ProviderInstallationConfig,
     context: ProviderRuntimeContext,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let startup_activity = update_activity::global()
         .enter()
         .ok_or_else(|| io::Error::other("update handoff in progress"))?;
@@ -2080,14 +2015,11 @@ async fn run_provider_installation(
         paths,
         mut account,
         credentials,
-        background_service,
-        mut external_shutdown,
+        external_shutdown,
         shared_owner_control,
         owner_control_managed,
         shared_manifest_write,
-        shared_probe_capacity,
         shared_provider_readiness,
-        workspace_picker,
     } = context;
     let configured_workspace = PathBuf::from(&installation.workspace);
     let standalone_runtime = external_shutdown.is_none();
@@ -2125,7 +2057,7 @@ async fn run_provider_installation(
         .store(bot_store.clone())
         .build()?;
     let bot = InlineClient::builder().backend(backend).build().spawn();
-    let mut inline_events = bot.take_lossless_events().ok_or_else(|| {
+    let inline_events = bot.take_lossless_events().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::AlreadyExists,
             "bridge lossless event stream was already claimed",
@@ -2148,7 +2080,6 @@ async fn run_provider_installation(
         replace_provider(&mut account, installation.clone())?;
         persist_provider_update(&paths, &installation, &manifest_write).await?;
     }
-    let owns_owner_control = !owner_control_managed;
     let owner_control = if owner_control_managed {
         Some(shared_owner_control.ok_or_else(|| {
             io::Error::new(
@@ -2238,6 +2169,31 @@ async fn run_provider_installation(
         })
         .await;
     }
+    #[cfg(not(feature = "grokbot"))]
+    if installation.provider_id == grok_bot::GROKBOT_PROVIDER_ID {
+        return Err(grok_bot::UNAVAILABLE.into());
+    }
+    #[cfg(feature = "grokbot")]
+    if installation.provider_id == grok_bot::GROKBOT_PROVIDER_ID {
+        // Like Muse: relays own the DMs, one per Grok bot; no coding turns.
+        drop(startup_activity);
+        return Box::pin(grok_bot::run_grokbot_relay(grok_bot::GrokBotLaunch {
+            config,
+            owner_auth: owner_credential(&secrets)?,
+            installation: &installation,
+            owner_user_id: account.owner_user_id,
+            dm_chat_id,
+            bot,
+            bot_store: bot_store.clone(),
+            inline_events,
+            connection_lease: &connection_lease,
+            readiness: shared_provider_readiness.as_ref(),
+            external_shutdown,
+            standalone_runtime,
+            owner_control: owner_control.clone(),
+        }))
+        .await;
+    }
     if installation.provider_id == dots::DOTS_PROVIDER_ID {
         // A Dot has no coding turns: the relay owns the DM instead of a
         // driver, sharing this service's bot, owner control, and health.
@@ -2318,1194 +2274,132 @@ async fn run_provider_installation(
             }
         },
     };
-    let current_workspace_id = workspace.workspace_id.clone();
+    let _current_workspace_id = workspace.workspace_id.clone();
     let workspace = workspace.path;
 
-    if installation_uses_v2(&installation).await? {
-        return run_v2_provider(V2Launch {
-            installation: &installation,
-            legacy_store: bridge_store.clone(),
-            owner_user_id: account.owner_user_id,
-            dm_chat_id: dm_chat_id.get(),
-            workspace,
-            machine_label: if account.host_label.trim().is_empty() {
-                local_host_label()
-            } else {
-                account.host_label.clone()
-            },
-            allowlist: policy.allowed_user_ids().collect(),
-            owner_control: owner_control.clone(),
-            bot,
-            bot_store,
-            bot_agent_resolver: BotAgentResolver::new(
-                config.realtime_url.clone(),
-                credentials.bot_token.clone(),
-            ),
-            bot_token: credentials.bot_token.clone(),
-            api_base_url: config.api_base_url.clone(),
-            inline_events,
-            readiness: shared_provider_readiness.as_ref(),
-            external_shutdown,
-            standalone_runtime,
-            startup_activity,
-        })
-        .await;
-    }
-
-    let provider_launch =
-        ProviderLaunch::from_installation(&installation).map_err(provider_setup_required)?;
-    let provider_ledger = FailureLedger::provider(&installation);
-    let provider_name = provider_launch.provider_name();
-    let binding = BindingKey {
-        installation_id,
-        chat_id: dm_chat_id.get(),
-        workspace_id: current_workspace_id,
+    let installation = match check_provider_route(&paths, &installation, true).await {
+        Ok(installation) => installation,
+        Err(error) => {
+            // A provider that needs setup parks; close what v1 left open,
+            // saying why, so nobody waits on a turn that will not run. A
+            // transient failure retries, and v2 settles it once it starts.
+            if let Some(setup) = error.downcast_ref::<BridgeSetupRequired>() {
+                let notice = format!(
+                    "This didn't finish before the bridge was updated. {} needs setup before it can answer: {}.",
+                    installation.display_name, setup.message
+                );
+                settle_v1_leftovers(&bot, &bridge_store, &installation.installation_id, &notice)
+                    .await;
+            }
+            return Err(error);
+        }
     };
-    let active = ActiveConversation::new(binding.clone(), workspace.clone());
-    let reply_thread_default =
-        reply_thread_default_for_provider(&account, &installation.provider_id)?;
-    let mut settings_identity = SettingsIdentity {
+    run_v2_provider(V2Launch {
+        installation: &installation,
+        legacy_store: bridge_store.clone(),
         owner_user_id: account.owner_user_id,
-        owner_dm_chat_id: dm_chat_id.get(),
-        bot_user_id: installation.bot_user_id,
-        host_installation_id: if account.host_installation_id.trim().is_empty() {
-            format!("legacy-host-{}", account.owner_user_id)
-        } else {
-            account.host_installation_id.clone()
-        },
-        host_label: if account.host_label.trim().is_empty() {
+        dm_chat_id: dm_chat_id.get(),
+        workspace,
+        machine_label: if account.host_label.trim().is_empty() {
             local_host_label()
         } else {
             account.host_label.clone()
         },
-        workspace_picker,
-        codex_projects_path: projects::codex_projects_path(&installation.provider_id),
-        codex_project_rpc: None,
-        bot_store: bot_store.clone(),
-        reply_thread_default,
-    };
-    let (deferred_inbound_tx, mut deferred_inbound_rx) =
-        tokio::sync::mpsc::channel::<runtime::DeferredInbound>(MAX_PENDING_VOICE_TRANSCRIPTS);
-    let attachment_cache_dir = installation.state_dir.join("attachments");
-    ensure_private_dir(&attachment_cache_dir)?;
-    let claude_history = if installation.provider_id == "claude" {
-        match adapter::verify_pinned_adapter_executable("claude", &installation.executable)
-            .map_err(|_| ClaudeHistoryError::SdkUnavailable)
-            .and_then(|executable| ClaudeHistoryRuntime::from_adapter_executable(&executable))
-        {
-            Ok(history) => Some(history),
-            Err(_) => {
-                eprintln!(
-                    "Claude session history is unavailable because the pinned local SDK could not be verified."
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let inbound_route = InboundRoute {
-        store: bridge_store.clone(),
-        installation_id: binding.installation_id.clone(),
-        provider_id: ProviderId::new(installation.provider_id.clone())?,
-        policy: Arc::new(RwLock::new(policy.clone())),
-        owner_user_id: account.owner_user_id,
-        host_label: settings_identity.host_label.clone(),
-        owner_dm_chat_id: dm_chat_id.get(),
-        bot_user_id: installation.bot_user_id,
-        sibling_bot_user_ids: Arc::new(
-            account
-                .providers
-                .iter()
-                .map(|provider| provider.bot_user_id)
-                .filter(|bot_user_id| *bot_user_id != installation.bot_user_id)
-                .collect(),
-        ),
-        bot_username: installation.bot_username.clone(),
-        bot_store: bot_store.clone(),
-        attachment_cache_dir,
+        allowlist: policy.allowed_user_ids().collect(),
         owner_control: owner_control.clone(),
-        accept_messages_after: installation.accept_messages_after,
-        deferred_inbound_tx,
-        pending_voice_messages: Arc::new(std::sync::Mutex::new(HashSet::new())),
-        claude_history,
-        control_lane: Arc::new(tokio::sync::Semaphore::new(1)),
-        control_epoch: ControlTaskEpoch::new(),
+        bot,
+        bot_store,
         bot_agent_resolver: BotAgentResolver::new(
             config.realtime_url.clone(),
             credentials.bot_token.clone(),
         ),
-    };
-    let inline_tools = inline_tool_configuration(Arc::new(InlineToolHost::new(
-        bot.clone(),
-        inbound_route.clone(),
-        config.realtime_url.clone(),
-        credentials.bot_token.clone(),
-    )));
-
-    // Keep the Inline event stream live while a slow or temporarily broken
-    // local agent starts. Messages are durably queued and acknowledged instead
-    // of sitting silent until ACP/app-server initialization finishes.
-    let mut termination = Box::pin(wait_for_standalone_termination(standalone_runtime));
-    let Some(spawned) = launch_provider_responsively(
-        ResponsiveProviderLaunch {
-            provider_launch: &provider_launch,
-            installation: &installation,
-            provider_name,
-            bot: &bot,
-            route: &inbound_route,
-            readiness: shared_provider_readiness.as_ref(),
-            installation_id: &installation.installation_id,
-            probe_capacity: &shared_probe_capacity,
-        },
-        &mut inline_events,
-        &mut external_shutdown,
-        &mut termination,
-    )
-    .await?
-    else {
-        return Ok(());
-    };
-    let process_status = spawned.process_status.clone();
-    let session_configuration_fingerprint =
-        configure_provider_inline_tools(&spawned.driver, inline_tools.clone())?;
-    let mut driver = Arc::new(spawned.driver);
-    settings_identity.codex_project_rpc = projects::codex_driver(&driver);
-    let mut sessions = Arc::new(
-        ProviderSessionManager::new(driver.clone(), bridge_store.clone(), provider_id.clone())
-            .with_session_configuration_fingerprint(session_configuration_fingerprint.clone()),
-    );
-
-    refresh_provider_configuration_catalog(
-        &provider_id,
-        &sessions,
-        &bridge_store,
-        &binding,
-        &settings_identity,
-        &bot,
-        &inbound_route,
-    )
-    .await;
-
-    recover_provider_inbox(
-        &bot,
-        &bridge_store,
-        &binding.installation_id,
-        InterruptionKind::BridgeRestart,
-    )
-    .await?;
-
-    if !installation.greeting_sent {
-        let workspace_label = workspace
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("project");
-        let greeting = format!(
-            "Hi — I’m ready to run {provider_name} in {workspace_label}. Send me a task whenever you’re ready."
-        );
-        let mut greeting_request = SendTextRequest::new(
-            PeerRef::Chat {
-                chat_id: dm_chat_id,
-            },
-            greeting,
-        );
-        greeting_request.external_id = Some(ExternalId::try_new(
-            "agent-bridge",
-            format!("{}-greeting-v2", installation.installation_id),
-        )?);
-        greeting_request.notification_mode =
-            BridgeNotificationClass::ImportantNotice.notification_mode();
-        send_text_with_retry(&bot, greeting_request).await?;
-        installation.greeting_sent = true;
-        replace_provider(&mut account, installation.clone())?;
-        persist_provider_update(&paths, &installation, &manifest_write).await?;
-    }
-
-    let health = service::RuntimeHealth::ready();
-    if let Some(description) = process_status.exit_description() {
-        health.mark_provider_unavailable();
-        provider_ledger.record(
-            "provider_exited_during_startup",
-            Some(&description),
-            FailureClass::Transient,
-            unix_now(),
-        );
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionAborted,
-            format!(
-                "{provider_name} exited during startup: {}",
-                safe_diagnostic(&description)
-            ),
-        )
-        .into());
-    }
-    let control_server = if background_service && external_shutdown.is_none() {
-        Some(
-            service::ControlServer::bind(
-                &paths.control_socket,
-                secrets.control_token.clone(),
-                health.clone(),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    let mut shutdown_rx = external_shutdown.take().or_else(|| {
-        control_server
-            .as_ref()
-            .map(service::ControlServer::shutdown_receiver)
-    });
-    let mut provider_exit = Box::pin(wait_for_provider_exit(process_status, health.clone()));
-    let mut provider_started_at = tokio::time::Instant::now();
-    // Earlier failures are forgiven once the provider stays ready for a while.
-    let mut provider_recovery_pending = provider_ledger.load().is_some();
-    let mut provider_stable =
-        Box::pin(tokio::time::sleep_until(provider_started_at + STABLE_AFTER));
-    // Hand edits to the operator allowlist apply without a restart.
-    let mut policy_reload = tokio::time::interval(POLICY_RELOAD_INTERVAL);
-    policy_reload.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    if let Some(readiness) = shared_provider_readiness.as_ref() {
-        readiness.mark_ready(&installation.installation_id);
-    }
-
-    if background_service {
-        println!(
-            "{provider_name} bridge ready for @{} in {}.",
-            installation.bot_username,
-            workspace.display()
-        );
-    } else {
-        println!(
-            "{provider_name} bridge is running for @{} in {}. Press Ctrl-C to stop this development process.",
-            installation.bot_username,
-            workspace.display()
-        );
-    }
-
-    let durable_update_work = update_activity::global().key();
-    durable_update_work.set(
-        !bridge_store
-            .pending_inbound_bindings(&binding.installation_id, 1)?
-            .is_empty(),
-    );
-    drop(startup_activity);
-    let run_result: Result<(), Box<dyn std::error::Error>> = async {
-        const TURN_EVENT_QUEUE_CAPACITY: usize = 32;
-        const TURN_EVENT_DISPATCH_DEADLINE: Duration = Duration::from_secs(2);
-
-        let mut conversations = HashMap::from([(dm_chat_id.get(), active.clone())]);
-        let mut active_turns =
-            HashMap::<i64, tokio::sync::mpsc::Sender<LosslessEventDelivery>>::new();
-        let mut active_turn_bindings = HashMap::<i64, BindingKey>::new();
-        let (lane_promotion_tx, mut lane_promotions) =
-            tokio::sync::mpsc::channel::<TurnLanePromotion>(TURN_LANE_PROMOTION_QUEUE_CAPACITY);
-        let mut turns = futures_util::stream::FuturesUnordered::new();
-        let mut catalog_refresh: Option<tokio::task::JoinHandle<()>> = None;
-        let mut scan_cursor = None;
-
-        let loop_result: Result<(), Box<dyn std::error::Error>> = 'runtime: loop {
-            durable_update_work.set(!bridge_store.pending_inbound_bindings(&binding.installation_id, 1)?.is_empty());
-            let candidates = bridge_store.pending_inbound_bindings_after(
-                &binding.installation_id,
-                scan_cursor,
-                SCHEDULING_SCAN_BATCH_SIZE,
-            )?;
-            let scan_has_more = candidates.len() == SCHEDULING_SCAN_BATCH_SIZE;
-            scan_cursor = if scan_has_more {
-                candidates.last().map(|(ingest_order, _)| *ingest_order)
-            } else {
-                None
-            };
-            let mut active_sessions = active_bound_sessions(&bridge_store, &active_turn_bindings)?;
-            let mut provider_release_started = false;
-            let mut provider_admission_blocked = false;
-            for (_, pending_binding) in candidates {
-                if !pending_binding_has_free_lane(
-                    &bridge_store,
-                    &pending_binding,
-                    &active_turns,
-                    &active_sessions,
-                )? {
-                    continue;
-                }
-                let Some(_update_lease) = update_activity::global().enter() else { break; };
-                match bridge_store.session_picker_thread_gate(
-                    &pending_binding.installation_id,
-                    pending_binding.chat_id,
-                    now_seconds(),
-                )? {
-                    SessionPickerThreadGate::Opening => continue,
-                    SessionPickerThreadGate::Failed => {
-                        if let Some(record) =
-                            bridge_store.take_next_inbound(&pending_binding, now_seconds())?
-                        {
-                            publish_inbound_final_send(
-                                &bot,
-                                &bridge_store,
-                                &record.event_id,
-                                record.binding.chat_id,
-                                record.stream_message_id.map(InlineId::new),
-                                "Failed.",
-                                "This Codex session did not finish opening. Send /sessions in the bot's private DM and open it again before sending more messages here.",
-                                InboundState::Failed,
-                                Some("session thread setup is incomplete"),
-                            )
-                            .await?;
-                        }
-                        continue;
-                    }
-                    SessionPickerThreadGate::Ready => {}
-                }
-                // Do not claim durable work while an epoch-wide `/close` owns
-                // the provider. Admission must be nonblocking here because
-                // the close future is polled by this same supervisor loop.
-                let Some(provider_admission_lease) = sessions.try_begin_provider_work()? else {
-                    provider_admission_blocked = true;
-                    break;
-                };
-                let Some(update_lease) = update_activity::global().enter() else { break; };
-                let Some(record) =
-                    bridge_store
-                        .take_next_inbound_if_session_ready(&pending_binding, now_seconds())?
-                else {
-                    continue;
-                };
-                // Queued work was admitted under the policy of its time.
-                // Recheck the sender so a revoked operator, or a bot queued
-                // before bots needed an allowlist entry, cannot run on replay.
-                if !inbound_route.admits_sender(record.sender_user_id) {
-                    bridge_store.fail_inbound(&record.event_id, "sender is not authorized")?;
-                    continue;
-                }
-                let provider_epoch_release = record.sender_user_id == inbound_route.owner_user_id
-                    && is_provider_epoch_release_command(
-                        &record.direction.text,
-                        &inbound_route.bot_username,
-                    )
-                    && (matches!(parse_command(&record.direction.text, &inbound_route.bot_username),
-                            Ok(Some(command)) if command.name == "close")
-                        || is_linked_codex_stop(&inbound_route, &record)?);
-                let workspace = bridge_store
-                    .workspace(
-                        &pending_binding.installation_id,
-                        &pending_binding.workspace_id,
-                    )?
-                    .filter(|workspace| {
-                        provider_epoch_release || (record.sender_user_id == inbound_route.owner_user_id
-                            && is_workspace_recovery_command(
-                                &record.direction.text,
-                                &inbound_route.bot_username,
-                            ))
-                            || (workspace.missing_since.is_none() && workspace.path.is_dir())
-                    });
-                let Some(workspace) = workspace else {
-                    publish_inbound_final_send(
-                        &bot,
-                        &bridge_store,
-                        &record.event_id,
-                        record.binding.chat_id,
-                        record.stream_message_id.map(InlineId::new),
-                        "Failed.",
-                        BridgeNotice::MissingWorkspace.message(),
-                        InboundState::Failed,
-                        Some("selected workspace is unavailable"),
-                    )
-                    .await?;
-                    continue;
-                };
-                let provider_work_lease = if provider_epoch_release {
-                    drop(provider_admission_lease);
-                    None
-                } else {
-                    Some(provider_admission_lease)
-                };
-                let conversation = conversations
-                    .entry(pending_binding.chat_id)
-                    .or_insert_with(|| {
-                        ActiveConversation::new(pending_binding.clone(), workspace.path.clone())
-                    })
-                    .clone();
-                conversation.replace(pending_binding.clone(), workspace.path.clone());
-
-                let (event_tx, mut event_rx) =
-                    tokio::sync::mpsc::channel(TURN_EVENT_QUEUE_CAPACITY);
-                active_turns.insert(pending_binding.chat_id, event_tx.clone());
-                let task_bot = bot.clone();
-                let task_sessions = sessions.clone();
-                let task_store = bridge_store.clone();
-                let task_route = inbound_route.clone();
-                let task_identity = settings_identity.clone();
-                let task_chat_id = pending_binding.chat_id;
-                let task_event_id = record.event_id.clone();
-                active_turn_bindings.insert(task_chat_id, pending_binding.clone());
-                if let Some(session) = bridge_store.get_binding(&pending_binding)? {
-                    active_sessions.insert(session);
-                }
-                let task_lane_sender = event_tx.clone();
-                let task_lane_promotions = lane_promotion_tx.clone();
-                turns.push(Box::pin(async move {
-                    let _update_lease = update_lease;
-                    let result = run_inbound_turn(
-                        &task_bot,
-                        &mut event_rx,
-                        &task_sessions,
-                        &task_store,
-                        &pending_binding,
-                        &workspace.path,
-                        &task_route,
-                        &conversation,
-                        &task_identity,
-                        record,
-                        provider_work_lease,
-                        event_tx,
-                        task_lane_promotions,
-                    )
-                    .await;
-                    let final_chat_id = conversation.snapshot().binding.chat_id;
-                    (task_chat_id, final_chat_id, task_event_id, task_lane_sender, result)
-                }));
-                // Give an owner `/close` the first chance to acquire the
-                // epoch-wide writer. Continuing this batch could reserve a
-                // later lane and make an otherwise-idle release report busy.
-                if provider_epoch_release {
-                    provider_release_started = true;
-                    break;
-                }
-            }
-
-            if provider_release_started || provider_admission_blocked {
-                scan_cursor = None;
-            }
-
-            tokio::select! {
-                biased;
-                promotion = lane_promotions.recv() => {
-                    let Some(promotion) = promotion else {
-                        break 'runtime Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "turn lane promotion channel closed",
-                        ).into());
-                    };
-                    let mut accepted = active_turns
-                        .get(&promotion.source_chat_id)
-                        .is_some_and(|sender| sender.same_channel(&promotion.sender))
-                        && !active_turns.contains_key(&promotion.delivery_chat_id);
-                    if accepted {
-                        match repair_promoted_conversation_cache(
-                            &inbound_route,
-                            &mut conversations,
-                            promotion.source_chat_id,
-                            promotion.delivery_chat_id,
-                        ) {
-                            Ok(()) => {
-                                accepted = promote_turn_lane(
-                                    &mut active_turns,
-                                    &mut active_turn_bindings,
-                                    promotion.source_chat_id,
-                                    promotion.binding,
-                                    promotion.sender,
-                                );
-                            }
-                            Err(error) => {
-                                accepted = false;
-                                crate::telemetry::report_bridge_runtime_error(
-                                    provider_id.as_str(),
-                                    "turn_lane_promotion",
-                                    &error,
-                                    None,
-                                );
-                                eprintln!(
-                                    "Turn lane promotion failed; preserving the source lane: {}",
-                                    safe_diagnostic(&error.to_string())
-                                );
-                            }
-                        }
-                    }
-                    let _ = promotion.acknowledged.send(accepted);
-                }
-                completed = turns.next(), if !turns.is_empty() => {
-                    if let Some((source_chat_id, final_chat_id, event_id, sender, result)) = completed {
-                        release_turn_lane(&mut active_turns, &mut active_turn_bindings, source_chat_id, &sender);
-                        release_turn_lane(&mut active_turns, &mut active_turn_bindings, final_chat_id, &sender);
-                        if let Err(error) = result {
-                            crate::telemetry::report_bridge_runtime_error(
-                                provider_id.as_str(),
-                                "turn_runtime",
-                                error.as_ref(),
-                                None,
-                            );
-                            eprintln!(
-                                "Agent turn failed; later work can continue: {}",
-                                safe_diagnostic(&error.to_string())
-                            );
-                            if crate::telemetry::bridge_error_requires_provider_restart(
-                                error.as_ref(),
-                            ) {
-                                break 'runtime Err(error);
-                            }
-                            settle_nonfatal_turn_error(
-                                &bot,
-                                &bridge_store,
-                                &binding.installation_id,
-                                &provider_id,
-                                &event_id,
-                                error.as_ref(),
-                            )
-                            .await;
-                        }
-                    }
-                }
-                _ = tokio::task::yield_now(), if scan_has_more && !provider_release_started && !provider_admission_blocked => {}
-                deferred = deferred_inbound_rx.recv() => {
-                    let Some(record) = deferred else {
-                        break 'runtime Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "deferred media channel closed",
-                        ).into());
-                    };
-                    let runtime::DeferredInbound { record, _activity } = record;
-                    let admitted = match accept_or_resume_queued_confirmation(&bridge_store, &record)
-                    {
-                        Ok(admitted) => admitted,
-                        Err(error) => {
-                            crate::telemetry::report_bridge_runtime_error(
-                                provider_id.as_str(),
-                                "deferred_media_admission",
-                                &error,
-                                None,
-                            );
-                            eprintln!(
-                                "Deferred media admission failed; later work can continue: {}",
-                                safe_diagnostic(&error.to_string())
-                            );
-                            false
-                        }
-                    };
-                    if inbound_route.allows(record.sender_user_id) && admitted {
-                        log::trace!(
-                            target: "inline::bridge::media",
-                            "phase=voice_wait_elapsed event_id={:?} attachment_count={}",
-                            record.event_id,
-                            record.direction.attachments.len()
-                        );
-                    }
-                }
-                delivery = inline_events.recv_delivery(), if !update_activity::global().draining() => {
-                    let Some(_delivery_activity) = update_activity::global().enter() else { continue; };
-                    let Some(delivery) = delivery else {
-                        break 'runtime Err(io::Error::new(
-                            io::ErrorKind::ConnectionAborted,
-                            "Inline bot event stream closed",
-                        ).into());
-                    };
-                    connection_lease.observe(delivery.event(), &bot);
-                    let chat_id = actionable_event_chat_id(delivery.event());
-                    let dispatch_chat_id = match approval_dispatch_chat_id(
-                        delivery.event(),
-                        &bridge_store,
-                    ) {
-                        Ok(chat_id) => chat_id.or_else(|| {
-                            active_turn_event_chat_id(
-                                delivery.event(),
-                                inbound_route.bot_user_id,
-                            )
-                        }),
-                        Err(error) => {
-                            recover_failed_delivery(
-                                &bot,
-                                &delivery,
-                                &inbound_route,
-                                "active_turn_event_routing",
-                                error.as_ref(),
-                            )
-                            .await;
-                            continue 'runtime;
-                        }
-                    };
-                    if let Some(dispatch_chat_id) = dispatch_chat_id
-                        && let Some(sender) = active_turns.get(&dispatch_chat_id).cloned()
-                    {
-                        match tokio::time::timeout(
-                            TURN_EVENT_DISPATCH_DEADLINE,
-                            sender.reserve(),
-                        )
-                        .await
-                        {
-                            Ok(Ok(permit)) => {
-                                permit.send(delivery);
-                                continue 'runtime;
-                            }
-                            Ok(Err(_)) => {
-                                active_turns.remove(&dispatch_chat_id);
-                            }
-                            Err(_) => {
-                                active_turns.remove(&dispatch_chat_id);
-                                let error = io::Error::new(
-                                    io::ErrorKind::ConnectionAborted,
-                                    "active turn stopped accepting Inline events; restarting its provider epoch",
-                                );
-                                recover_failed_delivery(
-                                    &bot,
-                                    &delivery,
-                                    &inbound_route,
-                                    "active_turn_event_dispatch",
-                                    &error,
-                                )
-                                .await;
-                                return Err(error.into());
-                            }
-                        }
-                    }
-
-                    let Some(chat_id) = chat_id else {
-                        if let Some(answer) = widget_call_answer(delivery.event())
-                            && let Err(error) = bot.answer_message_action(answer).await
-                        {
-                            eprintln!(
-                                "Could not answer a widget call: {}",
-                                safe_diagnostic(&error.to_string())
-                            );
-                        }
-                        if let Err(error) = delivery.ack().await {
-                            recover_failed_delivery(
-                                &bot,
-                                &delivery,
-                                &inbound_route,
-                                "non_actionable_delivery_ack",
-                                &error,
-                            )
-                            .await;
-                        }
-                        continue 'runtime;
-                    };
-                    let settings_conversation = if matches!(
-                        delivery.event(),
-                        ClientEvent::BotInteraction(_)
-                    ) {
-                        let resolution = conversation_for_settings_event(
-                            &inbound_route,
-                            delivery.event(),
-                            conversations.get(&chat_id),
-                        )
-                        .await;
-                        match resolution {
-                            Ok(SettingsConversationResolution::Unauthorized) => {
-                                let handled: Result<(), Box<dyn std::error::Error>> = async {
-                                    handle_unavailable_settings_event(
-                                        &bot,
-                                        delivery.event(),
-                                        inbound_route.owner_user_id,
-                                    )
-                                    .await?;
-                                    delivery.ack().await?;
-                                    Ok(())
-                                }
-                                .await;
-                                if let Err(error) = handled {
-                                    recover_failed_delivery(
-                                        &bot,
-                                        &delivery,
-                                        &inbound_route,
-                                        "unauthorized_settings_delivery",
-                                        error.as_ref(),
-                                    )
-                                    .await;
-                                }
-                                continue 'runtime;
-                            }
-                            Ok(SettingsConversationResolution::Ready(conversation)) => {
-                                conversations.insert(chat_id, conversation.clone());
-                                conversation
-                            }
-                            Err(ConversationResolutionError::MissingWorkspace) => {
-                                let handled: Result<(), Box<dyn std::error::Error>> = async {
-                                    handle_unavailable_settings_event_with_message(
-                                        &bot,
-                                        delivery.event(),
-                                        inbound_route.owner_user_id,
-                                        BridgeNotice::MissingWorkspace.message(),
-                                    )
-                                    .await?;
-                                    delivery.ack().await?;
-                                    Ok(())
-                                }
-                                .await;
-                                if let Err(error) = handled {
-                                    recover_failed_delivery(
-                                        &bot,
-                                        &delivery,
-                                        &inbound_route,
-                                        "missing_workspace_settings_delivery",
-                                        error.as_ref(),
-                                    )
-                                    .await;
-                                }
-                                continue 'runtime;
-                            }
-                            Err(error) => {
-                                recover_failed_delivery(
-                                    &bot,
-                                    &delivery,
-                                    &inbound_route,
-                                    "settings_conversation_resolution",
-                                    &error,
-                                )
-                                .await;
-                                continue 'runtime;
-                            }
-                        }
-                    } else {
-                        conversations
-                            .get(&chat_id)
-                            .cloned()
-                            .unwrap_or_else(|| active.clone())
-                    };
-                    if let Err(error) = accept_idle_delivery(
-                        &bot,
-                        &delivery,
-                        &inbound_route,
-                        &SettingsRuntime {
-                            sessions: &sessions,
-                            store: &bridge_store,
-                            active: &settings_conversation,
-                            identity: &settings_identity,
-                            turn_active: false,
-                        },
-                    )
-                    .await
-                    {
-                        let restart = crate::telemetry::bridge_error_requires_provider_restart(
-                            error.as_ref(),
-                        );
-                        recover_failed_delivery(
-                            &bot,
-                            &delivery,
-                            &inbound_route,
-                            "provider_ready_delivery",
-                            error.as_ref(),
-                        )
-                        .await;
-                        if restart {
-                            break 'runtime Err(error);
-                        }
-                    }
-                }
-                _ = wait_for_control_shutdown(&mut shutdown_rx) => {
-                    break 'runtime Ok(());
-                }
-                _ = &mut termination => {
-                    break 'runtime Ok(());
-                }
-                _ = &mut provider_stable, if provider_recovery_pending => {
-                    provider_ledger.clear();
-                    provider_recovery_pending = false;
-                }
-                _ = policy_reload.tick() => {
-                    if let Ok(policy) =
-                        operator_policy_for_provider(&account, &installation.provider_id)
-                        && policy != inbound_route.policy_snapshot()
-                    {
-                        inbound_route.replace_policy(policy);
-                        eprintln!("{provider_name} reloaded its operator allowlist from ~/.inline/config.toml.");
-                    }
-                }
-                description = &mut provider_exit => {
-                    if let Some(task) = catalog_refresh.take() {
-                        task.abort();
-                        let _ = task.await;
-                    }
-                    health.mark_provider_unavailable();
-                    crate::telemetry::report_bridge_provider_exit(provider_id.as_str());
-                    sessions.seal_provider_epoch();
-                    inbound_route.control_epoch.advance();
-                    let control_lane_quiesced = inbound_route
-                        .control_lane
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .map_err(|_| io::Error::other("session control lane closed"))?;
-                    if let Some(readiness) = shared_provider_readiness.as_ref() {
-                        readiness.mark_restarting(&installation.installation_id);
-                    }
-                    eprintln!(
-                        "{provider_name} exited; keeping Inline connected while it restarts: {}",
-                        safe_diagnostic(&description)
-                    );
-                    active_turns.clear();
-                    active_turn_bindings.clear();
-                    if tokio::time::timeout(Duration::from_secs(10), async {
-                        while let Some((source_chat_id, delivery_chat_id, _event_id, _sender, result)) = turns.next().await {
-                            if let Err(error) = result {
-                                eprintln!(
-                                    "Turn cleanup failed for source chat {source_chat_id}, delivery chat {delivery_chat_id}: {}",
-                                    safe_diagnostic(&error.to_string())
-                                );
-                            }
-                        }
-                    })
-                    .await
-                    .is_err()
-                    {
-                        eprintln!("Timed out while interrupting turns for provider restart.");
-                        turns = futures_util::stream::FuturesUnordered::new();
-                    }
-                    recover_provider_inbox(
-                        &bot,
-                        &bridge_store,
-                        &binding.installation_id,
-                        InterruptionKind::ProviderRestart,
-                    )
-                    .await?;
-                    drop(control_lane_quiesced);
-                    if let Err(error) = shutdown_provider_driver(
-                        driver.as_ref(),
-                        &installation,
-                    )
-                    .await
-                    {
-                        eprintln!(
-                            "{provider_name} shutdown after provider exit failed: {}",
-                            safe_diagnostic(&error.to_string())
-                        );
-                    }
-                    if provider_started_at.elapsed() >= STABLE_AFTER {
-                        provider_ledger.clear();
-                    }
-                    // Persisted, so a crash loop keeps backing off (jittered, up
-                    // to five minutes) even across service restarts.
-                    let mut restart_record = provider_ledger.record(
-                        "provider_exited",
-                        Some(&description),
-                        FailureClass::Transient,
-                        unix_now(),
-                    );
-                    provider_recovery_pending = true;
-
-                    'restart: loop {
-                        let delay = restart_record.retry_delay(unix_now());
-                        if let Some(readiness) = shared_provider_readiness.as_ref() {
-                            readiness.mark_restarting_with_detail(
-                                &installation.installation_id,
-                                &format!(
-                                    "{provider_name} stopped unexpectedly; retrying in {}",
-                                    describe_delay(delay)
-                                ),
-                            );
-                        }
-                        let mut retry_delay = Box::pin(tokio::time::sleep(delay));
-                        loop {
-                            tokio::select! {
-                                _ = &mut retry_delay => break,
-                                delivery = inline_events.recv_delivery(), if !update_activity::global().draining() => {
-                    let Some(_delivery_activity) = update_activity::global().enter() else { continue; };
-                                    let Some(delivery) = delivery else {
-                                        break 'runtime Err(io::Error::new(
-                                            io::ErrorKind::ConnectionAborted,
-                                            "Inline bot event stream closed while the provider was restarting",
-                                        ).into());
-                                    };
-                                    connection_lease.observe(delivery.event(), &bot);
-                                    if let Err(error) = accept_provider_unavailable_delivery(
-                                        &bot,
-                                        &delivery,
-                                        &inbound_route,
-                                    )
-                                    .await
-                                    {
-                                        recover_failed_delivery(
-                                            &bot,
-                                            &delivery,
-                                            &inbound_route,
-                                            "provider_restart_backoff_delivery",
-                                            error.as_ref(),
-                                        )
-                                        .await;
-                                    }
-                                }
-                                _ = wait_for_control_shutdown(&mut shutdown_rx) => {
-                                    break 'runtime Ok(());
-                                }
-                                _ = &mut termination => {
-                                    break 'runtime Ok(());
-                                }
-                            }
-                        }
-
-                        let mut spawning =
-                            Box::pin(provider_launch.spawn(env!("CARGO_PKG_VERSION")));
-                        let restarted = loop {
-                            tokio::select! {
-                                result = &mut spawning => break result,
-                                delivery = inline_events.recv_delivery(), if !update_activity::global().draining() => {
-                    let Some(_delivery_activity) = update_activity::global().enter() else { continue; };
-                                    let Some(delivery) = delivery else {
-                                        break 'runtime Err(io::Error::new(
-                                            io::ErrorKind::ConnectionAborted,
-                                            "Inline bot event stream closed while the provider was restarting",
-                                        ).into());
-                                    };
-                                    connection_lease.observe(delivery.event(), &bot);
-                                    if let Err(error) = accept_provider_unavailable_delivery(
-                                        &bot,
-                                        &delivery,
-                                        &inbound_route,
-                                    )
-                                    .await
-                                    {
-                                        recover_failed_delivery(
-                                            &bot,
-                                            &delivery,
-                                            &inbound_route,
-                                            "provider_restarting_delivery",
-                                            error.as_ref(),
-                                        )
-                                        .await;
-                                    }
-                                }
-                                _ = wait_for_control_shutdown(&mut shutdown_rx) => {
-                                    break 'runtime Ok(());
-                                }
-                                _ = &mut termination => {
-                                    break 'runtime Ok(());
-                                }
-                            }
-                        };
-                        match restarted {
-                            Ok(spawned) => {
-                                let restarted_status = spawned.process_status.clone();
-                                if let Some(description) = restarted_status.exit_description() {
-                                    eprintln!(
-                                        "{provider_name} exited during restart: {}",
-                                        safe_diagnostic(&description)
-                                    );
-                                    if let Err(error) = shutdown_provider_driver(
-                                        &spawned.driver,
-                                        &installation,
-                                    )
-                                    .await
-                                    {
-                                        eprintln!(
-                                            "{provider_name} cleanup after failed restart failed: {}",
-                                            safe_diagnostic(&error.to_string())
-                                        );
-                                    }
-                                    if let Some(problem) =
-                                        provider_configuration_problem(&installation, None)
-                                    {
-                                        break 'runtime Err(provider_setup_required(problem).into());
-                                    }
-                                    restart_record = provider_ledger.record(
-                                        "provider_exited_during_restart",
-                                        Some(&description),
-                                        FailureClass::Transient,
-                                        unix_now(),
-                                    );
-                                    continue 'restart;
-                                }
-                                let session_configuration_fingerprint =
-                                    configure_provider_inline_tools(
-                                    &spawned.driver,
-                                    inline_tools.clone(),
-                                )?;
-                                driver = Arc::new(spawned.driver);
-                                settings_identity.codex_project_rpc = projects::codex_driver(&driver);
-                                sessions = Arc::new(
-                                    ProviderSessionManager::new(
-                                        driver.clone(),
-                                        bridge_store.clone(),
-                                        provider_id.clone(),
-                                    )
-                                    .with_session_configuration_fingerprint(
-                                        session_configuration_fingerprint,
-                                    ),
-                                );
-                                provider_exit = Box::pin(wait_for_provider_exit(
-                                    restarted_status,
-                                    health.clone(),
-                                ));
-                                provider_started_at = tokio::time::Instant::now();
-                                provider_stable
-                                    .as_mut()
-                                    .reset(provider_started_at + STABLE_AFTER);
-                                health.mark_provider_ready();
-                                if let Some(readiness) = shared_provider_readiness.as_ref() {
-                                    readiness.mark_ready(&installation.installation_id);
-                                }
-                                eprintln!("{provider_name} restarted; queued work can resume.");
-                                let refresh_provider_id = provider_id.clone();
-                                let refresh_sessions = sessions.clone();
-                                let refresh_store = bridge_store.clone();
-                                let refresh_binding = binding.clone();
-                                let refresh_identity = settings_identity.clone();
-                                let refresh_bot = bot.clone();
-                                let refresh_route = inbound_route.clone();
-                                catalog_refresh = Some(tokio::spawn(async move {
-                                    refresh_provider_configuration_catalog(
-                                        &refresh_provider_id,
-                                        &refresh_sessions,
-                                        &refresh_store,
-                                        &refresh_binding,
-                                        &refresh_identity,
-                                        &refresh_bot,
-                                        &refresh_route,
-                                    )
-                                    .await;
-                                }));
-                                break 'restart;
-                            }
-                            Err(error) => {
-                                if let Some(problem) = provider_configuration_problem(
-                                    &installation,
-                                    Some(error.as_ref()),
-                                ) {
-                                    break 'runtime Err(provider_setup_required(problem).into());
-                                }
-                                if classify_failure(error.as_ref()) == FailureClass::NeedsSetup {
-                                    break 'runtime Err(error);
-                                }
-                                restart_record = provider_ledger.record_error(
-                                    "provider_restart_failed",
-                                    error.as_ref(),
-                                    unix_now(),
-                                );
-                                crate::telemetry::report_bridge_runtime_error(
-                                    provider_id.as_str(),
-                                    "provider_restart",
-                                    error.as_ref(),
-                                    Some(restart_record.consecutive_failures),
-                                );
-                                eprintln!(
-                                    "{provider_name} restart attempt failed: {}",
-                                    safe_diagnostic(&error.to_string())
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        };
-
-        if let Some(task) = catalog_refresh.take() {
-            task.abort();
-            let _ = task.await;
-        }
-
-        active_turns.clear();
-        active_turn_bindings.clear();
-        if tokio::time::timeout(Duration::from_secs(10), async {
-            while let Some((source_chat_id, delivery_chat_id, _event_id, _sender, result)) = turns.next().await {
-                if let Err(error) = result {
-                    eprintln!(
-                        "Turn cleanup failed for source chat {source_chat_id}, delivery chat {delivery_chat_id}: {}",
-                        safe_diagnostic(&error.to_string())
-                    );
-                }
-            }
-        })
-        .await
-        .is_err()
-        {
-            eprintln!("Timed out while stopping active bridge turns.");
-        }
-        loop_result
-    }
-    .await;
-
-    sessions.seal_provider_epoch();
-    inbound_route.control_epoch.advance();
-    let _control_lane_quiesced = inbound_route
-        .control_lane
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| io::Error::other("session control lane closed during shutdown"))?;
-    if let Some(readiness) = shared_provider_readiness.as_ref() {
-        readiness.mark_unavailable(&installation.installation_id);
-    }
-    health.mark_stopped();
-    if let Some(history) = inbound_route.claude_history.as_ref() {
-        history.cancel_imports(&bridge_store).await;
-    }
-    let driver_shutdown = shutdown_provider_driver(driver.as_ref(), &installation).await;
-    let bot_shutdown = bot.shutdown().await;
-    let owner_control_shutdown = match owner_control.filter(|_| owns_owner_control) {
-        Some(owner_control) => owner_control.shutdown().await,
-        None => Ok(()),
-    };
-    if let Some(control_server) = control_server {
-        control_server.close().await;
-    }
-    run_result?;
-    driver_shutdown?;
-    bot_shutdown?;
-    owner_control_shutdown?;
-    Ok(())
+        bot_token: credentials.bot_token.clone(),
+        api_base_url: config.api_base_url.clone(),
+        inline_events,
+        readiness: shared_provider_readiness.as_ref(),
+        external_shutdown,
+        standalone_runtime,
+        startup_activity,
+    })
+    .await
 }
 
-/// OpenCode additionally requires application major version 2. Its existing
-/// 0.x/v1 installations keep the legacy bridge during migration.
-const V2_PROVIDERS: &[&str] = &["codex", "claude", "opencode", "amp"];
-
-fn opencode_uses_v2(setting: Option<&str>, version: &str) -> Result<bool, String> {
-    let version = inline_agent_driver_acp::require_supported_opencode_version(version)?;
-    Ok(version.major == 2 && v2_enabled_in(setting, "opencode"))
-}
-
-async fn installation_uses_v2(
+/// Every provider runs on the v2 session contract. Returns the installation
+/// to run: Amp gets the adapter this CLI pins (see `current_amp_adapter`).
+/// OpenCode before v2, or an Amp adapter that cannot be prepared, needs setup
+/// again; that parks only their provider. `install` lets a provider start
+/// install a missing Amp adapter (a failed install retries); re-probes only
+/// look.
+async fn check_provider_route(
+    paths: &BridgePaths,
     installation: &ProviderInstallationConfig,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    if installation.provider_id == "amp" {
-        // Existing adapters lack durable ACP IDs. Keep their legacy path until
-        // explicit setup installs and verifies the updated embedded artifact.
-        let current = adapter::targets_current_pinned_adapter("amp", &installation.executable);
-        if current {
-            adapter::verify_pinned_adapter_executable("amp", &installation.executable)
+    install: bool,
+) -> Result<ProviderInstallationConfig, Box<dyn std::error::Error + Send + Sync>> {
+    let mut installation = installation.clone();
+    match installation.provider_id.as_str() {
+        "amp" => {
+            let stale = !adapter::targets_current_pinned_adapter("amp", &installation.executable);
+            installation.executable = match current_amp_adapter(paths, &installation, install).await
+            {
+                Ok(executable) => executable,
+                // An install that failed (npm, the network) retries with the
+                // provider's backoff; setup could not do better meanwhile.
+                Err(error) if install && stale => return Err(io::Error::other(error).into()),
+                Err(error) => return Err(provider_setup_required(error).into()),
+            };
+        }
+        "opencode" => {
+            let executable = installation.executable.clone();
+            let version =
+                tokio::task::spawn_blocking(move || opencode_startup_version(&executable))
+                    .await??;
+            inline_agent_driver_acp::require_opencode_v2(&version)
                 .map_err(provider_setup_required)?;
-        } else {
             eprintln!(
-                "Amp continues on the legacy bridge; rerun `inline setup amp` to enable bridge v2 with session continuity."
+                "OpenCode {version}: transport={}",
+                if opencode_native_for(&version) {
+                    "native"
+                } else {
+                    "acp"
+                }
             );
         }
-        return Ok(current && v2_enabled_for("amp"));
+        _ => {}
     }
-    if installation.provider_id != "opencode" {
-        return Ok(v2_enabled_for(&installation.provider_id));
-    }
-    let executable = installation.executable.clone();
-    let version =
-        tokio::task::spawn_blocking(move || opencode_startup_version(&executable)).await??;
-    let use_v2 = opencode_uses_v2(env::var("INLINE_BRIDGE_V2").ok().as_deref(), &version)
-        .map_err(provider_setup_required)?;
-    eprintln!(
-        "OpenCode {version}: bridge v{}, transport={}",
-        if use_v2 { 2 } else { 1 },
-        if use_v2 && opencode_native_for(&version) {
-            "native"
-        } else {
-            "acp"
-        }
-    );
-    if inline_agent_driver_acp::parse_opencode_version(&version).is_some_and(|v| v.major < 2) {
-        eprintln!("{}", inline_agent_driver_acp::OPENCODE_V1_GUIDANCE);
-    }
-    Ok(use_v2)
+    Ok(installation)
 }
 
-/// Qualified Codex, Claude, OpenCode v2 and Amp run on bridge v2 by default. An explicit
-/// `INLINE_BRIDGE_V2=codex,claude` (or `all`) selects providers, and `off`
-/// restores v1 for rollback.
-fn v2_enabled_for(provider_id: &str) -> bool {
-    v2_enabled_in(env::var("INLINE_BRIDGE_V2").ok().as_deref(), provider_id)
-}
-
-fn v2_enabled_in(setting: Option<&str>, provider_id: &str) -> bool {
-    V2_PROVIDERS.contains(&provider_id)
-        && setting.is_none_or(|value| {
-            value.split(',').map(str::trim).any(|entry| {
-                entry.eq_ignore_ascii_case("all") || entry.eq_ignore_ascii_case(provider_id)
-            })
-        })
+/// The Amp adapter this CLI runs. The configured one when it is the current
+/// pin; otherwise the current pin's managed copy, installed here with setup's
+/// own verified `npm ci` when `install` allows. A CLI update that bumps the
+/// pin then needs no rerun of `inline setup amp`.
+async fn current_amp_adapter(
+    paths: &BridgePaths,
+    installation: &ProviderInstallationConfig,
+    install: bool,
+) -> Result<PathBuf, String> {
+    if adapter::targets_current_pinned_adapter("amp", &installation.executable) {
+        adapter::verify_pinned_adapter_executable("amp", &installation.executable)?;
+        return Ok(installation.executable.clone());
+    }
+    let paths = paths.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let support = inline_agent_driver_acp::provider_support("amp")
+            .ok_or_else(|| "Amp has no curated ACP adapter".to_string())?;
+        adapter::prepare_pinned_adapter(&paths, support, install)
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    match prepared {
+        Ok(Some(adapter)) => Ok(adapter.executable),
+        Ok(None) => Err("Amp has no pinned adapter".to_string()),
+        Err(error) if install => Err(format!(
+            "the Amp adapter this Inline version runs could not be installed yet ({error}); the bridge keeps trying, or rerun `inline setup amp`"
+        )),
+        Err(_) => Err(
+            "the Amp adapter this Inline version runs is not installed yet; the bridge installs it when it starts, or rerun `inline setup amp`".to_string(),
+        ),
+    }
 }
 
 struct V2Launch<'a> {
@@ -3530,7 +2424,9 @@ struct V2Launch<'a> {
 }
 
 /// Serves one provider on the v2 session contract instead of the v1 driver.
-async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_v2_provider(
+    launch: V2Launch<'_>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use inline_agent_bridge::harness::{ExecutableSource, HarnessDriver};
     let V2Launch {
         installation,
@@ -3646,7 +2542,34 @@ async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error:
             owned_opencode = Some(harness.clone());
             (harness, v2::render::Vocabulary::OpenCode, executable)
         }
-        "opencode" | "amp" => {
+        "pi" => {
+            let executable = installation.executable.clone();
+            let probe = executable.clone();
+            let version = tokio::task::spawn_blocking(move || provider::pi_version(&probe))
+                .await?
+                .map_err(provider_setup_required)?;
+            let mut config = inline_agent_driver_pi::PiHarnessConfig::new(
+                executable.clone(),
+                env!("CARGO_PKG_VERSION"),
+            );
+            config.version = Some(version);
+            config.host_tools = Some(tools.configuration());
+            config.stdio_mcp_servers = computer_use_servers();
+            config.scratch_root = Some(installation.state_dir.join("pi"));
+            // Pi and the commands it runs never inherit Inline's secrets.
+            config.scrub_env = std::env::vars_os()
+                .map(|(name, _)| name)
+                .filter(|name| {
+                    inline_agent_driver_acp::should_scrub_acp_environment_name(name, "pi")
+                })
+                .collect();
+            (
+                Arc::new(inline_agent_driver_pi::PiHarness::new(config)),
+                v2::render::Vocabulary::Pi,
+                executable,
+            )
+        }
+        "opencode" | "amp" | "antigravity" | "grok" => {
             acp_route = true;
             let ProviderLaunch::Acp(descriptor) =
                 ProviderLaunch::from_installation(installation).map_err(provider_setup_required)?
@@ -3667,10 +2590,11 @@ async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error:
             owned_acp = Some(harness.clone());
             (
                 harness,
-                if installation.provider_id == "amp" {
-                    v2::render::Vocabulary::Amp
-                } else {
-                    v2::render::Vocabulary::OpenCode
+                match installation.provider_id.as_str() {
+                    "amp" => v2::render::Vocabulary::Amp,
+                    "antigravity" => v2::render::Vocabulary::Antigravity,
+                    "grok" => v2::render::Vocabulary::Grok,
+                    _ => v2::render::Vocabulary::OpenCode,
                 },
                 executable,
             )
@@ -3682,7 +2606,13 @@ async fn run_v2_provider(launch: V2Launch<'_>) -> Result<(), Box<dyn std::error:
             .into());
         }
     };
-    settle_v1_leftovers(&bot, &legacy_store, &installation.installation_id).await;
+    settle_v1_leftovers(
+        &bot,
+        &legacy_store,
+        &installation.installation_id,
+        V1_LEFTOVER_MESSAGE,
+    )
+    .await;
     let skill_publisher = v2::skills::SkillPublisher {
         catalog: v2::skills::SkillCatalog {
             vocabulary,
@@ -3814,16 +2744,21 @@ fn computer_use_servers() -> Vec<inline_agent_bridge::StdioMcpServer> {
 /// restart would: queued and interrupted turns get a "send it again" answer,
 /// open approval and question cards expire, and staged answers go out. Once
 /// done, later starts find nothing left. A failure here never stops v2.
-async fn settle_v1_leftovers(bot: &InlineClient, store: &BridgeStore, installation_id: &str) {
-    let result: Result<(), Box<dyn std::error::Error>> = async {
+async fn settle_v1_leftovers(
+    bot: &InlineClient,
+    store: &BridgeStore,
+    installation_id: &str,
+    notice: &str,
+) {
+    let result: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
         let installation_id = InstallationId::new(installation_id.to_owned())?;
         store.expire_session_pickers_for_installation(&installation_id, now_seconds())?;
         store.stage_unfinished_inbound_for_installation(
             &installation_id,
-            "bridge moved to v2 before the turn finished",
-            "This didn't finish before the bridge was updated. Send it again if you still want it.",
+            V1_LEFTOVER_FAILURE,
+            notice,
         )?;
-        recover_provider_inbox(bot, store, &installation_id, InterruptionKind::BridgeUpdate).await
+        recover_provider_inbox(bot, store, &installation_id, notice).await
     }
     .await;
     if let Err(error) = result {
@@ -3834,135 +2769,10 @@ async fn settle_v1_leftovers(bot: &InlineClient, store: &BridgeStore, installati
     }
 }
 
-fn publishes_initial_provider_catalog(provider_id: &str) -> bool {
-    matches!(provider_id, "codex" | "claude")
-}
-
-async fn refresh_provider_configuration_catalog(
-    provider_id: &ProviderId,
-    sessions: &Arc<ProviderSessionManager<ProviderDriver>>,
-    bridge_store: &BridgeStore,
-    binding: &BindingKey,
-    settings_identity: &SettingsIdentity,
-    bot: &InlineClient,
-    inbound_route: &InboundRoute,
-) {
-    let catalog_projects = projects::project_choices(
-        bridge_store,
-        &binding.installation_id,
-        Some(&binding.workspace_id),
-        settings_identity.codex_projects_path.as_deref(),
-    )
-    .map_err(|error| safe_diagnostic(&error.to_string()));
-    // Claude's ACP catalog is session-scoped, so loading it also prewarms the
-    // exact workspace session reused by the first turn. Give cold startup more
-    // room than an interactive picker, while keeping a broken provider bounded.
-    let provider_catalog = if provider_id.as_str() == PROVIDER_ID {
-        sessions.settings_catalog(binding, now_seconds()).await
-    } else if publishes_initial_provider_catalog(provider_id.as_str()) {
-        match tokio::time::timeout(
-            INITIAL_PROVIDER_CATALOG_DEADLINE,
-            sessions.settings_catalog(binding, now_seconds()),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(SessionManagerError::Driver(DriverError::Transient(
-                "provider settings catalog timed out".to_string(),
-            ))),
-        }
-    } else {
-        Ok(DriverSettingsCatalog::default())
-    };
-    let cached = if catalog_projects.is_err() || provider_catalog.is_err() {
-        published_agent_configuration_catalog(bot)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    if let Err(error) = &catalog_projects {
-        eprintln!("Agent project choices are unavailable; retaining cached projects: {error}");
-    }
-    if let Err(error) = &provider_catalog {
-        eprintln!(
-            "Agent model choices are unavailable; retaining cached models: {}",
-            safe_diagnostic(&error.to_string())
-        );
-    }
-    let candidate = refreshed_agent_configuration_catalog(
-        catalog_projects.ok(),
-        provider_catalog.as_ref().ok(),
-        cached,
-        &settings_identity.host_label,
-    );
-    let catalog = if let Some(candidate) = candidate {
-        match advertise_settings_with_catalog(bot, candidate.clone())
-            .await
-            .map_err(|error| safe_diagnostic(&error.to_string()))
-        {
-            Ok(()) => Some(candidate),
-            Err(diagnostic) => {
-                eprintln!(
-                    "Agent configuration choices could not be cached in Inline; keeping its last cached catalog: {}",
-                    diagnostic
-                );
-                published_agent_configuration_catalog(bot)
-                    .await
-                    .unwrap_or_else(|error| {
-                        eprintln!(
-                            "Inline's cached Agent configuration could not be read: {}",
-                            safe_diagnostic(&error.to_string())
-                        );
-                        None
-                    })
-            }
-        }
-    } else {
-        published_agent_configuration_catalog(bot)
-            .await
-            .unwrap_or_else(|error| {
-                eprintln!(
-                    "Inline's cached Agent configuration could not be read: {}",
-                    safe_diagnostic(&error.to_string())
-                );
-                None
-            })
-    };
-    if let Some(catalog) = catalog {
-        inbound_route
-            .bot_agent_resolver
-            .store_configuration_catalog(catalog);
-    }
-}
-
-async fn shutdown_provider_driver(
-    driver: &ProviderDriver,
-    installation: &ProviderInstallationConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
-    match tokio::time::timeout(Duration::from_secs(5), driver.shutdown()).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(shutdown_error)) => {
-            let lock_file = installation.state_dir.join("provider.process.lock");
-            if let Err(cleanup_error) = reap_stale_process_host(&lock_file).await {
-                return Err(io::Error::other(format!(
-                    "provider shutdown failed: {shutdown_error}; process cleanup also failed: {cleanup_error}"
-                ))
-                .into());
-            }
-            Err(shutdown_error.into())
-        }
-        Err(_) => {
-            eprintln!(
-                "{} did not acknowledge shutdown within five seconds; stopping its process group.",
-                installation.display_name
-            );
-            let lock_file = installation.state_dir.join("provider.process.lock");
-            reap_stale_process_host(&lock_file).await?;
-            Ok(())
-        }
-    }
+fn is_relay_bot(provider_id: &str) -> bool {
+    provider_id == dots::DOTS_PROVIDER_ID
+        || provider_id == muse::MUSE_PROVIDER_ID
+        || provider_id == grok_bot::GROKBOT_PROVIDER_ID
 }
 
 mod setup;

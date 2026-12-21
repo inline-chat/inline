@@ -1,5 +1,6 @@
 import AppKit
 import InlineKit
+import InlineMacUI
 
 final class RichBlockDisclosureNodeView: RichBlockRenderableView {
   private let surface = RichBlockTextSurface(frame: .zero)
@@ -312,7 +313,7 @@ final class RichBlockDisclosureNodeView: RichBlockRenderableView {
     guard !isHidden, bounds.contains(point) else { return nil }
     let surfacePoint = surface.convert(point, from: self)
     if surface.hasInteractiveEntity(at: surfacePoint) {
-      return surface.hitTest(surfacePoint) ?? toggleButton
+      return surface.hitTest(point, from: self) ?? toggleButton
     }
     return toggleButton
   }

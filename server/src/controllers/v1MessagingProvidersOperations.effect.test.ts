@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
-import { handler as legacyGetAlphaText } from "@in/server/methods/getAlphaText"
 import { InlineError } from "../types/errors"
 import { validateUploadFileMetadata } from "../methods/uploadFileMetadata"
 import { makeSessionIdentity } from "./plugins.effect"
@@ -10,7 +9,6 @@ import {
   V1MessagingProvidersResponseContractFailure,
 } from "./v1MessagingProvidersErrors.effect"
 import { invokeLegacyV1Operation } from "./v1MessagingProvidersOperationsAdapter.effect"
-import { alphaWelcomeText, getAlphaTextEffect } from "./v1MessagingOperationsAdapter.effect"
 import { normalizeV1MessagingProvidersInput } from "./v1MessagingProvidersRequest.effect"
 import { makeV1ProviderOperations } from "./v1ProviderOperationsAdapter.effect"
 import { makeProviderTaskAuthorizer } from "./v1ProviderTaskAuthorization"
@@ -28,21 +26,6 @@ const decode = <A>(
 ): A => Schema.decodeUnknownSync(schema)(input)
 
 describe("Effect /v1 messaging and provider operations", () => {
-  it.effect("keeps the Effect-native alpha text byte-for-byte compatible", () =>
-    Effect.gen(function* () {
-      const effectText = yield* getAlphaTextEffect
-      const legacyText = yield* Effect.promise(() =>
-        legacyGetAlphaText({}, {
-          currentUserId: 42,
-          currentSessionId: 7,
-          ip: undefined,
-        }),
-      )
-      expect(effectText).toBe(alphaWelcomeText)
-      expect(effectText).toBe(legacyText)
-    }),
-  )
-
   it.effect("keeps declared Inline failures typed", () =>
     Effect.gen(function* () {
       const result = yield* Effect.flip(
@@ -231,7 +214,6 @@ describe("Effect /v1 messaging and provider operations", () => {
         createLinearIssue: async () => undefined,
         createNotionTask: async () => undefined,
         deleteAttachment: async () => undefined,
-        disconnectIntegration: async () => undefined,
         getIntegrations: async () => undefined,
         getLinearTeams: async () => undefined,
         getNotionDatabases: async () => {
@@ -283,7 +265,6 @@ describe("Effect /v1 messaging and provider operations", () => {
           return { url: "https://notion.so/task", taskTitle: "Task" }
         },
         deleteAttachment: async () => undefined,
-        disconnectIntegration: async () => undefined,
         getIntegrations: async () => undefined,
         getLinearTeams: async () => undefined,
         getNotionDatabases: async () => undefined,

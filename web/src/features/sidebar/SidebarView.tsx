@@ -1,5 +1,5 @@
 /**
- * The sidebar region: header slot, mode switch, the chat list, footer slot.
+ * The sidebar region: header slot, the chat list, footer slot.
  * The list is windowed (see README.md, "Scale"); its controller owns
  * keyboard, focus, positioning and the "unread below" state, and this file
  * only renders. See README.md for the props and the rules a caller keeps.
@@ -8,7 +8,7 @@
 import type { ReadSignal } from "@inline/reactive"
 import { attach, createDerivedModel } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
-import { LazyMenuContent, sx } from "@inline/ui/solid"
+import { Button, LazyMenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -18,14 +18,14 @@ import type { OS } from "@inline/view"
 import type { SidebarModel } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { children, For, Repeat, Show, untrack } from "solid-js"
+import { children, createMemo, For, Repeat, Show, untrack } from "solid-js"
 import type { SidebarActions } from "./actions"
 import type { SidebarTypingSource } from "./activity"
 import type { SidebarDensity } from "./geometry"
 import type { SidebarHandle } from "./handle"
 import { ArrowDownIcon } from "./icons"
 import type { OpenIntentMap } from "./keyboard"
-import { badgeText, emptyText, LOADING_LABEL, modeLabels, switchModes, unreadBelowLabel, unreadBelowValue } from "./labels"
+import { badgeText, emptyText, LOADING_LABEL, unreadBelowLabel, unreadBelowValue } from "./labels"
 import { SidebarController, type SidebarCallbacks, type SidebarOpenEvent } from "./sidebar-controller"
 import { SidebarRow, type UnreadStyle } from "./SidebarRow"
 
@@ -41,6 +41,9 @@ export type SidebarViewProps = {
    * signal for the session). Without it an empty list shows the empty state at once.
    */
   ready?: ReadSignal<boolean>
+  /** True when the chats could not be loaded and there are none to show; `onRetry` asks again. Keep it stable. */
+  failed?: ReadSignal<boolean>
+  onRetry?: () => void
   /** Row actions for the context menu. Without it, secondary click shows the browser's menu. */
   actions?: SidebarActions
   /**
@@ -59,8 +62,6 @@ export type SidebarViewProps = {
   os?: OS
   header?: JSX.Element
   footer?: JSX.Element
-  /** Show the Inbox / All chats switch. Default true. */
-  showModeSwitch?: boolean
   /** The list's accessible name. Default "Chats". */
   label?: string
 }
@@ -83,12 +84,15 @@ export function SidebarView(props: SidebarViewProps) {
       return untrack(() => props.openIntent)
     },
   }
+  // A memo: the app reads it from one of our signals, which the factory below does not track.
+  const density = createMemo(() => props.density ?? "standard")
   // Rebuilt when the model, density, ready, handle, os or label change (read here, tracked).
   const controller = createDerivedModel(() => {
     const built = new SidebarController({
       model: props.model,
-      density: props.density ?? "standard",
+      density: density(),
       ...(props.ready ? { ready: props.ready } : {}),
+      ...(props.failed ? { failed: props.failed } : {}),
       ...(props.handle ? { handle: props.handle } : {}),
       ...(props.os ? { os: props.os } : {}),
       ...(props.label ? { label: props.label } : {}),
@@ -106,12 +110,7 @@ export function SidebarView(props: SidebarViewProps) {
       {/* Keyed: a new controller is a new list (its parts hold the old one's elements). */}
       <Show when={controller()} keyed>
         {(current) => (
-          <>
-            <Show when={props.showModeSwitch !== false}>
-              <ModeSwitch controller={current} />
-            </Show>
-            <SidebarBody controller={current} unreadStyle={props.unreadStyle ?? "count"} />
-          </>
+          <SidebarBody controller={current} unreadStyle={props.unreadStyle ?? "count"} onRetry={props.onRetry} />
         )}
       </Show>
       <Show when={footer()}>
@@ -121,28 +120,7 @@ export function SidebarView(props: SidebarViewProps) {
   )
 }
 
-/** Inbox or All chats, bound to the model's mode. */
-function ModeSwitch(props: { controller: SidebarController }) {
-  const mode = () => props.controller.mode.get()
-  return (
-    <div role="group" aria-label="Show" {...stylex.attrs(styles.modeSwitch)}>
-      <For each={switchModes}>
-        {(option) => (
-          <button
-            type="button"
-            aria-pressed={mode() === option ? "true" : "false"}
-            onClick={() => props.controller.setMode(option)}
-            {...sx(styles.modeButton, mode() === option && styles.modeButtonOn)}
-          >
-            {modeLabels[option]}
-          </button>
-        )}
-      </For>
-    </div>
-  )
-}
-
-function SidebarBody(props: { controller: SidebarController; unreadStyle: UnreadStyle }) {
+function SidebarBody(props: { controller: SidebarController; unreadStyle: UnreadStyle; onRetry: (() => void) | undefined }) {
   const status = () => props.controller.status.get()
   return (
     <div {...stylex.attrs(styles.body)}>
@@ -153,6 +131,12 @@ function SidebarBody(props: { controller: SidebarController; unreadStyle: Unread
         </Show>
         <Show when={status() === "empty"}>
           <EmptyState controller={props.controller} />
+        </Show>
+        <Show when={status() === "failed"}>
+          <div role="status" {...stylex.attrs(styles.empty)}>
+            <p {...stylex.attrs(styles.emptyTitle)}>Couldn't load your chats</p>
+            <Button onClick={() => props.onRetry?.()}>Try Again</Button>
+          </div>
         </Show>
       </div>
       <UnreadBelowButton controller={props.controller} />
@@ -266,44 +250,6 @@ const styles = stylex.create({
     borderBlockStartWidth: "1px",
     borderBlockStartStyle: "solid",
     borderBlockStartColor: color.separator,
-  },
-  modeSwitch: {
-    flexShrink: 0,
-    display: "flex",
-    gap: "2px",
-    marginBlock: "6px",
-    marginInline: "8px",
-    padding: "2px",
-    borderRadius: radius.control,
-    backgroundColor: color.controlTrack,
-  },
-  modeButton: {
-    flexGrow: 1,
-    flexBasis: 0,
-    minWidth: 0,
-    height: "22px",
-    paddingInline: "8px",
-    borderWidth: 0,
-    borderRadius: radius.small,
-    backgroundColor: "transparent",
-    color: color.secondaryLabel,
-    fontFamily: "inherit",
-    fontSize: font.sizeCallout,
-    fontWeight: font.weightMedium,
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    cursor: "default",
-    outline: {
-      default: "none",
-      ":focus-visible": `2px solid ${color.focusRing}`,
-    },
-    outlineOffset: "1px",
-  },
-  modeButtonOn: {
-    backgroundColor: color.control,
-    color: color.label,
-    boxShadow: shadow.control,
   },
   body: {
     position: "relative",

@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Testing
 
@@ -15,3 +16,4 @@ struct UserDefaultsSuiteTests {
     #expect(UserDefaults.sharedSuiteName(userProfile: nil) == "2487AN8AL4.chat.inline")
   }
 }
+#endif

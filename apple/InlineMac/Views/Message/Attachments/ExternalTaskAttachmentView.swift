@@ -131,11 +131,11 @@ class ExternalTaskAttachmentView: NSView, AttachmentView {
       }
     } else {
       // No avatar, just update label
-      taskCreatorLabel.stringValue = "Unassigned"
+      taskCreatorLabel.stringValue = String(localized: "Unassigned")
     }
 
     // Title
-    titleLabel.stringValue = externalTask.title ?? "Untitled"
+    titleLabel.stringValue = externalTask.title ?? String(localized: "Untitled")
     needsLayout = true
   }
 
@@ -245,19 +245,19 @@ class ExternalTaskAttachmentView: NSView, AttachmentView {
 
     let menu = ContextMenu()
 
-    let openAction = NSMenuItem(title: "Open URL", action: #selector(openURL), keyEquivalent: "")
+    let openAction = NSMenuItem(title: String(localized: "Open URL"), action: #selector(openURL), keyEquivalent: "")
     openAction.target = self
     openAction.image = NSImage(systemSymbolName: "arrow.up.right.square", accessibilityDescription: nil)
     menu.addItem(openAction)
 
-    let copyAction = NSMenuItem(title: "Copy URL", action: #selector(copyURL), keyEquivalent: "")
+    let copyAction = NSMenuItem(title: String(localized: "Copy URL"), action: #selector(copyURL), keyEquivalent: "")
     copyAction.target = self
     copyAction.image = NSImage(systemSymbolName: "document.on.document", accessibilityDescription: nil)
     menu.addItem(copyAction)
 
     menu.addItem(NSMenuItem.separator())
 
-    let deleteAction = NSMenuItem(title: "Delete", action: #selector(showDeleteConfirmation), keyEquivalent: "")
+    let deleteAction = NSMenuItem(title: String(localized: "Delete"), action: #selector(showDeleteConfirmation), keyEquivalent: "")
     deleteAction.target = self
     deleteAction.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
     deleteAction.contextMenuStyle = .destructive
@@ -288,15 +288,15 @@ class ExternalTaskAttachmentView: NSView, AttachmentView {
   @objc private func showDeleteConfirmation() {
     MessageGestureTrace.debug("ExternalTaskAttachmentView.showDeleteConfirmation")
     let alert = NSAlert()
-    alert.messageText = "Delete Task"
+    alert.messageText = String(localized: "Delete Task")
     if task?.application == "linear" {
-      alert.informativeText = "This will delete the task from both Inline and Linear. This action cannot be undone."
+      alert.informativeText = String(localized: "This will delete the task from both Inline and Linear. This action cannot be undone.")
     } else {
-      alert.informativeText = "This will delete the task from both Inline and Notion. This action cannot be undone."
+      alert.informativeText = String(localized: "This will delete the task from both Inline and Notion. This action cannot be undone.")
     }
     alert.alertStyle = .warning
-    alert.addButton(withTitle: "Delete")
-    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: String(localized: "Delete"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
 
     let response = alert.runModal()
     if response == .alertFirstButtonReturn {
@@ -329,10 +329,10 @@ class ExternalTaskAttachmentView: NSView, AttachmentView {
 
   private func showErrorAlert(error: Error) {
     let alert = NSAlert()
-    alert.messageText = "Delete Failed"
-    alert.informativeText = "Failed to delete the task: \(error.localizedDescription)"
+    alert.messageText = String(localized: "Delete Failed")
+    alert.informativeText = String(localized: "Failed to delete the task: \(error.localizedDescription)")
     alert.alertStyle = .critical
-    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: String(localized: "OK"))
     alert.runModal()
   }
 }

@@ -47,16 +47,16 @@ final class AppInstallLocationPrompt {
 
     let alert = NSAlert()
     alert.alertStyle = .informational
-    alert.messageText = "\(appName) is outside Applications"
+    alert.messageText = String(localized: "\(appName) is outside Applications")
     if hasExistingApp {
       alert.informativeText =
         "Move this copy to Applications, replace the existing \(appName), and restart from there?"
-      alert.addButton(withTitle: "Replace and Restart")
+      alert.addButton(withTitle: String(localized: "Replace and Restart"))
     } else {
-      alert.informativeText = "Move \(appName) to Applications and restart from there?"
-      alert.addButton(withTitle: "Move and Restart")
+      alert.informativeText = String(localized: "Move \(appName) to Applications and restart from there?")
+      alert.addButton(withTitle: String(localized: "Move and Restart"))
     }
-    alert.addButton(withTitle: "Not Now")
+    alert.addButton(withTitle: String(localized: "Not Now"))
 
     guard alert.runModal() == .alertFirstButtonReturn else {
       return
@@ -76,10 +76,10 @@ final class AppInstallLocationPrompt {
     let appName = displayName(for: appURL)
     let alert = NSAlert()
     alert.alertStyle = .informational
-    alert.messageText = "\(appName) is outside Applications"
-    alert.informativeText = "Move \(appURL.lastPathComponent) to Applications, then open \(appName) again."
-    alert.addButton(withTitle: "Show Applications Folder")
-    alert.addButton(withTitle: "Not Now")
+    alert.messageText = String(localized: "\(appName) is outside Applications")
+    alert.informativeText = String(localized: "Move \(appURL.lastPathComponent) to Applications, then open \(appName) again.")
+    alert.addButton(withTitle: String(localized: "Show Applications Folder"))
+    alert.addButton(withTitle: String(localized: "Not Now"))
 
     if alert.runModal() == .alertFirstButtonReturn {
       showApplicationsFolder()
@@ -91,11 +91,11 @@ final class AppInstallLocationPrompt {
     let appName = displayName(for: appURL)
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Could Not Move \(appName)"
+    alert.messageText = String(localized: "Could Not Move \(appName)")
     alert.informativeText =
       "\(appName) could not move itself to Applications: \(error.localizedDescription)\n\nMove \(appURL.lastPathComponent) to Applications, then open \(appName) again."
-    alert.addButton(withTitle: "Show Applications Folder")
-    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: String(localized: "Show Applications Folder"))
+    alert.addButton(withTitle: String(localized: "OK"))
 
     if alert.runModal() == .alertFirstButtonReturn {
       showApplicationsFolder()
@@ -249,7 +249,7 @@ private enum InstallLocationError: LocalizedError {
   var errorDescription: String? {
     switch self {
       case let .existingAppMismatch(url):
-        "An app already exists at \(url.path), but it does not match this app."
+        String(localized: "An app already exists at \(url.path), but it does not match this app.")
     }
   }
 }

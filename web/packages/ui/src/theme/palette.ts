@@ -103,6 +103,8 @@ export const SHARED_COLOR_TOKENS = [
   "controlHover",
   "controlPressed",
   "controlTrack",
+  "rowSelected",
+  "badge",
   "onAccent",
   "selectedContentBackground",
   "unemphasizedSelectedContentBackground",

@@ -20,7 +20,7 @@ struct ExperimentalView: View {
     List {
       // Use the same purpose-based groups as macOS; see AGENTS.md when adding experiments.
       Section {
-        SettingsItem(icon: "arrow.up.circle", iconColor: .green, title: "Upload While Writing") {
+        SettingsItem(icon: "arrow.up.circle", iconColor: .green, title: String(localized: "Upload While Writing")) {
           Toggle("Upload While Writing", isOn: $earlyUploadsEnabled)
             .labelsHidden()
         }
@@ -31,7 +31,7 @@ struct ExperimentalView: View {
       }
 
       Section {
-        SettingsItem(icon: "square.and.pencil", iconColor: .orange, title: "New Thread Composer") {
+        SettingsItem(icon: "square.and.pencil", iconColor: .orange, title: String(localized: "New Thread Composer")) {
           Toggle("New Thread Composer", isOn: $newThreadComposerEnabled)
             .labelsHidden()
         }
@@ -45,7 +45,7 @@ struct ExperimentalView: View {
         SettingsItem(
           icon: "contextualmenu.and.cursorarrow",
           iconColor: .indigo,
-          title: "Message Menu Text Selection"
+          title: String(localized: "Message Menu Text Selection")
         ) {
           Toggle("Message Menu Text Selection", isOn: $customContextMenuEnabled)
             .labelsHidden()
@@ -64,7 +64,7 @@ struct ExperimentalView: View {
           SettingsItem(
             icon: "square.grid.2x2.fill",
             iconColor: .teal,
-            title: "Album Layout"
+            title: String(localized: "Album Layout")
           ) {
             Picker("Album Layout", selection: $albumLayout) {
               // Islands are the Mac's minimal style.

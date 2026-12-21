@@ -44,7 +44,7 @@ afterEach(() => {
   h = undefined
 })
 
-const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boolean>; copied?: string[]; opened?: UserID[] } = {}) => {
+const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boolean>; opened?: UserID[] } = {}) => {
   h = testHarness({ me })
   h.core.setUsers(users)
   for (const row of [thread, direct, botChat]) {
@@ -65,9 +65,6 @@ const setup = async (chat: ChatRow = thread, extra: { offline?: ReadSignal<boole
     intents: tracker,
     ...(extra.offline ? { offline: extra.offline } : {}),
     onOpenProfile: (id) => extra.opened?.push(id),
-    copyText: (text) => {
-      extra.copied?.push(text)
-    },
     clock: h.time,
   })
   const stop = effect(() => {
@@ -98,10 +95,35 @@ describe("chat info: header and tabs", () => {
       kindLabel: "Private thread",
       countText: "3 participants",
       avatar: { kind: "chat", chatId: thread.id, seed: "Launch plan", emoji: "🚀" },
-      chatIdText: "10",
     })
     expect(m.tabs.peek().map((tab) => tab.id)).toEqual(["participants", "media", "files", "voice", "links", "settings"])
     expect(m.tabsController.selectedId.peek()).toBe("participants")
+    stop()
+  })
+
+  it("says its count is pending until this device answers, so the line under the title appears whole", async () => {
+    const { t, stop } = await setup()
+    model!.dispose()
+    const seen: unknown[] = []
+    model = createChatInfoModel({
+      client: t.client,
+      chatId: thread.id,
+      viewerId: me,
+      dialog: signal<DialogRow | undefined>(undefined),
+      intents: tracker!,
+      onOpenProfile: () => {},
+      clock: t.time,
+    })
+    const watch = effect(() => {
+      const { countPending, countText } = model!.header.get()
+      seen.push([countPending ?? false, countText])
+    })
+    await t.flush()
+    expect(seen).toEqual([
+      [true, undefined],
+      [false, "3 participants"],
+    ])
+    watch()
     stop()
   })
 
@@ -258,20 +280,6 @@ describe("chat info: settings controls", () => {
     model.markUnread()
     expect(h.core.intents).toEqual([])
     expect(model.pinSwitch.disabled.peek()).toBe(true)
-    stop()
-  })
-})
-
-describe("chat info: copy the chat ID", () => {
-  it("copies and says so for two seconds", async () => {
-    const copied: string[] = []
-    const { t, m, stop } = await setup(thread, { copied })
-    m.copyChatId()
-    await t.flush()
-    expect(copied).toEqual(["10"])
-    expect(m.copyState.peek()).toBe("copied")
-    t.time.advance(2_000)
-    expect(m.copyState.peek()).toBe("idle")
     stop()
   })
 })

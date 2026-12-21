@@ -15,7 +15,7 @@ public extension Date {
       return formatter.string(from: self)
     } else if calendar.isDateInYesterday(self) {
       // Yesterday
-      return "Yesterday"
+      return String(localized: "Yesterday")
     } else if daysAgo < 7 {
       // Within last week: Show day name
       let formatter = DateFormatter()
@@ -24,7 +24,7 @@ public extension Date {
     } else {
       // Older messages: Show date
       let formatter = DateFormatter()
-      formatter.dateFormat = "dd/MM/yy"
+      formatter.setLocalizedDateFormatFromTemplate("ddMMyy")
       return formatter.string(from: self)
     }
   }

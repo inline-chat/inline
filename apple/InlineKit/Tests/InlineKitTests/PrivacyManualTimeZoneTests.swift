@@ -38,10 +38,11 @@ struct PrivacyManualTimeZoneTests {
     let restored = try JSONDecoder().decode(PrivacySettingsManager.self, from: JSONEncoder().encode(manager))
     #expect(restored.manualTimeZone?.identifier == "Europe/Berlin")
 
-    let values = NotificationSettingsValues(InlineProtocol.UserSettings.with {
+    var values = UserSettingsValues()
+    values.merge(InlineProtocol.UserSettings.with {
       $0.privacySettings = .with { $0.manualTimeZone = "America/Toronto" }
     })
-    values.apply(to: restored)
+    restored.replaceManualTimeZone(values.manualTimeZone)
     #expect(restored.manualTimeZone?.identifier == "America/Toronto")
   }
 }

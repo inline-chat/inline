@@ -473,6 +473,31 @@ private actor NativeAudioSessionBackend: InlineAudioSessionBackend {
   func release(token: InlineAudioSession.Token) async throws {
     guard self.token == token else { return }
     let session = AVAudioSession.sharedInstance()
+    // A failure here makes the app ask to be quit, so one refusal is not enough to call it.
+    var retryDelays = [100, 400, 1_000][...]
+    while true {
+      do {
+        try await deactivate(session)
+        break
+      } catch let error as NSError where error.code == AVAudioSession.ErrorCode.isBusy.rawValue {
+        // iOS did deactivate the session; it only reports that something was still running.
+        break
+      } catch {
+        guard let delay = retryDelays.popFirst() else { throw error }
+        try? await Task.sleep(for: .milliseconds(delay))
+      }
+    }
+    if let snapshot {
+      try session.setCategory(snapshot.category, mode: snapshot.mode, options: snapshot.options)
+      if let duration = snapshot.preferredIOBufferDuration {
+        try session.setPreferredIOBufferDuration(duration)
+      }
+    }
+    snapshot = nil
+    self.token = nil
+  }
+
+  private func deactivate(_ session: AVAudioSession) async throws {
     if #available(iOS 27.0, *) {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
         session.deactivate(options: [.notifyOthersOnDeactivation]) { deactivated, error in
@@ -488,14 +513,6 @@ private actor NativeAudioSessionBackend: InlineAudioSessionBackend {
     } else {
       try session.setActive(false, options: [.notifyOthersOnDeactivation])
     }
-    if let snapshot {
-      try session.setCategory(snapshot.category, mode: snapshot.mode, options: snapshot.options)
-      if let duration = snapshot.preferredIOBufferDuration {
-        try session.setPreferredIOBufferDuration(duration)
-      }
-    }
-    snapshot = nil
-    self.token = nil
   }
 
   func setSpeakerPreferred(_ preferred: Bool, token: InlineAudioSession.Token) async throws {

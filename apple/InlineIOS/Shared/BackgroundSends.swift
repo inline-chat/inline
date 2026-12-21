@@ -259,7 +259,7 @@ final class BackgroundSends {
   fileprivate var isInForeground: Bool { inForeground }
 
   static func title(count: Int) -> String {
-    count == 1 ? "Sending 1 message" : "Sending \(count) messages"
+    String(localized: "Sending \(count) messages")
   }
 
   static let subtitle = "Uploading media"
@@ -332,7 +332,7 @@ private final class ContinuedSends {
     ended = true
     loop?.cancel()
     if let task {
-      task.updateTitle(task.title, subtitle: "Sent")
+      task.updateTitle(task.title, subtitle: String(localized: "Sent"))
       task.setTaskCompleted(success: true)
     }
     owner?.continuedTaskEnded(self)

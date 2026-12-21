@@ -237,7 +237,7 @@ extension AppDependencies {
   /// does not imply a thread: private chats must resolve to their user peer.
   func requestOpenChat(chatId: Int64, targetMessageId: Int64? = nil) async {
     guard let peer = await resolveChatLinkPeer(chatId: chatId, targetMessageId: targetMessageId) else {
-      ToastCenter.shared.showError("Couldn’t open chat link")
+      ToastCenter.shared.showError(String(localized: "Couldn’t open chat link"))
       return
     }
 
@@ -801,7 +801,7 @@ final class Nav3ChatOpenPreloadBridge {
         )
         commit()
         if targetMessageId != nil {
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
         }
       }
     }

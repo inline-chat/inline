@@ -63,7 +63,7 @@ struct AudioNowPlayingPill: View {
       } label: {
         Label("Save audio", systemImage: "square.and.arrow.down")
       }
-      .disabled(player.sourceURL == nil)
+      .disabled(player.item == nil)
     }
     // Lay out at the visible pill's size so it aligns with sibling pills; the
     // overhang spills into the surrounding spacing.
@@ -111,7 +111,7 @@ struct AudioNowPlayingPill: View {
   }
 
   private var parentTitle: String {
-    player.display?.parentTitle ?? player.display?.subtitle ?? "Now playing"
+    player.display?.parentTitle ?? player.display?.subtitle ?? String(localized: "Now playing")
   }
 
   private var primaryTextStyle: Color {
@@ -127,7 +127,7 @@ struct AudioNowPlayingPill: View {
   }
 
   private var accessibilityLabel: String {
-    let title = player.display?.title ?? "Audio"
+    let title = player.display?.title ?? String(localized: "Audio")
     return "\(title), \(parentTitle)"
   }
 
@@ -137,9 +137,12 @@ struct AudioNowPlayingPill: View {
   }
 
   private func saveCurrentAudio() {
-    guard let sourceURL = player.sourceURL else { return }
-    guard FileManager.default.fileExists(atPath: sourceURL.path) else {
-      ToastCenter.shared.showError("Audio isn't downloaded yet")
+    guard player.item != nil else { return }
+    // Audio that plays while it downloads has a file once it is complete.
+    guard let sourceURL = SharedAudioPlayer.shared.currentLocalFileURL(),
+          FileManager.default.fileExists(atPath: sourceURL.path)
+    else {
+      ToastCenter.shared.showError(String(localized: "Audio isn't downloaded yet"))
       return
     }
 
@@ -181,13 +184,13 @@ struct AudioNowPlayingPill: View {
     do {
       try SavedFileCopy.copyReplacing(sourceURL, to: destinationURL)
       Task { @MainActor in
-        ToastCenter.shared.showSuccess("Audio saved")
+        ToastCenter.shared.showSuccess(String(localized: "Audio saved"))
         NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
       }
     } catch {
       Log.shared.error("Failed to save now-playing audio", error: error)
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to save audio")
+        ToastCenter.shared.showError(String(localized: "Failed to save audio"))
       }
     }
   }
@@ -199,14 +202,21 @@ private struct AudioPillPlayPauseButton: View {
 
   var body: some View {
     Button(action: togglePlayback) {
-      Image(systemName: symbolName)
-        .font(.system(size: 11, weight: .semibold))
-        .symbolRenderingMode(.monochrome)
-        .contentTransition(.symbolEffect(.replace))
-        .foregroundStyle(foregroundColor)
-        .frame(width: 20, height: 20)
-        .contentShape(Circle())
-        .animation(.audioPillSnap, value: symbolName)
+      Group {
+        if player.isBuffering {
+          ProgressView()
+            .controlSize(.mini)
+        } else {
+          Image(systemName: symbolName)
+            .font(.system(size: 11, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .contentTransition(.symbolEffect(.replace))
+            .foregroundStyle(foregroundColor)
+        }
+      }
+      .frame(width: 20, height: 20)
+      .contentShape(Circle())
+      .animation(.audioPillSnap, value: symbolName)
     }
     .buttonStyle(AudioPillPressButtonStyle())
     .help(accessibilityLabel)
@@ -218,7 +228,7 @@ private struct AudioPillPlayPauseButton: View {
   }
 
   private var accessibilityLabel: String {
-    player.isPlaying ? "Pause audio" : "Play audio"
+    player.isPlaying ? String(localized: "Pause audio") : String(localized: "Play audio")
   }
 
   private func togglePlayback() {
@@ -239,7 +249,7 @@ private struct AudioPillTitleButton: View {
   var body: some View {
     Button(action: action) {
       VStack(alignment: .leading, spacing: 1) {
-        Text(display?.title ?? "Audio")
+        Text(display?.title ?? String(localized: "Audio"))
           .font(.system(size: 12, weight: .medium))
           .foregroundStyle(primaryColor)
           .lineLimit(1)

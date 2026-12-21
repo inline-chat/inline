@@ -109,7 +109,7 @@ struct MoveThreadToSpaceSheet: View {
         _ = try await realtimeV2.send(.moveThread(chatID: chatId, spaceID: space.id))
         await MainActor.run {
           ToastCenter.shared.dismiss()
-          ToastCenter.shared.showSuccess("Moved to \(space.displayName)")
+          ToastCenter.shared.showSuccess(String(localized: "Moved to \(space.displayName)"))
           isMoving = false
           dismiss()
         }
@@ -131,7 +131,7 @@ struct MoveThreadToSpaceSheet: View {
         Log.shared.error("Failed to move thread to space", error: error)
         await MainActor.run {
           ToastCenter.shared.dismiss()
-          ToastCenter.shared.showError("Failed to move thread")
+          ToastCenter.shared.showError(String(localized: "Failed to move thread"))
           isMoving = false
         }
       }

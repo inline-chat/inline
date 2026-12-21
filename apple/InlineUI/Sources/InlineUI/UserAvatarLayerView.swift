@@ -18,10 +18,12 @@ public final class UserAvatarLayerView: UIView {
     let showsPersonSymbol: Bool
     let hasConfiguredPhoto: Bool
     let imageCacheKey: String?
+    let photoTransparent: Bool?
     let size: CGFloat
   }
 
-  /// The circle: everything but the agent badge, which sits on its edge.
+  /// The avatar: everything but the agent badge, which sits on its edge. A circle, unless the photo
+  /// is transparent.
   private let contentView = UIView()
   private var badgeHost: UIHostingController<AnyView>?
   private var badgeMark: MessageViaPresentation.Mark?
@@ -33,6 +35,8 @@ public final class UserAvatarLayerView: UIView {
   /// The photo's stripped thumbnail, blurred, under the image while a size loads.
   private let strippedView = InlineTinyThumbnailBackgroundView()
   private var signature: Signature?
+  /// How the photo is drawn; a circle until it loads, unless the server said it is transparent.
+  private var photoShape = AvatarPhotoShape.circle
 
   override public init(frame: CGRect) {
     super.init(frame: frame)
@@ -99,6 +103,7 @@ public final class UserAvatarLayerView: UIView {
       showsPersonSymbol: presentation.showsPersonSymbol,
       hasConfiguredPhoto: identity != nil || user.profilePhotoId != nil || remoteURL != nil || localURL != nil,
       imageCacheKey: source?.cacheKey,
+      photoTransparent: user.profilePhotoTransparent,
       size: size
     )
     guard signature != self.signature else { return }
@@ -125,21 +130,28 @@ public final class UserAvatarLayerView: UIView {
 
     imageView.kf.cancelDownloadTask()
     imageView.image = nil
-    // While a photo loads, its blurred stripped thumbnail stands in, or a gray circle, as in `UserAvatar`.
-    let strippedThumb = user.profilePhotoId == nil ? nil : user.profileStrippedThumb
+    // While a photo loads, its blurred stripped thumbnail stands in, or a gray circle, as in
+    // `UserAvatar`; nothing for a transparent one.
+    let isTransparent = user.profilePhotoTransparent == true
+    setPhotoShape(AvatarPhotoShape(transparent: isTransparent))
+    let strippedThumb = user.profilePhotoId == nil || isTransparent ? nil : user.profileStrippedThumb
     strippedView.setStrippedBytes(strippedThumb)
-    let placeholder = strippedThumb == nil ? UIColor.gray.withAlphaComponent(0.5) : .clear
+    let placeholder = strippedThumb == nil && !isTransparent ? UIColor.gray.withAlphaComponent(0.5) : .clear
     if let source {
       showInitials(false)
       imageView.isHidden = false
       imageView.backgroundColor = placeholder
-      loadImage(source, size: size, scale: scale, userId: user.id, identity: identity, localURL: localURL)
+      loadImage(
+        source, size: size, scale: scale, transparent: user.profilePhotoTransparent,
+        userId: user.id, identity: identity, localURL: localURL
+      )
     } else if signature.hasConfiguredPhoto {
       showInitials(false)
       imageView.isHidden = false
       imageView.backgroundColor = placeholder
     } else {
       strippedView.setStrippedBytes(nil)
+      setPhotoShape(.circle)
       showInitials(true)
       initialsLabel.isHidden = presentation.showsPersonSymbol
       symbolView.isHidden = !presentation.showsPersonSymbol
@@ -179,10 +191,29 @@ public final class UserAvatarLayerView: UIView {
     borderLayer.isHidden = !shows
   }
 
+  /// A transparent photo shows whole, with no circle, gradient or blurred thumbnail around it.
+  private func setPhotoShape(_ shape: AvatarPhotoShape) {
+    photoShape = shape
+    let isCircle = shape == .circle
+    contentView.clipsToBounds = isCircle
+    imageView.contentMode = isCircle ? .scaleAspectFill : .scaleAspectFit
+    strippedView.isHidden = !isCircle
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    gradientLayer.isHidden = !isCircle
+    updateCornerRadius()
+    CATransaction.commit()
+  }
+
+  private func updateCornerRadius() {
+    contentView.layer.cornerRadius = photoShape == .circle ? min(bounds.width, bounds.height) / 2 : 0
+  }
+
   private func loadImage(
     _ source: UserAvatarImageSource,
     size: CGFloat,
     scale: CGFloat,
+    transparent: Bool?,
     userId: Int64,
     identity: String?,
     localURL: URL?
@@ -199,9 +230,10 @@ public final class UserAvatarLayerView: UIView {
         .retryStrategy(DelayRetryStrategy(maxRetryCount: 1, retryInterval: .seconds(1))),
       ]
     ) { [weak self] result in
-      guard case .success = result else { return }
+      guard case let .success(value) = result else { return }
       // Kingfisher calls back on the main queue.
       MainActor.assumeIsolated {
+        self?.setPhotoShape(transparent.map { AvatarPhotoShape(transparent: $0) } ?? AvatarPhotoShape(value.image))
         self?.imageView.backgroundColor = nil
         if case let .peerPhoto(_, photoID, _) = source.origin {
           UserAvatarMirror.shared.mirrorPeerPhoto(userId: userId, photoID: photoID, localURL: localURL)
@@ -223,7 +255,7 @@ public final class UserAvatarLayerView: UIView {
   override public func layoutSubviews() {
     super.layoutSubviews()
     contentView.frame = bounds
-    contentView.layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    updateCornerRadius()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     if let badgeHost {

@@ -3,7 +3,8 @@
  * frame (timeline-and-composer.md, "Window"). A chat shown in any pane, or
  * leased by a view, is never released and does not count against the
  * capacity; of the others, the most recent `capacity` stay. A released model
- * stays alive while a send in flight holds it.
+ * stays alive while a send in flight holds it. One more chat can be warm:
+ * loading before it is opened, so its first frame has its messages too.
  */
 
 import type { WindowAnchor } from "@inline/core-protocol"
@@ -36,6 +37,7 @@ export class ChatCache {
   /** Least recently used first. */
   readonly #entries = new Map<ChatID, Entry>()
   readonly #resident = signal<readonly ChatID[]>([])
+  #warm: ChatID | undefined
   #disposed = false
 
   /** Resident chats, most recent last. */
@@ -53,6 +55,7 @@ export class ChatCache {
    */
   open(chatId: ChatID, anchor?: WindowAnchor): ChatLease {
     if (this.#disposed) throw new Error("ChatCache is disposed")
+    if (this.#warm === chatId) this.#warm = undefined
     let entry = this.#entries.get(chatId)
     if (entry) {
       this.#entries.delete(chatId)
@@ -80,6 +83,20 @@ export class ChatCache {
     }
   }
 
+  /**
+   * Start loading a chat that is likely to be opened next. Only the last one
+   * asked for stays warm, and it takes no resident chat's place.
+   */
+  warm(chatId: ChatID): void {
+    if (this.#disposed || this.#entries.has(chatId)) return
+    const before = this.#warm
+    const model = this.#options.create(chatId, undefined)
+    this.#entries.set(chatId, { model, release: model.retain(), leases: 0 })
+    this.#warm = chatId
+    if (before !== undefined) this.#release(before)
+    this.#publish()
+  }
+
   /** The resident model of a chat, without touching its recency. */
   peek(chatId: ChatID): ChatModel | undefined {
     return this.#entries.get(chatId)?.model
@@ -95,16 +112,11 @@ export class ChatCache {
     const pinned = this.#options.pinned()
     const candidates: ChatID[] = []
     for (const [chatId, entry] of this.#entries) {
-      if (!pinned.has(chatId) && entry.leases === 0) candidates.push(chatId)
+      if (!pinned.has(chatId) && entry.leases === 0 && chatId !== this.#warm) candidates.push(chatId)
     }
     const excess = candidates.length - this.capacity
     if (excess <= 0) return
-    for (const chatId of candidates.slice(0, excess)) {
-      const entry = this.#entries.get(chatId)
-      this.#entries.delete(chatId)
-      // The model disposes itself once a send in flight releases it too.
-      entry?.release()
-    }
+    for (const chatId of candidates.slice(0, excess)) this.#release(chatId)
     this.#publish()
   }
 
@@ -118,6 +130,13 @@ export class ChatCache {
     }
     this.#entries.clear()
     this.#publish()
+  }
+
+  #release(chatId: ChatID) {
+    const entry = this.#entries.get(chatId)
+    this.#entries.delete(chatId)
+    // The model disposes itself once a send in flight releases it too.
+    entry?.release()
   }
 
   #publish() {

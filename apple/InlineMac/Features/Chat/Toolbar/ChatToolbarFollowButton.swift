@@ -34,7 +34,7 @@ struct ChatToolbarFollowButton: View {
       } catch {
         Log.shared.error("Failed to update dialog follow mode", error: error)
         await MainActor.run {
-          ToastCenter.shared.showError("Failed to update follow mode")
+          ToastCenter.shared.showError(String(localized: "Failed to update follow mode"))
         }
       }
     }
@@ -43,11 +43,11 @@ struct ChatToolbarFollowButton: View {
   private static func successMessage(for selection: DialogFollowModeSelection) -> String {
     switch selection {
     case .following:
-      "Following thread. New messages will appear in the sidebar."
+      String(localized: "Following thread. New messages will appear in the sidebar.")
     case .unfollowed:
-      "Unfollowed thread. Mentions and replies can still bring it back."
+      String(localized: "Unfollowed thread. Mentions and replies can still bring it back.")
     case .relevance:
-      "Using relevance mode for this thread."
+      String(localized: "Using relevance mode for this thread.")
     }
   }
 }
@@ -56,7 +56,7 @@ struct ChatToolbarFollowPresentation: Equatable {
   var isFollowing = false
 
   var title: String {
-    isFollowing ? "Unfollow Thread" : "Follow Thread"
+    isFollowing ? String(localized: "Unfollow Thread") : String(localized: "Follow Thread")
   }
 
   var systemImage: String {
@@ -65,7 +65,7 @@ struct ChatToolbarFollowPresentation: Equatable {
 
   var tooltip: String {
     isFollowing
-      ? "Stop opening this thread for every new message. Mentions and replies can still open it."
-      : "Open this thread in the sidebar for new messages"
+      ? String(localized: "Stop opening this thread for every new message. Mentions and replies can still open it.")
+      : String(localized: "Open this thread in the sidebar for new messages")
   }
 }

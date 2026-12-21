@@ -79,9 +79,10 @@ import { TitleTypeahead } from "./typeahead"
 export type SidebarSource = Pick<
   SidebarModel,
   "items" | "item" | "selectedChatId" | "dialogByChat" | "open" | "mode" | "setMode"
->
+> &
+  Partial<Pick<SidebarModel, "warm">>
 
-export type SidebarStatus = "loading" | "empty" | "list"
+export type SidebarStatus = "loading" | "failed" | "empty" | "list"
 
 export type SidebarOpenEvent = {
   readonly key: RowKey
@@ -108,6 +109,8 @@ export type SidebarControllerOptions = {
    * the previous list. Without it the list counts as always answered.
    */
   readonly ready?: ReadSignal<boolean>
+  /** True when the chats could not be loaded and none are here. */
+  readonly failed?: ReadSignal<boolean>
   readonly handle?: SidebarHandle
   readonly os?: OS
   /** For the typeahead's pause. */
@@ -119,6 +122,12 @@ export type SidebarControllerOptions = {
   /** Where the context menu's code comes from. Default the kit's shared menu chunk; tests pass their own. */
   readonly menuKit?: MenuKitSource
 }
+
+/** How long the pointer rests on a row before its chat loads: rows it only crosses load nothing. */
+const WARM_AFTER_MS = 40
+
+/** Marks a row's close button (`SidebarRow.tsx`). */
+export const ROW_CLOSE_ATTRIBUTE = "data-row-close"
 
 type Keyed = { readonly preventDefault: () => void; readonly defaultPrevented?: boolean }
 
@@ -215,6 +224,7 @@ export class SidebarController {
   readonly #lite = signal<ReadonlySet<RowKey>>(EMPTY_KEYS)
   readonly #settleTimer: Timer
   readonly #fillTimer: Timer
+  readonly #warmTimer: Timer
   #fast = false
   #fillFrame: number | undefined
   readonly #contextSignals = new Map<RowKey, ReadSignal<boolean>>()
@@ -239,6 +249,7 @@ export class SidebarController {
     this.#unreadScrollTimer = new Timer(options.clock ?? systemClock)
     this.#settleTimer = new Timer(options.clock ?? systemClock)
     this.#fillTimer = new Timer(options.clock ?? systemClock)
+    this.#warmTimer = new Timer(options.clock ?? systemClock)
     this.mode = this.model.mode
     this.hasFocus = this.#hasFocus
     this.contextKey = this.#contextKey
@@ -261,6 +272,7 @@ export class SidebarController {
     )
     this.status = computed(() => {
       if (this.displayKeys.get().length > 0) return "list"
+      if (options.failed?.get()) return "failed"
       return this.#ready.get() ? "empty" : "loading"
     })
     this.busy = computed(() => !this.#ready.get())
@@ -606,6 +618,12 @@ export class SidebarController {
         this.activate(current, action.intent, "keyboard")
         return true
       }
+      case "close": {
+        this.#typeahead.reset()
+        if (current === undefined || !this.close(current)) return false
+        event.preventDefault()
+        return true
+      }
       case "type": {
         event.preventDefault()
         const match = this.#typeahead.type(
@@ -622,6 +640,24 @@ export class SidebarController {
         return true
       }
     }
+  }
+
+  /**
+   * Whether a row offers its close button (and Delete): in the open list,
+   * for a chat that is not pinned, as on the Mac. Reads signals.
+   */
+  closable(item: SidebarItem): boolean {
+    return this.mode.get() === "inbox" && !item.pinned && this.#callbacks.actions !== undefined
+  }
+
+  /** Run a row's "Close from Sidebar". False when the row does not offer it. */
+  close(key: RowKey): boolean {
+    const item = this.model.item(key).peek()
+    if (!item || !untracked(() => this.closable(item))) return false
+    const action = untracked(() => this.#callbacks.actions?.(item))?.find((entry) => entry.id === "close")
+    if (!action || (action.kind !== undefined && action.kind !== "action")) return false
+    action.run()
+    return true
   }
 
   /**
@@ -862,8 +898,9 @@ export class SidebarController {
     this.#unreadIndices.set(indices)
   }
 
+  /** Called when a row that had focus went: the browser may already have dropped focus to the page. */
   #restoreFocus(): void {
-    if (this.#disposed || !this.#listbox || !this.#hasFocus.peek()) return
+    if (this.#disposed || !this.#listbox) return
     const doc = this.#listbox.ownerDocument
     const active = doc.activeElement
     // Focus went somewhere else on purpose: leave it.
@@ -920,11 +957,54 @@ export class SidebarController {
     const onKeyDown = (event: KeyboardEvent) => {
       if (this.handleKeyDown(event)) event.stopPropagation()
     }
-    const onClick = (event: MouseEvent) => this.#onPointerActivate(event)
-    const onMouseDown = (event: MouseEvent) => {
-      // No middle-button autoscroll over rows; auxclick opens in a new tab.
-      if (event.button === 1 && this.#keyFromTarget(event.target) !== undefined) event.preventDefault()
+    // The press that opened a chat: its click must not open it again. A click with no press (`detail` 0: assistive technology) opens.
+    let pressed = false
+    const onCloseButton = (event: MouseEvent) =>
+      event.button === 0 && event.target instanceof Element && event.target.closest(`[${ROW_CLOSE_ATTRIBUTE}]`) !== null
+    const onClick = (event: MouseEvent) => {
+      if (onCloseButton(event)) {
+        pressed = false
+        const key = this.#keyFromTarget(event.target)
+        if (key !== undefined) this.close(key)
+        return
+      }
+      const handled = pressed && event.detail > 0 && event.button === 0
+      pressed = false
+      if (!handled) this.#onPointerActivate(event)
     }
+    const onMouseDown = (event: MouseEvent) => {
+      pressed = false
+      const key = this.#keyFromTarget(event.target)
+      if (key === undefined) return
+      if (onCloseButton(event)) {
+        // The click closes. Focus stays where it is, and letting go beside the button does not open the row.
+        event.preventDefault()
+        pressed = true
+        return
+      }
+      // No middle-button autoscroll over rows (auxclick opens in a new tab), and a press that asks for
+      // the row's menu leaves focus alone: the menu gives it back to the composer.
+      if (event.button !== 0 || event.ctrlKey) event.preventDefault()
+      // A plain press opens at once, as a Mac source list selects on mouse down; with a modifier (and Control-click, the
+      // Mac's secondary click) the click decides. A touch sends this only for a tap, after the finger lifts.
+      if (event.button !== 0 || event.ctrlKey || pointerOpenIntent(event, this.os, this.#callbacks.openIntent) !== "here" || event.shiftKey) return
+      pressed = true
+      // Focus the row now: the browser would do it after this handler, taking focus back from the composer the chat opens with.
+      event.preventDefault()
+      this.focusKey(key)
+      this.activate(key, "here", "pointer")
+    }
+    let resting: RowKey | undefined
+    const restOn = (key: RowKey | undefined) => {
+      if (key === resting) return
+      resting = key
+      if (key === undefined) this.#warmTimer.stop()
+      else this.#warmTimer.start(WARM_AFTER_MS, () => this.model.warm?.(key))
+    }
+    const onPointerOver = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") restOn(this.#keyFromTarget(event.target))
+    }
+    const onPointerLeave = () => restOn(undefined)
     const onFocusIn = (event: FocusEvent) => {
       const key = this.#keyFromTarget(event.target)
       if (key !== undefined) {
@@ -949,6 +1029,8 @@ export class SidebarController {
     element.addEventListener("click", onClick)
     element.addEventListener("auxclick", onClick)
     element.addEventListener("mousedown", onMouseDown)
+    element.addEventListener("pointerover", onPointerOver)
+    element.addEventListener("pointerleave", onPointerLeave)
     element.addEventListener("focusin", onFocusIn)
     element.addEventListener("focusout", onFocusOut)
     return () => {
@@ -956,6 +1038,9 @@ export class SidebarController {
       element.removeEventListener("click", onClick)
       element.removeEventListener("auxclick", onClick)
       element.removeEventListener("mousedown", onMouseDown)
+      restOn(undefined)
+      element.removeEventListener("pointerover", onPointerOver)
+      element.removeEventListener("pointerleave", onPointerLeave)
       element.removeEventListener("focusin", onFocusIn)
       element.removeEventListener("focusout", onFocusOut)
       if (this.#listbox === element) this.#listbox = null

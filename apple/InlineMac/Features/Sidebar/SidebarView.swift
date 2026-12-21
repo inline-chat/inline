@@ -58,6 +58,9 @@ struct SidebarView: View {
   @State private var isLocationHovering = false
   @State private var isArchiveVisible = false
   @State private var isWhatsNewPresented = false
+  /// Height of the floating update button, measured so the list can make
+  /// room for it after its last row.
+  @State private var updateButtonHeight: CGFloat = 0
   @State private var showConnectedState = false
   @State private var hideConnectedTask: Task<Void, Never>?
   @State private var pendingSpaceAction: SidebarSpacePendingAction?
@@ -115,7 +118,7 @@ struct SidebarView: View {
         }
       }
       .alert(
-        pendingSpaceAction?.action.title ?? "Confirm",
+        pendingSpaceAction?.action.title ?? String(localized: "Confirm"),
         isPresented: spaceConfirmationPresented,
         presenting: pendingSpaceAction
       ) { pending in
@@ -351,9 +354,21 @@ struct SidebarView: View {
         externalDropTarget: makeAppKitExternalDropTarget,
         externalDropTargetChanged: { appKitExternalDropTargetID = $0 },
         performExternalDrop: performAppKitExternalDrop
-      )
+      ),
+      bottomContentPadding: floatingUpdateButtonClearance
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  /// The update button floats over the list above the footer; this much room
+  /// after the last row lets those rows scroll clear of it.
+  private var floatingUpdateButtonClearance: CGFloat {
+#if SPARKLE
+    guard updates.showsSidebarAction, updateButtonHeight > 0 else { return 0 }
+    return updateButtonHeight + SidebarFooterMetrics.accessoryEdgePadding
+#else
+    0
+#endif
   }
 
   private var appKitRenderState: SidebarCollectionRenderState {
@@ -645,7 +660,7 @@ struct SidebarView: View {
     let content: SidebarNativeRowConfiguration.Content = switch row.kind {
     case .allChats:
       .navigation(SidebarNativeRowConfiguration.Navigation(
-        title: "All Chats",
+        title: String(localized: "All Chats"),
         systemImage: "text.bubble",
         iconStyle: .standard,
         selected: nav.currentRoute == .allChats || nav.currentRoute == .archivedChats,
@@ -660,7 +675,7 @@ struct SidebarView: View {
       ))
     case .grid:
       .navigation(SidebarNativeRowConfiguration.Navigation(
-        title: "Grid",
+        title: String(localized: "Grid"),
         systemImage: "square.grid.2x2",
         iconStyle: .standard,
         selected: nativeGridIsSelected,
@@ -679,7 +694,7 @@ struct SidebarView: View {
       ))
     case .archiveHeader:
       .header(SidebarNativeRowConfiguration.Header(
-        title: "Archived",
+        title: String(localized: "Archived"),
         style: .archive,
         isExpanded: nil,
         topSpacing: 0,
@@ -747,7 +762,7 @@ struct SidebarView: View {
       ))
     case .newThread:
       .navigation(SidebarNativeRowConfiguration.Navigation(
-        title: "New thread",
+        title: String(localized: "New thread"),
         systemImage: "square.and.pencil",
         iconStyle: .newThread,
         selected: false,
@@ -762,9 +777,9 @@ struct SidebarView: View {
       ))
     case .emptyState:
       .emptyState(SidebarNativeRowConfiguration.EmptyState(
-        title: isArchiveVisible ? "No archived chats" : "No chats",
+        title: isArchiveVisible ? String(localized: "No archived chats") : String(localized: "No chats"),
         systemImage: isArchiveVisible ? "archivebox" : "bubble.left",
-        actionTitle: isArchiveVisible ? nil : "New thread",
+        actionTitle: isArchiveVisible ? nil : String(localized: "New thread"),
         action: isArchiveVisible ? nil : createNewThread
       ))
     }
@@ -866,8 +881,8 @@ struct SidebarView: View {
 
   private func newSubthreadTitle(for item: SidebarViewModel.Item) -> String {
     agents.agentBotID(for: item.peerId) == nil
-      ? "New Thread in \(item.title)"
-      : "New Thread with \(item.title)"
+      ? String(localized: "New Thread in \(item.title)")
+      : String(localized: "New Thread with \(item.title)")
   }
 
   private func appKitFolderRow(
@@ -976,12 +991,12 @@ struct SidebarView: View {
     let other = unreadCounts.scopedUnopenedOtherUnreadCount
     var parts: [String] = []
     if prominent > 0 {
-      parts.append("\(prominent) prominent unread chat\(prominent == 1 ? "" : "s")")
+      parts.append(String(localized: "\(prominent) prominent unread chats"))
     }
     if other > 0 {
-      parts.append("\(other) other unread chat\(other == 1 ? "" : "s")")
+      parts.append(String(localized: "\(other) other unread chats"))
     }
-    return parts.isEmpty ? "" : "\(parts.joined(separator: " and ")) not in sidebar"
+    return parts.isEmpty ? "" : String(localized: "\(parts.formatted(.list(type: .and))) not in sidebar")
   }
 
   private func appKitDragPreviewContent(for row: SidebarCollectionRow) -> AnyView {
@@ -1116,7 +1131,7 @@ struct SidebarView: View {
 
   private func allChatsRow(usesFullWidthCollectionLayout: Bool) -> some View {
     SidebarInboxActionRow(
-      title: "All Chats",
+      title: String(localized: "All Chats"),
       systemImage: "text.bubble",
       selected: nav.currentRoute == .allChats || nav.currentRoute == .archivedChats,
       titleDimmed: sidebarTitlesDimmed,
@@ -1334,9 +1349,9 @@ struct SidebarView: View {
 
   private var emptyStateRow: some View {
     SidebarEmptyStateRow(
-      title: isArchiveVisible ? "No archived chats" : "No chats",
+      title: isArchiveVisible ? String(localized: "No archived chats") : String(localized: "No chats"),
       systemImage: isArchiveVisible ? "archivebox" : "bubble.left",
-      actionTitle: isArchiveVisible ? nil : "New thread",
+      actionTitle: isArchiveVisible ? nil : String(localized: "New thread"),
       action: isArchiveVisible ? nil : createNewThread
     )
     .listRowInsets(.zero)
@@ -1524,9 +1539,15 @@ struct SidebarView: View {
     .overlay(alignment: .top) {
       // Floats over the list above the footer instead of growing the
       // bottom safe area bar, so the scroll edge stays where it was.
+      // A zero-height frame pinned to the bar's top edge, with the button
+      // hanging off its bottom, lifts it fully above the bar without
+      // relying on alignment guides (which the overlay ignored).
       if updates.showsSidebarAction {
         installUpdateButton
-          .alignmentGuide(.top) { $0[.bottom] + SidebarFooterMetrics.accessoryEdgePadding }
+          .fixedSize()
+          .onGeometryChange(for: CGFloat.self, of: \.size.height) { updateButtonHeight = $0 }
+          .frame(height: 0, alignment: .bottom)
+          .offset(y: -SidebarFooterMetrics.accessoryEdgePadding)
           .transition(.opacity)
       }
     }
@@ -1667,7 +1688,7 @@ struct SidebarView: View {
   }
 
   private var topBarTitle: String {
-    selectedSpace?.displayName ?? "Home"
+    selectedSpace?.displayName ?? String(localized: "Home")
   }
 
   private var activeSpaceId: Int64? {
@@ -1816,7 +1837,7 @@ struct SidebarView: View {
     guard items.count > 1 else { return nil }
     let menu = NSMenu()
     menu.autoenablesItems = false
-    let read = SidebarNativeMenuItem(title: "Mark as Read", systemImage: "checkmark.message") {
+    let read = SidebarNativeMenuItem(title: String(localized: "Mark as Read"), systemImage: "checkmark.message") {
       for item in items where item.unread {
         SidebarChatRowActionRunner.toggleReadUnread(item, dependencies: dependencies)
       }
@@ -1825,7 +1846,7 @@ struct SidebarView: View {
     menu.addItem(read)
     menu.addItem(.separator())
     let folder = SidebarNativeMenuItem(
-      title: "New Folder with Selection",
+      title: String(localized: "New Folder with Selection"),
       systemImage: "folder.badge.plus"
     ) {
       createFolder(peers: items.map(\.peerId), pinned: items.contains(where: \.pinned))
@@ -1833,9 +1854,9 @@ struct SidebarView: View {
     folder.isEnabled = dependencies != nil && canCreateFolder && items.count <= 100
       && items.allSatisfy { !isTemporaryItem($0) }
     if !canCreateFolder {
-      folder.subtitle = "Available from Home"
+      folder.subtitle = String(localized: "Available from Home")
     } else if items.count > 100 {
-      folder.subtitle = "Select up to 100 chats"
+      folder.subtitle = String(localized: "Select up to 100 chats")
     }
     menu.addItem(folder)
     return menu
@@ -1893,7 +1914,7 @@ struct SidebarView: View {
         ))
       } catch {
         sidebarInteractionLog.error("folder creation failed", error: error)
-        ToastCenter.shared.showError("Couldn’t create the folder. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t create the folder. Please try again."))
       }
     }
   }
@@ -1929,7 +1950,7 @@ struct SidebarView: View {
         ))
       } catch {
         sidebarInteractionLog.error("folder membership update failed", error: error)
-        ToastCenter.shared.showError("Couldn’t move that chat. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t move that chat. Please try again."))
       }
     }
   }
@@ -1944,7 +1965,7 @@ struct SidebarView: View {
         ))
       } catch {
         sidebarInteractionLog.error("folder emoji update failed", error: error)
-        ToastCenter.shared.showError("Couldn’t update the folder emoji. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t update the folder emoji. Please try again."))
       }
     }
   }
@@ -1963,7 +1984,7 @@ struct SidebarView: View {
         ))
       } catch {
         sidebarInteractionLog.error("folder rename failed", error: error)
-        ToastCenter.shared.showError("Couldn’t rename the folder. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t rename the folder. Please try again."))
       }
     }
   }
@@ -1985,7 +2006,7 @@ struct SidebarView: View {
         ))
       } catch {
         sidebarInteractionLog.error("folder pin update failed", error: error)
-        ToastCenter.shared.showError("Couldn’t update the folder pin. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t update the folder pin. Please try again."))
       }
     }
   }
@@ -2058,7 +2079,7 @@ struct SidebarView: View {
       } catch {
         pendingRemovedFolderIDs.remove(folder.id)
         pendingClosedSidebarItemIDs.subtract(childIDs)
-        ToastCenter.shared.showError("Couldn’t update the folder. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t update the folder. Please try again."))
         sidebarInteractionLog.error("folder removal failed", error: error)
       }
     }
@@ -2301,7 +2322,7 @@ struct SidebarView: View {
       handleSidebarTransferFailure(
         importID: nil,
         message: capture.failures.first?.userFacingMessage
-          ?? "No supported attachments were found."
+          ?? String(localized: "No supported attachments were found.")
       )
       return false
     }
@@ -2378,7 +2399,7 @@ struct SidebarView: View {
       handleSidebarTransferFailure(
         importID: resolvedImportID,
         message: pasteboardResult.failures.first?.userFacingMessage
-          ?? "No supported attachments were found."
+          ?? String(localized: "No supported attachments were found.")
       )
       return
     }
@@ -2491,7 +2512,7 @@ struct SidebarView: View {
         handleSidebarTransferFailure(
           importID: importID,
           message: prepared.failures.first?.userFacingMessage
-            ?? "No supported attachments were found."
+            ?? String(localized: "No supported attachments were found.")
         )
         return
       }
@@ -2526,11 +2547,11 @@ struct SidebarView: View {
     if failedCount > 0 {
       ToastCenter.shared.showError(
         failedCount == 1
-          ? "One dropped item couldn't be added."
-          : "Some dropped items couldn't be added."
+          ? String(localized: "One dropped item couldn't be added.")
+          : String(localized: "Some dropped items couldn't be added.")
       )
     } else if importedCount == 0 {
-      ToastCenter.shared.showError("No supported attachments were found.")
+      ToastCenter.shared.showError(String(localized: "No supported attachments were found."))
     }
   }
 
@@ -2641,9 +2662,9 @@ struct SidebarView: View {
         let closedCount = closedChats.count
         let failedCount = failedItemIDs.count
         let message = if failedCount == 0 {
-          "Closed \(closedCount) \(closedCount == 1 ? "chat" : "chats")"
+          String(localized: "Closed \(closedCount) chats")
         } else {
-          "Closed \(closedCount); \(failedCount) couldn’t be closed"
+          String(localized: "Closed \(closedCount); \(failedCount) couldn’t be closed")
         }
         if failedCount == 0 {
           ToastCenter.shared.showSuccess(message)
@@ -2657,8 +2678,8 @@ struct SidebarView: View {
         if showsCompletionToast == false {
           ToastCenter.shared.showError(
             failedItemIDs.count == 1
-              ? "Couldn’t close that chat"
-              : "Some chats couldn’t be closed"
+              ? String(localized: "Couldn’t close that chat")
+              : String(localized: "Some chats couldn’t be closed")
           )
         }
       }
@@ -2678,19 +2699,19 @@ struct SidebarView: View {
       case let .cleaned(chats, folders):
         let message = switch (chats, folders) {
         case (0, 0):
-          "No chats or folders to clean up"
+          String(localized: "No chats or folders to clean up")
         case (let chats, 0):
-          "Cleaned up \(chats) \(chats == 1 ? "chat" : "chats")"
+          String(localized: "Cleaned up \(chats) chats")
         case (0, let folders):
-          "Deleted \(folders) empty \(folders == 1 ? "folder" : "folders")"
+          String(localized: "Deleted \(folders) empty folders")
         case let (chats, folders):
-          "Cleaned up \(chats) \(chats == 1 ? "chat" : "chats") and deleted \(folders) empty \(folders == 1 ? "folder" : "folders")"
+          String(localized: "Cleaned up \(chats) chats and deleted \(folders) empty folders")
         }
         ToastCenter.shared.showSuccess(message)
       case .unavailable:
-        ToastCenter.shared.showInfo("Cleanup isn’t available right now")
+        ToastCenter.shared.showInfo(String(localized: "Cleanup isn’t available right now"))
       case .failed:
-        ToastCenter.shared.showError("Couldn’t clean up chats and folders")
+        ToastCenter.shared.showError(String(localized: "Couldn’t clean up chats and folders"))
       }
     }
   }
@@ -2905,7 +2926,7 @@ struct SidebarView: View {
         hasNext: move.hasNextOrder,
         nextOrder: move.nextOrder
       ) else {
-        ToastCenter.shared.showError("Couldn’t move the selected chats. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t move the selected chats. Please try again."))
         completion(false)
         return
       }
@@ -2919,7 +2940,7 @@ struct SidebarView: View {
           }
         }
         guard success else {
-          ToastCenter.shared.showError("Some chats couldn’t be moved. Please try again.")
+          ToastCenter.shared.showError(String(localized: "Some chats couldn’t be moved. Please try again."))
           completion(false)
           return
         }
@@ -3257,7 +3278,7 @@ struct SidebarView: View {
 
   private func openTownHall() {
     guard let dependencies else {
-      ToastCenter.shared.showError("Couldn’t join Town Hall. Please try again.")
+      ToastCenter.shared.showError(String(localized: "Couldn’t join Town Hall. Please try again."))
       return
     }
 
@@ -3269,7 +3290,7 @@ struct SidebarView: View {
         }
         selectHome()
       } catch {
-        ToastCenter.shared.showError("Couldn’t join Town Hall. Please try again.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t join Town Hall. Please try again."))
       }
     }
   }
@@ -3651,23 +3672,16 @@ private struct SidebarInboxActionRow: View {
   }
 
   private var unreadAccessibilityValue: Text {
-    let prominentText = unreadAccessibilityDescription(
-      count: prominentUnreadCount,
-      singularLabel: "prominent unread chat"
-    )
-    let nonProminentText = unreadAccessibilityDescription(
-      count: nonProminentUnreadCount,
-      singularLabel: "other unread chat"
-    )
+    let prominentText: String? = prominentUnreadCount > 0
+      ? String(localized: "\(prominentUnreadCount) prominent unread chats")
+      : nil
+    let nonProminentText: String? = nonProminentUnreadCount > 0
+      ? String(localized: "\(nonProminentUnreadCount) other unread chats")
+      : nil
     let parts = [prominentText, nonProminentText].compactMap { $0 }
 
-    guard parts.isEmpty == false else { return Text("") }
-    return Text("\(parts.joined(separator: " and ")) not in sidebar")
-  }
-
-  private func unreadAccessibilityDescription(count: Int, singularLabel: String) -> String? {
-    guard count > 0 else { return nil }
-    return "\(count) \(singularLabel)\(count == 1 ? "" : "s")"
+    guard parts.isEmpty == false else { return Text(verbatim: "") }
+    return Text("\(parts.formatted(.list(type: .and))) not in sidebar")
   }
 }
 
@@ -3852,18 +3866,18 @@ private enum SidebarSpaceDestructiveAction {
   var title: String {
     switch self {
     case .delete:
-      "Delete Space"
+      String(localized: "Delete Space")
     case .leave:
-      "Leave Space"
+      String(localized: "Leave Space")
     }
   }
 
   var shortTitle: String {
     switch self {
     case .delete:
-      "Delete"
+      String(localized: "Delete")
     case .leave:
-      "Leave"
+      String(localized: "Leave")
     }
   }
 
@@ -3879,36 +3893,36 @@ private enum SidebarSpaceDestructiveAction {
   var loadingTitle: String {
     switch self {
     case .delete:
-      "Deleting space..."
+      String(localized: "Deleting space...")
     case .leave:
-      "Leaving space..."
+      String(localized: "Leaving space...")
     }
   }
 
   var successTitle: String {
     switch self {
     case .delete:
-      "Space deleted"
+      String(localized: "Space deleted")
     case .leave:
-      "Left space"
+      String(localized: "Left space")
     }
   }
 
   var failureTitle: String {
     switch self {
     case .delete:
-      "Failed to delete space"
+      String(localized: "Failed to delete space")
     case .leave:
-      "Failed to leave space"
+      String(localized: "Failed to leave space")
     }
   }
 
   func confirmationMessage(spaceName: String) -> String {
     switch self {
     case .delete:
-      "Delete \"\(spaceName)\"? This removes the space and its chats from your sidebar."
+      String(localized: "Delete \"\(spaceName)\"? This removes the space and its chats from your sidebar.")
     case .leave:
-      "Leave \"\(spaceName)\"? This removes the space and its chats from your sidebar."
+      String(localized: "Leave \"\(spaceName)\"? This removes the space and its chats from your sidebar.")
     }
   }
 }
@@ -4073,13 +4087,13 @@ private enum SidebarConnectionDisplayState: Equatable {
   var title: String {
     switch self {
     case .connecting:
-      "Connecting..."
+      String(localized: "Connecting...")
     case .updating:
-      "Updating..."
+      String(localized: "Updating...")
     case .waitingForNetwork:
-      "Waiting for network..."
+      String(localized: "Waiting for network...")
     case .connected:
-      "Connected"
+      String(localized: "Connected")
     }
   }
 

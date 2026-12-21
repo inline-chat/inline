@@ -1,38 +1,9 @@
 import { notifyGridChanged } from "@in/server/modules/grid/realtime"
-import {
-  removeGridMemberPresence,
-  removeGridSessionPresence,
-  type GridPresenceRemovalState,
-} from "@in/server/modules/grid/roomLifecycle"
+import { type GridPresenceRemovalState } from "@in/server/modules/grid/roomLifecycle"
 import { sendMessageToRealtimeUser } from "@in/server/realtime/message"
 import { Log } from "@in/server/utils/log"
 
 const log = new Log("grid.accessLifecycle")
-
-/** Removes all Grid/media authority after Space membership is revoked. */
-export async function removeGridMemberAccess(spaceId: number, userId: number) {
-  const state = await removeGridMemberPresence(spaceId, userId)
-
-  await finishGridMemberAccess(state, spaceId, userId)
-}
-
-/** Publishes member-revocation effects after the authority transaction commits. */
-export async function finishGridMemberAccess(
-  state: GridPresenceRemovalState,
-  spaceId: number,
-  userId: number,
-) {
-  await Promise.all([
-    notifyGridChanged(state),
-    publishGridMemberAccessRevoked(spaceId, userId),
-  ])
-  log.info("GRID_TRACE phase=member_access_revoked", {
-    spaceId,
-    roomId: state.changedRoomId,
-    userId,
-    hadActiveConnection: state.activeConnection !== undefined,
-  })
-}
 
 /** Queues only the affected user's socket event synchronously; performs no I/O await. */
 export function publishGridMemberAccessRevoked(spaceId: number, userId: number): Promise<void> {
@@ -47,15 +18,6 @@ export function publishGridMemberAccessRevoked(spaceId: number, userId: number):
   }).catch((error: unknown) => {
     log.warn("Failed to send committed Grid access-revoked notification", { spaceId, userId, error })
   })
-}
-
-/**
- * Removes presence owned by one app session. A newer session that has already
- * claimed the user's global avatar is untouched.
- */
-export async function removeGridSessionAccess(userId: number, ownerSessionId: number) {
-  const state = await removeGridSessionPresence(userId, ownerSessionId)
-  await finishGridSessionAccess(state, userId, ownerSessionId)
 }
 
 /** Publishes realtime effects after transactional presence/provider ownership commits. */

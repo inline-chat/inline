@@ -24,10 +24,10 @@ use inline_agent_bridge::group::{
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
     Acceptance, Delivery, DeliveryKind, Event, EventStream, FieldAnswer, FieldId, FieldInput,
-    HarnessDriver, HeldBy, Input, InputDisposition, InputFact, InputId, InteractionId,
+    HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact, InputId, InteractionId,
     InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode,
-    QuestionForm, QueueOp, RunState, SendError, Session, SettingsChange, SteerPriority, TurnPhase,
-    UsageUpdate, UserId, WaitingOn,
+    QuestionForm, QueueOp, RunState, SendError, Session, SettingsChange, SteerPriority,
+    TakeOverError, TurnPhase, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -52,14 +52,21 @@ const WORKING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// A session start this long is logged, by provider.
 const SLOW_OPEN: Duration = Duration::from_secs(2);
 /// Waits before each attempt to post an answer or card; after the last one
-/// it waits for the next tick.
+/// it waits for the next tick. The actor waits on a timer, never inside
+/// itself, so `/stop`, taps and agent events are not held behind a retry.
 const PUBLISH_RETRIES: [Duration; 3] = [
     Duration::ZERO,
     Duration::from_millis(500),
     Duration::from_secs(2),
 ];
-/// The longest a rate-limited answer waits within one publish attempt.
+/// The longest a rate limit holds the outbox before its next attempt. The
+/// wait runs on the outbox timer between attempts, never inside one, so
+/// `PUBLISH_TIMEOUT` does not cut it short.
 const MAX_PUBLISH_WAIT: Duration = Duration::from_secs(30);
+/// One attempt to post an answer or card gives up after this, instead of
+/// the SDK's 60 s RPC timeout on a half-open link. A retry carries the same
+/// random ID, so an attempt that landed after all is not posted twice.
+const PUBLISH_TIMEOUT: Duration = Duration::from_secs(20);
 const NOT_PENDING: &str = "This request is no longer pending.";
 const NOTHING_RUNNING: &str = "Nothing is running.";
 /// Trusted instructions for the speak gate's side call.
@@ -191,7 +198,11 @@ impl Agent {
             Vocabulary::Codex => Some(HandoffProvider::Codex),
             Vocabulary::Claude => Some(HandoffProvider::Claude),
             Vocabulary::OpenCode if !self.acp => Some(HandoffProvider::OpenCode),
-            Vocabulary::OpenCode | Vocabulary::Amp => None,
+            Vocabulary::OpenCode
+            | Vocabulary::Amp
+            | Vocabulary::Antigravity
+            | Vocabulary::Pi
+            | Vocabulary::Grok => None,
         }
     }
 
@@ -205,9 +216,12 @@ impl Agent {
 fn idle_release_for(vocabulary: Vocabulary) -> IdleRelease {
     match vocabulary {
         Vocabulary::Codex => IdleRelease::codex(inline_agent_bridge::group::CODEX_IDLE_WINDOW),
-        Vocabulary::Claude | Vocabulary::OpenCode | Vocabulary::Amp => {
-            IdleRelease::claude(inline_agent_bridge::group::CLAUDE_IDLE_WINDOW)
-        }
+        Vocabulary::Claude
+        | Vocabulary::OpenCode
+        | Vocabulary::Amp
+        | Vocabulary::Antigravity
+        | Vocabulary::Pi
+        | Vocabulary::Grok => IdleRelease::claude(inline_agent_bridge::group::CLAUDE_IDLE_WINDOW),
     }
 }
 
@@ -235,6 +249,9 @@ pub(crate) enum ActionData {
     ReleaseRetry,
     #[serde(rename = "f")]
     ForkHere,
+    /// Continue here: take the session over from Claude's desktop app.
+    #[serde(rename = "to")]
+    TakeOver,
     /// Run or discard an input kept pending.
     #[serde(rename = "p")]
     Pending { i: String, run: bool },
@@ -531,6 +548,8 @@ pub(crate) fn spawn(
         card_by_interaction: HashMap::new(),
         release_card: None,
         release_notice: None,
+        held_by: None,
+        take_over_refusal: None,
         offers: HashMap::new(),
         slots: HashMap::new(),
         edits: HashMap::new(),
@@ -564,6 +583,8 @@ pub(crate) fn spawn(
         lead_inputs: HashSet::new(),
         directed_turns: HashSet::new(),
         plan_card: None,
+        outbox_due: None,
+        outbox_attempt: 0,
     };
     let task = tokio::spawn(actor.run(rx));
     WorkHandle {
@@ -615,6 +636,21 @@ struct Outgoing {
     /// one before it is superseded.
     #[serde(default)]
     plan: bool,
+    /// When Inline first failed to take it (unix seconds). One it has not
+    /// taken for `OUTBOX_GIVE_UP` (the bot left the chat, a lasting refusal)
+    /// is dropped, so later output in the chat is not stuck behind it.
+    #[serde(default)]
+    retrying_since: Option<u64>,
+}
+
+/// How long an answer or card is retried before it is dropped.
+const OUTBOX_GIVE_UP: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default()
 }
 
 /// What cancelling a request whose card Inline refused came to.
@@ -692,6 +728,10 @@ struct Actor {
     /// The "Releasing…" reply an explicit release posts at once; the
     /// confirmation and how to continue replace it.
     release_notice: Option<i64>,
+    /// The other client last shown holding the session.
+    held_by: Option<HeldBy>,
+    /// Why "Continue here" did not work; the next held notice says it.
+    take_over_refusal: Option<TakeOverRefusal>,
     offers: HashMap<InputId, i64>,
     slots: HashMap<u32, i64>,
     edits: HashMap<u32, PendingEdit>,
@@ -760,6 +800,11 @@ struct Actor {
     /// The latest Codex plan card posted: (chat, message, what it shows).
     /// A newer plan, or the next turn, supersedes it.
     plan_card: Option<(i64, i64, Doc)>,
+    /// When the outbox tries its first item again; `None` waits for the
+    /// next tick.
+    outbox_due: Option<tokio::time::Instant>,
+    /// Quick retries the outbox's first item has had this round.
+    outbox_attempt: usize,
 }
 
 impl Actor {
@@ -804,6 +849,16 @@ impl Actor {
                     self.consider_now().await;
                     self.wrap_up_for_update().await;
                     self.publish_phase();
+                }
+                _ = sleep_until(self.outbox_due), if !crate::bridge::update_activity::global().draining() => {
+                    match crate::bridge::update_activity::global().maintenance() {
+                        Some(_activity) => {
+                            self.flush_outbox().await;
+                            self.publish_phase();
+                        }
+                        // The next tick tries again.
+                        None => self.outbox_due = None,
+                    }
                 }
                 _ = sleep_until(next_edit) => self.flush_edits(false).await,
                 _ = sleep_until(next_working) => {}
@@ -1186,6 +1241,7 @@ impl Actor {
         };
         if pause {
             self.paused = true;
+            let mut held_any = false;
             let live = session.live_work();
             for queued in &live.queued {
                 let Some(input) = queued.input.clone() else {
@@ -1206,6 +1262,7 @@ impl Actor {
                 {
                     Ok(_) => {
                         self.mark(&input, InputState::Pending);
+                        held_any = true;
                     }
                     // It ran before it could be held; nothing to keep.
                     Err(OpError::NotQueued) => {
@@ -1213,6 +1270,14 @@ impl Actor {
                     }
                     Err(error) => {
                         self.removing.remove(&input);
+                        // Not paused after all: input already held runs
+                        // again, and the chat no longer reports Paused.
+                        if held_any {
+                            self.resume().await;
+                        } else {
+                            self.paused = false;
+                            self.report().await;
+                        }
                         return Some(format!(
                             "Could not hold queued input, so the agent was not paused: {error}"
                         ));
@@ -1384,6 +1449,14 @@ impl Actor {
                     return Some(NO_ACCESS.to_owned());
                 }
                 self.event(HoldEvent::ForkHere).await;
+                None
+            }
+            // Ending the app's copy is the owner's call: it is their app.
+            ActionData::TakeOver => {
+                if actor != self.agent.owner_user_id {
+                    return Some(NO_ACCESS.to_owned());
+                }
+                self.event(HoldEvent::TakeOver).await;
                 None
             }
             ActionData::Pending { i, run } => {
@@ -1619,19 +1692,26 @@ impl Actor {
                 None
             }
             HoldEffect::ShowHeldElsewhere { by } => {
-                let actions =
-                    button_rows(&[("Fork here", ActionData::ForkHere, ActionStyle::Default)]);
-                self.notice_with(
-                    &format!(
-                        "{} is open in {}. Continue there, or fork the session here.",
-                        self.agent.agent_name,
-                        held_label(&by)
-                    ),
-                    actions,
-                )
-                .await;
+                let refusal = self.take_over_refusal.take();
+                let text = held_notice(
+                    &self.agent.agent_name,
+                    self.renderer.vocabulary().product(),
+                    &by,
+                    refusal.as_ref(),
+                );
+                let actions = if by.surface == HeldSurface::DesktopApp {
+                    button_rows(&[
+                        ("Continue here", ActionData::TakeOver, ActionStyle::Primary),
+                        ("Fork here", ActionData::ForkHere, ActionStyle::Default),
+                    ])
+                } else {
+                    button_rows(&[("Fork here", ActionData::ForkHere, ActionStyle::Default)])
+                };
+                self.held_by = Some(by);
+                self.notice_with(&text, actions).await;
                 None
             }
+            HoldEffect::TakeOver => self.take_over().await,
             HoldEffect::ProbeHolder => self.probe().await,
             HoldEffect::ReleaseStarted { .. } => {
                 let agent = &self.agent.agent_name;
@@ -1853,6 +1933,43 @@ impl Actor {
         Ok(())
     }
 
+    /// Continue here: Claude's desktop app lets go of its waiting copy (it
+    /// starts it again from the transcript when the person goes back), then
+    /// this thread resumes the same session.
+    async fn take_over(&mut self) -> Option<HoldEvent> {
+        let Some(native) = self.native.clone() else {
+            self.take_over_refusal = Some(TakeOverRefusal::Other(
+                "this thread has no session to continue".to_owned(),
+            ));
+            return self
+                .held_by
+                .clone()
+                .map(|by| HoldEvent::AcquireConflict { by });
+        };
+        let refusal = match self.agent.harness.take_over(&native).await {
+            Ok(()) => return self.acquire().await,
+            Err(TakeOverError::Busy(by)) => {
+                self.held_by = Some(by);
+                TakeOverRefusal::Busy
+            }
+            Err(TakeOverError::NotStoppable(by)) => {
+                self.held_by = Some(by);
+                TakeOverRefusal::Moved
+            }
+            Err(TakeOverError::Unsupported) => TakeOverRefusal::Other(format!(
+                "{} can't take sessions over",
+                self.agent.agent_name
+            )),
+            Err(TakeOverError::Failed(message)) => TakeOverRefusal::Other(message),
+        };
+        self.take_over_refusal = Some(refusal);
+        let by = self.held_by.clone().unwrap_or(HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: None,
+        });
+        Some(HoldEvent::AcquireConflict { by })
+    }
+
     async fn acquire(&mut self) -> Option<HoldEvent> {
         self.catch_up_import().await;
         // A session the holder probe already resumed is adopted like any
@@ -2031,7 +2148,11 @@ impl Actor {
         };
         if matches!(
             self.agent.vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
         ) {
             // Changing OpenCode application generations does not prove its
             // old session IDs migrated. Preserve the binding on every failure.
@@ -3476,6 +3597,22 @@ impl Actor {
         self.flush_outbox().await;
     }
 
+    /// Schedules the outbox's next attempt: two quick retries, then the next
+    /// tick, and never sooner than a rate limit asks.
+    fn retry_outbox(&mut self, after: Option<Duration>) {
+        self.outbox_attempt += 1;
+        let quick = PUBLISH_RETRIES.get(self.outbox_attempt).copied();
+        if quick.is_none() {
+            self.outbox_attempt = 0;
+        }
+        let wait = after.map(|after| after.min(MAX_PUBLISH_WAIT));
+        let delay = match (quick, wait) {
+            (Some(quick), wait) => Some(quick.max(wait.unwrap_or_default())),
+            (None, wait) => wait,
+        };
+        self.outbox_due = delay.map(|delay| tokio::time::Instant::now() + delay);
+    }
+
     /// An answer or card Inline refused (or whose chat is gone): one plain-text
     /// try, then it is dropped with a notice, so it never blocks the outbox.
     async fn drop_refused(&mut self, outgoing: Outgoing, failure: Failure) {
@@ -3507,6 +3644,7 @@ impl Actor {
                 doc: plain_fallback(&outgoing.doc),
                 random_id,
                 fallback: true,
+                retrying_since: None,
                 ..outgoing
             });
             return;
@@ -3566,6 +3704,13 @@ impl Actor {
     }
 
     async fn flush_outbox(&mut self) {
+        if self
+            .outbox_due
+            .is_some_and(|due| due > tokio::time::Instant::now())
+        {
+            return;
+        }
+        self.outbox_due = None;
         while let Some(outgoing) = self.outbox.pop_front() {
             // Persist before the first attempt, including a closed card's replacement.
             let saved = serde_json::to_string(&outgoing)
@@ -3586,15 +3731,9 @@ impl Actor {
                 self.outbox.push_front(outgoing);
                 return;
             }
-            let mut sent = None;
-            let mut failure = Failure::Retry(None);
-            for delay in PUBLISH_RETRIES {
-                let delay = match failure {
-                    Failure::Retry(Some(after)) => delay.max(after.min(MAX_PUBLISH_WAIT)),
-                    _ => delay,
-                };
-                tokio::time::sleep(delay).await;
-                match api::send_doc_as(
+            let attempt = tokio::time::timeout(
+                PUBLISH_TIMEOUT,
+                api::send_doc_as(
                     &self.agent.bot,
                     outgoing.chat,
                     outgoing.reply_to,
@@ -3602,36 +3741,50 @@ impl Actor {
                     outgoing.actions.clone(),
                     Notify::Normal,
                     outgoing.random_id,
-                )
-                .await
-                {
-                    Ok(id) => {
-                        sent = Some(id);
-                        break;
-                    }
-                    Err(error) => {
-                        log::warn!(target: "inline::bridge::v2", "chat={} publish failed: {error}", outgoing.chat);
-                        failure = error.failure();
-                        if !matches!(failure, Failure::Retry(_)) {
-                            break;
-                        }
-                    }
+                ),
+            )
+            .await;
+            let sent = match attempt {
+                Ok(Ok(id)) => Ok(id),
+                Ok(Err(error)) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={} publish failed: {error}", outgoing.chat);
+                    Err(error.failure())
                 }
-            }
-            let Some(message_id) = sent else {
-                match failure {
-                    // Kept in order; the next tick tries again.
-                    Failure::Retry(_) => {
+                Err(_) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={} publish timed out after {PUBLISH_TIMEOUT:?}", outgoing.chat);
+                    Err(Failure::Retry(None))
+                }
+            };
+            let message_id = match sent {
+                Ok(message_id) => {
+                    self.outbox_attempt = 0;
+                    message_id
+                }
+                Err(failure) => match failure {
+                    // Kept in order; a timer tries again, until it has
+                    // failed for too long.
+                    Failure::Retry(after) => {
+                        let mut outgoing = outgoing;
+                        let now = unix_seconds();
+                        let since = *outgoing.retrying_since.get_or_insert(now);
+                        if now.saturating_sub(since) >= OUTBOX_GIVE_UP.as_secs() {
+                            self.outbox_attempt = 0;
+                            self.drop_refused(outgoing, Failure::Gone).await;
+                            continue;
+                        }
+                        // Saved with its first failure by the next flush.
                         self.outbox.push_front(outgoing);
+                        self.retry_outbox(after);
                         return;
                     }
                     // Never retried as it is, so later output is not stuck
                     // behind it.
                     Failure::Refused | Failure::Gone => {
+                        self.outbox_attempt = 0;
                         self.drop_refused(outgoing, failure).await;
                         continue;
                     }
-                }
+                },
             };
             // A closed card also drops its buttons; a refused or vanished
             // card has nothing left to close.
@@ -3813,6 +3966,7 @@ impl Actor {
                             closed: false,
                             fallback: false,
                             plan: false,
+                            retrying_since: None,
                         })
                         .await;
                     }
@@ -3839,6 +3993,7 @@ impl Actor {
                         closed: false,
                         fallback: false,
                         plan: true,
+                        retrying_since: None,
                     })
                     .await;
                 }
@@ -3876,6 +4031,7 @@ impl Actor {
                         closed: false,
                         fallback: false,
                         plan: false,
+                        retrying_since: None,
                     })
                     .await;
                 }
@@ -3908,6 +4064,7 @@ impl Actor {
                         closed: true,
                         fallback: false,
                         plan: false,
+                        retrying_since: None,
                     })
                     .await;
                 }
@@ -4819,6 +4976,66 @@ pub(crate) fn paragraph(text: &str) -> Doc {
     builder.finish()
 }
 
+/// Why "Continue here" did not work.
+#[derive(Debug)]
+enum TakeOverRefusal {
+    /// The app is in the middle of a turn.
+    Busy,
+    /// Another client holds the session now, one that can't be asked to let go.
+    Moved,
+    /// Anything else, as a lowercase clause.
+    Other(String),
+}
+
+/// Where the session is open and how to go on; after a refused "Continue
+/// here", why first. The buttons under it offer the rest.
+fn held_notice(
+    agent: &str,
+    product: &str,
+    by: &HeldBy,
+    refusal: Option<&TakeOverRefusal>,
+) -> String {
+    if by.surface == HeldSurface::DesktopApp {
+        let name = by
+            .detail
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .map(|name| format!(" (“{name}”)"))
+            .unwrap_or_default();
+        return match refusal {
+            Some(TakeOverRefusal::Busy) => format!(
+                "{agent} is working on a turn in the {product} app{name}. Continue here once it finishes."
+            ),
+            Some(TakeOverRefusal::Other(reason)) => {
+                format!("{}. Try Continue here again.", sentence_case(reason))
+            }
+            None | Some(TakeOverRefusal::Moved) => format!(
+                "This session is open in the {product} app{name}. Continue here moves it to this thread; the app catches up when you go back to it."
+            ),
+        };
+    }
+    let lead = match refusal {
+        None => String::new(),
+        Some(TakeOverRefusal::Other(reason)) => format!("Couldn't continue here: {reason}. "),
+        Some(TakeOverRefusal::Busy | TakeOverRefusal::Moved) => {
+            "Couldn't continue here. ".to_owned()
+        }
+    };
+    format!(
+        "{lead}{agent} is open in {}. Continue there, or fork the session here.",
+        held_label(by)
+    )
+}
+
+/// "couldn't see…" → "Couldn't see…", for a clause that opens a message.
+fn sentence_case(clause: &str) -> String {
+    let mut chars = clause.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn held_label(by: &HeldBy) -> String {
     use inline_agent_bridge::harness::HeldSurface;
     let surface = match by.surface {
@@ -5108,9 +5325,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_claude_app_holder_offers_continue_here() {
+        let app = HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: Some("Session export".into()),
+        };
+        assert_eq!(
+            held_notice("Claude", "Claude", &app, None),
+            "This session is open in the Claude app (“Session export”). Continue here moves it to this thread; the app catches up when you go back to it."
+        );
+        assert_eq!(
+            held_notice("Claude", "Claude", &app, Some(&TakeOverRefusal::Busy)),
+            "Claude is working on a turn in the Claude app (“Session export”). Continue here once it finishes."
+        );
+        assert_eq!(
+            held_notice(
+                "Claude",
+                "Claude",
+                &app,
+                Some(&TakeOverRefusal::Other(
+                    "couldn't see which Claude sessions are open (timed out)".into()
+                ))
+            ),
+            "Couldn't see which Claude sessions are open (timed out). Try Continue here again."
+        );
+        let unnamed = HeldBy {
+            surface: HeldSurface::DesktopApp,
+            detail: None,
+        };
+        assert_eq!(
+            held_notice("Claude", "Claude", &unnamed, None),
+            "This session is open in the Claude app. Continue here moves it to this thread; the app catches up when you go back to it."
+        );
+        let terminal = HeldBy {
+            surface: HeldSurface::Terminal,
+            detail: Some("pid 7".into()),
+        };
+        assert_eq!(
+            held_notice("Claude", "Claude", &terminal, None),
+            "Claude is open in a terminal (pid 7). Continue there, or fork the session here."
+        );
+        assert_eq!(
+            held_notice("Claude", "Claude", &terminal, Some(&TakeOverRefusal::Moved)),
+            "Couldn't continue here. Claude is open in a terminal (pid 7). Continue there, or fork the session here."
+        );
+    }
+
+    #[test]
+    fn continue_here_buttons_round_trip() {
+        let data = serde_json::to_vec(&ActionData::TakeOver).unwrap();
+        assert_eq!(data, br#"{"t":"to"}"#);
+        assert_eq!(
+            serde_json::from_slice::<ActionData>(&data).unwrap(),
+            ActionData::TakeOver
+        );
+    }
+
+    #[test]
     fn acp_followups_keep_the_process_warm_until_thirty_idle_minutes() {
         use inline_agent_bridge::harness::LiveWork;
-        for vocabulary in [Vocabulary::OpenCode, Vocabulary::Amp] {
+        for vocabulary in [
+            Vocabulary::OpenCode,
+            Vocabulary::Amp,
+            Vocabulary::Antigravity,
+            Vocabulary::Pi,
+            Vocabulary::Grok,
+        ] {
             let mut hold = HoldMachine::new(idle_release_for(vocabulary));
             hold.handle(HoldEvent::AcquireRequested { input: None }, 0);
             hold.handle(HoldEvent::Acquired, 0);
@@ -5517,6 +5797,8 @@ pub(crate) mod recovery_tests {
             card_by_interaction: HashMap::new(),
             release_card: None,
             release_notice: None,
+            held_by: None,
+            take_over_refusal: None,
             offers: HashMap::new(),
             slots: HashMap::new(),
             edits: HashMap::new(),
@@ -5551,6 +5833,8 @@ pub(crate) mod recovery_tests {
             lead_inputs: HashSet::new(),
             directed_turns: HashSet::new(),
             plan_card: None,
+            outbox_due: None,
+            outbox_attempt: 0,
         }
     }
 

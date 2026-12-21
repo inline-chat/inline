@@ -1,3 +1,4 @@
+import { preparedShape } from "@in/server/db/preparedQueries"
 import { syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
 import { db } from "@in/server/db"
 import { eq, and, desc, gte, isNull } from "drizzle-orm"
@@ -215,10 +216,10 @@ async function getChatFromInputPeerUnchecked(peer: InputPeer, context: { current
       const minUserId = Math.min(context.currentUserId, Number(userId))
       const maxUserId = Math.max(context.currentUserId, Number(userId))
 
-      let chat = await db
+      let chat = await preparedShape("chats.privateByUsers", db
         .select()
         .from(chats)
-        .where(and(eq(chats.type, "private"), eq(chats.minUserId, minUserId), eq(chats.maxUserId, maxUserId)))
+        .where(and(eq(chats.type, "private"), eq(chats.minUserId, minUserId), eq(chats.maxUserId, maxUserId))))
         .then((result) => result[0])
 
       if (!chat) {
@@ -230,10 +231,10 @@ async function getChatFromInputPeerUnchecked(peer: InputPeer, context: { current
 
     case "chat": {
       let chatId = peer.type.chat.chatId
-      let chat = await db
+      let chat = await preparedShape("chats.byIdUnlimited", db
         .select()
         .from(chats)
-        .where(eq(chats.id, Number(chatId)))
+        .where(eq(chats.id, Number(chatId))))
         .then((result) => result[0])
       if (!chat) {
         throw ModelError.ChatInvalid
@@ -263,10 +264,10 @@ export async function getChatFromPeer(peer: TPeerInfo, context: { currentUserId:
     const minUserId = Math.min(context.currentUserId, userId)
     const maxUserId = Math.max(context.currentUserId, userId)
 
-    let chat = await db
+    let chat = await preparedShape("chats.privateByUsers", db
       .select()
       .from(chats)
-      .where(and(eq(chats.type, "private"), eq(chats.minUserId, minUserId), eq(chats.maxUserId, maxUserId)))
+      .where(and(eq(chats.type, "private"), eq(chats.minUserId, minUserId), eq(chats.maxUserId, maxUserId))))
       .then((result) => result[0])
 
     if (!chat) {
@@ -279,10 +280,10 @@ export async function getChatFromPeer(peer: TPeerInfo, context: { currentUserId:
     if (!threadId || isNaN(threadId)) {
       throw new InlineError(InlineError.ApiError.PEER_INVALID)
     }
-    let chat = await db
+    let chat = await preparedShape("chats.byIdUnlimited", db
       .select()
       .from(chats)
-      .where(eq(chats.id, threadId))
+      .where(eq(chats.id, threadId)))
       .then((result) => result[0])
 
     if (!chat) {

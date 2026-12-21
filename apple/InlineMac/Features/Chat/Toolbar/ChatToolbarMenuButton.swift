@@ -5,13 +5,13 @@ import GRDB
 import InlineKit
 import RealtimeV2
 import SwiftUI
+import Translation
 
 /// What chat info adds to the chat's More menu when it shows the same menu
 /// from its own toolbar.
 struct ChatInfoMenuExtras {
   var managesBot = false
   var isTranslationEnabled = false
-  var translationUIEnabled = false
   var onToggleTranslation: () -> Void = {}
   var onTranslationOptions: () -> Void = {}
   var onBotSettings: () -> Void = {}
@@ -40,6 +40,8 @@ struct ChatToolbarMenuButton: View {
   @State private var transcriptTask: Task<Void, Never>?
   @State private var pendingTranscript: ChatTranscriptExport?
   @State private var showTranscriptScope = false
+  /// Translation for the chat's own menu; chat info passes its own.
+  @State private var isTranslationEnabled = false
 
   init(peer: Peer, dependencies: AppDependencies, chatInfo: ChatInfoMenuExtras? = nil) {
     self.peer = peer
@@ -81,22 +83,12 @@ struct ChatToolbarMenuButton: View {
         switch peer {
         case let .user(id):
           Button("Copy User ID", systemImage: "number") {
-            DeveloperIDs.copy(id, label: "User ID")
+            DeveloperIDs.copy(id, label: String(localized: "User ID"))
           }
         case let .thread(id):
           Button("Copy Chat ID", systemImage: "number") {
-            DeveloperIDs.copy(id, label: "Chat ID")
+            DeveloperIDs.copy(id, label: String(localized: "Chat ID"))
           }
-        }
-      }
-
-      if let chatInfo, chatInfo.translationUIEnabled {
-        Divider()
-        Toggle(isOn: translationBinding(chatInfo)) {
-          Label("Translate Messages", systemImage: "translate")
-        }
-        Button("Translation Options…", systemImage: "globe") {
-          chatInfo.onTranslationOptions()
         }
       }
 
@@ -167,6 +159,17 @@ struct ChatToolbarMenuButton: View {
         )
       }
 
+      // Every chat can turn translation on here, whether or not the toolbar shows the button.
+      Divider()
+      Toggle(isOn: translationBinding) {
+        Label("Translate", systemImage: "translate")
+      }
+      if let chatInfo {
+        Button("Translation Options…", systemImage: "globe") {
+          chatInfo.onTranslationOptions()
+        }
+      }
+
       historySection(model.state)
     } label: {
       Label("More", systemImage: "ellipsis")
@@ -224,7 +227,7 @@ struct ChatToolbarMenuButton: View {
       setAutoDelete(period, scheduled: true)
     })
     .alert(
-      pendingDestructiveAction?.title ?? "Confirm",
+      pendingDestructiveAction?.title ?? String(localized: "Confirm"),
       isPresented: destructiveConfirmationPresented,
       presenting: pendingDestructiveAction
     ) { action in
@@ -251,6 +254,13 @@ struct ChatToolbarMenuButton: View {
       showClearHistorySheet = false
       pendingAutoDeletePeriod = nil
       pendingDestructiveAction = nil
+      isTranslationEnabled = TranslationState.shared.isTranslationEnabled(for: peer)
+    }
+    .onAppear {
+      isTranslationEnabled = TranslationState.shared.isTranslationEnabled(for: peer)
+    }
+    .onReceive(TranslationState.shared.subject) { changedPeer, enabled in
+      if changedPeer == peer { isTranslationEnabled = enabled }
     }
     .onDisappear {
       cancelHistoryLoad()
@@ -258,8 +268,14 @@ struct ChatToolbarMenuButton: View {
     }
   }
 
-  private func translationBinding(_ chatInfo: ChatInfoMenuExtras) -> Binding<Bool> {
-    Binding(get: { chatInfo.isTranslationEnabled }, set: { _ in chatInfo.onToggleTranslation() })
+  private var translationBinding: Binding<Bool> {
+    if let chatInfo {
+      return Binding(get: { chatInfo.isTranslationEnabled }, set: { _ in chatInfo.onToggleTranslation() })
+    }
+    return Binding(
+      get: { isTranslationEnabled },
+      set: { TranslationState.shared.setTranslationEnabled($0, for: peer) }
+    )
   }
 
   /// Auto-delete, Delete History and the chat's destructive action (leave, delete).
@@ -324,7 +340,7 @@ struct ChatToolbarMenuButton: View {
         ToastCenter.shared.dismiss()
       } catch {
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showError("Failed to prepare transcript")
+        ToastCenter.shared.showError(String(localized: "Failed to prepare transcript"))
       }
     }
   }
@@ -349,7 +365,7 @@ struct ChatToolbarMenuButton: View {
         ToastCenter.shared.dismiss()
       } catch {
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showError("Failed to prepare transcript")
+        ToastCenter.shared.showError(String(localized: "Failed to prepare transcript"))
       }
     }
   }
@@ -363,11 +379,11 @@ struct ChatToolbarMenuButton: View {
       if let previousString {
         pasteboard.setString(previousString, forType: .string)
       }
-      ToastCenter.shared.showError("Failed to copy transcript")
+      ToastCenter.shared.showError(String(localized: "Failed to copy transcript"))
       return
     }
     pendingTranscript = nil
-    ToastCenter.shared.showSuccess("Copied as Markdown")
+    ToastCenter.shared.showSuccess(String(localized: "Copied as Markdown"))
   }
 
   private func keepInChatList() {
@@ -376,7 +392,7 @@ struct ChatToolbarMenuButton: View {
         _ = try await realtimeV2.send(.showInChatList(peerId: peer))
       } catch {
         await MainActor.run {
-          ToastCenter.shared.showError("Couldn’t show in All Chats")
+          ToastCenter.shared.showError(String(localized: "Couldn’t show in All Chats"))
         }
       }
     }
@@ -400,7 +416,7 @@ struct ChatToolbarMenuButton: View {
 
       ToastCenter.shared.showLoading(
         loadingHistoryMessage(loaded: 0, target: targetMessageCount),
-        actionTitle: "Cancel",
+        actionTitle: String(localized: "Cancel"),
         action: { cancelHistoryLoad() }
       )
 
@@ -413,16 +429,16 @@ struct ChatToolbarMenuButton: View {
 
         ToastCenter.shared.dismiss()
         if loadedMessages > 0 {
-          ToastCenter.shared.showSuccess("Loaded \(loadedMessages) messages")
+          ToastCenter.shared.showSuccess(String(localized: "Loaded \(loadedMessages) messages"))
         } else {
-          ToastCenter.shared.showSuccess("No older messages to load")
+          ToastCenter.shared.showSuccess(String(localized: "No older messages to load"))
         }
       } catch is CancellationError {
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showSuccess("History loading canceled")
+        ToastCenter.shared.showSuccess(String(localized: "History loading canceled"))
       } catch {
         ToastCenter.shared.dismiss()
-        ToastCenter.shared.showError("Failed to load chat history")
+        ToastCenter.shared.showError(String(localized: "Failed to load chat history"))
       }
     }
   }
@@ -461,7 +477,7 @@ struct ChatToolbarMenuButton: View {
 
       ToastCenter.shared.showLoading(
         loadingHistoryMessage(loaded: min(loadedCount, targetCount), target: targetCount),
-        actionTitle: "Cancel",
+        actionTitle: String(localized: "Cancel"),
         action: { cancelHistoryLoad() }
       )
 
@@ -482,7 +498,7 @@ struct ChatToolbarMenuButton: View {
   }
 
   private func loadingHistoryMessage(loaded: Int, target: Int) -> String {
-    "Loading chat history... \(loaded)/\(target)"
+    String(localized: "Loading chat history... \(loaded)/\(target)")
   }
 
   private func moveThreadToHome() {
@@ -498,7 +514,7 @@ struct ChatToolbarMenuButton: View {
         _ = try await realtimeV2.send(.moveThread(chatID: chatId, spaceID: nil))
         await MainActor.run {
           ToastCenter.shared.dismiss()
-          ToastCenter.shared.showSuccess("Moved to Home")
+          ToastCenter.shared.showSuccess(String(localized: "Moved to Home"))
         }
 
         await MainActor.run {
@@ -507,7 +523,7 @@ struct ChatToolbarMenuButton: View {
       } catch {
         await MainActor.run {
           ToastCenter.shared.dismiss()
-          ToastCenter.shared.showError("Failed to move thread")
+          ToastCenter.shared.showError(String(localized: "Failed to move thread"))
         }
       }
     }
@@ -776,9 +792,17 @@ private struct ClearChatHistorySheet: View {
   }
 
   private var clearConfirmationMessage: String {
-    let target = clearSpace && spaceId != nil ? "all chats in this space" : "this chat"
-    let rangeText = keepLastDays == 0 ? "all history" : "history older than \(keepLastDays) days"
-    return "This will delete \(rangeText) from \(target) for everyone. You will have 5 seconds to undo before it starts."
+    let days = keepLastDays
+    return switch (clearSpace && spaceId != nil, days == 0) {
+    case (true, true):
+      String(localized: "This will delete all history from all chats in this space for everyone. You will have 5 seconds to undo before it starts.")
+    case (true, false):
+      String(localized: "This will delete history older than \(days) days from all chats in this space for everyone. You will have 5 seconds to undo before it starts.")
+    case (false, true):
+      String(localized: "This will delete all history from this chat for everyone. You will have 5 seconds to undo before it starts.")
+    case (false, false):
+      String(localized: "This will delete history older than \(days) days from this chat for everyone. You will have 5 seconds to undo before it starts.")
+    }
   }
 
   @MainActor
@@ -789,7 +813,7 @@ private struct ClearChatHistorySheet: View {
     let selectedSpaceId = clearSpace ? spaceId : nil
     isSubmitting = true
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       onPerforming: {
         ToastCenter.shared.showLoading("Deleting history...")
@@ -810,16 +834,16 @@ private struct ClearChatHistorySheet: View {
         }
       },
       onSuccess: {
-        ToastCenter.shared.showSuccess("History deleted")
+        ToastCenter.shared.showSuccess(String(localized: "History deleted"))
       },
       onFailure: { _ in
-        ToastCenter.shared.showError("Failed to delete history")
+        ToastCenter.shared.showError(String(localized: "Failed to delete history"))
       }
     )
 
     ToastCenter.shared.showUndoCountdown("Deleting history") {
       if DelayedDestructiveActionScheduler.shared.cancel(token) {
-        ToastCenter.shared.showSuccess("Delete history canceled")
+        ToastCenter.shared.showSuccess(String(localized: "Delete history canceled"))
       }
     }
     dismiss()
@@ -853,11 +877,11 @@ private enum ClearChatHistoryRange: Hashable, Identifiable, CaseIterable {
   var title: String {
     switch self {
     case .all:
-      "All history"
+      String(localized: "All history")
     case let .keep(days):
-      "Keep last \(days) days"
+      String(localized: "Keep last \(days) days")
     case .custom:
-      "Custom"
+      String(localized: "Custom")
     }
   }
 }
@@ -925,26 +949,26 @@ extension ChatToolbarMenuButton {
         do {
           try await send()
         } catch {
-          ToastCenter.shared.showError("Failed to change auto-delete")
+          ToastCenter.shared.showError(String(localized: "Failed to change auto-delete"))
         }
       }
       return
     }
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       action: send,
       onSuccess: {
-        ToastCenter.shared.showSuccess("Messages auto-delete after \(ChatAutoDelete.label(period))")
+        ToastCenter.shared.showSuccess(String(localized: "Messages auto-delete after \(ChatAutoDelete.label(period))"))
       },
       onFailure: { _ in
-        ToastCenter.shared.showError("Failed to turn on auto-delete")
+        ToastCenter.shared.showError(String(localized: "Failed to turn on auto-delete"))
       }
     )
 
     ToastCenter.shared.showUndoCountdown("Turning on auto-delete") {
       if DelayedDestructiveActionScheduler.shared.cancel(token) {
-        ToastCenter.shared.showSuccess("Auto-delete canceled")
+        ToastCenter.shared.showSuccess(String(localized: "Auto-delete canceled"))
       }
     }
   }
@@ -958,7 +982,7 @@ private struct AutoDeleteConfirmation: ViewModifier {
   func body(content: Content) -> some View {
     content
       .alert(
-        pending.map(ChatAutoDelete.confirmationTitle) ?? "Auto-Delete",
+        pending.map(ChatAutoDelete.confirmationTitle) ?? String(localized: "Auto-Delete"),
         isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
         presenting: pending
       ) { period in

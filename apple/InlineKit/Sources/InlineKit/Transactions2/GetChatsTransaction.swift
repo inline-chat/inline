@@ -1020,7 +1020,7 @@ public struct GetChatsTransaction: Transaction2 {
     var count: Int
 
     var errorDescription: String? {
-      "getChats skipped \(count) invalid \(phase.rawValue) record(s)"
+      "getChats skipped \(count) invalid \(phase.rawValue) record(s)" // l10n-ignore: diagnostics
     }
 
     var privacySafeErrorCategory: String {

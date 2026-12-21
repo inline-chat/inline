@@ -29,6 +29,7 @@ import {
   TextSizeStepper,
   ThemeSwatchGrid,
 } from "./Appearance"
+import { IconButton } from "./Button"
 import { Combobox, Listbox, Tabs } from "./Collections"
 import { SplitView, Switch, ToastRegion, ToggleButton } from "./Controls"
 import { Avatar, Badge, Kbd, Progress, ScrollArea, Separator } from "./Display"
@@ -78,6 +79,15 @@ const show = (view: Parameters<typeof mount>[0]): HTMLElement => {
   mounted = mount(view)
   return mounted.container
 }
+
+describe("IconButton", () => {
+  it("leaves focus where it is when the mouse presses it", () => {
+    mounted = mount(() => <IconButton label="More" icon={<i />} />)
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 })
+    mounted.container.querySelector("button")!.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+  })
+})
 
 describe("Menu", () => {
   it("keeps an item's element when the entries are rebuilt", () => {
@@ -315,5 +325,23 @@ describe("Toggle, Combobox, Popover, lazy menu and display", () => {
     expect(root.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true")
     lazy.dispose()
     combobox.dispose()
+  })
+
+  it("an avatar reads a photo's pixels only when it isn't told whether the photo is transparent", () => {
+    const read: string[] = []
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(function (this: HTMLImageElement) {
+      read.push(this.src)
+      return Promise.reject(new Error("no pixels here"))
+    })
+    const root = show(() => (
+      <>
+        <Avatar name="Logo" src="https://example.com/logo.png" transparent />
+        <Avatar name="Photo" src="https://example.com/photo.png" transparent={false} />
+        <Avatar name="Unknown" src="https://example.com/unknown.png" />
+      </>
+    ))
+    for (const image of root.querySelectorAll("img")) image.dispatchEvent(new Event("load"))
+    expect(read).toEqual(["https://example.com/unknown.png"])
+    decode.mockRestore()
   })
 })

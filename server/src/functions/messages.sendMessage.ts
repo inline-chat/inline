@@ -57,9 +57,10 @@ import { desktopPushSuppressionTracker, recordChatParticipation } from "@in/serv
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
 import {
   maxNotificationNameBytes,
-  messageNotificationBody,
+  messageNotificationPreview,
   notificationText,
 } from "@in/server/modules/notifications/messagePreview"
+import { PUSH_TEXT } from "@in/server/modules/notifications/pushText"
 import { notificationPhotoUrl } from "@in/server/modules/notifications/notificationPhoto"
 import { embedLoneThreadLinks, processOutgoingText } from "@in/server/modules/message/processOutgoingText"
 import { prepareBlockContent, type PreparedBlockContent } from "@in/server/modules/message/blockContentStorage"
@@ -1663,8 +1664,9 @@ async function prepareNotificationForUser({
     return
   }
 
-  let title = "Message"
-  let body = messageNotificationBody({
+  // Stays English: the catalog key "Message" is the verb on Message buttons in several languages.
+  let title: string = PUSH_TEXT.message
+  const preview = messageNotificationPreview({
     messageText,
     mediaType: messageInfo.message.mediaType,
     isSticker: messageInfo.message.isSticker,
@@ -1673,6 +1675,7 @@ async function prepareNotificationForUser({
     voiceDuration: messageInfo.voice?.duration,
     isAlbum: Boolean(messageInfo.message.groupedId),
   })
+  let body = preview.text
 
   let includeSenderNameInMessage = false
   const senderName = notificationText(UserNamesCache.getDisplayName(senderUserName), maxNotificationNameBytes)
@@ -1690,7 +1693,7 @@ async function prepareNotificationForUser({
     title = senderName
   } else {
     // If no sender name, use default
-    title = "Message"
+    title = PUSH_TEXT.message
   }
 
   if (includeSenderNameInMessage) {
@@ -1715,6 +1718,7 @@ async function prepareNotificationForUser({
           messageId: String(messageInfo.message.messageId),
           title,
           body,
+          ...(preview.loc ? { bodyLoc: preview.loc } : {}),
           isUrgentNudge: isUrgentNudge,
           senderDisplayName: senderName ?? undefined,
           senderProfilePhotoUrl,

@@ -108,7 +108,9 @@ public final class ChatActivityNavigator {
     let peerId = peerId
     let chatId = chatId
     let observation = ValueObservation
-      .tracking { db in try Self.fetchSnapshot(db, peerId: peerId, chatId: chatId) }
+      .tracking(regions: Self.observedRegion(peerId: peerId, chatId: chatId)) { db in
+        try Self.fetchSnapshot(db, peerId: peerId, chatId: chatId)
+      }
       .removeDuplicates()
     cancellable = observation
       .publisher(in: database.reader, scheduling: .immediate)
@@ -124,12 +126,18 @@ public final class ChatActivityNavigator {
       )
   }
 
-  private struct Snapshot: Equatable {
+  struct Snapshot: Equatable {
     var state: State
     var items: [ChatActivityItem]
   }
 
-  private nonisolated static func fetchSnapshot(_ db: Database, peerId: Peer, chatId: Int64) throws -> Snapshot {
+  /// This chat's dialog row and its activity rows. Declared, so it is fetched on a reader after a commit instead of
+  /// on the writer inside it; the dialog by row, so other chats' unread writes don't wake it.
+  nonisolated static func observedRegion(peerId: Peer, chatId: Int64) -> [any DatabaseRegionConvertible] {
+    [Dialog.filter(id: Dialog.getDialogId(peerId: peerId)), ChatActivityItem.filter(ChatActivityItem.Columns.chatId == chatId)]
+  }
+
+  nonisolated static func fetchSnapshot(_ db: Database, peerId: Peer, chatId: Int64) throws -> Snapshot {
     let dialog = try Dialog.get(peerId: peerId).fetchOne(db)
     let state = State(
       mentionsCount: max(0, dialog?.unreadMentionsCount ?? 0),

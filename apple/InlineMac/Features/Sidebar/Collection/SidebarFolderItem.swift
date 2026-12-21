@@ -69,7 +69,7 @@ struct SidebarFolderItemView: View, Equatable {
       }
       .buttonStyle(.plain)
       .accessibilityLabel(title)
-      .accessibilityValue("\(childCount) chats\(unreadCount > 0 ? ", \(unreadCount) unread" : "")")
+      .accessibilityValue(unreadCount > 0 ? Text("\(childCount) chats, \(unreadCount) unread") : Text("\(childCount) chats"))
 
       Button(action: onToggle) {
         SidebarChatDisclosureIcon(
@@ -176,7 +176,7 @@ struct RenameSidebarFolderSheet: View {
           emoji: $emoji,
           size: 28,
           placeholderSystemImage: "folder",
-          accessibilityLabel: "Folder emoji"
+          accessibilityLabel: String(localized: "Folder emoji")
         )
 
         TextField("Folder Name", text: $title)

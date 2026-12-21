@@ -12,10 +12,9 @@
 
 import { attach, createModel } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
-import { Kbd, Progress, sx } from "@inline/ui/solid"
+import { AvatarPhoto, Kbd, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
-import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { shadow } from "@inline/ui/tokens/shadow.stylex"
 import { size } from "@inline/ui/tokens/size.stylex"
@@ -180,8 +179,8 @@ function RowIcon(props: { visual: RowVisual }) {
       <Switch>
         <Match when={as("photo")}>
           {(visual) => (
-            <span {...stylex.attrs(styles.avatar, styles.circle)}>
-              <img src={visual().url} alt="" draggable={false} loading="lazy" decoding="async" {...stylex.attrs(styles.photo)} />
+            <span {...stylex.attrs(styles.avatar, styles.photo)}>
+              <AvatarPhoto src={visual().url} transparent={visual().transparent} loading="lazy" />
             </span>
           )}
         </Match>
@@ -331,11 +330,6 @@ function PlusGlyph() {
 // ---------------------------------------------------------------------------
 // Styles
 
-const layerIn = stylex.keyframes({
-  from: { opacity: 0, transform: "scale(0.98)" },
-  to: { opacity: 1, transform: "scale(1)" },
-})
-
 const TOP_INSET = "min(56px, 8vh)"
 
 const styles = stylex.create({
@@ -373,9 +367,7 @@ const styles = stylex.create({
     borderWidth: { default: 0, "@media (prefers-contrast: more)": "1px", "@media (forced-colors: active)": "1px" },
     borderStyle: "solid",
     borderColor: { default: "transparent", "@media (prefers-contrast: more)": color.layerBorder, "@media (forced-colors: active)": "CanvasText" },
-    animationName: layerIn,
-    animationDuration: motion.durationFast,
-    animationTimingFunction: motion.easeOut,
+    // No entrance: the palette is typed into at once, and the Mac's appears at once.
   },
   header: {
     display: "flex",
@@ -470,7 +462,8 @@ const styles = stylex.create({
   },
   circle: { borderRadius: radius.pill },
   square: { borderRadius: radius.control },
-  photo: { width: "100%", height: "100%", objectFit: "cover" },
+  // The photo draws its own shape.
+  photo: { overflow: "visible" },
   emoji: { fontSize: "15px", lineHeight: 1, backgroundColor: color.controlHover },
   initials: { color: "#ffffff", fontSize: font.sizeFootnote, fontWeight: font.weightSemibold, forcedColorAdjust: "none" },
   glyph: { color: color.secondaryLabel, backgroundColor: color.controlHover },

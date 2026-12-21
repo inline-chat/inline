@@ -12,7 +12,7 @@ import {
 } from "@in/server/modules/cache/userSettings"
 
 const staleSettings: UserSettingsGeneral = {
-  notifications: { mode: UserSettingsNotificationsMode.All, silent: false, disableDmNotifications: false },
+  notifications: { mode: UserSettingsNotificationsMode.All, silent: false, disableDmNotifications: false, reactions: false },
   privacy: { shareTimeZone: true, appearInGlobalSearch: true, transcribeVoiceMessages: true },
   compose: { replacePastedLinksWithTitles: false },
 }

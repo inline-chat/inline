@@ -1,0 +1,309 @@
+diff --git a/cf/src/connection.js b/cf/src/connection.js
+index 203af80d072552c32d5f748b8245c0052e2998bc..2f30fdd877cc2e1940f17b456982bad5eb3446e2 100644
+--- a/cf/src/connection.js
++++ b/cf/src/connection.js
+@@ -24,6 +24,13 @@ const Sync = b().S().end()
+     , DescribeUnnamed = b().D().str('S').str(b.N).end()
+     , noop = () => { /* noop */ }
+ 
++// Inline patch: parameter types the server described for unnamed statements,
++// per connection, so a repeated statement sends Parse/Describe/Bind/Execute/Sync
++// in one round trip instead of waiting on a Describe first. Only types are
++// kept; every execution still parses, plans and describes its rows.
++const describedTextLimit = 32768
++    , describedBytesLimit = 1048576
++
+ const retryRoutines = new Set([
+   'FetchPreparedStatement',
+   'RevalidateCachedQuery',
+@@ -84,6 +91,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , needsTypes = options.fetch_types
+     , backendParameters = {}
+     , statements = {}
++    , described = new Map()
++    , describedBytes = 0
+     , statementId = Math.random().toString(36).slice(2)
+     , statementCount = 1
+     , closedDate = 0
+@@ -232,7 +241,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     q.onlyDescribe && (delete statements[q.signature])
+     q.parameters = q.parameters || parameters
+     q.prepared = q.prepare && q.signature in statements
+-    q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared)
++    q.describedKey = !q.prepare && !q.onlyDescribe && parameters.length && string.length <= describedTextLimit
++      ? types + string
++      : null
++    q.describedHit = false
++    const known = q.describedKey && described.get(q.describedKey)
++    if (known) {
++      described.delete(q.describedKey)
++      described.set(q.describedKey, known)
++      for (let i = 0; i < types.length; i++)
++        types[i] || (types[i] = known[i])
++      q.describedHit = true
++    }
++    q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared && !known)
+     q.statement = q.prepared
+       ? statements[q.signature]
+       : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
+@@ -358,6 +379,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function connected() {
+     try {
+       statements = {}
++      described = new Map()
++      describedBytes = 0
+       needsTypes = options.fetch_types
+       statementId = Math.random().toString(36).slice(2)
+       statementCount = 1
+@@ -612,9 +635,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
+ 
+     query.prepare && (statements[query.signature] = query.statement)
++    query.describedKey && query.describeFirst && remember(query.describedKey, query.statement.types.slice())
+     query.describeFirst && !query.onlyDescribe && (write(prepared(query)), query.describeFirst = false)
+   }
+ 
++  function remember(key, types) {
++    if (described.has(key))
++      return
++    described.set(key, types)
++    describedBytes += key.length
++    while (describedBytes > describedBytesLimit) {
++      const oldest = described.keys().next().value
++      described.delete(oldest)
++      describedBytes -= oldest.length
++    }
++  }
++
++  function forget(key) {
++    described.delete(key) && (describedBytes -= key.length)
++  }
++
+   function RowDescription(x) {
+     if (result.command) {
+       results = results || [result]
+@@ -794,11 +834,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function ErrorResponse(x) {
+     query && (query.cursorFn || query.describeFirst) && write(Sync)
+     const error = Errors.postgres(parseError(x))
++    // A described type went stale (e.g. a column changed type): forget it, and
++    // describe again when the statement failed before it parsed.
++    const stale = query && query.describedHit && !query.retried
++    stale && forget(query.describedKey)
+     query && query.retried
+       ? errored(query.retried)
+       : query && query.prepared && retryRoutines.has(error.routine)
+         ? retry(query, error)
+-        : errored(error)
++        : stale && query.parsing !== false
++          ? retry(query, error)
++          : errored(error)
+   }
+ 
+   function retry(q, error) {
+diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+index 589d36382ca943c90679dbe22aaff06d252f6532..cf3f7be53c50084307401305e0819ee743e7deb9 100644
+--- a/cjs/src/connection.js
++++ b/cjs/src/connection.js
+@@ -22,6 +22,13 @@ const Sync = b().S().end()
+     , DescribeUnnamed = b().D().str('S').str(b.N).end()
+     , noop = () => { /* noop */ }
+ 
++// Inline patch: parameter types the server described for unnamed statements,
++// per connection, so a repeated statement sends Parse/Describe/Bind/Execute/Sync
++// in one round trip instead of waiting on a Describe first. Only types are
++// kept; every execution still parses, plans and describes its rows.
++const describedTextLimit = 32768
++    , describedBytesLimit = 1048576
++
+ const retryRoutines = new Set([
+   'FetchPreparedStatement',
+   'RevalidateCachedQuery',
+@@ -82,6 +89,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , needsTypes = options.fetch_types
+     , backendParameters = {}
+     , statements = {}
++    , described = new Map()
++    , describedBytes = 0
+     , statementId = Math.random().toString(36).slice(2)
+     , statementCount = 1
+     , closedDate = 0
+@@ -230,7 +239,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     q.onlyDescribe && (delete statements[q.signature])
+     q.parameters = q.parameters || parameters
+     q.prepared = q.prepare && q.signature in statements
+-    q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared)
++    q.describedKey = !q.prepare && !q.onlyDescribe && parameters.length && string.length <= describedTextLimit
++      ? types + string
++      : null
++    q.describedHit = false
++    const known = q.describedKey && described.get(q.describedKey)
++    if (known) {
++      described.delete(q.describedKey)
++      described.set(q.describedKey, known)
++      for (let i = 0; i < types.length; i++)
++        types[i] || (types[i] = known[i])
++      q.describedHit = true
++    }
++    q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared && !known)
+     q.statement = q.prepared
+       ? statements[q.signature]
+       : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
+@@ -356,6 +377,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function connected() {
+     try {
+       statements = {}
++      described = new Map()
++      describedBytes = 0
+       needsTypes = options.fetch_types
+       statementId = Math.random().toString(36).slice(2)
+       statementCount = 1
+@@ -610,9 +633,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
+ 
+     query.prepare && (statements[query.signature] = query.statement)
++    query.describedKey && query.describeFirst && remember(query.describedKey, query.statement.types.slice())
+     query.describeFirst && !query.onlyDescribe && (write(prepared(query)), query.describeFirst = false)
+   }
+ 
++  function remember(key, types) {
++    if (described.has(key))
++      return
++    described.set(key, types)
++    describedBytes += key.length
++    while (describedBytes > describedBytesLimit) {
++      const oldest = described.keys().next().value
++      described.delete(oldest)
++      describedBytes -= oldest.length
++    }
++  }
++
++  function forget(key) {
++    described.delete(key) && (describedBytes -= key.length)
++  }
++
+   function RowDescription(x) {
+     if (result.command) {
+       results = results || [result]
+@@ -792,11 +832,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function ErrorResponse(x) {
+     query && (query.cursorFn || query.describeFirst) && write(Sync)
+     const error = Errors.postgres(parseError(x))
++    // A described type went stale (e.g. a column changed type): forget it, and
++    // describe again when the statement failed before it parsed.
++    const stale = query && query.describedHit && !query.retried
++    stale && forget(query.describedKey)
+     query && query.retried
+       ? errored(query.retried)
+       : query && query.prepared && retryRoutines.has(error.routine)
+         ? retry(query, error)
+-        : errored(error)
++        : stale && query.parsing !== false
++          ? retry(query, error)
++          : errored(error)
+   }
+ 
+   function retry(q, error) {
+diff --git a/src/connection.js b/src/connection.js
+index c3f554aada71a79dc3c3cb489b722e9cf53961f3..7718f231a04f072ce68213cbdd452eb40006f579 100644
+--- a/src/connection.js
++++ b/src/connection.js
+@@ -22,6 +22,13 @@ const Sync = b().S().end()
+     , DescribeUnnamed = b().D().str('S').str(b.N).end()
+     , noop = () => { /* noop */ }
+ 
++// Inline patch: parameter types the server described for unnamed statements,
++// per connection, so a repeated statement sends Parse/Describe/Bind/Execute/Sync
++// in one round trip instead of waiting on a Describe first. Only types are
++// kept; every execution still parses, plans and describes its rows.
++const describedTextLimit = 32768
++    , describedBytesLimit = 1048576
++
+ const retryRoutines = new Set([
+   'FetchPreparedStatement',
+   'RevalidateCachedQuery',
+@@ -82,6 +89,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , needsTypes = options.fetch_types
+     , backendParameters = {}
+     , statements = {}
++    , described = new Map()
++    , describedBytes = 0
+     , statementId = Math.random().toString(36).slice(2)
+     , statementCount = 1
+     , closedDate = 0
+@@ -230,7 +239,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     q.onlyDescribe && (delete statements[q.signature])
+     q.parameters = q.parameters || parameters
+     q.prepared = q.prepare && q.signature in statements
+-    q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared)
++    q.describedKey = !q.prepare && !q.onlyDescribe && parameters.length && string.length <= describedTextLimit
++      ? types + string
++      : null
++    q.describedHit = false
++    const known = q.describedKey && described.get(q.describedKey)
++    if (known) {
++      described.delete(q.describedKey)
++      described.set(q.describedKey, known)
++      for (let i = 0; i < types.length; i++)
++        types[i] || (types[i] = known[i])
++      q.describedHit = true
++    }
++    q.describeFirst = q.onlyDescribe || (parameters.length && !q.prepared && !known)
+     q.statement = q.prepared
+       ? statements[q.signature]
+       : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
+@@ -356,6 +377,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function connected() {
+     try {
+       statements = {}
++      described = new Map()
++      describedBytes = 0
+       needsTypes = options.fetch_types
+       statementId = Math.random().toString(36).slice(2)
+       statementCount = 1
+@@ -610,9 +633,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
+ 
+     query.prepare && (statements[query.signature] = query.statement)
++    query.describedKey && query.describeFirst && remember(query.describedKey, query.statement.types.slice())
+     query.describeFirst && !query.onlyDescribe && (write(prepared(query)), query.describeFirst = false)
+   }
+ 
++  function remember(key, types) {
++    if (described.has(key))
++      return
++    described.set(key, types)
++    describedBytes += key.length
++    while (describedBytes > describedBytesLimit) {
++      const oldest = described.keys().next().value
++      described.delete(oldest)
++      describedBytes -= oldest.length
++    }
++  }
++
++  function forget(key) {
++    described.delete(key) && (describedBytes -= key.length)
++  }
++
+   function RowDescription(x) {
+     if (result.command) {
+       results = results || [result]
+@@ -792,11 +832,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   function ErrorResponse(x) {
+     query && (query.cursorFn || query.describeFirst) && write(Sync)
+     const error = Errors.postgres(parseError(x))
++    // A described type went stale (e.g. a column changed type): forget it, and
++    // describe again when the statement failed before it parsed.
++    const stale = query && query.describedHit && !query.retried
++    stale && forget(query.describedKey)
+     query && query.retried
+       ? errored(query.retried)
+       : query && query.prepared && retryRoutines.has(error.routine)
+         ? retry(query, error)
+-        : errored(error)
++        : stale && query.parsing !== false
++          ? retry(query, error)
++          : errored(error)
+   }
+ 
+   function retry(q, error) {

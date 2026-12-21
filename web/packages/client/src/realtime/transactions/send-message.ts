@@ -4,7 +4,7 @@ import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind, messageKey, MessageSendingStatus } from "../../database/models"
 import type { AuthStore } from "../../auth"
-import { applyUpdates } from "../updates"
+import { applySentUpdates } from "../updates"
 import { Mutation, type Transaction } from "./transaction"
 import { generateTempId, randomPositiveInt64, toBigInt } from "./helpers"
 
@@ -102,7 +102,7 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
       throw new Error("invalid")
     }
 
-    applyUpdates(db, result.sendMessage.updates)
+    applySentUpdates(db, result.sendMessage.updates)
   }
 
   failed(_error: unknown, db: Db, _auth: AuthStore) {

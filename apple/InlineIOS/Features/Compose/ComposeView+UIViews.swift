@@ -220,7 +220,7 @@ extension ComposeView {
     button.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
 
     let silentAction = UIAction(
-      title: "Send without notification",
+      title: String(localized: "Send without notification"),
       image: UIImage(systemName: "bell.slash"),
       handler: { [weak self] _ in
         self?.sendMessage(sendMode: .modeSilent)

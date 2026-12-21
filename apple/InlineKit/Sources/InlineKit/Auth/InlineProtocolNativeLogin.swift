@@ -16,13 +16,13 @@ public enum InlineProtocolNativeLoginError: Error, Equatable, LocalizedError, Se
   public var errorDescription: String? {
     switch self {
     case .unavailable:
-      "Secure Inline Protocol sign-in is unavailable. Please try again."
+      String(localized: "Secure Inline Protocol sign-in is unavailable. Please try again.")
     case .noPendingChallenge:
-      "This confirmation code session expired. Go back and request a new code."
+      String(localized: "This confirmation code session expired. Go back and request a new code.")
     case .inviteRequired:
-      "An invite code is required to continue."
+      String(localized: "An invite code is required to continue.")
     case .invalidResponse:
-      "Sign-in is already being completed. Please wait or request a new code."
+      String(localized: "Sign-in is already being completed. Please wait or request a new code.")
     }
   }
 

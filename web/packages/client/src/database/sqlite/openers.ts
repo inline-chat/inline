@@ -4,6 +4,7 @@ import type {
   Sqlite3Static,
 } from "@sqlite.org/sqlite-wasm"
 import type { UserID } from "@inline/ids"
+import { isOpfsDenied } from "../../media/store/opfs-access"
 import { InlineSqliteUnavailableError } from "./errors"
 import {
   SahPoolRegistry,
@@ -13,6 +14,7 @@ import {
   SQLitePersistenceStore,
   type SQLitePersistenceStoreOptions,
 } from "./SQLitePersistenceStore"
+import { sqliteErrorLog } from "./write-errors"
 
 export {
   InlineSqliteUnavailableError,
@@ -31,7 +33,11 @@ let sqlitePromise: Promise<Sqlite3Static> | null = null
 const sqlite = () => {
   if (!sqlitePromise) {
     sqlitePromise = import("@sqlite.org/sqlite-wasm").then(
-      ({ default: initialize }) => initialize(),
+      ({ default: initialize }) => {
+        // SQLite reads its configuration from this global once, then deletes it.
+        Object.assign(globalThis, { sqlite3ApiConfig: { error: sqliteErrorLog } })
+        return initialize()
+      },
     )
   }
   return sqlitePromise
@@ -123,6 +129,8 @@ export const createOpfsSqlitePersistenceStore = (
 ) =>
   new SQLitePersistenceStore(
     async () => {
+      // Refused once in this worker: an erase marker may be hidden, so the replica stays shut.
+      if (isOpfsDenied()) throw new InlineSqliteUnavailableError("opfs-permission-denied")
       const pool = await pools.acquire(poolLocation(accountId, location))
       return new pool.OpfsSAHPoolDb(REPLICA_FILENAME)
     },

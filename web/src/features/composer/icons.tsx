@@ -7,6 +7,9 @@ const spin = stylex.keyframes({
   to: { transform: "rotate(360deg)" },
 })
 
+const show = stylex.keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
+const hide = stylex.keyframes({ from: { opacity: 1 }, to: { opacity: 0 } })
+
 /** The Mac app's `arrow.up` send glyph. Does not mirror: up is up in both directions. */
 export function SendIcon(props: { size?: number }) {
   const size = () => props.size ?? 14
@@ -17,17 +20,32 @@ export function SendIcon(props: { size?: number }) {
   )
 }
 
-/** A small arc that turns while a send is being accepted; still under reduced motion. */
+/**
+ * A send being accepted: the send arrow, then, when it takes longer than a
+ * quarter second, a small arc that turns (still under reduced motion). Most
+ * sends are over before the arc would show, so the button does not blink.
+ */
 export function PendingIcon(props: { size?: number }) {
   const size = () => props.size ?? 14
   return (
-    <svg width={size()} height={size()} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={2} stroke-linecap="round" aria-hidden="true" {...stylex.attrs(styles.spinner)}>
-      <path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5" />
-    </svg>
+    <span {...stylex.attrs(styles.pending)}>
+      <span {...stylex.attrs(styles.layer, styles.leaving)}>
+        <SendIcon size={size()} />
+      </span>
+      <span {...stylex.attrs(styles.layer, styles.arriving)}>
+        <svg width={size()} height={size()} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width={2} stroke-linecap="round" aria-hidden="true" {...stylex.attrs(styles.spinner)}>
+          <path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5" />
+        </svg>
+      </span>
+    </span>
   )
 }
 
 const styles = stylex.create({
+  pending: { display: "inline-grid" },
+  layer: { display: "inline-flex", gridArea: "1 / 1" },
+  leaving: { animationName: hide, animationDuration: "0.1s", animationDelay: "0.25s", animationFillMode: "both" },
+  arriving: { animationName: show, animationDuration: "0.1s", animationDelay: "0.25s", animationFillMode: "both" },
   spinner: {
     animationName: { default: spin, "@media (prefers-reduced-motion: reduce)": "none" },
     animationDuration: "0.8s",

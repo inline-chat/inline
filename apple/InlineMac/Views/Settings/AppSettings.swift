@@ -9,6 +9,7 @@ import InlineUI
 import MacTheme
 import SwiftUI
 import TextProcessing
+import Translation
 
 enum AppAppearance: String, CaseIterable, Identifiable {
   case system
@@ -22,11 +23,11 @@ enum AppAppearance: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .system:
-      return "Auto"
+      return String(localized: "Auto")
     case .light:
-      return "Light"
+      return String(localized: "Light")
     case .dark:
-      return "Dark"
+      return String(localized: "Dark")
     }
   }
 
@@ -51,9 +52,9 @@ enum MacToolbarStyle: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .unified:
-      return "Unified"
+      return String(localized: "Unified")
     case .unifiedCompact:
-      return "Compact"
+      return String(localized: "Compact")
     }
   }
 
@@ -81,15 +82,15 @@ enum SidebarCleanupInterval: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .twelveHours:
-      return "12 hrs"
+      return String(localized: "12 hrs")
     case .twentyFourHours:
-      return "24 hrs"
+      return String(localized: "24 hrs")
     case .twoDays:
-      return "2 days"
+      return String(localized: "2 days")
     case .fiveDays:
-      return "5 days"
+      return String(localized: "5 days")
     case .never:
-      return "Off"
+      return String(localized: "Off")
     }
   }
 
@@ -111,15 +112,15 @@ enum SidebarCleanupInterval: String, CaseIterable, Identifiable {
   var detailText: String {
     switch self {
     case .twelveHours:
-      return "Close chats I haven't opened or sent to in 12 hrs."
+      return String(localized: "Close chats I haven't opened or sent to in 12 hrs.")
     case .twentyFourHours:
-      return "Close chats I haven't opened or sent to in 24 hrs."
+      return String(localized: "Close chats I haven't opened or sent to in 24 hrs.")
     case .twoDays:
-      return "Close chats I haven't opened or sent to in 2 days."
+      return String(localized: "Close chats I haven't opened or sent to in 2 days.")
     case .fiveDays:
-      return "Close chats I haven't opened or sent to in 5 days."
+      return String(localized: "Close chats I haven't opened or sent to in 5 days.")
     case .never:
-      return "Don't close chats automatically."
+      return String(localized: "Don't close chats automatically.")
     }
   }
 }
@@ -136,11 +137,11 @@ enum SidebarActiveRowStyle: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .solid:
-      return "Solid"
+      return String(localized: "Solid")
     case .glass:
-      return "Glass"
+      return String(localized: "Glass")
     case .gray:
-      return "Gray"
+      return String(localized: "Gray")
     }
   }
 }
@@ -215,15 +216,6 @@ final class AppSettings: ObservableObject {
   @Published var launchAtLogin: Bool {
     didSet {
       UserDefaults.standard.set(launchAtLogin, forKey: "launchAtLogin")
-    }
-  }
-
-  // MARK: - Translation
-
-  /// Global kill-switch for translation UI and related background work on macOS.
-  @Published var translationUIEnabled: Bool {
-    didSet {
-      UserDefaults.standard.set(translationUIEnabled, forKey: "translationUIEnabled")
     }
   }
 
@@ -594,7 +586,11 @@ final class AppSettings: ObservableObject {
     automaticSpellCorrection = UserDefaults.standard.object(forKey: "automaticSpellCorrection") as? Bool ?? true
     checkSpellingWhileTyping = UserDefaults.standard.object(forKey: "checkSpellingWhileTyping") as? Bool ?? true
     launchAtLogin = UserDefaults.standard.bool(forKey: "launchAtLogin")
-    translationUIEnabled = UserDefaults.standard.object(forKey: "translationUIEnabled") as? Bool ?? true
+    // The old "Translation Controls" switch is now translation mode Off; a saved off carries over.
+    if UserDefaults.standard.object(forKey: "translationUIEnabled") as? Bool == false {
+      TranslationPreferencesStore.shared.setMode(.off)
+    }
+    UserDefaults.standard.removeObject(forKey: "translationUIEnabled")
 
     if let storedAppearance = UserDefaults.standard.string(forKey: "appAppearance"),
        let appearanceValue = AppAppearance(rawValue: storedAppearance) {
@@ -714,18 +710,3 @@ final class AppSettings: ObservableObject {
 }
 
 // MARK: - UserDefaults Property Wrapper
-
-@propertyWrapper
-struct UserDefault<T> {
-  let key: String
-  let defaultValue: T
-
-  var wrappedValue: T {
-    get {
-      UserDefaults.standard.object(forKey: key) as? T ?? defaultValue
-    }
-    set {
-      UserDefaults.standard.set(newValue, forKey: key)
-    }
-  }
-}

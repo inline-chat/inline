@@ -672,7 +672,7 @@ private struct ChatToolbarBreadcrumbSubtitle: View {
   var body: some View {
     HStack(alignment: .center, spacing: 4) {
       if let space = context.space {
-        breadcrumbButton(title: space.title, accessibilityLabel: "Open space \(space.title)") {
+        breadcrumbButton(title: space.title, accessibilityLabel: String(localized: "Open space \(space.title)")) {
           onOpenSpace(space)
         }
 
@@ -684,7 +684,7 @@ private struct ChatToolbarBreadcrumbSubtitle: View {
       }
 
       if let parent = context.parent {
-        breadcrumbButton(title: parent.title, accessibilityLabel: "Open parent chat \(parent.title)") {
+        breadcrumbButton(title: parent.title, accessibilityLabel: String(localized: "Open parent chat \(parent.title)")) {
           onOpenParentThread(parent)
         }
         .layoutPriority(1)
@@ -696,7 +696,7 @@ private struct ChatToolbarBreadcrumbSubtitle: View {
           .foregroundStyle(.tertiary)
         breadcrumbButton(
           title: reference.label,
-          accessibilityLabel: "Copy thread reference \(reference.label)"
+          accessibilityLabel: String(localized: "Copy thread reference \(reference.label)")
         ) {
           copyReference(reference)
         }
@@ -707,10 +707,10 @@ private struct ChatToolbarBreadcrumbSubtitle: View {
 
   private func copyReference(_ reference: ThreadReference) {
     if ThreadReferencePasteboard.copy(reference) {
-      ToastManager.shared.showToast("Copied thread link", type: .success, systemImage: "link")
+      ToastManager.shared.showToast(String(localized: "Copied thread link"), type: .success, systemImage: "link")
     } else {
       ToastManager.shared.showToast(
-        "Failed to copy thread link",
+        String(localized: "Failed to copy thread link"),
         type: .error,
         systemImage: "exclamationmark.triangle"
       )

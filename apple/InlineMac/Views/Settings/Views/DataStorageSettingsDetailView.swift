@@ -167,7 +167,7 @@ struct DataStorageSettingsDetailView: View {
           Button {
             confirmsClear = true
           } label: {
-            Text(storage.selectedRemovableBytes > 0 ? "Clear \(storage.selectedRemovableBytes.storageFormatted)…" : "Clear…")
+            Text(storage.selectedRemovableBytes > 0 ? String(localized: "Clear \(storage.selectedRemovableBytes.storageFormatted)…") : String(localized: "Clear…"))
               .monospacedDigit()
               .contentTransition(.numericText())
           }
@@ -303,8 +303,8 @@ private enum PendingCleanup: Identifiable {
 
   var title: String {
     switch self {
-      case let .keepMedia(value, _): "Keep media for \(value.title.lowercased())?"
-      case let .cacheLimit(value, _): "Limit downloads to \(value.title)?"
+      case let .keepMedia(value, _): value.confirmationTitle
+      case let .cacheLimit(value, _): String(localized: "Limit downloads to \(value.title)?")
     }
   }
 }
@@ -384,7 +384,7 @@ private struct StorageSegment: Identifiable, Equatable {
     }
     if summary.databaseBytes > 0 {
       segments.append(StorageSegment(
-        id: "messages", category: nil, title: "Messages", bytes: summary.databaseBytes,
+        id: "messages", category: nil, title: String(localized: "Messages"), bytes: summary.databaseBytes,
         color: StorageCategoryStyle.databaseColor
       ))
     }
@@ -486,8 +486,8 @@ private struct StorageCategoryRow: View {
   }
 
   private func subtitle(_ count: Int) -> String {
-    if category == .other { return "Profile photos and unused files" }
-    return count == 1 ? "1 item" : "\(count.formatted()) items"
+    if category == .other { return String(localized: "Profile photos and unused files") }
+    return String(localized: "\(count) items")
   }
 }
 
@@ -561,8 +561,8 @@ private struct StorageBrowserSheet: View {
     let largest = chats.first?.bytes ?? 1
     return VStack(spacing: 0) {
       StorageSheetHeader(
-        title: "Chats",
-        subtitle: "\(chats.count) chats · \(chats.reduce(Int64(0)) { $0 + $1.bytes }.storageFormatted)",
+        title: String(localized: "Chats"),
+        subtitle: String(localized: "\(chats.count) chats · \(chats.reduce(Int64(0)) { $0 + $1.bytes }.storageFormatted)"),
         onBack: nil
       ) {
         StorageCategoryIcon(systemImage: "bubble.left.and.bubble.right.fill", color: .accentColor, size: 30)
@@ -756,7 +756,7 @@ private struct StorageFilesPane: View {
     VStack(spacing: 0) {
       StorageSheetHeader(
         title: title,
-        subtitle: "\(scopedItems.count.formatted()) items · \(scopedItems.reduce(Int64(0)) { $0 + $1.bytes }.storageFormatted)",
+        subtitle: String(localized: "\(scopedItems.count.formatted()) items · \(scopedItems.reduce(Int64(0)) { $0 + $1.bytes }.storageFormatted)"),
         onBack: onBack,
         icon: { headerIcon },
         trailing: AnyView(
@@ -786,7 +786,7 @@ private struct StorageFilesPane: View {
         .padding(.vertical, 12)
     }
     .confirmationDialog(
-      "Remove \(pendingRemoval.count == 1 ? "1 download" : "\(pendingRemoval.count.formatted()) downloads")?",
+      "Remove \(pendingRemoval.count) downloads?",
       isPresented: Binding(get: { !pendingRemoval.isEmpty }, set: { if !$0 { pendingRemoval = [] } })
     ) {
       Button("Remove \(pendingRemoval.reduce(Int64(0)) { $0 + $1.bytes }.storageFormatted)", role: .destructive) {
@@ -869,7 +869,7 @@ private struct StorageFilesPane: View {
       }
 
       let targets = selection.isEmpty ? rows.map(\.item).filter(\.isRemovable) : removable(selection)
-      Button(selection.isEmpty ? "Remove All…" : "Remove…") { pendingRemoval = targets }
+      Button(selection.isEmpty ? String(localized: "Remove All…") : String(localized: "Remove…")) { pendingRemoval = targets }
         .disabled(targets.isEmpty || storage.isClearing)
 
       Button("Done", action: onDone)
@@ -896,7 +896,7 @@ private struct StorageFilesPane: View {
   private var title: String {
     switch scope {
       case let .category(category): category.title
-      case let .chat(chatId): storage.chat(chatId)?.title ?? "Chat"
+      case let .chat(chatId): storage.chat(chatId)?.title ?? String(localized: "Chat")
     }
   }
 
@@ -936,9 +936,9 @@ private struct StorageFilesPane: View {
 
   private var selectionSummary: String {
     let selected = rows.filter { selection.contains($0.id) }
-    guard !selected.isEmpty else { return "\(rows.count.formatted()) items" }
+    guard !selected.isEmpty else { return String(localized: "\(rows.count.formatted()) items") }
     let bytes = selected.reduce(Int64(0)) { $0 + $1.bytes }
-    return "\(selected.count.formatted()) of \(rows.count.formatted()) selected · \(bytes.storageFormatted)"
+    return String(localized: "\(selected.count.formatted()) of \(rows.count.formatted()) selected · \(bytes.storageFormatted)")
   }
 
   private func urls(_ ids: Set<StorageItem.ID>) -> [URL] {
@@ -959,9 +959,9 @@ private struct StorageFilesPane: View {
 private extension StorageItem.Protection {
   var label: String {
     switch self {
-      case .draft: "Draft"
-      case .unsent: "Unsent"
-      case .recent, .inUse: "In Use"
+      case .draft: String(localized: "Draft")
+      case .unsent: String(localized: "Unsent")
+      case .recent, .inUse: String(localized: "In Use")
     }
   }
 }

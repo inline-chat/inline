@@ -1,108 +1,128 @@
 import Combine
+import Foundation
 import InlineKit
+import InlineTranslation
 import Logger
-import NaturalLanguage
+import Synchronization
 
+/// Decides whether to offer translation for a chat, from its recent messages.
+///
+/// Each message is detected once (cached by message and revision). Only a chat mostly in a
+/// language the user doesn't read counts, or a new chat whose first messages clearly are; see
+/// `ChatLanguageAssessor`. What happens then depends on the mode (`ChatTranslationSuggestion`):
+/// ask once per language, turn translation on by itself, or nothing.
 public final class TranslationDetector: @unchecked Sendable {
   public static let shared = TranslationDetector()
 
-  // Minimum confidence threshold for language detection (0.0 to 1.0)
-  private let confidenceThreshold: Double = 0.7
-
-  // Supported languages for detection
-  private let supportedLanguages: [NLLanguage] = [
-    .traditionalChinese,
-    .simplifiedChinese,
-    .english,
-    .spanish,
-    .french,
-    .japanese,
-    .persian,
-  ]
-
-  public struct DetectionResult {
+  public struct DetectionResult: Sendable {
     public let peer: Peer
-    public let needsTranslation: Bool
-    public let detectedLanguages: [(language: String, confidence: Double)]
+    public let assessment: ChatLanguageAssessment
+    public let action: ChatTranslationAction
+
+    public var needsTranslation: Bool { assessment.suggestsTranslation }
+    /// Ask the user, once for this language.
+    public var shouldPrompt: Bool {
+      if case .prompt = action { return true }
+      return false
+    }
+    public var foreignLanguage: LanguageTag? { assessment.foreignLanguage }
   }
 
+  /// Recent messages looked at per chat.
+  static let sampleLimit = 40
+
   private let log = Log.scoped("TranslationDetector", level: .info)
-  private let publisher = PassthroughSubject<DetectionResult, Never>()
+  private let cache: LanguageDetectionCache
+  private let readingLanguages: ReadingLanguagesStore
+  private let preferences: TranslationPreferencesStore
+  private let assessor = ChatLanguageAssessor()
+  @MainActor private let publisher = PassthroughSubject<DetectionResult, Never>()
+  @MainActor private var latest: [Peer: ChatLanguageAssessment] = [:]
+  /// The newest batch applied to `latest` per chat; an older batch finishing late is dropped.
+  @MainActor private var applied: [Peer: Int] = [:]
+  /// Each chat's most recent samples by message ID, so a few new messages are assessed together
+  /// with the ones before them, and a running batch number.
+  private let recent = Mutex<(samples: [Peer: [Int64: ChatLanguageSample]], batch: Int)>(([:], 0))
 
-  private init() {}
+  init(
+    cache: LanguageDetectionCache = .shared,
+    readingLanguages: ReadingLanguagesStore = .shared,
+    preferences: TranslationPreferencesStore = .shared
+  ) {
+    self.cache = cache
+    self.readingLanguages = readingLanguages
+    self.preferences = preferences
+  }
 
-  /// Publisher that emits true when translation is needed, false otherwise
+  /// Emits each chat's assessment after analysis.
+  @MainActor
   public var needsTranslation: AnyPublisher<DetectionResult, Never> {
     publisher.eraseToAnyPublisher()
   }
 
-  /// Analyze messages to detect if translation is needed
-  /// - Parameter messages: Array of messages to analyze
+  /// The last assessment for a chat, if it was analyzed.
+  @MainActor
+  public func assessment(for peer: Peer) -> ChatLanguageAssessment? {
+    latest[peer]
+  }
+
+  /// Assesses a chat from its loaded messages, or from new ones added to those seen before.
+  /// Cheap to call on every new batch: each message is detected once. Detection runs off the main thread.
   public func analyzeMessages(peer: Peer, messages: [FullMessage]) async {
-    let isDismissed = await MainActor.run {
-      TranslationAlertDismiss.shared.isDismissedForPeer(peer)
+    let candidates: [(request: LanguageDetectionCache.Request, isOutgoing: Bool)] = messages
+      .suffix(Self.sampleLimit)
+      .compactMap { full in
+        let message = full.message
+        guard !message.isServiceMessage, let text = message.text, !text.isEmpty else { return nil }
+        let key = LanguageDetectionCache.Key(chatID: message.chatId, messageID: message.messageId, revision: message.rev)
+        return (.init(key: key, text: text), message.out == true)
+      }
+
+    let results = await cache.detections(for: candidates.map(\.request))
+    var added: [Int64: ChatLanguageSample] = [:]
+    for (result, candidate) in zip(results, candidates) {
+      let key = candidate.request.key
+      added[key.messageID] = ChatLanguageSample(detection: result.detection, isOutgoing: candidate.isOutgoing)
     }
-    if isDismissed {
-      log.trace("Translation alert dismissed for peer: \(peer.id)")
-      return
+    let (samples, batch) = recent.withLock { recent -> ([ChatLanguageSample], Int) in
+      var merged = recent.samples[peer, default: [:]].merging(added) { _, new in new }
+      let ordered = merged.keys.sorted()
+      for id in ordered.dropLast(Self.sampleLimit) { merged[id] = nil }
+      recent.samples[peer] = merged
+      recent.batch += 1
+      return (ordered.suffix(Self.sampleLimit).compactMap { merged[$0] }, recent.batch)
     }
 
-    let peerSnapshot = peer
-    let textsToProcess = messages
-      .suffix(3)
-      .compactMap { $0.message.text }
-      .filter { !$0.isEmpty }
-
-    Task.detached(priority: .background) { [weak self] in
-      guard let self else { return }
-      let userLanguage = UserLocale.getCurrentLanguage()
-      let recognizer = NLLanguageRecognizer()
-      recognizer.languageConstraints = supportedLanguages
-      recognizer.languageHints = [
-        .english: 0.8,
-        .traditionalChinese: 0.5,
-      ]
-
-      // Process messages one by one until we find a different language
-      for text in textsToProcess {
-        let cleanedText = LanguageDetector.cleanText(text)
-        recognizer.processString(cleanedText)
-
-        let hypotheses = recognizer.languageHypotheses(withMaximum: 2)
-          .filter { $0.value >= confidenceThreshold }
-          .map { (language: $0.key.rawValue, confidence: $0.value) }
-
-        // If we found a message in a different language, stop and publish true
-        if hypotheses.contains(where: { $0.language != userLanguage }) {
-          self.log.trace("Found message in different language: \(hypotheses)")
-          self.log.trace("Translation needed: true")
-
-          let result = DetectionResult(
-            peer: peerSnapshot,
-            needsTranslation: true,
-            detectedLanguages: hypotheses
-          )
-          await MainActor.run {
-            self.publisher.send(result)
-          }
-          return
+    let assessment = assessor.assess(samples, reading: readingLanguages.current)
+    log.trace("Assessed \(peer): \(assessment)")
+    await MainActor.run {
+      guard batch > applied[peer, default: 0] else { return }
+      applied[peer] = batch
+      let previous = latest[peer]
+      latest[peer] = assessment
+      let action = ChatTranslationSuggestion.action(for: assessment, context: context(for: peer))
+      // Nothing new to show.
+      if previous == assessment, action == .none { return }
+      if case let .enable(language) = action {
+        log.debug("Turning on translation from \(language) in \(peer)")
+        if TranslationState.shared.setTranslationEnabled(true, for: peer) {
+          preferences.markAutoEnabled(chat: peer.toString())
         }
-
-        recognizer.reset()
       }
-
-      // If we get here, all messages were in the user's language
-      self.log.trace("All messages in user's language")
-      self.log.trace("Translation needed: false")
-
-      let result = DetectionResult(
-        peer: peerSnapshot,
-        needsTranslation: false,
-        detectedLanguages: []
-      )
-      await MainActor.run {
-        self.publisher.send(result)
-      }
+      publisher.send(DetectionResult(peer: peer, assessment: assessment, action: action))
     }
+  }
+
+  /// Everything `ChatTranslationSuggestion` needs to know about a chat right now.
+  @MainActor
+  public func context(for peer: Peer) -> ChatTranslationSuggestion.Context {
+    ChatTranslationSuggestion.Context(
+      mode: preferences.mode,
+      isEnabled: TranslationState.shared.isTranslationEnabled(for: peer),
+      reading: readingLanguages.current,
+      promptedLanguages: preferences.promptedLanguages,
+      isDismissedInChat: TranslationAlertDismiss.shared.isDismissedForPeer(peer),
+      wasAutoEnabled: preferences.wasAutoEnabled(chat: peer.toString())
+    )
   }
 }

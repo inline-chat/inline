@@ -16,17 +16,17 @@ public enum NotionTaskError: Error, LocalizedError {
   public var errorDescription: String? {
     switch self {
       case .spaceSelectionRequired:
-        "Space selection is required"
+        String(localized: "Space selection is required")
       case .integrationNotFound:
-        "No Notion integration found"
+        String(localized: "No Notion integration found")
       case .noIntegrationAccess:
-        "You don't have access to Notion integration"
+        String(localized: "You don't have access to Notion integration")
       case .noNotionSpaces:
-        "No Notion spaces found"
+        String(localized: "No Notion spaces found")
       case .apiError(let error):
         error.localizedDescription
       case .invalidSpaceId:
-        "Invalid space ID"
+        String(localized: "Invalid space ID")
     }
   }
 }
@@ -139,7 +139,7 @@ public class NotionTaskManager: @unchecked Sendable {
 
       guard integrations.hasNotionConnected else {
         delegate?.showErrorToast(
-          "No Notion integration access for this space",
+          String(localized: "No Notion integration access for this space"),
           systemImage: "exclamationmark.triangle"
         )
         return
@@ -165,7 +165,7 @@ public class NotionTaskManager: @unchecked Sendable {
 
       guard integrations.hasNotionConnected else {
         delegate?.showErrorToast(
-          "No Notion integration found. Please connect your Notion account in one of your spaces.",
+          String(localized: "No Notion integration found. Please connect your Notion account in one of your spaces."),
           systemImage: "exclamationmark.triangle"
         )
         return
@@ -173,7 +173,7 @@ public class NotionTaskManager: @unchecked Sendable {
 
       guard let notionSpaces = integrations.notionSpaces, !notionSpaces.isEmpty else {
         delegate?.showErrorToast(
-          "No accessible Notion integrations found",
+          String(localized: "No accessible Notion integrations found"),
           systemImage: "exclamationmark.triangle"
         )
         return
@@ -217,7 +217,7 @@ public class NotionTaskManager: @unchecked Sendable {
       progressTask.cancel()
 
       delegate?.showSuccessToast(
-        "Done",
+        String(localized: "Done"),
         systemImage: "checkmark.circle",
         url: result.url
       )

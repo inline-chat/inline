@@ -42,8 +42,8 @@ extension GridPlatformEffects {
       let displayName = InlineKit.User(from: notice.user).displayName
       if notice.started {
         ToastCenter.shared.showSuccess(
-          "\(displayName) started sharing their screen",
-          actionTitle: "View"
+          String(localized: "\(displayName) started sharing their screen"),
+          actionTitle: String(localized: "View")
         ) { [weak service] in
           guard let service,
                 let grid = service.grid(spaceID: notice.spaceID),
@@ -53,7 +53,7 @@ extension GridPlatformEffects {
           service.openScreenShare(for: avatar)
         }
       } else {
-        ToastCenter.shared.showInfo("\(displayName) stopped sharing their screen")
+        ToastCenter.shared.showInfo(String(localized: "\(displayName) stopped sharing their screen"))
       }
       Task {
         await MacNotifications.shared.showGridScreenShareNotification(

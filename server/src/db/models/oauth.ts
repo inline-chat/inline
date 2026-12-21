@@ -479,46 +479,84 @@ export const OauthModel = {
     })
   },
 
+  /**
+   * Rotates the presented refresh token. A token rotated less than graceMs ago
+   * is still accepted while its replacement has never been used: the client may
+   * have lost the response (timeout, crash before persisting) or refreshed
+   * twice at once. Its unused replacement is revoked in favour of the new pair,
+   * so at most one unused token per chain stays live. Once the replacement has
+   * been used, or the grace has passed, the older token stays dead.
+   */
   async rotateRefreshToken(input: {
     currentTokenHash: string
     replacementTokenHash: string
     grantId: string
     nowMs: number
+    graceMs: number
     accessTokenHash: string
     accessTokenExpiresAtMs: number
     refreshTokenExpiresAtMs: number
   }): Promise<boolean> {
+    const now = toDate(input.nowMs)
     return await db.transaction(async (tx) => {
-      const consumed = await tx
-        .update(oauthRefreshTokens)
-        .set({
-          revokedAt: toDate(input.nowMs),
-          replacedByHash: input.replacementTokenHash,
-        })
+      // Re-checks the grant under a share lock (taken before the token lock) so
+      // a revoke that lands after the handler's lookup can't get a new pair.
+      const [grant] = await tx
+        .select({ id: oauthGrants.id })
+        .from(oauthGrants)
+        .where(and(eq(oauthGrants.id, input.grantId), isNull(oauthGrants.revokedAt)))
+        .for("share")
+        .limit(1)
+      if (!grant) return false
+
+      // Serializes concurrent refreshes of the same token.
+      const [presented] = await tx
+        .select()
+        .from(oauthRefreshTokens)
         .where(
           and(
             eq(oauthRefreshTokens.tokenHash, input.currentTokenHash),
             eq(oauthRefreshTokens.grantId, input.grantId),
-            isNull(oauthRefreshTokens.revokedAt),
-            gt(oauthRefreshTokens.expiresAt, toDate(input.nowMs)),
+            gt(oauthRefreshTokens.expiresAt, now),
           ),
         )
-        .returning({ tokenHash: oauthRefreshTokens.tokenHash })
+        .for("update")
+        .limit(1)
+      if (!presented) return false
 
-      if (consumed.length !== 1) {
-        return false
+      if (presented.revokedAt != null) {
+        if (presented.replacedByHash == null) return false
+        if (presented.revokedAt.getTime() <= input.nowMs - input.graceMs) return false
+        const superseded = await tx
+          .update(oauthRefreshTokens)
+          .set({ revokedAt: now, replacedByHash: input.replacementTokenHash })
+          .where(
+            and(
+              eq(oauthRefreshTokens.tokenHash, presented.replacedByHash),
+              eq(oauthRefreshTokens.grantId, input.grantId),
+              isNull(oauthRefreshTokens.revokedAt),
+              gt(oauthRefreshTokens.expiresAt, now),
+            ),
+          )
+          .returning({ tokenHash: oauthRefreshTokens.tokenHash })
+        if (superseded.length !== 1) return false
       }
+
+      await tx
+        .update(oauthRefreshTokens)
+        .set({ revokedAt: presented.revokedAt ?? now, replacedByHash: input.replacementTokenHash })
+        .where(eq(oauthRefreshTokens.tokenHash, presented.tokenHash))
 
       await tx.insert(oauthAccessTokens).values({
         tokenHash: input.accessTokenHash,
         grantId: input.grantId,
-        date: toDate(input.nowMs),
+        date: now,
         expiresAt: toDate(input.accessTokenExpiresAtMs),
       })
       await tx.insert(oauthRefreshTokens).values({
         tokenHash: input.replacementTokenHash,
         grantId: input.grantId,
-        date: toDate(input.nowMs),
+        date: now,
         expiresAt: toDate(input.refreshTokenExpiresAtMs),
       })
 
@@ -592,7 +630,17 @@ export const OauthModel = {
     }
   },
 
-  async getGrantForRefreshTokenHash(tokenHash: string, nowMs: number): Promise<{ grant: OauthGrant; refreshToken: OauthRefreshToken } | null> {
+  /**
+   * The live grant behind a presented refresh token: an active token, or one
+   * rotated less than graceMs ago whose replacement is still unused (see
+   * rotateRefreshToken).
+   */
+  async getGrantForRefreshTokenHash(
+    tokenHash: string,
+    nowMs: number,
+    graceMs: number,
+  ): Promise<{ grant: OauthGrant; refreshToken: OauthRefreshToken } | null> {
+    const now = toDate(nowMs)
     const row = (
       await db
         .select({ grant: oauthGrants, refreshToken: oauthRefreshTokens })
@@ -601,8 +649,7 @@ export const OauthModel = {
         .where(
           and(
             eq(oauthRefreshTokens.tokenHash, tokenHash),
-            isNull(oauthRefreshTokens.revokedAt),
-            gt(oauthRefreshTokens.expiresAt, toDate(nowMs)),
+            gt(oauthRefreshTokens.expiresAt, now),
             isNull(oauthGrants.revokedAt),
           ),
         )
@@ -610,6 +657,24 @@ export const OauthModel = {
     )[0]
 
     if (!row) return null
+    if (row.refreshToken.revokedAt != null) {
+      const replacementHash = row.refreshToken.replacedByHash
+      if (replacementHash == null) return null
+      if (row.refreshToken.revokedAt.getTime() <= nowMs - graceMs) return null
+      const replacement = await db
+        .select({ tokenHash: oauthRefreshTokens.tokenHash })
+        .from(oauthRefreshTokens)
+        .where(
+          and(
+            eq(oauthRefreshTokens.tokenHash, replacementHash),
+            eq(oauthRefreshTokens.grantId, row.grant.id),
+            isNull(oauthRefreshTokens.revokedAt),
+            gt(oauthRefreshTokens.expiresAt, now),
+          ),
+        )
+        .limit(1)
+      if (replacement.length !== 1) return null
+    }
     return {
       grant: mapGrant(row.grant),
       refreshToken: mapRefreshToken(row.refreshToken),

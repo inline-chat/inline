@@ -28,15 +28,19 @@ public final class TranslationState: @unchecked Sendable {
     AppDatabase.shared.translationPreferences.isEnabled(for: peerId)
   }
 
+  /// Returns false when the change couldn't start (during an account switch).
   @MainActor
-  public func setTranslationEnabled(_ enabled: Bool, for peerId: Peer) {
+  @discardableResult
+  public func setTranslationEnabled(_ enabled: Bool, for peerId: Peer) -> Bool {
     let account: AuthAccountMutationToken
     do {
       account = try Auth.shared.handle.beginAccountMutation()
     } catch {
       Log.shared.error("Cannot change translation preference during account transition", error: error)
-      return
+      return false
     }
+    // Turning it off is the user saying "not in this chat": the button moves back to the menu.
+    if !enabled { TranslationAlertDismiss.shared.dismissForPeer(peerId) }
     let preferences = AppDatabase.shared.translationPreferences
     let intent = UUID()
     preferences.begin(enabled, for: peerId, intent: intent)
@@ -52,6 +56,7 @@ public final class TranslationState: @unchecked Sendable {
         Log.shared.error("Translation preference sync request failed", error: error)
       }
     }
+    return true
   }
 
   @MainActor

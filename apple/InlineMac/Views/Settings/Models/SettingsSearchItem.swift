@@ -24,7 +24,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case doubleClick
   case hold
   case swipeToReply
-  case translationControls
+  case translationMode
+  case translationLanguage
+  case readableLanguages
   case openReplyThreadsInSidePane
   case openChatsCleanup
   case developerMode
@@ -57,6 +59,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   // Notifications
   case dockBadge
   case notificationSounds
+  case reactionNotifications
 
   // Privacy
   case appearInGlobalSearch
@@ -113,6 +116,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case appPermissions
   case connectionSecurity
   case macDevtools
+  case devBar
   case onboarding
   case playground
   case appCache
@@ -139,7 +143,8 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .plan:
       .billing
     case .launchAtLogin, .automaticSpellCorrection, .checkSpellingWhileTyping, .shortenSupportedLinks,
-         .sendMessages, .syncMessageGestures, .doubleClick, .hold, .swipeToReply, .translationControls,
+         .sendMessages, .syncMessageGestures, .doubleClick, .hold, .swipeToReply,
+         .translationMode, .translationLanguage, .readableLanguages,
          .openReplyThreadsInSidePane, .openChatsCleanup, .developerMode:
       .general
     case .appearance, .theme, .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint, .messageStyle, .preferredSkinTone,
@@ -148,7 +153,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .appearance
     case .inputDevice, .outputDevice, .autoUnmuteOnJoin, .autoMuteWhenAlone, .microphoneSounds:
       .audioAndVideo
-    case .dockBadge, .notificationSounds:
+    case .dockBadge, .notificationSounds, .reactionNotifications:
       .notifications
     case .appearInGlobalSearch, .timeZoneAutomatic, .shareTimeZone, .focusStatus, .transcribeVoiceMessages:
       .privacy
@@ -171,7 +176,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
          .quickForward, .coreTextMessageText, .timelineMessageList,
          .fileBrowser, .uploadWhileWriting:
       .experimental
-    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground,
+    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground,
          .appCache, .mediaCache, .dismissedPopovers, .themeWorkshop, .localDatabase:
       .debug
     }
@@ -195,7 +200,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .doubleClick: "Double-click"
     case .hold: "Hold"
     case .swipeToReply: "Swipe to Reply"
-    case .translationControls: "Translation Controls"
+    case .translationMode: "Chats in Other Languages"
+    case .translationLanguage: "Translate Into"
+    case .readableLanguages: "Languages You Read"
     case .openReplyThreadsInSidePane: "Open Reply Threads in Side Pane"
     case .openChatsCleanup: "Open Chats Cleanup"
     case .developerMode: "Developer Mode"
@@ -222,6 +229,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .microphoneSounds: "Microphone Sounds"
     case .dockBadge: "Dock Badge"
     case .notificationSounds: "Notification Sounds"
+    case .reactionNotifications: "Reactions"
     case .appearInGlobalSearch: "Appear in Global Search"
     case .timeZoneAutomatic: "Set Time Zone Automatically"
     case .shareTimeZone: "Who Can See My Local Time"
@@ -244,9 +252,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .skilledAgents: "Skilled Agents"
     case .signedInDevices: "Signed-In Devices"
 #if SPARKLE
-    case .softwareUpdate: "Software Update"
-    case .automaticUpdates: "Automatic Updates"
-    case .updateChannel: "Update Channel"
+    case .softwareUpdate: LocalizedStringResource("Software Update")
+    case .automaticUpdates: LocalizedStringResource("Automatic Updates")
+    case .updateChannel: LocalizedStringResource("Update Channel")
 #endif
     case .newThreadAgentPicker: "New Thread Agent Picker"
     case .sidebarAgentRowNewThread: "Agent Row New Thread Button"
@@ -260,6 +268,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .appPermissions: "App Permissions"
     case .connectionSecurity: "Connection Security"
     case .macDevtools: "MacDevtools"
+    case .devBar: "Dev Bar"
     case .onboarding: "Onboarding"
     case .playground: "Playground"
     case .appCache: "App Cache"
@@ -280,9 +289,10 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .launchAtLogin: "Startup"
     case .developerMode: "Developer"
     case .automaticSpellCorrection, .checkSpellingWhileTyping, .shortenSupportedLinks, .sendMessages: "Writing"
-    case .syncMessageGestures, .doubleClick, .hold, .swipeToReply, .translationControls,
+    case .syncMessageGestures, .doubleClick, .hold, .swipeToReply,
          .openReplyThreadsInSidePane:
       "Messages"
+    case .translationMode, .translationLanguage, .readableLanguages: "Translation"
     case .openChatsCleanup: "Sidebar"
     case .appearance, .theme: "Appearance"
     case .sidebarItemSize, .sidebarActiveItemStyle, .chatIcon, .sidebarTint: "Sidebar"
@@ -296,6 +306,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .autoUnmuteOnJoin, .autoMuteWhenAlone, .microphoneSounds: "Grid"
     case .dockBadge: "Dock"
     case .notificationSounds: "Sound"
+    case .reactionNotifications: "Notify Me For"
     case .appearInGlobalSearch: "Discovery"
     case .timeZoneAutomatic, .shareTimeZone: "Time Zone"
     case .focusStatus: "Focus Status"
@@ -319,7 +330,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       "Agents"
     case .quickForward, .coreTextMessageText, .timelineMessageList: "Messages"
     case .fileBrowser, .uploadWhileWriting: "Files"
-    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .onboarding, .playground: "Tools"
+    case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground: "Tools"
     case .appCache, .mediaCache, .dismissedPopovers: "Recovery"
     case .themeWorkshop: "Appearance"
     case .localDatabase: "Database"
@@ -345,7 +356,9 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .doubleClick: ["gesture", "mouse", "reply", "react"]
     case .hold: ["long press", "gesture"]
     case .swipeToReply: ["gesture", "trackpad", "direction"]
-    case .translationControls: ["translate", "language"]
+    case .translationMode: ["translate", "automatic", "auto translate", "prompt", "suggest"]
+    case .translationLanguage: ["translate", "target", "language"]
+    case .readableLanguages: ["translate", "language", "bilingual", "multilingual", "i read"]
     case .openReplyThreadsInSidePane: ["thread", "replies", "split"]
     case .openChatsCleanup: ["archive", "close", "tabs"]
     case .developerMode: ["debug", "ids", "chat id", "user id", "api", "bots", "integrations"]
@@ -372,6 +385,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .microphoneSounds: ["mute", "unmute", "sound", "effect", "microphone"]
     case .dockBadge: ["unread", "count", "icon"]
     case .notificationSounds: ["alert", "mute"]
+    case .reactionNotifications: ["reaction", "emoji", "react", "notify"]
     case .appearInGlobalSearch: ["username", "find", "discoverable", "visibility"]
     case .timeZoneAutomatic: ["timezone", "manual", "automatic", "local time", "city", "travel"]
     case .shareTimeZone: ["local time", "timezone", "share", "privacy", "exceptions"]
@@ -388,7 +402,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .connectors: ["integrations", "apps", "linear", "notion", "github"]
     case .focusInlineHotkey: ["shortcut", "keyboard", "global", "activate"]
     case .gridMicrophoneHotkey: ["shortcut", "keyboard", "mute", "unmute", "push to talk"]
-    case .agentSetup: ["cli", "codex", "claude", "opencode", "amp", "hermes", "openclaw"]
+    case .agentSetup: ["cli", "codex", "claude", "opencode", "amp", "antigravity", "pi", "grok", "hermes", "openclaw"]
     case .createBot: ["new bot", "token"]
     case .yourBots: ["manage", "token"]
     case .skilledAgents: ["agents", "mention", "roles"]
@@ -410,6 +424,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .appPermissions: ["notifications", "microphone", "permissions"]
     case .connectionSecurity: ["protocol", "authentication"]
     case .macDevtools: ["developer tools"]
+    case .devBar: ["fps", "frame rate", "memory", "cpu", "performance", "launch time", "appearance"]
     case .onboarding: []
     case .playground: ["components", "fixtures"]
     case .appCache: ["clear", "reset", "reload"]

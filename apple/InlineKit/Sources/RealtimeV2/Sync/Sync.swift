@@ -198,30 +198,30 @@ public enum SyncDebugScenario: String, CaseIterable, Identifiable, Sendable {
   public var title: String {
     switch self {
       case .forceDiscovery:
-        "Force Discovery"
+        String(localized: "Force Discovery")
       case .clearStateAndFetch:
-        "Clear Cursors + Fetch"
+        String(localized: "Clear Cursors + Fetch")
       case .seedZeroDateAndFetch:
-        "Seed Zero Date + Fetch"
+        String(localized: "Seed Zero Date + Fetch")
       case .seedStaleDateAndFetch:
-        "Seed Stale Date + Fetch"
+        String(localized: "Seed Stale Date + Fetch")
       case .rewindUserBucketAndFetch:
-        "Rewind User Bucket"
+        String(localized: "Rewind User Bucket")
     }
   }
 
   public var detail: String {
     switch self {
       case .forceDiscovery:
-        "Queues getUpdatesState and the user bucket without changing local cursors."
+        String(localized: "Queues getUpdatesState and the user bucket without changing local cursors.")
       case .clearStateAndFetch:
-        "Clears global and bucket cursors, then runs normal discovery from a cold local state."
+        String(localized: "Clears global and bucket cursors, then runs normal discovery from a cold local state.")
       case .seedZeroDateAndFetch:
-        "Clears the global checkpoint so the next discovery requests a fresh current checkpoint."
+        String(localized: "Clears the global checkpoint so the next discovery requests a fresh current checkpoint.")
       case .seedStaleDateAndFetch:
-        "Stores a 15-day-old global cursor so discovery runs from the real persisted date."
+        String(localized: "Stores a 15-day-old global cursor so discovery runs from the real persisted date.")
       case .rewindUserBucketAndFetch:
-        "Moves only the user-bucket cursor back by 25 sequences and runs its normal catch-up path."
+        String(localized: "Moves only the user-bucket cursor back by 25 sequences and runs its normal catch-up path.")
     }
   }
 
@@ -254,26 +254,26 @@ public enum SyncDebugBucketScenario: String, CaseIterable, Identifiable, Sendabl
   public var title: String {
     switch self {
       case .fetchLatest:
-        "Fetch Latest"
+        String(localized: "Fetch Latest")
       case .rewind25AndFetch:
-        "Rewind 25 + Fetch"
+        String(localized: "Rewind 25 + Fetch")
       case .rewindToZeroAndFetch:
-        "Rewind to Zero + Fetch"
+        String(localized: "Rewind to Zero + Fetch")
       case .overflowBufferAndRecover:
-        "Overflow Buffer + Recover"
+        String(localized: "Overflow Buffer + Recover")
     }
   }
 
   public var detail: String {
     switch self {
       case .fetchLatest:
-        "Runs an authoritative latest fetch without changing the cursor first."
+        String(localized: "Runs an authoritative latest fetch without changing the cursor first.")
       case .rewind25AndFetch:
-        "Rewinds only this bucket by 25 sequences and exercises normal replay."
+        String(localized: "Rewinds only this bucket by 25 sequences and exercises normal replay.")
       case .rewindToZeroAndFetch:
-        "Resets only this bucket to zero; a backlog over 1,000 exercises TOO_LONG recovery."
+        String(localized: "Resets only this bucket to zero; a backlog over 1,000 exercises TOO_LONG recovery.")
       case .overflowBufferAndRecover:
-        "Injects a bounded debug-only overflow, discards the synthetic buffer, and catches up from the server."
+        String(localized: "Injects a bounded debug-only overflow, discards the synthetic buffer, and catches up from the server.")
     }
   }
 }
@@ -383,7 +383,7 @@ actor Sync {
     let cause: UserRepairFailureCause
 
     var errorDescription: String? {
-      "User repair failed during \(phase.rawValue): \(cause.rawValue)"
+      "User repair failed during \(phase.rawValue): \(cause.rawValue)" // l10n-ignore: diagnostics
     }
 
     var privacySafeErrorCategory: String {
@@ -1518,7 +1518,7 @@ actor Sync {
         return SyncDebugScenarioResult(
           scenario: scenario,
           succeeded: true,
-          summary: "Queued discovery and user bucket catch-up."
+          summary: String(localized: "Queued discovery and user bucket catch-up.")
         )
 
       case .clearStateAndFetch:
@@ -1531,14 +1531,14 @@ actor Sync {
           return SyncDebugScenarioResult(
             scenario: scenario,
             succeeded: false,
-            summary: "Failed to clear sync state."
+            summary: String(localized: "Failed to clear sync state.")
           )
         }
         queueDebugDiscovery()
         return SyncDebugScenarioResult(
           scenario: scenario,
           succeeded: true,
-          summary: "Cleared sync cursors and queued discovery."
+          summary: String(localized: "Cleared sync cursors and queued discovery.")
         )
 
       case .seedZeroDateAndFetch:
@@ -1548,14 +1548,14 @@ actor Sync {
           return SyncDebugScenarioResult(
             scenario: scenario,
             succeeded: false,
-            summary: "Failed to save zero global sync date."
+            summary: String(localized: "Failed to save zero global sync date.")
           )
         }
         queueDebugDiscovery()
         return SyncDebugScenarioResult(
           scenario: scenario,
           succeeded: true,
-          summary: "Stored lastSyncDate=0 and queued discovery."
+          summary: String(localized: "Stored lastSyncDate=0 and queued discovery.")
         )
 
       case .seedStaleDateAndFetch:
@@ -1567,14 +1567,14 @@ actor Sync {
           return SyncDebugScenarioResult(
             scenario: scenario,
             succeeded: false,
-            summary: "Failed to save stale global sync date."
+            summary: String(localized: "Failed to save stale global sync date.")
           )
         }
         queueDebugDiscovery()
         return SyncDebugScenarioResult(
           scenario: scenario,
           succeeded: true,
-          summary: "Stored 15-day-old lastSyncDate and queued discovery."
+          summary: String(localized: "Stored 15-day-old lastSyncDate and queued discovery.")
         )
 
       case .rewindUserBucketAndFetch:
@@ -1582,7 +1582,7 @@ actor Sync {
           return SyncDebugScenarioResult(
             scenario: scenario,
             succeeded: false,
-            summary: "Could not create the user-bucket owner."
+            summary: String(localized: "Could not create the user-bucket owner.")
           )
         }
         let snapshot = await actor.snapshot()
@@ -1594,14 +1594,14 @@ actor Sync {
           return SyncDebugScenarioResult(
             scenario: scenario,
             succeeded: false,
-            summary: "Failed to save the rewound user-bucket cursor."
+            summary: String(localized: "Failed to save the rewound user-bucket cursor.")
           )
         }
         await actor.debugRewindState(seq: newState.seq, date: newState.date)
         return SyncDebugScenarioResult(
           scenario: scenario,
           succeeded: true,
-          summary: "Rewound only the user bucket from seq \(snapshot.seq) to \(newState.seq) and ran catch-up."
+          summary: String(localized: "Rewound only the user bucket from seq \(snapshot.seq) to \(newState.seq) and ran catch-up.")
         )
     }
   }
@@ -1613,7 +1613,7 @@ actor Sync {
     guard let actor = buckets[key] else {
       return SyncDebugActionResult(
         succeeded: false,
-        summary: "The selected bucket is no longer tracked. Refresh sync stats and try again."
+        summary: String(localized: "The selected bucket is no longer tracked. Refresh sync stats and try again.")
       )
     }
 
@@ -1623,7 +1623,7 @@ actor Sync {
         await actor.debugFetchLatest()
         return SyncDebugActionResult(
           succeeded: true,
-          summary: "Fetched the latest authoritative state for \(key.traceKind) from seq \(snapshot.seq)."
+          summary: String(localized: "Fetched the latest authoritative state for \(key.traceKind) from seq \(snapshot.seq).")
         )
 
       case .rewind25AndFetch:
@@ -1649,12 +1649,12 @@ actor Sync {
         guard await actor.debugOverflowRealtimeBufferAndRecover() else {
           return SyncDebugActionResult(
             succeeded: false,
-            summary: "The current sequence is too close to the protocol Int32 limit to synthesize a safe overflow."
+            summary: String(localized: "The current sequence is too close to the protocol Int32 limit to synthesize a safe overflow.")
           )
         }
         return SyncDebugActionResult(
           succeeded: true,
-          summary: "Overflowed and discarded a synthetic \(key.traceKind) buffer, then ran bounded server catch-up."
+          summary: String(localized: "Overflowed and discarded a synthetic \(key.traceKind) buffer, then ran bounded server catch-up.")
         )
     }
   }
@@ -1668,13 +1668,13 @@ actor Sync {
     guard await syncStorage.setBucketState(for: key, state: newState) else {
       return SyncDebugActionResult(
         succeeded: false,
-        summary: "Failed to persist the debug cursor for \(key.traceKind)."
+        summary: String(localized: "Failed to persist the debug cursor for \(key.traceKind).")
       )
     }
     await actor.debugRewindState(seq: newState.seq, date: newState.date)
     return SyncDebugActionResult(
       succeeded: true,
-      summary: "Rewound only \(key.traceKind) from seq \(oldState.seq) to \(newState.seq) and ran catch-up."
+      summary: String(localized: "Rewound only \(key.traceKind) from seq \(oldState.seq) to \(newState.seq) and ran catch-up.")
     )
   }
 

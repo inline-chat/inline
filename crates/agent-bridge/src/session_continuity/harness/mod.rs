@@ -33,7 +33,7 @@ pub use driver::{
     ExecutableSource, ForkPoint, HarnessDriver, HarnessFuture, HistoryEntry, HistoryRole,
     HistorySteps, HistoryTurn, LiveWork, OpenError, OpenMode, OpenSpec, OutputMode, ReleaseOutcome,
     Released, RuntimeHealth, RuntimeInfo, SendError, Session, SessionPage, SessionQuery,
-    SessionSummary,
+    SessionSummary, TakeOverError,
 };
 pub use event::{
     ApprovalSubject, ChildStatus, ChildUpdate, ClosedBy, CommandAction, Decision, DecisionKind,

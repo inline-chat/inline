@@ -61,7 +61,7 @@ enum MessageGestureTrace {
       event.clickCount
     default: 0
     }
-    return "type=\(event.type.rawValue) number=\(eventNumber(event)) clicks=\(clicks) window=\(event.windowNumber) key=\(event.window?.isKeyWindow == true) point=\(point(event.locationInWindow)) modifiers=\(event.modifierFlags.rawValue)"
+    return "type=\(event.type.rawValue) number=\(eventNumber(event)) clicks=\(clicks) window=\(event.windowNumber) key=\(event.window?.isKeyWindow == true) point=\(point(event.locationInWindow)) modifiers=\(event.modifierFlags.rawValue)" // l10n-ignore: diagnostics
   }
 
   private static func eventNumber(_ event: NSEvent) -> Int {

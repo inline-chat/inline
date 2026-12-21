@@ -1,5 +1,6 @@
 import AppKit
 import Auth
+import InlineAvatarCore
 import InlineKit
 import InlineProtocol
 import InlineUI
@@ -524,9 +525,7 @@ private struct OnboardingAvatarContent: View {
   @ViewBuilder
   var body: some View {
     if let previewImage {
-      Image(nsImage: previewImage)
-        .resizable()
-        .scaledToFill()
+      AvatarPhotoView(image: previewImage, size: size)
     } else if let userInfo, hasPhoto {
       UserAvatar(userInfo: userInfo, size: size)
     } else if fallbackName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {

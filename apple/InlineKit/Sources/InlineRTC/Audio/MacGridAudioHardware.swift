@@ -1,6 +1,7 @@
 #if os(macOS)
 import CoreAudio
 import Foundation
+import Logger
 
 struct MacGridAudioStreamFormat: Equatable, Sendable {
   let sampleRate: Double
@@ -131,9 +132,16 @@ enum MacGridAudioProcessDeviceExpansion {
   }
 }
 
-enum MacGridCoreAudioError: LocalizedError, Sendable {
+enum MacGridCoreAudioError: LocalizedError, PrivacySafeErrorCategoryProviding, Sendable {
   case status(OSStatus, operation: String)
   case unavailable(String)
+
+  var privacySafeErrorCategory: String {
+    switch self {
+    case let .status(status, _): "grid_audio:core_audio:\(status)"
+    case .unavailable: "grid_audio:core_audio_unavailable"
+    }
+  }
 
   var errorDescription: String? {
     switch self {
@@ -233,11 +241,24 @@ final class MacGridAudioDeviceCatalog: @unchecked Sendable {
     }
   }
 
-  private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+  private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] count, addresses in
     // Core Audio delivers this retained block on `queue`; the weak capture
     // remains safe even if a notification was already in flight when stop()
     // removed its registration.
-    self?.refreshOnQueue()
+    guard let self else { return }
+    let changed = UnsafeBufferPointer(start: addresses, count: Int(count)).map(\.mSelector)
+    if changed.contains(kAudioHardwarePropertyServiceRestarted) {
+      reinstallListenersAfterServiceRestart()
+    }
+    refreshOnQueue()
+  }
+
+  /// A restarted coreaudiod forgets every listener and may number the same devices differently.
+  private func reinstallListenersAfterServiceRestart() {
+    guard listening else { return }
+    removeDeviceListeners()
+    removeSystemListeners()
+    addSystemListeners()
   }
 
   private func refreshOnQueue() {
@@ -564,6 +585,7 @@ final class MacGridAudioDeviceCatalog: @unchecked Sendable {
     kAudioHardwarePropertyDevices,
     kAudioHardwarePropertyDefaultInputDevice,
     kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyServiceRestarted,
   ]
 }
 

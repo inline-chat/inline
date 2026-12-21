@@ -690,7 +690,7 @@ final class SendAsOriginalOption: NSObject, NSMenuItemValidation {
   /// No untouched file was kept (a paste) or the system cleared it, so there's nothing to switch to.
   private var isMissingOriginal = false
 
-  let menuItem = NSMenuItem(title: "Send as Original", action: #selector(toggle), keyEquivalent: "")
+  let menuItem = NSMenuItem(title: String(localized: "Send as Original"), action: #selector(toggle), keyEquivalent: "")
   let separator = NSMenuItem.separator()
 
   override init() {
@@ -713,7 +713,7 @@ final class SendAsOriginalOption: NSObject, NSMenuItemValidation {
   /// The original's size and whether it carries a location, or nil when it is gone.
   func setSummary(_ summary: OriginalMediaSummary?) {
     isMissingOriginal = summary == nil
-    menuItem.subtitle = summary?.detailText ?? "No original file kept"
+    menuItem.subtitle = summary?.detailText ?? String(localized: "No original file kept")
   }
 
   @objc private func toggle() {
@@ -826,7 +826,7 @@ private final class DocumentAttachmentCollectionItem: NSCollectionViewItem {
     view.menu = originalOption.map { option in
       // An image or video file: Send as Original, checked, switches it back to a photo or video.
       let menu = NSMenu()
-      let removeItem = NSMenuItem(title: "Remove", action: #selector(RemoveTarget.remove), keyEquivalent: "")
+      let removeItem = NSMenuItem(title: String(localized: "Remove"), action: #selector(RemoveTarget.remove), keyEquivalent: "")
       let target = RemoveTarget(onRemove)
       removeItem.target = target
       removeItem.representedObject = target

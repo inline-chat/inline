@@ -5,6 +5,7 @@ import { render, setTrustedTypesPolicy } from "@solidjs/web"
 import "./app/global.css"
 import { App } from "./app/App"
 import { boot } from "./app/boot"
+import { showBootFailure } from "./app/boot-failure"
 import { createBootMetrics } from "./app/perf"
 import { templatePolicy, type TemplatePolicyFactory } from "./app/trusted-templates"
 
@@ -24,5 +25,8 @@ if (import.meta.env.DEV) {
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing #root")
 
-const services = await boot({ appearance, metrics })
+const services = await boot({ appearance, metrics }).catch((error: unknown) => {
+  showBootFailure(root)
+  throw error
+})
 render(() => <App services={services} />, root)

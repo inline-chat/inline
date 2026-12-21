@@ -118,13 +118,14 @@ public struct MemberManagementView: View {
           .font(.title2)
           .fontWeight(.semibold)
 
-        let spaceName = membersViewModel.space?.displayName ?? "Space"
+        let spaceName = membersViewModel.space?.displayName ?? String(localized: "Space")
         let total = memberCountExcludingStaffAndBots
         let inlineCount = inlineStaffCount
-        let base = "\(total) member\(total == 1 ? "" : "s")"
-        let detail = inlineCount > 0 ? " (and \(inlineCount) Inline staff)" : ""
+        let members = inlineCount > 0
+          ? String(localized: "\(total) members (and \(inlineCount) Inline staff)")
+          : String(localized: "\(total) members")
 
-        Text("\(spaceName) • \(base)\(detail)")
+        Text(verbatim: "\(spaceName) • \(members)")
           .foregroundStyle(.secondary)
           .font(.subheadline)
       }
@@ -263,9 +264,9 @@ public struct MemberManagementView: View {
 
   private func roleLabel(_ member: FullMemberItem) -> String {
     switch member.member.role {
-      case .owner: "Owner"
-      case .admin: "Admin"
-      case .member: "Member"
+      case .owner: String(localized: "Owner")
+      case .admin: String(localized: "Admin")
+      case .member: String(localized: "Member")
     }
   }
 
@@ -282,7 +283,7 @@ public struct MemberManagementView: View {
       return username
     }
 
-    return "No contact info"
+    return String(localized: "No contact info")
   }
 
   private func contains(_ query: String, in value: String?) -> Bool {
@@ -451,20 +452,20 @@ public struct MemberManagementView: View {
     }
     let action = await MainActor.run { () -> RemovalAction in
       let alert = NSAlert()
-      alert.messageText = "Remove \(member.userInfo.user.displayName)?"
+      alert.messageText = String(localized: "Remove \(member.userInfo.user.displayName)?")
       alert.informativeText = if spaceIsPublic {
         "They will lose access to this public space and won’t be able to rejoin from its public link."
       } else {
         "Remove lets them rejoin with an active invite link. Block and Remove prevents link re-entry."
       }
       alert.alertStyle = .warning
-      let cancelButton = alert.addButton(withTitle: "Cancel")
+      let cancelButton = alert.addButton(withTitle: String(localized: "Cancel"))
       cancelButton.keyEquivalent = "\r"
-      let removeButton = alert.addButton(withTitle: "Remove")
+      let removeButton = alert.addButton(withTitle: String(localized: "Remove"))
       removeButton.hasDestructiveAction = true
       removeButton.keyEquivalent = ""
       if !spaceIsPublic {
-        let blockButton = alert.addButton(withTitle: "Block and Remove")
+        let blockButton = alert.addButton(withTitle: String(localized: "Block and Remove"))
         blockButton.hasDestructiveAction = true
       }
 

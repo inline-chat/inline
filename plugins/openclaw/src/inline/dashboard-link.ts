@@ -16,6 +16,18 @@ export type OpenClawDashboardLink = {
 
 export class OpenClawDashboardUnavailableError extends Error {}
 
+/**
+ * Whether an Inline user may open the dashboard: their numeric user id is listed outright in the
+ * account's `allowFrom` or `commands.ownerAllowFrom` (after access groups expand). The dashboard
+ * login carries operator rights, so this is stricter than who may chat with or control the bot:
+ * a `*` wildcard, an open DM policy and pairing approvals never qualify (the same rule OpenClaw's
+ * Telegram "Open Control UI" uses).
+ */
+export function isOpenClawDashboardOwner(ownerEntries: string[], senderId: string): boolean {
+  if (!/^[1-9][0-9]*$/.test(senderId)) return false
+  return ownerEntries.some((entry) => entry === senderId)
+}
+
 type TailscaleRunner = (argv: string[], opts: { timeoutMs: number }) => Promise<{ code: number | null; stdout: string }>
 
 export type OpenClawDashboardDeps = {

@@ -24,7 +24,14 @@ test("Docker preparation preserves the complete manifest graph and exact lockfil
         expect(await readFile(resolve(output, "json", path), "utf8")).toBe(await readFile(resolve(root, path), "utf8"))
       }
     }
-    expect((await readdir(resolve(output, "full"))).sort()).toEqual(["bun.lock", "bunfig.toml", "package.json"])
+    const patches = Object.values(manifest.patchedDependencies ?? {}) as string[]
+    for (const patch of patches) {
+      for (const dir of ["json", "full"]) {
+        expect(await readFile(resolve(output, dir, patch), "utf8")).toBe(await readFile(resolve(root, patch), "utf8"))
+      }
+    }
+    const patchRoots = [...new Set(patches.map((patch) => patch.split("/")[0]!))]
+    expect((await readdir(resolve(output, "full"))).sort()).toEqual(["bun.lock", "bunfig.toml", "package.json", ...patchRoots].sort())
     const repeat = Bun.spawn([process.execPath, "scripts/docker/prune-workspace.ts", `@inline-chat/${target}`, output, "--manifests-only"], {
       cwd: root, stdout: "ignore", stderr: "pipe",
     })

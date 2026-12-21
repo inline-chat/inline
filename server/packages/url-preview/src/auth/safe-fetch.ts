@@ -103,7 +103,7 @@ function normalizeAllowedProviderUrl(input: string, allowedHosts: readonly strin
   }
 
   const host = url.hostname.toLowerCase()
-  if (!allowedHosts.some((allowed) => host === allowed.toLowerCase())) {
+  if (url.port || !allowedHosts.some((allowed) => host === allowed.toLowerCase())) {
     throw new ProviderFetchError("Provider URL host is not allowed", "blocked_host")
   }
 

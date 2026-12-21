@@ -163,18 +163,22 @@ struct ToastView: View {
 
 struct ToastContainerModifier: ViewModifier {
   @ObservedObject private var toastManager = ToastManager.shared
+  @State private var hostId = UUID()
   let placement: ToastPlacement
 
   func body(content: Content) -> some View {
     content
       .overlay {
-        if let toast = toastManager.currentToast {
+        if let toast = toastManager.currentToast, toastManager.hosts.last == hostId {
           let resolvedPlacement = toast.placement ?? placement
           ToastView(toast: toast, transitionEdge: resolvedPlacement.transitionEdge)
             .padding(.horizontal, 16)
             .toastPlacement(resolvedPlacement)
         }
       }
+      // A sheet's overlay appears after the root's, so the frontmost one draws.
+      .onAppear { toastManager.addHost(hostId) }
+      .onDisappear { toastManager.removeHost(hostId) }
   }
 }
 

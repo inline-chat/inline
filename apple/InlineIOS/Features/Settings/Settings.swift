@@ -1,6 +1,7 @@
 import Auth
 import GRDBQuery
 import InlineKit
+import RealtimeV2
 import SwiftUI
 import TextProcessing
 
@@ -10,6 +11,7 @@ struct SettingsView: View {
   @Query(CurrentUser()) var currentUser: UserInfo?
   @Environment(Router.self) private var router
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.realtimeV2) private var realtimeV2
   @AppStorage(DeveloperMode.key) private var developerMode = false
 
   var body: some View {
@@ -21,7 +23,7 @@ struct SettingsView: View {
           if let currentUser {
             ProfileRow(userInfo: currentUser)
           } else {
-            SettingsItem(icon: "person.crop.circle", iconColor: .blue, title: "Account")
+            SettingsItem(icon: "person.crop.circle", iconColor: .blue, title: String(localized: "Account"))
           }
         }
       }
@@ -125,6 +127,8 @@ struct SettingsView: View {
     .navigationTitle("Settings")
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(true)
+    // Refresh the availability cached for this account.
+    .task(id: currentUser?.user.id) { await BillingAvailability.shared.refresh(realtimeV2) }
     .hideTabBarIfNeeded()
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {

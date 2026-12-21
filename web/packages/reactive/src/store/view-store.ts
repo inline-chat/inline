@@ -84,6 +84,8 @@ type SubState = {
   appends: Signal<readonly RowKey[]>
   list: ReadSignal<readonly RowKey[]>
   resource: Signal<ResourceValue | undefined>
+  /** The core has sent this sub's list. */
+  answered: Signal<boolean>
 }
 
 const EMPTY_KEYS: readonly RowKey[] = Object.freeze([])
@@ -171,6 +173,14 @@ export class ViewStore {
   }
 
   /**
+   * Whether the core has sent this subscription's list. Until then an empty
+   * list, or a row it would name, says nothing about what the core has.
+   */
+  answered(sub: SubId): ReadSignal<boolean> {
+    return this.subState(sub).answered
+  }
+
+  /**
    * Subscriptions whose list and resource are still provisional (imported,
    * not yet sent by the core). Tracked. Empty once the core confirmed them all.
    */
@@ -226,6 +236,7 @@ export class ViewStore {
         appends,
         list: computed(effectiveList({ keys, appends }), { equals: sameKeys }),
         resource: signal<ResourceValue | undefined>(undefined, { equals: plainEqual }),
+        answered: signal(false),
       }
       this.subs.set(sub, state)
       this.recomputeAppends(sub, state)
@@ -278,6 +289,7 @@ export class ViewStore {
         // that is still provisional applies to what the core believes the
         // UI holds, which is nothing.
         const wasProvisional = this.confirmProvisional(change.sub)
+        state.answered.set(true)
         if (change.op === "replace") {
           state.keys.set(sameKeys(state.keys.peek(), change.keys) ? state.keys.peek() : change.keys.slice())
         } else {
@@ -325,6 +337,7 @@ export class ViewStore {
         const state = this.subs.get(entry.sub)
         if (state === undefined) continue
         this.confirmProvisional(entry.sub)
+        state.answered.set(true)
         if (!sameKeys(state.keys.peek(), entry.keys)) state.keys.set(entry.keys.slice())
       }
       for (const change of snapshot.resources) {

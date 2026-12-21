@@ -171,6 +171,10 @@ impl fmt::Debug for CodexAppServerTokenSource {
     }
 }
 
+/// The Codex executable is missing or can't run (moved by an upgrade,
+/// uninstalled): retrying won't help until setup points at a working one.
+pub(crate) const CODEX_START_FAILED: &str = "could not start `codex app-server`";
+
 impl CodexAppServerTokenSource {
     /// Uses the given `codex` executable.
     pub fn new(executable: impl Into<PathBuf>) -> Self {
@@ -194,7 +198,7 @@ impl CodexAppServerTokenSource {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| DotsError::Codex("could not start `codex app-server`".into()))?;
+            .map_err(|_| DotsError::Codex(CODEX_START_FAILED.into()))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
 

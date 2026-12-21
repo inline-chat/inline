@@ -111,4 +111,18 @@ public extension ChatTypography {
   static func bulletDiameter(at pointSize: CGFloat) -> CGFloat {
     max(3, halfPoint(pointSize * bulletDiameterEm))
   }
+
+  // MARK: - Message box
+
+  /// `points` at the default size, grown or shrunk with the text, in whole points.
+  func scaled(_ points: CGFloat) -> CGFloat {
+    (points * pointSize / Self.defaultPointSize).rounded()
+  }
+
+  /// Between a bubble's side edges and its text.
+  var bubbleHorizontalInset: CGFloat { scaled(11) }
+  /// Above and below the text in a bubble.
+  var bubbleVerticalInset: CGFloat { scaled(6) }
+  /// The widest bubble, so a full line holds about as many characters at every size. The chat's width still limits it.
+  var bubbleMaxWidth: CGFloat { scaled(420) }
 }

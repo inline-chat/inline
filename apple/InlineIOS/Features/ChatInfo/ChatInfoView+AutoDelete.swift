@@ -80,13 +80,13 @@ extension ChatInfoView {
       return
     }
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       action: send,
       onSuccess: {
         ToastManager.shared.hideToast()
         ToastManager.shared.showToast(
-          "Messages auto-delete after \(ChatAutoDelete.label(period))",
+          String(localized: "Messages auto-delete after \(ChatAutoDelete.label(period))"),
           type: .success,
           systemImage: "timer"
         )
@@ -100,7 +100,7 @@ extension ChatInfoView {
       Task { @MainActor in
         if DelayedDestructiveActionScheduler.shared.cancel(token) {
           ToastManager.shared.hideToast()
-          ToastManager.shared.showToast("Auto-delete canceled", type: .info, systemImage: "arrow.uturn.backward")
+          ToastManager.shared.showToast(String(localized: "Auto-delete canceled"), type: .info, systemImage: "arrow.uturn.backward")
         }
       }
     }

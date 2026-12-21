@@ -117,6 +117,13 @@ dist/
 # Ignore local.json for CLAUDE
 **/*.local.json
 
+# Claude artifacts and review pages can hold internal info; this repo is public.
+**/.claude/artifacts/
+**/.claude/signoff-page/
+
+# Local test and capture output (screenshots, chat dumps)
+/results/
+
 # Web
 .output
 web/.artifacts/

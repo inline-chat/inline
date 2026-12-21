@@ -38,10 +38,10 @@ struct AgentOutputModeSettingsRow: View {
     let mode = store.outputMode(peer: peer, botUserID: botUserID)
     switch style {
     case .agentSettings:
-      AgentSettingsRow("Output", isPending: isUpdating) {
+      AgentSettingsRow(String(localized: "Output"), isPending: isUpdating) {
         AgentSettingsMenu(
           value,
-          accessibilityLabel: "Output",
+          accessibilityLabel: String(localized: "Output"),
           isEditable: canConfigure
         ) {
           menuItems
@@ -141,7 +141,7 @@ struct AgentOutputModeSettingsRow: View {
       do {
         try await operation()
       } catch {
-        ToastCenter.shared.showError("Couldn’t change the output mode.")
+        ToastCenter.shared.showError(String(localized: "Couldn’t change the output mode."))
       }
     }
   }

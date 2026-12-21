@@ -90,7 +90,7 @@ struct PeerInfoIOSFieldRow: View {
       }
     }
     .contextMenu {
-      Button(copyTitle ?? "Copy", systemImage: "doc.on.doc") {
+      Button(copyTitle ?? String(localized: "Copy"), systemImage: "doc.on.doc") {
         PeerInfoIOSPasteboard.copy(value, toast: "Copied")
       }
     }
@@ -186,11 +186,11 @@ struct PeerInfoIOSPersonCard: View {
     if fields.bio != nil || fields.username != nil || fields.email != nil || fields.phone != nil {
       PeerInfoIOSCard {
         if let bio = fields.bio {
-          PeerInfoIOSFieldRow(label: "bio", value: bio, copyTitle: "Copy Bio")
+          PeerInfoIOSFieldRow(label: String(localized: "bio"), value: bio, copyTitle: "Copy Bio")
         }
         if let username = fields.username {
           PeerInfoIOSFieldRow(
-            label: "username",
+            label: String(localized: "username"),
             value: "@\(username)",
             action: { PeerInfoIOSPasteboard.copy("@\(username)", toast: "Copied username") },
             accessibilityHint: "Copies the username",
@@ -199,7 +199,7 @@ struct PeerInfoIOSPersonCard: View {
         }
         if let email = fields.email {
           PeerInfoIOSFieldRow(
-            label: "email",
+            label: String(localized: "email"),
             value: email,
             action: { if let url = URL(string: "mailto:\(email)") { openURL(url) } },
             accessibilityHint: "Writes an email",
@@ -208,7 +208,7 @@ struct PeerInfoIOSPersonCard: View {
         }
         if let phone = fields.phone {
           PeerInfoIOSFieldRow(
-            label: "phone",
+            label: String(localized: "phone"),
             value: phone,
             action: {
               let digits = phone.filter { $0.isNumber || $0 == "+" }
@@ -243,7 +243,7 @@ struct PeerInfoIOSBotCard: View {
   var body: some View {
     PeerInfoIOSCard {
       if let bio = bot.user.bio?.trimmingCharacters(in: .whitespacesAndNewlines), !bio.isEmpty {
-        PeerInfoIOSFieldRow(label: "about", value: bio, copyTitle: "Copy About")
+        PeerInfoIOSFieldRow(label: String(localized: "about"), value: bio, copyTitle: "Copy About")
       }
       runtimeRow
       accessRow
@@ -266,7 +266,7 @@ struct PeerInfoIOSBotCard: View {
     let status = BotStatusSummary.make(user: bot.user, runtime: runtime)
     if let runtime, runtime.runtimeTitle != nil || runtime.machineLabel != nil {
       PeerInfoIOSNavigationRow(
-        title: runtime.runtimeTitle ?? "Agent",
+        title: runtime.runtimeTitle ?? String(localized: "Agent"),
         detail: runtime.machineLabel.map { "on \($0)" },
         action: { showsRuntime = true },
         leading: {
@@ -310,7 +310,7 @@ struct PeerInfoIOSBotCard: View {
     } else if let access = grants.access(botUserID: botUserID), !access.isOwner, access.ownerUserID > 0 {
       let owner = cachedUser(access.ownerUserID)
       PeerInfoIOSNavigationRow(
-        title: "Owned by \(owner?.user.displayName ?? "someone else")",
+        title: String(localized: "Owned by \(owner?.user.displayName ?? String(localized: "someone else"))"),
         detail: access.viewerAccessSummary,
         action: { onOpenOwner(access.ownerUserID) },
         leading: {
@@ -324,8 +324,8 @@ struct PeerInfoIOSBotCard: View {
       )
     } else if grants.failedBotUserIDs.contains(botUserID) {
       PeerInfoIOSNavigationRow(
-        title: "Couldn’t load who can message it",
-        detail: "Tap to try again",
+        title: String(localized: "Couldn’t load who can message it"),
+        detail: String(localized: "Tap to try again"),
         showsChevron: false,
         action: { grants.refresh(botUserID: botUserID) },
         leading: { PeerInfoIOSRowIcon(systemImage: "exclamationmark.triangle.fill", color: .orange) },
@@ -436,8 +436,8 @@ struct PeerInfoIOSPlaceCard: View {
         }
         if subject.parentChatId != nil {
           PeerInfoIOSNavigationRow(
-            title: parent?.humanReadableTitle ?? "Parent thread",
-            detail: subject.parentMessageId != nil ? "Started from a message here" : "Parent thread",
+            title: parent?.humanReadableTitle ?? String(localized: "Parent thread"),
+            detail: subject.parentMessageId != nil ? String(localized: "Started from a message here") : String(localized: "Parent thread"),
             action: onOpenParent,
             leading: { PeerInfoIOSRowIcon(systemImage: "arrow.turn.up.left", color: .gray) },
             trailing: { EmptyView() }

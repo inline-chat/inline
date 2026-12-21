@@ -277,6 +277,9 @@ message UserProfilePhoto {
 
   // Legacy: identity of the original, paired with cdn_url.
   optional string file_unique_id = 4;
+
+  // Copy of Photo.transparent, so drawing the photo needs no extra fetch.
+  optional bool transparent = 5;
 }
 
 message Dialog {
@@ -1329,6 +1332,9 @@ enum AgentSessionProvider {
   AGENT_SESSION_PROVIDER_CLAUDE = 3;
   AGENT_SESSION_PROVIDER_OPEN_CODE = 4;
   AGENT_SESSION_PROVIDER_AMP = 5;
+  AGENT_SESSION_PROVIDER_ANTIGRAVITY = 6;
+  AGENT_SESSION_PROVIDER_PI = 7;
+  AGENT_SESSION_PROVIDER_GROK_BUILD = 8;
 }
 
 enum AgentSessionMessageRole {
@@ -2501,6 +2507,10 @@ message Photo {
 
   // Format of the photo
   Format format = 4;
+
+  // Any of the photo is see-through, such as the background of a logo. False for a PNG that only
+  // has an opaque alpha channel. Unset: not known, as for photos from before this field.
+  optional bool transparent = 5;
 
   // Unique identifier of the file
   optional string file_unique_id = 100;
@@ -4237,6 +4247,10 @@ message NotificationSettings {
 
   // If true, direct message notifications are disabled
   optional bool disable_dm_notifications = 6;
+
+  // If true, the user is notified when someone reacts to their message.
+  // Absent means false on read and unchanged on save.
+  optional bool reactions = 7;
 }
 
 message DialogNotificationSettings {

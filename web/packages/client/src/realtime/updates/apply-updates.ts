@@ -362,7 +362,7 @@ const applyUpdate = (
             messageKey(chatId, messageId),
           ),
         ) != null
-      upsertMessage(db, protocolMessage)
+      upsertMessage(db, protocolMessage, { fromUpdate: true })
 
       if (
         source === "realtime" &&
@@ -396,6 +396,7 @@ const applyUpdate = (
         return "deferred"
       }
       upsertMessage(db, update.update.editMessage.message, {
+        fromUpdate: true,
         replaceBlockContent: true,
       })
       return "applied"
@@ -1091,6 +1092,23 @@ const applyUpdate = (
     default:
       return assertNeverUpdate(update.update)
   }
+}
+
+/**
+ * The updates a send's own answer carries. They run ahead of the chat's sync:
+ * what others sent before them may not be here yet, so the history between is
+ * marked missing first.
+ */
+export const applySentUpdates = (db: Db, updates: Update[]): UpdateApplyReport => {
+  let report = emptyReport()
+  db.batch(() => {
+    for (const { update } of updates) {
+      const message = update.oneofKind === "newMessage" ? update.newMessage.message : undefined
+      if (message) db.markHistoryMissing(makeChatId(message.chatId), makeMessageId(message.id))
+    }
+    report = applyUpdates(db, updates)
+  })
+  return report
 }
 
 export const applyUpdates = (

@@ -365,7 +365,7 @@ extension MacNotifications {
       let projectedChatName = MessageNotificationPreview.singleLine(chatName)
       return .init(
         titleOverride: "Message failed to send",
-        body: "A message could not be sent in \(projectedChatName.isEmpty ? "Chat" : projectedChatName).",
+        body: String(localized: "A message could not be sent in \(projectedChatName.isEmpty ? "Chat" : projectedChatName)."),
         forceSound: false,
         includesSenderArtwork: false
       )
@@ -575,6 +575,131 @@ extension MacNotifications {
   }
 }
 
+// MARK: - Reactions
+
+extension MacNotifications {
+  /// Words the alert like the server's iPhone push: DMs title it with the reactor, threads with the thread.
+  nonisolated static func reactionNotificationText(
+    reactorName: String,
+    emoji: String,
+    chatTitle: String?,
+    messagePreview: String?
+  ) -> (title: String, body: String) {
+    let name = reactorName.isEmpty ? "Someone" : reactorName
+    let target = messagePreview.map { $0.isEmpty ? "to your message" : "to \"\($0)\"" } ?? "to your message"
+    if let chatTitle {
+      return (chatTitle, "\(name) reacted \(emoji) \(target)")
+    }
+    return (name, "Reacted \(emoji) \(target)")
+  }
+
+  nonisolated static func isFreshReaction(_ reaction: InlineProtocol.Reaction, now: Date) -> Bool {
+    guard reaction.date > 0 else { return false }
+    let seconds = reaction.date > 1_000_000_000_000 ? TimeInterval(reaction.date) / 1_000 : TimeInterval(reaction.date)
+    return now.timeIntervalSince(Date(timeIntervalSince1970: seconds)) <= maximumMessageAge
+  }
+
+  /// Called for a newly stored reaction. Catch-up replays are old and never notify.
+  nonisolated static func scheduleReactionNotification(
+    _ db: Database,
+    reaction: InlineProtocol.Reaction,
+    message: Message
+  ) {
+    guard let currentUserID = Auth.shared.getCurrentUserId(),
+          message.fromId == currentUserID,
+          reaction.userID != currentUserID,
+          isFreshReaction(reaction, now: Date())
+    else { return }
+
+    db.afterNextTransaction { committedDB in
+      do {
+        guard let context = try MacIncomingNotificationContext.fetch(
+          committedDB,
+          peerID: message.peerId,
+          chatID: message.chatId,
+          replyToMessageID: nil
+        ) else { return }
+        let selection = context.notificationSelection
+
+        Task { @MainActor in
+          let settings = INUserSettings.current.notification
+          guard settings.reactions else { return }
+          // A muted chat or the global None mode stays quiet, as the iPhone push does.
+          guard selection.resolveEffectiveMode(globalMode: settings.mode) != .none else { return }
+          Task.detached {
+            await MacNotifications.shared.handleReaction(reaction, message: message)
+          }
+        }
+      } catch {
+        Log.shared.error("Failed to resolve macOS reaction notification context", error: error)
+      }
+    }
+  }
+
+  func handleReaction(_ reaction: InlineProtocol.Reaction, message: Message) async {
+    guard let account = try? Auth.shared.handle.beginAccountMutation() else { return }
+
+    let cached = await ObjectCache.shared.load([.user(reaction.userID), .chat(message.chatId)])
+    let user = cached.user(reaction.userID)
+    let chat = cached.chat(message.chatId)
+    let isThread = message.peerId.isThread
+    let space: Space? = if isThread, let spaceId = chat?.spaceId {
+      await ObjectCache.shared.loadSpace(id: spaceId)
+    } else {
+      nil
+    }
+
+    let reactorName = MessageNotificationPreview.singleLine(user?.user.displayName ?? "")
+    let chatTitle: String? = if isThread {
+      MessageNotificationPreview.singleLine(
+        space.map { "\(chat?.title ?? "Thread") (\($0.name))" } ?? (chat?.title ?? "Thread")
+      )
+    } else {
+      nil
+    }
+    let preview = message.text.map { MessageNotificationPreview.singleLine($0, maxBytes: 240) }
+    let text = Self.reactionNotificationText(
+      reactorName: reactorName,
+      emoji: reaction.emoji,
+      chatTitle: chatTitle,
+      messagePreview: preview
+    )
+
+    let imageURL = if isThread {
+      ThreadIconNotificationAttachmentRenderer.attachmentURL(for: chat)
+    } else {
+      await Self.bestEffortAttachment {
+        await self.avatarBuilder.attachmentURL(for: user, fallbackUserID: reaction.userID)
+      }
+    }
+
+    var userInfo: [AnyHashable: Any] = [
+      "userId": reaction.userID,
+      "isThread": isThread,
+      "messageId": String(message.messageId),
+      "chatId": String(message.chatId),
+      "recipientUserId": String(account.userID),
+    ]
+    if isThread {
+      userInfo["threadId"] = message.chatId
+      userInfo["isReplyThread"] = chat?.isReplyThread == true
+      if let emoji = chat?.emoji {
+        userInfo["threadEmoji"] = emoji
+      }
+    }
+
+    await showMessageNotification(
+      title: text.title,
+      body: text.body,
+      userInfo: userInfo,
+      imageURL: imageURL,
+      requestIdentifier: "chat_\(message.chatId)_reaction_\(message.messageId)_\(reaction.userID)_\(reaction.emoji)",
+      threadIdentifier: Self.notificationThreadIdentifier(chatID: message.chatId),
+      expectedAccount: account
+    )
+  }
+}
+
 // MARK: - Thread icon attachments
 
 private enum ThreadIconNotificationAttachmentRenderer {
@@ -584,7 +709,7 @@ private enum ThreadIconNotificationAttachmentRenderer {
   static func attachmentURL(for chat: Chat?) -> URL? {
     guard let data = NotificationThreadIconRenderer.makePNGData(
       emoji: chat?.emoji,
-      title: chat?.title ?? "Thread",
+      title: chat?.title ?? String(localized: "Thread"),
       isReplyThread: chat?.isReplyThread == true,
       size: CGSize(width: iconDiameter, height: iconDiameter)
     ) else {
@@ -831,7 +956,7 @@ private actor AvatarAttachmentBuilder {
       removeCachedAttachment(forKey: source.cacheKey)
     }
 
-    guard let outputURL = makeCircularAvatarImage(from: source.image) else {
+    guard let outputURL = makeAvatarImage(from: source.image) else {
       log.error("Failed to create circular avatar image")
       return nil
     }
@@ -1025,7 +1150,7 @@ private actor AvatarAttachmentBuilder {
     return image
   }
 
-  private func makeCircularAvatarImage(from image: CGImage) -> URL? {
+  private func makeAvatarImage(from image: CGImage) -> URL? {
     let size = CGSize(width: avatarDiameter, height: avatarDiameter)
     let width = Int(size.width)
     let height = Int(size.height)
@@ -1043,15 +1168,7 @@ private actor AvatarAttachmentBuilder {
       return nil
     }
 
-    context.interpolationQuality = .high
-    context.addEllipse(in: CGRect(origin: .zero, size: size))
-    context.clip()
-
-    let drawRect = aspectFillRect(
-      for: CGSize(width: image.width, height: image.height),
-      in: CGRect(origin: .zero, size: size)
-    )
-    context.draw(image, in: drawRect)
+    AvatarPhoto.draw(image, in: context, bounds: CGRect(origin: .zero, size: size))
 
     guard let outputImage = context.makeImage() else {
       log.error("Failed to render avatar image")
@@ -1077,20 +1194,6 @@ private actor AvatarAttachmentBuilder {
     }
 
     return fileURL
-  }
-
-  private func aspectFillRect(for imageSize: CGSize, in bounds: CGRect) -> CGRect {
-    guard imageSize.width > 0, imageSize.height > 0 else {
-      return bounds
-    }
-
-    let scale = max(bounds.width / imageSize.width, bounds.height / imageSize.height)
-    let scaledSize = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-    let origin = CGPoint(
-      x: bounds.midX - scaledSize.width / 2,
-      y: bounds.midY - scaledSize.height / 2
-    )
-    return CGRect(origin: origin, size: scaledSize)
   }
 
   private func cacheAttachment(_ url: URL, forKey key: String) {

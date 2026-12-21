@@ -2,7 +2,8 @@
  * The account panes: New Thread, Create a Space, an invitation (`/invite/<token>`),
  * a space's members and invitations, and a person's profile. Each pane's
  * logic is in `form-model.ts`; these views read signals and forward input.
- * Form values are read from the form on submit (no controlled inputs).
+ * Form values are read from the form on submit (no controlled inputs), except
+ * New Thread's and Create a Space's: those are the session's (`page-forms.ts`).
  *
  * Models: the session is fixed for the signed-in shell's life, and the pane
  * area makes a new pane view per space, user, invite or handle, so those
@@ -15,7 +16,7 @@ import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
-import { computed, signal, type ReadSignal } from "@inline/reactive"
+import { computed, type ReadSignal } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
 import { Avatar, Button, IconButton, LazyMenuContent, sx, TextField } from "@inline/ui/solid"
@@ -23,12 +24,14 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
+import type { Destination } from "@inline/view"
 import type { AccountSession } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { AddPeopleBody, createAddPeople } from "../chat-info"
-import { ActionForm, BotList, DeviceList, inviteTokenFrom, SpaceGroups, SpaceInvites, SpacesList, ThreadPlacement, UserProfile } from "./form-model"
+import { children, createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
+import { AddPeopleBody } from "../chat-info"
+import { ActionForm, BotList, DeviceList, SpaceGroups, SpaceInvites, ThreadPlacement, UserProfile } from "./form-model"
+import type { CreateSpaceForm, NewThreadForm } from "./page-forms"
 
 type Common = {
   readonly session: AccountSession
@@ -46,6 +49,18 @@ const value = (form: HTMLFormElement, name: string): string => {
 /** For `attach`: focuses the field once it is in the document. */
 const focusOnMount = (element: HTMLInputElement) => {
   queueMicrotask(() => element.focus({ preventScroll: true }))
+}
+
+/**
+ * After a form was not sent (an empty field, a refusal) typing continues in
+ * `field`: the button that had focus was disabled while it ran. Focus the
+ * user moved meanwhile stays.
+ */
+const refocusAfterFailure = (form: HTMLFormElement, field: string) => {
+  const active = document.activeElement
+  if (active && active !== document.body && !form.contains(active)) return
+  const input = form.elements.namedItem(field)
+  if (input instanceof HTMLInputElement) input.focus()
 }
 
 function Page(props: { title: string; description?: JSX.Element; children: JSX.Element }) {
@@ -74,79 +89,81 @@ function ErrorText(props: { form: ActionForm }) {
 // ---------------------------------------------------------------------------
 // New thread
 
-export function NewThreadPane(props: Common & { spaceId?: SpaceID | undefined }) {
-  const form = createModel(() => new ActionForm(props.session))
-  const list = createModel(() => new SpacesList(props.session))
-  // Where the thread goes: Home (private, with the people picked) or a space (every member sees it).
-  // The pane area makes a new pane per space, so `spaceId` only seeds it.
-  const where = createModel(() => signal<SpaceID | undefined>(props.spaceId))
-  const people = createModel(() => {
-    const excludeMe: ReadonlySet<UserID> = new Set([props.session.userId])
-    const picker = createAddPeople({
-      client: props.session.client,
-      spaceId: { get: () => undefined, peek: () => undefined },
-      excluded: { get: () => excludeMe, peek: () => excludeMe },
-      onAdd: () => {},
-      embedded: true,
-    })
-    picker.open()
-    return picker
+/** False once the pane is gone: an answer that comes later must not move the user. */
+const createPresence = () =>
+  createModel(() => {
+    const presence = { here: true, dispose: () => void (presence.here = false) }
+    return presence
   })
-  const busy = () => form.busy.get()
+
+/**
+ * `form` is the session's, so it is here again after the pane was left.
+ * `onChatOpened`: the page gave way to the chat it made, which takes typing at once.
+ */
+export function NewThreadPane(props: Common & { form: NewThreadForm; spaceId?: SpaceID | undefined; onChatOpened?: () => void }) {
+  const presence = createPresence()
+  // The pane area makes a new pane per space, and the form is the same for all of them.
+  createModel(() => {
+    props.form.opened(props.spaceId)
+    return {}
+  })
+  const form = () => props.form.form
+  const busy = () => form().busy.get()
   const submit = async (event: FormSubmitEvent) => {
     event.preventDefault()
+    const { workspace } = props.session
     const element = event.currentTarget
-    const title = value(element, "title").trim()
-    if (!title) return form.fail("Give the thread a title.")
-    const emoji = value(element, "emoji").trim()
-    const spaceId = where.peek()
-    const participantIds = spaceId === undefined ? [...people.pickedIds.peek()] : []
-    const outcome = await form.run(
-      {
-        kind: "createThread",
-        title,
-        ...(emoji ? { emoji } : {}),
-        ...(spaceId !== undefined ? { spaceId } : {}),
-        ...(participantIds.length > 0 ? { participantIds } : {}),
-      },
-      "create the thread",
-    )
-    const chatId = outcome?.created?.chatId
-    if (chatId !== undefined) props.session.workspace.replace({ kind: "chat", chatId })
+    const chatId = await props.form.submit()
+    if (!presence.here) return
+    if (chatId === undefined) return refocusAfterFailure(element, "title")
+    const { onChatOpened } = props
+    workspace.replace({ kind: "chat", chatId })
+    onChatOpened?.()
   }
   return (
-    <Page title="New Thread" description="Start a conversation about one topic.">
+    <Page title="New Thread">
       <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form)}>
-        <TextField ref={attach(focusOnMount)} label="Title" name="title" maxlength={200} autocomplete="off" disabled={busy()} onInput={() => form.clearError()} />
-        <TextField label="Emoji (optional)" name="emoji" maxlength={8} autocomplete="off" disabled={busy()} style={styles.short} />
+        <TextField
+          ref={attach(focusOnMount)}
+          label="Title"
+          name="title"
+          maxlength={200}
+          autocomplete="off"
+          disabled={busy()}
+          value={props.form.title.get()}
+          onInput={(event) => {
+            props.form.title.set(event.currentTarget.value)
+            form().clearError()
+          }}
+        />
         <label {...stylex.attrs(styles.field)}>
           <span {...stylex.attrs(styles.label)}>Where</span>
           <select
             name="space"
             disabled={busy()}
-            onChange={(event) => where.set(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
+            onChange={(event) => props.form.choose(event.currentTarget.value === "home" ? undefined : (event.currentTarget.value as SpaceID))}
             {...stylex.attrs(styles.select)}
           >
-            <option value="home" defaultSelected={props.spaceId === undefined}>
+            <option value="home" selected={props.form.where.get() === undefined}>
               Home (only people you add)
             </option>
-            {/* The pane's space is selected by default once its option arrives with the list. */}
-            <For each={list.spaces.get()}>
+            {/* The form's space is selected once its option arrives with the list. */}
+            <For each={props.form.spaces.spaces.get()}>
               {(row) => (
-                <option value={String(row.id)} defaultSelected={row.id === props.spaceId}>
+                <option value={String(row.id)} selected={row.id === props.form.where.get()}>
                   {row.name} (everyone in the space)
                 </option>
               )}
             </For>
           </select>
         </label>
-        <Show when={where.get() === undefined}>
+        <Show when={props.form.where.get() === undefined}>
           <div {...stylex.attrs(styles.field)}>
             <span {...stylex.attrs(styles.label)}>People (optional)</span>
-            <AddPeopleBody model={people} embedded />
+            <AddPeopleBody model={props.form.people} embedded />
           </div>
         </Show>
-        <ErrorText form={form} />
+        <ErrorText form={form()} />
         <div {...stylex.attrs(styles.actions)}>
           <Button type="submit" variant="primary" disabled={busy()}>
             {busy() ? "Creating…" : "Create Thread"}
@@ -160,16 +177,24 @@ export function NewThreadPane(props: Common & { spaceId?: SpaceID | undefined })
 // ---------------------------------------------------------------------------
 // Create a space
 
-export function CreateSpacePane(props: Common) {
-  const form = createModel(() => new ActionForm(props.session))
-  const busy = () => form.busy.get()
+/** `form` is the session's, so it is here again after the pane was left. */
+export function CreateSpacePane(props: Common & { form: CreateSpaceForm }) {
+  const presence = createPresence()
+  const form = () => props.form.form
+  const busy = () => form().busy.get()
   const submit = async (event: FormSubmitEvent) => {
     event.preventDefault()
-    const name = value(event.currentTarget, "name").trim()
-    if (!name) return form.fail("Give the space a name.")
-    const outcome = await form.run({ kind: "createSpace", name }, "create the space")
-    const spaceId = outcome?.created?.spaceId
-    if (spaceId !== undefined) props.session.workspace.replace({ kind: "space", spaceId, page: "members" })
+    const { workspace } = props.session
+    const element = event.currentTarget
+    const spaceId = await props.form.create()
+    if (!presence.here) return
+    if (spaceId === undefined) return refocusAfterFailure(element, "name")
+    workspace.replace({ kind: "space", spaceId, page: "members" })
+  }
+  const join = async () => {
+    const { workspace } = props.session
+    const joined = await props.form.join()
+    if (joined && presence.here) workspace.replace(joinedDestination(joined.spaceId))
   }
   return (
     <Page title="Create a Space" description="A space is where your team's threads live. Invite people once it's made.">
@@ -181,50 +206,59 @@ export function CreateSpacePane(props: Common) {
           maxlength={100}
           autocomplete="organization"
           disabled={busy()}
-          onInput={() => form.clearError()}
+          value={props.form.name.get()}
+          onInput={(event) => {
+            props.form.name.set(event.currentTarget.value)
+            form().clearError()
+          }}
         />
-        <ErrorText form={form} />
+        <ErrorText form={form()} />
         <div {...stylex.attrs(styles.actions)}>
           <Button type="submit" variant="primary" disabled={busy()}>
             {busy() ? "Creating…" : "Create Space"}
           </Button>
         </div>
       </form>
-      <JoinSpaceForm session={props.session} />
-    </Page>
-  )
-}
-
-/** Join with an invite link someone shared. */
-function JoinSpaceForm(props: Common & { token?: string }) {
-  const form = createModel(() => new ActionForm(props.session))
-  const busy = () => form.busy.get()
-  const submit = async (event: FormSubmitEvent) => {
-    event.preventDefault()
-    const token = props.token ?? inviteTokenFrom(value(event.currentTarget, "link"))
-    if (!token) return form.fail("Paste the invite link you were sent.")
-    const outcome = await form.run({ kind: "joinSpaceByInvite", token }, "join the space")
-    if (!outcome) return
-    const spaceId = outcome.created?.spaceId
-    if (spaceId !== undefined) props.session.workspace.replace({ kind: "space", spaceId, page: "members" })
-    else props.session.workspace.replace({ kind: "allChats" })
-  }
-  return (
-    <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, !props.token && styles.secondaryForm)}>
-      <Show when={!props.token}>
+      <JoinForm form={props.form.joinForm} onSubmit={() => void join()}>
         <h2 {...stylex.attrs(styles.subtitle)}>Have an invite link?</h2>
         <TextField
           label="Invite link"
           name="link"
           placeholder="https://inline.chat/invite/…"
           autocomplete="off"
-          disabled={busy()}
-          onInput={() => form.clearError()}
+          disabled={props.form.joinForm.busy.get()}
+          value={props.form.link.get()}
+          onInput={(event) => {
+            props.form.link.set(event.currentTarget.value)
+            props.form.joinForm.clearError()
+          }}
         />
-      </Show>
-      <ErrorText form={form} />
+      </JoinForm>
+    </Page>
+  )
+}
+
+/** Where joining a space leads: the space, or the chats when the answer does not name it. */
+const joinedDestination = (spaceId: SpaceID | undefined): Destination =>
+  spaceId !== undefined ? { kind: "space", spaceId, page: "members" } : { kind: "allChats" }
+
+/** Join Space with its error; `children` (the link's field) comes first on Create a Space. */
+function JoinForm(props: { form: ActionForm; onSubmit: () => void; children?: JSX.Element }) {
+  const busy = () => props.form.busy.get()
+  // Resolved once: tested and then placed.
+  const fields = children(() => props.children)
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        props.onSubmit()
+      }}
+      {...sx(styles.form, !!fields() && styles.secondaryForm)}
+    >
+      {fields()}
+      <ErrorText form={props.form} />
       <div {...stylex.attrs(styles.actions)}>
-        <Button type="submit" variant={props.token ? "primary" : "secondary"} disabled={busy()}>
+        <Button type="submit" variant={fields() ? "secondary" : "primary"} disabled={busy()}>
           {busy() ? "Joining…" : "Join Space"}
         </Button>
       </div>
@@ -236,9 +270,15 @@ function JoinSpaceForm(props: Common & { token?: string }) {
 // Invitation (`/invite/<token>`)
 
 export function InvitePane(props: Common & { token: string }) {
+  const form = createModel(() => new ActionForm(props.session))
+  const join = async () => {
+    const { workspace } = props.session
+    const outcome = await form.run({ kind: "joinSpaceByInvite", token: props.token }, "join the space")
+    if (outcome) workspace.replace(joinedDestination(outcome.created?.spaceId))
+  }
   return (
     <Page title="You're invited" description="Join the space to see its threads and chat with its members.">
-      <JoinSpaceForm session={props.session} token={props.token} />
+      <JoinForm form={form} onSubmit={() => void join()} />
     </Page>
   )
 }
@@ -324,7 +364,7 @@ function MemberMenu(props: {
         aria-haspopup="menu"
         onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect()
-          menu().openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0, returnFocus: event.currentTarget })
+          menu().openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
         }}
       />
       <LazyMenuContent menu={menu()} />
@@ -462,7 +502,7 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
                       onClick={() => props.session.workspace.open({ kind: "user", userId: member().userId })}
                       {...stylex.attrs(styles.memberRow)}
                     >
-                      <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} size="small" />
+                      <Avatar name={name()} seed={user() ? userAvatarSeed(user()!) : member().userId} src={user()?.photoUrl} transparent={user()?.photoTransparent} size="small" />
                       <span dir="auto" {...stylex.attrs(styles.memberName)}>
                         {name()}
                       </span>
@@ -552,7 +592,8 @@ export function SpacePane(props: Common & { spaceId: SpaceID }) {
 // ---------------------------------------------------------------------------
 // A person's profile
 
-export function UserPane(props: Common & { userId: UserID }) {
+export function UserPane(props: Common & { userId: UserID; onChatOpened?: () => void }) {
+  const presence = createPresence()
   // The pane area makes a new pane per user.
   const profile = createModel(() => new UserProfile(props.session, props.userId))
   const form = createModel(() => new ActionForm(props.session))
@@ -565,13 +606,16 @@ export function UserPane(props: Common & { userId: UserID }) {
   const message = async () => {
     const outcome = await form.run({ kind: "openDirectChat", userId: props.userId }, "open the chat")
     const chatId = outcome?.created?.chatId
-    if (chatId !== undefined) props.session.workspace.replace({ kind: "chat", chatId })
+    if (chatId === undefined || !presence.here) return
+    const { onChatOpened } = props
+    props.session.workspace.replace({ kind: "chat", chatId })
+    onChatOpened?.()
   }
   return (
     <Page title="">
       <div {...stylex.attrs(styles.profile)}>
         <Show when={user()}>
-          {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} size="large" label={`${name()}'s photo`} />}
+          {(user) => <Avatar name={name()} seed={userAvatarSeed(user())} src={user().photoUrl} transparent={user().photoTransparent} size="large" label={`${name()}'s photo`} />}
         </Show>
         <h1 dir="auto" {...stylex.attrs(styles.title)}>
           {name()}
@@ -931,6 +975,7 @@ function GroupsSection(props: Common & { spaceId: SpaceID; members: readonly Spa
                             name={name()}
                             seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
                             src={entry().user?.photoUrl}
+                            transparent={entry().user?.photoTransparent}
                             size="small"
                           />
                           <span dir="auto" {...stylex.attrs(styles.memberName)}>
@@ -1060,6 +1105,7 @@ function PrivateMembersForm(props: { model: ThreadPlacement; spaceId: SpaceID; m
                     name={name()}
                     seed={entry().user ? userAvatarSeed(entry().user!) : entry().member.userId}
                     src={entry().user?.photoUrl}
+                    transparent={entry().user?.photoTransparent}
                     size="small"
                   />
                   <span dir="auto" {...stylex.attrs(styles.memberName)}>
@@ -1265,7 +1311,7 @@ export function BotsSection(props: Common) {
 function BotAvatar(props: { session: AccountSession; userId: UserID; name: string }) {
   // Bot rows are keyed by user ID, so the bot is fixed for this avatar's life.
   const user = createModel(() => new SubscribedUser(props.session, props.userId))
-  return <Avatar name={props.name} seed={props.userId} src={user.row.get()?.photoUrl} size="small" />
+  return <Avatar name={props.name} seed={props.userId} src={user.row.get()?.photoUrl} transparent={user.row.get()?.photoTransparent} size="small" />
 }
 
 /** One user's row, kept on the page while a view shows it. */

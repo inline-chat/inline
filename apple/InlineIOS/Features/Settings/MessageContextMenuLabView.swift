@@ -80,7 +80,7 @@ final class MessageContextMenuLabController: UIViewController, UIContextMenuInte
     statusLabel.font = .preferredFont(forTextStyle: .footnote)
     statusLabel.textColor = .secondaryLabel
     statusLabel.textAlignment = .center
-    statusLabel.text = "Hold a message"
+    statusLabel.text = String(localized: "Hold a message")
     view.addSubview(statusLabel)
 
     // Off screen; it only brings the keyboard up so the menu's layout above it can be checked.
@@ -314,11 +314,11 @@ final class MessageContextMenuLabController: UIViewController, UIContextMenuInte
     if message.message.out == true { basic.append(action("Edit", "bubble.and.pencil")) }
     basic.append(action("Pin", "pin"))
     let integrations = UIMenu(
-      title: "Actions",
+      title: String(localized: "Actions"),
       image: UIImage(systemName: "ellipsis.circle"),
       children: [action("Will Do", "checkmark.circle"), action("Create Linear Issue", "plus.square.dashed")]
     )
-    let attribution = UIAction(title: "Ack by Ava and Sam", image: UIImage(systemName: "person.2"), attributes: .disabled) { _ in }
+    let attribution = UIAction(title: String(localized: "Ack by Ava and Sam"), image: UIImage(systemName: "person.2"), attributes: .disabled) { _ in }
     return UIMenu(children: [
       UIMenu(options: .displayInline, children: basic),
       integrations,
@@ -387,11 +387,11 @@ final class MessageContextMenuLabController: UIViewController, UIContextMenuInte
   // MARK: - Knobs
 
   private func updateItems() {
-    systemItem.title = usesSystemMenu ? "System" : "Custom"
+    systemItem.title = usesSystemMenu ? String(localized: "System") : String(localized: "Custom")
     styleItem.title = configuration.style.platter == .glass ? "Glass" : "Material"
-    previewItem.title = usesLivePreview ? "Live" : "Bitmap"
-    reactionsItem.title = showsReactions ? "Reactions" : "No Reactions"
-    speedItem.title = isSlow ? "Slow" : "Normal"
+    previewItem.title = usesLivePreview ? String(localized: "Live") : String(localized: "Bitmap")
+    reactionsItem.title = showsReactions ? String(localized: "Reactions") : String(localized: "No Reactions")
+    speedItem.title = isSlow ? String(localized: "Slow") : String(localized: "Normal")
   }
 
   @objc private func toggleSystemMenu() {

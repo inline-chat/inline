@@ -60,16 +60,6 @@ export const DeleteAttachmentResult = Schema.Struct({
 }).annotate({ identifier: "DeleteAttachmentResult" })
 export type DeleteAttachmentResult = typeof DeleteAttachmentResult.Type
 
-export const DisconnectIntegrationInput = Schema.Struct({
-  spaceId: SpaceId,
-  provider: Schema.Literals(["notion", "linear"]),
-}).annotate({ identifier: "DisconnectIntegrationInput" })
-export type DisconnectIntegrationInput = typeof DisconnectIntegrationInput.Type
-export const DisconnectIntegrationResult = Schema.Struct({
-  ok: Schema.Boolean,
-}).annotate({ identifier: "DisconnectIntegrationResult" })
-export type DisconnectIntegrationResult = typeof DisconnectIntegrationResult.Type
-
 export const GetIntegrationsInput = Schema.Struct({
   userId: V1InputId,
   spaceId: Schema.optionalKey(V1InputId),
@@ -127,5 +117,3 @@ export const SaveNotionDatabaseIdInput = Schema.Struct({
   databaseId: NotionDatabaseId,
 }).annotate({ identifier: "SaveNotionDatabaseIdInput" })
 export type SaveNotionDatabaseIdInput = typeof SaveNotionDatabaseIdInput.Type
-
-export const V1ProviderEmptyResult = Schema.Undefined

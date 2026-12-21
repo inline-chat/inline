@@ -294,9 +294,13 @@ final class ChatInfoFilesController {
     observeProgress(id)
   }
 
-  /// A click previews a local file, plays local audio, downloads a remote one, and cancels
-  /// a download in progress.
+  /// A click plays audio, downloaded or not. Any other file it previews, downloads when it is
+  /// remote, and cancels while it downloads.
   func activate(_ item: DocumentMessage) {
+    if isPlayableAudio(item) {
+      toggleAudio(item)
+      return
+    }
     let id = item.document.id
     if transfers[id] != nil {
       cancelDownload(item)
@@ -314,11 +318,7 @@ final class ChatInfoFilesController {
         download(item)
         return
       }
-      if isPlayableAudio(item) {
-        toggleAudio(item, url: url)
-      } else {
-        preview(item, url: url)
-      }
+      preview(item, url: url)
     }
   }
 
@@ -347,7 +347,7 @@ final class ChatInfoFilesController {
           case let .failure(error):
             if !FileDownloader.isCancellation(error) {
               Log.shared.error("Failed to download file from chat info", error: error)
-              ToastCenter.shared.showError("Couldn’t download this file")
+              ToastCenter.shared.showError(String(localized: "Couldn’t download this file"))
             }
         }
       }
@@ -355,6 +355,11 @@ final class ChatInfoFilesController {
   }
 
   func cancelDownload(_ item: DocumentMessage) {
+    // The player would report its missing bytes as a failure.
+    let player = SharedAudioPlayer.shared
+    if player.isCurrentAudioDocument(item.document, in: item.message), AudioPlaybackCenter.shared.isStreaming {
+      player.stop()
+    }
     FileDownloader.shared.cancelDocumentDownload(documentId: item.document.id)
     finishTransfer(item.document.id)
   }
@@ -384,7 +389,7 @@ final class ChatInfoFilesController {
   private func withLocalFile(_ item: DocumentMessage, _ body: @escaping @MainActor (URL) -> Void) {
     Task { @MainActor in
       guard let url = try? await ChatInfoResourceFiles.ensureDocument(item.document, message: item.message) else {
-        ToastCenter.shared.showError("Couldn’t open this file")
+        ToastCenter.shared.showError(String(localized: "Couldn’t open this file"))
         return
       }
       body(url)
@@ -395,10 +400,16 @@ final class ChatInfoFilesController {
     guard subscriptions[id] == nil else { return }
     subscriptions[id] = FileDownloader.shared.documentProgressPublisher(documentId: id)
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] progress in
+      .sink { [weak self] _ in
+        // A download that only the player was waiting on stops with it and reports no failure.
+        MainActor.assumeIsolated { self?.finishTransfer(id) }
+      } receiveValue: { [weak self] progress in
         MainActor.assumeIsolated {
           guard let self, self.transfers[id] != nil else { return }
           if progress.error != nil || progress.isComplete {
+            if progress.isComplete, self.downloaded[id] == nil {
+              self.downloaded[id] = SharedAudioPlayer.shared.savedFile(forDocument: id)
+            }
             self.finishTransfer(id)
           } else {
             self.transfers[id] = progress.progress
@@ -413,16 +424,27 @@ final class ChatInfoFilesController {
     subscriptions[id] = nil
   }
 
-  private func toggleAudio(_ item: DocumentMessage, url: URL) {
+  private func toggleAudio(_ item: DocumentMessage) {
     do {
       try SharedAudioPlayer.shared.toggleAudioDocumentPlayback(
         for: item.message,
         document: item.document,
-        fileURLOverride: url
+        fileURLOverride: localURL(item)
       )
+      // Audio that plays while it downloads: follow that download without joining it, so it
+      // still stops when the audio is closed.
+      let id = item.document.id
+      if localURL(item) == nil, transfers[id] == nil, AudioPlaybackCenter.shared.isStreaming,
+         FileDownloader.shared.isDocumentDownloadActive(documentId: id)
+      {
+        transfers[id] = 0
+        observeProgress(id)
+      }
+    } catch AudioPlaybackError.missingLocalFile {
+      download(item)
     } catch {
       Log.shared.error("Failed to play audio file from chat info", error: error)
-      ToastCenter.shared.showError("Couldn’t play this file")
+      ToastCenter.shared.showError(String(localized: "Couldn’t play this file"))
     }
   }
 
@@ -457,7 +479,7 @@ private struct ChatInfoFileRow: View {
     let isLocal = controller.localURL(item) != nil
 
     HStack(spacing: 12) {
-      icon(isLocal: isLocal)
+      icon
       VStack(alignment: .leading, spacing: 2) {
         Text(item.displayFileName)
           .font(.system(size: 13, weight: .medium))
@@ -487,11 +509,10 @@ private struct ChatInfoFileRow: View {
     .accessibilityAction(named: Text("Show in Chat")) { controller.onShowInChat(item.message) }
   }
 
-  @ViewBuilder
-  private func icon(isLocal: Bool) -> some View {
+  private var icon: some View {
     let thumbnail = item.document.thumbnail?.hasDisplayablePreview == true
       ? ChatInfoThumbnailSource(item.document.thumbnail, side: Self.iconSide) : nil
-    ZStack {
+    return ZStack {
       if let thumbnail {
         ChatInfoResourceThumbnail(
           source: thumbnail,
@@ -505,7 +526,7 @@ private struct ChatInfoFileRow: View {
           .interpolation(.high)
           .aspectRatio(contentMode: .fit)
       }
-      if isLocal, controller.isPlayableAudio(item) {
+      if controller.isPlayableAudio(item) {
         ChatInfoAudioDocumentBadge(item: item)
       }
     }
@@ -518,7 +539,7 @@ private struct ChatInfoFileRow: View {
       ProgressView(value: max(progress, 0.02))
         .progressViewStyle(.circular)
         .controlSize(.small)
-        .help(String(localized: "Cancel Download"))
+        .help(controller.isPlayableAudio(item) ? item.displayFileName : String(localized: "Cancel Download"))
     } else if !isLocal {
       Image(systemName: "arrow.down.circle")
         .font(.system(size: 15))
@@ -530,7 +551,7 @@ private struct ChatInfoFileRow: View {
   private func subtitle(progress: Double?) -> String {
     let size = item.document.document.size
     if let progress, let size, size > 0 {
-      let received = ChatInfoResourceFormat.fileSize(Int(Double(size) * progress)) ?? "0 KB"
+      let received = ChatInfoResourceFormat.fileSize(Int(Double(size) * progress)) ?? String(localized: "0 KB")
       let total = ChatInfoResourceFormat.fileSize(size) ?? ""
       return String(localized: "\(received) of \(total)")
     }
@@ -561,7 +582,7 @@ private struct ChatInfoFileRow: View {
   }
 }
 
-/// Play or pause over a local audio file's icon. Reads only the playing item and state, so
+/// Play or pause over an audio file's icon. Reads only the playing item and state, so
 /// playback progress doesn't redraw the list.
 private struct ChatInfoAudioDocumentBadge: View {
   let item: DocumentMessage

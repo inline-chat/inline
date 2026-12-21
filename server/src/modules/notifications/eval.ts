@@ -1,6 +1,5 @@
 import { MessageEntity_Type, type MessageEntities } from "@inline-chat/protocol/core"
 import type { ProcessedMessage } from "@in/server/db/models/messages"
-import { getCachedUserName, UserNamesCache } from "@in/server/modules/cache/userNames"
 
 export type NotificationEvalResult = {
   notifyUserIds: number[]
@@ -22,15 +21,6 @@ ${m.photoId ? "[photo attachment]" : ""} ${m.videoId ? "[video attachment]" : ""
   } ${m.voiceId ? "[voice attachment]" : ""} ${m.text ? m.text : "[empty caption]"}
   ${m.entities ? formatEntities(m.entities) : ""}
   </message>`
-}
-
-/** Useful for concise conversation history display */
-export const formatMessageSimple = async (m: ProcessedMessage): Promise<string> => {
-  let sender = await getCachedUserName(m.fromId)
-  let senderDisplayName = sender ? UserNamesCache.getDisplayName(sender) : `User ${m.fromId}`
-  let willTruncate = m.text && m.text.length > 200
-  let textContent = m.text ? (willTruncate ? m.text.slice(0, 200) + "..." : m.text) : "[empty caption]"
-  return `[messageId: ${m.messageId}] ${senderDisplayName} (${relativeTimeFromNow(m.date)}): ${textContent}`
 }
 
 export const formatEntities = (entities: MessageEntities): string => {

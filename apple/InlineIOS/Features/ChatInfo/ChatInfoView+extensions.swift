@@ -265,7 +265,7 @@ extension ChatInfoView {
         }
         .buttonStyle(.plain)
         .disabled(!canEditChatInfo)
-        .accessibilityLabel(canEditChatInfo ? "Edit thread" : chatTitle)
+        .accessibilityLabel(canEditChatInfo ? String(localized: "Edit thread") : chatTitle)
         .padding(.bottom, 4)
 
         Text(chatTitle)

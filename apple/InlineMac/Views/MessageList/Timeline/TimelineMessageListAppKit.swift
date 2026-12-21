@@ -454,7 +454,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard let navigator = activityNavigator else { return }
     Task { @MainActor [weak self] in
       guard let messageId = await navigator.nextReactionMessageId(), let self, !isDisposed else { return }
-      focus(ScrollToMessageRequest(messageId: messageId, reason: .mention))
+      focus(ScrollToMessageRequest(messageId: messageId, reason: .reaction))
     }
   }
 
@@ -935,12 +935,22 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       guard case .message = id, let (_, message, _, plan) = messagePlan(id, column: column) else { continue }
       let hasCaption = message.message.text?.isEmpty == false
       if let photoInfo = message.photoInfo {
-        prewarmPhotoDisplay(photoInfo, cacheKey: nil, targetSize: plan.photo?.size, hasCaption: hasCaption, scale: scale)
+        // As NewPhotoView loads it: fitted when a caption widened its frame.
+        let targetSize = MessageSizeCalculator.mediaContentSize(
+          naturalSize: MessageSizeCalculator.naturalPhotoSize(message), frameSize: plan.photo?.size
+        )
+        prewarmPhotoDisplay(photoInfo, cacheKey: nil, targetSize: targetSize, hasCaption: hasCaption, scale: scale)
       }
       if let videoInfo = message.videoInfo, let thumbnail = videoInfo.thumbnail {
         let videoId = videoInfo.video.id ?? thumbnail.id
         prewarmPhotoDisplay(
-          thumbnail, cacheKey: "video-thumb-\(videoId)", targetSize: plan.video?.size, hasCaption: hasCaption, scale: scale
+          thumbnail,
+          cacheKey: "video-thumb-\(videoId)",
+          targetSize: MessageSizeCalculator.mediaContentSize(
+            naturalSize: MessageSizeCalculator.naturalVideoSize(message), frameSize: plan.video?.size
+          ),
+          hasCaption: hasCaption,
+          scale: scale
         )
       }
     }
@@ -968,29 +978,12 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   // MARK: - Translation
 
-  private lazy var translationViewModel = TranslationViewModel(peerId: peerId)
-  private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
-  private var translationSettingCancellable: AnyCancellable?
-
-  private func observeTranslationSetting() {
-    translationSettingCancellable = AppSettings.shared.$translationUIEnabled
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] enabled in
-        guard let self, !enabled else { return }
-        // Stop pending work and forget what was analysed, so turning it back on works.
-        deferredTranslationTask?.cancel()
-        deferredTranslationTask = nil
-        hasAnalyzedInitialMessages = false
-        hasDeferredInitialTranslation = false
-      }
-  }
 
   /// Messages shown or changed are offered for translation, as the table list does; new ones are also analysed for
-  /// the chat's language once.
+  /// the chat's language.
   private func handleTranslationForUpdate(_ update: MessagesProgressiveViewModel.MessagesChangeSet) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     switch update {
       case .reload: scheduleTranslationWork(messages: messages, analyzeForDetection: true)
       case let .added(added, _): scheduleTranslationWork(messages: added, analyzeForDetection: true)
@@ -1000,27 +993,31 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   }
 
   private func scheduleTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     let messages = messages.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
-    deferredTranslationTask?.cancel()
+    // Queued after the previous batch, never instead of it: a message arriving during the
+    // opening delay must not drop the messages the chat opened with.
+    let previous = deferredTranslationTask
     deferredTranslationTask = Task(priority: .userInitiated) { [weak self] in
+      // Cancelling the newest batch (chat closed, list torn down) cancels the whole queue.
+      await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
+      guard !Task.isCancelled else { return }
       await self?.performTranslationWork(messages: messages, analyzeForDetection: analyzeForDetection)
     }
   }
 
   private func performTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) async {
-    guard AppSettings.shared.translationUIEnabled else { return }
     // The first batch waits out the opening frames; translation is safe to delay.
     if !hasDeferredInitialTranslation {
       hasDeferredInitialTranslation = true
       try? await Task.sleep(nanoseconds: 250_000_000)
       if Task.isCancelled { return }
     }
-    translationViewModel.messagesDisplayed(messages: messages)
-    guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
+    TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
+    // New messages are assessed with the ones before them, so a chat that turns foreign while
+    // open gets its button without reopening.
+    guard analyzeForDetection else { return }
     await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: messages)
-    hasAnalyzedInitialMessages = true
   }
 
   // MARK: - Status notice
@@ -1105,6 +1102,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     list.onLayout = { [weak self] _ in
       // Widgets mount into rows that show once the list rests (it has no NSScrollView to tell them).
       MessageWidgetHost.shared.listLaidOut()
+      InlineVideoPlayback.shared.setNeedsUpdate()
       self?.updateUnreadIfNeeded()
       self?.reportPlace()
       self?.updateScrollToBottomButton()
@@ -1113,6 +1111,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     }
     list.onScrollEnded = { [weak self] in
       MessageWidgetHost.shared.listScrollEnded()
+      InlineVideoPlayback.shared.setNeedsUpdate()
       self?.updateCellScrollState(.idle)
       self?.updateUnreadIfNeeded()
       self?.saveReadingPlace()
@@ -1189,7 +1188,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       self?.apply(update)
       self?.handleTranslationForUpdate(update)
     }
-    observeTranslationSetting()
     observeChatEvents()
     // Whether the space's Notion integration can see this chat (the message menu's "Create Notion task").
     integrationCheckTask = Task { [weak self, peerId = self.peerId, spaceId = chat.spaceId] in
@@ -1354,7 +1352,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         }
         let towards = direction(to: messageId)
         guard outcome != .empty, chatRows.loadLocalWindowAroundMessage(messageId: messageId, publish: false) else {
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         _ = chatRows.syncFromViewModelAfterManualMutation()
@@ -1368,7 +1366,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
             rows: chatRows.rows, coverage: coverage(), scroll: fallback.map { .to($0, .center) } ?? .latest,
             timing: .standard, arrives: false, towards: towards
           ))
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         chatRows.setHistoryAnchor(shown)
@@ -1381,7 +1379,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           highlightWhenLanded(request, revision: revision, delay: opening ? 0.45 : 0.4)
         } else if !(shown < messageId && shown == chatRows.highestPositiveMessageId) {
           // Landing on the newest message below the target is the ordinary latest view, not a detour to announce.
-          ToastCenter.shared.showInfo("Message unavailable. Showing nearby history.")
+          ToastCenter.shared.showInfo(String(localized: "Message unavailable. Showing nearby history."))
         }
       } catch is CancellationError {
         return
@@ -1389,7 +1387,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
         guard let self, !Task.isCancelled, !isDisposed, jumpRevision == revision else { return }
         jumpTask = nil
         log.error("Failed to load history for message focus", error: error)
-        ToastCenter.shared.showError("Could not load that message")
+        ToastCenter.shared.showError(String(localized: "Could not load that message"))
       }
     }
   }
@@ -1469,6 +1467,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       }
     }
     cell.highlight(quote: request.quote, flashesRow: flashesRow, messageId: request.messageId)
+    if request.reason == .reaction { cell.sparkNewestReaction() }
   }
 
   // MARK: - Uncached unread line
@@ -1594,10 +1593,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   /// Places the rows in the first layout that gives the list a size, window or not (a chat switch can lay the new
   /// view out before it joins the window: waiting for the window cost the first frame). Without a window the
-  /// toolbar's height is the standard one; the next pass corrects the insets, keeping the reading row.
+  /// toolbar's height is unknown (0); the first pass in a window corrects the insets and lands the opening place
+  /// again, so the unread line or saved place sits below the toolbar instead of under it.
   private func rootDidLayout() {
     noteWidthChange()
+    var landing: TimelineScroll<RowID>?
     if let window = view.window {
+      landing = landingBeforeChrome
+      landingBeforeChrome = nil
       let chrome = window.frame.height - window.contentLayoutRect.height
       if abs(chrome - toolbarHeight) > 0.5 || !hasMeasuredChrome {
         hasMeasuredChrome = true
@@ -1614,12 +1617,17 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       guard list.bounds.width > 0, list.bounds.height > 0 else { return }
       hasPlacedInitialRows = true
       placeInitialRows()
+    } else if let landing {
+      // Nothing was shown or scrolled yet: the reading row keeping its pixel place would leave it under the toolbar.
+      list.apply(TimelineTransaction(scroll: landing, topInset: topInset, bottomInset: bottomInset))
     } else {
       list.setInsets(top: topInset, bottom: bottomInset)
     }
   }
 
   private var hasMeasuredChrome = false
+  /// The first frame's scroll when it was placed outside a window, landed again once the toolbar is measured.
+  private var landingBeforeChrome: TimelineScroll<RowID>?
 
   private var topInset: CGFloat {
     toolbarHeight + additionalTopContentInset + topOverlayHeight + visiblePinnedHeaderHeight
@@ -1648,6 +1656,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       scroll = .to(ids[unread], .top(8))
     }
     if let anchor { chatRows.setHistoryAnchor(anchor) }
+    if view.window == nil, scroll != .latest { landingBeforeChrome = scroll }
     list.apply(TimelineTransaction(
       rows: ids, coverage: coverage(), scroll: scroll, topInset: topInset, bottomInset: bottomInset
     ))
@@ -1885,6 +1894,15 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       if animated { Self.fadeOut(ghost) } else { ghost.superview?.removeFromSuperview() }
     }
     pending.land()
+    // The list held its inset for the arrival while the composer's height changed (an Agent thread's agent row
+    // showing while a mention's participant add holds the message back). `land` found that height already taken
+    // (`composeInset`) and changed nothing, so the hold would stay and the newest rows stay under the composer. One
+    // whose height `land` did change is followed frame by frame (`composerFollowEnd`) and ends on its own.
+    if composeInsetShown != nil, composerFollowEnd == nil, hasPlacedInitialRows, !isDisposed {
+      composeInsetShown = nil
+      let moves = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      list.setInsets(bottom: bottomInset, timing: moves ? .standard : .none)
+    }
   }
 
   /// The arrival start for an update adding the message just sent, if this is it. The composer lands its height
@@ -2284,6 +2302,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
             : try await MessageHistoryRepairCoordinator.shared.loadNewer(peer: peerId, afterID: boundary)
           if outcome == .empty {
             blocks = true
+            // The page proved nothing lies past this edge, in the database only. Read the window's coverage again,
+            // or a list showing the newest message never learns it is at the live end (chat syncs mark every
+            // chat's history unknown): arrivals and growing rows would not keep it at the bottom, and leaving it
+            // there would save a reading place a little above the bottom.
+            _ = await chatRows.loadBatchAsync(at: direction, publish: false, allowUnavailableLocal: true)
+            guard !Task.isCancelled, !isDisposed else { return }
+            _ = chatRows.syncFromViewModelAfterManualMutation()
+            list.apply(TimelineTransaction(rows: chatRows.rows, coverage: coverage(), arrives: false))
             return
           }
         } catch is CancellationError {
@@ -2947,7 +2973,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           translated: inputProps.translated,
           interactionMode: inputProps.interactionMode,
           replyThreadTitle: inputProps.replyThreadTitle,
-          usesAvatarOverlay: usesStickyAvatars,
+          // A thread's anchor is outside the list's own messages, so it has no sticky avatar.
+          usesAvatarOverlay: usesStickyAvatars && inputProps.interactionMode != .threadAnchor,
           album: inputProps.album,
           layout: shown.layout
         )
@@ -3206,7 +3233,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
 
   /// Where a group's span begins in its first row: below the group gap and the sender's name.
   private func stickyAvatarSpanTop(_ id: RowID) -> CGFloat {
-    Theme.messageGroupSpacing + Theme.messageOuterVerticalPadding + Theme.messageNameLabelHeight
+    Theme.messageGroupSpacing + Theme.messageBubbleOuterTopPadding + Theme.messageNameLabelHeight
   }
 
   /// A click on a day pill: to the day's start, with its day row at the top. The day's first message is found first
@@ -3515,7 +3542,6 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     unreadFetchTask = nil
     unreadFetchConnection = nil
     statusNoticeCancellable = nil
-    translationSettingCancellable = nil
     integrationCheckTask?.cancel()
     integrationCheckTask = nil
     activityNavigator?.stop()
@@ -3800,7 +3826,10 @@ final class TimelineDatePill: NSView {
   private var dayStart: Date?
   nonisolated override var isFlipped: Bool { true }
 
-  override init(frame frameRect: NSRect) {
+  /// In the list only the title shows, as Telegram's on a plain chat (its capsule is the chat's own white): a capsule
+  /// on every day read as noise (Mo, 2026-12-11). The floating one keeps its capsule to read over messages, and the
+  /// list shows it only while it moves.
+  init(floating: Bool) {
     style = Self.style
     if style == .glass, #available(macOS 26.0, *) {
       let glass = NSGlassEffectView()
@@ -3821,14 +3850,13 @@ final class TimelineDatePill: NSView {
       background.wantsLayer = true
       background.layer?.cornerRadius = Self.height / 2
       background.layer?.cornerCurve = .continuous
-      background.layer?.borderWidth = 0.5
-      background.layer?.shadowOffset = CGSize(width: 0, height: -0.5)
-      background.layer?.shadowRadius = 1.5
     }
-    super.init(frame: frameRect)
+    super.init(frame: .zero)
     wantsLayer = true
+    // Laid out all the same: its frame is where a click on the title lands.
+    background.isHidden = !floating
     label.font = .systemFont(ofSize: Self.fontSize, weight: .medium)
-    label.textColor = .secondaryLabelColor
+    label.textColor = Self.titleColor
     label.alignment = .center
     label.lineBreakMode = .byTruncatingTail
     addSubview(background)
@@ -3865,15 +3893,19 @@ final class TimelineDatePill: NSView {
     updateColors()
   }
 
-  /// Plain: a soft gray capsule, nearly opaque so text under a floating one doesn't show through, a hairline edge and
-  /// the faintest shadow: it reads on a white chat and over bubbles without the glass's weight.
+  /// Telegram's day theme on a plain chat: #8D8E93 in light, the secondary label in dark.
+  private static let titleColor = NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+      ? .secondaryLabelColor : NSColor(srgbRed: 0x8D / 255, green: 0x8E / 255, blue: 0x93 / 255, alpha: 1)
+  }
+
+  /// Plain: Telegram's on a plain chat, the chat's own color at 80% with no edge or shadow (Mo, 2026-12-11: "the least
+  /// attention grabbing"). On the chat it can't be seen; floating, it veils the messages under the title.
   private func updateColors() {
     guard style == .plain, let layer = background.layer else { return }
-    let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    layer.backgroundColor = (dark ? NSColor(white: 0.2, alpha: 0.97) : NSColor(white: 0.945, alpha: 0.98)).cgColor
-    layer.borderColor = (dark ? NSColor(white: 1, alpha: 0.07) : NSColor(white: 0, alpha: 0.05)).cgColor
-    layer.shadowColor = NSColor.black.cgColor
-    layer.shadowOpacity = dark ? 0 : 0.05
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer.backgroundColor = Theme.windowContentBackgroundColor.withAlphaComponent(0.8).cgColor
+    }
   }
 
   override func layout() {
@@ -3883,12 +3915,7 @@ final class TimelineDatePill: NSView {
     let text = ceil((label.stringValue as NSString).size(withAttributes: [.font: font]).width)
     let width = min(bounds.width, text + 2 * Self.horizontalInset)
     let frame = NSRect(x: floor((bounds.width - width) / 2), y: 0, width: width, height: Self.height)
-    if background.frame != frame {
-      background.frame = frame
-      background.layer?.shadowPath = CGPath(
-        roundedRect: background.bounds, cornerWidth: Self.height / 2, cornerHeight: Self.height / 2, transform: nil
-      )
-    }
+    if background.frame != frame { background.frame = frame }
     // The label's cell draws its text 4 pt inside its frame on each side (cellSize 82.6 pt for a 74.6 pt title): sized
     // by its cell and centred on the capsule.
     let cell = label.cell?.cellSize ?? label.intrinsicContentSize
@@ -3905,7 +3932,7 @@ final class TimelineDatePill: NSView {
 final class TimelineDayRowView: NSView {
   static let height: CGFloat = 34
   static let pillTop: CGFloat = 7
-  private let pill = TimelineDatePill()
+  private let pill = TimelineDatePill(floating: false)
   private var dayStart: Date?
   /// A click on the pill: the list scrolls to the day's start.
   var onClick: ((Date) -> Void)?
@@ -3953,8 +3980,10 @@ final class TimelineDayRowView: NSView {
 
 /// The floating day title: the day row's pill, carried on under the toolbar. A click on it scrolls to the day's start.
 final class TimelineFloatingDateView: NSView {
-  private let pill = TimelineDatePill()
+  private let pill = TimelineDatePill(floating: true)
   private var dayStart: Date?
+  /// Where the pill was when the mouse went down on it, in the window: it can fade or move before the mouse is let go.
+  private var pressedFrame: NSRect?
   var onClick: ((Date) -> Void)?
   nonisolated override var isFlipped: Bool { true }
 
@@ -3971,15 +4000,24 @@ final class TimelineFloatingDateView: NSView {
   /// what is presented decides).
   override func hitTest(_ point: NSPoint) -> NSView? {
     guard let superview, let layer, (layer.presentation() ?? layer).opacity > 0.5 else { return nil }
-    let presented = (layer.presentation() ?? layer).frame
-    let local = NSPoint(x: point.x - presented.minX, y: point.y - presented.minY)
-    return pill.convert(pill.capsuleFrame, to: self).contains(local) && superview.bounds.contains(point) ? self : nil
+    return presentedPillFrame(in: layer).contains(point) && superview.bounds.contains(point) ? self : nil
   }
 
-  override func mouseDown(with event: NSEvent) {}
+  /// The pill as it shows now, in the superview's coordinates.
+  private func presentedPillFrame(in layer: CALayer) -> NSRect {
+    let presented = (layer.presentation() ?? layer).frame
+    return pill.convert(pill.capsuleFrame, to: self).offsetBy(dx: presented.minX, dy: presented.minY)
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard let superview, let layer else { return }
+    pressedFrame = superview.convert(presentedPillFrame(in: layer), to: nil)
+  }
 
   override func mouseUp(with event: NSEvent) {
-    if let dayStart { onClick?(dayStart) }
+    defer { pressedFrame = nil }
+    guard let dayStart, pressedFrame?.contains(event.locationInWindow) == true else { return }
+    onClick?(dayStart)
   }
 
   func configure(dayStart: Date) {
@@ -4023,3 +4061,14 @@ enum TimelineGestureLog {
   }
 }
 #endif
+
+extension TimelineListView: InlineVideoViewport {
+  func inlineVideoVisibility(of view: NSView) -> InlineVideoVisibility? {
+    guard let picture = presentedFrame(of: view) else { return nil }
+    var viewport = bounds
+    // Flipped: the toolbar's inset is at the small y.
+    viewport.origin.y += topInset
+    viewport.size.height = max(0, viewport.height - topInset - bottomInset)
+    return InlineVideoVisibility(picture: picture, viewport: viewport)
+  }
+}

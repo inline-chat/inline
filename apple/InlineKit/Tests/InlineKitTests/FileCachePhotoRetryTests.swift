@@ -147,7 +147,7 @@ struct FileCachePhotoRetryTests {
     let loader = Loader(responses: [:])
     let native = NativePhotoProbe(result: .data(Data([0xFF, 0xD8, 0xFF, 0xE0])))
     let cache = FileCache(database: database, linkRefresher: MediaLinkRefresher { _, _ in },
-      photoDataLoader: { try await loader.load($0) }, nativePhotoLoader: { try await native.load($0, $1, $2) })
+      photoDataLoader: { try await loader.load($0) }, nativePhotoLoader: { file, location, destination, _ in try await native.load(file, location, destination) })
     let url = await cache.downloadAndWait(photo: nativePhoto(fileID: "INP_photo", photoID: 7_171),
       reloadMessageOnFinish: sentMessage(photoID: 7_171))
     defer { if let url { try? FileManager.default.removeItem(at: url) } }
@@ -170,7 +170,7 @@ struct FileCachePhotoRetryTests {
       let loader = Loader(responses: [Self.unexpiring: .data])
       let native = NativePhotoProbe(result: failure)
       let cache = FileCache(database: database, linkRefresher: MediaLinkRefresher { _, _ in },
-        photoDataLoader: { try await loader.load($0) }, nativePhotoLoader: { try await native.load($0, $1, $2) })
+        photoDataLoader: { try await loader.load($0) }, nativePhotoLoader: { file, location, destination, _ in try await native.load(file, location, destination) })
       let url = await cache.downloadAndWait(photo: nativePhoto(fileID: "INP_photo", photoID: photoID),
         reloadMessageOnFinish: sentMessage(photoID: photoID))
       defer { if let url { try? FileManager.default.removeItem(at: url) } }
@@ -193,12 +193,56 @@ struct FileCachePhotoRetryTests {
       let loader = Loader(responses: [Self.unexpiring: .data])
       let probe = NativePhotoProbe(result: native)
       let cache = FileCache(database: database, linkRefresher: MediaLinkRefresher { _, _ in },
-        photoDataLoader: { try await loader.load($0) }, nativePhotoLoader: { try await probe.load($0, $1, $2) })
+        photoDataLoader: { try await loader.load($0) }, nativePhotoLoader: { file, location, destination, _ in try await probe.load(file, location, destination) })
       let url = await cache.downloadAndWait(photo: nativePhoto(fileID: fileID, photoID: photoID), reloadMessageOnFinish: message)
       defer { if let url { try? FileManager.default.removeItem(at: url) } }
       #expect(url != nil)
       #expect(await loader.requested == [Self.unexpiring])
     }
+  }
+
+  @Test("a cancelled prefetch nobody joined stops its transfer, without trying the CDN")
+  func prefetchCancels() async throws {
+    let database = try nativeDatabase(fileID: "INP_photo", photoID: 7_201)
+    let loader = Loader(responses: [Self.unexpiring: .data])
+    let native = HeldNativePhoto()
+    let cache = FileCache(database: database, linkRefresher: MediaLinkRefresher { _, _ in },
+      photoDataLoader: { try await loader.load($0) },
+      nativePhotoLoader: { _, _, destination, priority in try await native.load(destination, priority) })
+    let photo = nativePhoto(fileID: "INP_photo", photoID: 7_201)
+    let download = Task {
+      await cache.downloadAndWait(photo: photo, reloadMessageOnFinish: sentMessage(photoID: 7_201), priority: .prefetch)
+    }
+    try await native.waitForStart()
+    download.cancel()
+    #expect(await download.value == nil)
+    #expect(await native.priorities == [.prefetch])
+    #expect(await loader.requested.isEmpty)
+  }
+
+  @Test("a visible bubble joining a prefetch raises it, and cancelling the prefetch no longer stops it")
+  func visibleJoinRaisesPrefetch() async throws {
+    let database = try nativeDatabase(fileID: "INP_photo", photoID: 7_202)
+    let loader = Loader(responses: [:])
+    let native = HeldNativePhoto()
+    let raised = RaisedPriorities()
+    let cache = FileCache(database: database, linkRefresher: MediaLinkRefresher { _, _ in },
+      photoDataLoader: { try await loader.load($0) },
+      nativePhotoLoader: { _, _, destination, priority in try await native.load(destination, priority) },
+      nativePhotoRaiser: { location, priority in await raised.append(location.messageID, priority) })
+    let photo = nativePhoto(fileID: "INP_photo", photoID: 7_202)
+    let message = sentMessage(photoID: 7_202)
+    let prefetch = Task { await cache.downloadAndWait(photo: photo, reloadMessageOnFinish: message, priority: .prefetch) }
+    try await native.waitForStart()
+    await cache.download(photo: photo, reloadMessageOnFinish: message)
+    prefetch.cancel()
+    await native.release()
+    let url = await prefetch.value
+    defer { if let url { try? FileManager.default.removeItem(at: url) } }
+    #expect(url != nil)
+    for _ in 0 ..< 100 where await raised.values.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await raised.values.map(\.priority) == [.visible])
+    #expect(await raised.values.map(\.messageID) == [44])
   }
 
   @Test("photo sizes keep the server identity from the wire, and an update without one keeps it")
@@ -342,4 +386,29 @@ private actor NativePhotoProbe {
       return nil
     }
   }
+}
+
+/// A native photo transfer that runs until released, so a test can act while it is in flight.
+private actor HeldNativePhoto {
+  private(set) var priorities: [NativeDownloadPriority] = []
+  private var released = false
+
+  func load(_ destination: URL, _ priority: NativeDownloadPriority) async throws -> URL? {
+    priorities.append(priority)
+    while !released { try await Task.sleep(for: .milliseconds(5)) }
+    try Data([0xFF, 0xD8, 0xFF, 0xE0]).write(to: destination)
+    return destination
+  }
+
+  func waitForStart() async throws {
+    for _ in 0 ..< 400 where priorities.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(!priorities.isEmpty)
+  }
+
+  func release() { released = true }
+}
+
+private actor RaisedPriorities {
+  private(set) var values: [(messageID: Int64, priority: NativeDownloadPriority)] = []
+  func append(_ messageID: Int64, _ priority: NativeDownloadPriority) { values.append((messageID, priority)) }
 }

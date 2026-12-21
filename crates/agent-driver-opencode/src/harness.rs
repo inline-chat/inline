@@ -386,6 +386,10 @@ impl Shared {
             .await
             .ok()
             .map(data)?;
+        // A folder OpenCode is still loading lists no models; don't keep that.
+        if models.as_array().is_none_or(Vec::is_empty) {
+            return Some(models);
+        }
         self.state()
             .models
             .insert(folder.to_path_buf(), (Instant::now(), models.clone()));
@@ -531,9 +535,20 @@ impl HarnessDriver for OpenCodeHarness {
             }
             let connection = shared.connection().await.map_err(driver_error)?;
             let api = connection.link.api();
-            let catalog = crate::catalog::read(&api, Some(&folder))
+            let mut catalog = crate::catalog::read(&api, Some(&folder))
                 .await
                 .map_err(|error| DriverError::Unavailable(error.to_string()))?;
+            // A folder OpenCode is still loading can list no models yet. Its
+            // commands, agents and skills are still good to publish, so keep
+            // them and fill the models from this folder's last listing, if it
+            // had one, rather than wiping the apps' model picker. Not cached,
+            // so the next read asks OpenCode again.
+            if catalog.models.is_empty() {
+                if let Some((_, previous)) = shared.state().catalogs.get(&folder) {
+                    catalog.models = previous.models.clone();
+                }
+                return Ok(catalog);
+            }
             // A folder still loading lists no commands; read it again next time.
             if !catalog.commands.is_empty() {
                 let mut cached = catalog.clone();
@@ -905,13 +920,18 @@ async fn restore(
 async fn log_head(api: &crate::api::Api, path: &str) -> Option<u64> {
     // JavaScript's largest safe integer: past any real sequence.
     const BEYOND: u64 = 9_007_199_254_740_991;
-    let stream = api
-        .sse(
+    // The request itself is bounded too: a pooled socket left half-open
+    // after sleep would otherwise hang session open here.
+    let stream = tokio::time::timeout(
+        Duration::from_secs(5),
+        api.sse(
             path,
             Query::new().with("after", BEYOND).with("follow", false),
-        )
-        .await
-        .ok()?;
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
     let mut stream = Box::pin(stream);
     let reading = async {
         while let Some(Ok(event)) = futures_util::StreamExt::next(&mut stream).await {

@@ -14,6 +14,7 @@ describe("built app release metadata", () => {
       commit: "abc1234",
       feedUrl: "https://updates.invalid/mac/tip/appcast.xml",
       minimumSystemVersion: "15.2",
+      sparklePublicKey: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
     });
   });
 
@@ -24,6 +25,7 @@ describe("built app release metadata", () => {
       InlineCommit: "abc1234",
       SUFeedURL: "https://updates.invalid/appcast.xml",
       LSMinimumSystemVersion: "   ",
+      SUPublicEDKey: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
     };
     expect(() => readBuiltAppMetadata(fixtureApp, (_path, key) => values[key] ?? ""))
       .toThrow("LSMinimumSystemVersion");

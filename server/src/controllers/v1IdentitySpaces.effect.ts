@@ -28,8 +28,6 @@ import {
   CreateSpaceInput,
   CreateSpaceResult,
   DeleteSpaceInput,
-  GetInviteCodesInput,
-  GetInviteCodesResult,
   GetMeInput,
   GetMeResult,
   GetSpaceInput,
@@ -49,8 +47,6 @@ import {
   UpdateProfilePhotoInput,
   UpdateProfilePhotoResult,
   UpdateProfileResult,
-  UpdateStatusInput,
-  UpdateStatusResult,
   V1IdentitySpacesEmptySuccess,
   v1IdentitySpacesApiErrorAt,
   v1IdentitySpacesSuccess,
@@ -78,13 +74,9 @@ const UpdateProfileSuccess = v1IdentitySpacesSuccess(UpdateProfileResult).annota
 const UpdateProfilePhotoSuccess = v1IdentitySpacesSuccess(UpdateProfilePhotoResult).annotate({
   identifier: "UpdateProfilePhotoSuccess",
 })
-const UpdateStatusSuccess = v1IdentitySpacesSuccess(UpdateStatusResult).annotate({ identifier: "UpdateStatusSuccess" })
 const CreateSpaceSuccess = v1IdentitySpacesSuccess(CreateSpaceResult).annotate({ identifier: "CreateSpaceSuccess" })
 const GetSpacesSuccess = v1IdentitySpacesSuccess(GetSpacesResult).annotate({ identifier: "GetSpacesSuccess" })
 const GetSpaceSuccess = v1IdentitySpacesSuccess(GetSpaceResult).annotate({ identifier: "GetSpaceSuccess" })
-const GetInviteCodesSuccess = v1IdentitySpacesSuccess(GetInviteCodesResult).annotate({
-  identifier: "GetInviteCodesSuccess",
-})
 const AddMemberSuccess = v1IdentitySpacesSuccess(AddMemberResult).annotate({ identifier: "AddMemberSuccess" })
 const LeaveSpaceSuccess = v1IdentitySpacesSuccess(LeaveSpaceResult).annotate({ identifier: "LeaveSpaceSuccess" })
 const GetSpaceMembersSuccess = v1IdentitySpacesSuccess(GetSpaceMembersResult).annotate({
@@ -109,8 +101,9 @@ const authenticatedEndpoints = <
   input: Schema.Struct<Fields>,
   success: Success,
 ) => {
+  // Session tokens travel only in the Authorization header; token-in-path GET
+  // variants (`/v1/:token/<method>`) were removed because URL tokens leak into logs.
   const path = `/v1/${method}` as const
-  const tokenPath = `/v1/:token/${method}` as const
   const headerDescription = "Required session token using the Bearer scheme."
 
   return [
@@ -120,12 +113,6 @@ const authenticatedEndpoints = <
       success,
       error: v1Errors,
     }).annotateMerge(requireOpenApiRequestHeader("authorization", headerDescription)),
-    HttpApiEndpoint.get(`get${name}WithToken`, tokenPath, {
-      params: { token: Schema.String },
-      payload: input.fields,
-      success,
-      error: v1Errors,
-    }),
     HttpApiEndpoint.post(`post${name}`, path, {
       headers: AuthorizationHeader,
       payload: legacyPostPayloads(input),
@@ -161,12 +148,6 @@ const UpdateProfilePhotoEndpoints = authenticatedEndpoints(
   UpdateProfilePhotoInput,
   UpdateProfilePhotoSuccess,
 )
-const UpdateStatusEndpoints = authenticatedEndpoints(
-  "UpdateStatus",
-  "updateStatus",
-  UpdateStatusInput,
-  UpdateStatusSuccess,
-)
 const CreateSpaceEndpoints = authenticatedEndpoints("CreateSpace", "createSpace", CreateSpaceInput, CreateSpaceSuccess)
 const DeleteSpaceEndpoints = authenticatedEndpoints(
   "DeleteSpace",
@@ -176,12 +157,6 @@ const DeleteSpaceEndpoints = authenticatedEndpoints(
 )
 const GetSpacesEndpoints = authenticatedEndpoints("GetSpaces", "getSpaces", GetSpacesInput, GetSpacesSuccess)
 const GetSpaceEndpoints = authenticatedEndpoints("GetSpace", "getSpace", GetSpaceInput, GetSpaceSuccess)
-const GetInviteCodesEndpoints = authenticatedEndpoints(
-  "GetInviteCodes",
-  "getInviteCodes",
-  GetInviteCodesInput,
-  GetInviteCodesSuccess,
-)
 const AddMemberEndpoints = authenticatedEndpoints("AddMember", "addMember", AddMemberInput, AddMemberSuccess)
 const LeaveSpaceEndpoints = authenticatedEndpoints("LeaveSpace", "leaveSpace", LeaveSpaceInput, LeaveSpaceSuccess)
 const GetSpaceMembersEndpoints = authenticatedEndpoints(
@@ -204,12 +179,10 @@ export const V1IdentitySpacesApiGroup = HttpApiGroup.make("v1IdentitySpaces").ad
   ...SearchContactsEndpoints,
   ...UpdateProfileEndpoints,
   ...UpdateProfilePhotoEndpoints,
-  ...UpdateStatusEndpoints,
   ...CreateSpaceEndpoints,
   ...DeleteSpaceEndpoints,
   ...GetSpacesEndpoints,
   ...GetSpaceEndpoints,
-  ...GetInviteCodesEndpoints,
   ...AddMemberEndpoints,
   ...LeaveSpaceEndpoints,
   ...GetSpaceMembersEndpoints,
@@ -223,12 +196,10 @@ export type V1IdentitySpacesOperation =
   | "searchContacts"
   | "updateProfile"
   | "updateProfilePhoto"
-  | "updateStatus"
   | "createSpace"
   | "deleteSpace"
   | "getSpaces"
   | "getSpace"
-  | "getInviteCodes"
   | "addMember"
   | "leaveSpace"
   | "getSpaceMembers"
@@ -351,10 +322,6 @@ const runOperation = (
       return decodeAndRun("v1.updateProfilePhoto", UpdateProfilePhotoInput, input, (decoded) =>
         operations.updateProfilePhoto(decoded, context),
       )
-    case "updateStatus":
-      return decodeAndRun("v1.updateStatus", UpdateStatusInput, input, (decoded) =>
-        operations.updateStatus(decoded, context),
-      )
     case "createSpace":
       return decodeAndRun("v1.createSpace", CreateSpaceInput, input, (decoded) =>
         operations.createSpace(decoded, context),
@@ -371,10 +338,6 @@ const runOperation = (
       return decodeAndRun("v1.getSpaces", GetSpacesInput, input, (decoded) => operations.getSpaces(decoded, context))
     case "getSpace":
       return decodeAndRun("v1.getSpace", GetSpaceInput, input, (decoded) => operations.getSpace(decoded, context))
-    case "getInviteCodes":
-      return decodeAndRun("v1.getInviteCodes", GetInviteCodesInput, input, (decoded) =>
-        operations.getInviteCodes(decoded, context),
-      )
     case "addMember":
       return decodeAndRun("v1.addMember", AddMemberInput, input, (decoded) => operations.addMember(decoded, context))
     case "leaveSpace":
@@ -396,47 +359,27 @@ const runOperation = (
 
 const InvalidV1Payload = Symbol("InvalidV1Payload")
 
+// GET query strings and form bodies carry `limit` as a string.
 const normalizeIntegerInput = (operation: V1IdentitySpacesOperation, input: unknown): unknown => {
   if (operation !== "searchContacts" || input === null || typeof input !== "object" || Array.isArray(input)) {
     return input
   }
 
   const record = input as Record<string, unknown>
-  return typeof record["limit"] === "string"
-    ? {
-        ...record,
-        limit: Number(record["limit"]),
-      }
-    : input
+  return typeof record["limit"] === "string" ? { ...record, limit: Number(record["limit"]) } : input
 }
 
 const bodyToInput = async (request: Request, operation: V1IdentitySpacesOperation): Promise<unknown> => {
   if (request.method === "GET") {
-    const input = Object.fromEntries(new URL(request.url).searchParams)
-
-    if (operation === "updateStatus" && typeof input["online"] === "string") {
-      return {
-        ...input,
-        online: input["online"] === "true" ? true : input["online"] === "false" ? false : input["online"],
-      }
-    }
-
-    return normalizeIntegerInput(operation, input)
+    return normalizeIntegerInput(operation, Object.fromEntries(new URL(request.url).searchParams))
   }
 
   const input =
     await parseLegacyElysiaBody(request)
   const acceptsAbsentObject =
-    operation === "getInviteCodes" ||
     operation === "getMe" ||
     operation === "getSpaces"
-  return normalizeIntegerInput(
-    operation,
-    input === undefined &&
-        acceptsAbsentObject
-      ? {}
-      : input,
-  )
+  return normalizeIntegerInput(operation, input === undefined && acceptsAbsentObject ? {} : input)
 }
 
 const prepareRequest = (request: HttpServerRequest.HttpServerRequest, operation: V1IdentitySpacesOperation) =>
@@ -449,8 +392,8 @@ const prepareRequest = (request: HttpServerRequest.HttpServerRequest, operation:
     ),
   )
 
-const authenticate = (request: Request, pathToken: string | undefined) => {
-  const token = normalizeToken(pathToken ?? request.headers.get("authorization") ?? undefined)
+const authenticate = (request: Request) => {
+  const token = normalizeToken(request.headers.get("authorization") ?? undefined)
 
   return token === null
     ? Effect.fail(missingSessionAuthentication())
@@ -479,8 +422,6 @@ const decodeInput = (
       return Schema.decodeUnknownEffect(UpdateProfileInput)(input)
     case "updateProfilePhoto":
       return Schema.decodeUnknownEffect(UpdateProfilePhotoInput)(input)
-    case "updateStatus":
-      return Schema.decodeUnknownEffect(UpdateStatusInput)(input)
     case "createSpace":
       return Schema.decodeUnknownEffect(CreateSpaceInput)(input)
     case "deleteSpace":
@@ -489,8 +430,6 @@ const decodeInput = (
       return Schema.decodeUnknownEffect(GetSpacesInput)(input)
     case "getSpace":
       return Schema.decodeUnknownEffect(GetSpaceInput)(input)
-    case "getInviteCodes":
-      return Schema.decodeUnknownEffect(GetInviteCodesInput)(input)
     case "addMember":
       return Schema.decodeUnknownEffect(AddMemberInput)(input)
     case "leaveSpace":
@@ -505,9 +444,6 @@ const decodeInput = (
 export const executeV1IdentitySpaces = (
   operation: V1IdentitySpacesOperation,
   request: HttpServerRequest.HttpServerRequest,
-  options: {
-    readonly pathToken?: string | undefined
-  } = {},
 ) =>
   prepareRequest(request, operation).pipe(
     Effect.flatMap(({ input, webRequest }) =>
@@ -515,7 +451,7 @@ export const executeV1IdentitySpaces = (
         Effect.matchEffect({
           onFailure: () => noteApiError.pipe(Effect.as(validationError())),
           onSuccess: (decodedInput) =>
-            authenticate(webRequest, options.pathToken).pipe(
+            authenticate(webRequest).pipe(
               Effect.matchEffect({
                 onFailure: (error) =>
                   noteApiError.pipe(
@@ -560,123 +496,36 @@ export const makeV1IdentitySpacesRouteGroup = () => {
       const execute = (
         operation: V1IdentitySpacesOperation,
         request: HttpServerRequest.HttpServerRequest,
-        options?: {
-          readonly pathToken?: string | undefined
-        },
-      ) => Effect.provide(executeV1IdentitySpaces(operation, request, options), services)
+      ) => Effect.provide(executeV1IdentitySpaces(operation, request), services)
 
       return groupHandlers
         .handleRaw("getCheckUsername", ({ request }) => execute("checkUsername", request))
-        .handleRaw("getCheckUsernameWithToken", ({ params, request }) =>
-          execute("checkUsername", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postCheckUsername", ({ request }) => execute("checkUsername", request))
         .handleRaw("getGetMe", ({ request }) => execute("getMe", request))
-        .handleRaw("getGetMeWithToken", ({ params, request }) =>
-          execute("getMe", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postGetMe", ({ request }) => execute("getMe", request))
         .handleRaw("getGetUser", ({ request }) => execute("getUser", request))
-        .handleRaw("getGetUserWithToken", ({ params, request }) =>
-          execute("getUser", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postGetUser", ({ request }) => execute("getUser", request))
         .handleRaw("getSearchContacts", ({ request }) => execute("searchContacts", request))
-        .handleRaw("getSearchContactsWithToken", ({ params, request }) =>
-          execute("searchContacts", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postSearchContacts", ({ request }) => execute("searchContacts", request))
         .handleRaw("getUpdateProfile", ({ request }) => execute("updateProfile", request))
-        .handleRaw("getUpdateProfileWithToken", ({ params, request }) =>
-          execute("updateProfile", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postUpdateProfile", ({ request }) => execute("updateProfile", request))
         .handleRaw("getUpdateProfilePhoto", ({ request }) => execute("updateProfilePhoto", request))
-        .handleRaw("getUpdateProfilePhotoWithToken", ({ params, request }) =>
-          execute("updateProfilePhoto", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postUpdateProfilePhoto", ({ request }) => execute("updateProfilePhoto", request))
-        .handleRaw("getUpdateStatus", ({ request }) => execute("updateStatus", request))
-        .handleRaw("getUpdateStatusWithToken", ({ params, request }) =>
-          execute("updateStatus", request, {
-            pathToken: params.token,
-          }),
-        )
-        .handleRaw("postUpdateStatus", ({ request }) => execute("updateStatus", request))
         .handleRaw("getCreateSpace", ({ request }) => execute("createSpace", request))
-        .handleRaw("getCreateSpaceWithToken", ({ params, request }) =>
-          execute("createSpace", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postCreateSpace", ({ request }) => execute("createSpace", request))
         .handleRaw("getDeleteSpace", ({ request }) => execute("deleteSpace", request))
-        .handleRaw("getDeleteSpaceWithToken", ({ params, request }) =>
-          execute("deleteSpace", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postDeleteSpace", ({ request }) => execute("deleteSpace", request))
         .handleRaw("getGetSpaces", ({ request }) => execute("getSpaces", request))
-        .handleRaw("getGetSpacesWithToken", ({ params, request }) =>
-          execute("getSpaces", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postGetSpaces", ({ request }) => execute("getSpaces", request))
         .handleRaw("getGetSpace", ({ request }) => execute("getSpace", request))
-        .handleRaw("getGetSpaceWithToken", ({ params, request }) =>
-          execute("getSpace", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postGetSpace", ({ request }) => execute("getSpace", request))
-        .handleRaw("getGetInviteCodes", ({ request }) => execute("getInviteCodes", request))
-        .handleRaw("getGetInviteCodesWithToken", ({ params, request }) =>
-          execute("getInviteCodes", request, {
-            pathToken: params.token,
-          }),
-        )
-        .handleRaw("postGetInviteCodes", ({ request }) => execute("getInviteCodes", request))
         .handleRaw("getAddMember", ({ request }) => execute("addMember", request))
-        .handleRaw("getAddMemberWithToken", ({ params, request }) =>
-          execute("addMember", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postAddMember", ({ request }) => execute("addMember", request))
         .handleRaw("getLeaveSpace", ({ request }) => execute("leaveSpace", request))
-        .handleRaw("getLeaveSpaceWithToken", ({ params, request }) =>
-          execute("leaveSpace", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postLeaveSpace", ({ request }) => execute("leaveSpace", request))
         .handleRaw("getGetSpaceMembers", ({ request }) => execute("getSpaceMembers", request))
-        .handleRaw("getGetSpaceMembersWithToken", ({ params, request }) =>
-          execute("getSpaceMembers", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postGetSpaceMembers", ({ request }) => execute("getSpaceMembers", request))
         .handleRaw("getSavePushNotification", ({ request }) => execute("savePushNotification", request))
-        .handleRaw("getSavePushNotificationWithToken", ({ params, request }) =>
-          execute("savePushNotification", request, {
-            pathToken: params.token,
-          }),
-        )
         .handleRaw("postSavePushNotification", ({ request }) => execute("savePushNotification", request))
     }),
   )

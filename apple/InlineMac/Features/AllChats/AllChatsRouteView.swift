@@ -95,7 +95,7 @@ struct AllChatsRouteView: View {
             homeTitle: "Home",
             spaces: toolbarSpaces,
             showsIndicator: false,
-            help: "Choose All Chats Space",
+            help: String(localized: "Choose All Chats Space"),
             onSelect: selectAllChatsSpace
           )
         }
@@ -145,7 +145,7 @@ struct AllChatsRouteView: View {
       closeArchiveFilter()
     }
     .alert(
-      confirmationPresentation.request?.title ?? "Confirm",
+      confirmationPresentation.request?.title ?? String(localized: "Confirm"),
       isPresented: $confirmationPresentation.isPresented,
       presenting: confirmationPresentation.request
     ) { request in
@@ -306,7 +306,7 @@ struct AllChatsRouteView: View {
   }
 
   private var emptyTitle: String {
-    listFilter == .unread ? "No unread chats" : filter.emptyTitle
+    listFilter == .unread ? String(localized: "No unread chats") : filter.emptyTitle
   }
 
   private var emptySystemImage: String {
@@ -580,9 +580,9 @@ private enum AllChatsFilter: Equatable {
   var title: String {
     switch self {
     case .chats:
-      "All Chats"
+      String(localized: "All Chats")
     case .archived:
-      "Archived Chats"
+      String(localized: "Archived Chats")
     }
   }
 
@@ -593,18 +593,18 @@ private enum AllChatsFilter: Equatable {
 
     switch self {
     case .chats:
-      return "\(spaceName) / All Chats"
+      return String(localized: "\(spaceName) / All Chats")
     case .archived:
-      return "Archived \(spaceName) Chats"
+      return String(localized: "Archived \(spaceName) Chats")
     }
   }
 
   var emptyTitle: String {
     switch self {
     case .chats:
-      "No chats"
+      String(localized: "No chats")
     case .archived:
-      "No archived chats"
+      String(localized: "No archived chats")
     }
   }
 
@@ -620,9 +620,9 @@ private enum AllChatsFilter: Equatable {
   var archiveButtonTitle: String {
     switch self {
     case .chats:
-      "Archive"
+      String(localized: "Archive")
     case .archived:
-      "Show Chats"
+      String(localized: "Show Chats")
     }
   }
 
@@ -686,8 +686,7 @@ final class AllChatsViewModel: ObservableObject {
       apply(Self.makeItems(snapshots))
       observeChats()
     }
-    translationLanguageCancellable = NotificationCenter.default
-      .publisher(for: .translationLanguageChanged)
+    translationLanguageCancellable = UserLocale.translationLanguageChanges
       .sink { [weak self] _ in
         self?.observeChats()
       }
@@ -1039,7 +1038,7 @@ private enum AllChatsRowConfirmation: Equatable {
   var title: String {
     switch self {
     case .archive:
-      "Archive Chat?"
+      String(localized: "Archive Chat?")
     case let .destructive(action):
       action.title
     }
@@ -1048,7 +1047,7 @@ private enum AllChatsRowConfirmation: Equatable {
   var actionTitle: String {
     switch self {
     case .archive:
-      "Archive"
+      String(localized: "Archive")
     case let .destructive(action):
       action.shortTitle
     }
@@ -1057,7 +1056,7 @@ private enum AllChatsRowConfirmation: Equatable {
   func message(chatTitle: String) -> String {
     switch self {
     case .archive:
-      "\(chatTitle) will move to Archived Chats. You can find it from the Archive button in the toolbar."
+      String(localized: "\(chatTitle) will move to Archived Chats. You can find it from the Archive button in the toolbar.")
     case let .destructive(action):
       action.confirmationMessage(chatTitle: chatTitle)
     }
@@ -1476,13 +1475,13 @@ private struct ChatListRow: View {
     Task(priority: .userInitiated) {
       do {
         guard item.isOpen == false else {
-          ToastCenter.shared.showInfo("Already open")
+          ToastCenter.shared.showInfo(String(localized: "Already open"))
           return
         }
         try await InboxMembershipService.shared.open(peer: peerId)
-        ToastCenter.shared.showSuccess("Opened in sidebar")
+        ToastCenter.shared.showSuccess(String(localized: "Opened in sidebar"))
       } catch {
-        ToastCenter.shared.showError("Couldn’t open in sidebar")
+        ToastCenter.shared.showError(String(localized: "Couldn’t open in sidebar"))
         Log.shared.error("Failed to open chat in sidebar", error: error)
       }
     }

@@ -523,6 +523,7 @@ final class RichBlockContentView: NSView {
       if let disclosure = view as? RichBlockDisclosureNodeView {
         return disclosure.interactiveHitTest(local)
       }
+      if let prompts = view as? RichBlockPromptChipsNodeView { return prompts.chip(at: local) }
       if let text = view as? NSTextView, text.isSelectable { return text }
       // Text drawn in a layer (`RichBlockLayerText`) answers for its text as the native view does.
       if let text = view as? CoreTextMessageView, text.surfaceText.length > 0 { return text }
@@ -847,7 +848,7 @@ final class RichBlockContentView: NSView {
     guard previewGeneration == generation else { return }
     let showError = window?.isKeyWindow == true
     clearPreview()
-    if showError { ToastCenter.shared.showError("Unable to open image. Please try again.") }
+    if showError { ToastCenter.shared.showError(String(localized: "Unable to open image. Please try again.")) }
   }
 
   private func controlsPreviewPanel(_ panel: QLPreviewPanel) -> Bool {
@@ -990,7 +991,7 @@ extension RichBlockContentView: QLPreviewPanelDataSource, QLPreviewPanelDelegate
 private final class RichBlockPreviewItem: NSObject, QLPreviewItem {
   let occurrenceID: Int64
   let previewItemURL: URL?
-  var previewItemTitle: String? { "Image" }
+  var previewItemTitle: String? { String(localized: "Image") }
 
   init(occurrenceID: Int64, url: URL) {
     self.occurrenceID = occurrenceID

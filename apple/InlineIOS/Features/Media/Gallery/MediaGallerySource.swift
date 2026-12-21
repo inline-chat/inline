@@ -29,6 +29,8 @@ struct MediaGalleryItem: Hashable {
   let message: Message?
   /// The video, which can play from its native download before it is on disk.
   let video: VideoInfo?
+  /// The photo, which downloads natively into the media cache when it isn't on disk.
+  let photo: PhotoInfo?
 
   static func photo(url: URL, id: Int64 = 0) -> MediaGalleryItem {
     MediaGalleryItem(
@@ -54,7 +56,8 @@ struct MediaGalleryItem: Hashable {
     strippedThumbnail: Data?,
     duration: Int?,
     message: Message?,
-    video: VideoInfo? = nil
+    video: VideoInfo? = nil,
+    photo: PhotoInfo? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -66,6 +69,7 @@ struct MediaGalleryItem: Hashable {
     self.duration = duration
     self.message = message
     self.video = video
+    self.photo = photo
   }
 
   /// A chat message's photo or video, or nil for stickers and other media.
@@ -85,7 +89,8 @@ struct MediaGalleryItem: Hashable {
         pixelSize: MediaGalleryURLs.size(width: best?.width, height: best?.height),
         strippedThumbnail: InlineTinyThumbnailDecoder.strippedBytes(from: photo),
         duration: nil,
-        message: message
+        message: message,
+        photo: photo.displayed(in: nil)
       )
       return
     }
@@ -109,6 +114,14 @@ struct MediaGalleryItem: Hashable {
     }
 
     return nil
+  }
+
+  /// The full photo on disk, downloaded natively into the media cache (resumable, kept for the
+  /// bubble and the next open) when only its link is known. Nil when it isn't a remote photo or the
+  /// download fails; the caller then loads the link.
+  func downloadFullPhoto() async -> URL? {
+    guard kind == .photo, let photo, let message, let mediaURL, !mediaURL.isFileURL else { return nil }
+    return await FileCache.shared.downloadAndWait(photo: photo, reloadMessageOnFinish: message, priority: .userInitiated)
   }
 
   /// The id the chat list uses for this message's cell.

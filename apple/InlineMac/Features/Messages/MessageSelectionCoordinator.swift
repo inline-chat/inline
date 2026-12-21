@@ -298,7 +298,7 @@ final class MessageSelectionCoordinator {
       NSSound.beep()
       return
     }
-    ToastCenter.shared.showSuccess(copied == 1 ? "Copied message" : "Copied \(copied) messages")
+    ToastCenter.shared.showSuccess(copied == 1 ? String(localized: "Copied message") : String(localized: "Copied \(copied) messages"))
   }
 
   private func removeMonitor() {

@@ -38,7 +38,7 @@ final class ForwardMessagesSheetModel {
   }
 
   var navigationTitle: String {
-    selectedCount > 0 ? "\(selectedCount) Selected" : "Forward"
+    selectedCount > 0 ? String(localized: "\(selectedCount) Selected") : String(localized: "Forward")
   }
 
   var shouldShowSendButton: Bool {

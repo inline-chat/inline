@@ -15,8 +15,8 @@ struct SidebarUnreadBelowButton: View {
 
     var help: String {
       switch self {
-      case .above: "Jump to unread chats above"
-      case .below: "Jump to unread chats below"
+      case .above: String(localized: "Jump to unread chats above")
+      case .below: String(localized: "Jump to unread chats below")
       }
     }
 

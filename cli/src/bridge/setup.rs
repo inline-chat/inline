@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn resolve_setup_workspace(
     explicit: Option<PathBuf>,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(path) = explicit {
         return validate_workspace_choice(canonical_workspace(&path)?);
     }
@@ -24,7 +24,7 @@ pub(super) fn resolve_setup_workspace(
 
 pub(super) fn validate_workspace_choice(
     path: PathBuf,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     if path.parent().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -41,24 +41,6 @@ pub(super) fn workspace_label(path: &Path) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("project")
         .to_string()
-}
-
-pub(super) fn working_directory_message(path: &Path) -> String {
-    let home = env::var_os("HOME").map(PathBuf::from);
-    let canonical_home = home.as_deref().and_then(|home| fs::canonicalize(home).ok());
-    let relative = canonical_home
-        .as_deref()
-        .and_then(|home| path.strip_prefix(home).ok())
-        .or_else(|| {
-            home.as_deref()
-                .and_then(|home| path.strip_prefix(home).ok())
-        });
-    let display = match relative {
-        Some(relative) if relative.as_os_str().is_empty() => "~".to_string(),
-        Some(relative) => format!("~/{}", relative.display()),
-        None => format!("…/{}", workspace_label(path)),
-    };
-    format!("Working directory: {}", markdown_code_span(&display))
 }
 
 /// "Mo's Codex · MacBook Pro" from the owner, the provider and the machine
@@ -87,22 +69,7 @@ fn default_bot_name(first_name: Option<&str>, provider: &str, machine: &str) -> 
 }
 
 #[cfg(test)]
-mod working_directory_tests {
-    use super::*;
-
-    #[test]
-    fn working_directory_is_home_relative_and_markdown_safe() {
-        let home = env::var_os("HOME").map(PathBuf::from).expect("test home");
-        assert_eq!(
-            working_directory_message(&home.join("dev/inline")),
-            "Working directory: `~/dev/inline`"
-        );
-        assert_eq!(
-            working_directory_message(Path::new("/outside/example")),
-            "Working directory: `…/example`"
-        );
-    }
-}
+mod working_directory_tests {}
 
 pub(super) async fn wait_for_control_shutdown(
     shutdown_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
@@ -131,10 +98,14 @@ pub(super) async fn wait_for_termination() {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => {}
                     _ = terminate.recv() => {}
+                    _ = supervisor_gone() => {}
                 }
             }
             Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = supervisor_gone() => {}
+                }
             }
         }
     }
@@ -144,13 +115,30 @@ pub(super) async fn wait_for_termination() {
     }
 }
 
-pub(super) async fn wait_for_provider_exit(
-    process_status: ProviderProcessStatus,
-    health: service::RuntimeHealth,
-) -> String {
-    let description = process_status.wait_for_exit().await;
-    health.mark_provider_unavailable();
-    description
+/// Set by the update supervisor on the `bridge run` it starts: its own pid.
+pub(super) const SUPERVISOR_PID_ENV: &str = "INLINE_BRIDGE_SUPERVISOR_PID";
+const SUPERVISOR_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Completes when the supervisor that started this process is gone. A
+/// supervisor killed outright can't stop its bridge, which would keep serving
+/// unsupervised (no updates, no rollback) while the restarted supervisor's
+/// bridge waits on standby. Exiting hands the account to that one. Never
+/// completes for a process the supervisor didn't start directly.
+#[cfg(unix)]
+async fn supervisor_gone() {
+    let supervisor = std::env::var(SUPERVISOR_PID_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok());
+    match supervisor {
+        Some(supervisor) if std::os::unix::process::parent_id() == supervisor => loop {
+            tokio::time::sleep(SUPERVISOR_WATCH_INTERVAL).await;
+            if std::os::unix::process::parent_id() != supervisor {
+                eprintln!("The bridge supervisor stopped; handing the account to its replacement.");
+                return;
+            }
+        },
+        _ => std::future::pending().await,
+    }
 }
 
 pub(super) struct ProvisionedBridge {
@@ -184,7 +172,7 @@ pub(super) fn persist_setup_account_files(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     account_preexisted: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for file in setup_account_write_order(account_preexisted) {
         match file {
             SetupAccountFile::Config => write_private_json(&paths.config, account)?,
@@ -214,10 +202,10 @@ fn select_bridge_bot(
     (selected, replaces_saved_bot)
 }
 
-fn canonical_owner_dm_chat_id(
+pub(super) fn canonical_owner_dm_chat_id(
     result: &proto::GetChatResult,
     bot_user_id: i64,
-) -> Result<i64, Box<dyn std::error::Error>> {
+) -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
     let chat = result.chat.as_ref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -252,7 +240,7 @@ pub(super) async fn provision_dev_bot(
     provider: &ProviderProbe,
     workspace: &Path,
     requested_name: Option<&str>,
-) -> Result<ProvisionedBridge, Box<dyn std::error::Error>> {
+) -> Result<ProvisionedBridge, Box<dyn std::error::Error + Send + Sync>> {
     if me.id <= 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "owner id is invalid").into());
     }
@@ -295,7 +283,7 @@ pub(super) async fn provision_dev_bot(
                     host_label: local_host_label(),
                     api_base_url: config.api_base_url.clone(),
                     realtime_url: config.realtime_url.clone(),
-                    service_label: service::service_label(me.id),
+                    service_label: service::service_label(me.id, &config.data_dir),
                     service_binary: paths.installed_binary.clone(),
                     provider_path,
                     superseded_service_labels: Vec::new(),
@@ -336,7 +324,7 @@ pub(super) async fn provision_dev_bot(
     account.operator_user_ids.dedup();
     adopt_service_identity(
         &mut account,
-        service::service_label(me.id),
+        service::service_label(me.id, &config.data_dir),
         paths.installed_binary.clone(),
     );
     account.provider_path = default_provider_path();
@@ -675,6 +663,22 @@ pub(super) async fn provision_dev_bot(
 }
 
 pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand> {
+    if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
+        return [
+            ("help", "What this bridge does"),
+            ("status", "Show the Grok Bot connection"),
+            ("mirror", "Show messages you type in Grok here (on/off)"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (command, description))| proto::BotCommand {
+            command: command.to_string(),
+            description: description.to_string(),
+            sort_order: i32::try_from(index).ok(),
+            args_hint: None,
+        })
+        .collect();
+    }
     if provider_id == super::muse::MUSE_PROVIDER_ID {
         return [
             ("help", "What this bridge does"),
@@ -779,7 +783,7 @@ async fn sync_agent_command_catalog(
     owner: &mut crate::owner_session::OwnerSession,
     bot_user_id: i64,
     provider_id: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let commands = agent_command_catalog(provider_id);
     let result = owner
         .call(proto::SetBotCommandsInput {

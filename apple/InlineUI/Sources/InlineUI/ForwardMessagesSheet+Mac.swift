@@ -67,14 +67,14 @@ struct MacForwardMessagesSheetView: View {
 
         HStack(spacing: 8) {
           if model.shouldShowSendButton {
-            actionButton("Send", systemImage: "paperplane.fill", prominent: true) {
+            actionButton(String(localized: "Send"), systemImage: "paperplane.fill", prominent: true) {
               onSend()
             }
           }
 
           if model.supportsMultiSelect {
             actionButton(
-              model.isSelecting ? "Cancel" : "Select",
+              model.isSelecting ? String(localized: "Cancel") : String(localized: "Select"),
               systemImage: model.isSelecting ? "xmark.circle" : "checkmark.circle"
             ) {
               onToggleSelectionMode()
@@ -92,7 +92,7 @@ struct MacForwardMessagesSheetView: View {
       NativeSearchField(
         text: $model.searchText,
         isFocused: $model.isSearchFocused,
-        placeholder: "Search chats"
+        placeholder: String(localized: "Search chats")
       )
       .frame(maxWidth: .infinity)
       .accessibilityLabel("Search chats")

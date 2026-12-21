@@ -25,7 +25,7 @@ export type ComposerSuggestion = {
   /** A second line or trailing detail: a username, a command's description. */
   subtitle?: string
   /** A person or group: the kit's `Avatar` (initials on the Mac palette, or `src`). */
-  avatar?: { name: string; seed?: string; src?: string }
+  avatar?: { name: string; seed?: string; src?: string; transparent?: boolean }
   /** A leading character, for emoji. */
   glyph?: string
   /** What accepting the row inserts. */

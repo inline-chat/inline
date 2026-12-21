@@ -299,11 +299,20 @@ describe("ChatModel window discipline", () => {
   it("forwards a trim with the window's sub and the kept range, once per range", async () => {
     const s = setup()
     await s.openWindow()
+    expect(s.model.trimWindow({ from: mid(2), to: mid(3) })).toBe(true)
+    expect(s.posted).toEqual([{ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2), to: mid(3) } }])
+    s.posted.length = 0
+    // An end that keeps the last row known here is open: the core may already have newer (or older) ones.
+    expect(s.model.trimWindow({ from: mid(1), to: mid(3) })).toBe(true)
     expect(s.model.trimWindow({ from: mid(2), to: mid(4) })).toBe(true)
-    expect(s.posted).toEqual([{ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2), to: mid(4) } }])
+    expect(s.posted).toEqual([
+      { kind: "trimWindow", sub: s.windowSub, keep: { to: mid(3) } },
+      { kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2) } },
+    ])
+    s.posted.length = 0
     // The same range again is not sent.
     expect(s.model.trimWindow({ from: mid(2), to: mid(4) })).toBe(false)
-    expect(s.posted).toHaveLength(1)
+    expect(s.posted).toHaveLength(0)
     // A range keeping the whole window releases nothing.
     expect(s.model.trimWindow({ from: mid(1), to: mid(4) })).toBe(false)
     // A reversed range is ignored.
@@ -311,7 +320,17 @@ describe("ChatModel window discipline", () => {
     // After the window moves, the same range may release rows again.
     s.model.ensureOlder()
     expect(s.model.trimWindow({ from: mid(2), to: mid(4) })).toBe(true)
-    expect(s.posted).toHaveLength(2)
+    expect(s.posted).toHaveLength(1)
+  })
+
+  it("does not trim while the window is on its way to the newest messages", async () => {
+    const s = setup()
+    await s.openWindow(windowResource({ atLatest: false, hasNewer: true }))
+    s.model.ensureLatest()
+    expect(s.model.trimWindow({ from: mid(2), to: mid(3) })).toBe(false)
+    s.endpoint.patch({ resources: [{ sub: s.windowSub, value: windowResource() }] })
+    await s.flush()
+    expect(s.model.trimWindow({ from: mid(2), to: mid(3) })).toBe(true)
   })
 
   it("trims to the rows the timeline keeps, by their server IDs", async () => {
@@ -319,7 +338,7 @@ describe("ChatModel window discipline", () => {
     await s.openWindow()
     // The rendered range: from message 3 to the sends at the end (which have no ID).
     expect(s.model.trimToRows(keys(...s.history.slice(2)))).toBe(true)
-    expect(s.posted.at(-1)).toEqual({ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(3), to: mid(4) } })
+    expect(s.posted.at(-1)).toEqual({ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(3) } })
     expect(s.model.trimToRows(keys(s.history[4]!))).toBe(false)
   })
 

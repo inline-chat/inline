@@ -60,7 +60,7 @@ private struct ThemePresetOption: View {
     }
     .buttonStyle(.plain)
     .focusEffectDisabled(true)
-    .accessibilityLabel(isCustomized ? "\(preset.title), Custom" : preset.title)
+    .accessibilityLabel(isCustomized ? String(localized: "\(preset.title), Custom") : preset.title)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 

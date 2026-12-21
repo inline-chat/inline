@@ -250,6 +250,19 @@ describe("wireQuickSearch", () => {
     expect(s.quickSearch.model.items.peek().some((i) => i.kind === "command" && i.commandId === navigationCommandIds.quickSearch)).toBe(false)
   })
 
+  it("finds the Mac's commands by what people call them", async () => {
+    const s = setup()
+    await s.seed(standardData())
+    const found = (query: string) => {
+      s.quickSearch.open()
+      s.quickSearch.model.setQuery(query)
+      return s.quickSearch.model.items.peek().flatMap((item) => (item.kind === "command" ? [item.commandId] : []))
+    }
+    expect(found("new")).toEqual(expect.arrayContaining([navigationCommandIds.newThread, navigationCommandIds.createSpace]))
+    expect(found("team")).toContain(navigationCommandIds.createSpace)
+    for (const query of ["preferences", "theme"]) expect(found(query)).toContain(navigationCommandIds.settings)
+  })
+
   it("opens a person's direct chat, else their page or the injected opener", async () => {
     const s = setup()
     const data = standardData()
@@ -371,8 +384,8 @@ describe("wireQuickSearch", () => {
     const data = standardData()
     data.rows.push(user(4, "Lin", undefined, { photoUrl: "https://media.example/lin.jpg" }))
     await s.seed(data)
-    expect(s.quickSearch.photoUrl(uid(4))).toBe("https://media.example/lin.jpg")
-    expect(s.quickSearch.photoUrl(uid(99))).toBeUndefined()
+    expect(s.quickSearch.photo(uid(4))).toEqual({ photoUrl: "https://media.example/lin.jpg" })
+    expect(s.quickSearch.photo(uid(99))).toEqual({})
     s.session.workspace.open({ kind: "chat", chatId: cid(11) })
     expect(s.quickSearch.usage.signals("").size).toBeGreaterThan(0)
     s.quickSearch.clearUsage()

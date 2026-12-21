@@ -16,6 +16,7 @@ public final class TranslationAlertDismiss {
   /// Store the dismissed state for a specific peer
   public func dismissForPeer(_ peer: Peer) {
     let key = dismissedKeyPrefix + peer.toString()
+    guard !userDefaults.bool(forKey: key) else { return }
     userDefaults.set(true, forKey: key)
     log.debug("Dismissed translation alert for peer: \(peer.toString())")
   }

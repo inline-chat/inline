@@ -36,8 +36,8 @@ public struct AudioOutputDevicePicker: NSViewRepresentable {
     button.isBordered = false
     button.imagePosition = .imageOnly
     button.imageScaling = .scaleProportionallyDown
-    button.toolTip = "Choose speakers"
-    button.setAccessibilityLabel("Choose speakers")
+    button.toolTip = String(localized: "Choose speakers")
+    button.setAccessibilityLabel(String(localized: "Choose speakers"))
     update(button, coordinator: context.coordinator)
     context.coordinator.perform(#selector(Coordinator.refreshDevices), with: nil, afterDelay: 0)
     return button
@@ -57,7 +57,7 @@ public struct AudioOutputDevicePicker: NSViewRepresentable {
     var choices: [AudioOutputSelection] = []
     addChoice(
       .automatic,
-      title: "Auto (\(automaticDeviceName))",
+      title: String(localized: "Auto (\(automaticDeviceName))"),
       symbol: "gearshape.2",
       to: menu,
       choices: &choices,
@@ -83,7 +83,7 @@ public struct AudioOutputDevicePicker: NSViewRepresentable {
       }
       addChoice(
         selection,
-        title: "\(rememberedName) (Unavailable — Using Auto)",
+        title: String(localized: "\(rememberedName) (Unavailable — Using Auto)"),
         symbol: "speaker.slash",
         to: menu,
         choices: &choices,

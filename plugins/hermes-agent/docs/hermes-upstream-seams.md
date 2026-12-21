@@ -17,6 +17,8 @@ one dependent feature degrades. Message delivery never depends on a seam.
 - Runner: `BasePlatformAdapter.gateway_runner`; config: `hermes_cli.config.load_config_readonly()` and the `hermes_cli.config` env/config helpers.
 - Session model read: `get_session_model_settings` / `list_session_model_picker_providers` on `BasePlatformAdapter`.
 - Approvals: the `_send_exec_approval_prompt` hook; taps resolve through `resolve_gateway_approval_card`, after the `gateway.approval_actor` refusal helpers (`_host_refusal`) when present.
+- Clarify and URL safety: `tools.clarify_gateway`, `tools.url_safety.is_safe_url` (public in Hermes 1.0; forwarding shims to `approval.*` / `utils.*` there).
+- Slash confirm: `approval.slash_confirm.resolve` (public in Hermes 1.0), falling back to `tools.slash_confirm` on older hosts.
 
 ## Legacy-host fallbacks (no upstream ask)
 
@@ -84,19 +86,14 @@ the minimum host includes it.
 > **Pass `parent_chat_id` through the adapter authorization check.** Forward
 > `parent_chat_id` (or a full `SessionSource`) in `_is_sender_authorized`.
 
-### 7. Slash-confirm resolution from native buttons
+### 7. Slash-confirm resolution from native buttons (done upstream in Hermes 1.0)
 
-- Uses: `tools.slash_confirm.resolve(session_key, confirm_id, choice)`, so slash-command confirmations render as buttons.
-- Without it: the button answers "This Hermes version cannot record that choice."
-- The validator misses this import: the plugin's own `tools.py` makes `plugin_validate_private_imports` treat `from tools import x` as local.
-
-> **Add `tools.slash_confirm.resolve` to the public platform helpers**, next to
-> `resolve_gateway_approval_card` and `resolve_gateway_clarify`, and fix the
-> `tools.py` shadowing in `plugin_validate_private_imports`.
+- Hermes 1.0 published `approval.slash_confirm:resolve`; the adapter imports it first and keeps `tools.slash_confirm` only for older hosts.
+- Still open: the plugin's own `tools.py` makes `plugin_validate_private_imports` treat `from tools import x` as local, so the validator misses the fallback import.
 
 ### 8. Plugin load diagnostics for `hermes inline status`
 
-- Uses (`plugin/inline/cli.py`): `hermes_cli.plugins.get_plugin_manager()` and its `_plugins`, plus optional `hermes_cli.plugin_compat.plugin_hits`, so `hermes inline status --json` attests that this exact install loaded and registered its tools.
+- Uses (`plugin/inline/cli.py`): `hermes_cli.plugins.get_plugin_manager()` and its `_plugins`, plus optional `hermes_cli.plugin_compat.plugin_hits` (gone in Hermes 1.0, which keeps only updater stubs there), so `hermes inline status --json` attests that this exact install loaded and registered its tools.
 - Without it: status reports `loader_unavailable` (inconclusive), never success.
 
 > **Read-only plugin load status.** A documented

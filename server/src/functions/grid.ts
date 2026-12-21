@@ -54,16 +54,13 @@ import { encodeUser } from "@in/server/realtime/encoders/encodeUser"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { sendMessageToRealtimeSession, sendMessageToRealtimeSpace } from "@in/server/realtime/message"
-import {
-  createGridConnectionCredentials,
-  gridParticipantIdentity,
-  liveKitRequiresGenerationRotation,
-} from "@in/server/modules/grid/livekit"
+import { createGridConnectionCredentials, gridParticipantIdentity } from "@in/server/modules/grid/livekit"
 import { setGridAvatarMicrophoneState } from "@in/server/modules/grid/avatarState"
 import { notifyGridChanged } from "@in/server/modules/grid/realtime"
 import { enrollGridRoomHistory } from "./gridTranscription"
 import {
   encodeGridTranscription,
+  invalidateGridTranscriptionForSpeaker,
   stopGridTranscription,
   transcriptionAvailable,
   supportedGridTranscriptionSession,
@@ -216,7 +213,7 @@ export async function createGridRoom(
       endedConnections: [],
     }
     const existing = await getActivePresenceWithRoom(tx, context.currentUserId, state)
-    assertPresenceFence(existing, context, input.expectedMembershipId, { allowLegacyTakeover: true })
+    assertPresenceFence(existing, context, input.expectedMembershipId)
     if (existing && existing.room.spaceId === spaceId && existing.room.title === null) {
       const [occupancy] = await tx
         .select({ value: count() })
@@ -287,7 +284,7 @@ export async function joinGridRoom(
       endedConnections: [],
     }
     const existing = await getActivePresenceWithRoom(tx, context.currentUserId, state)
-    assertPresenceFence(existing, context, input.expectedMembershipId, { allowLegacyTakeover: true })
+    assertPresenceFence(existing, context, input.expectedMembershipId, { targetRoomId: room.id })
     if (existing?.room.id === room.id) {
       await movePresence(tx, context, room, existing, state, input.microphoneEnabled)
       return state
@@ -378,7 +375,12 @@ export async function leaveGridRoom(
   return { grids, currentCall }
 }
 
-/** Atomic control transfer. Media cleanup remains asynchronous and provider-specific. */
+/**
+ * Moves the call to this device in its current room. From another device the
+ * old device's participant is removed and this one gets a fresh membership.
+ * From the device that already owns it (a cold Resume) the membership is kept,
+ * so a retry is harmless and nobody in the room is disturbed.
+ */
 export async function moveGridCallHere(
   input: MoveGridCallHereInput,
   context: FunctionContext,
@@ -402,10 +404,7 @@ export async function moveGridCallHere(
     }
     await ensureGridAvailable(existing.room.spaceId, context.currentUserId, tx)
     state.changedRoomId = existing.room.id
-    await movePresence(tx, context, existing.room, existing, state, false, {
-      preserveCallId: callId,
-      replaceMembership: true,
-    })
+    await movePresence(tx, context, existing.room, existing, state, false, { preserveCallId: callId })
     return state
   })
   await notifyGridChanged(state)
@@ -767,25 +766,27 @@ async function movePresence(
   existing: Awaited<ReturnType<typeof getPresenceWithRoom>>,
   state: GridClaimMutationState,
   microphoneEnabled?: boolean,
-  options: { preserveCallId?: string; replaceMembership?: boolean } = {},
+  options: { preserveCallId?: string } = {},
 ) {
   if (existing) {
     state.affectedSpaceIds.add(existing.room.spaceId)
   }
 
-  const ownershipReplaced =
-    existing !== undefined &&
-    (existing.presence.ownerSessionId !== context.currentSessionId || options.replaceMembership === true)
-  const rotateForAccessRevocation = ownershipReplaced && liveKitRequiresGenerationRotation()
-  if (existing && ownershipReplaced) {
-    await stopGridTranscription(
+  // Moving the call between the user's own devices keeps the room's media
+  // session. Only the old device's participant is removed; restarting the
+  // room would disconnect everyone else to fence a token on the user's own
+  // device. Speech the old device captured but the worker has not finalized
+  // is dropped, while the room's transcription keeps running.
+  const deviceChanged = existing !== undefined && existing.presence.ownerSessionId !== context.currentSessionId
+  if (existing && deviceChanged) {
+    await invalidateGridTranscriptionForSpeaker(
       tx,
-      existing.room.id,
-      rotateForAccessRevocation ? "generation_changed" : "authority_lost",
-      true,
+      context.currentUserId,
+      existing.room.spaceId,
+      existing.presence.mediaMembershipId,
     )
   }
-  if (existing && (existing.room.id !== targetRoom.id || ownershipReplaced)) {
+  if (existing && (existing.room.id !== targetRoom.id || deviceChanged)) {
     const connection = activeGridConnection(existing.room)
     if (connection) {
       await recordGridParticipantRevocation(
@@ -820,12 +821,10 @@ async function movePresence(
   }
 
   if (existing && existing.room.id !== targetRoom.id) {
-    const endedConnection = await reconcileGridRoom(tx, existing.room.id, { rotateForAccessRevocation })
+    const endedConnection = await reconcileGridRoom(tx, existing.room.id)
     if (endedConnection) state.endedConnections.push(endedConnection)
   }
-  const endedConnection = await reconcileGridRoom(tx, targetRoom.id, {
-    rotateForAccessRevocation: existing?.room.id === targetRoom.id && rotateForAccessRevocation,
-  })
+  const endedConnection = await reconcileGridRoom(tx, targetRoom.id)
   if (endedConnection) state.endedConnections.push(endedConnection)
 }
 
@@ -834,7 +833,7 @@ async function claimPresence(
   context: FunctionContext,
   roomId: number,
   microphoneEnabled?: boolean,
-  options: { preserveCallId?: string; replaceMembership?: boolean } = {},
+  options: { preserveCallId?: string } = {},
 ) {
   const now = new Date()
   const [presence] = await tx
@@ -860,16 +859,13 @@ async function claimPresence(
         callId:
           options.preserveCallId ??
           sql`case when ${gridPresence.roomId} = ${roomId} and ${gridPresence.ownerSessionId} = ${context.currentSessionId} then ${gridPresence.callId} else gen_random_uuid() end`,
-        mediaMembershipId: options.replaceMembership
-          ? sql`gen_random_uuid()`
-          : sql`case when ${gridPresence.roomId} = ${roomId} and ${gridPresence.ownerSessionId} = ${context.currentSessionId} then ${gridPresence.mediaMembershipId} else gen_random_uuid() end`,
+        mediaMembershipId: sql`case when ${gridPresence.roomId} = ${roomId} and ${gridPresence.ownerSessionId} = ${context.currentSessionId} then ${gridPresence.mediaMembershipId} else gen_random_uuid() end`,
         microphoneEnabled:
           microphoneEnabled === undefined
             ? sql`case when ${gridPresence.ownerSessionId} = ${context.currentSessionId} then ${gridPresence.microphoneEnabled} else false end`
             : microphoneEnabled,
-        microphoneRevision: options.replaceMembership
-          ? 0
-          : microphoneEnabled === undefined
+        microphoneRevision:
+          microphoneEnabled === undefined
           ? sql`case when ${gridPresence.roomId} = ${roomId} and ${gridPresence.ownerSessionId} = ${context.currentSessionId} then ${gridPresence.microphoneRevision} else 0 end`
           : sql`case when ${gridPresence.roomId} = ${roomId} and ${gridPresence.ownerSessionId} = ${context.currentSessionId} and ${gridPresence.microphoneEnabled} != ${microphoneEnabled} then ${gridPresence.microphoneRevision} + 1 when ${gridPresence.roomId} = ${roomId} and ${gridPresence.ownerSessionId} = ${context.currentSessionId} then ${gridPresence.microphoneRevision} else 0 end`,
         leaseExpiresAt: new Date(now.getTime() + PRESENCE_LEASE_MS),
@@ -974,23 +970,29 @@ function commandMembershipFence(value: string | undefined): string | undefined {
   return membershipFence(value)
 }
 
+/**
+ * A claim may replace the user's current call only if the caller saw that
+ * call: its fence names the current membership. Any of the user's devices may
+ * take the call that way. With no call there is nothing to replace, and
+ * re-joining the room this device already holds is a harmless retry.
+ */
 function assertPresenceFence(
   existing: Awaited<ReturnType<typeof getPresenceWithRoom>>,
   context: FunctionContext,
   value: string | undefined,
-  options: { allowLegacyTakeover?: boolean } = {},
+  options: { targetRoomId?: number } = {},
 ): void {
   if (value === undefined) {
     if (isGridCallTransferEnabled()) throw gridClientUpgradeRequired()
     return
   }
   const expected = membershipFence(value, true)
-  if (!existing && expected === "") return
+  if (!existing) return
+  if (expected === existing.presence.mediaMembershipId) return
   if (
-    existing &&
-    expected === existing.presence.mediaMembershipId &&
-    (existing.presence.ownerSessionId === context.currentSessionId ||
-      (options.allowLegacyTakeover === true && !isGridCallTransferEnabled()))
+    options.targetRoomId !== undefined &&
+    existing.room.id === options.targetRoomId &&
+    existing.presence.ownerSessionId === context.currentSessionId
   )
     return
   throw new RealtimeRpcError(

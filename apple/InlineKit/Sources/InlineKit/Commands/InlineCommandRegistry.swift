@@ -67,18 +67,18 @@ public enum InlineCommandRegistry {
   public static let commands: [InlineCommandDefinition] = [
     InlineCommandDefinition(
       command: "rename",
-      description: "Rename this thread.",
+      description: String(localized: "Rename this thread."),
       action: .renameThread,
       argsHint: ComposeCommandArgsHint("[title]")
     ),
     InlineCommandDefinition(
       command: "clear",
-      description: "Collapse history for you — nothing is deleted.",
+      description: String(localized: "Collapse history for you — nothing is deleted."),
       action: .collapseHistory
     ),
     InlineCommandDefinition(
       command: "thread",
-      description: "Create and open a subthread.",
+      description: String(localized: "Create and open a subthread."),
       action: .createSubthread
     ),
   ]

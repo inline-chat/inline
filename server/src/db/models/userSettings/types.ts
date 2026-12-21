@@ -12,6 +12,7 @@ export const defaultNotificationSettings = {
   mode: UserSettingsNotificationsMode.All,
   silent: false,
   disableDmNotifications: false,
+  reactions: false,
 } as const
 
 export const defaultPrivacySettings = {
@@ -62,6 +63,9 @@ export const UserSettingsGeneralSchema = z.object({
 
       /** If true, direct message notifications are disabled */
       disableDmNotifications: z.boolean().optional().default(defaultNotificationSettings.disableDmNotifications),
+
+      /** If true, the user is notified when someone reacts to their message */
+      reactions: z.boolean().optional().default(defaultNotificationSettings.reactions),
     })
     .optional()
     .default(defaultNotificationSettings),

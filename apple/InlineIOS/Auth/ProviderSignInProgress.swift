@@ -64,15 +64,15 @@ struct ProviderSignInProgress: View {
   }
 
   private var statusDescription: String {
-    if coordinator.isRedeeming { return "Finishing sign-in…" }
-    if openingBrowser || signInURL == nil { return "Opening \(providerName) Sign-In…" }
-    return "Complete \(providerName) Sign-In in your browser."
+    if coordinator.isRedeeming { return String(localized: "Finishing sign-in…") }
+    if openingBrowser || signInURL == nil { return String(localized: "Opening \(providerName) Sign-In…") }
+    return String(localized: "Complete \(providerName) Sign-In in your browser.")
   }
 
   private var buttonTitle: String {
-    if coordinator.isRedeeming { return "Finishing sign-in" }
-    if openingBrowser || signInURL == nil { return "Opening \(providerName) Sign-In" }
-    return "Open \(providerName) Sign-In"
+    if coordinator.isRedeeming { return String(localized: "Finishing sign-in") }
+    if openingBrowser || signInURL == nil { return String(localized: "Opening \(providerName) Sign-In") }
+    return String(localized: "Open \(providerName) Sign-In")
   }
 
   private var providerName: String {

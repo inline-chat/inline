@@ -16,7 +16,7 @@ enum VoicePlaybackNavigation {
     scrollToMessage: ((Int64) -> Void)? = nil
   ) {
     let auth = Auth.shared.handle
-    // Bind authority to the selected voice at the tap, before the task can queue.
+    // Bind authority to the selected audio at the tap, before the task can queue.
     guard let account = SharedAudioPlayer.shared.voiceNavigationAccount(for: target) else { return }
     let peer = target.peer.inlinePeer
     let initialTab = router.selectedTab
@@ -60,7 +60,7 @@ enum VoicePlaybackNavigation {
         return
       } catch {
         guard (try? auth.validateAccountMutation(account)) != nil else { return }
-        Log.shared.error("Failed to open voice source message", error: error)
+        Log.shared.error("Failed to open audio source message", error: error)
         showUnavailable()
       }
     }
@@ -95,7 +95,7 @@ enum VoicePlaybackNavigation {
 
   private static func showUnavailable() {
     ToastManager.shared.showToast(
-      "Message unavailable",
+      String(localized: "Message unavailable"),
       type: .error,
       systemImage: "exclamationmark.triangle"
     )
@@ -126,7 +126,7 @@ private struct RootVoicePlaybackSlot: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if isActive, player.isVoiceSelected {
+      if isActive, player.isAudioSelected {
         VoicePlaybackPill { target in
           VoicePlaybackNavigation.open(target, router: router)
         }
@@ -137,10 +137,10 @@ private struct RootVoicePlaybackSlot: View {
     }
     .frame(maxWidth: .infinity)
     // Only playback starting or ending animates; navigation swaps the slot instantly.
-    .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: player.isVoiceSelected)
+    .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: player.isAudioSelected)
     .onAppear { isVisible = true }
     .onDisappear { isVisible = false }
-    .alert("Voice playback failed", isPresented: Binding(
+    .alert("Audio playback failed", isPresented: Binding(
       get: { isVisible && scenePhase == .active && isActive && player.playbackError != nil },
       set: {
         if !$0 {

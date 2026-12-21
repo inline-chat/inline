@@ -53,7 +53,7 @@ struct SpaceSettingsView: View {
   }
 
   private var spaceSubtitle: String {
-    guard viewModel.space != nil else { return "Loading space details" }
+    guard viewModel.space != nil else { return String(localized: "Loading space details") }
     return "\(memberSummary), \(threadSummary)"
   }
 
@@ -70,65 +70,65 @@ struct SpaceSettingsView: View {
   }
 
   private var createdSummary: String {
-    guard let date = viewModel.space?.date else { return "Unknown" }
+    guard let date = viewModel.space?.date else { return String(localized: "Unknown") }
     return Self.createdFormatter.string(from: date)
   }
 
   private var roleSummary: String {
-    if isCreator { return "Owner" }
+    if isCreator { return String(localized: "Owner") }
 
     return switch membershipStatus.role {
       case .owner:
-        "Owner"
+        String(localized: "Owner")
       case .admin:
-        "Admin"
+        String(localized: "Admin")
       case .member:
-        "Member"
+        String(localized: "Member")
       case nil:
-        membershipStatus.isRefreshing ? "Checking access" : "Member"
+        membershipStatus.isRefreshing ? String(localized: "Checking access") : String(localized: "Member")
     }
   }
 
   private var permissionSummary: String {
-    if isCreator { return "Full administration for this space" }
+    if isCreator { return String(localized: "Full administration for this space") }
 
     return switch membershipStatus.role {
       case .owner:
-        "Full administration for this space"
+        String(localized: "Full administration for this space")
       case .admin:
-        "Can manage members and integrations"
+        String(localized: "Can manage members and integrations")
       case .member:
-        "Can use chats available to you"
+        String(localized: "Can use chats available to you")
       case nil:
-        membershipStatus.isRefreshing ? "Checking latest permissions" : "Standard member access"
+        membershipStatus.isRefreshing ? String(localized: "Checking latest permissions") : String(localized: "Standard member access")
     }
   }
 
   private var integrationsButtonTitle: String {
-    isAdminOrOwner ? "Manage Connectors..." : "View Connectors..."
+    isAdminOrOwner ? String(localized: "Manage Connectors...") : String(localized: "View Connectors...")
   }
 
   private var destructiveSectionTitle: String {
-    isCreator ? "Delete Space" : "Leave Space"
+    isCreator ? String(localized: "Delete Space") : String(localized: "Leave Space")
   }
 
   private var destructiveTitle: String {
-    isCreator ? "Delete \(spaceName)" : "Leave \(spaceName)"
+    isCreator ? String(localized: "Delete \(spaceName)") : String(localized: "Leave \(spaceName)")
   }
 
   private var destructiveDescription: String {
     if isCreator {
-      return "Permanently removes this space, its membership, and its chats for everyone."
+      return String(localized: "Permanently removes this space, its membership, and its chats for everyone.")
     }
-    return "Removes your membership and access to this space."
+    return String(localized: "Removes your membership and access to this space.")
   }
 
   private var destructiveButtonTitle: String {
-    isCreator ? "Delete Space..." : "Leave Space..."
+    isCreator ? String(localized: "Delete Space...") : String(localized: "Leave Space...")
   }
 
   private var actionProgressTitle: String {
-    isCreator ? "Deleting..." : "Leaving..."
+    isCreator ? String(localized: "Deleting...") : String(localized: "Leaving...")
   }
 
   private static let createdFormatter: DateFormatter = {
@@ -173,23 +173,23 @@ struct SpaceSettingsView: View {
         }
 
         if membershipStatus.isRefreshing {
-          SpaceSettingsStatusRow(title: "Checking latest access...")
+          SpaceSettingsStatusRow(title: String(localized: "Checking latest access..."))
         }
       }
 
       Section("Administration") {
         SpaceSettingsActionRow(
-          title: "Members",
-          subtitle: "Review membership, invite teammates, and update member access.",
+          title: String(localized: "Members"),
+          subtitle: String(localized: "Review membership, invite teammates, and update member access."),
           systemImage: "person.2",
-          buttonTitle: "Manage Members...",
+          buttonTitle: String(localized: "Manage Members..."),
           disabledReason: isAdminOrOwner ? nil : "Only space admins and owners can manage members.",
           action: openMembers
         )
 
         SpaceSettingsActionRow(
-          title: "Connectors",
-          subtitle: "Connect tools such as Linear and Notion, then configure defaults for this space.",
+          title: String(localized: "Connectors"),
+          subtitle: String(localized: "Connect tools such as Linear and Notion, then configure defaults for this space."),
           systemImage: "app.connected.to.app.below.fill",
           buttonTitle: integrationsButtonTitle,
           disabledReason: nil
@@ -198,10 +198,10 @@ struct SpaceSettingsView: View {
         }
 
         SpaceSettingsActionRow(
-          title: "Grid",
-          subtitle: "Let members join realtime voice rooms from this space's sidebar.",
+          title: String(localized: "Grid"),
+          subtitle: String(localized: "Let members join realtime voice rooms from this space's sidebar."),
           systemImage: "circle.grid.2x2.fill",
-          buttonTitle: gridStore.isEnabled(spaceID: spaceId) ? "Disable Grid" : "Enable Grid",
+          buttonTitle: gridStore.isEnabled(spaceID: spaceId) ? String(localized: "Disable Grid") : String(localized: "Enable Grid"),
           disabledReason: isAdminOrOwner ? nil : "Only space admins and owners can change Grid access."
         ) {
           Task {
@@ -558,7 +558,7 @@ private struct SpaceUrlPreviewExclusionsSettingsView: View {
       }
 
       if viewModel.isLoading {
-        SpaceSettingsStatusRow(title: "Loading exclusions...")
+        SpaceSettingsStatusRow(title: String(localized: "Loading exclusions..."))
       } else if viewModel.exclusions.isEmpty {
         Text("No exclusions")
           .font(.callout)

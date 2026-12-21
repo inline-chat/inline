@@ -2,9 +2,6 @@ import Foundation
 import InlineKit
 
 enum ExperimentalHomePreferenceKeys {
-  static let isEnabled = "enableExperimentalView"
-  static let defaultMigrationVersion = "ios.experimental.home.defaultMigrationVersion"
-  static let forceLegacyRollback = "ios.home.forceLegacyRollback"
   static let chatScope = "ios.experimental.home.chatScope"
   static let chatItemRenderMode = "ios.experimental.home.chatItemRenderMode"
   static let sortMode = "ios.experimental.home.sortMode"
@@ -38,9 +35,9 @@ enum ExperimentalHomeUnreadBadgeStyle: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .dot:
-      "Dot"
+      String(localized: "Dot")
     case .numbered:
-      "Numbered"
+      String(localized: "Numbered")
     }
   }
 
@@ -54,10 +51,6 @@ enum ExperimentalHomeUnreadBadgeStyle: String, CaseIterable, Identifiable {
   }
 }
 
-enum ExperimentalHomeRollout {
-  static let currentDefaultMigrationVersion = 1
-}
-
 enum ExperimentalHomeChatScope: String, CaseIterable, Identifiable {
   case all
   case home
@@ -67,9 +60,9 @@ enum ExperimentalHomeChatScope: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .all:
-      "All"
+      String(localized: "All")
     case .home:
-      "Only Home"
+      String(localized: "Only Home")
     }
   }
 
@@ -92,9 +85,9 @@ enum ExperimentalHomeSortMode: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .openedTime:
-      "Opened Time"
+      String(localized: "Opened Time")
     case .recentActivity:
-      "Recent Activity"
+      String(localized: "Recent Activity")
     }
   }
 
@@ -124,11 +117,11 @@ enum ExperimentalHomeChatItemRenderMode: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .noLastMessage:
-      "Compact"
+      String(localized: "Compact")
     case .oneLineLastMessage, .twoLineLastMessage:
-      "Standard"
+      String(localized: "Standard")
     case .large:
-      "Large"
+      String(localized: "Large")
     }
   }
 

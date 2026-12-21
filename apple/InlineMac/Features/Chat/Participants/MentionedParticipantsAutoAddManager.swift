@@ -211,8 +211,8 @@ final class MentionedParticipantsAutoAddManager {
       let admittedNames = Self.userInfos(for: admitted, from: users).map(\.user.displayName)
       ToastCenter.shared.showSuccess(
         admittedNames.count == 1
-          ? "Added \(admittedNames[0]) to \(need.spaceName)"
-          : "Added \(admittedNames.count) agents to \(need.spaceName)"
+          ? String(localized: "Added \(admittedNames[0]) to \(need.spaceName)")
+          : String(localized: "Added \(admittedNames.count) agents to \(need.spaceName)")
       )
     } catch {
       log.error("Failed to add owned bots to the space", error: error)
@@ -225,8 +225,8 @@ final class MentionedParticipantsAutoAddManager {
     let alert = NSAlert()
     alert.messageText = OwnedBotSpaceAdmission.confirmationTitle(names: names, need: need)
     alert.informativeText = OwnedBotSpaceAdmission.confirmationMessage(need: need)
-    alert.addButton(withTitle: "Add and Send")
-    alert.addButton(withTitle: "Send Without Adding")
+    alert.addButton(withTitle: String(localized: "Add and Send"))
+    alert.addButton(withTitle: String(localized: "Send Without Adding"))
     guard let window = NSApp.keyWindow ?? NSApp.mainWindow else {
       return alert.runModal() == .alertFirstButtonReturn
     }
@@ -290,7 +290,7 @@ final class MentionedParticipantsAutoAddManager {
 
     ToastCenter.shared.showSuccess(
       Self.addedToastMessage(for: addedItems),
-      actionTitle: "Undo"
+      actionTitle: String(localized: "Undo")
     ) { [weak self] in
       self?.remove(addedItems, chatId: chatId)
     }
@@ -322,7 +322,7 @@ final class MentionedParticipantsAutoAddManager {
           }
         } catch {
           log.error("Failed to undo mentioned participant add", error: error)
-          ToastCenter.shared.showError("Failed to undo participant add")
+          ToastCenter.shared.showError(String(localized: "Failed to undo participant add"))
           return
         }
       }
@@ -470,13 +470,13 @@ final class MentionedParticipantsAutoAddManager {
   nonisolated private static func addedToastMessage(for items: [MentionCompletionItem]) -> String {
     switch items.count {
       case 1:
-        "Added \(items[0].title)"
+        String(localized: "Added \(items[0].title)")
       case 2:
-        "Added \(items[0].title) and \(items[1].title)"
+        String(localized: "Added \(items[0].title) and \(items[1].title)")
       case 3:
-        "Added \(items[0].title), \(items[1].title), and \(items[2].title)"
+        String(localized: "Added \(items[0].title), \(items[1].title), and \(items[2].title)")
       default:
-        "Added \(items[0].title), \(items[1].title), and \(items.count - 2) others"
+        String(localized: "Added \(items[0].title), \(items[1].title), and \(items.count - 2) others")
     }
   }
 }

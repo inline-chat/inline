@@ -76,7 +76,7 @@ private struct MacLogoutDiagnosticError: Error, LocalizedError, Sendable,
   let kind: MacLogoutFailureKind
 
   var errorDescription: String? {
-    "macOS logout failed kind=\(kind.rawValue) phase=\(phase.rawValue)"
+    "macOS logout failed kind=\(kind.rawValue) phase=\(phase.rawValue)" // l10n-ignore
   }
 
   var privacySafeErrorCategory: String {
@@ -151,13 +151,13 @@ extension AppDelegate {
           return
         }
         isLoggingOut = false
-        ToastCenter.shared.showError("Sign out did not start. You are still signed in.")
+        ToastCenter.shared.showError(String(localized: "Sign out did not start. You are still signed in."))
         log.error("LOGOUT_TRACE event=durable_fence_aborted", error: error)
         return
       }
       guard let fallbackFence = Auth.shared.getCurrentLogoutFence() else {
         isLoggingOut = false
-        ToastCenter.shared.showError("Sign out did not start. You are still signed in.")
+        ToastCenter.shared.showError(String(localized: "Sign out did not start. You are still signed in."))
         log.error("LOGOUT_TRACE event=durable_fence_failed_without_active_fence", error: error)
         return
       }
@@ -281,6 +281,7 @@ extension AppDelegate {
       AgentWorkStateStore.shared.removeAll()
       AgentGrantStore.shared.removeAll()
       MessageFormDraftStore.shared.reset()
+      MediaPlaybackPositionStore.shared.reset()
       MessageWidgetHost.shared.reset()
       if let logoutAccountID {
         NewThreadComposeDraftStore(userID: logoutAccountID).clear()
@@ -362,6 +363,7 @@ extension AppDelegate {
     dependencies.viewModel.navigate(.loading)
     SettingsWindowController.closeIfOpen()
     FilesWindowController.closeIfOpen()
+    VideoViewerController.closeIfOpen()
     LoggingOutWindowController.show()
     MainWindowController.all.forEach { $0.window?.orderOut(nil) }
   }

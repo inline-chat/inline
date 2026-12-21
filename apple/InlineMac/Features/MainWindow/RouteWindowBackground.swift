@@ -57,6 +57,12 @@ extension Nav3Route {
       .standard
     }
   }
+
+  /// What a stand-in for this route's page must paint. A route that clears the window relies on
+  /// its page for the background; a stand-in that paints nothing leaves the window see-through.
+  var routeContentBackgroundStyle: RouteContentBackgroundStyle {
+    routeWindowAppearance.windowBackground.isOpaque ? .standard : .translucentPage
+  }
 }
 
 private struct TranslucentPageWindowBackground: ViewModifier {

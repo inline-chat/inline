@@ -10,6 +10,10 @@ import { getUpdateGroupFromInputPeer } from "@in/server/modules/updates"
 import { isSingleEmoji } from "@in/server/utils/emoji"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { recordChatParticipation } from "@in/server/modules/notifications/desktopPushSuppression"
+import { notifyAuthorOfReaction } from "@in/server/modules/notifications/reactionNotification"
+import { Log } from "@in/server/utils/log"
+
+const log = new Log("functions.addReaction")
 
 type Input = {
   emoji: string
@@ -72,6 +76,15 @@ export const addReaction = async (input: Input, context: FunctionContext): Promi
     added: true,
   })
   void recordChatParticipation(context, chatId)
+  void notifyAuthorOfReaction({
+    chat,
+    messageId: Number(input.messageId),
+    reactorUserId: context.currentUserId,
+    emoji,
+    updateGroup,
+  }).catch((error: unknown) => {
+    log.warn("Failed to send reaction notification", { chatId, error })
+  })
 
   return { updates: [update], reaction }
 }

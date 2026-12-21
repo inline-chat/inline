@@ -121,8 +121,8 @@ struct PrivacySettingsDetailView: View {
       PrivacyPeopleEditor(
         title: focusRule.exceptionsTitle,
         footer: focusRule.audience == .everyone
-          ? "These people won’t see when your notifications are silenced."
-          : "Only these people will see when your notifications are silenced.",
+          ? String(localized: "These people won’t see when your notifications are silenced.")
+          : String(localized: "Only these people will see when your notifications are silenced."),
         selectedIDs: focusRule.exceptions
       ) { ids in
         var rule = privacy.effectiveFocusStatusRule
@@ -139,8 +139,8 @@ struct PrivacySettingsDetailView: View {
       PrivacyPeopleEditor(
         title: timeZoneRule.exceptionsTitle,
         footer: timeZoneRule.audience == .everyone
-          ? "These people won’t see your local time."
-          : "Only these people will see your local time.",
+          ? String(localized: "These people won’t see your local time.")
+          : String(localized: "Only these people will see your local time."),
         selectedIDs: timeZoneRule.exceptions
       ) { ids in
         var rule = privacy.effectiveTimeZoneRule
@@ -180,7 +180,7 @@ struct PrivacySettingsDetailView: View {
   }
 
   private static func peopleButtonTitle(_ count: Int) -> String {
-    count == 0 ? "Add People…" : (count == 1 ? "1 Person…" : "\(count) People…")
+    count == 0 ? String(localized: "Add People…") : String(localized: "\(count) People…")
   }
 
   private var focusRule: PrivacyRuleValue {

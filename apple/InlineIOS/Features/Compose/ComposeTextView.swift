@@ -131,7 +131,7 @@ class ComposeTextView: UITextView {
       }
       label.attributedText = text
       label.accessibilityLabel = suggestionText
-      label.accessibilityHint = "Inserts the suggested message"
+      label.accessibilityHint = String(localized: "Inserts the suggested message")
     } else {
       label.attributedText = nil
       label.text = placeholderText
@@ -419,7 +419,7 @@ class ComposeTextView: UITextView {
       (.highlight, "Highlight", "highlighter"),
     ]
     let range = clampedRange(selectedRange)
-    return UIMenu(title: "Text Styles", children: styles.map { style, title, symbol in
+    return UIMenu(title: String(localized: "Text Styles"), children: styles.map { style, title, symbol in
       let enabled = range.length == 0
         ? typingAttributes[style.marker] as? Bool == true
         : style.isEnabled(in: textStorage, range: range)

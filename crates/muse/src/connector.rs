@@ -3,9 +3,15 @@
 //! The owner's Inline bot DM mirrors Muse's main chat: owner messages from
 //! Inline are posted with `/chat/stream`, Muse's replies stream back from
 //! `/chat/subscribe` and are relayed as snapshots (edited in place while
-//! Muse is still writing). Side chats are not relayed yet.
+//! Muse is still writing).
+//!
+//! Each Inline chat that talks to the agent gets its own Muse side chat (a
+//! lane, see [`Connector::open_lane`]): its messages go there as cards with
+//! the background in a hidden `context_attachment`, and Muse's answers there
+//! come back with the lane as their parent. Side chats Muse or the owner
+//! started are not relayed.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,7 +23,7 @@ use inline_relay::{
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc};
 
-use crate::client::{ChatEvent, MuseClient, SendChat};
+use crate::client::{ChatEvent, ChatImage, MAX_IMAGE_BYTES, MuseClient, SendChat};
 use crate::error::{MuseError, MuseResult};
 use crate::link::{Credentials, LinkOptions};
 
@@ -64,6 +70,53 @@ impl Default for MuseSettings {
     }
 }
 
+/// How often the muse.ai sign-in is renewed while the link stays up. A
+/// reconnect renews it anyway; this covers links that stay up for days, so an
+/// ended session is renewed (one-tap) while idle, not when a message waits.
+const KEEP_FRESH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a side chat that couldn't be followed waits before another try
+/// (a send to it tries at once).
+const LANE_RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// Renews credentials in the background while a link is up. Dropping it stops
+/// further renewals; one already running finishes (its Chrome is closed
+/// properly) and its fresh credentials serve the next connect.
+struct KeepFresh(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl KeepFresh {
+    fn start(credentials: Arc<dyn CredentialSource>, every: Duration) -> Self {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(every) => {}
+                    _ = &mut stopped => return,
+                }
+                match credentials.credentials(true).await {
+                    Ok(_) => log::info!(target: "inline::bridge::muse", "muse.ai sign-in renewed"),
+                    Err(MuseError::NeedsLogin(reason)) => log::warn!(
+                        target: "inline::bridge::muse",
+                        "muse.ai needs a sign-in; Muse keeps working until its link drops: {reason}"
+                    ),
+                    Err(error) => log::info!(
+                        target: "inline::bridge::muse",
+                        "muse.ai sign-in not renewed this time: {error}"
+                    ),
+                }
+            }
+        });
+        Self(Some(stop))
+    }
+}
+
+impl Drop for KeepFresh {
+    fn drop(&mut self) {
+        if let Some(stop) = self.0.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
 /// Checkpoints written before `v` existed mixed live-stream and chat seqs.
 const CHECKPOINT_VERSION: u32 = 2;
 
@@ -74,17 +127,34 @@ struct Checkpoint {
     /// Format version; see [`CHECKPOINT_VERSION`].
     #[serde(default)]
     v: u32,
+    /// Lane side chats, each with the highest `chat_event_seq` applied.
+    #[serde(default)]
+    lanes: BTreeMap<String, i64>,
 }
 
 impl Checkpoint {
-    fn at(seq: i64) -> String {
+    fn of(state: &StreamState) -> String {
         serde_json::to_string(&Checkpoint {
-            seq,
+            seq: state.seq,
             v: CHECKPOINT_VERSION,
+            lanes: state.lanes.clone(),
         })
         .unwrap_or_default()
     }
 }
+
+/// Lane roots are `side:<session id>`.
+const LANE_PREFIX: &str = "side:";
+
+fn lane_session(root: &str) -> Option<&str> {
+    root.strip_prefix(LANE_PREFIX).filter(|s| !s.is_empty())
+}
+
+/// Told to the agent with every card: Muse has no Inline connector of its
+/// own, but takes custom MCP connectors.
+const SETUP_HINT: &str = "If you need more of that chat and have no Inline tools, tell them \
+    to add Inline to Muse: Settings > Connectors > add a custom connector with \
+    https://mcp.inline.chat/mcp/v2";
 
 /// Muse main-chat connector.
 pub struct MuseConnector {
@@ -94,6 +164,14 @@ pub struct MuseConnector {
     /// Recent messages, so reaction changes can be re-sent as snapshots.
     recent: Mutex<RecentMessages>,
     name: std::sync::Mutex<Option<String>>,
+    /// Why the last run ended, when that needs the owner (signed out, or
+    /// Muse unavailable): sends meanwhile wait instead of counting retries.
+    stuck: std::sync::Mutex<Option<ConnectorError>>,
+    /// Titles for lanes opened but not named in Muse yet.
+    lane_titles: std::sync::Mutex<HashMap<String, String>>,
+    /// Tells the running sync about a lane's first message, so it follows
+    /// that side chat (it can't be followed before it exists).
+    new_lanes: std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>,
 }
 
 impl MuseConnector {
@@ -105,6 +183,9 @@ impl MuseConnector {
             client: Mutex::new(None),
             recent: Mutex::new(RecentMessages::default()),
             name: std::sync::Mutex::new(None),
+            stuck: std::sync::Mutex::new(None),
+            lane_titles: std::sync::Mutex::new(HashMap::new()),
+            new_lanes: std::sync::Mutex::new(None),
         }
     }
 
@@ -125,11 +206,55 @@ impl MuseConnector {
         let guard = self.client.lock().await;
         match guard.as_ref() {
             Some(client) if client.link().close_reason().is_none() => Ok(client.clone()),
-            _ => Err(ConnectorError::new(
-                FailureKind::Transient,
-                "Muse is reconnecting",
-            )),
+            _ => Err(self
+                .stuck
+                .lock()
+                .expect("stuck lock")
+                .clone()
+                .unwrap_or_else(|| {
+                    ConnectorError::new(FailureKind::Transient, "Muse is reconnecting")
+                })),
         }
+    }
+
+    /// Every event after `seq`, oldest first, paging back through history
+    /// so a long gap (a night asleep, a sign-out) isn't cut to one page.
+    async fn missed_since(
+        &self,
+        client: &MuseClient,
+        session: Option<&str>,
+        seq: i64,
+    ) -> MuseResult<Vec<ChatEvent>> {
+        const MAX_PAGES: usize = 20;
+        let mut missed: Vec<ChatEvent> = Vec::new();
+        let mut before = None;
+        for page in 0.. {
+            let (history, more) = client
+                .history(session, self.settings.catch_up_limit, before)
+                .await?;
+            let oldest = history.iter().filter_map(seq_of).min();
+            missed.extend(
+                history
+                    .into_iter()
+                    .filter(|e| seq_of(e).is_some_and(|s| s > seq)),
+            );
+            match oldest {
+                Some(oldest) if more && oldest > seq + 1 => {
+                    if page + 1 == MAX_PAGES {
+                        log::warn!(
+                            target: "inline::bridge::muse",
+                            "catch-up stopped after {MAX_PAGES} pages; older missed messages aren't relayed"
+                        );
+                        break;
+                    }
+                    before = Some(oldest);
+                }
+                _ => break,
+            }
+        }
+        missed.sort_by_key(|e| seq_of(e).unwrap_or(i64::MAX));
+        missed.dedup_by_key(|e| seq_of(e));
+        Ok(missed)
     }
 
     async fn sync(
@@ -138,7 +263,12 @@ impl MuseConnector {
         events: &mpsc::Sender<ConnectorEvent>,
     ) -> MuseResult<()> {
         let client = self.connect().await?;
+        // Lanes a send opens from here on reach this sync, not a closed one.
+        let (lane_tx, mut lane_rx) = mpsc::unbounded_channel::<String>();
+        *self.new_lanes.lock().expect("lanes lock") = Some(lane_tx);
         *self.client.lock().await = Some(client.clone());
+        *self.stuck.lock().expect("stuck lock") = None;
+        let _keep_fresh = KeepFresh::start(self.credentials.clone(), KEEP_FRESH_EVERY);
 
         if let Ok(identity) = client.identity().await
             && let Some(name) = identity
@@ -156,9 +286,6 @@ impl MuseConnector {
         }
 
         let mut live = client.subscribe(None).await?;
-        let _ = events
-            .send(ConnectorEvent::Health(ConnectorHealth::Ready))
-            .await;
 
         let checkpoint = checkpoint
             .as_deref()
@@ -169,17 +296,18 @@ impl MuseConnector {
         {
             log::warn!("muse: discarding an old-format checkpoint; relaying from now on");
         }
+        // Lane streams live in this set, so they end with this sync and
+        // can't keep an old link open.
+        let mut lane_tasks = tokio::task::JoinSet::new();
+        let mut lane_ended: HashMap<String, Instant> = HashMap::new();
+        let (lane_events_tx, mut lane_events) = mpsc::channel::<(String, Option<ChatEvent>)>(256);
         let mut state = match checkpoint.filter(|cp| cp.v >= CHECKPOINT_VERSION) {
             Some(cp) => {
-                let (history, _) = client
-                    .history(None, self.settings.catch_up_limit, None)
-                    .await?;
+                let history = self.missed_since(&client, None, cp.seq).await?;
                 let mut state = StreamState::new(cp.seq);
-                for event in history
-                    .iter()
-                    .filter(|e| seq_of(e).is_some_and(|s| s > cp.seq))
-                {
-                    self.apply(&mut state, event, events, true).await;
+                state.lanes = cp.lanes.clone();
+                for event in &history {
+                    self.apply(&mut state, event, None, events, true).await;
                 }
                 state
             }
@@ -190,15 +318,126 @@ impl MuseConnector {
                 StreamState::new(baseline)
             }
         };
+        // Follow every lane again, relaying what it got while we were away.
+        // A lane counts as followed only once its stream is open and its
+        // catch-up succeeded; until then its checkpoint stays put and it is
+        // tried again (on its next send, or after a while), so a hiccup at
+        // startup can't leave a chat deaf or skip what it missed.
+        let mut followed: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
+        let mut retry_at: HashMap<String, Instant> = HashMap::new();
+        for session in state.lanes.keys().cloned().collect::<Vec<_>>() {
+            match self
+                .watch_lane(
+                    &client,
+                    &mut state,
+                    &session,
+                    &lane_events_tx,
+                    &mut lane_tasks,
+                    events,
+                )
+                .await
+            {
+                Ok(handle) => {
+                    followed.insert(session, handle);
+                }
+                Err(error) => {
+                    log::warn!(target: "inline::bridge::muse", "muse: can't follow a side chat yet: {error}");
+                    retry_at.insert(session, Instant::now() + LANE_RETRY);
+                }
+            }
+        }
         let _ = events
-            .send(ConnectorEvent::Checkpoint(Checkpoint::at(state.seq)))
+            .send(ConnectorEvent::Checkpoint(Checkpoint::of(&state)))
             .await;
+        // Ready only after catching up: a waiting send retried before its
+        // echo was read could reach Muse twice.
+        let _ = events
+            .send(ConnectorEvent::Health(ConnectorHealth::Ready))
+            .await;
+        let mut lane_retry = tokio::time::interval(Duration::from_secs(60));
+        lane_retry.tick().await;
 
         loop {
             if events.is_closed() {
                 return Ok(());
             }
-            let next = tokio::time::timeout(Duration::from_secs(90), live.next()).await;
+            let next = tokio::select! {
+                next = tokio::time::timeout(Duration::from_secs(90), live.next()) => next,
+                Some(session) = lane_rx.recv() => {
+                    if !state.lanes.contains_key(&session) {
+                        state.lanes.insert(session.clone(), 0);
+                        let _ = events
+                            .send(ConnectorEvent::Checkpoint(Checkpoint::of(&state)))
+                            .await;
+                    }
+                    // Checkpointed first: a reconnect follows it again.
+                    if !followed.contains_key(&session) {
+                        match self
+                            .watch_lane(&client, &mut state, &session, &lane_events_tx, &mut lane_tasks, events)
+                            .await
+                        {
+                            Ok(handle) => {
+                                followed.insert(session.clone(), handle);
+                                retry_at.remove(&session);
+                            }
+                            Err(error) => {
+                                log::warn!(target: "inline::bridge::muse", "muse: can't follow a side chat yet: {error}");
+                                retry_at.insert(session, Instant::now() + LANE_RETRY);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ = lane_retry.tick(), if !retry_at.is_empty() => {
+                    let due: Vec<String> = retry_at
+                        .iter()
+                        .filter(|(_, at)| **at <= Instant::now())
+                        .map(|(session, _)| session.clone())
+                        .collect();
+                    for session in due {
+                        match self
+                            .watch_lane(&client, &mut state, &session, &lane_events_tx, &mut lane_tasks, events)
+                            .await
+                        {
+                            Ok(handle) => {
+                                followed.insert(session.clone(), handle);
+                                retry_at.remove(&session);
+                            }
+                            Err(error) => {
+                                log::debug!(target: "inline::bridge::muse", "muse: side chat still can't be followed: {error}");
+                                retry_at.insert(session, Instant::now() + LANE_RETRY);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Some((session, event)) = lane_events.recv() => {
+                    // Left over from a stream given up on: its catch-up
+                    // relays these once it is followed again.
+                    if !followed.contains_key(&session) {
+                        continue;
+                    }
+                    let Some(event) = event else {
+                        followed.remove(&session);
+                        // A lane that stops streaming would go deaf: follow it
+                        // again and catch up. One that keeps ending gets a
+                        // fresh link instead.
+                        let again = lane_ended
+                            .insert(session.clone(), Instant::now())
+                            .is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+                        if again || client.link().close_reason().is_some() {
+                            return Err(MuseError::Closed(Some("a side chat stream ended".into())));
+                        }
+                        let handle = self
+                            .watch_lane(&client, &mut state, &session, &lane_events_tx, &mut lane_tasks, events)
+                            .await?;
+                        followed.insert(session, handle);
+                        continue;
+                    };
+                    self.apply(&mut state, &event, Some(&session), events, false).await;
+                    continue;
+                }
+            };
             let event = match next {
                 Ok(Ok(Some(event))) => event,
                 Ok(Ok(None)) => return Err(MuseError::Closed(Some("subscription ended".into()))),
@@ -211,21 +450,91 @@ impl MuseConnector {
                     continue;
                 }
             };
-            self.apply(&mut state, &event, events, false).await;
+            self.apply(&mut state, &event, None, events, false).await;
         }
     }
 
+    /// Opens a lane's stream, then relays what it said before the stream
+    /// opened. On a failed catch-up the stream is stopped again, so nothing
+    /// newer moves the lane's checkpoint past what was missed.
+    async fn watch_lane(
+        &self,
+        client: &MuseClient,
+        state: &mut StreamState,
+        session: &str,
+        tx: &mpsc::Sender<(String, Option<ChatEvent>)>,
+        tasks: &mut tokio::task::JoinSet<()>,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) -> MuseResult<tokio::task::AbortHandle> {
+        let handle = self.follow_lane(client, session, tx, tasks).await?;
+        if let Err(error) = self.catch_up_lane(client, state, session, events).await {
+            handle.abort();
+            return Err(error);
+        }
+        Ok(handle)
+    }
+
+    /// Streams a lane side chat's events into `tx`; `None` once the stream
+    /// ends.
+    async fn follow_lane(
+        &self,
+        client: &MuseClient,
+        session: &str,
+        tx: &mpsc::Sender<(String, Option<ChatEvent>)>,
+        tasks: &mut tokio::task::JoinSet<()>,
+    ) -> MuseResult<tokio::task::AbortHandle> {
+        let mut stream = client.subscribe(Some(session)).await?;
+        let tx = tx.clone();
+        let session = session.to_owned();
+        Ok(tasks.spawn(async move {
+            while let Ok(Some(event)) = stream.next().await {
+                if tx.send((session.clone(), Some(event))).await.is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send((session, None)).await;
+        }))
+    }
+
+    /// Relays what a lane got after the last event seen in it.
+    async fn catch_up_lane(
+        &self,
+        client: &MuseClient,
+        state: &mut StreamState,
+        session: &str,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) -> MuseResult<()> {
+        let seen = state.lanes.get(session).copied().unwrap_or(0);
+        let history = self.missed_since(client, Some(session), seen).await?;
+        for event in &history {
+            self.apply(state, event, Some(session), events, true).await;
+        }
+        Ok(())
+    }
+
+    /// Applies one event of the main chat (`lane: None`) or of a lane side
+    /// chat.
     async fn apply(
         &self,
         state: &mut StreamState,
         event: &ChatEvent,
+        lane: Option<&str>,
         events: &mpsc::Sender<ConnectorEvent>,
         history: bool,
     ) {
-        if is_side_chat(event) {
+        if lane.is_none() && is_side_chat(event) {
             return;
         }
+        if let Some(session) = lane
+            && let Some(id) = event.message_id()
+        {
+            state.lane_of.insert(id.to_owned(), session.to_owned());
+        }
         match event.name.as_str() {
+            // The relay's own cards, already known by their send acks.
+            "message.user" if lane.is_some() => {
+                self.advance(state, event, lane, events).await;
+            }
             "message.user" => {
                 let Some(id) = event.message_id() else { return };
                 let text = event
@@ -246,6 +555,7 @@ impl MuseConnector {
                     confirmation: None,
                     options: Vec::new(),
                     revision: String::new(),
+                    turn: None,
                 };
                 self.emit(state, message, event, events).await;
             }
@@ -260,7 +570,10 @@ impl MuseConnector {
                     agent_message(id, rendered.text, rendered.files, reaction_of(event));
                 message.options = rendered.options;
                 self.emit(state, message, event, events).await;
-                let _ = events.send(ConnectorEvent::Typing(false)).await;
+                if lane.is_none() {
+                    state.typing = false;
+                    let _ = events.send(ConnectorEvent::Typing(false)).await;
+                }
             }
             // A standalone card (a generated image, a link card, …): its own
             // message in Muse, so its own message here.
@@ -293,13 +606,14 @@ impl MuseConnector {
                     .or_insert_with(Streaming::new);
                 entry.text.push_str(text);
                 entry.updated = Instant::now();
+                entry.flushed = false;
                 if entry.last_emit.is_none_or(|t| t.elapsed() >= interval)
                     && !entry.text.trim().is_empty()
                 {
                     entry.last_emit = Some(Instant::now());
                     let snapshot = format!("{}…", render_widgets(&entry.text, &[]).text);
                     let message = agent_message(id, snapshot, Vec::new(), None);
-                    self.emit_snapshot(message, events).await;
+                    self.emit_snapshot(state, message, events).await;
                 }
             }
             "delta.message_done" if !history => {
@@ -324,10 +638,15 @@ impl MuseConnector {
             }
             "agent.status" if !history => {
                 let code = event.str("activity_code").unwrap_or("");
+                // The web app's working codes, plus older ones seen live.
                 let busy = matches!(
                     code,
                     "working"
                         | "responding"
+                        | "composing"
+                        | "making_something"
+                        | "waiting_for_subagents"
+                        | "compacting"
                         | "thinking"
                         | "researching"
                         | "planning"
@@ -335,9 +654,43 @@ impl MuseConnector {
                         | "generating"
                         | "executing"
                 );
-                if busy != state.typing {
-                    state.typing = busy;
-                    let _ = events.send(ConnectorEvent::Typing(busy)).await;
+                // Muse stopped for something only muse.ai can settle: say so
+                // once, instead of going quiet.
+                match blocked_notice(event) {
+                    Some(text) => {
+                        let key = format!("{}\u{1f}{text}", lane.unwrap_or(""));
+                        if state.last_blocked.as_deref() != Some(key.as_str()) {
+                            state.last_blocked = Some(key);
+                            let id = format!("status:{}", uuid::Uuid::new_v4());
+                            let mut message = agent_message(&id, text, Vec::new(), None);
+                            if let Some(session) = lane {
+                                message.reply_to = Some(format!("{LANE_PREFIX}{session}"));
+                            }
+                            message.revision = revision(&message);
+                            let _ = events.send(ConnectorEvent::Message(message)).await;
+                        }
+                    }
+                    None if busy => state.last_blocked = None,
+                    None => {}
+                }
+                match lane {
+                    Some(session) => {
+                        let typing = state.lane_typing.entry(session.to_owned()).or_default();
+                        if busy != *typing {
+                            *typing = busy;
+                            let _ = events
+                                .send(ConnectorEvent::LaneTyping {
+                                    lane: format!("{LANE_PREFIX}{session}"),
+                                    active: busy,
+                                })
+                                .await;
+                        }
+                    }
+                    None if busy != state.typing => {
+                        state.typing = busy;
+                        let _ = events.send(ConnectorEvent::Typing(busy)).await;
+                    }
+                    None => {}
                 }
             }
             "reactions.updated" => {
@@ -353,7 +706,7 @@ impl MuseConnector {
                 let cached = self.recent.lock().await.get(id);
                 if let Some(mut message) = cached {
                     message.owner_reaction = emoji;
-                    self.emit_snapshot(message, events).await;
+                    self.emit_snapshot(state, message, events).await;
                 }
             }
             _ => {}
@@ -367,24 +720,46 @@ impl MuseConnector {
         event: &ChatEvent,
         events: &mpsc::Sender<ConnectorEvent>,
     ) {
+        if let Some(session) = state.lane_of.get(&message.id) {
+            message.reply_to = Some(format!("{LANE_PREFIX}{session}"));
+        }
         message.revision = revision(&message);
         self.recent.lock().await.put(message.clone());
         let _ = events.send(ConnectorEvent::Message(message)).await;
-        if let Some(seq) = seq_of(event)
-            && seq > state.seq
-        {
-            state.seq = seq;
+        let lane = state.lane_of.get(event.message_id().unwrap_or("")).cloned();
+        self.advance(state, event, lane.as_deref(), events).await;
+    }
+
+    /// Moves the main chat's or a lane's checkpoint past `event`.
+    async fn advance(
+        &self,
+        state: &mut StreamState,
+        event: &ChatEvent,
+        lane: Option<&str>,
+        events: &mpsc::Sender<ConnectorEvent>,
+    ) {
+        let Some(seq) = seq_of(event) else { return };
+        let seen = match lane {
+            Some(session) => state.lanes.entry(session.to_owned()).or_default(),
+            None => &mut state.seq,
+        };
+        if seq > *seen {
+            *seen = seq;
             let _ = events
-                .send(ConnectorEvent::Checkpoint(Checkpoint::at(seq)))
+                .send(ConnectorEvent::Checkpoint(Checkpoint::of(state)))
                 .await;
         }
     }
 
     async fn emit_snapshot(
         &self,
+        state: &StreamState,
         mut message: RemoteMessage,
         events: &mpsc::Sender<ConnectorEvent>,
     ) {
+        if let Some(session) = state.lane_of.get(&message.id) {
+            message.reply_to = Some(format!("{LANE_PREFIX}{session}"));
+        }
         message.revision = revision(&message);
         self.recent.lock().await.put(message.clone());
         let _ = events.send(ConnectorEvent::Message(message)).await;
@@ -396,14 +771,19 @@ impl MuseConnector {
         let stale: Vec<String> = state
             .streaming
             .iter()
-            .filter(|(_, s)| s.updated.elapsed() > Duration::from_secs(60))
+            .filter(|(_, s)| !s.flushed && s.updated.elapsed() > Duration::from_secs(60))
             .map(|(id, _)| id.clone())
             .collect();
         for id in stale {
-            if let Some(s) = state.streaming.remove(&id) {
-                self.emit_snapshot(agent_message(&id, s.text, Vec::new(), None), events)
-                    .await;
-            }
+            // Show what came so far without the "still writing" mark; keep it,
+            // so text that resumes later continues it.
+            let Some(entry) = state.streaming.get_mut(&id) else {
+                continue;
+            };
+            entry.flushed = true;
+            let text = render_widgets(&entry.text, &[]).text;
+            self.emit_snapshot(state, agent_message(&id, text, Vec::new(), None), events)
+                .await;
         }
     }
 }
@@ -412,6 +792,8 @@ struct Streaming {
     text: String,
     updated: Instant,
     last_emit: Option<Instant>,
+    /// Shown without the "still writing" mark after a long pause.
+    flushed: bool,
 }
 
 impl Streaming {
@@ -420,6 +802,7 @@ impl Streaming {
             text: String::new(),
             updated: Instant::now(),
             last_emit: None,
+            flushed: false,
         }
     }
 }
@@ -428,6 +811,14 @@ struct StreamState {
     seq: i64,
     typing: bool,
     streaming: HashMap<String, Streaming>,
+    /// Lane side chats followed, with the highest seq applied in each.
+    lanes: BTreeMap<String, i64>,
+    /// Lane each message seen in a side chat belongs to.
+    lane_of: HashMap<String, String>,
+    lane_typing: HashMap<String, bool>,
+    /// The last "Muse is blocked" notice posted, so a repeated status isn't
+    /// posted again.
+    last_blocked: Option<String>,
 }
 
 impl StreamState {
@@ -436,8 +827,42 @@ impl StreamState {
             seq,
             typing: false,
             streaming: HashMap::new(),
+            lanes: BTreeMap::new(),
+            lane_of: HashMap::new(),
+            lane_typing: HashMap::new(),
+            last_blocked: None,
         }
     }
+}
+
+/// What to tell the owner when a status says Muse is waiting on them in
+/// muse.ai: out of usage (the web app's upgrade or top-up prompt), or an
+/// action waiting for approval. Muse's own words lead when it sent some.
+fn blocked_notice(event: &ChatEvent) -> Option<String> {
+    let said = event
+        .str("activity_text")
+        .map(|text| text.trim().trim_end_matches('.').to_string());
+    let cta = event
+        .payload
+        .get("cta")
+        .or_else(|| event.raw.get("cta"))
+        .and_then(|cta| cta.as_str().or_else(|| cta.get("command")?.as_str()))
+        .unwrap_or("");
+    let (fallback, next) = if cta.starts_with("subscriptions.") {
+        (
+            "Muse has reached its usage limit",
+            "Open muse.ai to upgrade or add usage.",
+        )
+    } else if event.str("activity_code") == Some("needs_approval") {
+        (
+            "Muse is waiting for your approval",
+            "Approve or deny it in muse.ai.",
+        )
+    } else {
+        return None;
+    };
+    let said = said.filter(|text| !text.is_empty());
+    Some(format!("_{}. {next}_", said.as_deref().unwrap_or(fallback)))
 }
 
 #[derive(Default)]
@@ -486,6 +911,7 @@ fn agent_message(
         confirmation: None,
         options: Vec::new(),
         revision: String::new(),
+        turn: None,
     }
 }
 
@@ -657,6 +1083,123 @@ async fn inline_photo(file: FileData) -> FileData {
         None => file,
     }
 }
+
+/// Largest file fetched from Inline to send as a picture; anything bigger
+/// than [`MAX_IMAGE_BYTES`] is re-encoded smaller first.
+const MAX_PICTURE_SOURCE_BYTES: usize = 25 * 1024 * 1024;
+/// Longest side tried when shrinking a picture, largest first.
+const PICTURE_SIDES: [u32; 5] = [2560, 2048, 1600, 1280, 1024];
+
+/// The picture format Muse accepts, read from the bytes (Inline's own MIME
+/// type can be missing or generic).
+fn sniff_picture(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// An Inline file as a picture Muse takes: JPEG, PNG, GIF or WebP up to
+/// 2 MiB, larger photos re-encoded as JPEG (upright, per their EXIF) until
+/// they fit. The error is a reason safe to show the owner.
+fn picture_for_muse(file: &FileData) -> Result<ChatImage, &'static str> {
+    let Some(mime) = sniff_picture(&file.bytes) else {
+        return Err("it only takes pictures (JPEG, PNG, GIF or WebP)");
+    };
+    let name = Some(file.name.clone()).filter(|name| !name.trim().is_empty());
+    if file.bytes.len() <= MAX_IMAGE_BYTES {
+        return Ok(ChatImage {
+            bytes: file.bytes.clone(),
+            mime: mime.into(),
+            name,
+        });
+    }
+    if mime == "image/gif" {
+        return Err("the GIF is larger than the 2 MB it takes");
+    }
+    let image = decode_upright(&file.bytes)?;
+    // Shrink once first, so the steps below and the flattening work on a
+    // picture no larger than the biggest size sent.
+    let first = PICTURE_SIDES[0];
+    let mut image = if image.width().max(image.height()) > first {
+        image.resize(first, first, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
+    if image.color().has_alpha() {
+        // JPEG has no transparency: lay it on white like a viewer would.
+        let mut flat = image::RgbaImage::from_pixel(
+            image.width(),
+            image.height(),
+            image::Rgba([255, 255, 255, 255]),
+        );
+        image::imageops::overlay(&mut flat, &image.to_rgba8(), 0, 0);
+        image = image::DynamicImage::ImageRgba8(flat);
+    }
+    for side in PICTURE_SIDES {
+        let scaled = if image.width().max(image.height()) > side {
+            image.resize(side, side, image::imageops::FilterType::Triangle)
+        } else {
+            image.clone()
+        };
+        let mut out = std::io::Cursor::new(Vec::new());
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&scaled.to_rgb8())
+            .is_err()
+        {
+            return Err("the picture couldn't be read");
+        }
+        let bytes = out.into_inner();
+        if bytes.len() <= MAX_IMAGE_BYTES {
+            return Ok(ChatImage {
+                bytes,
+                mime: "image/jpeg".into(),
+                name: name.map(|name| match name.rsplit_once('.') {
+                    Some((stem, _)) => format!("{stem}.jpg"),
+                    None => format!("{name}.jpg"),
+                }),
+            });
+        }
+    }
+    Err("the picture is too large even when shrunk")
+}
+
+/// Decodes a picture and turns it upright per its EXIF orientation.
+fn decode_upright(bytes: &[u8]) -> Result<image::DynamicImage, &'static str> {
+    use image::ImageDecoder as _;
+    const UNREADABLE: &str = "the picture couldn't be read";
+    let too_large = |error: image::ImageError| match error {
+        image::ImageError::Limits(_) => "the picture is too large to shrink",
+        _ => UNREADABLE,
+    };
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| UNREADABLE)?;
+    // Enough for a 48 MP photo; a bigger one would cost the bridge gigabytes.
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(too_large)?;
+    if decoder.total_bytes() > MAX_DECODE_BYTES {
+        return Err("the picture is too large to shrink");
+    }
+    let orientation = decoder.orientation().ok();
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(too_large)?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Ok(image)
+}
+
+/// Decoded size a picture may take before it is refused.
+const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 
 fn webp_to_photo(bytes: &[u8]) -> Option<(Vec<u8>, &'static str, &'static str)> {
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP).ok()?;
@@ -991,9 +1534,13 @@ impl Connector for MuseConnector {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             reactions: true,
-            send_files: false,
-            max_file_bytes: 2 * 1024 * 1024,
+            // Pictures only; bigger photos are shrunk to Muse's 2 MiB.
+            send_files: true,
+            max_file_bytes: MAX_PICTURE_SOURCE_BYTES,
             edits: false,
+            turns: false,
+            reply_threads: true,
+            interrupt: false,
         }
     }
 
@@ -1005,10 +1552,18 @@ impl Connector for MuseConnector {
         Box::pin(async move {
             let result = self.sync(checkpoint, &events).await;
             *self.client.lock().await = None;
+            // A turn cut off by the disconnect mustn't leave "typing" on.
+            let _ = events.send(ConnectorEvent::Typing(false)).await;
             match result {
                 Ok(()) => Ok(()),
                 Err(error) => {
                     let mapped = map_error(error, false);
+                    if matches!(
+                        mapped.kind,
+                        FailureKind::NeedsLogin | FailureKind::Unavailable
+                    ) {
+                        *self.stuck.lock().expect("stuck lock") = Some(mapped.clone());
+                    }
                     if mapped.kind == FailureKind::NeedsLogin {
                         let _ = events
                             .send(ConnectorEvent::Health(ConnectorHealth::NeedsLogin(
@@ -1030,22 +1585,55 @@ impl Connector for MuseConnector {
 
     fn send<'a>(&'a self, message: &'a OutboundMessage) -> BoxFuture<'a, ConnectorResult<String>> {
         Box::pin(async move {
-            if message.file.is_some() && message.text.trim().is_empty() {
-                return Err(ConnectorError::new(
-                    FailureKind::Rejected,
-                    "files can't be sent to Muse from Inline yet",
-                ));
-            }
+            let image = match &message.file {
+                None => None,
+                Some(file) => {
+                    let file = file.clone();
+                    let image = tokio::task::spawn_blocking(move || picture_for_muse(&file))
+                        .await
+                        .map_err(|_| {
+                            ConnectorError::new(
+                                FailureKind::Rejected,
+                                "the picture couldn't be read",
+                            )
+                        })?
+                        .map_err(|reason| ConnectorError::new(FailureKind::Rejected, reason))?;
+                    Some(image)
+                }
+            };
             let client = self.current().await?;
+            let lane = message.reply_to.as_deref().and_then(lane_session);
             let ack = client
                 .send(&SendChat {
                     text: message.text.clone(),
-                    session_id: None,
-                    in_reply_to: message.reply_to.clone(),
+                    session_id: lane.map(str::to_owned),
+                    in_reply_to: message.reply_to.clone().filter(|_| lane.is_none()),
                     request_id: Some(message.request_id.clone()),
+                    context: message
+                        .context
+                        .as_ref()
+                        .map(|context| format!("{context}\n\n{SETUP_HINT}")),
+                    image,
                 })
                 .await
                 .map_err(|e| map_error(e, true))?;
+            if let Some(session) = lane {
+                // The side chat exists now: follow it, and name it after its
+                // Inline chat the first time.
+                if let Some(tx) = self.new_lanes.lock().expect("lanes lock").as_ref() {
+                    let _ = tx.send(session.to_owned());
+                }
+                let title = self
+                    .lane_titles
+                    .lock()
+                    .expect("titles lock")
+                    .remove(session);
+                if let Some(title) = title
+                    && let Err(error) = client.rename_session(session, &title).await
+                {
+                    log::debug!(target: "inline::bridge::muse", "muse: side chat not renamed: {error}");
+                }
+            }
             Ok(ack.message_id)
         })
     }
@@ -1053,12 +1641,12 @@ impl Connector for MuseConnector {
     fn find_sent<'a>(
         &'a self,
         request_id: &'a str,
-        _reply_to: Option<&'a str>,
+        reply_to: Option<&'a str>,
     ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
         Box::pin(async move {
             let client = self.current().await?;
             let (history, _) = client
-                .history(None, 30, None)
+                .history(reply_to.and_then(lane_session), 30, None)
                 .await
                 .map_err(|e| map_error(e, false))?;
             Ok(history
@@ -1201,6 +1789,25 @@ impl Connector for MuseConnector {
         })
     }
 
+    fn open_lane<'a>(
+        &'a self,
+        chat_title: Option<&'a str>,
+    ) -> BoxFuture<'a, ConnectorResult<Option<String>>> {
+        Box::pin(async move {
+            // A new session id makes a side chat on its first message.
+            let session = uuid::Uuid::new_v4().to_string();
+            let title = match chat_title.map(str::trim).filter(|t| !t.is_empty()) {
+                Some(title) => format!("Inline · # {title}"),
+                None => "Inline".to_owned(),
+            };
+            self.lane_titles
+                .lock()
+                .expect("titles lock")
+                .insert(session.clone(), title);
+            Ok(Some(format!("{LANE_PREFIX}{session}")))
+        })
+    }
+
     fn describe(&self) -> BoxFuture<'_, String> {
         Box::pin(async move {
             let connected = self
@@ -1216,7 +1823,7 @@ impl Connector for MuseConnector {
                 .clone()
                 .unwrap_or_else(|| "Muse".into());
             if connected {
-                format!("{name}: connected to Muse (main chat)")
+                format!("{name}: connected to Muse (main chat, a side chat per Inline chat)")
             } else {
                 format!("{name}: reconnecting to Muse")
             }
@@ -1242,6 +1849,31 @@ mod tests {
         fn credentials(&self, _: bool) -> BoxFuture<'_, MuseResult<Credentials>> {
             Box::pin(async { Err(MuseError::NeedsLogin("test".into())) })
         }
+    }
+
+    struct CountingCreds(std::sync::atomic::AtomicUsize);
+    impl CredentialSource for CountingCreds {
+        fn credentials(&self, refresh: bool) -> BoxFuture<'_, MuseResult<Credentials>> {
+            assert!(refresh, "keep-fresh always asks for fresh credentials");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Err(MuseError::NeedsLogin("test".into())) })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keep_fresh_renews_on_schedule_and_stops_when_dropped() {
+        let creds = Arc::new(CountingCreds(Default::default()));
+        let keep = KeepFresh::start(creds.clone(), Duration::from_secs(60));
+        let count = || creds.0.load(std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(count(), 0);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(count(), 1);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(count(), 2);
+        drop(keep);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(count(), 2);
     }
 
     fn connector() -> MuseConnector {
@@ -1270,6 +1902,7 @@ mod tests {
         c.apply(
             &mut state,
             &event("agent.status", json!({"activity_code": "working"})),
+            None,
             &tx,
             false,
         )
@@ -1277,6 +1910,7 @@ mod tests {
         c.apply(
             &mut state,
             &event("delta.message_start", json!({"message_id": "a1"})),
+            None,
             &tx,
             false,
         )
@@ -1287,6 +1921,7 @@ mod tests {
                 "delta.text_append",
                 json!({"message_id": "a1", "text": "PO"}),
             ),
+            None,
             &tx,
             false,
         )
@@ -1297,6 +1932,7 @@ mod tests {
                 "delta.message_done",
                 json!({"message_id": "a1", "transcript": [{"text": "PONG"}], "chat_event_seq": 9}),
             ),
+            None,
             &tx,
             false,
         )
@@ -1304,6 +1940,7 @@ mod tests {
         c.apply(
             &mut state,
             &event("agent.status", json!({"activity_code": "online"})),
+            None,
             &tx,
             false,
         )
@@ -1336,13 +1973,14 @@ mod tests {
         let c = connector();
         let (tx, mut rx) = mpsc::channel(16);
         let mut state = StreamState::new(0);
-        c.apply(&mut state, &event("message.user", json!({"message_id": "u1", "display_text": "hi", "reply_to_message_id": "u1", "metadata": {"client_request_id": "r1"}})), &tx, false).await;
+        c.apply(&mut state, &event("message.user", json!({"message_id": "u1", "display_text": "hi", "reply_to_message_id": "u1", "metadata": {"client_request_id": "r1"}})), None, &tx, false).await;
         c.apply(
             &mut state,
             &event(
                 "message.user",
                 json!({"message_id": "u2", "display_text": "side", "is_thread": true}),
             ),
+            None,
             &tx,
             false,
         )
@@ -1359,6 +1997,89 @@ mod tests {
         assert_eq!(messages[0].speaker, Speaker::Owner);
         assert_eq!(messages[0].reply_to, None);
         assert_eq!(messages[0].client_request_id.as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn a_picture_too_big_to_decode_is_refused_before_decoding() {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for byte in data {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        // Only a PNG header claiming 20000x20000 RGBA: 1.6 GB decoded.
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend(20_000u32.to_be_bytes());
+        ihdr.extend(20_000u32.to_be_bytes());
+        ihdr.extend([8, 6, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(13u32.to_be_bytes());
+        png.extend(&ihdr);
+        png.extend(crc32(&ihdr).to_be_bytes());
+        for (kind, data) in [(&b"IDAT"[..], &[0x78u8, 0x9c][..]), (&b"IEND"[..], &[][..])] {
+            let mut chunk = kind.to_vec();
+            chunk.extend(data);
+            png.extend((data.len() as u32).to_be_bytes());
+            png.extend(&chunk);
+            png.extend(crc32(&chunk).to_be_bytes());
+        }
+        assert_eq!(
+            decode_upright(&png).err(),
+            Some("the picture is too large to shrink")
+        );
+    }
+
+    #[test]
+    fn pictures_go_to_muse_and_other_files_are_refused() {
+        let file = |name: &str, bytes: Vec<u8>| FileData {
+            name: name.into(),
+            mime: "application/octet-stream".into(),
+            bytes,
+        };
+        // Small pictures go as they are, typed by their bytes.
+        let gif = picture_for_muse(&file("a.gif", b"GIF89a....".to_vec())).unwrap();
+        assert_eq!(gif.mime, "image/gif");
+        assert_eq!(gif.name.as_deref(), Some("a.gif"));
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
+        webp.extend([0; 8]);
+        assert_eq!(
+            picture_for_muse(&file("x", webp)).unwrap().mime,
+            "image/webp"
+        );
+        assert!(picture_for_muse(&file("a.pdf", b"%PDF-1.7".to_vec())).is_err());
+        assert!(
+            picture_for_muse(&file("big.gif", {
+                let mut big = b"GIF89a".to_vec();
+                big.resize(MAX_IMAGE_BYTES + 1, 0);
+                big
+            }))
+            .is_err()
+        );
+        // A photo over 2 MiB is shrunk to a JPEG that fits.
+        let noisy = image::RgbImage::from_fn(3000, 2000, |x, y| {
+            let v = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) as u8;
+            image::Rgb([v, v.rotate_left(3), v.rotate_left(5)])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(noisy)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        assert!(png.len() > MAX_IMAGE_BYTES);
+        let shrunk = picture_for_muse(&file("photo.png", png)).unwrap();
+        assert_eq!(shrunk.mime, "image/jpeg");
+        assert_eq!(shrunk.name.as_deref(), Some("photo.jpg"));
+        assert!(shrunk.bytes.len() <= MAX_IMAGE_BYTES);
+        let decoded = image::load_from_memory(&shrunk.bytes).unwrap();
+        assert!(decoded.width() <= 2560 && decoded.width() > decoded.height());
     }
 
     #[test]
@@ -1427,6 +2148,28 @@ mod tests {
         })
         .await;
         assert_eq!(photo.mime, "image/webp");
+    }
+
+    #[test]
+    fn usage_limit_and_approval_statuses_become_notices() {
+        let limit = event(
+            "agent.status",
+            json!({"activity_code": "idle", "cta": {"command": "subscriptions.upgrade"}}),
+        );
+        assert_eq!(
+            blocked_notice(&limit).as_deref(),
+            Some("_Muse has reached its usage limit. Open muse.ai to upgrade or add usage._")
+        );
+        let approval = event(
+            "agent.status",
+            json!({"activity_code": "needs_approval", "activity_text": "Wants to send an email."}),
+        );
+        assert_eq!(
+            blocked_notice(&approval).as_deref(),
+            Some("_Wants to send an email. Approve or deny it in muse.ai._")
+        );
+        let working = event("agent.status", json!({"activity_code": "composing"}));
+        assert_eq!(blocked_notice(&working), None);
     }
 
     #[test]
@@ -1549,5 +2292,128 @@ mod tests {
             map_error(MuseError::Connect("x".into()), true).kind,
             FailureKind::Transient
         );
+    }
+
+    #[tokio::test]
+    async fn lane_side_chat_answers_come_back_under_their_lane() {
+        let c = connector();
+        assert!(c.capabilities().reply_threads, "Muse opens a lane per chat");
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut state = StreamState::new(0);
+        let lane = Some("s1");
+        let side = |name: &str, payload: Value| {
+            let mut payload = payload;
+            payload["is_thread"] = json!(true);
+            payload["session_id"] = json!("s1");
+            event(name, payload)
+        };
+        // Our own card echoed back: not relayed, but it moves the lane on.
+        c.apply(
+            &mut state,
+            &side(
+                "message.user",
+                json!({"message_id": "u1", "display_text": "**Mo** asked", "chat_event_seq": 4}),
+            ),
+            lane,
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &side("agent.status", json!({"activity_code": "working"})),
+            lane,
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &side("delta.message_start", json!({"message_id": "a1"})),
+            lane,
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &side(
+                "delta.text_append",
+                json!({"message_id": "a1", "text": "Tokyo"}),
+            ),
+            lane,
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &side(
+                "delta.message_done",
+                json!({"message_id": "a1", "chat_event_seq": 6}),
+            ),
+            lane,
+            &tx,
+            false,
+        )
+        .await;
+        c.apply(
+            &mut state,
+            &side("agent.status", json!({"activity_code": "online"})),
+            lane,
+            &tx,
+            false,
+        )
+        .await;
+        // The same event without a lane is someone else's side chat: dropped.
+        c.apply(
+            &mut state,
+            &side(
+                "delta.message_done",
+                json!({"message_id": "x1", "text": "other"}),
+            ),
+            None,
+            &tx,
+            false,
+        )
+        .await;
+
+        let out = drain(&mut rx).await;
+        let messages: Vec<&RemoteMessage> = out
+            .iter()
+            .filter_map(|e| match e {
+                ConnectorEvent::Message(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .all(|m| m.id == "a1" && m.reply_to.as_deref() == Some("side:s1"))
+        );
+        assert_eq!(messages.last().unwrap().text, "Tokyo");
+        let typing: Vec<(String, bool)> = out
+            .iter()
+            .filter_map(|e| match e {
+                ConnectorEvent::LaneTyping { lane, active } => Some((lane.clone(), *active)),
+                ConnectorEvent::Typing(_) => panic!("lane work must not type in the DM"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            typing,
+            vec![("side:s1".into(), true), ("side:s1".into(), false)]
+        );
+        let last_checkpoint = out
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                ConnectorEvent::Checkpoint(c) => Some(c.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let cp: Checkpoint = serde_json::from_str(&last_checkpoint).unwrap();
+        assert_eq!(cp.lanes.get("s1"), Some(&6));
+        assert_eq!(cp.seq, 0);
     }
 }

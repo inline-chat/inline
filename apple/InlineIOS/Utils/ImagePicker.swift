@@ -29,10 +29,18 @@ struct ImagePicker: UIViewControllerRepresentable {
       _ picker: UIImagePickerController,
       didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
     ) {
-      if let image = info[.originalImage] as? UIImage {
+      if let image = transparentImage(info) ?? info[.originalImage] as? UIImage {
         parent.completion(image)
       }
       picker.dismiss(animated: true)
+    }
+
+    /// A PNG read from its own file, since `.originalImage` may come flattened onto a background.
+    private func transparentImage(_ info: [UIImagePickerController.InfoKey: Any]) -> UIImage? {
+      guard let url = info[.imageURL] as? URL, url.pathExtension.lowercased() == "png",
+            let data = try? Data(contentsOf: url)
+      else { return nil }
+      return UIImage(data: data)
     }
 
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {

@@ -279,7 +279,7 @@ struct BotPresenceView: View {
   }
 
   private var label: String {
-    surface.avatar.displayName.isEmpty ? "Bot avatar" : surface.avatar.displayName
+    surface.avatar.displayName.isEmpty ? String(localized: "Bot avatar") : surface.avatar.displayName
   }
 
   @ViewBuilder private var characterView: some View {
@@ -539,11 +539,11 @@ final class BotPresenceInteractionNSView: NSView {
 
   override func rightMouseDown(with event: NSEvent) {
     let menu = NSMenu()
-    let debugItem = NSMenuItem(title: "Show Debug Comment", action: #selector(showDebugComment), keyEquivalent: "")
+    let debugItem = NSMenuItem(title: String(localized: "Show Debug Comment"), action: #selector(showDebugComment), keyEquivalent: "")
     debugItem.target = self
     menu.addItem(debugItem)
     menu.addItem(.separator())
-    let closeItem = NSMenuItem(title: "Close", action: #selector(close), keyEquivalent: "")
+    let closeItem = NSMenuItem(title: String(localized: "Close"), action: #selector(close), keyEquivalent: "")
     closeItem.target = self
     menu.addItem(closeItem)
     NSMenu.popUpContextMenu(menu, with: event, for: self)

@@ -1,6 +1,5 @@
 import { Layer } from "effect"
 import { handler as createLinearIssueHandler } from "@in/server/methods/createLinearIssue"
-import { handler as disconnectIntegrationHandler } from "@in/server/methods/disconnectIntegration"
 import { handler as getIntegrationsHandler } from "@in/server/methods/getIntegrations"
 import { handler as getLinearTeamsHandler } from "@in/server/methods/linear/getLinearTeams"
 import { handler as saveLinearTeamIdHandler } from "@in/server/methods/linear/saveLinearTeamId"
@@ -27,7 +26,6 @@ export const V1ProviderOperationsLive = Layer.succeed(
     createLinearIssue: (input, context) => createLinearIssueHandler({ ...input }, context),
     createNotionTask: (input, context) => createNotionTaskHandler({ ...input }, context),
     deleteAttachment: (input, context) => deleteAttachmentHandler({ ...input }, context),
-    disconnectIntegration: (input, context) => disconnectIntegrationHandler({ ...input }, context),
     getIntegrations: (input, context) => getIntegrationsHandler({ ...input }, context),
     getLinearTeams: (input, context) => getLinearTeamsHandler({ ...input }, context),
     getNotionDatabases: (input, context) => getNotionDatabasesHandler({ ...input }, context),

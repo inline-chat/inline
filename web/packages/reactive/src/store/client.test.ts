@@ -187,6 +187,33 @@ describe("boot snapshot data", () => {
 })
 
 describe("dispose", () => {
+  it("lists the intents the core has reported nothing for, in order", async () => {
+    const { endpoint, client, time } = setup()
+    const first = client.intent(sendText(1, "1", "a"))
+    const second = client.intent(sendText(1, "2", "b"))
+    expect(client.unanswered()).toEqual([
+      { tx: first.tx, intent: sendText(1, "1", "a") },
+      { tx: second.tx, intent: sendText(1, "2", "b") },
+    ])
+    endpoint.patch({ settled: [{ tx: first.tx, status: "accepted" }] })
+    time.frame()
+    await first
+    expect(client.unanswered().map(({ tx }) => tx)).toEqual([second.tx])
+  })
+
+  it("says when the core has answered a subscription, also with an empty list", () => {
+    const { endpoint, client, time } = setup()
+    const handle = client.subscribe({ kind: "draft", chatId: chatId(1) })
+    const answered = client.store.answered(handle.sub)
+    // A context's first snapshot comes before anything is computed.
+    endpoint.deliver({ kind: "snapshot", snapshot: { revision: 1, rows: [], lists: [], resources: [], settled: [] } })
+    time.frame()
+    expect(answered.peek()).toBe(false)
+    endpoint.patch({ lists: [{ sub: handle.sub, op: "replace", keys: [] }] })
+    time.frame()
+    expect(answered.peek()).toBe(true)
+  })
+
   it("stops listening and rejects pending intents", async () => {
     const { endpoint, client, time } = setup()
     const handle = client.subscribe(chatWindow)

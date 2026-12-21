@@ -121,6 +121,11 @@ public protocol Transaction: Sendable, Codable {
   /// Dependencies that must be satisfied before this transaction can run remotely.
   var blockers: [TransactionBlocker] { get }
 
+  /// Asked when a dependency failed, before the transaction does. Returns the same work aimed at
+  /// where its target moved, to keep its place in the queue, or nil to fail. An error leaves it
+  /// queued, since nothing is known yet.
+  func redirectedAfterFailedDependency() async throws -> (any Transaction)?
+
   /// Bounds unresolved dependencies after queue admission. Ready or dispatched
   /// work keeps its normal offline/reconnect behavior.
   var dependencyTimeout: Duration? { get }
@@ -219,6 +224,8 @@ public extension Transaction {
   var blockers: [TransactionBlocker] {
     []
   }
+
+  func redirectedAfterFailedDependency() async throws -> (any Transaction)? { nil }
 
   var dependencyTimeout: Duration? { nil }
 

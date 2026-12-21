@@ -24,8 +24,47 @@ pub type BoxFutureMuse<'a, T> = inline_relay::BoxFuture<'a, MuseResult<T>>;
 const NOISE_PARAMS: &str = "Noise_XX_25519_AESGCM_SHA256";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Largest response kept in memory. Files from the Muse VM can be anything
+/// (a video); past this the request is reset instead of buffered.
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// With pings every 20s, a healthy link hears from Muse well within this;
+/// past it the socket is taken as dead (sleep, network change, dropped NAT)
+/// and closed so the connector reconnects instead of waiting on the OS.
+const QUIET_DEAD: Duration = Duration::from_secs(90);
+
+/// When the link last heard from Muse, on both clocks: macOS stops the
+/// monotonic clock while the machine sleeps, so after a wake only the wall
+/// clock shows how long the socket really went quiet.
+#[derive(Clone, Copy, Debug)]
+struct Heard {
+    at: std::time::Instant,
+    wall: std::time::SystemTime,
+}
+
+impl Heard {
+    fn now() -> Self {
+        Heard {
+            at: std::time::Instant::now(),
+            wall: std::time::SystemTime::now(),
+        }
+    }
+
+    /// How long Muse has been quiet: the longer of the two clocks, so a
+    /// sleep counts. A wall clock set backwards counts as no time.
+    fn quiet(&self) -> Duration {
+        let wall = std::time::SystemTime::now()
+            .duration_since(self.wall)
+            .unwrap_or_default();
+        self.at.elapsed().max(wall)
+    }
+}
 const MAX_NOISE_MESSAGE: usize = 65_535;
+/// Bodies up to this size go inside the request head; larger ones follow it
+/// in parts, as Muse's own Gadget SDK sends them (`MAX_INLINE_REQUEST_BYTES`).
+const MAX_INLINE_BODY: usize = 64 * 1024;
+/// Size of each body part after the head (the SDK's `REQUEST_CHUNK_BYTES`).
+const BODY_PART: usize = 16 * 1024;
 /// Frames buffered per stream before the link gives up on a slow reader.
 const STREAM_BUFFER: usize = 1024;
 /// The default gateway host.
@@ -232,15 +271,37 @@ impl Link {
             app_id,
         });
         let closed_tx = Arc::new(closed_tx);
+        let last_heard = Arc::new(Mutex::new(Heard::now()));
 
-        tokio::spawn(writer(sink, out_rx, noise.clone(), closed_tx.clone()));
+        tokio::spawn(writer(
+            sink,
+            out_rx,
+            noise.clone(),
+            closed_tx.clone(),
+            last_heard.clone(),
+        ));
 
         let reader_inner = Arc::downgrade(&inner);
+        let mut reader_closed = closed_tx.subscribe();
         tokio::spawn(async move {
             let mut reassembler = wire::Reassembler::default();
             let mut buf = vec![0u8; MAX_NOISE_MESSAGE];
             let reason = loop {
-                let message = match source.next().await {
+                let next = tokio::select! {
+                    next = source.next() => next,
+                    // The writer gave up on the link (no answer, or a failed
+                    // send): stop reading a socket that may never return.
+                    _ = reader_closed.changed() => {
+                        break reader_closed
+                            .borrow()
+                            .clone()
+                            .unwrap_or_else(|| "closed".to_string());
+                    }
+                };
+                if next.as_ref().is_some_and(Result::is_ok) {
+                    *last_heard.lock().expect("last heard lock") = Heard::now();
+                }
+                let message = match next {
                     Some(Ok(message)) => message,
                     Some(Err(error)) => {
                         break format!("socket error: {}", short(&error.to_string()));
@@ -378,22 +439,15 @@ impl Link {
             .expect("streams lock")
             .insert(stream_id, tx);
         let headers = self.headers(!body.is_empty(), accept_ndjson);
-        let payload = wire::request_envelope(
-            Service::Daemon,
-            stream_id,
-            method,
-            path,
-            &headers,
-            &body,
-            true,
-        );
-        if payload.len() > wire::MAX_PAYLOAD {
+        if body.len() > wire::MAX_PAYLOAD {
             self.forget(stream_id);
             return Err(MuseError::Shape("request too large"));
         }
-        if self.inner.out.send(payload).is_err() {
-            self.forget(stream_id);
-            return Err(MuseError::Closed(self.close_reason()));
+        for payload in request_payloads(stream_id, method, path, &headers, &body) {
+            if self.inner.out.send(payload).is_err() {
+                self.forget(stream_id);
+                return Err(MuseError::Closed(self.close_reason()));
+            }
         }
         Ok((stream_id, rx))
     }
@@ -417,12 +471,18 @@ impl Link {
                         end,
                     }) => {
                         status = s;
+                        if out.len() + body.len() > MAX_RESPONSE_BYTES {
+                            return Err(too_large());
+                        }
                         out.extend(body);
                         if end {
                             return Ok(Response { status, body: out });
                         }
                     }
                     Some(Inbound::Body { data, end }) => {
+                        if out.len() + data.len() > MAX_RESPONSE_BYTES {
+                            return Err(too_large());
+                        }
                         out.extend(data);
                         if end {
                             return Ok(Response { status, body: out });
@@ -439,6 +499,15 @@ impl Link {
             }
         })
         .await;
+        if matches!(result, Ok(Err(MuseError::Http { status: 413, .. }))) {
+            // Stop the rest of a body we won't keep.
+            let _ = self.inner.out.send(wire::reset_envelope(
+                Service::Daemon,
+                stream_id,
+                wire::RESET_CANCELLED,
+                "response too large",
+            ));
+        }
         self.forget(stream_id);
         match result {
             Ok(result) => result,
@@ -497,11 +566,55 @@ impl Link {
     }
 }
 
+/// The envelopes for one request: the head with its body when the body is
+/// small, else an open head followed by the body in parts, the last one
+/// ending it.
+fn request_payloads(
+    stream_id: i64,
+    method: &str,
+    path: &str,
+    headers: &[Header],
+    body: &[u8],
+) -> Vec<Vec<u8>> {
+    if body.len() <= MAX_INLINE_BODY {
+        return vec![wire::request_envelope(
+            Service::Daemon,
+            stream_id,
+            method,
+            path,
+            headers,
+            body,
+            true,
+        )];
+    }
+    let mut payloads = vec![wire::request_envelope(
+        Service::Daemon,
+        stream_id,
+        method,
+        path,
+        headers,
+        &[],
+        false,
+    )];
+    let parts = body.chunks(BODY_PART);
+    let last = parts.len() - 1;
+    for (index, part) in parts.enumerate() {
+        payloads.push(wire::body_envelope(
+            Service::Daemon,
+            stream_id,
+            part,
+            index == last,
+        ));
+    }
+    payloads
+}
+
 async fn writer(
     mut sink: futures_util::stream::SplitSink<Ws, Message>,
     mut out_rx: mpsc::UnboundedReceiver<Vec<u8>>,
     noise: Arc<Mutex<snow::TransportState>>,
     closed_tx: Arc<watch::Sender<Option<String>>>,
+    last_heard: Arc<Mutex<Heard>>,
 ) {
     let mut closed = closed_tx.subscribe();
     let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -535,6 +648,14 @@ async fn writer(
                 }
             }
             _ = ping.tick() => {
+                let quiet = last_heard.lock().expect("last heard lock").quiet();
+                if quiet >= QUIET_DEAD {
+                    let _ = closed_tx.send(Some(format!(
+                        "no answer from Muse for {}s",
+                        quiet.as_secs()
+                    )));
+                    break;
+                }
                 if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
                     let _ = closed_tx.send(Some("ping failed".into()));
                     return;
@@ -546,6 +667,13 @@ async fn writer(
         }
     }
     let _ = sink.close().await;
+}
+
+fn too_large() -> MuseError {
+    MuseError::Http {
+        status: 413,
+        endpoint: "response larger than 32 MiB",
+    }
 }
 
 fn noise_url(creds: &Credentials) -> MuseResult<url::Url> {
@@ -651,7 +779,7 @@ async fn handshake(ws: &mut Ws) -> MuseResult<snow::TransportState> {
 }
 
 /// Minimal SOCKS5 CONNECT with remote DNS (RFC 1928, no auth).
-async fn socks5_connect(proxy: &str, host: &str, port: u16) -> MuseResult<TcpStream> {
+pub(crate) async fn socks5_connect(proxy: &str, host: &str, port: u16) -> MuseResult<TcpStream> {
     let err = |what: &str| MuseError::Connect(format!("proxy: {what}"));
     let mut s = TcpStream::connect(proxy)
         .await
@@ -706,6 +834,61 @@ fn _assert_send() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_large_body_follows_its_head_in_parts() {
+        use super::{BODY_PART, MAX_INLINE_BODY, request_payloads};
+        use crate::wire::{self, Service};
+        // Small: one envelope, body inline, ended.
+        let small = request_payloads(3, "POST", "/chat/stream", &[], b"{}");
+        assert_eq!(
+            small,
+            vec![wire::request_envelope(
+                Service::Daemon,
+                3,
+                "POST",
+                "/chat/stream",
+                &[],
+                b"{}",
+                true
+            )]
+        );
+        // Large: an open head, then 16 KiB parts, only the last one ending.
+        let body = vec![b'x'; MAX_INLINE_BODY + BODY_PART + 7];
+        let large = request_payloads(4, "POST", "/chat/stream", &[], &body);
+        assert_eq!(large.len(), 1 + 6);
+        assert_eq!(
+            large[0],
+            wire::request_envelope(Service::Daemon, 4, "POST", "/chat/stream", &[], &[], false)
+        );
+        assert_eq!(
+            large[1],
+            wire::body_envelope(Service::Daemon, 4, &body[..BODY_PART], false)
+        );
+        assert_eq!(
+            large[6],
+            wire::body_envelope(Service::Daemon, 4, &body[5 * BODY_PART..], true)
+        );
+    }
+
+    #[test]
+    fn a_sleep_counts_as_quiet_time() {
+        use super::{Heard, QUIET_DEAD};
+        use std::time::{Duration, Instant, SystemTime};
+        // Heard just now on the monotonic clock, ten minutes ago on the wall
+        // clock: what a Mac sees right after waking from a ten-minute sleep.
+        let slept = Heard {
+            at: Instant::now(),
+            wall: SystemTime::now() - Duration::from_secs(600),
+        };
+        assert!(slept.quiet() >= QUIET_DEAD);
+        // A wall clock set backwards doesn't make a live link look dead.
+        let set_back = Heard {
+            at: Instant::now(),
+            wall: SystemTime::now() + Duration::from_secs(600),
+        };
+        assert!(set_back.quiet() < QUIET_DEAD);
+    }
+
     use super::*;
 
     #[test]

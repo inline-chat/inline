@@ -106,8 +106,10 @@ public enum FailedMessageResender {
     if let resume,
        let recovered = TransactionSendMessage(recovering: message, mediaItems: mediaItems(for: fullMessage))
     {
-      guard try await setStatus(of: message, from: .failed, to: .sending, database: database, auth: auth, account: account)
-      else { return }
+      guard try await setStatus(
+        of: message, from: .failed, to: .sending, resendingAs: recovered.id,
+        database: database, auth: auth, account: account
+      ) else { return }
       if !resume(recovered) {
         // Rejected admission (logout or reset): leave the row failed so Retry stays available.
         _ = try? await setStatus(of: message, from: .sending, to: .failed, database: database, auth: auth, account: account)
@@ -134,8 +136,10 @@ public enum FailedMessageResender {
     if deleted { MessagesPublisher.shared.messagesDeleted(messageIds: [message.messageId], peer: message.peerId) }
   }
 
+  /// `resendingAs` also records the new attempt's transaction id and dates the message now, so a
+  /// retried message is the chat's newest here as it will be for everyone else.
   private static func setStatus(
-    of message: Message, from: MessageSendingStatus, to: MessageSendingStatus,
+    of message: Message, from: MessageSendingStatus, to: MessageSendingStatus, resendingAs transactionId: String? = nil,
     database: AppDatabase, auth: AuthHandle, account: AuthAccountMutationToken
   ) async throws -> Bool {
     let updated = try await database.dbWriter.write { db -> Message? in
@@ -146,6 +150,13 @@ public enum FailedMessageResender {
         .filter(Column("fromId") == account.userID)
         .updateAll(db, Column("status").set(to: to.rawValue))
       guard changed > 0 else { return nil }
+      if let transactionId {
+        let date = try Chat.optimisticSendDate(db, chatId: message.chatId, proposed: Date())
+        try Message
+          .filter(Column("messageId") == message.messageId && Column("chatId") == message.chatId)
+          .updateAll(db, Column("transactionId").set(to: transactionId), Column("date").set(to: date))
+        try Chat.updateLastMsgId(db, chatId: message.chatId, lastMsgId: message.messageId, date: date)
+      }
       return try Message.fetchOne(db, key: ["messageId": message.messageId, "chatId": message.chatId])
     }
     guard let updated else { return false }
@@ -158,7 +169,10 @@ public enum FailedMessageResender {
 public enum PendingMessageCanceller {
   @discardableResult
   public static func cancel(_ fullMessage: FullMessage) -> Bool {
-    let message = fullMessage.message
+    // A view can still show it in a thread that another has replaced since.
+    let temporaryId = fullMessage.message.messageId
+    let stored = try? AppDatabase.shared.reader.read { db in try Message.pending(db, temporaryId: temporaryId) }
+    let message = stored ?? fullMessage.message
     guard message.status == .sending, message.messageId < 0,
           let account = try? Auth.shared.handle.beginAccountMutation(),
           account.userID == message.fromId else { return false }
@@ -181,16 +195,16 @@ public enum PendingMessageCanceller {
             return input.randomID == randomID
           })
         }
-        let deleted = try await AppDatabase.shared.dbWriter.write { db in
+        let deleted = try await AppDatabase.shared.dbWriter.write { db -> Message? in
           try Auth.shared.handle.validateAccountMutation(account)
-          guard let stored = try Message.fetchOne(db, key: [
-            "messageId": message.messageId, "chatId": message.chatId,
-          ]), stored.status == .sending, stored.fromId == account.userID else { return false }
-          try Message.deleteMessages(db, messageIds: [message.messageId], chatId: message.chatId)
-          return true
+          guard let stored = try Message.pending(db, temporaryId: message.messageId),
+                stored.status == .sending, stored.fromId == account.userID else { return nil }
+          return try Message.deletePending(db, temporaryId: message.messageId)
         }
         try Auth.shared.handle.validateAccountMutation(account)
-        if deleted { MessagesPublisher.shared.messagesDeleted(messageIds: [message.messageId], peer: message.peerId) }
+        if let deleted {
+          MessagesPublisher.shared.messagesDeleted(messageIds: [deleted.messageId], peer: deleted.peerId)
+        }
       } catch { Log.shared.error("Failed to cancel pending media message", error: error) }
     }
     return true
@@ -369,13 +383,13 @@ public struct TransactionSendMessage: Transaction {
     }
   }
 
-  /// Rebuilds the send for an outgoing row left in `.sending` by a terminated process.
-  /// Reuses the row's identity (transaction id, random id, temporary id) so the
+  /// Rebuilds the send for an outgoing row that failed or that a terminated process left in
+  /// `.sending`. Reuses the row's identity (transaction id, random id, temporary id) so the
   /// server's per-sender random-id dedupe makes the resend idempotent and the
-  /// existing optimistic row is reconciled instead of duplicated.
+  /// existing optimistic row is reconciled instead of duplicated. A RealtimeV2 row has no
+  /// transaction id, so it keeps the new one.
   init?(recovering message: Message, mediaItems: [FileMediaItem]) {
-    guard message.messageId < 0, let randomId = message.randomId,
-          let transactionId = message.transactionId, !transactionId.isEmpty else { return nil }
+    guard message.messageId < 0, let randomId = message.randomId else { return nil }
     self.init(
       text: message.text,
       peerId: message.peerId,
@@ -386,7 +400,7 @@ public struct TransactionSendMessage: Transaction {
       entities: message.entities,
       groupedId: message.groupedId
     )
-    id = transactionId
+    if let transactionId = message.transactionId, !transactionId.isEmpty { id = transactionId }
     date = message.date
     self.randomId = randomId
     temporaryMessageId = message.messageId
@@ -530,11 +544,12 @@ public struct TransactionSendMessage: Transaction {
 
     // Uploads overlap; the final sends in a chat go out in admission order.
     await OutgoingSendOrder.shared.waitForTurn(transactionId: id)
+    let destination = try await destination()
     try Task.checkCancellation()
 
     // input for send message
     let input: SendMessageInput = .with {
-      $0.peerID = peerId.toInputPeer()
+      $0.peerID = destination.toInputPeer()
       $0.randomID = randomId
       $0.temporarySendDate = optimisticMessageTimestamp(for: date)
       $0.isSticker = isSticker ?? false
@@ -560,6 +575,13 @@ public struct TransactionSendMessage: Transaction {
     return result.updates
   }
 
+  /// A thread opened on a reserved id may still be on its way to the server, or be replaced by
+  /// another. If its creation failed, the server refuses the send and the message can be retried.
+  /// Asked last, right before sending: the message can move while it waits its turn.
+  private func destination() async throws -> Peer {
+    try await Chat.sendDestination(of: temporaryMessageId, from: peerId, in: .shared)
+  }
+
   /// Sends a whole album (`AlbumSendCoordinator`), after every send ahead of it in the chat.
   private func sendAlbum(
     groupedId: Int64,
@@ -570,9 +592,10 @@ public struct TransactionSendMessage: Transaction {
   ) async throws -> [InlineProtocol.Update] {
     do {
       await OutgoingSendOrder.shared.waitForTurn(anyOf: Set(transactionIds))
+      let destination = try await destination()
       try Task.checkCancellation()
       let input = SendMultiMediaInput.with {
-        $0.peerID = peerId.toInputPeer()
+        $0.peerID = destination.toInputPeer()
         $0.groupedID = groupedId
         $0.items = items
         $0.temporarySendDate = optimisticMessageTimestamp(for: date)
@@ -820,7 +843,11 @@ public struct TransactionSendMessage: Transaction {
     // An album fails as a whole; only the item that failed reports it.
     if !attachments.isEmpty, !(error is AlbumSendCoordinator.AlbumError) {
       // Observers show a toast (SwiftUI `onReceive` delivers on the posting thread).
-      let chatId = chatId, temporaryMessageId = temporaryMessageId
+      let temporaryMessageId = temporaryMessageId
+      let stored = try? await AppDatabase.shared.reader.read { db in
+        try Message.pending(db, temporaryId: temporaryMessageId)
+      }
+      let chatId = stored?.chatId ?? chatId
       let description = mediaSendFailureDescription(error: error)
       await MainActor.run {
         NotificationCenter.default.post(name: .mediaSendFailed, object: nil, userInfo: [
@@ -843,14 +870,14 @@ public struct TransactionSendMessage: Transaction {
             db,
             Column("status").set(to: MessageSendingStatus.failed.rawValue)
           )
-        return try Message.fetchOne(db, key: ["messageId": temporaryMessageId, "chatId": chatId])
+        return try Message.pending(db, temporaryId: temporaryMessageId)
       }
 
       // Update UI
       if let message {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
           MessagesPublisher.shared
-            .messageUpdatedSync(message: message, peer: peerId, animated: true)
+            .messageUpdatedSync(message: message, peer: message.peerId, animated: true)
         }
       }
     } catch {
@@ -863,13 +890,13 @@ public struct TransactionSendMessage: Transaction {
     OutgoingSendOrder.shared.finish(transactionId: id)
     do {
       // Remove from database and update chat state
-      let _ = try await AppDatabase.shared.dbWriter.write { db in
-        try Message.deleteMessages(db, messageIds: [temporaryMessageId], chatId: chatId)
+      let deleted = try await AppDatabase.shared.dbWriter.write { db in
+        try Message.deletePending(db, temporaryId: temporaryMessageId)
       }
 
       // Remove from cache
       await MessagesPublisher.shared
-        .messagesDeleted(messageIds: [temporaryMessageId], peer: peerId)
+        .messagesDeleted(messageIds: [temporaryMessageId], peer: deleted?.peerId ?? peerId)
     } catch {
       Log.shared.error("Failed to rollback send message", error: error)
     }
@@ -880,30 +907,16 @@ public struct TransactionSendMessage: Transaction {
   }
 
   private func mediaSendFailureDescription(error: Error?) -> String {
-    let itemName = attachments.first.map { attachmentName(for: $0.media) } ?? "attachment"
-
-    guard let error else {
-      return "Couldn't send \(itemName)."
+    // One whole sentence per kind, so translations don't splice an English noun.
+    let sentence = switch attachments.first?.media {
+      case .photo: String(localized: "Couldn't send the photo.")
+      case .video: String(localized: "Couldn't send the video.")
+      case .document: String(localized: "Couldn't send the file.")
+      case .voice: String(localized: "Couldn't send the voice message.")
+      case nil: String(localized: "Couldn't send the attachment.")
     }
 
-    let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-    if detail.isEmpty {
-      return "Couldn't send \(itemName)."
-    }
-
-    return "Couldn't send \(itemName). \(detail)"
-  }
-
-  private func attachmentName(for media: FileMediaItem) -> String {
-    switch media {
-      case .photo:
-        "photo"
-      case .video:
-        "video"
-      case .document:
-        "file"
-      case .voice:
-        "voice message"
-    }
+    let detail = error?.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return detail.isEmpty ? sentence : "\(sentence) \(detail)"
   }
 }

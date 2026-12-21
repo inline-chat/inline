@@ -90,20 +90,14 @@ impl BoundedLogWriter {
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        use std::fs::OpenOptions;
         use std::io::Write;
 
         if self.size.saturating_add(bytes.len() as u64) > self.maximum_size {
-            self.file = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&self.path)?;
+            // Keep the previous generation instead of losing it. The file is
+            // emptied in place and opened for append, so this handle (and
+            // launchd's) keeps writing to the live log.
+            super::rotate_log_file(&self.path)?;
             self.size = 0;
-            let marker = b"[earlier bridge log output truncated]\n";
-            if marker.len() as u64 <= self.maximum_size {
-                self.file.write_all(marker)?;
-                self.size += marker.len() as u64;
-            }
         }
         let available = self.maximum_size.saturating_sub(self.size) as usize;
         let bytes = if bytes.len() > available {
@@ -125,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writer_truncates_during_the_process_lifetime() {
+    fn writer_rotates_during_the_process_lifetime() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("bridge.log");
         let mut writer = BoundedLogWriter::open(path.clone(), 128).expect("writer");
@@ -138,8 +132,8 @@ mod tests {
             .expect("log")
             .read_to_end(&mut contents)
             .expect("read log");
-        assert!(contents.len() <= 128);
-        assert!(contents.starts_with(b"[earlier bridge log output truncated]\n"));
-        assert!(contents.ends_with(&[b'b'; 64]));
+        assert_eq!(contents, [b'b'; 64]);
+        let previous = std::fs::read(super::super::rotated_log_path(&path)).expect("rotated log");
+        assert_eq!(previous, [b'a'; 96]);
     }
 }

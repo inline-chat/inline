@@ -5,7 +5,6 @@ import {
   AddMemberResult,
   CheckUsernameResult,
   CreateSpaceResult,
-  GetInviteCodesResult,
   GetMeResult,
   GetSpaceMembersResult,
   GetSpaceResult,
@@ -15,12 +14,10 @@ import {
   SearchContactsResult,
   UpdateProfilePhotoResult,
   UpdateProfileResult,
-  UpdateStatusResult,
   type AddMemberInput,
   type CheckUsernameInput,
   type CreateSpaceInput,
   type DeleteSpaceInput,
-  type GetInviteCodesInput,
   type GetMeInput,
   type GetSpaceInput,
   type GetSpaceMembersInput,
@@ -31,7 +28,6 @@ import {
   type SearchContactsInput,
   type UpdateProfileInput,
   type UpdateProfilePhotoInput,
-  type UpdateStatusInput,
 } from "./v1IdentitySpacesSchemas.effect"
 import {
   V1IdentitySpacesOperationFailure,
@@ -49,12 +45,10 @@ export interface LegacyV1IdentitySpacesOperations {
   readonly searchContacts: (input: SearchContactsInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly updateProfile: (input: UpdateProfileInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly updateProfilePhoto: (input: UpdateProfilePhotoInput, context: V1IdentitySpacesContext) => Promise<unknown>
-  readonly updateStatus: (input: UpdateStatusInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly createSpace: (input: CreateSpaceInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly deleteSpace: (input: DeleteSpaceInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly getSpaces: (input: GetSpacesInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly getSpace: (input: GetSpaceInput, context: V1IdentitySpacesContext) => Promise<unknown>
-  readonly getInviteCodes: (input: GetInviteCodesInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly addMember: (input: AddMemberInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly leaveSpace: (input: LeaveSpaceInput, context: V1IdentitySpacesContext) => Promise<unknown>
   readonly getSpaceMembers: (input: GetSpaceMembersInput, context: V1IdentitySpacesContext) => Promise<unknown>
@@ -133,8 +127,6 @@ export const makeV1IdentitySpacesOperations = (
     invokeAndDecode("v1.updateProfile", UpdateProfileResult, () => legacy.updateProfile(input, context)),
   updateProfilePhoto: (input, context) =>
     invokeAndDecode("v1.updateProfilePhoto", UpdateProfilePhotoResult, () => legacy.updateProfilePhoto(input, context)),
-  updateStatus: (input, context) =>
-    invokeAndDecode("v1.updateStatus", UpdateStatusResult, () => legacy.updateStatus(input, context)),
   createSpace: (input, context) =>
     invokeAndDecode("v1.createSpace", CreateSpaceResult, () => legacy.createSpace(input, context)),
   deleteSpace: (input, context) =>
@@ -142,8 +134,6 @@ export const makeV1IdentitySpacesOperations = (
   getSpaces: (input, context) =>
     invokeAndDecode("v1.getSpaces", GetSpacesResult, () => legacy.getSpaces(input, context)),
   getSpace: (input, context) => invokeAndDecode("v1.getSpace", GetSpaceResult, () => legacy.getSpace(input, context)),
-  getInviteCodes: (input, context) =>
-    invokeAndDecode("v1.getInviteCodes", GetInviteCodesResult, () => legacy.getInviteCodes(input, context)),
   addMember: (input, context) =>
     invokeAndDecode("v1.addMember", AddMemberResult, () => legacy.addMember(input, context)),
   leaveSpace: (input, context) =>

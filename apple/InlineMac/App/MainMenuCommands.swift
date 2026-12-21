@@ -35,31 +35,31 @@ struct ChatMenuContext {
 
   static func placeholderTitle(for command: ChatMenuCommand) -> String {
     switch command {
-    case .showInfo: "Show Chat Info"
-    case .copyLink: "Copy Link"
-    case .openNewTab: "Open Chat in New Tab"
-    case .openNewWindow: "Open Chat in New Window"
-    case .rename: "Rename Thread…"
-    case .toggleRead: "Mark as Unread"
-    case .toggleFollow: "Follow"
-    case .openInSidebar: "Open in Sidebar"
-    case .togglePin: "Pin"
-    case .toggleArchive: "Archive"
+    case .showInfo: String(localized: "Show Chat Info")
+    case .copyLink: String(localized: "Copy Link")
+    case .openNewTab: String(localized: "Open Chat in New Tab")
+    case .openNewWindow: String(localized: "Open Chat in New Window")
+    case .rename: String(localized: "Rename Thread…")
+    case .toggleRead: String(localized: "Mark as Unread")
+    case .toggleFollow: String(localized: "Follow")
+    case .openInSidebar: String(localized: "Open in Sidebar")
+    case .togglePin: String(localized: "Pin")
+    case .toggleArchive: String(localized: "Archive")
     }
   }
 
   func title(for command: ChatMenuCommand) -> String {
     switch command {
-    case .showInfo: "Show Chat Info"
-    case .copyLink: "Copy Link"
-    case .openNewTab: "Open Chat in New Tab"
-    case .openNewWindow: "Open Chat in New Window"
-    case .rename: "Rename Thread…"
-    case .toggleRead: isUnread ? "Mark as Read" : "Mark as Unread"
-    case .toggleFollow: isFollowing ? "Unfollow" : "Follow"
-    case .openInSidebar: "Open in Sidebar"
-    case .togglePin: isPinned ? "Unpin" : "Pin"
-    case .toggleArchive: isArchived ? "Unarchive" : "Archive"
+    case .showInfo: String(localized: "Show Chat Info")
+    case .copyLink: String(localized: "Copy Link")
+    case .openNewTab: String(localized: "Open Chat in New Tab")
+    case .openNewWindow: String(localized: "Open Chat in New Window")
+    case .rename: String(localized: "Rename Thread…")
+    case .toggleRead: isUnread ? String(localized: "Mark as Read") : String(localized: "Mark as Unread")
+    case .toggleFollow: isFollowing ? String(localized: "Unfollow") : String(localized: "Follow")
+    case .openInSidebar: String(localized: "Open in Sidebar")
+    case .togglePin: isPinned ? String(localized: "Unpin") : String(localized: "Pin")
+    case .toggleArchive: isArchived ? String(localized: "Unarchive") : String(localized: "Archive")
     }
   }
 
@@ -106,41 +106,41 @@ enum ChatMenuActions {
     }
 
     guard let url else {
-      ToastCenter.shared.showError("Failed to copy link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy link"))
       return
     }
 
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     guard pasteboard.setString(url.absoluteString, forType: .string) else {
-      ToastCenter.shared.showError("Failed to copy link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy link"))
       return
     }
-    ToastCenter.shared.showSuccess("Copied link")
+    ToastCenter.shared.showSuccess(String(localized: "Copied link"))
   }
 
   static func copyMessageLink(chatId: Int64, messageId: Int64) {
     guard let url = InlineDeepLink.message(chatId: chatId, messageId: messageId).url else {
-      ToastCenter.shared.showError("Failed to copy message link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy message link"))
       return
     }
 
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
     guard pasteboard.setString(url.absoluteString, forType: .string) else {
-      ToastCenter.shared.showError("Failed to copy message link")
+      ToastCenter.shared.showError(String(localized: "Failed to copy message link"))
       return
     }
-    ToastCenter.shared.showSuccess("Copied message link")
+    ToastCenter.shared.showSuccess(String(localized: "Copied message link"))
   }
 
   static func openInSidebar(peer: Peer) {
     Task(priority: .userInitiated) {
       do {
         try await InboxMembershipService.shared.open(peer: peer)
-        await MainActor.run { ToastCenter.shared.showSuccess("Kept in sidebar") }
+        await MainActor.run { ToastCenter.shared.showSuccess(String(localized: "Kept in sidebar")) }
       } catch {
-        await MainActor.run { ToastCenter.shared.showError("Failed to open chat in sidebar") }
+        await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to open chat in sidebar")) }
       }
     }
   }
@@ -154,7 +154,7 @@ enum ChatMenuActions {
           spaceId: spaceID
         )
       } catch {
-        await MainActor.run { ToastCenter.shared.showError("Failed to update pin") }
+        await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to update pin")) }
       }
     }
   }
@@ -177,7 +177,7 @@ enum ChatMenuActions {
           try await dependencies.appUndo.archiveChat(peer: peer, spaceID: spaceID, using: dependencies)
         }
       } catch {
-        await MainActor.run { ToastCenter.shared.showError("Failed to update archive") }
+        await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to update archive")) }
       }
     }
   }
@@ -187,35 +187,35 @@ enum ChatMenuActions {
 enum AppRecoveryActions {
   static func clearCache(confirming: Bool) {
     guard Auth.shared.getHasPendingAccountTransition() == false else {
-      ToastCenter.shared.showError("Finish signing out before resetting local data")
+      ToastCenter.shared.showError(String(localized: "Finish signing out before resetting local data"))
       return
     }
     if confirming {
       let alert = NSAlert()
-      alert.messageText = "Reset Local Data"
+      alert.messageText = String(localized: "Reset Local Data")
       alert.informativeText =
         "This is a last-resort recovery before reinstalling Inline. It clears this Mac’s database, sync state, pending actions, and downloads, then reloads your account from the server."
-      alert.addButton(withTitle: "Cancel")
+      alert.addButton(withTitle: String(localized: "Cancel"))
       alert.alertStyle = .warning
-      let clearButton = alert.addButton(withTitle: "Reset Local Data")
+      let clearButton = alert.addButton(withTitle: String(localized: "Reset Local Data"))
       clearButton.hasDestructiveAction = true
       guard alert.runModal() == .alertSecondButtonReturn else { return }
     }
 
     Task { @MainActor in
       guard Auth.shared.getHasPendingAccountTransition() == false else {
-        ToastCenter.shared.showError("Finish signing out before resetting local data")
+        ToastCenter.shared.showError(String(localized: "Finish signing out before resetting local data"))
         return
       }
       guard let appDelegate = NSApp.delegate as? AppDelegate else {
-        ToastCenter.shared.showError("Failed to reset local data")
+        ToastCenter.shared.showError(String(localized: "Failed to reset local data"))
         return
       }
       do {
         try await appDelegate.resetLocalDataAndReload()
-        ToastCenter.shared.showSuccess("Local data reset")
+        ToastCenter.shared.showSuccess(String(localized: "Local data reset"))
       } catch {
-        ToastCenter.shared.showError("Failed to reset local data")
+        ToastCenter.shared.showError(String(localized: "Failed to reset local data"))
       }
     }
   }
@@ -224,15 +224,15 @@ enum AppRecoveryActions {
     Task {
       do {
         try await FileCache.shared.clearCache()
-        await MainActor.run { ToastCenter.shared.showSuccess("Media cache cleared") }
+        await MainActor.run { ToastCenter.shared.showSuccess(String(localized: "Media cache cleared")) }
       } catch {
-        await MainActor.run { ToastCenter.shared.showError("Failed to clear media cache") }
+        await MainActor.run { ToastCenter.shared.showError(String(localized: "Failed to clear media cache")) }
       }
     }
   }
 
   static func resetDismissedPopovers() {
     TranslationAlertDismiss.shared.resetAllDismissStates()
-    ToastCenter.shared.showSuccess("Dismissed popovers reset")
+    ToastCenter.shared.showSuccess(String(localized: "Dismissed popovers reset"))
   }
 }

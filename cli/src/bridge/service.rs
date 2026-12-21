@@ -22,6 +22,8 @@ use super::{
 mod definition;
 use definition::*;
 mod health;
+#[cfg(target_os = "macos")]
+pub(super) mod stale_jobs;
 use health::ProviderRuntimeStatus;
 pub(super) use health::{ProviderRuntimeState, RuntimeHealth};
 mod logging;
@@ -133,7 +135,7 @@ impl ControlServer {
         socket_path: &Path,
         token: String,
         health: RuntimeHealth,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         #[cfg(not(unix))]
         {
             let _ = (socket_path, token);
@@ -319,15 +321,30 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
-pub(super) fn service_label(owner_user_id: i64) -> String {
-    let flavor = if cfg!(debug_assertions) { ".dev" } else { "" };
-    format!("chat.inline.agent-bridge{flavor}.{owner_user_id}")
+/// The launchd/systemd label for an account's bridge. A data folder other
+/// than the default one (an alpha or test install next to the real one) gets
+/// its own label, so installing it never replaces the default install.
+pub(super) fn service_label(owner_user_id: i64, data_dir: &Path) -> String {
+    let debug = cfg!(debug_assertions);
+    let flavor = if debug { ".dev" } else { "" };
+    let folder = if data_dir == crate::config::default_data_dir(debug) {
+        String::new()
+    } else {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
+        let tag: String = digest[..4]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!(".{tag}")
+    };
+    format!("chat.inline.agent-bridge{flavor}{folder}.{owner_user_id}")
 }
 
 pub(super) fn install_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let runtime = super::update_supervisor::enroll(paths)?;
     super::update_supervisor::request_restart(paths, &runtime)?;
@@ -364,6 +381,7 @@ pub(super) fn install_service(
         unload_launch_agent(&domain, &account.service_label)?;
         enable_launch_agent(&domain, &account.service_label)?;
         bootstrap_launch_agent(&domain, &plist_path)?;
+        stale_jobs::retire(paths, &account.service_label);
         Ok(plist_path)
     }
 
@@ -391,7 +409,7 @@ pub(super) async fn start_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     super::update_supervisor::request_start(paths)?;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -443,7 +461,9 @@ pub(super) async fn stop_service(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     installation: &ProviderInstallationConfig,
-) -> Result<BridgeStatus, Box<dyn std::error::Error>> {
+) -> Result<BridgeStatus, Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    ensure_definition_is_ours(&service_definition_path(&account.service_label)?, paths)?;
     record_stop_intent(paths);
     #[cfg(target_os = "macos")]
     let mut stopped_cleanly = false;
@@ -498,7 +518,7 @@ pub(super) async fn restart_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let legacy = !super::update_supervisor::enabled(paths);
     let runtime = super::update_supervisor::enroll(paths)?;
@@ -524,7 +544,7 @@ pub(super) async fn refresh_supervisor(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<&'static str, Box<dyn std::error::Error>> {
+) -> Result<&'static str, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let store = crate::update::Store::new(&super::update_supervisor::data_root(paths)?);
     // Prevent another updater from staging a new selection during maintenance.
@@ -558,7 +578,7 @@ pub(super) async fn refresh_supervisor(
             return Err(io::Error::other("bridge selection changed; retry maintenance").into());
         }
         crate::update::copy_binary_atomically(&current.executable, &paths.installed_binary)?;
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     }
     .await;
     if let Err(error) = before_stop {
@@ -605,7 +625,7 @@ pub(super) async fn refresh_supervisor(
 async fn prepare_idle_refresh(
     paths: &BridgePaths,
     secrets: &AccountBridgeSecrets,
-) -> Result<Option<ControlResponse>, Box<dyn std::error::Error>> {
+) -> Result<Option<ControlResponse>, Box<dyn std::error::Error + Send + Sync>> {
     let ready = match control_request(paths, secrets, ControlCommand::PrepareUpdate).await {
         Ok(ready) => ready,
         Err(error) => {
@@ -627,7 +647,7 @@ pub(super) async fn kick_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -648,7 +668,7 @@ async fn restart_installed_service(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     clear_account_failure_ledgers(paths, account);
     #[cfg(target_os = "macos")]
     {
@@ -695,7 +715,7 @@ pub(super) async fn uninstall_service(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     installation: &ProviderInstallationConfig,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
     validate_service_paths(paths, account)?;
     let definition = service_definition_path(&account.service_label)?;
     let _ = stop_service(paths, account, secrets, installation).await?;
@@ -898,6 +918,48 @@ fn merge_service_lifecycle_detail(
     }
 }
 
+/// Why a background service can't be installed for this user right now, if
+/// it can't. Setups that sign in first check this before asking for codes,
+/// so nobody signs in for a setup that then fails at its last step.
+#[cfg(target_os = "macos")]
+pub(super) fn service_unavailable_reason() -> Option<String> {
+    let domain = launchd_domain().ok()?;
+    let available = Command::new("launchctl")
+        .args(["print", &domain])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|output| output.status.success());
+    (!available).then(|| {
+        format!(
+            "this user has no Mac login session for the bridge service ({domain} is missing, \
+             as over SSH before anyone logs in on the screen); log in on the Mac once and run \
+             this again, or pass --no-service"
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn service_unavailable_reason() -> Option<String> {
+    let available = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    (!available).then(|| {
+        "systemd user services aren't available here (a container, WSL without systemd, or \
+         a shell from `su` or `sudo -i`); log in as this user over SSH and run this again, or \
+         pass --no-service and start the bridge yourself"
+            .to_string()
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(super) fn service_unavailable_reason() -> Option<String> {
+    None
+}
+
 /// A setup-time warning when the installed service will not outlive the
 /// current login (a headless server or VM reached over SSH).
 #[cfg(target_os = "linux")]
@@ -1055,25 +1117,27 @@ pub(super) async fn doctor(
             detail: "service definition path is unavailable".to_string(),
         });
     let runtime = status(paths, account, secrets, installation).await;
-    let provider = match super::probe_configured_provider_async_with_runtime(
-        &installation.provider_id,
-        &installation.executable,
-        installation.provider_runtime.clone(),
-    )
-    .await
-    {
+    // Amp runs the adapter this CLI pins, as the bridge resolves it.
+    let executable = if installation.provider_id == "amp" {
+        super::current_amp_adapter(paths, installation, false).await
+    } else {
+        Ok(installation.executable.clone())
+    };
+    let probe = match executable {
+        Ok(executable) => {
+            super::probe_configured_provider_async_with_runtime(
+                &installation.provider_id,
+                &executable,
+                installation.provider_runtime.clone(),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    let provider = match probe {
         Ok(probe) => Check {
             ok: true,
-            detail: if probe.provider_id == "opencode"
-                && inline_agent_driver_acp::parse_opencode_version(&probe.version)
-                    .is_some_and(|v| v.major < 2)
-            {
-                format!(
-                    "{} — {}",
-                    probe.version,
-                    inline_agent_driver_acp::OPENCODE_V1_GUIDANCE
-                )
-            } else if let Some(runtime) = probe.provider_runtime {
+            detail: if let Some(runtime) = probe.provider_runtime {
                 format!(
                     "{} via {} ({}) — {}",
                     probe.executable.display(),
@@ -1252,9 +1316,32 @@ fn cap_log_file(path: &Path) -> io::Result<()> {
         .metadata()
         .is_ok_and(|metadata| metadata.len() > MAX_LOG_FILE_BYTES)
     {
-        OpenOptions::new().write(true).truncate(true).open(path)?;
+        rotate_log_file(path)?;
     }
     Ok(())
+}
+
+/// The previous generation of a bridge log, kept beside it on rotation.
+#[cfg(any(target_os = "macos", test))]
+fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".1");
+    path.with_file_name(name)
+}
+
+/// Copies a full log aside as `<name>.1` (replacing the older one), then
+/// empties it in place, so the most recent output before the rollover
+/// survives. It is not renamed: launchd holds the supervisor's stdout and
+/// stderr open on these paths, and a rename would move those handles to
+/// `.1` and, at the next rotation, to a deleted file.
+#[cfg(any(target_os = "macos", test))]
+fn rotate_log_file(path: &Path) -> io::Result<()> {
+    match fs::copy(path, rotated_log_path(path)) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    OpenOptions::new().write(true).open(path)?.set_len(0)
 }
 
 pub(super) async fn wait_for_provider_ready(
@@ -1262,7 +1349,7 @@ pub(super) async fn wait_for_provider_ready(
     account: &AccountBridgeConfig,
     installation: &ProviderInstallationConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<BridgeStatus, Box<dyn std::error::Error>> {
+) -> Result<BridgeStatus, Box<dyn std::error::Error + Send + Sync>> {
     wait_for_provider_ready_with_timeout(paths, account, installation, secrets, READY_TIMEOUT).await
 }
 
@@ -1270,7 +1357,7 @@ pub(super) async fn wait_for_all_providers_ready(
     paths: &BridgePaths,
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The control socket starts before providers. A lifecycle command succeeds
     // only when every configured provider is ready, within one startup budget.
     let deadline = Instant::now() + READY_TIMEOUT;
@@ -1293,7 +1380,7 @@ pub(super) async fn wait_for_provider_ready_with_timeout(
     installation: &ProviderInstallationConfig,
     secrets: &AccountBridgeSecrets,
     timeout: Duration,
-) -> Result<BridgeStatus, Box<dyn std::error::Error>> {
+) -> Result<BridgeStatus, Box<dyn std::error::Error + Send + Sync>> {
     let deadline = Instant::now() + timeout;
     let mut last_error = None;
     while Instant::now() < deadline {
@@ -1381,7 +1468,7 @@ async fn wait_for_account_running(
     account: &AccountBridgeConfig,
     secrets: &AccountBridgeSecrets,
     timeout: Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let deadline = Instant::now() + timeout;
     let mut last_error = None;
     while Instant::now() < deadline {
@@ -1497,7 +1584,7 @@ pub(super) async fn control_request(
     paths: &BridgePaths,
     secrets: &AccountBridgeSecrets,
     command: ControlCommand,
-) -> Result<ControlResponse, Box<dyn std::error::Error>> {
+) -> Result<ControlResponse, Box<dyn std::error::Error + Send + Sync>> {
     let mut stream =
         tokio::time::timeout(CONTROL_TIMEOUT, UnixStream::connect(&paths.control_socket))
             .await
@@ -1551,7 +1638,7 @@ pub(super) async fn control_request(
     _paths: &BridgePaths,
     _secrets: &AccountBridgeSecrets,
     _command: ControlCommand,
-) -> Result<ControlResponse, Box<dyn std::error::Error>> {
+) -> Result<ControlResponse, Box<dyn std::error::Error + Send + Sync>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Unix control sockets are unavailable",

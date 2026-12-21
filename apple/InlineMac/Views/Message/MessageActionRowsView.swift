@@ -118,6 +118,11 @@ final class MessageActionRowsView: NSView {
   }
 
   override func hitTest(_ point: NSPoint) -> NSView? {
+    interactiveHitTest(convert(point, from: superview))
+  }
+
+  /// `point` is in this view's coordinates.
+  func interactiveHitTest(_ point: NSPoint) -> NSView? {
     guard !isHidden, alphaValue > 0, bounds.contains(point) else { return nil }
 
     for row in buttonRows.reversed() {

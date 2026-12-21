@@ -8,9 +8,9 @@ enum MessageRenderStyle: String, Codable, CaseIterable, Hashable {
   var title: String {
     switch self {
     case .bubble:
-      return "Bubble"
+      return String(localized: "Bubble")
     case .minimal:
-      return "Minimal"
+      return String(localized: "Minimal")
     }
   }
 }

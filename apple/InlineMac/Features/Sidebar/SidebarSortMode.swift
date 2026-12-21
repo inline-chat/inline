@@ -9,18 +9,18 @@ enum SidebarSortMode: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .openedOrder:
-      "Opened Time"
+      String(localized: "Opened Time")
     case .recentActivity:
-      "Recent Activity"
+      String(localized: "Recent Activity")
     }
   }
 
   var detail: String {
     switch self {
     case .openedOrder:
-      "Manual order"
+      String(localized: "Manual order")
     case .recentActivity:
-      "Newest messages first"
+      String(localized: "Newest messages first")
     }
   }
 }

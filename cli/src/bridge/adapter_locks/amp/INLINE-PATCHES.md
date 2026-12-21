@@ -31,7 +31,7 @@ file, flush, and atomic rename; loads validate record shape and project.
 servers. The first native stream identity is saved before forwarding output.
 The unsafe `AMP_ACP_CONTINUE_LATEST` fallback is removed: a new Inline chat
 always starts a distinct Amp thread. Concurrent prompts in one session fail.
-Older adapters remain on bridge v1 until explicit setup installs this pin.
+Older adapters park with a setup notice until explicit setup installs this pin.
 The adapter no longer advertises inline image bytes that its prompt translator
 ignores; Inline retains attachments as standard ACP file resource links.
 

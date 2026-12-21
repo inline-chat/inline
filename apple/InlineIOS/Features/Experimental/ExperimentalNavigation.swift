@@ -244,7 +244,13 @@ struct ExperimentalSheetView: View {
   let onSelectSpace: (Int64) -> Void
   @Environment(Router.self) private var router
 
+  /// The root's toasts sit under the sheet; the sheet's own (settings, chat info's auto-delete undo) show here.
   var body: some View {
+    content.toastView()
+  }
+
+  @ViewBuilder
+  private var content: some View {
     switch sheet {
     case .settings:
       NavigationStack {
@@ -337,7 +343,7 @@ struct ExperimentalHomeView: View {
           daySections: [],
           mode: .inbox,
           emptyStyle: .inlineLogo,
-          emptyTitle: "No open chats",
+          emptyTitle: String(localized: "No open chats"),
           emptySubtitle: "Open a chat from All Chats to keep it here.",
           chatItemRenderMode: chatItemRenderMode,
           unreadBadgeStyle: unreadBadgeStyle,
@@ -354,7 +360,7 @@ struct ExperimentalHomeView: View {
           daySections: [],
           mode: .allChats,
           emptyStyle: allChatsFilter == .unread ? .unreadFilter : .inlineLogo,
-          emptyTitle: allChatsFilter == .unread ? "No unread chats" : "No chats",
+          emptyTitle: allChatsFilter == .unread ? String(localized: "No unread chats") : String(localized: "No chats"),
           emptySubtitle: allChatsFilter == .unread
             ? "You’re caught up."
             : "Start a new thread with the plus button.",
@@ -373,7 +379,7 @@ struct ExperimentalHomeView: View {
           daySections: homeListStore.state.presentation.archivedSections,
           mode: .archived,
           emptyStyle: .text,
-          emptyTitle: "No archived chats",
+          emptyTitle: String(localized: "No archived chats"),
           emptySubtitle: "Archived chats will show up here.",
           chatItemRenderMode: chatItemRenderMode,
           unreadBadgeStyle: unreadBadgeStyle,
@@ -1009,7 +1015,7 @@ private struct ExperimentalChatListView: View {
       } catch {
         Log.shared.error("Failed to update Inbox state", error: error)
         ToastManager.shared.showToast(
-          "Could not close chat",
+          String(localized: "Could not close chat"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1031,8 +1037,8 @@ private struct ExperimentalChatListView: View {
       do {
         if item.isOpen {
           ToastManager.shared.showToast(
-            "Already open",
-            description: "This chat is already in Open Chats.",
+            String(localized: "Already open"),
+            description: String(localized: "This chat is already in Open Chats."),
             type: .info,
             systemImage: "bubble.left.fill"
           )
@@ -1041,14 +1047,14 @@ private struct ExperimentalChatListView: View {
         let didPerform = try await InboxMembershipService.shared.open(peer: item.peer)
         guard didPerform else { return }
         ToastManager.shared.showToast(
-          "Now in Open Chats",
+          String(localized: "Now in Open Chats"),
           type: .success,
           systemImage: "bubble.left.fill"
         )
       } catch {
         Log.shared.error("Failed to update Inbox state", error: error)
         ToastManager.shared.showToast(
-          "Could not open chat",
+          String(localized: "Could not open chat"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1069,7 +1075,7 @@ private struct ExperimentalChatListView: View {
         }
         guard didPerform else { return }
         ToastManager.shared.showToast(
-          "Archived",
+          String(localized: "Archived"),
           type: .success,
           systemImage: "archivebox.fill",
           action: {
@@ -1080,7 +1086,7 @@ private struct ExperimentalChatListView: View {
       } catch {
         Log.shared.error("Failed to archive chat", error: error)
         ToastManager.shared.showToast(
-          "Could not archive chat",
+          String(localized: "Could not archive chat"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1154,7 +1160,7 @@ private struct ExperimentalChatListView: View {
       } catch {
         Log.shared.error("Failed to update pin state", error: error)
         ToastManager.shared.showToast(
-          "Could not update pin",
+          String(localized: "Could not update pin"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1194,17 +1200,17 @@ private struct ExperimentalChatListView: View {
           selection: isFollowed ? .unfollowed : .following
         ))
         ToastManager.shared.showToast(
-          isFollowed ? "Unfollowed" : "Following",
+          isFollowed ? String(localized: "Unfollowed") : String(localized: "Following"),
           description: isFollowed
-            ? "Only mentions and replies can bring this chat back."
-            : "New messages will appear in Open Chats.",
+            ? String(localized: "Only mentions and replies can bring this chat back.")
+            : String(localized: "New messages will appear in Open Chats."),
           type: .success,
           systemImage: isFollowed ? "eye.slash.fill" : "eye.fill"
         )
       } catch {
         Log.shared.error("Failed to update follow state", error: error)
         ToastManager.shared.showToast(
-          "Could not update follow state",
+          String(localized: "Could not update follow state"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1227,7 +1233,7 @@ private struct ExperimentalChatListView: View {
       } catch {
         Log.shared.error("Failed to update read state", error: error)
         ToastManager.shared.showToast(
-          "Could not update unread state",
+          String(localized: "Could not update unread state"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1261,7 +1267,7 @@ private struct ExperimentalChatListView: View {
         guard didPerform else { return }
         if showsSuccessToast {
           ToastManager.shared.showToast(
-            "Restored to All Chats",
+            String(localized: "Restored to All Chats"),
             type: .success,
             systemImage: "arrow.uturn.backward.circle.fill"
           )
@@ -1269,7 +1275,7 @@ private struct ExperimentalChatListView: View {
       } catch {
         Log.shared.error("Failed to unarchive chat", error: error)
         ToastManager.shared.showToast(
-          "Could not restore chat",
+          String(localized: "Could not restore chat"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )

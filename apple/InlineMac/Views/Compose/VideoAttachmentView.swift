@@ -1,7 +1,6 @@
 import AppKit
-import Quartz
 
-final class VideoAttachmentView: NSView, QLPreviewItem {
+final class VideoAttachmentView: NSView {
   private let imageView: NSImageView
   private let closeButton: NSButton
   private let closeButtonBackground: NSVisualEffectView
@@ -66,7 +65,7 @@ final class VideoAttachmentView: NSView, QLPreviewItem {
 
   private func setupContextMenu() {
     let menu = NSMenu()
-    let removeItem = NSMenuItem(title: "Remove", action: #selector(removeButtonClicked), keyEquivalent: "")
+    let removeItem = NSMenuItem(title: String(localized: "Remove"), action: #selector(removeButtonClicked), keyEquivalent: "")
     removeItem.target = self
     removeItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
     menu.addItem(removeItem)
@@ -191,46 +190,15 @@ final class VideoAttachmentView: NSView, QLPreviewItem {
 
   override func mouseDown(with event: NSEvent) {
     super.mouseDown(with: event)
-    window?.makeFirstResponder(self)
-    showQuickLookPreview()
+    openVideo()
   }
 
   override var intrinsicContentSize: NSSize {
     NSSize(width: width, height: height)
   }
 
-  // MARK: Quick Look
-
-  var previewItemTitle: String? { "Video" }
-  @objc var previewItemURL: URL? { videoURL }
-
-  private func showQuickLookPreview() {
+  private func openVideo() {
     guard let videoURL else { return }
-    if let panel = QLPreviewPanel.shared(), acceptsPreviewPanelControl(panel) {
-      beginPreviewPanelControl(panel)
-      panel.makeKeyAndOrderFront(nil)
-    } else {
-      NSWorkspace.shared.open(videoURL)
-    }
-  }
-}
-
-extension VideoAttachmentView: QLPreviewPanelDataSource, QLPreviewPanelDelegate {
-  func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { videoURL == nil ? 0 : 1 }
-  func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! { self }
-
-  // Ensure Quick Look grabs control from this view immediately on first click
-  override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
-    videoURL != nil
-  }
-
-  override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-  }
-
-  override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
+    VideoViewerController.open(file: videoURL, thumbnail: imageView.image, from: window)
   }
 }

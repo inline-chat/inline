@@ -78,6 +78,8 @@ struct InboxEntry {
     queued: bool,
     /// A person's prompt (`user`), not synthetic context, a compaction or a move.
     user: bool,
+    /// A compaction or a session move: work of its own, never a stop wake.
+    structural: bool,
     /// A sub-agent reporting back to this session.
     report: Option<Report>,
     /// A background shell reporting its end.
@@ -490,6 +492,10 @@ impl Mapper {
         }
         let mut woken = false;
         for entry in self.inbox.values().filter(|entry| !entry.queued) {
+            // OpenCode runs a compaction or a move as work of its own.
+            if entry.structural {
+                return false;
+            }
             let child = entry
                 .report
                 .as_ref()
@@ -1123,6 +1129,7 @@ impl Mapper {
                 text,
                 queued,
                 user: kind == "user",
+                structural: matches!(kind, "compaction" | "move"),
                 report: payload.and_then(Report::of),
                 shell: shell.clone(),
             },
@@ -2191,6 +2198,19 @@ impl Mapper {
             "permission.replied" => self.interaction_settled(data.get("requestID")),
             "form.created" => self.form_created(data, event, parent),
             "form.replied" | "form.cancelled" => self.interaction_settled(data.get("id")),
+            // Someone prompted a sub-agent Inline stopped directly (from the
+            // OpenCode TUI or web): that is new work, not a stop wake.
+            "session.inbox.enqueued" => {
+                if data
+                    .pointer("/item/type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("user")
+                    == "user"
+                {
+                    self.unstop(session);
+                }
+                Vec::new()
+            }
             // Child streaming, usage and inbox detail stays in the child.
             _ => Vec::new(),
         }

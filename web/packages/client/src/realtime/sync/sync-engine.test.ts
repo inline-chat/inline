@@ -7,7 +7,7 @@ import {
   type RpcResult,
 } from "@inline-chat/protocol/core"
 import { chatId, messageId } from "@inline/ids"
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Db } from "../../database"
 import {
   DbObjectKind,
@@ -16,8 +16,9 @@ import {
 } from "../../database/models"
 import type { InlinePersistenceCollection } from "../../database/persistence"
 import { DbQueryPlanType } from "../../database/types"
-import { MemorySyncStorage } from "./sync-storage"
-import { SyncEngine, type SyncRpcClient } from "./sync-engine"
+import { MemorySyncStorage, type SyncStorage } from "./sync-storage"
+import { DbSyncStorage } from "./db-sync-storage"
+import { SyncEngine, type SyncBucketStall, type SyncEngineOptions, type SyncRpcClient } from "./sync-engine"
 import type { SyncBucketKey } from "./sync-types"
 
 const chatPeer = {
@@ -130,9 +131,9 @@ class FakeSyncClient implements SyncRpcClient {
 
 const createEngine = (
   db = new Db({ autoHydrate: false }),
-  storage = new MemorySyncStorage(),
+  storage: SyncStorage = new MemorySyncStorage(),
   client = new FakeSyncClient(),
-  extra: { discoveryConfirmDelayMs?: number } = {},
+  extra: Partial<SyncEngineOptions> = {},
 ) => ({
   db,
   storage,
@@ -390,6 +391,311 @@ describe("SyncEngine", () => {
     ).toHaveLength(2)
     expect((await context.storage.getState()).lastSyncDate).toBe(2_000 - 15)
     await context.engine.stop()
+  })
+
+  it("is catching up from a connection opening until what changed is applied, once per connection", async () => {
+    const seen: boolean[] = []
+    const context = createEngine(undefined, undefined, undefined, { onCatchUpChanged: () => seen.push(context.engine.catchingUp) })
+    expect(context.engine.catchingUp).toBe(false)
+    await context.engine.connectionOpened()
+    expect(context.engine.catchingUp).toBe(true)
+    await context.engine.idle()
+    expect(context.engine.catchingUp).toBe(false)
+    // Live updates are not catching up.
+    await context.storage.setBucketState(chatKey, { seq: 1, date: 1_001 })
+    await context.engine.processPush([messageUpdate(2, 102)])
+    expect(seen).toEqual([true, false])
+    // Losing the connection ends it without a report: the connection's own state changes then.
+    void context.engine.connectionOpened()
+    context.engine.connectionInterrupted()
+    expect(context.engine.catchingUp).toBe(false)
+    expect(seen).toEqual([true, false, true])
+    await context.engine.stop()
+  })
+
+  it("asks again what changed when the server refused every try, and is still catching up meanwhile", async () => {
+    vi.useFakeTimers()
+    try {
+      const client = new FakeSyncClient()
+      const asked = client.callRpc.bind(client)
+      let refuse = true
+      client.callRpc = (async (method: Method, input: RpcCall["input"]) => {
+        if (refuse && method === Method.GET_UPDATES_STATE) throw new Error("unavailable")
+        return asked(method, input)
+      }) as typeof client.callRpc
+      const context = createEngine(undefined, undefined, client, { discoveryRetryDelayMs: 30_000 })
+      await context.engine.connectionOpened()
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(context.engine.catchingUp).toBe(true)
+      refuse = false
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(client.calls.filter(({ method }) => method === Method.GET_UPDATES_STATE)).toHaveLength(1)
+      expect(context.engine.catchingUp).toBe(false)
+      await context.engine.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  describe("catching up always asks, and always ends", () => {
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    const asked = (client: FakeSyncClient) => client.calls.filter(({ method }) => method === Method.GET_UPDATES_STATE).length
+    const chatFetches = (client: FakeSyncClient) =>
+      client.calls.filter(
+        ({ input }) => input.oneofKind === "getUpdates" && input.getUpdates.bucket?.type.oneofKind === "chat",
+      ).length
+
+    it("retries a discovery whose starting date could not be stored", async () => {
+      const storage = new MemorySyncStorage()
+      const setState = storage.setState.bind(storage)
+      let refuse = true
+      storage.setState = async (state) => (refuse ? false : setState(state))
+      const { engine, client } = createEngine(undefined, storage)
+      await engine.connectionOpened()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(asked(client)).toBe(0)
+      expect(engine.catchingUp).toBe(true)
+      refuse = false
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(asked(client)).toBe(1)
+      expect(engine.catchingUp).toBe(false)
+      await engine.stop()
+    })
+
+    it("a discovery the server keeps refusing stalls, and a retry starts it again", async () => {
+      const client = new FakeSyncClient()
+      const answer = client.callRpc.bind(client)
+      let refuse = true
+      let refused = 0
+      client.callRpc = (async (method: Method, input: RpcCall["input"]) => {
+        if (refuse && method === Method.GET_UPDATES_STATE) {
+          refused += 1
+          throw new Error("refused")
+        }
+        return answer(method, input)
+      }) as typeof client.callRpc
+      const stalls: SyncBucketStall[] = []
+      const { engine } = createEngine(undefined, undefined, client, { onBucketStalled: (stall) => stalls.push(stall) })
+      await engine.connectionOpened()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(engine.catchingUp).toBe(false)
+      expect(refused).toBe(8)
+      expect(stalls).toMatchObject([{ key: { kind: "user" }, reason: "retry-limit", attempts: 8 }])
+      expect(engine.stalledBuckets()).toMatchObject([{ key: { kind: "user" }, reason: "retry-limit" }])
+
+      refuse = false
+      engine.retryStalledBuckets()
+      expect(engine.stalledBuckets()).toEqual([])
+      expect(engine.catchingUp).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(asked(client)).toBe(1)
+      expect(engine.catchingUp).toBe(false)
+      await engine.stop()
+    })
+
+    it("waits for the chats a discovery found, whose hints follow its answer", async () => {
+      const { engine, client } = createEngine()
+      client.discoveries = [true]
+      client.chatUpdates = () => ({
+        oneofKind: "getUpdates",
+        getUpdates: {
+          updates: [messageUpdate(1, 101)],
+          seq: 1n,
+          date: 1_001n,
+          final: true,
+          resultType: GetUpdatesResult_ResultType.SLICE,
+          skippedSequences: [],
+        },
+      })
+      await engine.connectionOpened()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(engine.catchingUp).toBe(true)
+      await engine.processPush([hint(1)])
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(chatFetches(client)).toBe(1)
+      expect(asked(client)).toBe(2)
+      expect(engine.catchingUp).toBe(false)
+      await engine.stop()
+    })
+
+    it("ends when a server keeps finding updates and never sends a hint", async () => {
+      const { engine, client } = createEngine()
+      client.discoveries = Array.from({ length: 50 }, () => true)
+      await engine.connectionOpened()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(engine.catchingUp).toBe(true)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(engine.catchingUp).toBe(false)
+      expect(asked(client)).toBe(4)
+      await engine.stop()
+    })
+
+    it("ends when a chat it found cannot be fetched, and when the connection drops", async () => {
+      const { engine, client } = createEngine(undefined, undefined, undefined, { maxRetryAttempts: 2 })
+      client.discoveries = [true, true]
+      client.chatUpdates = () => {
+        throw new Error("refused")
+      }
+      await engine.connectionOpened()
+      await engine.processPush([hint(1)])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(engine.catchingUp).toBe(true)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(engine.stalledBuckets()).toMatchObject([{ key: { kind: "chat" } }])
+      expect(engine.catchingUp).toBe(false)
+
+      await engine.connectionOpened()
+      expect(engine.catchingUp).toBe(true)
+      engine.connectionInterrupted()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(engine.catchingUp).toBe(false)
+      await engine.stop()
+    })
+
+    describe("live updates while discovery has not answered", () => {
+      const olderChange = 1_600_000
+      const liveDate = 1_990_000
+      const serverNow = 1_995_000
+
+      /** A server where chat 10 changed while this client was away, scanning from the asked date on as the real one does. */
+      const awayServer = () => {
+        const client = new FakeSyncClient()
+        const answer = client.callRpc.bind(client)
+        const server = { client, refuse: false, asked: [] as number[], engine: undefined as SyncEngine | undefined }
+        client.callRpc = (async (method: Method, input: RpcCall["input"]) => {
+          if (method !== Method.GET_UPDATES_STATE || input.oneofKind !== "getUpdatesState") return answer(method, input)
+          if (server.refuse) throw new Error("refused")
+          const date = Number(input.getUpdatesState.date)
+          server.asked.push(date)
+          const updatesFound = date <= olderChange
+          if (updatesFound) void server.engine?.processPush([hint(1)])
+          return {
+            oneofKind: "getUpdatesState" as const,
+            getUpdatesState: { date: BigInt(serverNow), updatesFound, seq: 0 },
+          }
+        }) as typeof client.callRpc
+        client.chatUpdates = () => ({
+          oneofKind: "getUpdates",
+          getUpdates: {
+            updates: [{ ...messageUpdate(1, 101), date: BigInt(olderChange) }],
+            seq: 1n,
+            date: BigInt(olderChange),
+            final: true,
+            resultType: GetUpdatesResult_ResultType.SLICE,
+            skippedSequences: [],
+          },
+        })
+        return server
+      }
+
+      const otherPeer = { type: { oneofKind: "chat" as const, chat: { chatId: 20n } } }
+      const live = () => {
+        const update = messageUpdate(2, 202)
+        if (update.update.oneofKind !== "newMessage") throw new Error("not a message")
+        const message = { ...update.update.newMessage.message!, chatId: 20n, peerId: otherPeer }
+        return { ...update, date: BigInt(liveDate), update: { oneofKind: "newMessage" as const, newMessage: { message } } }
+      }
+
+      const boot = async (lastSyncDate: number) => {
+        const server = awayServer()
+        const storage = new MemorySyncStorage()
+        await storage.setState({ lastSyncDate })
+        await storage.setBucketState({ kind: "chat", peer: otherPeer }, { seq: 1, date: 1_000 })
+        const db = new Db({ autoHydrate: false })
+        const open = async () => {
+          const { engine } = createEngine(db, storage, server.client, { now: () => 2_000_000 })
+          server.engine = engine
+          await engine.connectionOpened()
+          return engine
+        }
+        const has = (chat: number, message: number) =>
+          db.get(db.ref(DbObjectKind.Message, messageKey(chatId(chat), messageId(message)))) != null
+        return { server, storage, open, has }
+      }
+
+      const ends = ["its own retry", "Try Again", "a reload"] as const
+      for (const end of ends) {
+        it(`a request the server refused, then ${end}: the older chat change is still fetched`, async () => {
+          const { server, storage, open, has } = await boot(1_500_000)
+          server.refuse = true
+          let engine = await open()
+          await vi.advanceTimersByTimeAsync(end === "Try Again" ? 10 * 60_000 : 9_000)
+          await engine.processPush([live()])
+          await vi.advanceTimersByTimeAsync(0)
+          // The live message shows at once; only the date waits.
+          expect(has(20, 202)).toBe(true)
+          expect((await storage.getState()).lastSyncDate).toBe(1_500_000)
+
+          server.refuse = false
+          if (end === "Try Again") engine.retryStalledBuckets()
+          if (end === "a reload") {
+            await engine.stop()
+            engine = await open()
+          }
+          await vi.advanceTimersByTimeAsync(35_000)
+          expect(server.asked[0]).toBe(1_500_000)
+          expect(has(10, 101)).toBe(true)
+          expect((await storage.getState()).lastSyncDate).toBe(serverNow - 15)
+          await engine.stop()
+        })
+      }
+
+      it("a starting date that could not be stored, then its own retry: the older chat change is still fetched", async () => {
+        const { server, storage, open, has } = await boot(100)
+        const setState = storage.setState.bind(storage)
+        storage.setState = async () => false
+        const engine = await open()
+        await vi.advanceTimersByTimeAsync(9_000)
+        storage.setState = setState
+        await engine.processPush([live()])
+        await vi.advanceTimersByTimeAsync(35_000)
+        expect(has(20, 202)).toBe(true)
+        expect(server.asked[0]).toBeLessThan(olderChange)
+        expect(has(10, 101)).toBe(true)
+        expect((await storage.getState()).lastSyncDate).toBe(serverNow - 15)
+        await engine.stop()
+      })
+
+      it("a live update newer than the answer still counts once discovery answers", async () => {
+        const { engine, client, storage } = createEngine()
+        await storage.setState({ lastSyncDate: 500 })
+        const answer = client.callRpc.bind(client)
+        let release!: () => void
+        const held = new Promise<void>((resolve) => (release = resolve))
+        client.callRpc = (async (method: Method, input: RpcCall["input"]) => {
+          if (method === Method.GET_UPDATES_STATE) await held
+          return answer(method, input)
+        }) as typeof client.callRpc
+        await engine.connectionOpened()
+        await engine.processPush([{ ...messageUpdate(1, 101), date: 5_000n }])
+        await vi.advanceTimersByTimeAsync(0)
+        expect((await storage.getState()).lastSyncDate).toBe(500)
+        release()
+        await vi.advanceTimersByTimeAsync(0)
+        expect((await storage.getState()).lastSyncDate).toBe(5_000 - 15)
+        await engine.stop()
+      })
+    })
+
+    it("recovers when the sync state could not be read as the connection opened", async () => {
+      const db = new Db({ autoHydrate: false })
+      const hydrateKinds = db.hydrateKinds.bind(db)
+      let refuse = true
+      db.hydrateKinds = async (kinds) => {
+        if (refuse) throw new Error("read failed")
+        return hydrateKinds(kinds)
+      }
+      const { engine, client } = createEngine(db, new DbSyncStorage(db))
+      await engine.connectionOpened().catch(() => undefined)
+      refuse = false
+      await vi.advanceTimersByTimeAsync(70_000)
+      expect(asked(client)).toBe(1)
+      expect(engine.stalledBuckets()).toEqual([])
+      expect(engine.catchingUp).toBe(false)
+      await engine.stop()
+    })
   })
 
   it("reconciles both candidates without guessing an ambiguous bucket cursor", async () => {

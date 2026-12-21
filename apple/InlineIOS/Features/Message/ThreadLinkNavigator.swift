@@ -24,7 +24,7 @@ enum ThreadLinkNavigator {
           currentUserId: Auth.shared.getCurrentUserId()
         ) else {
           ToastManager.shared.showToast(
-            "Thread not found",
+            String(localized: "Thread not found"),
             type: .error,
             systemImage: "exclamationmark.triangle"
           )
@@ -34,13 +34,13 @@ enum ThreadLinkNavigator {
         navigate(to: peer)
       } catch ThreadLinkResolver.Error.missingCurrentUser {
         ToastManager.shared.showToast(
-          "You're signed out. Please log in again.",
+          String(localized: "You're signed out. Please log in again."),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
       } catch {
         ToastManager.shared.showToast(
-          "Failed to open thread",
+          String(localized: "Failed to open thread"),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )

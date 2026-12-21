@@ -61,6 +61,35 @@ pub trait HarnessDriver: Send + Sync {
     /// Starts, resumes or forks a session. Errors are typed so the apps can
     /// offer the fix.
     fn open<'a>(&'a self, spec: OpenSpec) -> HarnessFuture<'a, Arc<dyn Session>, OpenError>;
+
+    /// Ends another client's hold on a session so the next
+    /// [`OpenMode::Resume`] of it opens here: only a session open in the
+    /// provider's desktop app and waiting for input, which the app starts
+    /// again from the transcript when the person goes back to it. `Ok` also
+    /// when nothing holds it.
+    fn take_over<'a>(
+        &'a self,
+        _session: &'a ProviderSessionId,
+    ) -> HarnessFuture<'a, (), TakeOverError> {
+        Box::pin(async { Err(TakeOverError::Unsupported) })
+    }
+}
+
+/// Why a session could not be taken over from the client holding it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TakeOverError {
+    /// This harness cannot take sessions over.
+    #[error("this agent can't take sessions over")]
+    Unsupported,
+    /// The holder is working on a turn right now.
+    #[error("the holder is working on a turn")]
+    Busy(HeldBy),
+    /// The holder is not one this harness may stop (a terminal, an editor).
+    #[error("the holder can only be closed from its own window")]
+    NotStoppable(HeldBy),
+    /// The holder did not let go.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// One live native session, held by this bridge.

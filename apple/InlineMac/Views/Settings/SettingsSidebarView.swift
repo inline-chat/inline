@@ -1,11 +1,13 @@
 import Foundation
 import InlineKit
 import InlineUI
+import RealtimeV2
 import SwiftUI
 
 struct SettingsSidebarView: View {
   @Bindable var navigation: SettingsNavigationModel
   @Environment(\.auth) private var auth
+  @Environment(\.realtimeV2) private var realtimeV2
   @EnvironmentObject private var root: RootData
   @ObservedObject private var settings = AppSettings.shared
   @AppStorage(DeveloperMode.key) private var developerMode = false
@@ -38,6 +40,8 @@ struct SettingsSidebarView: View {
       .safeAreaInset(edge: .bottom, spacing: 0) {
         SettingsSidebarFooterView()
       }
+      // Refresh the availability cached for this account.
+      .task(id: root.currentUser?.id) { await BillingAvailability.shared.refresh(realtimeV2) }
   }
 
   @ViewBuilder
@@ -238,7 +242,7 @@ private struct AccountSettingsRow: View {
 
       VStack(alignment: .leading, spacing: 0) {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-          Text(root.currentUser?.fullName ?? "User not loaded")
+          Text(root.currentUser?.fullName ?? String(localized: "User not loaded"))
             .font(.body)
             .fontWeight(.medium)
             .lineLimit(1)

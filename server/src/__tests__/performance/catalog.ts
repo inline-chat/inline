@@ -1,6 +1,6 @@
 export type ScenarioSpec = {
   id: string
-  kind: "sendDm" | "sendThread" | "getChats" | "history" | "replay" | "userReplay" | "checkpoint" | "enqueue" | "dialog" | "read"
+  kind: "sendDm" | "sendThread" | "getChats" | "history" | "replay" | "userReplay" | "checkpoint" | "enqueue" | "chatOpen" | "dialog" | "read"
   size: number
   variant?: "closed" | "retry" | "reply" | "empty" | "noop" | "revoked"
   maxCommands: number
@@ -31,7 +31,8 @@ export const scenarios: readonly ScenarioSpec[] = [
   { id: "send.dm.closed", kind: "sendDm", size: 1, variant: "closed", maxCommands: 42 + dmOpenPeerCommands },
   { id: "send.dm.retry", kind: "sendDm", size: 1, variant: "retry", maxCommands: 7 + dmSenderIdentityCommands },
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `send.public.${size}`, kind: "sendThread", size, maxCommands: 32 })),
-  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `send.reply.${size}`, kind: "sendThread", size, variant: "reply", maxCommands: 66 + 7 * size })),
+  // The parent card refresh reads every recipient's thread projection in one batch.
+  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `send.reply.${size}`, kind: "sendThread", size, variant: "reply", maxCommands: 58 })),
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `getChats.${size}`, kind: "getChats", size, maxCommands: 11 + snapshotCommands + catalogAdmissionCommands + unreadActivityCommands })),
   { id: "history.50", kind: "history", size: 50, maxCommands: 7 + snapshotCommands + unreadActivityCommands },
   { id: "updates.replay.empty", kind: "replay", size: 0, variant: "empty", maxCommands: 7 },
@@ -40,7 +41,10 @@ export const scenarios: readonly ScenarioSpec[] = [
   { id: "updates.user-replay.100", kind: "userReplay", size: 100, maxCommands: 17 },
   { id: "updates.user-replay.revoked.100", kind: "userReplay", size: 100, variant: "revoked", maxCommands: 17 },
   { id: "updates.checkpoint", kind: "checkpoint", size: 1, maxCommands: 6 },
-  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `updates.enqueue.${size}`, kind: "enqueue", size, maxCommands: 4 * size + 2 })),
+  // Fence, ordered owner lock, range allocation and one journal insert for any owner count.
+  ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `updates.enqueue.${size}`, kind: "enqueue", size, maxCommands: 7 })),
+  // One ordered owner lock, one unread count and one journal batch for all members.
+  ...[1, 50, 500].map((size): ScenarioSpec => ({ id: `chatList.open.${size}`, kind: "chatOpen", size, maxCommands: 14 })),
   ...[1, 10, 100].map((size): ScenarioSpec => ({ id: `dialogs.noop.${size}`, kind: "dialog", size, maxCommands: 5 })),
   { id: "read.advance", kind: "read", size: 1, maxCommands: 12 },
   { id: "read.noop", kind: "read", size: 1, variant: "noop", maxCommands: 5 },

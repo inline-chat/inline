@@ -454,13 +454,12 @@ public final class FullChatViewModel: ObservableObject, @unchecked Sendable {
     let peerId = peer
     db.warnIfInMemoryDatabaseForObservation("FullChatViewModel.chatItem")
     chatCancellable =
-      ValueObservation
-        .tracking(regions: Self.observedRegion(peer: peerId)) { db in
+      // One reader fetch per 100 ms at most: a sent message is four commits, a sync page dozens. Unchanged items
+      // (a presence update, a message elsewhere) are dropped off the main thread.
+      ThrottledObservation
+        .publisher(in: db.dbWriter, regions: Self.observedRegion(peer: peerId), immediate: true) { db in
           try Self.fetchChatItem(peer: peerId, db: db)
         }
-        // A presence update or a message elsewhere leaves the item as it was; drop those off the main thread.
-        .removeDuplicates()
-        .publisher(in: db.dbWriter, scheduling: .immediate)
         .sink(
           receiveCompletion: { [log] in log.error("Failed to get full chat \($0)") },
           receiveValue: { [weak self] (fullChat: SpaceChatItem?) in

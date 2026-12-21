@@ -192,26 +192,6 @@ export function durableLiveKitProviderTarget(
   return liveKitProviderTarget(config) ?? UNCONFIGURED_LIVEKIT_PROVIDER_TARGET
 }
 
-export async function closeGridConnections(
-  connections: GridConnectionIdentity[],
-  config: LiveKitGridConfig | null | undefined = getLiveKitGridConfig(),
-): Promise<void> {
-  if (!config || connections.length === 0) return
-  await Promise.all(
-    connections.map(async (connection) => {
-      try {
-        await closeGridConnection(connection, config)
-      } catch (error) {
-        Log.shared.warn("Failed to close Grid LiveKit room", {
-          roomId: connection.roomId.toString(),
-          generation: connection.generation,
-          error,
-        })
-      }
-    }),
-  )
-}
-
 /** Throws on provider failure so the durable effect worker can retry it. */
 export async function closeGridConnection(
   connection: GridConnectionIdentity,

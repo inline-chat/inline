@@ -1,4 +1,4 @@
-import { ConnectionError_Reason, RpcError_Code, type RpcCall } from "@inline-chat/protocol/core"
+import { ConnectionError_Reason, Method, RpcError_Code, type RpcCall } from "@inline-chat/protocol/core"
 import type { MessageRow } from "@inline/core-protocol"
 import { chatId as makeChatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
@@ -66,13 +66,85 @@ describe("sync health", () => {
     await mh.until(() => windowTexts(mh).includes("missed"), "caught up")
   })
 
+  it("asking what changed, refused every time, is a stalled account that retrySync starts again", async () => {
+    const mh = await boot()
+    mh.fail = (input) => (input.oneofKind === "getUpdatesState" ? RpcError_Code.INTERNAL_ERROR : undefined)
+    await mh.settleUntil(mh.transport.disconnect("network blip"))
+    await mh.until(() => mh.ui.core(1)?.connection === "updating", "updating")
+    await mh.until(() => mh.ui.core(1)?.stalledSync != null, "stalled", 10 * 60_000)
+    expect(mh.ui.core(1)).toMatchObject({
+      connection: "connected",
+      stalledSync: [{ scope: "account", reason: "retryLimit" }],
+    })
+    mh.fail = undefined
+    mh.intent("retry", { kind: "retrySync" })
+    expect((await mh.final("retry")).status).toBe("confirmed")
+    await mh.until(() => mh.ui.core(1)?.connection === "connected", "caught up")
+    expect(mh.ui.core(1)?.stalledSync).toBeUndefined()
+  })
+
+  const onDisk = async (mh: ModelHost, sql: string) => {
+    const store = mh.disk.store()
+    const db = await mh.settleUntil(store.database())
+    const value = Number(db.selectValue(sql))
+    await mh.settleUntil(store.close())
+    return value
+  }
+  const savedDate = (mh: ModelHost) => onDisk(mh, "SELECT last_sync_date FROM sync_global_state")
+  const messages = (mh: ModelHost, chat: number) => onDisk(mh, `SELECT COUNT(*) FROM message WHERE chat_id = ${chat}`)
+  const discoveries = (mh: ModelHost) => mh.model.rpcLog.filter((entry) => entry.method === Method.GET_UPDATES_STATE).length
+
+  it("a reload while discovery is refused still fetches what an earlier change left behind", async () => {
+    const mh = await boot()
+    mh.model.addChat({ id: 11n, title: "Live", participants: [2n] })
+    await mh.synced()
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+    await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
+    const before = await savedDate(mh)
+    await mh.time.advance(60_000)
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "missed" })
+    await mh.time.advance(60_000)
+    mh.fail = (input) => (input.oneofKind === "getUpdatesState" ? RpcError_Code.INTERNAL_ERROR : undefined)
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    await mh.until(() => mh.ui.core(1)?.connection === "updating", "online")
+    await mh.time.advance(1_000)
+    mh.model.postMessage({ chatId: 11n, fromId: 2n, text: "live" })
+    await mh.time.advance(1_000)
+    expect(await messages(mh, 11)).toBe(1)
+    expect(await savedDate(mh)).toBe(before)
+
+    await mh.stop()
+    mh.fail = undefined
+    await mh.start()
+    await mh.until(() => mh.ui.core(1)?.connection === "connected", "caught up")
+    expect(await messages(mh, 10)).toBe(2)
+    expect(await savedDate(mh)).toBeGreaterThan(before)
+  })
+
+  it("a discovery that found changes is confirmed by one more, and the saved date moves on", async () => {
+    const mh = await boot()
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+    await mh.until(() => mh.ui.core(1)?.connection === "waitingForNetwork", "offline")
+    const before = await savedDate(mh)
+    const asked = discoveries(mh)
+    await mh.time.advance(60_000)
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "missed" })
+    await mh.time.advance(60_000)
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    await mh.until(() => mh.ui.core(1)?.connection === "updating", "updating")
+    await mh.time.advance(30_000)
+    expect(mh.ui.core(1)?.connection).toBe("connected")
+    expect(discoveries(mh) - asked).toBe(2)
+    expect(await savedDate(mh)).toBeGreaterThan(before + 60)
+  })
+
   it("clears stalls when a new connection opens", async () => {
     const mh = await boot()
     await stall(mh)
     mh.fail = undefined
     await mh.settleUntil(mh.transport.disconnect("network blip"))
     await mh.until(() => mh.ui.core(1)?.stalledSync === undefined, "cleared by reconnect", 60_000)
-    expect(mh.ui.core(1)?.connection).toBe("connected")
+    await mh.until(() => mh.ui.core(1)?.connection === "connected", "caught up")
   })
 })
 

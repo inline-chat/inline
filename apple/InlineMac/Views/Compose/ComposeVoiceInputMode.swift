@@ -13,7 +13,7 @@ enum ComposeVoiceInputMode: String {
     set { UserDefaults.standard.set(newValue.rawValue, forKey: preferenceKey) }
   }
 
-  var title: String { self == .voiceMessage ? "Voice Message" : "Transcribe" }
+  var title: String { self == .voiceMessage ? String(localized: "Voice Message") : String(localized: "Transcribe") }
   var symbol: String { self == .voiceMessage ? "mic.fill" : "waveform" }
-  var actionTitle: String { self == .voiceMessage ? "Record voice message" : "Start dictation" }
+  var actionTitle: String { self == .voiceMessage ? String(localized: "Record voice message") : String(localized: "Start dictation") }
 }

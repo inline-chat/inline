@@ -30,7 +30,8 @@ use crate::{
     DialogsRequest, EditInteractiveMessageRequest, EditMessageRequest, HistoryPage, HistoryRequest,
     InlineId, InvokeBotChatSettingsItemRequest, MessageActionKind, MessageActions, MessageContent,
     MessageMutation, MessageRecord, PinMessageRequest, RandomId, ReactRequest, ReadRequest,
-    RemoveChatParticipantRequest, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
+    RemoveChatParticipantRequest, ReplyThreadAnchor, ReplyThreadAnchorRequest,
+    ReplyThreadAnchorResult, RequestBotChatSettingsRequest, SendInteractiveTextRequest,
     SendTextRequest, SetDialogArchivedRequest, SetDialogPinnedRequest, SetMarkedUnreadRequest,
     TransactionEvent, TransactionId, TransactionIdentity, TransactionState, TypingRequest,
     UpdateChatInfoRequest, UpdateDialogFollowModeRequest, UpdateDialogNotificationsRequest,
@@ -366,6 +367,13 @@ pub trait ClientBackend: fmt::Debug + Send + Sync + 'static {
         request: CreateReplyThreadRequest,
     ) -> BoxFuture<'static, BackendResult<CreatedChat>>;
 
+    /// Finds the message a reply thread hangs off without opening the thread:
+    /// the account gets no dialog for it.
+    fn reply_thread_anchor(
+        &self,
+        request: ReplyThreadAnchorRequest,
+    ) -> BoxFuture<'static, BackendResult<ReplyThreadAnchorResult>>;
+
     /// Sends a text message.
     fn send_text(
         &self,
@@ -580,10 +588,38 @@ pub trait ClientBackend: fmt::Debug + Send + Sync + 'static {
     }
 }
 
+/// The anchor a known chat already records, if it is a reply thread.
+pub(crate) fn reply_thread_anchor_from_dialog(dialog: &DialogRecord) -> Option<ReplyThreadAnchor> {
+    Some(ReplyThreadAnchor {
+        chat_id: dialog.chat_id,
+        parent_chat_id: dialog.parent_chat_id?,
+        parent_message_id: dialog.parent_message_id?,
+    })
+}
+
 /// In-memory backend for client, bridge-adapter, and runtime tests.
 #[derive(Clone, Debug, Default)]
 pub struct InMemoryBackend {
     state: Arc<Mutex<InMemoryBackendState>>,
+    rpc: Arc<Mutex<Option<RpcHandler>>>,
+}
+
+/// Answers raw RPCs for an [`InMemoryBackend`], so tests can script
+/// failures, rate limits and slow calls.
+pub type RpcHandlerFn = dyn Fn(
+        proto::Method,
+        proto::rpc_call::Input,
+    ) -> BoxFuture<'static, BackendResult<proto::rpc_result::Result>>
+    + Send
+    + Sync;
+
+#[derive(Clone)]
+struct RpcHandler(Arc<RpcHandlerFn>);
+
+impl fmt::Debug for RpcHandler {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RpcHandler")
+    }
 }
 
 #[derive(Debug)]
@@ -657,6 +693,21 @@ impl InMemoryBackend {
         if let Some(messages) = state.messages.get_mut(&chat_id) {
             messages.sort_by_key(|message| (message.timestamp, message.message_id.get()));
         }
+    }
+
+    /// Answers raw RPCs ([`ClientBackend::invoke_rpc`]) with `handler`
+    /// instead of reporting them unsupported.
+    pub fn handle_rpc(
+        &self,
+        handler: impl Fn(
+            proto::Method,
+            proto::rpc_call::Input,
+        ) -> BoxFuture<'static, BackendResult<proto::rpc_result::Result>>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        *self.rpc.lock().expect("in-memory backend poisoned") = Some(RpcHandler(Arc::new(handler)));
     }
 
     /// Queues a server-pushed event batch for [`ClientBackend::receive_events`].
@@ -1356,6 +1407,23 @@ impl ClientBackend for InMemoryBackend {
         })
     }
 
+    fn reply_thread_anchor(
+        &self,
+        request: ReplyThreadAnchorRequest,
+    ) -> BoxFuture<'static, BackendResult<ReplyThreadAnchorResult>> {
+        let backend = self.clone();
+        Box::pin(async move {
+            let state = backend.state.lock().expect("in-memory backend poisoned");
+            Ok(ReplyThreadAnchorResult {
+                anchor: state
+                    .dialogs
+                    .iter()
+                    .find(|dialog| dialog.chat_id == request.chat_id)
+                    .and_then(reply_thread_anchor_from_dialog),
+            })
+        })
+    }
+
     fn send_text(
         &self,
         request: SendTextRequest,
@@ -1740,6 +1808,23 @@ impl ClientBackend for InMemoryBackend {
                 "agent sessions are unavailable in the in-memory backend",
             ))
         })
+    }
+
+    fn invoke_rpc(
+        &self,
+        method: proto::Method,
+        input: proto::rpc_call::Input,
+    ) -> BoxFuture<'static, BackendResult<proto::rpc_result::Result>> {
+        let handler = self.rpc.lock().expect("in-memory backend poisoned").clone();
+        match handler {
+            Some(RpcHandler(handler)) => handler(method, input),
+            None => Box::pin(async {
+                Err(BackendError::new(
+                    ClientErrorCategory::Unsupported,
+                    "raw RPC calls are unavailable in this backend",
+                ))
+            }),
+        }
     }
 
     fn sync_agent_session_messages(

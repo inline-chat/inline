@@ -265,14 +265,12 @@ public final class ChatParticipantsWithMembersViewModel: ObservableObject {
     let chatId = chatId
     db.warnIfInMemoryDatabaseForObservation("ChatParticipantsWithMembersViewModel.participants")
 
-    participantsCancellable = ValueObservation
-      .tracking(regions: Self.participantsObservedRegion) { db in
+    // One reader fetch per 100 ms at most. Unchanged values (a write to a tracked table that left this list as it
+    // was) stop off the main thread.
+    participantsCancellable = ThrottledObservation
+      .publisher(in: db.dbWriter, regions: Self.participantsObservedRegion, immediate: true) { db in
         try Self.participantsSnapshot(db, chatId: chatId)
       }
-      // Unchanged values (a write to a tracked table that left this list as it was) stop here, off
-      // the main thread.
-      .removeDuplicates()
-      .publisher(in: db.dbWriter, scheduling: .immediate)
       .sink(
         receiveCompletion: { [weak self] completion in
           if case let .failure(error) = completion {

@@ -125,7 +125,7 @@ cardinality and multi-server delivery need separate experiments.
 
 ## Coverage and budgets
 
-The catalog has 26 scenarios:
+The catalog has 29 scenarios:
 
 - DM send with open/closed dialogs and an idempotent retry.
 - Public-thread and reply-thread sends with 1, 10 and 100 recipients.
@@ -134,6 +134,7 @@ The catalog has 26 scenarios:
 - User-bucket replay of 100 private-chat snapshots, including a warmed-grant
   revocation case with 99 visible chats and an accounted skipped sequence.
 - User update batches and unchanged dialog batches at 1, 10 and 100 users.
+- Chat-list opens fanned out to 1, 50 and 500 thread members, with unread counts.
 - Read-position advancement and its unchanged case.
 
 Fixtures are synthetic human-only conversations, silent sends, named threads,
@@ -147,9 +148,10 @@ Do not disable domain jobs to make a path pass its budget.
 including costly linear fanout; they are not desired targets. Lower them with a
 proven optimization. Do not automatically regenerate budgets or loosen one to
 hide a regression. The 1/10/100 cases expose scaling: the reviewed public-send budget is now constant at
-`32` after batching sidebar owner locks, reply sends retain a conservative
-`66 + 7 × recipients` bound, and user update batches
-`2 + 4 × updates` for these fixtures. Unchanged dialog batches cost 5 commands at 1/10/100 owners. Chat-list
+`32` after batching sidebar owner locks, reply sends are constant at `58` after
+batching the parent card's per-recipient thread projection, user update batches are
+constant at `7` (one fence, one ordered owner lock, one range allocation and one journal
+insert per 1,000 rows) and chat-list opens at `14` for any member count. Unchanged dialog batches cost 5 commands at 1/10/100 owners. Chat-list
 command budgets include their snapshot and admission overhead while remaining
 constant as result volume grows. These are local fixture observations, not production
 traffic statistics.
@@ -251,6 +253,16 @@ direct connection with the setting established before startup. The benchmark
 launcher provides its own disposable-database qualification via `--preparation`. Database tests
 assert partial-index selection and zero generic plans after more than five
 executions, plus rollback, changed array bindings and admission pressure.
+
+Unnamed statements no longer pay a separate Describe round trip on repeats:
+the patched driver (`patches/postgres@3.4.7.patch`, see
+`docs/database-observability.md`) remembers the parameter types the server
+described per connection, so every repeated statement is one exchange in every
+mode and queued statements pipeline. On the overnight 2026-12-11 matrix (12
+paths, access mode) exchanges fell to the SQL count (getChats.100 30 → 18,
+send.dm.closed 76 → 43) and latency fell 22–56% at +3/+10 ms RTT
+(getChats.100 149 → 73 ms at +3 ms), matching `all-custom` without retaining
+statements or changing planning.
 
 Measurements from commit `5dc49a0f2` used unconditional broad preparation under
 the database's prior planning policy. They do not describe this safe default or

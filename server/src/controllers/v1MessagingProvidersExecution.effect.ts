@@ -141,8 +141,8 @@ const completeOperation = <A>(
     Effect.annotateLogs({ "v1.operation": `v1.${operation}` }),
   )
 
-const authenticate = (request: Request, pathToken: string | undefined) => {
-  const token = normalizeToken(pathToken ?? request.headers.get("authorization") ?? undefined)
+const authenticate = (request: Request) => {
+  const token = normalizeToken(request.headers.get("authorization") ?? undefined)
   return token === null
     ? Effect.fail(missingSessionAuthentication())
     : SessionAuthentication.use((service) => service.authenticate(token))
@@ -181,7 +181,6 @@ const runPreparedOperation = (
   rawInput: unknown,
   webRequest: Request,
   identity?: SessionIdentity,
-  pathToken?: string,
 ) =>
   prepareV1MessagingProvidersOperation(
     operation,
@@ -230,7 +229,6 @@ const runPreparedOperation = (
         return identity === undefined
           ? authenticate(
               webRequest,
-              pathToken,
             ).pipe(
               Effect.matchEffect({
                 onFailure:
@@ -273,9 +271,6 @@ const runAuthenticatedUpload = (
 export const executeV1MessagingProviders = (
   operation: V1MessagingProvidersOperation,
   request: HttpServerRequest.HttpServerRequest,
-  options: {
-    readonly pathToken?: string | undefined
-  } = {},
 ) =>
   (
     operation === "uploadFile"
@@ -290,7 +285,6 @@ export const executeV1MessagingProviders = (
           Effect.flatMap((webRequest) =>
             authenticate(
               webRequest,
-              options.pathToken,
             ).pipe(
               Effect.matchEffect({
                 onFailure:
@@ -315,8 +309,6 @@ export const executeV1MessagingProviders = (
                 operation,
                 input,
                 webRequest,
-                undefined,
-                options.pathToken,
               ),
           ),
         )

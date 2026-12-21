@@ -139,7 +139,7 @@ public extension Space {
   }
 
   var displayName: String {
-    nameWithoutEmoji.isEmpty ? "Untitled Space" : nameWithoutEmoji
+    nameWithoutEmoji.isEmpty ? String(localized: "Untitled Space") : nameWithoutEmoji
   }
 
   func filterEmojiFromStart(_ text: String) -> String {

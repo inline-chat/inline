@@ -86,7 +86,7 @@ export const encodeUser = ({
 }
 
 /**
- * The compact photo comes from the users row (photo_id, stripped), so it needs no join; clients
+ * The compact photo comes from the users row (photo_id, stripped, transparent), so it needs no join; clients
  * download sizes by (peer, photo_id, size). The legacy original rides along for older clients; it
  * needs the original's file, which loaders that don't join it leave out.
  */
@@ -100,6 +100,7 @@ const encodeProfilePhoto = (
   return {
     photoId: user.photoId != null ? BigInt(user.photoId) : undefined,
     strippedThumb: user.photoId != null ? user.photoStripped ?? undefined : undefined,
+    transparent: user.photoId != null ? user.photoTransparent ?? undefined : undefined,
     cdnUrl,
     fileUniqueId: cdnUrl ? photoFile?.fileUniqueId : undefined,
   }

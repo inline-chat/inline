@@ -1,4 +1,5 @@
 import Auth
+import Foundation
 import InlineProtocol
 import RealtimeV2
 
@@ -32,15 +33,12 @@ public enum Api {
     }
 
     Task(priority: .utility) {
-      guard Auth.shared.handle.isLoggedIn(), AppDatabase.shared.isPersistent else { return }
-      await ReservedChatIDPool.shared.scheduleRefill(realtimeV2: realtime)
-    }
-
-    Task(priority: .utility) {
       // Keep consuming connection events while the import runs, so disconnect
       // cancels old work and rearms one attempt. Ordinary updating/connected
       // cycles must not rescan the database after every incoming message.
       var importTask: Task<Void, Never>?
+      // The first connection can come long after launch; sends made meanwhile are still queued.
+      let launchedAt = Date()
       defer { importTask?.cancel() }
       for await state in await realtime.connectionStates() {
         guard !Task.isCancelled else { return }
@@ -51,11 +49,17 @@ public enum Api {
         case .connected:
           Task(priority: .utility) { await DurableUploadCoordinator.shared.retryPendingCancellations() }
           // Once per process: resume media sends a terminated launch left in `.sending`.
-          Task(priority: .userInitiated) { @MainActor in await PendingSendRecovery.recoverAfterLaunch() }
+          Task(priority: .userInitiated) { @MainActor in
+            await PendingSendRecovery.recoverAfterLaunch(launchedAt: launchedAt)
+          }
           // Reads made offline or before a relaunch.
           Task(priority: .utility) { await ReadStateSync.shared.resumePending() }
           guard importTask == nil else { continue }
           importTask = Task(priority: .utility) {
+            // Once per connection: ids expire on the server while an app stays open for days.
+            if Auth.shared.handle.isLoggedIn(), AppDatabase.shared.isPersistent {
+              await ReservedChatIDPool.shared.scheduleRefill(realtimeV2: realtime)
+            }
             await DialogTranslationMigration.importPending(realtime: realtime)
             await UnreadCountValidation.validateServiceCounts(realtime: realtime)
           }

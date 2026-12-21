@@ -22,11 +22,10 @@ import { attach } from "@inline/reactive/solid"
 import { countRender } from "@inline/reactive/solid/testing"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
-import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import type { AvatarInput, SidebarItem, SidebarPreview } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { sx } from "@inline/ui/solid"
+import { AvatarPhoto, CloseIcon, sx } from "@inline/ui/solid"
 import { Match, Show, Switch } from "solid-js"
 import type { SidebarActivityStatus } from "./activity"
 import { avatarFace } from "./avatar"
@@ -56,6 +55,10 @@ export function SidebarRow(props: SidebarRowProps) {
   const lite = () => (view().lite ? item() : undefined)
   /** The item while the row is drawn in full; undefined while empty, loading or lite. */
   const full = () => (view().lite ? undefined : item())
+  const closable = () => {
+    const current = full()
+    return current !== undefined && props.controller.closable(current)
+  }
   const label = () => {
     if (view().key === undefined) return undefined
     const current = item()
@@ -77,6 +80,7 @@ export function SidebarRow(props: SidebarRowProps) {
         compact() ? styles.rowCompact : styles.rowStandard,
         view().key === undefined && styles.empty,
         !!item()?.selected && styles.selected,
+        closable() && styles.closable,
         full() !== undefined && contextTarget() && styles.contextTarget,
       )}
     >
@@ -106,7 +110,7 @@ export function SidebarRow(props: SidebarRowProps) {
               <Show when={dot() && current().hasUnread}>
                 <span
                   aria-hidden="true"
-                  {...sx(styles.leadingDot, current().prominent ? styles.prominentFill : styles.mutedFill)}
+                  {...sx(styles.leadingDot, current().prominent ? styles.prominentFill : styles.mutedDot)}
                 />
               </Show>
               <SidebarAvatar avatar={current().avatar} title={current().title} compact={compact()} />
@@ -123,8 +127,10 @@ export function SidebarRow(props: SidebarRowProps) {
                       </Show>
                     }
                   >
-                    <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
-                    <Trailing item={current()} showCount={!dot()} />
+                    <span {...stylex.attrs(styles.trailing)}>
+                      <Show when={activity()}>{(status) => <ActivityIndicator kind={status().kind} />}</Show>
+                      <Trailing item={current()} showCount={!dot()} />
+                    </span>
                   </Show>
                 </div>
                 <Show when={!compact()}>
@@ -133,11 +139,19 @@ export function SidebarRow(props: SidebarRowProps) {
                       {(status) => <ActivityPreview status={status()} />}
                     </Show>
                     <Show when={current().hasUnread}>
-                      <Trailing item={current()} showCount={!dot()} />
+                      <span {...stylex.attrs(styles.trailing)}>
+                        <Trailing item={current()} showCount={!dot()} />
+                      </span>
                     </Show>
                   </div>
                 </Show>
               </div>
+              {/* Pointer only: an option holds no controls. Delete and the row's menu do the same. */}
+              <Show when={closable()}>
+                <span aria-hidden="true" title="Close from Sidebar. Find this chat again in All Chats." data-row-close="" {...stylex.attrs(styles.close)}>
+                  <CloseIcon size={11} />
+                </span>
+              </Show>
             </>
           )}
         </Match>
@@ -155,7 +169,7 @@ function Trailing(props: { item: SidebarItem; showCount: boolean }) {
         <span {...sx(styles.badge, tone())}>{badgeText(props.item.unreadCount)}</span>
       </Match>
       <Match when={props.item.hasUnread && props.showCount}>
-        <span {...sx(styles.markDot, tone())} />
+        <span {...sx(styles.markDot, props.item.prominent ? styles.prominentFill : styles.mutedDot)} />
       </Match>
       <Match when={!props.item.hasUnread && props.item.pinned}>
         <PinIcon style={styles.pin} />
@@ -237,6 +251,7 @@ function ActivityIndicator(props: { kind: SidebarActivityStatus["kind"] }) {
 export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compact: boolean }) {
   const sizeStyle = () => (props.compact ? styles.avatarCompact : styles.avatarStandard)
   const photoUrl = () => (props.avatar.kind === "user" ? props.avatar.photoUrl : undefined)
+  const photoTransparent = () => (props.avatar.kind === "user" ? props.avatar.photoTransparent : undefined)
   const emoji = () => (props.avatar.kind === "chat" ? props.avatar.emoji : undefined)
   const face = () => avatarFace(props.title, props.avatar.seed)
   return (
@@ -253,7 +268,7 @@ export function SidebarAvatar(props: { avatar: AvatarInput; title: string; compa
       <Match when={photoUrl()}>
         {(url) => (
           <span aria-hidden="true" {...sx(styles.avatar, sizeStyle(), styles.avatarPhoto)}>
-            <img src={url()} alt="" draggable="false" loading="lazy" decoding="async" {...stylex.attrs(styles.avatarImage)} />
+            <AvatarPhoto src={url()} transparent={photoTransparent()} loading="lazy" />
           </span>
         )}
       </Match>
@@ -377,8 +392,7 @@ const styles = stylex.create({
       ":focus-visible": `2px solid ${color.focusRing}`,
     },
     outlineOffset: "-2px",
-    transitionProperty: "background-color",
-    transitionDuration: motion.durationFast,
+    // Hover and selection change at once, as on the Mac: a fade makes the list lag behind the pointer.
     // Rows move with `transform`; keep them on their own layer while scrolling.
     willChange: "transform",
     contain: "layout paint style",
@@ -388,7 +402,7 @@ const styles = stylex.create({
   empty: { display: "none" },
   selected: {
     backgroundColor: {
-      default: color.controlPressed,
+      default: color.rowSelected,
       "@media (prefers-contrast: more)": color.unemphasizedSelectedContentBackground,
     },
     outline: {
@@ -400,6 +414,24 @@ const styles = stylex.create({
   contextTarget: {
     boxShadow: `inset 0 0 0 2px ${color.accent}`,
   },
+  // Under the pointer, the close button takes the place of what trails the title. Not for touch, where hover sticks.
+  closable: {
+    "--sidebar-row-close": { default: "none", "@media (hover: hover)": { default: "none", ":hover": "inline-flex" } },
+    "--sidebar-row-trailing": { default: "contents", "@media (hover: hover)": { default: "contents", ":hover": "none" } },
+  },
+  trailing: { display: "var(--sidebar-row-trailing, contents)" },
+  // Mac `SidebarNativeCloseButton`: 16 pt, radius 5.
+  close: {
+    display: "var(--sidebar-row-close, none)",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    inlineSize: "16px",
+    blockSize: "16px",
+    borderRadius: "5px",
+    color: color.secondaryLabel,
+    backgroundColor: { default: "transparent", ":hover": color.controlHover, ":active": color.controlPressed },
+  },
   leadingDot: {
     position: "absolute",
     insetInlineStart: "3px",
@@ -410,7 +442,9 @@ const styles = stylex.create({
     borderRadius: radius.pill,
   },
   prominentFill: { backgroundColor: color.prominent, color: color.onAccent },
-  mutedFill: { backgroundColor: color.gray, color: color.onAccent },
+  // A dot this small needs more than the count's quiet fill to be seen.
+  mutedDot: { backgroundColor: color.iconGray },
+  mutedFill: { backgroundColor: color.badge, color: color.secondaryLabel },
   text: {
     display: "flex",
     flexDirection: "column",
@@ -434,6 +468,8 @@ const styles = stylex.create({
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
+    // Titles line up in either script: their own direction decides the order and the ellipsis, not the side.
+    textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
     fontSize: font.sizeBody,
     lineHeight: "16px",
   },
@@ -444,6 +480,7 @@ const styles = stylex.create({
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
+    textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
     fontSize: font.sizeSubheadline,
     lineHeight: "14px",
     color: color.secondaryLabel,
@@ -484,8 +521,8 @@ const styles = stylex.create({
   },
   avatarStandard: { width: "30px", height: "30px", fontSize: "12px" },
   avatarCompact: { width: "22px", height: "22px", fontSize: "9px" },
-  avatarPhoto: { backgroundColor: color.controlTrack },
-  avatarImage: { width: "100%", height: "100%", objectFit: "cover" },
+  // The photo draws its own shape.
+  avatarPhoto: { overflow: "visible", borderRadius: 0 },
   emojiBackground: { backgroundColor: color.quaternaryLabel, fontSize: "16px" },
   emojiBare: { fontSize: "16px" },
   initials: {

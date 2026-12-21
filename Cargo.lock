@@ -2151,6 +2151,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "inline-agent-driver-pi"
+version = "0.7.26"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "inline-agent-bridge",
+ "inline-agent-driver-acp",
+ "log",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "inline-cli"
 version = "0.7.26"
 dependencies = [
@@ -2168,9 +2187,11 @@ dependencies = [
  "inline-agent-driver-claude",
  "inline-agent-driver-codex",
  "inline-agent-driver-opencode",
+ "inline-agent-driver-pi",
  "inline-client",
  "inline-computer-use",
  "inline-dots",
+ "inline-grok-bot",
  "inline-muse",
  "inline-protocol",
  "inline-relay",
@@ -2272,6 +2293,25 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "inline-grok-bot"
+version = "0.7.26"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "image",
+ "inline-relay",
+ "libc",
+ "log",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]

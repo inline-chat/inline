@@ -26,6 +26,7 @@ export const encodeUserSettings = ({ general }: { general?: UserSettingsGeneral 
       mode,
       silent: general.notifications.silent,
       disableDmNotifications,
+      reactions: general.notifications.reactions,
     }
   }
 

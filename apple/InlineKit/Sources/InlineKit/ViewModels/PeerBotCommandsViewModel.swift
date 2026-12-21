@@ -835,7 +835,7 @@ public final class PeerBotCommandsViewModel {
     if let username = user.username.nilIfEmpty {
       return "@\(username)"
     }
-    return "Bot"
+    return String(localized: "Bot")
   }
 }
 

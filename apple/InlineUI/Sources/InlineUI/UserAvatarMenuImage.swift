@@ -1,12 +1,13 @@
 #if os(iOS)
 import ImageIO
+import InlineAvatarCore
 import InlineKit
 import Kingfisher
 import UIKit
 
-/// Small round avatar photos for menus. A menu needs its images before it shows and can't change
-/// them after, so this reads the photo the avatar views already cached (the same key), and only
-/// downloads when nothing has it.
+/// Small avatar photos for menus, in the shape the avatar views draw. A menu needs its images before
+/// it shows and can't change them after, so this reads the photo the avatar views already cached
+/// (the same key), and only downloads when nothing has it.
 @MainActor
 public enum UserAvatarMenuImage {
   private static let images = NSCache<NSString, UIImage>()
@@ -21,7 +22,7 @@ public enum UserAvatarMenuImage {
     let file = FileManager.default.fileExists(atPath: cachePath)
       ? URL(fileURLWithPath: cachePath)
       : source.url?.isFileURL == true ? source.url : nil
-    guard let file, let data = try? Data(contentsOf: file), let image = round(data, side: side, scale: scale) else {
+    guard let file, let data = try? Data(contentsOf: file), let image = decode(data, side: side, scale: scale) else {
       return nil
     }
     images.setObject(image, forKey: key)
@@ -43,7 +44,7 @@ public enum UserAvatarMenuImage {
     return await withCheckedContinuation { continuation in
       Task { @MainActor in
         let data = try? await source.originalImageData()
-        let image = data.flatMap { round($0, side: side, scale: scale) }
+        let image = data.flatMap { decode($0, side: side, scale: scale) }
         if let image { images.setObject(image, forKey: key) }
         race.finish(continuation, with: image)
       }
@@ -58,8 +59,8 @@ public enum UserAvatarMenuImage {
     "\(source.cacheKey):menu\(Int(side))" as NSString
   }
 
-  /// A circle of `side` points, decoded at that size.
-  private static func round(_ data: Data, side: CGFloat, scale: CGFloat) -> UIImage? {
+  /// The photo at `side` points, decoded at that size.
+  private static func decode(_ data: Data, side: CGFloat, scale: CGFloat) -> UIImage? {
     let pixels = side * max(scale, 1)
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -69,16 +70,18 @@ public enum UserAvatarMenuImage {
     guard let imageSource = CGImageSourceCreateWithData(data as CFData, nil),
           let thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options as CFDictionary)
     else { return nil }
-    let photo = UIImage(cgImage: thumbnail)
+    return draw(UIImage(cgImage: thumbnail), side: side, scale: scale)
+  }
+
+  /// A photo already on screen, drawn at menu size in the shape the avatar views give it.
+  public static func draw(_ photo: UIImage, side: CGFloat, scale: CGFloat) -> UIImage {
     let format = UIGraphicsImageRendererFormat()
     format.scale = max(scale, 1)
     let rect = CGRect(x: 0, y: 0, width: side, height: side)
+    let shape = AvatarPhotoShape(photo)
     return UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
-      UIBezierPath(ovalIn: rect).addClip()
-      // Aspect fill, like the avatar views.
-      let ratio = max(side / photo.size.width, side / photo.size.height)
-      let size = CGSize(width: photo.size.width * ratio, height: photo.size.height * ratio)
-      photo.draw(in: CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
+      if shape == .circle { UIBezierPath(ovalIn: rect).addClip() }
+      photo.draw(in: shape.rect(for: photo.size, in: rect))
     }.withRenderingMode(.alwaysOriginal)
   }
 

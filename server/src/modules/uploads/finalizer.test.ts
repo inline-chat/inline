@@ -290,10 +290,25 @@ describe("native upload finalizer integrity", () => {
       frames: [png.subarray(0, 10), png.subarray(10)],
       assertOwnership: async () => {},
     })
-    expect(publication.media).toMatchObject({ kind: "photo", width: 2, height: 1, format: "png" })
+    expect(publication.media).toMatchObject({ kind: "photo", width: 2, height: 1, format: "png", transparent: false })
     await expect(finalizer.prepareBufferedPublication({
       upload: photo, frames: [png.subarray(0, 10)], assertOwnership: async () => {},
     })).rejects.toBeInstanceOf(UploadIntegrityError)
+  })
+
+  test("records that a photo is transparent", async () => {
+    const png = Uint8Array.from(await sharp({
+      create: { width: 40, height: 40, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 0 } },
+    }).png().toBuffer())
+    const publication = await new UploadMediaFinalizer(unusedStore).prepareBufferedPublication({
+      upload: {
+        ...upload, uploadId: Buffer.alloc(16), kind: "photo", fileName: "logo.png", mimeType: "image/png",
+        byteCount: BigInt(png.length), sha256: createHash("sha256").update(png).digest(),
+      } as InlineUploadRecord,
+      frames: [png],
+      assertOwnership: async () => {},
+    })
+    expect(publication.media).toMatchObject({ kind: "photo", transparent: true })
   })
 
   test("publishes a staged GPS-tagged photo verbatim so the stored object matches the verified upload", async () => {
@@ -323,7 +338,7 @@ describe("native upload finalizer integrity", () => {
 
     expect(stored).toHaveLength(0)
     expect(publication.file.record.fileSize).toBe(jpeg.length)
-    expect(publication.media).toMatchObject({ kind: "photo", width: 80, height: 120, format: "jpeg" })
+    expect(publication.media).toMatchObject({ kind: "photo", width: 80, height: 120, format: "jpeg", transparent: false })
   })
 
   describe("photo sizes", () => {

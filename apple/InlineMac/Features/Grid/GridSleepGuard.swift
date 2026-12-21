@@ -36,7 +36,7 @@ final class GridSleepGuard {
     if inRoom, activity == nil {
       activity = ProcessInfo.processInfo.beginActivity(
         options: .userInitiated,
-        reason: "In a Grid room"
+        reason: "In a Grid room" // l10n-ignore
       )
     } else if !inRoom, let activity {
       ProcessInfo.processInfo.endActivity(activity)

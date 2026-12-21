@@ -147,6 +147,12 @@ export type ComposerAttachmentsOptions = {
 /** What the chat pane reports while sent attachments upload (`createComposeReporter().beginActivity`). */
 export type UploadActivity = "uploadingPhoto" | "uploadingVideo" | "uploadingDocument"
 
+/** A send whose caller wants to know when its messages are in the list, which is after the core described each file. */
+export type AttachmentSendRequest = SendRequest & {
+  /** The rows were just added (the pane brings the list to them, as after a text send). Not called when nothing was sent. */
+  readonly onShown?: () => void
+}
+
 export type ComposerAttachments = {
   readonly chatId: ChatID
   /** In the order added. */
@@ -169,9 +175,9 @@ export type ComposerAttachments = {
   retry(id: AttachmentId): void
   dismissNotice(): void
   /** Send the attachments with the composer's text as the caption of the first. */
-  send(request: SendRequest): Promise<SendOutcome>
+  send(request: AttachmentSendRequest): Promise<SendOutcome>
   /** The composer's `send`: attachments go through `send`, anything else (text, edits) to `textSend`. */
-  wrapSend(textSend: (request: SendRequest) => Promise<SendOutcome> | SendOutcome): (request: SendRequest) => Promise<SendOutcome>
+  wrapSend(textSend: (request: SendRequest) => Promise<SendOutcome> | SendOutcome): (request: AttachmentSendRequest) => Promise<SendOutcome>
   /** Release what the strip holds here (URLs, subscriptions). The core keeps the attachments. */
   dispose(): void
   /** Discard every attachment in the core too (the user cleared the composer, or left the chat for good). */
@@ -557,7 +563,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       )
     })
 
-  const send = async (request: SendRequest): Promise<SendOutcome> => {
+  const send = async (request: AttachmentSendRequest): Promise<SendOutcome> => {
     const batchItems = [...items.peek()]
     if (batchItems.length === 0) return { status: "rejected", reason: "invalid" }
     if (batchItems.some((item) => item.attach === "failed")) return { status: "rejected", reason: "attachmentFailed" }
@@ -602,6 +608,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
         () => undefined,
       )
     })
+    request.onShown?.()
     const results = await Promise.all(pending)
     const sent = batchItems.filter((_, index) => accepted(results[index]))
     const kept = batchItems.length - sent.length

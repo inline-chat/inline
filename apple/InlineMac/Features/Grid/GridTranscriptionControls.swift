@@ -117,7 +117,7 @@ struct GridTranscriptionControl: View {
         } else {
           Section("Everyone here gets that thread’s history") {
             ForEach(transcripts, id: \.transcriptChatID) { transcript in
-              Button(transcript.busy ? "\(transcript.displayTitle) (In Use)" : transcript.displayTitle) {
+              Button(transcript.busy ? String(localized: "\(transcript.displayTitle) (In Use)") : transcript.displayTitle) {
                 onSetTranscription(true, .existing(transcript.transcriptChatID))
               }
               .disabled(transcript.busy)
@@ -157,7 +157,7 @@ struct GridTranscriptionControl: View {
       case nil, .gridTranscriptionStopped?:
         return startHelp
       case .gridTranscriptionInterrupted?:
-        return canStart ? "Transcription was interrupted. Start again" : "Transcription was interrupted"
+        return canStart ? String(localized: "Transcription was interrupted. Start again") : String(localized: "Transcription was interrupted")
       default:
         return room.transcriptionControlTitle
     }
@@ -165,7 +165,7 @@ struct GridTranscriptionControl: View {
 
   private var startHelp: String {
     if room.transcriptionAvailable { return room.transcriptionControlTitle }
-    return room.avatars.count < 2 ? "Transcription needs two people in the room" : "Transcription isn’t available right now"
+    return room.avatars.count < 2 ? String(localized: "Transcription needs two people in the room") : String(localized: "Transcription isn’t available right now")
   }
 
   /// A run that ends is what adds a transcript, so the list loads once per room
@@ -208,7 +208,7 @@ private struct EarlierTranscriptsKey: Equatable {
 
 private extension GridTranscriptDestinationInfo {
   var displayTitle: String {
-    title.isEmpty ? "Transcript" : title
+    title.isEmpty ? String(localized: "Transcript") : title
   }
 }
 
@@ -231,13 +231,13 @@ struct GridTranscriptionNotice: Equatable {
 
   var title: String {
     switch retry {
-      case .setTranscription(enabled: true, destination: _): "Transcription couldn’t start"
-      case .setTranscription(enabled: false, destination: _): "Transcription couldn’t stop"
+      case .setTranscription(enabled: true, destination: _): String(localized: "Transcription couldn’t start")
+      case .setTranscription(enabled: false, destination: _): String(localized: "Transcription couldn’t stop")
     }
   }
 
   var actionTitle: String {
-    "Try Again"
+    String(localized: "Try Again")
   }
 }
 

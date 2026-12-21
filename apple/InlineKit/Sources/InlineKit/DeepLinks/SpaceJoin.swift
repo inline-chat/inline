@@ -21,7 +21,7 @@ public enum SpaceJoinError: Error, LocalizedError {
   case invalidResponse
 
   public var errorDescription: String? {
-    "This invite is invalid, expired, or unavailable."
+    String(localized: "This invite is invalid, expired, or unavailable.")
   }
 }
 

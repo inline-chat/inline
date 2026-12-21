@@ -70,13 +70,13 @@ final class ForwardMessageSelectionBar: NSView {
       pillContent.addSubview(view)
     }
 
-    configure(cancelButton, symbol: "xmark", label: "Cancel message selection", help: "Cancel selection (Escape)",
+    configure(cancelButton, symbol: "xmark", label: String(localized: "Cancel message selection"), help: String(localized: "Cancel selection (Escape)"),
               pointSize: Self.mode.sideIconPointSize, action: #selector(cancel))
-    configure(deleteButton, symbol: "trash", label: "Delete selected messages", help: "Delete selected messages (Delete)",
+    configure(deleteButton, symbol: "trash", label: String(localized: "Delete selected messages"), help: String(localized: "Delete selected messages (Delete)"),
               pointSize: Self.mode.sideIconPointSize, action: #selector(deleteSelected))
     deleteButton.contentTintColor = .systemRed
     deleteButton.hasDestructiveAction = true
-    configure(forwardButton, symbol: "arrowshape.turn.up.right", label: "Forward selected messages", help: "Choose recipients (Return)",
+    configure(forwardButton, symbol: "arrowshape.turn.up.right", label: String(localized: "Forward selected messages"), help: String(localized: "Choose recipients (Return)"),
               pointSize: Self.mode.sideIconPointSize, action: #selector(forward))
 
     countLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
@@ -170,9 +170,9 @@ final class ForwardMessageSelectionBar: NSView {
     displayedCount = count
     // Keep the last count while the bar fades out after the selection ends.
     if count > 0 {
-      countLabel.stringValue = count == 1 ? "1 message selected" : "\(count) messages selected"
+      countLabel.stringValue = String(localized: "\(count) messages selected")
     }
-    countLabel.setAccessibilityLabel(count == 1 ? "1 message selected" : "\(count) messages selected")
+    countLabel.setAccessibilityLabel(String(localized: "\(count) messages selected"))
     cancelButton.isEnabled = !isDeleting
     forwardButton.isEnabled = count > 0 && !isDeleting
     deleteButton.isEnabled = count > 0 && !isDeleting

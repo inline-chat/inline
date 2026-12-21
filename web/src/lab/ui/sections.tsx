@@ -186,6 +186,12 @@ export function FieldsSection() {
 
 // MARK: Display
 
+/** Avatar photos with and without a transparent background. */
+const avatarSvg = (shape: string) =>
+  `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">${shape}</svg>`)}`
+const avatarCutout = avatarSvg('<path d="M100 8 L194 188 H6 Z" fill="#f2c21a" stroke="#f2c21a" stroke-width="12" stroke-linejoin="round"/>')
+const avatarSquare = avatarSvg('<rect width="200" height="200" fill="#3a7bd5"/><circle cx="100" cy="100" r="50" fill="#fff"/>')
+
 const names = ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Linus", "محمد علي", "👩🏽‍💻 Dev", "Édith Piaf"]
 
 export function DisplaySection() {
@@ -210,6 +216,12 @@ export function DisplaySection() {
           <Avatar name="Ada Lovelace" size="small" />
           <Avatar name="Ada Lovelace" />
           <Avatar name="Ada Lovelace" size="large" />
+        </State>
+        <State label="Avatar photos: a cutout shows whole, others in a circle">
+          <Avatar name="Cutout" src={avatarCutout} size="small" />
+          <Avatar name="Cutout" src={avatarCutout} />
+          <Avatar name="Cutout" src={avatarCutout} size="large" />
+          <Avatar name="Photo" src={avatarSquare} size="large" />
         </State>
         <State label="Avatar colors (same palette and hash as the Apple apps)">
           <For each={names}>{(name) => <Avatar name={name} />}</For>

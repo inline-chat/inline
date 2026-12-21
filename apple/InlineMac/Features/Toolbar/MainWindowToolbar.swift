@@ -7,7 +7,7 @@ struct MainWindowToolbar: ToolbarContent {
   let nav: Nav3
 
   var body: some ToolbarContent {
-    MacToolbarItem(placement: .navigation, priority: .low, label: "Back/Forward") {
+    MacToolbarItem(placement: .navigation, priority: .low, label: String(localized: "Back/Forward")) {
       BackForwardToolbarButtons(nav: nav)
     }
   }
@@ -109,9 +109,9 @@ private enum NavigationHistoryDirection {
   var title: String {
     switch self {
     case .back:
-      "Go Back"
+      String(localized: "Go Back")
     case .forward:
-      "Go Forward"
+      String(localized: "Go Forward")
     }
   }
 
@@ -178,13 +178,13 @@ private enum NavHistoryMenuLabel {
 
     switch route {
     case .empty:
-      return spaceName ?? "Home"
+      return spaceName ?? String(localized: "Home")
 
     case .allChats:
-      return spaceName.map { "\($0) Chats" } ?? "Chats"
+      return spaceName.map { String(localized: "\($0) Chats") } ?? String(localized: "Chats")
 
     case .archivedChats:
-      return spaceName.map { "Archived \($0) Chats" } ?? "Archived Chats"
+      return spaceName.map { String(localized: "Archived \($0) Chats") } ?? String(localized: "Archived Chats")
 
     case let .chat(peer):
       return threadMenuTitle(peerTitle(peer), for: peer)
@@ -193,22 +193,22 @@ private enum NavHistoryMenuLabel {
       return threadMenuTitle("\(peerTitle(peer)) \(chatInfoTitle(query))", for: peer)
 
     case let .profile(userId):
-      return ObjectCache.shared.getCachedUser(id: userId)?.user.displayName ?? "Profile"
+      return ObjectCache.shared.getCachedUser(id: userId)?.user.displayName ?? String(localized: "Profile")
 
     case .createSpace:
-      return "Create Space"
+      return String(localized: "Create Space")
 
     case .newChat:
-      return "New Chat"
+      return String(localized: "New Chat")
 
     case .invite:
-      return "Invite"
+      return String(localized: "Invite")
 
     case .inviteReview:
-      return "Review Invite"
+      return String(localized: "Review Invite")
 
     case .inviteOutcome:
-      return "Invitations"
+      return String(localized: "Invitations")
 
     case let .members(spaceId):
       return spaceRouteTitle(spaceId: spaceId, suffix: "Members", fallback: "Members")
@@ -271,13 +271,13 @@ private enum NavHistoryMenuLabel {
     switch peer {
     case let .user(id):
       guard let userInfo = ObjectCache.shared.getCachedUser(id: id) else {
-        return "Direct Message"
+        return String(localized: "Direct Message")
       }
       return userInfo.user.displayName
 
     case let .thread(id):
       guard let chat = ObjectCache.shared.getCachedChat(id: id) else {
-        return "Chat"
+        return String(localized: "Chat")
       }
       return ReplyThreadTitleFallback.title(for: chat, anchorText: nil)
     }
@@ -309,17 +309,17 @@ private enum NavHistoryMenuLabel {
   private static func chatInfoTitle(_ query: Nav3Route.ChatInfoQuery?) -> String {
     switch query {
     case .files:
-      "Files"
+      String(localized: "Files")
     case .media:
-      "Media"
+      String(localized: "Media")
     case .voice:
-      "Voice"
+      String(localized: "Voice")
     case .links:
-      "Links"
+      String(localized: "Links")
     case .participants:
-      "Participants"
+      String(localized: "Participants")
     case nil:
-      "Info"
+      String(localized: "Info")
     }
   }
 

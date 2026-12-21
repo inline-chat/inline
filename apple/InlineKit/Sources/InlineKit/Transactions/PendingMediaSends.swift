@@ -92,30 +92,30 @@ public extension PendingMediaSends {
   static func deleteUnsent(_ sends: [PendingMediaSend], database: AppDatabase = .shared) {
     guard !sends.isEmpty else { return }
     for send in sends {
-      if let message = try? FullMessage.get(messageId: send.temporaryMessageId, chatId: send.chatId),
+      let chatId = try? database.reader.read { db in
+        try Message.pending(db, temporaryId: send.temporaryMessageId)?.chatId
+      }
+      if let chatId, let message = try? FullMessage.get(messageId: send.temporaryMessageId, chatId: chatId),
          PendingMessageCanceller.cancel(message)
       {
         continue
       }
       Transactions.shared.cancel(transactionId: send.transactionId)
     }
-    let deleted: [PendingMediaSend]
+    let deleted: [Message]
     do {
       deleted = try database.dbWriter.write { db in
-        try sends.filter { send in
-          guard let stored = try Message.fetchOne(db, key: [
-            "messageId": send.temporaryMessageId, "chatId": send.chatId,
-          ]), stored.status == .sending else { return false }
-          try Message.deleteMessages(db, messageIds: [send.temporaryMessageId], chatId: send.chatId)
-          return true
+        try sends.compactMap { send in
+          guard try Message.pending(db, temporaryId: send.temporaryMessageId)?.status == .sending else { return nil }
+          return try Message.deletePending(db, temporaryId: send.temporaryMessageId)
         }
       }
     } catch {
       Log.shared.error("Failed to delete unsent media messages", error: error)
       return
     }
-    for send in deleted {
-      MessagesPublisher.shared.messagesDeleted(messageIds: [send.temporaryMessageId], peer: send.peerId)
+    for message in deleted {
+      MessagesPublisher.shared.messagesDeleted(messageIds: [message.messageId], peer: message.peerId)
     }
   }
 }

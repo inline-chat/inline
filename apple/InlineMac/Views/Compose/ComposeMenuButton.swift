@@ -114,8 +114,8 @@ class ComposeMenuButton: NSView {
       : mode.sideIconPointSize
     button.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
       .withSymbolConfiguration(.init(pointSize: iconPointSize, weight: .medium))
-    button.toolTip = "Add"
-    button.setAccessibilityLabel("Add")
+    button.toolTip = String(localized: "Add")
+    button.setAccessibilityLabel(String(localized: "Add"))
 
     if mode.usesCustomHoverFill || presentation == .accessoryBar {
       configureLegacyButton(button)
@@ -145,7 +145,7 @@ class ComposeMenuButton: NSView {
 
     if capabilities.contains(.mediaPicker) {
       let photoItem = NSMenuItem(
-        title: "Photo or Video",
+        title: String(localized: "Photo or Video"),
         action: #selector(openMediaPicker),
         keyEquivalent: ""
       )
@@ -156,7 +156,7 @@ class ComposeMenuButton: NSView {
 
     if capabilities.contains(.camera) {
       let cameraItem = NSMenuItem(
-        title: "Camera",
+        title: String(localized: "Camera"),
         action: #selector(openCamera),
         keyEquivalent: ""
       )
@@ -167,7 +167,7 @@ class ComposeMenuButton: NSView {
 
     if capabilities.contains(.files) {
       let fileItem = NSMenuItem(
-        title: "Files",
+        title: String(localized: "Files"),
         action: #selector(openFilePicker),
         keyEquivalent: ""
       )
@@ -182,7 +182,7 @@ class ComposeMenuButton: NSView {
       }
 
       let threadItem = NSMenuItem(
-        title: "New Thread",
+        title: String(localized: "New Thread"),
         action: #selector(createThread),
         keyEquivalent: ""
       )
@@ -192,7 +192,7 @@ class ComposeMenuButton: NSView {
       menu.addItem(threadItem)
 
       let commandsItem = NSMenuItem(
-        title: "Show Commands",
+        title: String(localized: "Show Commands"),
         action: #selector(showCommands),
         keyEquivalent: ""
       )
@@ -208,7 +208,7 @@ class ComposeMenuButton: NSView {
         menu.addItem(.separator())
       }
 
-      let sectionTitle = NSMenuItem(title: "Options", action: nil, keyEquivalent: "")
+      let sectionTitle = NSMenuItem(title: String(localized: "Options"), action: nil, keyEquivalent: "")
       sectionTitle.isEnabled = false
       sectionTitle.attributedTitle = NSAttributedString(
         string: "Options",
@@ -222,7 +222,7 @@ class ComposeMenuButton: NSView {
       if capabilities.contains(.sendSilently) {
         let sendSilentlyEnabled = isSendSilentlyEnabledProvider?() ?? false
         let silentItem = NSMenuItem(
-          title: "Send as Silent",
+          title: String(localized: "Send as Silent"),
           action: #selector(toggleSendSilently),
           keyEquivalent: ""
         )
@@ -234,7 +234,7 @@ class ComposeMenuButton: NSView {
 
       if showsAgentControlsItem {
         let agentItem = NSMenuItem(
-          title: "Show Agent Controls",
+          title: String(localized: "Show Agent Controls"),
           action: #selector(toggleAgentControls),
           keyEquivalent: ""
         )
@@ -421,11 +421,11 @@ class ComposeMenuButton: NSView {
 
   private func showCameraPermissionAlert() {
     let alert = NSAlert()
-    alert.messageText = "Camera Access Required"
-    alert.informativeText = "Please enable camera access in System Settings to use this feature."
+    alert.messageText = String(localized: "Camera Access Required")
+    alert.informativeText = String(localized: "Please enable camera access in System Settings to use this feature.")
     alert.alertStyle = .warning
-    alert.addButton(withTitle: "Open Settings")
-    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: String(localized: "Open Settings"))
+    alert.addButton(withTitle: String(localized: "Cancel"))
 
     if alert.runModal() == .alertFirstButtonReturn {
       NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")!)
@@ -458,7 +458,7 @@ class ComposeMenuButton: NSView {
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
     window.isMovableByWindowBackground = true // Allow dragging window by content
-    window.title = "Camera"
+    window.title = String(localized: "Camera")
     window.center()
     window.isReleasedWhenClosed = false
     window.minSize = NSSize(width: 200, height: 200 / aspectRatio) // Minimum reasonable size
@@ -555,7 +555,7 @@ class CameraViewController: NSViewController {
   private func setupUI() {
     let captureButton = NSButton(frame: .zero)
     captureButton.bezelStyle = .regularSquare // Using regularSquare as base for custom styling
-    captureButton.title = "Capture"
+    captureButton.title = String(localized: "Capture")
     captureButton.font = .systemFont(ofSize: 13, weight: .medium)
     captureButton.wantsLayer = true
     captureButton.isBordered = false // Remove default border

@@ -101,6 +101,8 @@ public final class DebugChatFixture {
       }
       // With a bridge manifest, the newest messages are the agent's, as the bridge rendered them.
       let firstBridge = messageCount - (bridge?.messages.count ?? 0) + 1
+      // With `--playback-harness`, the newest messages are media that really plays.
+      let firstPlayback = PlaybackDebugFixture.isRequested ? messageCount - PlaybackDebugFixture.messageCount + 1 : .max
       for index in Int(floor) ... messageCount {
         if let bridge, index >= firstBridge {
           let item = bridge.messages[index - firstBridge]
@@ -111,6 +113,11 @@ public final class DebugChatFixture {
             blockContentPayload: item.blocks, entities: item.entities
           )
           try message.saveMessage(db)
+        } else if index >= firstPlayback {
+          try PlaybackDebugFixture.insert(
+            db, number: index - firstPlayback + 1, messageId: Int64(index), chatId: chatId, me: 1, other: 2,
+            date: start.addingTimeInterval(Double(index) * step)
+          )
         } else {
           try Self.seed(db, index: index, chatId: chatId, start: start, step: step, now: now, run: run)
         }
@@ -337,10 +344,24 @@ public final class DebugChatFixture {
 
   /// A drawn JPEG in the photo cache (a diagonal gradient), written once per shape; its local path.
   nonisolated static func photoFile(tall: Bool) -> String? {
-    let name = tall ? "debug-fixture-tall.jpg" : "debug-fixture-wide.jpg"
+    tall
+      ? drawnPhotoFile(name: "debug-fixture-tall.jpg", width: 600, height: 800)
+      : drawnPhotoFile(name: "debug-fixture-wide.jpg", width: 600, height: 400)
+  }
+
+  /// A 9:16 drawn JPEG, a phone's portrait photo or screen recording.
+  nonisolated static func portraitPhotoFile() -> String? {
+    drawnPhotoFile(name: "debug-fixture-portrait.jpg", width: 450, height: 800)
+  }
+
+  /// The portrait photo's stripped thumbnail, as the server makes it (`generateStrippedThumbnail`), 22 × 40.
+  nonisolated static let portraitStrippedBytes = Data(
+    base64Encoded: "ASgWAAwDAQACEQMRAD8AeaaaeaaauLHJDDRSmit0zOxKaaaeaaa5Is3khhopxorZMzsSGkNFFcsWbyGmiiitkzI/"
+  )
+
+  private nonisolated static func drawnPhotoFile(name: String, width: Int, height: Int) -> String? {
     let url = FileHelpers.getLocalCacheDirectory(for: .photos).appendingPathComponent(name)
     if FileManager.default.fileExists(atPath: url.path) { return name }
-    let width = 600, height = tall ? 800 : 400
     guard let context = CGContext(
       data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue

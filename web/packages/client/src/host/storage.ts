@@ -31,7 +31,11 @@ export const openOpfsHostStorage = async (
     return {
       store: createSqliteMemoryPersistenceStore(),
       kind: "memory",
-      erase: async () => undefined,
+      // Refused, a replica an earlier worker kept may still be there: erase it, or throw.
+      // Otherwise the browser cannot have kept one.
+      erase: async () => {
+        if (error.reason === "opfs-permission-denied") await eraseOpfsSqliteReplica(userId, location)
+      },
     }
   }
   return {

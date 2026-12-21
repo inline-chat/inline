@@ -88,11 +88,11 @@ fileprivate struct QuickSearchLocalSection: Identifiable, Hashable {
 
     var title: String {
       switch self {
-        case .suggestions: "Suggestions"
-        case .chats: "Chats"
-        case .otherUsers: "Other Users"
-        case .spaces: "Spaces"
-        case .commands: "Commands"
+        case .suggestions: String(localized: "Suggestions")
+        case .chats: String(localized: "Chats")
+        case .otherUsers: String(localized: "Other Users")
+        case .spaces: String(localized: "Spaces")
+        case .commands: String(localized: "Commands")
       }
     }
   }
@@ -190,24 +190,24 @@ fileprivate enum QuickSearchCommand: String, CaseIterable, Identifiable, Hashabl
   var title: String {
     switch self {
       case .settings:
-        "Settings"
+        String(localized: "Settings")
 #if SPARKLE
       case .checkForUpdates:
-        "Check for Updates…"
+        String(localized: "Check for Updates…")
 #endif
       case .backHome:
-        "Back to Home"
+        String(localized: "Back to Home")
       case .newThread:
-        "New thread"
+        String(localized: "New thread")
       case .inviteToSpace:
-        "Invite to space"
+        String(localized: "Invite to space")
       case .newSpace:
-        "New space"
+        String(localized: "New space")
     }
   }
 
   var typeLabel: String {
-    "Command"
+    String(localized: "Command")
   }
 
   var symbol: String {
@@ -1275,7 +1275,7 @@ struct QuickSearchOverlayView: View {
         get: { viewModel.query },
         set: { viewModel.updateQuery($0) }
       ),
-      placeholder: "Search chats, members, and messages",
+      placeholder: String(localized: "Search chats, members, and messages"),
       focusToken: viewModel.focusToken,
       onSubmit: {
         if viewModel.activateSelection() {
@@ -1505,7 +1505,7 @@ private struct QuickSearchResultsView: View {
     if messageResults.isEmpty == false {
       rows.append(.header(
         id: "messages",
-        title: "Messages",
+        title: String(localized: "Messages"),
         topPadding: rows.isEmpty ? 0 : sectionSpacing
       ))
       for (index, result) in messageResults.enumerated() {

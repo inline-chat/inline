@@ -21,7 +21,7 @@ struct ComposeAgentChainBar: View {
             .frame(width: 24, height: 24)
             .inlineTooltip(
               verbatim: userInfo.user.displayName,
-              description: "Gets this message and these settings. Start your message with another agent's mention to switch.",
+              description: String(localized: "Gets this message and these settings. Start your message with another agent's mention to switch."),
               placement: .above
             )
             .accessibilityLabel("Agent: \(userInfo.user.displayName)")
@@ -33,7 +33,7 @@ struct ComposeAgentChainBar: View {
               .fixedSize(horizontal: true, vertical: true)
               .inlineTooltip(
                 verbatim: "Folder",
-                description: model.projectDetail ?? "The folder this agent works in.",
+                description: model.projectDetail ?? String(localized: "The folder this agent works in."),
                 placement: .above
               )
           } else {

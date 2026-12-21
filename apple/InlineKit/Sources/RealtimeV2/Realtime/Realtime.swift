@@ -1018,7 +1018,7 @@ public actor RealtimeV2 {
     defer { endTransactionOperation() }
 
     let rejectedBeforeExecution = isRejectedBeforeExecution(error)
-    let shouldRetry = rejectedBeforeExecution || isLimitedRetryRpcError(error)
+    let outcomeUnknown = if case .commitOutcomeUnknownAfterReconnect = error { true } else { false }
     guard let transactionWrapper = await transactions.complete(
       rpcMsgId: msgId,
       owner: completingOwner,
@@ -1036,24 +1036,15 @@ public actor RealtimeV2 {
       return
     }
 
-    if case .commitOutcomeUnknownAfterReconnect = error {
-      log.warning("Transaction commit outcome is unknown transaction_id=\(transactionId)")
-      await transaction.commitOutcomeUnknown()
-      SendTelemetry.record(transactionWrapper, .commitUnknown)
-      await transactions.deletePersisted(transactionId: transactionId, owner: completingOwner)
-      await transactions.finishExecution(for: transactionWrapper)
-      guard completingOwner == transactionOwner else { return }
-      resumeTransactionContinuation(for: transactionId, throwing: error)
-      await transactions.signalQueue()
-      return
-    }
-
-    if shouldRetry {
+    // Replay-safe work runs again when its outcome is unknown, as it does after a reconnect.
+    let replaysUnknownOutcome = outcomeUnknown && transaction.effectiveReconnectReplayPolicy == .replaySafe
+    let backsOff = rejectedBeforeExecution || replaysUnknownOutcome
+    if backsOff || isLimitedRetryRpcError(error) {
       let requeued = await transactions.retryAfterRpcError(
         transactionWrapper,
         owner: completingOwner,
         maxRetries: maxLimitedRpcErrorRetries,
-        signalQueue: !rejectedBeforeExecution
+        signalQueue: !backsOff
       )
       guard completingOwner == transactionOwner else {
         if !requeued {
@@ -1066,13 +1057,25 @@ public actor RealtimeV2 {
         log.warning(
           "Retrying transaction \(transactionId) after RPC error \(transactionWrapper.rpcErrorRetryCount + 1)/\(maxLimitedRpcErrorRetries): \(error)"
         )
-        if rejectedBeforeExecution {
-          // The server proved this request did not execute. Back off before
-          // redelivery so overload does not turn into an immediate retry burst.
+        if backsOff {
+          // Back off before redelivery so overload does not turn into an
+          // immediate retry burst.
           scheduleTransactionQueueRetry()
         }
         return
       }
+    }
+
+    if case .commitOutcomeUnknownAfterReconnect = error {
+      log.warning("Transaction commit outcome is unknown transaction_id=\(transactionId)")
+      await transaction.commitOutcomeUnknown()
+      SendTelemetry.record(transactionWrapper, .commitUnknown)
+      await transactions.deletePersisted(transactionId: transactionId, owner: completingOwner)
+      await transactions.finishExecution(for: transactionWrapper)
+      guard completingOwner == transactionOwner else { return }
+      resumeTransactionContinuation(for: transactionId, throwing: error)
+      await transactions.signalQueue()
+      return
     }
 
     log.error("Transaction \(transactionId) failed with error", error: error)
@@ -2125,6 +2128,11 @@ public actor RealtimeV2 {
     }
   }
 
+  /// Whether a matching transaction is queued or running.
+  public func hasTransaction(where predicate: @Sendable (TransactionWrapper) -> Bool) async -> Bool {
+    await transactions.contains(where: predicate)
+  }
+
   public func updateSyncConfig(_ config: SyncConfig) {
     Task { await sync.updateConfig(config) }
   }
@@ -2179,7 +2187,7 @@ public actor RealtimeV2 {
     guard auth.snapshot().isLoggedIn else {
       return SyncDebugActionResult(
         succeeded: false,
-        summary: "Sign in before cycling the realtime connection."
+        summary: String(localized: "Sign in before cycling the realtime connection.")
       )
     }
 
@@ -2195,7 +2203,7 @@ public actor RealtimeV2 {
       if snapshot.state == .open {
         return SyncDebugActionResult(
           succeeded: true,
-          summary: "Cycled the real connection owner and reached authenticated open; reconnect discovery is running normally."
+          summary: String(localized: "Cycled the real connection owner and reached authenticated open; reconnect discovery is running normally.")
         )
       }
       do {
@@ -2203,7 +2211,7 @@ public actor RealtimeV2 {
       } catch {
         return SyncDebugActionResult(
           succeeded: false,
-          summary: "Connection-cycle observation was cancelled."
+          summary: String(localized: "Connection-cycle observation was cancelled.")
         )
       }
     }
@@ -2211,7 +2219,7 @@ public actor RealtimeV2 {
     let snapshot = await connectionManager.currentSnapshot()
     return SyncDebugActionResult(
       succeeded: false,
-      summary: "Connection cycle did not reopen within 15 seconds (state: \(snapshot.state))."
+      summary: String(localized: "Connection cycle did not reopen within 15 seconds (state: \(snapshot.state)).")
     )
   }
   #endif

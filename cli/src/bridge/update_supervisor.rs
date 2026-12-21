@@ -334,6 +334,10 @@ fn launch(artifact: &Artifact, paths: &BridgePaths, store: &Store) -> Result<Chi
                 .parent()
                 .ok_or_else(|| std::io::Error::other("missing runtime data root"))?,
         )
+        .env(
+            super::setup::SUPERVISOR_PID_ENV,
+            std::process::id().to_string(),
+        )
         .stdin(Stdio::null())
         .kill_on_drop(true);
     // Agents run tools from the owner's own PATH, not only the one saved at setup.
@@ -771,11 +775,26 @@ fn recover_failed_launch(
     None
 }
 
-pub(super) async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) async fn run(
+    config_path: PathBuf,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let paths = BridgePaths::for_config_path(&fs::canonicalize(config_path)?)?;
     super::ensure_private_dir(&paths.root)?;
     let _lock = crate::update::store::lock(&paths.root.join("supervisor.lock"))?;
-    let (_, secrets) = super::load_account_files(&paths)?;
+    let (account, secrets) = super::load_account_files(&paths)?;
+    // Installs from before this supervisor existed cannot update themselves;
+    // retire the ones that can only crash-loop beside this account.
+    #[cfg(target_os = "macos")]
+    {
+        let retire_paths = paths.clone();
+        let own_label = account.service_label.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            super::service::stale_jobs::retire(&retire_paths, &own_label)
+        })
+        .await;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = &account;
     let store = Store::new(&data_root(&paths)?);
     let mut config = Config::load();
     config.data_dir = data_root(&paths)?;
@@ -870,6 +889,10 @@ pub(super) async fn run(config_path: PathBuf) -> Result<(), Box<dyn std::error::
             child = None;
             if status.success() {
                 parked = true;
+            } else if status.code() == Some(super::SERVICE_RETRY_EXIT) {
+                // A failure a restart heals, not a bad build: restart without
+                // counting it; the worker's own ledger paces the retries.
+                next_start = now + Duration::from_secs(10);
             } else {
                 crash_times.push_back(now);
                 while crash_times

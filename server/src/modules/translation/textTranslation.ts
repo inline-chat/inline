@@ -2,6 +2,7 @@ import type { ChatModel } from "openai/resources/shared.mjs"
 import invariant from "tiny-invariant"
 import { z } from "zod/v4"
 import { openaiClient } from "@in/server/libs/openAI"
+import { recordAIUsage } from "@in/server/libs/aiUsage"
 import { getCachedUserName } from "@in/server/modules/cache/userNames"
 import { HARDCODED_TRANSLATION_CONTEXT } from "@in/server/env"
 import { Log } from "@in/server/utils/log"
@@ -177,6 +178,7 @@ export async function translateTexts(
     log.traceContent("Text translation provider failure", error)
     throw new Error("Text translation provider request failed")
   })
+  recordAIUsage({ feature: "translation_text", model: response.model, usage: response.usage })
 
   const finishReason = response.choices[0]?.finish_reason
   if (finishReason !== "stop") {

@@ -20,13 +20,13 @@ extension FullMessage {
   }
 
   var forwardHeaderText: String {
-    forwardHeaderIsPrivate ? "Forwarded from a private chat" : "Forwarded from: \(forwardHeaderTitle)"
+    forwardHeaderIsPrivate ? String(localized: "Forwarded from a private chat") : String(localized: "Forwarded from: \(forwardHeaderTitle)")
   }
 
   private var forwardHeaderTitle: String {
     if message.forwardFromPeerThreadId != nil {
       let title = forwardFromChatInfo?.title
-      return (title?.isEmpty == false) ? title! : "Chat"
+      return (title?.isEmpty == false) ? title! : String(localized: "Chat")
     }
     if message.forwardFromPeerUserId != nil {
       if let forwardUserInfo = forwardFromUserInfo {
@@ -36,7 +36,7 @@ extension FullMessage {
         return peerUserInfo.user.shortDisplayName
       }
     }
-    return "User"
+    return String(localized: "User")
   }
 
   private var isForwardFromSelfDm: Bool {

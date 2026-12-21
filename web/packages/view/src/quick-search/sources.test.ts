@@ -1,3 +1,4 @@
+import { userAvatarSeed } from "@inline/chat-ui"
 import type { ChatRow, DialogRow, SpaceRow, UserRow } from "@inline/core-protocol"
 import { chatId, dialogId, messageId, spaceId, userId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
@@ -61,6 +62,24 @@ describe("createRowLocalSource", () => {
     ])
     expect(chats[0]).toMatchObject({ unread: true, peerUserId: userId(10) })
     expect(chats[1]).toMatchObject({ pinned: true, spaceId: design.id })
+  })
+
+  it("carries the sidebar's avatar: a person's colour and photo, a thread's title", () => {
+    const ada = { ...user(7, "Ada", "Lovelace"), photoUrl: "https://cdn.example/a.jpg" } as UserRow
+    const source = createRowLocalSource(
+      signal(
+        rowsOf({
+          chats: [chat(1, { title: " Plans " }), chat(2), chat(3, { peerUserId: userId(7) }), chat(4, { peerUserId: userId(8) })],
+          dialogs: [dialog(1), dialog(2), dialog(3, { peerUserId: userId(7) }), dialog(4, { peerUserId: userId(8) })],
+          users: [ada, user(8, "Bo")],
+        }),
+      ),
+    )
+    const avatars = Object.fromEntries(source.chats.get().map((candidate) => [candidate.chatId, candidate.avatar]))
+    expect(avatars["1"]).toEqual({ seed: "Plans" })
+    expect(avatars["2"]).toEqual({ seed: "New thread" })
+    expect(avatars["3"]).toEqual({ seed: userAvatarSeed(ada), photoUrl: "https://cdn.example/a.jpg" })
+    expect(avatars["4"]).toEqual({ seed: userAvatarSeed(user(8, "Bo")) })
   })
 
   it("lists known people without a direct chat, never the signed-in user", () => {

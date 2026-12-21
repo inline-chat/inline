@@ -111,10 +111,6 @@ export function satisfiesGrantRequirement(access: AgentAccess, requirement: Agen
   }
 }
 
-export function isKnownGrantRequirement(requirement: AgentGrantRequirement): boolean {
-  return requirement >= AgentGrantRequirement.NONE && requirement <= AgentGrantRequirement.OWNER
-}
-
 function activeBotOwner(bot: DbUser | undefined): number | null {
   if (!bot?.bot || UsersModel.isDeleted(bot)) return null
   return bot.botCreatorId ?? null

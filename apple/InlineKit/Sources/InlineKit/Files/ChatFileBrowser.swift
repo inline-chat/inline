@@ -89,9 +89,9 @@ public enum ChatFileBrowserError: LocalizedError {
 
   public var errorDescription: String? {
     switch self {
-      case .invalidPage: "Couldn’t load this file list. Try refreshing."
-      case .unavailable: "This file is no longer available in the chat."
-      case .downloadFailed: "Couldn’t download this file. Try again."
+      case .invalidPage: String(localized: "Couldn’t load this file list. Try refreshing.")
+      case .unavailable: String(localized: "This file is no longer available in the chat.")
+      case .downloadFailed: String(localized: "Couldn’t download this file. Try again.")
     }
   }
 }

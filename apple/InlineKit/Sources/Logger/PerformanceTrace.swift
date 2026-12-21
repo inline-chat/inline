@@ -106,7 +106,7 @@ public enum PerformanceTrace {
     "buffered_bytes",
     "capacity_rejections",
     "changed",
-    "click_to_connected_ms",
+    "concealed_percent",
     "connect_ms",
     "count",
     "deleted",
@@ -124,6 +124,7 @@ public enum PerformanceTrace {
     "inbound_update_overflow",
     "large_url_preview_count",
     "last_sync_age_sec",
+    "loss_percent",
     "max_attempts",
     "maximum_message_bytes",
     "measured_height",
@@ -142,6 +143,7 @@ public enum PerformanceTrace {
     "session",
     "reconnect_ms",
     "rtc_connect_ms",
+    "rtt_ms",
     "read_ms",
     "build_ms",
     "stabilized_height",
@@ -154,10 +156,13 @@ public enum PerformanceTrace {
   ]
   private static let breadcrumbBooleanKeys: Set<String> = [
     "after_fallback",
+    "audio_failed",
     "cold_start",
     "during_handshake",
     "inbound_message_too_large",
     "interrupted",
+    "mic_silent",
+    "remote_silent",
     "requested",
     "signal_joined",
     "success",
@@ -211,6 +216,11 @@ public enum PerformanceTrace {
     "delivery_end": ["expired", "superseded", "published", "redacted"],
     "finish_reason": ["completed", "superseded", "expired"],
     "registration_outcome": ["key_unavailable"],
+    "grid_entry": ["join", "create", "move", "resume", "arrival"],
+    "grid_outcome": ["connected", "alone", "failed", "left", "switched", "lost"],
+    "grid_failure": ["refused", "unreachable", "unavailable"],
+    "grid_stage": ["room", "voice"],
+    "grid_end": ["left", "switched", "alone", "lost"],
   ]
   private static let connectionReasonValues: Set<String> = [
     "none", "user_stop", "auth_lost", "auth_failed", "auth_timeout", "transport_error", "transport_disconnected",
@@ -220,7 +230,7 @@ public enum PerformanceTrace {
   private static let healthEventNames: Set<String> = [
     "realtime.connection.opened", "realtime.connection.recovered", "realtime.v3_fallback", "realtime.v3_upgrade",
     "files.download", "messages.send", "sync.catchup", "app.fallback", "notifications.delivery",
-    "notifications.registration",
+    "notifications.registration", "grid.join", "grid.call",
   ]
   private static let platformName: String = {
     #if os(macOS)
@@ -291,7 +301,7 @@ public enum PerformanceTrace {
   /// Aggregatable health events, sent as Sentry structured logs. Event names are fixed and
   /// attributes use the breadcrumb projection: allow-listed numbers, booleans and enum values only.
   public static func healthEvent(_ name: String, data: [String: Any] = [:]) {
-    guard SentrySDK.isEnabled, healthEventNames.contains(name) else { return }
+    guard SentrySDK.isEnabled, isHealthEvent(name) else { return }
     var attributes = privacySafeBreadcrumbProjection(message: name, category: name, data: data).data
     attributes["platform"] = platformName
     SentrySDK.logger.info(name, attributes: attributes)
@@ -301,6 +311,10 @@ public enum PerformanceTrace {
   public static func setDiagnosticTag(_ key: String, value: String) {
     guard SentrySDK.isEnabled, diagnosticTagValues[key]?.contains(value) == true else { return }
     SentrySDK.configureScope { scope in scope.setTag(value: value, key: key) }
+  }
+
+  static func isHealthEvent(_ name: String) -> Bool {
+    healthEventNames.contains(name)
   }
 
   static func isAllowedEnumValue(_ value: String, for key: String) -> Bool {

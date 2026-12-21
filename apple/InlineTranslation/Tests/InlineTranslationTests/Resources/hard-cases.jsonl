@@ -1,0 +1,133 @@
+{"id": "syn-000", "source": "synthetic", "text": "Can you take a look at the PR before standup tomorrow?", "lang": "en", "kind": "sentence", "accept": ["en"]}
+{"id": "syn-001", "source": "synthetic", "text": "I pushed the fix, staging should pick it up in a few minutes", "lang": "en", "kind": "sentence", "accept": ["en"]}
+{"id": "syn-002", "source": "synthetic", "text": "Let's move the sync to Thursday, I'm out on Wednesday", "lang": "en", "kind": "sentence", "accept": ["en"]}
+{"id": "syn-003", "source": "synthetic", "text": "Kannst du dir den PR vor dem Standup morgen anschauen?", "lang": "de", "kind": "sentence", "accept": ["de"]}
+{"id": "syn-004", "source": "synthetic", "text": "Ich habe den Fix gepusht, Staging sollte es gleich übernehmen", "lang": "de", "kind": "sentence", "accept": ["de"]}
+{"id": "syn-005", "source": "synthetic", "text": "Lass uns das Meeting auf Donnerstag verschieben", "lang": "de", "kind": "sentence", "accept": ["de"]}
+{"id": "syn-006", "source": "synthetic", "text": "Você pode revisar o PR antes da reunião de amanhã?", "lang": "pt", "kind": "sentence", "accept": ["pt"]}
+{"id": "syn-007", "source": "synthetic", "text": "Já subi a correção, o ambiente de testes deve atualizar logo", "lang": "pt", "kind": "sentence", "accept": ["pt"]}
+{"id": "syn-008", "source": "synthetic", "text": "Vamos mudar a reunião para quinta-feira", "lang": "pt", "kind": "sentence", "accept": ["pt"]}
+{"id": "syn-009", "source": "synthetic", "text": "¿Puedes revisar el PR antes de la reunión de mañana?", "lang": "es", "kind": "sentence", "accept": ["es"]}
+{"id": "syn-010", "source": "synthetic", "text": "Ya subí el arreglo, staging debería actualizarse en unos minutos", "lang": "es", "kind": "sentence", "accept": ["es"]}
+{"id": "syn-011", "source": "synthetic", "text": "Movamos la reunión al jueves, el miércoles no estoy", "lang": "es", "kind": "sentence", "accept": ["es"]}
+{"id": "syn-012", "source": "synthetic", "text": "Tu peux regarder la PR avant le point de demain ?", "lang": "fr", "kind": "sentence", "accept": ["fr"]}
+{"id": "syn-013", "source": "synthetic", "text": "J'ai poussé le correctif, la préprod devrait le prendre dans quelques minutes", "lang": "fr", "kind": "sentence", "accept": ["fr"]}
+{"id": "syn-014", "source": "synthetic", "text": "On décale la réunion à jeudi, je suis absent mercredi", "lang": "fr", "kind": "sentence", "accept": ["fr"]}
+{"id": "syn-015", "source": "synthetic", "text": "Puoi dare un'occhiata alla PR prima della riunione di domani?", "lang": "it", "kind": "sentence", "accept": ["it"]}
+{"id": "syn-016", "source": "synthetic", "text": "Ho caricato la correzione, dovrebbe arrivare in staging tra poco", "lang": "it", "kind": "sentence", "accept": ["it"]}
+{"id": "syn-017", "source": "synthetic", "text": "Kun je morgen voor de standup even naar de PR kijken?", "lang": "nl", "kind": "sentence", "accept": ["nl"]}
+{"id": "syn-018", "source": "synthetic", "text": "Ik heb de fix gepusht, staging zou het zo moeten oppakken", "lang": "nl", "kind": "sentence", "accept": ["nl"]}
+{"id": "syn-019", "source": "synthetic", "text": "Kan du kolla på PR:en innan mötet i morgon?", "lang": "sv", "kind": "sentence", "accept": ["sv"]}
+{"id": "syn-020", "source": "synthetic", "text": "Czy możesz przejrzeć PR przed jutrzejszym spotkaniem?", "lang": "pl", "kind": "sentence", "accept": ["pl"]}
+{"id": "syn-021", "source": "synthetic", "text": "Yarınki toplantıdan önce PR'a bakabilir misin?", "lang": "tr", "kind": "sentence", "accept": ["tr"]}
+{"id": "syn-022", "source": "synthetic", "text": "Düzeltmeyi gönderdim, birkaç dakika içinde test ortamına gelir", "lang": "tr", "kind": "sentence", "accept": ["tr"]}
+{"id": "syn-023", "source": "synthetic", "text": "Bisa tolong cek PR-nya sebelum rapat besok?", "lang": "id", "kind": "sentence", "accept": ["id"]}
+{"id": "syn-024", "source": "synthetic", "text": "Bạn có thể xem PR trước buổi họp ngày mai không?", "lang": "vi", "kind": "sentence", "accept": ["vi"]}
+{"id": "syn-025", "source": "synthetic", "text": "Можешь посмотреть PR до завтрашнего созвона?", "lang": "ru", "kind": "sentence", "accept": ["ru"]}
+{"id": "syn-026", "source": "synthetic", "text": "Я запушил фикс, на стейджинге появится через пару минут", "lang": "ru", "kind": "sentence", "accept": ["ru"]}
+{"id": "syn-027", "source": "synthetic", "text": "Можеш переглянути PR до завтрашньої зустрічі?", "lang": "uk", "kind": "sentence", "accept": ["uk"]}
+{"id": "syn-028", "source": "synthetic", "text": "Я вже виправив помилку, скоро буде на тестовому сервері", "lang": "uk", "kind": "sentence", "accept": ["uk"]}
+{"id": "syn-029", "source": "synthetic", "text": "هل يمكنك مراجعة طلب الدمج قبل اجتماع الغد؟", "lang": "ar", "kind": "sentence", "accept": ["ar"]}
+{"id": "syn-030", "source": "synthetic", "text": "لقد رفعت الإصلاح، يجب أن يظهر على الخادم التجريبي خلال دقائق", "lang": "ar", "kind": "sentence", "accept": ["ar"]}
+{"id": "syn-031", "source": "synthetic", "text": "لننقل الاجتماع إلى يوم الخميس", "lang": "ar", "kind": "sentence", "accept": ["ar"]}
+{"id": "syn-032", "source": "synthetic", "text": "میشه قبل جلسه فردا یه نگاه به PR بندازی؟", "lang": "fa", "kind": "sentence", "accept": ["fa"]}
+{"id": "syn-033", "source": "synthetic", "text": "فیکس رو پوش کردم، چند دقیقه دیگه روی استیجینگ میاد", "lang": "fa", "kind": "sentence", "accept": ["fa"]}
+{"id": "syn-034", "source": "synthetic", "text": "جلسه رو بندازیم پنجشنبه، چهارشنبه نیستم", "lang": "fa", "kind": "sentence", "accept": ["fa"]}
+{"id": "syn-035", "source": "synthetic", "text": "این ایده خوبیه، فردا حرف بزنیم", "lang": "fa", "kind": "sentence", "accept": ["fa"]}
+{"id": "syn-036", "source": "synthetic", "text": "من الان دارم روش کار میکنم", "lang": "fa", "kind": "sentence", "accept": ["fa"]}
+{"id": "syn-037", "source": "synthetic", "text": "خیلی ممنون، دستت درد نکنه", "lang": "fa", "kind": "sentence", "accept": ["fa"]}
+{"id": "syn-038", "source": "synthetic", "text": "کیا آپ کل کی میٹنگ سے پہلے پی آر دیکھ سکتے ہیں؟", "lang": "ur", "kind": "sentence", "accept": ["ur"]}
+{"id": "syn-039", "source": "synthetic", "text": "אתה יכול להסתכל על ה-PR לפני הפגישה מחר?", "lang": "he", "kind": "sentence", "accept": ["he"]}
+{"id": "syn-040", "source": "synthetic", "text": "क्या आप कल की मीटिंग से पहले PR देख सकते हैं?", "lang": "hi", "kind": "sentence", "accept": ["hi"]}
+{"id": "syn-041", "source": "synthetic", "text": "明日の会議の前にPRを確認してもらえますか？", "lang": "ja", "kind": "sentence", "accept": ["ja"]}
+{"id": "syn-042", "source": "synthetic", "text": "修正をプッシュしました。数分でステージングに反映されます", "lang": "ja", "kind": "sentence", "accept": ["ja"]}
+{"id": "syn-043", "source": "synthetic", "text": "木曜日に打ち合わせを移動しましょう", "lang": "ja", "kind": "sentence", "accept": ["ja"]}
+{"id": "syn-044", "source": "synthetic", "text": "내일 회의 전에 PR 좀 봐줄 수 있어요?", "lang": "ko", "kind": "sentence", "accept": ["ko"]}
+{"id": "syn-045", "source": "synthetic", "text": "수정 사항 푸시했어요, 몇 분 후에 스테이징에 반영될 거예요", "lang": "ko", "kind": "sentence", "accept": ["ko"]}
+{"id": "syn-046", "source": "synthetic", "text": "你能在明天开会之前看一下这个PR吗？", "lang": "zh-Hans", "kind": "sentence", "accept": ["zh-Hans"]}
+{"id": "syn-047", "source": "synthetic", "text": "我已经推送了修复，几分钟后测试环境就会更新", "lang": "zh-Hans", "kind": "sentence", "accept": ["zh-Hans"]}
+{"id": "syn-048", "source": "synthetic", "text": "我们把会议改到周四吧，周三我不在", "lang": "zh-Hans", "kind": "sentence", "accept": ["zh-Hans"]}
+{"id": "syn-049", "source": "synthetic", "text": "你能在明天開會之前看一下這個PR嗎？", "lang": "zh-Hant", "kind": "sentence", "accept": ["zh-Hant"]}
+{"id": "syn-050", "source": "synthetic", "text": "我已經推送了修復，幾分鐘後測試環境就會更新", "lang": "zh-Hant", "kind": "sentence", "accept": ["zh-Hant"]}
+{"id": "syn-051", "source": "synthetic", "text": "我們把會議改到週四吧，週三我不在", "lang": "zh-Hant", "kind": "sentence", "accept": ["zh-Hant"]}
+{"id": "syn-052", "source": "synthetic", "text": "這個問題我們下週再討論", "lang": "zh-Hant", "kind": "sentence", "accept": ["zh-Hant"]}
+{"id": "syn-053", "source": "synthetic", "text": "Pwede mo bang tingnan yung PR bago yung meeting bukas?", "lang": "tl", "kind": "sentence", "accept": ["tl"]}
+{"id": "syn-054", "source": "synthetic", "text": "Salamat po, aayusin ko na mamaya", "lang": "tl", "kind": "sentence", "accept": ["tl"]}
+{"id": "syn-055", "source": "synthetic", "text": "ok", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-056", "source": "synthetic", "text": "lol", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-057", "source": "synthetic", "text": "thanks!", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-058", "source": "synthetic", "text": "sounds good", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-059", "source": "synthetic", "text": "yep", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-060", "source": "synthetic", "text": "on it", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-061", "source": "synthetic", "text": "nice", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-062", "source": "synthetic", "text": "lgtm", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-063", "source": "synthetic", "text": "sure, Mohammad", "lang": "en", "kind": "short", "accept": ["en", "und"]}
+{"id": "syn-064", "source": "synthetic", "text": "danke!", "lang": "de", "kind": "short", "accept": ["de", "und"]}
+{"id": "syn-065", "source": "synthetic", "text": "alles klar", "lang": "de", "kind": "short", "accept": ["de", "und"]}
+{"id": "syn-066", "source": "synthetic", "text": "passt", "lang": "de", "kind": "short", "accept": ["de", "und"]}
+{"id": "syn-067", "source": "synthetic", "text": "merci", "lang": "fr", "kind": "short", "accept": ["fr", "und"]}
+{"id": "syn-068", "source": "synthetic", "text": "d'accord", "lang": "fr", "kind": "short", "accept": ["fr", "und"]}
+{"id": "syn-069", "source": "synthetic", "text": "ça marche", "lang": "fr", "kind": "short", "accept": ["fr", "und"]}
+{"id": "syn-070", "source": "synthetic", "text": "gracias", "lang": "es", "kind": "short", "accept": ["es", "und"]}
+{"id": "syn-071", "source": "synthetic", "text": "vale", "lang": "es", "kind": "short", "accept": ["es", "und"]}
+{"id": "syn-072", "source": "synthetic", "text": "de acuerdo", "lang": "es", "kind": "short", "accept": ["es", "und"]}
+{"id": "syn-073", "source": "synthetic", "text": "valeu", "lang": "pt", "kind": "short", "accept": ["pt", "und"]}
+{"id": "syn-074", "source": "synthetic", "text": "beleza", "lang": "pt", "kind": "short", "accept": ["pt", "und"]}
+{"id": "syn-075", "source": "synthetic", "text": "obrigado", "lang": "pt", "kind": "short", "accept": ["pt", "und"]}
+{"id": "syn-076", "source": "synthetic", "text": "ممنون", "lang": "fa", "kind": "short", "accept": ["fa", "und"]}
+{"id": "syn-077", "source": "synthetic", "text": "باشه", "lang": "fa", "kind": "short", "accept": ["fa", "und"]}
+{"id": "syn-078", "source": "synthetic", "text": "مرسی", "lang": "fa", "kind": "short", "accept": ["fa", "und"]}
+{"id": "syn-079", "source": "synthetic", "text": "حله", "lang": "fa", "kind": "short", "accept": ["fa", "und"]}
+{"id": "syn-080", "source": "synthetic", "text": "اوکی", "lang": "fa", "kind": "short", "accept": ["fa", "und"]}
+{"id": "syn-081", "source": "synthetic", "text": "شكرا", "lang": "ar", "kind": "short", "accept": ["ar", "und"]}
+{"id": "syn-082", "source": "synthetic", "text": "تمام", "lang": "ar", "kind": "short", "accept": ["ar", "und"]}
+{"id": "syn-083", "source": "synthetic", "text": "حسنا", "lang": "ar", "kind": "short", "accept": ["ar", "und"]}
+{"id": "syn-084", "source": "synthetic", "text": "спасибо", "lang": "ru", "kind": "short", "accept": ["ru", "und"]}
+{"id": "syn-085", "source": "synthetic", "text": "ок, понял", "lang": "ru", "kind": "short", "accept": ["ru", "und"]}
+{"id": "syn-086", "source": "synthetic", "text": "ага", "lang": "ru", "kind": "short", "accept": ["ru", "und"]}
+{"id": "syn-087", "source": "synthetic", "text": "好的", "lang": "zh-Hans", "kind": "short", "accept": ["und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-088", "source": "synthetic", "text": "收到", "lang": "zh-Hans", "kind": "short", "accept": ["und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-089", "source": "synthetic", "text": "谢谢", "lang": "zh-Hans", "kind": "short", "accept": ["und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-090", "source": "synthetic", "text": "好的", "lang": "zh-Hant", "kind": "short", "accept": ["und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-091", "source": "synthetic", "text": "收到", "lang": "zh-Hant", "kind": "short", "accept": ["und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-092", "source": "synthetic", "text": "謝謝", "lang": "zh-Hant", "kind": "short", "accept": ["und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-093", "source": "synthetic", "text": "了解", "lang": "zh-Hant", "kind": "short", "accept": ["und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-094", "source": "synthetic", "text": "了解です", "lang": "ja", "kind": "short", "accept": ["ja", "und"]}
+{"id": "syn-095", "source": "synthetic", "text": "ありがとう", "lang": "ja", "kind": "short", "accept": ["ja", "und"]}
+{"id": "syn-096", "source": "synthetic", "text": "はい", "lang": "ja", "kind": "short", "accept": ["ja", "und"]}
+{"id": "syn-097", "source": "synthetic", "text": "네", "lang": "ko", "kind": "short", "accept": ["ko", "und"]}
+{"id": "syn-098", "source": "synthetic", "text": "감사합니다", "lang": "ko", "kind": "short", "accept": ["ko", "und"]}
+{"id": "syn-099", "source": "synthetic", "text": "알겠어요", "lang": "ko", "kind": "short", "accept": ["ko", "und"]}
+{"id": "syn-100", "source": "synthetic", "text": "👍", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-101", "source": "synthetic", "text": "🙏🙏", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-102", "source": "synthetic", "text": "😂😂😂", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-103", "source": "synthetic", "text": "+1", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-104", "source": "synthetic", "text": "100%", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-105", "source": "synthetic", "text": "12:30", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-106", "source": "synthetic", "text": "v0.7.27", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-107", "source": "synthetic", "text": "#61552", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-108", "source": "synthetic", "text": "✅ done", "lang": "und", "kind": "noise", "accept": ["und"]}
+{"id": "syn-109", "source": "synthetic", "text": "`bun run check --only app:macos`", "lang": "und", "kind": "code", "accept": ["und"]}
+{"id": "syn-110", "source": "synthetic", "text": "```swift\nlet x = try await api.send(req)\n```", "lang": "und", "kind": "code", "accept": ["und"]}
+{"id": "syn-111", "source": "synthetic", "text": "git rebase --onto origin/main HEAD~3", "lang": "und", "kind": "code", "accept": ["und"]}
+{"id": "syn-112", "source": "synthetic", "text": "SELECT id FROM dialog WHERE peerUserId = ?", "lang": "und", "kind": "code", "accept": ["und"]}
+{"id": "syn-113", "source": "synthetic", "text": "https://github.com/inline-chat/inline/pull/257", "lang": "und", "kind": "code", "accept": ["und"]}
+{"id": "syn-114", "source": "synthetic", "text": "api.inline.chat/v1/health", "lang": "und", "kind": "code", "accept": ["und"]}
+{"id": "syn-115", "source": "synthetic", "text": "این PR رو merge کردم ولی CI هنوز fail میشه", "lang": "fa", "kind": "mixed", "accept": ["fa"]}
+{"id": "syn-116", "source": "synthetic", "text": "بیلد macOS رو چک کن، فکر کنم Xcode آپدیت شده", "lang": "fa", "kind": "mixed", "accept": ["fa"]}
+{"id": "syn-117", "source": "synthetic", "text": "پارامتر timeout رو بذار 20 ثانیه", "lang": "fa", "kind": "mixed", "accept": ["fa"]}
+{"id": "syn-118", "source": "synthetic", "text": "salam, chetori? farda jalase darim?", "lang": "fa", "kind": "finglish", "accept": ["fa"]}
+{"id": "syn-119", "source": "synthetic", "text": "mersi, dastet dard nakone", "lang": "fa", "kind": "finglish", "accept": ["fa"]}
+{"id": "syn-120", "source": "synthetic", "text": "bashe, alan miam", "lang": "fa", "kind": "finglish", "accept": ["fa"]}
+{"id": "syn-121", "source": "synthetic", "text": "Talked to 葉淑惠 about the invoice, she'll send it today", "lang": "en", "kind": "mixed", "accept": ["en"]}
+{"id": "syn-122", "source": "synthetic", "text": "Ping @سارا when it's deployed", "lang": "en", "kind": "mixed", "accept": ["en"]}
+{"id": "syn-123", "source": "synthetic", "text": "The Persian copy says «خوش آمدید» on the welcome screen", "lang": "en", "kind": "mixed", "accept": ["en"]}
+{"id": "syn-124", "source": "synthetic", "text": "這個bug在iOS 18上可以重現", "lang": "zh-Hant", "kind": "mixed", "accept": ["zh-Hant"]}
+{"id": "syn-125", "source": "synthetic", "text": "我等一下再deploy到staging", "lang": "zh-Hant", "kind": "mixed", "accept": ["zh-Hant"]}
+{"id": "syn-126", "source": "synthetic", "text": "会議室", "lang": "ja", "kind": "ambiguous", "accept": ["ja", "und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-127", "source": "synthetic", "text": "確認済み", "lang": "ja", "kind": "ambiguous", "accept": ["ja", "und", "zh-Hans", "zh-Hant"]}
+{"id": "syn-128", "source": "synthetic", "text": "أين الملف الذي أرسلته أمس؟", "lang": "ar", "kind": "persian-vs-arabic", "accept": ["ar"]}
+{"id": "syn-129", "source": "synthetic", "text": "سأرسل لك التفاصيل بعد الاجتماع", "lang": "ar", "kind": "persian-vs-arabic", "accept": ["ar"]}
+{"id": "syn-130", "source": "synthetic", "text": "فایلی که دیروز فرستادی کجاست؟", "lang": "fa", "kind": "persian-vs-arabic", "accept": ["fa"]}
+{"id": "syn-131", "source": "synthetic", "text": "بعد از جلسه جزئیات رو برات میفرستم", "lang": "fa", "kind": "persian-vs-arabic", "accept": ["fa"]}
+{"id": "syn-132", "source": "synthetic", "text": "گزارش هفتگی آماده‌ست", "lang": "fa", "kind": "persian-vs-arabic", "accept": ["fa"]}

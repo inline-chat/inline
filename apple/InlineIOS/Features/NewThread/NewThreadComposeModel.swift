@@ -158,7 +158,7 @@ final class NewThreadComposeModel: ObservableObject {
   /// The people and groups mentioned so far, in order, for the access line.
   var accessSummary: String {
     if isPublic, spaceID != nil {
-      return String(localized: "Everyone in \(selectedSpaceName ?? "the space") can find this thread.")
+      return String(localized: "Everyone in \(selectedSpaceName ?? String(localized: "the space")) can find this thread.")
     }
     var names: [String] = []
     let usersByID = Dictionary(
@@ -409,7 +409,7 @@ final class NewThreadComposeModel: ObservableObject {
     guard canSend, let currentUserID else {
       if currentUserID == nil {
         ToastManager.shared.showToast(
-          "You're signed out. Please log in again.",
+          String(localized: "You're signed out. Please log in again."),
           type: .error,
           systemImage: "exclamationmark.triangle"
         )
@@ -431,7 +431,7 @@ final class NewThreadComposeModel: ObservableObject {
 
     if !groupIDs.isEmpty {
       guard let destinationSpaceID, await groupsBelong(groupIDs, to: destinationSpaceID) else {
-        showError("A group mention doesn't belong to the selected space. Remove it or choose its space.")
+        showError(String(localized: "A group mention doesn't belong to the selected space. Remove it or choose its space."))
         return nil
       }
     }
@@ -485,7 +485,7 @@ final class NewThreadComposeModel: ObservableObject {
       if !admitted {
         let revision = Drafts2.shared.updateText(peer: peer, text: rawText)
         _ = Drafts2.shared.updateEntities(peer: peer, entities: normalizedEntities, forRevision: revision)
-        showError("The thread was created, but the message couldn't be sent. It was saved as a draft.")
+        showError(String(localized: "The thread was created, but the message couldn't be sent. It was saved as a draft."))
       }
       clearDraft()
       return peer
@@ -494,14 +494,14 @@ final class NewThreadComposeModel: ObservableObject {
       if let createdPeer {
         let revision = Drafts2.shared.updateText(peer: createdPeer, text: rawText)
         _ = Drafts2.shared.updateEntities(peer: createdPeer, entities: normalizedEntities, forRevision: revision)
-        showError("The thread was created, but the message couldn't be sent. It was saved as a draft.")
+        showError(String(localized: "The thread was created, but the message couldn't be sent. It was saved as a draft."))
         clearDraft()
         return createdPeer
       }
       if let accessError = error as? AgentThreadSpaceAccessError {
         showError(accessError.localizedDescription)
       } else {
-        showError("Couldn't start the thread. Your message is still here.")
+        showError(String(localized: "Couldn't start the thread. Your message is still here."))
       }
       return nil
     }
@@ -510,7 +510,7 @@ final class NewThreadComposeModel: ObservableObject {
   /// Matches macOS: the first 60 characters of the message, whitespace collapsed.
   static func placeholderTitle(for text: String) -> String {
     let normalized = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    guard !normalized.isEmpty else { return "Message" }
+    guard !normalized.isEmpty else { return String(localized: "Message") }
     return String(normalized.prefix(60))
   }
 
@@ -540,7 +540,7 @@ final class NewThreadComposeModel: ObservableObject {
       members = Set(response.members.map(\.userID))
     } catch {
       log.error("Could not read the new thread's space members", error: error)
-      showError("Couldn't check who's in \(selectedSpaceName ?? "the space"). Your message is still here.")
+      showError(String(localized: "Couldn't check who's in \(selectedSpaceName ?? String(localized: "the space")). Your message is still here."))
       return false
     }
 
@@ -577,7 +577,7 @@ final class NewThreadComposeModel: ObservableObject {
       return true
     } catch {
       log.error("Could not add owned bots to the new thread's space", error: error)
-      showError("Couldn't add the agent to \(spaceName). You may need to be a space admin; your message is still here.")
+      showError(String(localized: "Couldn't add the agent to \(spaceName). You may need to be a space admin; your message is still here."))
       return false
     }
   }

@@ -28,7 +28,7 @@ final class ForwardMessageSelectionCheckmark: NSView {
     applySelectedState()
     setAccessibilityElement(true)
     setAccessibilityRole(.checkBox)
-    setAccessibilityLabel("Select message")
+    setAccessibilityLabel(String(localized: "Select message"))
   }
 
   required init?(coder: NSCoder) { nil }

@@ -1,4 +1,5 @@
 import GRDBQuery
+import InlineAvatarCore
 import InlineKit
 import InlineProtocol
 import InlineUI
@@ -120,7 +121,7 @@ struct ExperimentalProfileView: View {
       }
 
       ToolbarItem(placement: .confirmationAction) {
-        Button(isSaving ? "Saving…" : "Save") {
+        Button(isSaving ? String(localized: "Saving…") : String(localized: "Save")) {
           saveProfile()
         }
         .disabled(!canSave)
@@ -294,7 +295,7 @@ struct ExperimentalProfileView: View {
         usernameCheckState = .current
         isSaving = false
         ToastManager.shared.showToast(
-          "Profile updated",
+          String(localized: "Profile updated"),
           type: .success,
           systemImage: "checkmark.circle.fill"
         )
@@ -355,7 +356,7 @@ struct ExperimentalProfileView: View {
   }
 
   private func upload(_ image: UIImage) {
-    guard let data = image.jpegData(compressionQuality: 0.86) else {
+    guard let photo = image.cgImage.flatMap({ AvatarPhoto.encode($0) }) else {
       showsCropper = false
       showSaveError("The selected photo could not be prepared. Try another image.")
       return
@@ -363,7 +364,7 @@ struct ExperimentalProfileView: View {
 
     Task {
       fileUploadViewModel.errorState = nil
-      await fileUploadViewModel.uploadImage(data, fileType: .jpeg)
+      await fileUploadViewModel.uploadImage(photo.data, fileType: photo.isPNG ? .png : .jpeg)
       pickedImage = nil
       showsCropper = false
       if let errorState = fileUploadViewModel.errorState {
@@ -373,7 +374,7 @@ struct ExperimentalProfileView: View {
         showSaveError(details)
       } else {
         ToastManager.shared.showToast(
-          "Profile photo updated",
+          String(localized: "Profile photo updated"),
           type: .success,
           systemImage: "checkmark.circle.fill"
         )

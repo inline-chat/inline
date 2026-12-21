@@ -13,6 +13,7 @@ let swiftSettings: [SwiftSetting] = [
 
 let package = Package(
   name: "InlineUI",
+  defaultLocalization: "en",
 
   platforms: [
     .iOS(.v18),
@@ -35,6 +36,7 @@ let package = Package(
   dependencies: [
     .package(name: "InlineKit", path: "../InlineKit"),
     .package(path: "../InlineMath"),
+    .package(path: "../InlineTranslation"),
     .package(url: "https://github.com/onevcat/Kingfisher", from: "7.0.0"),
   ],
 
@@ -97,7 +99,9 @@ let package = Package(
 
     .target(
       name: "Translation",
-      dependencies: baseDependencies,
+      dependencies: baseDependencies + [
+        .product(name: "InlineTranslation", package: "InlineTranslation"),
+      ],
       swiftSettings: swiftSettings
     ),
 

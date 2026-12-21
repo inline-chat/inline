@@ -571,19 +571,19 @@ describe("Effect identity routes", () => {
     }
   })
 
-  it("gives a logout path token precedence over the Authorization header", async () => {
-    let authenticatedToken: string | undefined
-    let logoutContext: unknown
+  it("does not route a token-in-path logout", async () => {
+    let authenticationCalls = 0
+    let logoutCalls = 0
     const kernel = makeKernel({
       operations: makeOperations({
-        logout: (context) => {
-          logoutContext = context
+        logout: () => {
+          logoutCalls += 1
           return Effect.void
         },
       }),
       sessionAuthentication: {
-        authenticate: (token) => {
-          authenticatedToken = token
+        authenticate: () => {
+          authenticationCalls += 1
           return Effect.succeed(
             makeSessionIdentity(loginResult.userId, 7),
           )
@@ -603,15 +603,9 @@ describe("Effect identity routes", () => {
         ),
       )
 
-      expect(response.status).toBe(200)
-      expect(await response.json()).toEqual({ ok: true })
-      expect(authenticatedToken).toBe("42:path-token")
-      expect(response.headers.get("cache-control")).toBe("no-store")
-      expect(logoutContext).toEqual({
-        currentUserId: 42,
-        currentSessionId: 7,
-        ip: "unresolved-client",
-      })
+      expect(response.status).toBe(404)
+      expect(authenticationCalls).toBe(0)
+      expect(logoutCalls).toBe(0)
     } finally {
       await kernel.dispose()
     }

@@ -41,7 +41,7 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
   private let outline = FileBrowserOutlineView()
   private let filter = NSPopUpButton()
   private let archived = NSButton(checkboxWithTitle: "Include Archived", target: nil, action: nil)
-  private let footer = NSTextField(labelWithString: "Loading chats…")
+  private let footer = NSTextField(labelWithString: String(localized: "Loading chats…"))
   private var observation: AnyCancellable?
   private var folders: [Int64: Folder] = [:]
   private var roots: [Folder] = []
@@ -72,10 +72,10 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
     filter.addItems(withTitles: ["All Types", "Files", "Images", "Videos"])
     filter.target = self
     filter.action = #selector(changeFilter)
-    filter.setAccessibilityLabel("File type")
+    filter.setAccessibilityLabel(String(localized: "File type"))
     archived.target = self
     archived.action = #selector(changeFilter)
-    let refresh = NSButton(title: "Refresh", target: self, action: #selector(refreshFiles))
+    let refresh = NSButton(title: String(localized: "Refresh"), target: self, action: #selector(refreshFiles))
     let controls = NSStackView(views: [filter, archived, refresh])
     controls.spacing = 12
     controls.orientation = .horizontal
@@ -111,7 +111,7 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
     outline.target = self
     outline.doubleAction = #selector(openSelected)
     outline.onSpace = { [weak self] in self?.previewSelected() }
-    outline.setAccessibilityLabel("Chat files")
+    outline.setAccessibilityLabel(String(localized: "Chat files"))
     let menu = NSMenu()
     for (title, selector) in [
       ("Open", #selector(openSelected)), ("Quick Look", #selector(previewSelected)),
@@ -174,7 +174,7 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
   private func observeChats() {
     observation?.cancel()
     catalogState = .loading
-    footer.stringValue = "Loading chats…"
+    footer.stringValue = String(localized: "Loading chats…")
     observation = ValueObservation.tracking { db in
       try ChatListDatabaseQuery.fetchSnapshots(
         db, spaceID: nil, includeSpaceChatsInHome: true,
@@ -184,7 +184,7 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
       .sink(receiveCompletion: { [weak self] completion in
         guard let self, !isStopped, case .failure = completion else { return }
         catalogState = .failed
-        footer.stringValue = "Couldn’t load chats. Click Refresh to retry."
+        footer.stringValue = String(localized: "Couldn’t load chats. Click Refresh to retry.")
       }, receiveValue: { [weak self] chats in
         guard let self, !isStopped else { return }
         applyCatalog(chats)
@@ -252,10 +252,10 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
     }
     if actionTask == nil {
       switch catalogState {
-        case .loading: footer.stringValue = "Loading chats…"
-        case .failed: footer.stringValue = "Couldn’t load chats. Click Refresh to retry."
+        case .loading: footer.stringValue = String(localized: "Loading chats…")
+        case .failed: footer.stringValue = String(localized: "Couldn’t load chats. Click Refresh to retry.")
         case .ready:
-          footer.stringValue = roots.isEmpty ? "No chats available." : "\(roots.count) chats · Sort applies to loaded files. Expand a chat to browse."
+          footer.stringValue = roots.isEmpty ? String(localized: "No chats available.") : String(localized: "\(roots.count) chats · Sort applies to loaded files. Expand a chat to browse.")
       }
     }
   }
@@ -277,10 +277,10 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
     let status = folder.status
     status.chatID = folder.chat.chatID
     status.canLoad = !folder.isLoading && (!folder.listing.isComplete || folder.error != nil)
-    if folder.isLoading { status.title = "Loading files…" }
-    else if folder.error != nil { status.title = "Couldn’t load files. Double-click to retry." }
-    else if !folder.hasLoaded { status.title = "Double-click to load files" }
-    else if !folder.listing.isComplete { status.title = "Load More — double-click for older files" }
+    if folder.isLoading { status.title = String(localized: "Loading files…") }
+    else if folder.error != nil { status.title = String(localized: "Couldn’t load files. Double-click to retry.") }
+    else if !folder.hasLoaded { status.title = String(localized: "Double-click to load files") }
+    else if !folder.listing.isComplete { status.title = String(localized: "Load More — double-click for older files") }
     else { status.title = selectedKind == nil ? "No files in this chat" : "No files of this type" }
     if folder.isLoading || folder.error != nil || !folder.listing.isComplete || folder.children.isEmpty {
       folder.children.append(status)
@@ -468,7 +468,7 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
   private func performFileAction(_ action: FileAction) {
     guard let entry = selectedFile, !isStopped else { return }
     actionTask?.cancel()
-    footer.stringValue = "Preparing \(entry.name)…"
+    footer.stringValue = String(localized: "Preparing \(entry.name)…")
     actionTask = Task { [weak self] in
       guard let self else { return }
       do {
@@ -494,7 +494,7 @@ public final class FileBrowserViewController: NSViewController, NSOutlineViewDat
             guard !isStopped else { return }
             NSWorkspace.shared.activateFileViewerSelecting([destination])
         }
-        footer.stringValue = "\(entry.name) is ready."
+        footer.stringValue = String(localized: "\(entry.name) is ready.")
       } catch is CancellationError { return }
       catch { if !isStopped, !Task.isCancelled { footer.stringValue = error.localizedDescription } }
       guard !Task.isCancelled else { return }

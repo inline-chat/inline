@@ -14,7 +14,7 @@ import Logger
 @MainActor
 public enum PendingSendRecovery {
   /// Sends younger than this resume automatically; older ones need an explicit retry.
-  static let automaticResumeWindow: TimeInterval = 24 * 60 * 60
+  nonisolated static let automaticResumeWindow: TimeInterval = 24 * 60 * 60
 
   private static let log = Log.scoped("PendingSendRecovery")
   private static var didRun = false
@@ -42,12 +42,28 @@ public enum PendingSendRecovery {
     return plan
   }
 
+  /// Rows still `.sending` that this recovery owns: every legacy send, which carries a transaction
+  /// id, and RealtimeV2 sends too old for their own persisted queue to replay. Nothing else would
+  /// ever settle those.
+  nonisolated static func interruptedSends(_ db: Database, userID: Int64, now: Date) throws -> [FullMessage] {
+    try FullMessageQuery(currentUserId: userID)
+      .filter(Column("out") == true)
+      .filter(Column("fromId") == userID)
+      .filter(Column("status") == MessageSendingStatus.sending.rawValue)
+      .filter(Column("messageId") < 0)
+      .filter(
+        (Column("transactionId") != nil && Column("transactionId") != "")
+          || Column("date") < now.addingTimeInterval(-automaticResumeWindow)
+      )
+      .fetchAll(db)
+  }
+
   /// Runs once per process, in the main app only.
   public static func recoverAfterLaunch(
     database: AppDatabase = .shared,
     auth: AuthHandle = Auth.shared.handle,
     transactions: Transactions = .shared,
-    now: Date = Date()
+    launchedAt now: Date
   ) async {
     guard !didRun, !Bundle.main.bundlePath.hasSuffix(".appex") else { return }
     didRun = true
@@ -57,14 +73,7 @@ public enum PendingSendRecovery {
     do {
       pending = try await database.dbWriter.read { db in
         try auth.validateAccountMutation(account)
-        return try FullMessageQuery(currentUserId: account.userID)
-          .filter(Column("out") == true)
-          .filter(Column("fromId") == account.userID)
-          .filter(Column("status") == MessageSendingStatus.sending.rawValue)
-          .filter(Column("messageId") < 0)
-          // Only the legacy queue stamps transactionId; RealtimeV2 sends persist themselves.
-          .filter(Column("transactionId") != nil && Column("transactionId") != "")
-          .fetchAll(db)
+        return try interruptedSends(db, userID: account.userID, now: now)
       }
     } catch {
       log.error("Failed to load interrupted sends", error: error)
@@ -72,9 +81,8 @@ public enum PendingSendRecovery {
     }
     // Sends admitted by this process (for example while offline before the first
     // connection) are live in the queue; only orphans from a terminated process recover.
-    let orphaned = pending.filter { candidate in
-      guard let transactionId = candidate.message.transactionId else { return false }
-      return !transactions.wasAdmittedInThisProcess(transactionId: transactionId)
+    let orphaned = pending.filter {
+      !transactions.wasAdmittedInThisProcess(transactionId: $0.message.transactionId ?? "")
     }
     guard !orphaned.isEmpty else { return }
 

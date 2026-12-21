@@ -172,12 +172,15 @@ actor ImagePrefetcher {
             let task = Task.detached(priority: .low) { [weak self] in
                 guard let self = self else { return }
 
-                await FileCache.shared.download(photo: photoInfo, reloadMessageOnFinish: message.message)
+                // Prefetch priority: bubbles on screen go first, and one that shows this photo
+                // raises it. Cancelling this task stops the transfer unless such a bubble joined.
+                let localUrl = await FileCache.shared.downloadAndWait(
+                    photo: photoInfo, reloadMessageOnFinish: message.message, priority: .prefetch
+                )
 
                 if Task.isCancelled { return }
 
-                if let photoSize = photoInfo.displayPhotoSize(), let localPath = photoSize.localPath {
-                    let localUrl = FileCache.getUrl(for: .photos, localPath: localPath)
+                if let localUrl {
                     await self.prefetchLocalImage(url: localUrl, photoId: photoId)
                 }
 
@@ -200,11 +203,12 @@ actor ImagePrefetcher {
         let task = Task.detached(priority: .low) { [weak self] in
             guard let self = self else { return }
             
+            // The bubble's request (same URL and processors), so its decode lands in the memory
+            // cache the bubble reads.
             let request = ImageRequest(
                 url: url,
                 processors: [.resize(width: 300)],
-                priority: .low,
-                options: [.returnCacheDataDontLoad]
+                priority: .low
             )
             
             do {

@@ -55,8 +55,9 @@ export type ShortcutSpec = ShortcutVariant & { readonly browser?: ShortcutVarian
  *   a non-character key, or is a function key). The default.
  * - `always`: also plain keys, such as Escape to leave the field.
  * - `never`: never in a text field.
+ * - a function: as `always` in the fields it says yes to (`isEmptyField`), not in others.
  */
-export type WhileTyping = "auto" | "always" | "never"
+export type WhileTyping = "auto" | "always" | "never" | ((field: unknown) => boolean)
 
 export type CommandSource = "keyboard" | "menu" | "contextMenu" | "palette" | "api"
 
@@ -72,6 +73,8 @@ export type CommandSpec = {
   readonly title: string
   readonly category: CommandCategory
   readonly description?: string
+  /** Other words the command bar finds it by. */
+  readonly keywords?: readonly string[]
   /** Defaults to `global`. */
   readonly scope?: ScopeId
   readonly shortcuts?: ShortcutSpec

@@ -217,7 +217,7 @@ private enum KnownURLPreviewProvider: CaseIterable {
   case instagram
   case linkedIn
 
-  var displayName: String {
+  var displayName: String { // l10n-ignore: brand names
     switch self {
     case .loom: "Loom"
     case .youtube: "YouTube"

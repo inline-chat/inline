@@ -284,6 +284,8 @@ export class NativeUploadWorker {
     this.#timer = setInterval(() => {
       if (!this.#pollPromise && this.#backoff.due()) this.#requestPoll()
       this.#requestCleanup()
+      // Held parts of abandoned uploads go once idle, even when no new part arrives to sweep them.
+      this.#blockBuffer.sweep()
     }, this.#pollIntervalMs)
     this.#requestPoll()
     this.#requestCleanup()

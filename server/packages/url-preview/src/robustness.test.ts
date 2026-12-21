@@ -111,8 +111,80 @@ describe("preview safety and recovery", () => {
     expect(preview?.title).toBe("Fallback post")
     expect(diagnostics).toEqual([
       expect.objectContaining({ stage: "provider", provider: "x", outcome: "error", code: "timeout" }),
-      expect.objectContaining({ stage: "generic", outcome: "success" }),
+      expect.objectContaining({ stage: "provider", provider: "x", outcome: "success" }),
     ])
+  })
+
+  it("accepts mislabeled JPEGs only on Loom's thumbnail path and keeps the image size limit", async () => {
+    const url = "https://cdn.loom.com/sessions/thumbnails/123-00001.jpg"
+    const jpeg = Buffer.from(
+      "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/" +
+      "2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAAR" +
+      "CAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAA" +
+      "AAAAAAAAf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJXAIf/Z", "base64",
+    )
+    const binary = (data: Uint8Array | string) => new Response(data, { headers: { "content-type": "application/octet-stream" } })
+    const options = { lookup, fetchImpl: async () => binary(jpeg) }
+    expect((await fetchBinary(url, options))?.contentType).toBe("image/jpeg")
+    expect(await fetchBinary(url, { lookup, fetchImpl: async () => binary("<html>login</html>") })).toBeNull()
+    expect(await fetchBinary(url.replace("cdn.loom.com", "cdn.loom.com.example.org"), options)).toBeNull()
+    expect(await fetchBinary(url.replace("/sessions/thumbnails/", "/other/"), options)).toBeNull()
+    expect(await fetchBinary(url, { ...options, allowedContentTypes: ["image/png"] })).toBeNull()
+    await expect(fetchBinary(url, { ...options, maxBytes: 16 })).rejects.toMatchObject({ code: "response_too_large" })
+  })
+
+  it("releases both rejected YouTube responses before returning the fallback card", async () => {
+    let cancelled = 0
+    const preview = await fetchUrlPreview("https://youtu.be/abcDEF12345", {
+      lookup,
+      fetchImpl: async () => new Response(new ReadableStream({ cancel() { cancelled++ } }), { status: 503 }),
+    })
+    expect(preview?.title).toBe("YouTube video")
+    expect(cancelled).toBe(2)
+  })
+
+  it("still returns the YouTube player when the fallback HTML body times out", async () => {
+    let cancelled = false
+    const preview = await fetchUrlPreview("https://youtu.be/abcDEF12345", {
+      lookup,
+      timeoutMs: 20,
+      fetchImpl: async (url) => new URL(url).pathname === "/oembed"
+        ? Response.json({})
+        : new Response(new ReadableStream({ cancel() { cancelled = true } })),
+    })
+    expect(cancelled).toBe(true)
+    expect(preview?.media).toMatchObject({ kind: "embed", url: "https://www.youtube.com/embed/abcDEF12345" })
+  })
+
+  it("finds the YouTube owner below a large page header while honoring smaller caller limits", async () => {
+    const avatar = "https://yt3.ggpht.com/owner"
+    const html = `<meta property="og:image" content="https://i.ytimg.com/vi/abcDEF12345/maxresdefault.jpg">
+      <script>${" ".repeat(975_000)}
+      {"videoOwnerRenderer":{"thumbnail":{"thumbnails":[{"url":"${avatar}","width":88,"height":88}]}}}</script>`
+    const fetchImpl = async (input: string | URL) => new URL(input).pathname === "/oembed"
+      ? Response.json({ title: "Video title", thumbnail_url: "https://i.ytimg.com/vi/abcDEF12345/hqdefault.jpg" })
+      : new Response(html)
+    const url = "https://youtu.be/abcDEF12345"
+    const preview = await fetchUrlPreview(url, { lookup, fetchImpl })
+    expect(preview?.authorPhotoUrl).toBe(avatar)
+    expect(preview?.fallbackImageUrls).toEqual(["https://i.ytimg.com/vi/abcDEF12345/mqdefault.jpg"])
+    const limited = await fetchUrlPreview(url, { lookup, fetchImpl, maxHtmlBytes: 64 })
+    expect(limited?.authorPhotoUrl).toBeUndefined()
+    expect(limited?.imageUrl).toBe("https://i.ytimg.com/vi/abcDEF12345/mqdefault.jpg")
+  })
+
+  it("keeps an HTML Open Graph player distinct from a direct video stream", async () => {
+    const preview = await fetchUrlPreview("https://example.com/watch", {
+      lookup,
+      fetchImpl: async () => new Response(`<meta property="og:title" content="Talk">
+        <meta property="og:video" content="/player">
+        <meta property="og:video:type" content="text/html; charset=UTF-8">
+        <meta property="og:video:width" content="640">
+        <meta property="og:video:height" content="360">
+        <meta property="og:video:duration" content="99999999999">`),
+    })
+    expect(preview?.media).toMatchObject({ kind: "embed", url: "https://example.com/player", width: 640, height: 360 })
+    expect(preview?.duration).toBeUndefined()
   })
 
   it("accepts alternate X video payloads and skips unsafe or unsupported variants", async () => {

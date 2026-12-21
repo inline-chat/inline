@@ -28,7 +28,9 @@ impl Doc {
     /// Markdown, so headings, lists, code and links render.
     pub(crate) fn markdown(text: &str) -> Self {
         Self {
-            text: sanitize_visible_text(text).trim().to_owned(),
+            text: super::blocks::markdown::unlink_local_files(&sanitize_visible_text(text))
+                .trim()
+                .to_owned(),
             blocks: Vec::new(),
             markdown: true,
             entities: Vec::new(),

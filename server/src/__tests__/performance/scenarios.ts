@@ -13,6 +13,7 @@ import { getUpdatesState } from "@in/server/functions/updates.getUpdatesState"
 import { readMessages } from "@in/server/functions/messages.readMessages"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
+import { emitChatListOpenUpdates } from "@in/server/modules/subthreads"
 import { FractionalIndex } from "@in/server/modules/fractionalIndex"
 import { decryptMessage, encryptMessage } from "@in/server/modules/encryption/encryptMessage"
 import { desktopPushSuppressionTracker } from "@in/server/modules/notifications/desktopPushSuppression"
@@ -205,6 +206,28 @@ export async function prepareScenario(spec: ScenarioSpec): Promise<PreparedOpera
           const payload = UpdatesModel.decrypt(journal[i]!).payload
           assert.equal(payload.update.oneofKind, "userMarkAsUnread")
           assert.equal(result[inputs.findIndex((input) => input.userId === user.id)]!.date.getTime(), journal[i]!.date.getTime())
+        }
+      })
+    }
+    case "chatOpen": {
+      // A sidebar open fanned out to every member of a public thread, with
+      // three unread messages each, as a mention or auto-follow does.
+      const s = await thread(spec.size, false)
+      await seedMessages(s.chat.id, s.sender.id, 3)
+      const [chat] = await db.select().from(S.chats).where(eq(S.chats.id, s.chat.id))
+      assert(chat)
+      const members = s.users.slice(1)
+      const dialogs = await db.select().from(S.dialogs).where(and(eq(S.dialogs.chatId, chat.id), inArray(S.dialogs.userId, members.map((user) => user.id))))
+      return checked(() => emitChatListOpenUpdates({ chat, dialogs }), async () => {
+        const journal = await db.select().from(S.updates).where(eq(S.updates.bucket, S.UpdateBucket.User)).orderBy(asc(S.updates.entityId))
+        assert.deepEqual(journal.map((row) => row.entityId), members.map((user) => user.id))
+        for (const row of journal) {
+          assert.equal(row.seq, 1)
+          const update = UpdatesModel.decrypt(row).payload.update
+          assert.equal(update.oneofKind, "userChatOpen")
+          if (update.oneofKind !== "userChatOpen") continue
+          assert.equal(update.userChatOpen.chat?.id, BigInt(chat.id))
+          assert.equal(update.userChatOpen.dialog?.unreadCount, 3)
         }
       })
     }

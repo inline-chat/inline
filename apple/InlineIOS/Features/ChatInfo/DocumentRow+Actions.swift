@@ -54,8 +54,8 @@ extension DocumentRow {
             documentState = .needsDownload
             if !FileDownloader.isCancellation(error) {
               ToastManager.shared.showToast(
-                "File download failed",
-                description: "Please try again.",
+                String(localized: "File download failed"),
+                description: String(localized: "Please try again."),
                 type: .error,
                 systemImage: "exclamationmark.triangle.fill"
               )

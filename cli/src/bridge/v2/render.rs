@@ -40,6 +40,9 @@ pub(crate) enum Vocabulary {
     Claude,
     OpenCode,
     Amp,
+    Antigravity,
+    Pi,
+    Grok,
 }
 
 impl Vocabulary {
@@ -50,6 +53,9 @@ impl Vocabulary {
             Self::Claude => "Claude Code",
             Self::OpenCode => "OpenCode",
             Self::Amp => "Amp",
+            Self::Antigravity => "Antigravity",
+            Self::Pi => "Pi",
+            Self::Grok => "Grok Build",
         }
     }
 }
@@ -1428,7 +1434,12 @@ impl Renderer {
         let failed = run.iter().filter(|row| explore_failed(row)).count();
         let folder = self.folder.as_deref();
         let (title, lines) = match self.vocabulary {
-            Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp => (
+            Vocabulary::Codex
+            | Vocabulary::OpenCode
+            | Vocabulary::Amp
+            | Vocabulary::Antigravity
+            | Vocabulary::Pi
+            | Vocabulary::Grok => (
                 if running { "Exploring" } else { "Explored" }.to_owned(),
                 codex_explore_lines(run, folder),
             ),
@@ -1644,7 +1655,12 @@ fn group_title(vocabulary: Vocabulary, rows: &[&Row], running: bool) -> String {
     }
     let parts = match vocabulary {
         Vocabulary::Claude => tally.claude(running),
-        Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp => tally.codex(running),
+        Vocabulary::Codex
+        | Vocabulary::OpenCode
+        | Vocabulary::Amp
+        | Vocabulary::Antigravity
+        | Vocabulary::Pi
+        | Vocabulary::Grok => tally.codex(running),
     };
     let line = parts.join(", ");
     let mut title = line
@@ -2288,12 +2304,26 @@ fn row_title(
                     .iter()
                     .all(|action| !matches!(action, CommandAction::Unknown { .. }));
             match vocabulary {
-                Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp if exploring => (
-                    "Explored".to_owned(),
-                    Some(explore_meta(actions)),
-                    ActivityKind::Explore,
-                ),
-                Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp => (
+                Vocabulary::Codex
+                | Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
+                    if exploring =>
+                {
+                    (
+                        "Explored".to_owned(),
+                        Some(explore_meta(actions)),
+                        ActivityKind::Explore,
+                    )
+                }
+                Vocabulary::Codex
+                | Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok => (
                     format!("Ran {}", command_title(&scrub(command))),
                     meta,
                     ActivityKind::Command,
@@ -2310,14 +2340,32 @@ fn row_title(
                 [only] => {
                     let verb = match (vocabulary, &only.change) {
                         (
-                            Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp,
+                            Vocabulary::Codex
+                            | Vocabulary::OpenCode
+                            | Vocabulary::Amp
+                            | Vocabulary::Antigravity
+                            | Vocabulary::Pi
+                            | Vocabulary::Grok,
                             FileChangeKind::Add,
                         ) => "Added",
                         (
-                            Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp,
+                            Vocabulary::Codex
+                            | Vocabulary::OpenCode
+                            | Vocabulary::Amp
+                            | Vocabulary::Antigravity
+                            | Vocabulary::Pi
+                            | Vocabulary::Grok,
                             FileChangeKind::Delete,
                         ) => "Deleted",
-                        (Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp, _) => "Edited",
+                        (
+                            Vocabulary::Codex
+                            | Vocabulary::OpenCode
+                            | Vocabulary::Amp
+                            | Vocabulary::Antigravity
+                            | Vocabulary::Pi
+                            | Vocabulary::Grok,
+                            _,
+                        ) => "Edited",
                         (Vocabulary::Claude, FileChangeKind::Add) => "Write",
                         (Vocabulary::Claude, _) => "Edit",
                     };
@@ -2415,7 +2463,15 @@ fn row_title(
                 .find_map(|key| input.get(*key).and_then(Value::as_str))
                 .map(|argument| first_line(&scrub(&relative(argument, folder)), 60));
             let title = match (vocabulary, server) {
-                (Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp, Some(server)) => {
+                (
+                    Vocabulary::Codex
+                    | Vocabulary::OpenCode
+                    | Vocabulary::Amp
+                    | Vocabulary::Antigravity
+                    | Vocabulary::Pi
+                    | Vocabulary::Grok,
+                    Some(server),
+                ) => {
                     format!("Called {server}.{name}")
                 }
                 _ => match argument {
@@ -2432,7 +2488,12 @@ fn row_title(
         ),
         ItemBody::Plan { .. } => (
             match vocabulary {
-                Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp => "Updated Plan",
+                Vocabulary::Codex
+                | Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok => "Updated Plan",
                 Vocabulary::Claude => "Update Todos",
             }
             .to_owned(),
@@ -2442,7 +2503,12 @@ fn row_title(
         ItemBody::Review { .. } => ("Reviewed".to_owned(), None, ActivityKind::Unspecified),
         ItemBody::Child { action, prompt, .. } => {
             let label = match vocabulary {
-                Vocabulary::Codex | Vocabulary::OpenCode | Vocabulary::Amp => "Sub-agent",
+                Vocabulary::Codex
+                | Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok => "Sub-agent",
                 Vocabulary::Claude => "Task",
             };
             let title = match prompt {

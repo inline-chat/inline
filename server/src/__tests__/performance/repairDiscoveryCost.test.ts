@@ -42,6 +42,9 @@ afterAll(teardownTestDatabase)
 
 for (const size of [1, 10, 100, 1000]) {
   for (const dirty of [false, true]) {
+    // The 1000-user case runs four full sweeps, including the deliberately
+    // unbatched baseline. A timeout leaves that sweep running on the shared
+    // client, so later tests in this file fail on its stray commands.
     test(`dated repair discovery: ${size} users, ${dirty ? "changed shared chat" : "idle"}`, async () => {
       const before = await captureUpdateDiscoveryWatermark()
       const checkpoint = BigInt(Math.floor(before.getTime() / 1000) - 1)
@@ -95,7 +98,7 @@ for (const size of [1, 10, 100, 1000]) {
         batched: { commands: batched.sql.commands, sweepMs: batched.settledMs },
         prefiltered: { commands: prefiltered.sql.commands, sweepMs: prefiltered.settledMs },
       }))
-    }, 30_000)
+    }, size >= 1000 ? 120_000 : 30_000)
   }
 }
 

@@ -959,6 +959,37 @@ final class RealtimeSendTests {
     withExtendedLifetime(realtime) {}
   }
 
+  @Test("a replay-safe transaction runs again when the carrier loses its outcome", arguments: [1, 5])
+  func testCarrierCommitUnknownReplaysReplaySafeWork(lostReplies: Int) async throws {
+    await UnknownOutcomeRecorder.shared.reset()
+    let auth = Auth.mocked(authenticated: true)
+    let transport = CarrierCommitUnknownTransport(lostReplies: lostReplies)
+    let realtime = RealtimeV2(
+      transport: transport,
+      auth: auth.handle,
+      applyUpdates: SendTestApplyUpdates(),
+      syncStorage: SendTestSyncStorage()
+    )
+    #expect(await waitForCondition(timeout: .seconds(2)) {
+      await MainActor.run { realtime.stateObject.connectionState == .connected || realtime.stateObject.connectionState == .updating }
+    })
+
+    var transaction = UnknownOutcomeTransaction(id: UUID())
+    transaction.reconnectReplayPolicy = .replaySafe
+    if lostReplies == 1 {
+      _ = try await realtime.send(transaction)
+      #expect(await transport.calls == 2)
+      #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 0)
+    } else {
+      // Bounded: it settles as unknown instead of replaying forever.
+      await #expect(throws: TransactionError.self) { _ = try await realtime.send(transaction) }
+      #expect(await transport.calls == 3)
+      #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 1)
+    }
+    #expect(await UnknownOutcomeRecorder.shared.failedCount == 0)
+    withExtendedLifetime(realtime) {}
+  }
+
   @Test("queued transactions created while disconnected run after reconnect")
   func testQueuedTransactionsCreatedWhileDisconnectedRunAfterReconnect() async throws {
     let auth = Auth.mocked(authenticated: true)
@@ -2148,6 +2179,7 @@ private struct UnknownOutcomeTransaction: Transaction, Codable {
 
   var method: InlineProtocol.Method = carrierCommitUnknownMethod
   var type: TransactionKindType = .mutation()
+  var reconnectReplayPolicy: TransactionReconnectPolicy?
   var context: Context
 
   init(id: UUID) {
@@ -2172,6 +2204,12 @@ private actor CarrierCommitUnknownTransport: Transport {
 
   private let channel = AsyncChannel<TransportEvent>()
   private var started = false
+  private let lostReplies: Int
+  private(set) var calls = 0
+
+  init(lostReplies: Int = .max) {
+    self.lostReplies = lostReplies
+  }
 
   func start() async {
     guard !started else { return }
@@ -2194,7 +2232,17 @@ private actor CarrierCommitUnknownTransport: Transport {
       open.body = .connectionOpen(.init())
       await channel.send(.message(open))
     case let .rpcCall(call) where call.method == carrierCommitUnknownMethod:
-      await channel.send(.rpcCommitOutcomeUnknown(msgId: message.id))
+      calls += 1
+      guard calls > lostReplies else {
+        await channel.send(.rpcCommitOutcomeUnknown(msgId: message.id))
+        return
+      }
+      var result = InlineProtocol.RpcResult()
+      result.reqMsgID = message.id
+      var response = ServerProtocolMessage()
+      response.id = message.id
+      response.body = .rpcResult(result)
+      await channel.send(.message(response))
     default:
       break
     }

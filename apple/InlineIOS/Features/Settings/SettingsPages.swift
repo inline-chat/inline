@@ -30,7 +30,7 @@ struct GeneralSettingsView: View {
   var body: some View {
     List {
       Section {
-        SettingsItem(icon: "safari.fill", iconColor: .indigo, title: "Open Links In App") {
+        SettingsItem(icon: "safari.fill", iconColor: .indigo, title: String(localized: "Open Links In App")) {
           Toggle("Open Links In App", isOn: $openLinksInApp)
             .labelsHidden()
         }
@@ -59,11 +59,11 @@ struct GeneralSettingsView: View {
       }
 
       Section {
-        SettingsItem(icon: "arrow.triangle.2.circlepath", iconColor: .blue, title: "Sync Message Gestures") {
+        SettingsItem(icon: "arrow.triangle.2.circlepath", iconColor: .blue, title: String(localized: "Sync Message Gestures")) {
           Toggle("Sync Message Gestures", isOn: $gestureSettings.syncEnabled)
             .labelsHidden()
         }
-        SettingsItem(icon: "hand.tap", iconColor: .blue, title: "Double Tap") {
+        SettingsItem(icon: "hand.tap", iconColor: .blue, title: String(localized: "Double Tap")) {
           Picker("Double Tap", selection: $gestureSettings.doubleTapAction) {
             ForEach(MessageGestureAction.allCases) { action in
               Text(action.title).tag(action)
@@ -72,7 +72,7 @@ struct GeneralSettingsView: View {
           .labelsHidden()
           .pickerStyle(.menu)
         }
-        SettingsItem(icon: "hand.point.up.left", iconColor: .orange, title: "Hold") {
+        SettingsItem(icon: "hand.point.up.left", iconColor: .orange, title: String(localized: "Hold")) {
           Picker("Hold", selection: $gestureSettings.holdAction) {
             ForEach(MessageGestureAction.allCases.filter { $0 != .none }) { action in
               Text(action.title).tag(action)
@@ -81,7 +81,7 @@ struct GeneralSettingsView: View {
           .labelsHidden()
           .pickerStyle(.menu)
         }
-        SettingsItem(icon: "arrow.left.arrow.right", iconColor: .green, title: "Swipe to Reply") {
+        SettingsItem(icon: "arrow.left.arrow.right", iconColor: .green, title: String(localized: "Swipe to Reply")) {
           Picker("Swipe to Reply", selection: $gestureSettings.swipeToReplyDirection) {
             ForEach(MessageSwipeToReplyDirection.allCases) { direction in
               Text(direction.title).tag(direction)
@@ -99,24 +99,16 @@ struct GeneralSettingsView: View {
       GridSettingsSection()
 
       Section("Language & Translation") {
-        Button {
-          TranslationAlertDismiss.shared.resetAllDismissStates()
-          ToastManager.shared.showToast(
-            "Translation alerts reset",
-            type: .success,
-            systemImage: "checkmark.circle.fill"
-          )
-        } label: {
-          SettingsItem(
-            icon: "bell.badge.slash.fill",
-            iconColor: .orange,
-            title: "Reset Translation Alerts"
-          )
-        }
+        SettingsNavigationRow(
+          title: "Translation",
+          systemImage: "translate",
+          color: .blue,
+          destination: TranslationSettingsView()
+        )
       }
 
       Section {
-        SettingsItem(icon: "hammer.fill", iconColor: .gray, title: "Developer Mode") {
+        SettingsItem(icon: "hammer.fill", iconColor: .gray, title: String(localized: "Developer Mode")) {
           Toggle("Developer Mode", isOn: $developerMode)
             .labelsHidden()
         }
@@ -145,12 +137,12 @@ struct AppearanceSettingsView: View {
         NavigationLink {
           ThemeSelectionView()
         } label: {
-          SettingsItem(icon: "paintpalette.fill", iconColor: .blue, title: "Theme")
+          SettingsItem(icon: "paintpalette.fill", iconColor: .blue, title: String(localized: "Theme"))
         }
       }
 
       Section("Chat List") {
-        SettingsItem(icon: "circle.inset.filled", iconColor: .gray, title: "Unread Badges") {
+        SettingsItem(icon: "circle.inset.filled", iconColor: .gray, title: String(localized: "Unread Badges")) {
           Picker("Unread Badges", selection: $unreadBadgeStyleRawValue) {
             ForEach(ExperimentalHomeUnreadBadgeStyle.allCases) { style in
               Label(style.title, systemImage: style.systemImage)
@@ -167,7 +159,7 @@ struct AppearanceSettingsView: View {
       }
 
       Section("Emoji") {
-        SettingsItem(icon: "hand.raised.fill", iconColor: .orange, title: "Preferred Skin Tone") {
+        SettingsItem(icon: "hand.raised.fill", iconColor: .orange, title: String(localized: "Preferred Skin Tone")) {
           Picker("Preferred Skin Tone", selection: $preferredEmojiSkinToneRawValue) {
             ForEach(EmojiSkinTone.allCases) { tone in
               Text(tone.settingsLabel)
@@ -195,7 +187,7 @@ private struct ChatToolbarBackgroundModeSection: View {
       SettingsItem(
         icon: "rectangle.topthird.inset.filled",
         iconColor: .blue,
-        title: "Toolbar Background"
+        title: String(localized: "Toolbar Background")
       ) {
         Picker("Toolbar Background", selection: $mode) {
           Text("Soft")
@@ -234,8 +226,17 @@ struct NotificationsSettingsView: View {
         .labelsHidden()
       }
 
+      Section {
+        SettingsItem(icon: "face.smiling.inverse", iconColor: .orange, title: String(localized: "Reactions")) {
+          Toggle("Reactions", isOn: $notificationSettings.reactions)
+            .labelsHidden()
+        }
+      } footer: {
+        Text("Notify when someone reacts to your message.")
+      }
+
       Section("Sound") {
-        SettingsItem(icon: "speaker.slash.fill", iconColor: .red, title: "Disable Sounds") {
+        SettingsItem(icon: "speaker.slash.fill", iconColor: .red, title: String(localized: "Disable Sounds")) {
           Toggle("Disable Sounds", isOn: $notificationSettings.silent)
             .labelsHidden()
         }
@@ -244,6 +245,9 @@ struct NotificationsSettingsView: View {
     .listStyle(.insetGrouped)
     .navigationTitle("Notifications")
     .navigationBarTitleDisplayMode(.inline)
+    .task {
+      await INUserSettings.current.refresh(reason: .settingsPresentation)
+    }
   }
 
   private var notificationMode: Binding<NotificationMode> {
@@ -268,7 +272,7 @@ struct PrivacySettingsView: View {
         SettingsItem(
           icon: "globe",
           iconColor: .blue,
-          title: "Appear in Global Search"
+          title: String(localized: "Appear in Global Search")
         ) {
           Toggle("Appear in Global Search", isOn: $privacy.appearInGlobalSearch)
             .labelsHidden()
@@ -284,7 +288,7 @@ struct PrivacySettingsView: View {
           SettingsItem(
             icon: "clock.fill",
             iconColor: .orange,
-            title: "Time Zone"
+            title: String(localized: "Time Zone")
           ) {
             Text(privacy.effectiveTimeZoneRule.summary)
               .foregroundStyle(.secondary)
@@ -297,7 +301,7 @@ struct PrivacySettingsView: View {
           SettingsItem(
             icon: "moon.fill",
             iconColor: .indigo,
-            title: "Focus Status"
+            title: String(localized: "Focus Status")
           ) {
             Text(privacy.effectiveFocusStatusRule.summary)
               .foregroundStyle(.secondary)
@@ -311,7 +315,7 @@ struct PrivacySettingsView: View {
         SettingsItem(
           icon: "waveform",
           iconColor: .purple,
-          title: "Transcribe Voice Messages"
+          title: String(localized: "Transcribe Voice Messages")
         ) {
           Toggle("Transcribe Voice Messages", isOn: $privacy.transcribeVoiceMessages)
             .labelsHidden()
@@ -333,23 +337,35 @@ enum PrivacyRuleKind {
 
   var title: String {
     switch self {
-      case .timeZone: "Time Zone"
-      case .focusStatus: "Focus Status"
+      case .timeZone: String(localized: "Time Zone")
+      case .focusStatus: String(localized: "Focus Status")
     }
   }
 
   var pickerTitle: String {
     switch self {
-      case .timeZone: "Who Can See My Local Time"
-      case .focusStatus: "Who Can See My Focus Status"
+      case .timeZone: String(localized: "Who Can See My Local Time")
+      case .focusStatus: String(localized: "Who Can See My Focus Status")
     }
   }
 
-  /// What the rule protects, finishing "won’t see …" and "can see …".
-  var subject: String {
-    switch self {
-      case .timeZone: "your local time"
-      case .focusStatus: "when your notifications are silenced"
+  /// Footer under the exceptions row. Whole sentences per kind, so translations don't splice phrases.
+  func exceptionsHint(audienceIsEveryone: Bool) -> String {
+    switch (self, audienceIsEveryone) {
+      case (.timeZone, true): String(localized: "Add people who shouldn’t see your local time.")
+      case (.timeZone, false): String(localized: "Add people who can see your local time.")
+      case (.focusStatus, true): String(localized: "Add people who shouldn’t see when your notifications are silenced.")
+      case (.focusStatus, false): String(localized: "Add people who can see when your notifications are silenced.")
+    }
+  }
+
+  /// Footer in the exceptions editor.
+  func exceptionsEditorFooter(audienceIsEveryone: Bool) -> String {
+    switch (self, audienceIsEveryone) {
+      case (.timeZone, true): String(localized: "These people won’t see your local time.")
+      case (.timeZone, false): String(localized: "Only these people will see your local time.")
+      case (.focusStatus, true): String(localized: "These people won’t see when your notifications are silenced.")
+      case (.focusStatus, false): String(localized: "Only these people will see when your notifications are silenced.")
     }
   }
 }
@@ -403,9 +419,7 @@ struct PrivacyRuleSettingsView: View {
       } header: {
         Text("Exceptions")
       } footer: {
-        Text(rule.audience == .everyone
-          ? "Add people who shouldn’t see \(kind.subject)."
-          : "Add people who can see \(kind.subject).")
+        Text(kind.exceptionsHint(audienceIsEveryone: rule.audience == .everyone))
       }
 
       if kind == .focusStatus, privacy.sharesFocusStatus {
@@ -418,9 +432,7 @@ struct PrivacyRuleSettingsView: View {
     .sheet(isPresented: $isEditingExceptions) {
       PrivacyPeopleEditor(
         title: rule.exceptionsTitle,
-        footer: rule.audience == .everyone
-          ? "These people won’t see \(kind.subject)."
-          : "Only these people will see \(kind.subject).",
+        footer: kind.exceptionsEditorFooter(audienceIsEveryone: rule.audience == .everyone),
         selectedIDs: rule.exceptions
       ) { ids in
         var updated = currentRule
@@ -512,7 +524,7 @@ struct PrivacyRuleSettingsView: View {
 
   private func exceptionsCount(_ rule: PrivacyRuleValue) -> String {
     let count = rule.exceptions.count
-    return count == 0 ? "Add" : (count == 1 ? "1 person" : "\(count) people")
+    return count == 0 ? String(localized: "Add") : String(localized: "\(count) people")
   }
 }
 
@@ -543,7 +555,7 @@ struct ClearCacheSettingsSection: View {
       Button {
         showClearCacheAlert = true
       } label: {
-        SettingsItem(icon: "eraser.fill", iconColor: .indigo, title: "Clear Cache") {
+        SettingsItem(icon: "eraser.fill", iconColor: .indigo, title: String(localized: "Clear Cache")) {
           if isClearing {
             ProgressView()
           }
@@ -560,7 +572,7 @@ struct ClearCacheSettingsSection: View {
     .alert("Error Clearing Cache", isPresented: $showClearCacheError) {
       Button("OK", role: .cancel) {}
     } message: {
-      Text(clearCacheError?.localizedDescription ?? "An unknown error occurred")
+      Text(clearCacheError?.localizedDescription ?? String(localized: "An unknown error occurred"))
     }
   }
 
@@ -572,8 +584,8 @@ struct ClearCacheSettingsSection: View {
         await ImagePrefetcher.shared.clearCache()
         isClearing = false
         ToastManager.shared.showToast(
-          "Downloads cleared",
-          description: "Chats and messages were not removed.",
+          String(localized: "Downloads cleared"),
+          description: String(localized: "Chats and messages were not removed."),
           type: .success,
           systemImage: "checkmark.circle.fill"
         )

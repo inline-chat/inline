@@ -38,7 +38,7 @@ final class FilesWindowController: NSWindowController, NSWindowDelegate {
       backing: .buffered, defer: false
     )
     super.init(window: window)
-    window.title = "Files"
+    window.title = String(localized: "Files")
     window.minSize = NSSize(width: 600, height: 350)
     window.isReleasedWhenClosed = false
     window.tabbingMode = .disallowed

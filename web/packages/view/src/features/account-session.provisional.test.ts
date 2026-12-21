@@ -113,10 +113,10 @@ describe("AccountSession from a boot snapshot", () => {
     expect(lease.model.rowKeys.peek()).toEqual(view.rowKeys)
     expect(lease.model.window.peek().ready).toBe(true)
     expect(lease.model.header.peek()).toEqual(view.header)
-    // The composer waits for the core's draft (the restored one may be older);
-    // the sidebar shows the restored one meanwhile.
+    // The composer starts from the restored draft, and knows it is not the core's answer.
     expect(view.draft?.text).toBe("half a thought")
-    expect(lease.model.draft.peek()).toBeUndefined()
+    expect(lease.model.draft.peek()).toEqual(view.draft)
+    expect(lease.model.draftKnown.peek()).toBe(false)
     expect(next.sidebar.item(view.items[0]!).peek()?.preview).toEqual({ kind: "draft", text: "half a thought" })
     expect(next.me.peek()).toEqual(view.me)
     // One subscription per query: the models took the restored ones over.

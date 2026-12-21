@@ -21,7 +21,10 @@ use crate::realtime::{self, RealtimePolicy, Signal};
 use crate::types::{Attachment, Decision, Elicitation, Message, TaskSummary};
 
 const PAGE: u32 = 32;
-const OVERLAP: usize = 33;
+/// Recent message ids kept to resume from, oldest first. A poll reads after
+/// the oldest, so it rechecks the other `OVERLAP - 1` for late changes; that
+/// stays under a page, and an idle poll is one request.
+pub const OVERLAP: usize = PAGE as usize;
 const MAX_PAGES_PER_POLL: usize = 20;
 const CHECKPOINT_VERSION: u32 = 1;
 const TASK_HISTORY_LIMIT: usize = 50;
@@ -129,7 +132,14 @@ struct TaskTrack {
     due: Instant,
     interval: Duration,
     failures: u32,
+    /// When the task last changed. One unchanged for long (waiting for
+    /// input for days) is checked rarely instead of every 30 seconds.
+    changed_at: Instant,
 }
+
+/// Unchanged this long, a task is checked every `TASK_IDLE_INTERVAL`.
+const TASK_IDLE_AFTER: Duration = Duration::from_secs(60 * 60);
+const TASK_IDLE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// ChatGPT Dots connector.
 pub struct DotsConnector {
@@ -277,16 +287,30 @@ impl DotsConnector {
         let mut signals_open = self.settings.realtime;
         let mut failures = 0u32;
         loop {
+            let mut retry_after = None;
             match self.poll(&room, &events, &mut tasks).await {
                 Ok(()) => {
                     if failures > 0 {
+                        log::info!(target: "inline::bridge::dots", "poll works again after {failures} failed");
                         emit(&events, ConnectorEvent::Health(ConnectorHealth::Ready)).await?;
                     }
                     failures = 0;
                 }
                 Err(error) if error.is_transient() && failures < 8 => {
                     failures += 1;
-                    log::warn!(target: "inline::bridge::dots", "poll failed: {error}");
+                    if let DotsError::RateLimited {
+                        retry_after: Some(wait),
+                        ..
+                    } = &error
+                    {
+                        retry_after = Some(*wait);
+                    }
+                    // One warning per outage; the repeats only at debug.
+                    if failures == 1 {
+                        log::warn!(target: "inline::bridge::dots", "poll failed: {error}");
+                    } else {
+                        log::debug!(target: "inline::bridge::dots", "poll failed again ({failures}): {error}");
+                    }
                     emit(
                         &events,
                         ConnectorEvent::Health(ConnectorHealth::Degraded(error.to_string())),
@@ -305,7 +329,12 @@ impl DotsConnector {
             }
 
             let interval = if failures > 0 {
-                Duration::from_secs(3u64 << failures.min(4))
+                // Honour ChatGPT's own Retry-After when it is longer.
+                Duration::from_secs(3u64 << failures.min(4)).max(
+                    retry_after
+                        .unwrap_or_default()
+                        .min(Duration::from_secs(600)),
+                )
             } else if subscribed {
                 self.settings.poll_with_socket
             } else {
@@ -326,16 +355,30 @@ impl DotsConnector {
                     }
                     Some(Signal::Wake) => {}
                     Some(Signal::MessageChanged { message_id, task_id }) => {
-                        if let Some(mut item) = self.client.message(&room.room_id, &message_id).await
-                            .map_err(|error| map_error(error, false))?
-                        {
+                        // A blip here is covered by the next poll; only a
+                        // lasting failure (left to the poll) restarts.
+                        let fetched = match self.client.message(&room.room_id, &message_id).await {
+                            Ok(fetched) => fetched,
+                            // Deleted before we read it: nothing to relay.
+                            Err(crate::DotsError::Http { status: 404, .. }) => None,
+                            Err(error) if error.is_transient() => {
+                                log::warn!(target: "inline::bridge::dots", "changed message fetch failed: {error}");
+                                None
+                            }
+                            Err(error) => return Err(map_error(error, false)),
+                        };
+                        if let Some(mut item) = fetched {
                             let associated = task_id.is_some();
                             if let Some(task_id) = task_id { item.task_id = Some(task_id); }
                             let mut state = self.sync.lock().await.clone();
                             if eligible(&item, &state) {
-                                self.emit_message(&item, &room, &events, &mut tasks, &mut state, associated).await
-                                    .map_err(|error| map_error(error, false))?;
-                                *self.sync.lock().await = state;
+                                match self.emit_message(&item, &room, &events, &mut tasks, &mut state, associated).await {
+                                    Ok(()) => *self.sync.lock().await = state,
+                                    Err(error) if error.is_transient() => {
+                                        log::warn!(target: "inline::bridge::dots", "changed message relay failed: {error}");
+                                    }
+                                    Err(error) => return Err(map_error(error, false)),
+                                }
                             }
                         }
                     }
@@ -351,7 +394,14 @@ impl DotsConnector {
                         }
                     }
                     Some(Signal::RoomChanged) => {
-                        let fresh = self.discover().await.map_err(|error| map_error(error, false))?;
+                        let fresh = match self.discover().await {
+                            Ok(fresh) => fresh,
+                            Err(error) if error.is_transient() => {
+                                log::warn!(target: "inline::bridge::dots", "room refresh failed: {error}");
+                                continue;
+                            }
+                            Err(error) => return Err(map_error(error, false)),
+                        };
                         if fresh.room_id != room.room_id || fresh.dot_member != room.dot_member {
                             return Err(ConnectorError::new(
                                 FailureKind::Transient,
@@ -533,7 +583,8 @@ impl DotsConnector {
                             Ok(entries) => entries,
                             Err(error) => {
                                 log::warn!(target: "inline::bridge::dots", "task transcript unavailable: {error}");
-                                track.due = now + Duration::from_secs(30);
+                                track.failures += 1;
+                                track.due = now + Duration::from_secs(30 << track.failures.min(4));
                                 continue;
                             }
                         };
@@ -546,10 +597,18 @@ impl DotsConnector {
                     if saved.terminal {
                         tasks.remove(&id);
                     } else {
+                        if changed {
+                            track.changed_at = now;
+                        }
+                        let longest = if now.duration_since(track.changed_at) >= TASK_IDLE_AFTER {
+                            TASK_IDLE_INTERVAL
+                        } else {
+                            Duration::from_secs(30)
+                        };
                         track.interval = if changed {
                             Duration::from_secs(3)
                         } else {
-                            (track.interval * 2).min(Duration::from_secs(30))
+                            (track.interval * 2).min(longest)
                         };
                         track.due = now + track.interval;
                         track.last = Some(summary);
@@ -592,6 +651,7 @@ impl TaskTrack {
             due: Instant::now(),
             interval: Duration::from_secs(3),
             failures: 0,
+            changed_at: Instant::now(),
         }
     }
 }
@@ -921,6 +981,7 @@ pub fn convert(message: &Message, room: &DotRoom) -> Option<RemoteMessage> {
         confirmation,
         options,
         revision,
+        turn: None,
     })
 }
 
@@ -1031,7 +1092,9 @@ pub fn map_error(error: DotsError, sending: bool) -> ConnectorError {
     if matches!(error, DotsError::Unavailable) || is_bare_not_found(&error) {
         return ConnectorError::new(FailureKind::Unavailable, DotsError::Unavailable.to_string());
     }
-    let kind = if error.needs_login() || matches!(error, DotsError::NoPrimaryDot) {
+    let codex_missing =
+        matches!(&error, DotsError::Codex(m) if m == crate::auth::CODEX_START_FAILED);
+    let kind = if error.needs_login() || codex_missing || matches!(error, DotsError::NoPrimaryDot) {
         FailureKind::NeedsLogin
     } else {
         match &error {
@@ -1061,6 +1124,9 @@ impl Connector for DotsConnector {
             send_files: true,
             max_file_bytes: MAX_FILE_BYTES,
             edits: false,
+            turns: false,
+            reply_threads: true,
+            interrupt: false,
         }
     }
 
@@ -1676,6 +1742,6 @@ mod tests {
         }
         state.remember("m39");
         assert_eq!(state.recent.len(), OVERLAP);
-        assert_eq!(state.resume_after().as_deref(), Some("m7"));
+        assert_eq!(state.resume_after().as_deref(), Some("m8"));
     }
 }

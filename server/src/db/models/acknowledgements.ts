@@ -1,3 +1,4 @@
+import { preparedShape } from "@in/server/db/preparedQueries"
 import type { ChatAcknowledgement } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { acknowledgements } from "@in/server/db/schema"
@@ -14,7 +15,7 @@ export async function getChatAcknowledgements(
   const result = new Map<number, ChatAcknowledgement[]>()
   if (chatIds.length === 0) return result
   const query = options?.tx ?? db
-  const rows = await query.select({
+  const select = query.select({
     chatId: acknowledgements.chatId,
     userId: acknowledgements.userId,
     maxId: acknowledgements.maxId,
@@ -23,6 +24,9 @@ export async function getChatAcknowledgements(
   }).from(acknowledgements)
     .where(inArray(acknowledgements.chatId, chatIds))
     .orderBy(asc(acknowledgements.chatId), asc(acknowledgements.userId))
+  // The single-chat read (every chat encode and open) is the hot shape; longer
+  // lists stay unnamed rather than adding one prepared statement per length.
+  const rows = await (chatIds.length === 1 ? preparedShape("acknowledgements.byChat", select) : select)
   if (rows.length === 0) return result
 
   // Tombstones need no avatar sidecar; active markers hydrate before first render.

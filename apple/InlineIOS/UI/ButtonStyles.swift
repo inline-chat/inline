@@ -32,28 +32,6 @@ struct SimpleButtonStyle: ButtonStyle {
   }
 }
 
-struct OnboardingAccentButtonStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .foregroundStyle(.white)
-      .font(.onboardingIOSBody)
-      .frame(height: 52)
-      .frame(maxWidth: .infinity)
-      .background(Color.accentColor, in: Capsule())
-      .opacity(configuration.isPressed ? 0.8 : 1)
-      .scaleEffect(configuration.isPressed ? 0.9 : 1)
-      .animation(.easeInOut(duration: 0.2), value: configuration.isPressed)
-  }
-}
-
-struct NoOpacityButtonStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .scaleEffect(configuration.isPressed ? 0.95 : 1)
-      .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
-  }
-}
-
 // MARK: - Color Extensions
 
 extension Color {

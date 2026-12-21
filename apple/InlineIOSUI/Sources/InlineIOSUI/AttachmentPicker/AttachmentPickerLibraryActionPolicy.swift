@@ -26,24 +26,15 @@ private enum AttachmentPickerSelectedMediaLabel {
   }
 
   func text(for count: Int) -> String {
-    let singularText: String
-    let pluralText: String
+    // One key per noun so each language can phrase the whole button (and its plural forms).
     switch self {
     case .photo:
-      singularText = "photo"
-      pluralText = "photos"
+      String(localized: "Add \(count) photos")
     case .video:
-      singularText = "video"
-      pluralText = "videos"
+      String(localized: "Add \(count) videos")
     case .item:
-      singularText = "item"
-      pluralText = "items"
+      String(localized: "Add \(count) items")
     }
-
-    if count == 1 {
-      return "Add 1 \(singularText)"
-    }
-    return "Add \(count) \(pluralText)"
   }
 }
 

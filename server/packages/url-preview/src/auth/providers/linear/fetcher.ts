@@ -4,6 +4,7 @@ import {
 } from "../../../constants.js"
 import { cleanField } from "../../../text.js"
 import { fetchProviderJson, ProviderFetchError } from "../../safe-fetch.js"
+import { parseLinearUrl } from "./parse.js"
 import type { AuthenticatedPreviewResult, AuthPreviewOptions, PreviewCredential } from "../../types.js"
 import type { LinearParsedUrl } from "./types.js"
 
@@ -34,6 +35,10 @@ export async function fetchLinearPreview(
     const identifier = stringValue(record?.["identifier"])?.toUpperCase()
     const title = stringValue(record?.["title"])
     if (!record || identifier !== parsedUrl.meta.identifier || !title) return null
+
+    // Personal and space credentials may both resolve ENG-42 in different workspaces.
+    const returned = parseLinearUrl(stringValue(record["url"]) ?? "")
+    if (returned?.meta.workspace !== parsedUrl.meta.workspace || returned.meta.identifier !== identifier) return null
 
     const compactTitle = `${identifier} · ${title}`
     return {

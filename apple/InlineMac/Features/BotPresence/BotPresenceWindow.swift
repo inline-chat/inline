@@ -1,4 +1,5 @@
 import AppKit
+import InlineMacUI
 import InlineProtocol
 import SwiftUI
 
@@ -212,7 +213,7 @@ private final class BotPresencePanel: NSPanel {
 
     let windowPoint = convertPoint(fromScreen: mouse)
     let contentPoint = contentView.convert(windowPoint, from: nil)
-    let hit = contentView.hitTest(contentPoint)
+    let hit = contentView.hitTest(contentPoint, from: contentView)
     let shouldIgnore = hit?.hasBotPresenceHitTargetAncestor != true
       && !BotPresenceLayout.characterRect(in: contentView.bounds, flipped: contentView.isFlipped).contains(contentPoint)
     if ignoresMouseEvents != shouldIgnore {
@@ -257,7 +258,9 @@ private final class BotPresenceHostingView: NSHostingView<AnyView> {
       return hit
     }
 
-    guard BotPresenceLayout.characterRect(in: bounds, flipped: isFlipped).contains(point) else {
+    // `point` is in the window frame's coordinates, which run the other way up from this view's.
+    let localPoint = convert(point, from: superview)
+    guard BotPresenceLayout.characterRect(in: bounds, flipped: isFlipped).contains(localPoint) else {
       return nil
     }
 

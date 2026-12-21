@@ -139,8 +139,8 @@ private struct ReplyThreadPaneControls: View {
     let content = HStack(spacing: 2) {
       ReplyThreadPaneControlButton(
         systemImage: "arrow.up.left.and.arrow.down.right",
-        help: "Open as Chat",
-        accessibilityLabel: "Open Thread as Chat",
+        help: String(localized: "Open as Chat"),
+        accessibilityLabel: String(localized: "Open Thread as Chat"),
         action: onExpand
       )
 
@@ -192,8 +192,8 @@ private struct ReplyThreadPaneControls: View {
 
       ReplyThreadPaneControlButton(
         systemImage: "xmark",
-        help: "Close Thread",
-        accessibilityLabel: "Close Thread",
+        help: String(localized: "Close Thread"),
+        accessibilityLabel: String(localized: "Close Thread"),
         action: onClose
       )
     }

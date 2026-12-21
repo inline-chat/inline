@@ -149,8 +149,6 @@ class MessageListAppKit: NSViewController {
   private var toolbarDisplayModeObservation: NSKeyValueObservation?
 
   // Translation system
-  private let translationViewModel: TranslationViewModel
-  private var hasAnalyzedInitialMessages = false
   private var deferredTranslationTask: Task<Void, Never>?
   private var hasDeferredInitialTranslation = false
   private var lastVisibleReadCandidateID: Int64?
@@ -202,7 +200,6 @@ class MessageListAppKit: NSViewController {
         for: peerId,
         chatId: chat.id
       )
-    translationViewModel = TranslationViewModel(peerId: peerId)
 
     super.init(nibName: nil, bundle: nil)
 
@@ -286,20 +283,6 @@ class MessageListAppKit: NSViewController {
       // applyUpdate(.reload(animated: true))
       applyUpdate(.reload(animated: false))
     }.store(in: &cancellables)
-
-    AppSettings.shared.$translationUIEnabled
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] enabled in
-        guard let self else { return }
-        if !enabled {
-          // Stop any pending work and clear "already analyzed" flags so re-enabling works.
-          deferredTranslationTask?.cancel()
-          deferredTranslationTask = nil
-          hasAnalyzedInitialMessages = false
-          hasDeferredInitialTranslation = false
-        }
-      }
-      .store(in: &cancellables)
 
     AppSettings.shared.$toolbarStyle
       .receive(on: DispatchQueue.main)
@@ -1407,7 +1390,7 @@ class MessageListAppKit: NSViewController {
     guard let navigator = activityNavigator else { return }
     Task { @MainActor [weak self] in
       guard let messageId = await navigator.nextReactionMessageId(), let self, !self.isDisposed else { return }
-      self.scrollToMsgAndHighlight(ScrollToMessageRequest(messageId: messageId, reason: .mention))
+      self.scrollToMsgAndHighlight(ScrollToMessageRequest(messageId: messageId, reason: .reaction))
     }
   }
 
@@ -1782,7 +1765,7 @@ class MessageListAppKit: NSViewController {
   }
 
   private var bubbleGroupStartInset: CGFloat {
-    Theme.messageGroupSpacing + Theme.messageOuterVerticalPadding
+    Theme.messageGroupSpacing + Theme.messageBubbleOuterTopPadding
   }
 
   private func avatarGroupShowsName(for message: FullMessage) -> Bool {
@@ -2033,7 +2016,7 @@ class MessageListAppKit: NSViewController {
         return
       } catch {
         guard !Task.isCancelled, !isDisposed else { return }
-        ToastCenter.shared.showError("Could not load latest history")
+        ToastCenter.shared.showError(String(localized: "Could not load latest history"))
       }
     }
   }
@@ -2676,6 +2659,7 @@ class MessageListAppKit: NSViewController {
     let span = PerformanceTrace.begin("ScrollTick", category: .messages)
     defer { span.end() }
     noteClipOriginChange()
+    InlineVideoPlayback.shared.setNeedsUpdate()
     updateMessageViewColors()
     scheduleAvatarOverlaySync(force: false)
     // Live and programmatic scrolls clear hover when they start and resolve it once when they
@@ -3534,6 +3518,8 @@ class MessageListAppKit: NSViewController {
       if !didSyncAvatarOverlayForUpdate {
         scheduleAvatarOverlaySync()
       }
+      // Rows can move under a still viewport.
+      InlineVideoPlayback.shared.setNeedsUpdate()
       scheduleMediaWarmupForVisibleAndNearby(reason: "update_\(updateLabel)")
       scheduleMessageHoverRefresh()
       let durationMs = PerformanceTrace.elapsedMilliseconds(since: startedAt)
@@ -4134,7 +4120,11 @@ class MessageListAppKit: NSViewController {
       prewarmPhotoDisplay(
         photoInfo,
         cacheKey: nil,
-        targetSize: layout.photo?.size,
+        // As NewPhotoView loads it: fitted when a caption widened its frame.
+        targetSize: MessageSizeCalculator.mediaContentSize(
+          naturalSize: MessageSizeCalculator.naturalPhotoSize(fullMessage),
+          frameSize: layout.photo?.size
+        ),
         hasCaption: hasCaption,
         scale: scale
       )
@@ -4146,7 +4136,10 @@ class MessageListAppKit: NSViewController {
         prewarmPhotoDisplay(
           thumbnail,
           cacheKey: "video-thumb-\(videoId)",
-          targetSize: layout.video?.size,
+          targetSize: MessageSizeCalculator.mediaContentSize(
+            naturalSize: MessageSizeCalculator.naturalVideoSize(fullMessage),
+            frameSize: layout.video?.size
+          ),
           hasCaption: hasCaption,
           scale: scale
         )
@@ -4322,7 +4315,6 @@ class MessageListAppKit: NSViewController {
   // MARK: - Translation
 
   private func handleTranslationForUpdate(_ update: MessagesProgressiveViewModel.MessagesChangeSet) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     switch update {
       case .reload:
         // Trigger translation on all current messages
@@ -4347,19 +4339,22 @@ class MessageListAppKit: NSViewController {
   }
 
   private func scheduleTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) {
-    guard AppSettings.shared.translationUIEnabled else { return }
     let messages = messages.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
 
-    deferredTranslationTask?.cancel()
+    // Queued after the previous batch, never instead of it: a message arriving during the
+    // opening delay must not drop the messages the chat opened with.
+    let previous = deferredTranslationTask
     deferredTranslationTask = Task(priority: .userInitiated) { [weak self] in
+      // Cancelling the newest batch (chat closed, list torn down) cancels the whole queue.
+      await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
+      guard !Task.isCancelled else { return }
       guard let self else { return }
       await performTranslationWork(messages: messages, analyzeForDetection: analyzeForDetection)
     }
   }
 
   private func performTranslationWork(messages: [FullMessage], analyzeForDetection: Bool) async {
-    guard AppSettings.shared.translationUIEnabled else { return }
     // Avoid competing with initial layout/scroll. Translation work is safe to delay.
     if needsInitialScroll, !hasDeferredInitialTranslation {
       await MainActor.run {
@@ -4371,14 +4366,12 @@ class MessageListAppKit: NSViewController {
       }
     }
 
-    translationViewModel.messagesDisplayed(messages: messages)
+    TranslationCoordinator.shared.messagesDisplayed(peer: peerId, messages: messages)
 
-    guard analyzeForDetection, !hasAnalyzedInitialMessages else { return }
-
+    // New messages are assessed with the ones before them, so a chat that turns foreign while
+    // open gets its button without reopening.
+    guard analyzeForDetection else { return }
     await TranslationDetector.shared.analyzeMessages(peer: peerId, messages: messages)
-    await MainActor.run {
-      self.hasAnalyzedInitialMessages = true
-    }
   }
 
   private func delayForInitialScroll() async {
@@ -5017,7 +5010,8 @@ extension MessageListAppKit {
         request.messageId,
         shouldHighlight: true,
         quote: request.quote,
-        flashesRow: request.reason == .search
+        flashesRow: request.reason == .search,
+        sparksReaction: request.reason == .reaction
       )
       return
     }
@@ -5047,7 +5041,7 @@ extension MessageListAppKit {
           messageId: request.messageId,
           publish: false
         ) else {
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         rebuildRowItems()
@@ -5058,28 +5052,29 @@ extension MessageListAppKit {
         await Task.yield()
         guard !Task.isCancelled, !isDisposed else { return }
         guard let displayedMessageID = nearestDisplayedMessageID(to: request.messageId) else {
-          ToastCenter.shared.showError("Could not load that message")
+          ToastCenter.shared.showError(String(localized: "Could not load that message"))
           return
         }
         scrollToMessage(
           displayedMessageID,
           shouldHighlight: displayedMessageID == request.messageId,
           quote: request.quote,
-          flashesRow: request.reason == .search
+          flashesRow: request.reason == .search,
+          sparksReaction: request.reason == .reaction
         )
         // Landing on the newest row below the target is the ordinary latest
         // view, not a detour worth announcing.
         if displayedMessageID != request.messageId,
            !(displayedMessageID < request.messageId && displayedMessageID == messages.lazy.map(\.message.messageId).max())
         {
-          ToastCenter.shared.showInfo("Message unavailable. Showing nearby history.")
+          ToastCenter.shared.showInfo(String(localized: "Message unavailable. Showing nearby history."))
         }
       } catch is CancellationError {
         return
       } catch {
         guard let self, !Task.isCancelled, !isDisposed else { return }
         log.error("Failed to load history for message focus", error: error)
-        ToastCenter.shared.showError("Could not load that message")
+        ToastCenter.shared.showError(String(localized: "Could not load that message"))
       }
     }
   }
@@ -5102,7 +5097,8 @@ extension MessageListAppKit {
     _ msgId: Int64,
     shouldHighlight: Bool,
     quote: String? = nil,
-    flashesRow: Bool = false
+    flashesRow: Bool = false,
+    sparksReaction: Bool = false
   ) {
     let revision = targetScrollRevision
     guard let messageIndex = messages.firstIndex(where: { $0.message.messageId == msgId }) else {
@@ -5112,7 +5108,7 @@ extension MessageListAppKit {
     let stableId = messages[messageIndex].id
     guard let row = chatRows.rowIndex(forMessageStableId: stableId) else {
       log.error("Row not found for stable message id \(stableId)")
-      ToastCenter.shared.showError("Could not load that message")
+      ToastCenter.shared.showError(String(localized: "Could not load that message"))
       return
     }
 
@@ -5171,7 +5167,9 @@ extension MessageListAppKit {
           if shouldHighlight,
              let currentRow = chatRows.rowIndex(forMessageStableId: stableId)
           {
-            highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId)
+            highlightMessage(
+              at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId, sparksReaction: sparksReaction
+            )
           }
         }
       }
@@ -5190,13 +5188,17 @@ extension MessageListAppKit {
         if shouldHighlight,
            let currentRow = chatRows.rowIndex(forMessageStableId: stableId)
         {
-          highlightMessage(at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId)
+          highlightMessage(
+            at: currentRow, quote: quote, flashesRow: flashesRow, messageId: msgId, sparksReaction: sparksReaction
+          )
         }
       }
     }
   }
 
-  private func highlightMessage(at row: Int, quote: String? = nil, flashesRow: Bool = false, messageId: Int64? = nil) {
+  private func highlightMessage(
+    at row: Int, quote: String? = nil, flashesRow: Bool = false, messageId: Int64? = nil, sparksReaction: Bool = false
+  ) {
     // Verify row is still valid (tableView state may have changed during animation)
     guard row >= 0, row < tableView.numberOfRows else {
       log.trace("Cannot highlight message at row \(row) - tableView has \(tableView.numberOfRows) rows")
@@ -5225,6 +5227,7 @@ extension MessageListAppKit {
       return
     }
     cell.highlight(quote: quote, flashesRow: flashesRow, messageId: messageId)
+    if sparksReaction { cell.sparkNewestReaction() }
   }
 
   /// The part of the list not covered by the header and compose bar, in table coordinates.

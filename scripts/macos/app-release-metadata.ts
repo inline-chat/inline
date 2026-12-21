@@ -10,6 +10,7 @@ export type BuiltAppMetadata = {
   commit: string;
   feedUrl: string;
   minimumSystemVersion: string;
+  sparklePublicKey: string;
 };
 
 const comparableMetadataFields = [
@@ -18,6 +19,7 @@ const comparableMetadataFields = [
   "commit",
   "feedUrl",
   "minimumSystemVersion",
+  "sparklePublicKey",
 ] as const;
 
 type PlistReader = (plistPath: string, key: string) => string;
@@ -46,6 +48,7 @@ export function readBuiltAppMetadata(
     commit: readPlist(infoPlist, "InlineCommit").trim(),
     feedUrl: readPlist(infoPlist, "SUFeedURL").trim(),
     minimumSystemVersion: readPlist(infoPlist, "LSMinimumSystemVersion").trim(),
+    sparklePublicKey: readPlist(infoPlist, "SUPublicEDKey").trim(),
   };
   const required = [
     ["CFBundleVersion", metadata.buildNumber],
@@ -53,6 +56,7 @@ export function readBuiltAppMetadata(
     ["InlineCommit", metadata.commit],
     ["SUFeedURL", metadata.feedUrl],
     ["LSMinimumSystemVersion", metadata.minimumSystemVersion],
+    ["SUPublicEDKey", metadata.sparklePublicKey],
   ];
   const missing = required.flatMap(([key, value]) => value ? [] : [key]);
   if (missing.length) {

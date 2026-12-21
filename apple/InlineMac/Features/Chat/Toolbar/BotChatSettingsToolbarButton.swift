@@ -100,7 +100,7 @@ struct BotChatSettingsToolbarButton: View {
         },
         localFolderPicker: { hostInstallationID, botUserID, port, capability in
           let panel = NSOpenPanel()
-          panel.title = "Pick a Project Folder"
+          panel.title = String(localized: "Pick a Project Folder")
           panel.message = "This folder stays on this Mac and is shared only with your selected agent."
           panel.canChooseFiles = false
           panel.canChooseDirectories = true

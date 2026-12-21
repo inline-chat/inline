@@ -665,6 +665,7 @@ pub fn normalize_server_request(
                 .and_then(Value::as_str)
                 .and_then(sanitize_visible_command),
             cwd: None,
+            paths: Vec::new(),
             options: approval_options(params, true),
         }),
         "item/fileChange/requestApproval" => Ok(ApprovalRequest {
@@ -673,6 +674,7 @@ pub fn normalize_server_request(
             summary: "Codex wants to change files.".to_string(),
             command: None,
             cwd: None,
+            paths: Vec::new(),
             options: approval_options(params, false),
         }),
         _ => Err(ProtocolError::UnsupportedServerRequest(method.to_string())),

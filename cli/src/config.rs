@@ -83,7 +83,7 @@ impl Config {
 
 const DEFAULT_RELEASE_BASE_URL: &str = "https://public-assets.inline.chat/cli";
 
-fn default_data_dir(debug: bool) -> PathBuf {
+pub(crate) fn default_data_dir(debug: bool) -> PathBuf {
     let base = env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));

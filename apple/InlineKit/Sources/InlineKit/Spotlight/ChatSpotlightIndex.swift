@@ -547,14 +547,14 @@ public actor ChatSpotlightIndex {
     case .none:
       nil
     case let .photo(url):
-      circularThumbnail(of: url, pixelSize: thumbnailPixelSize)
+      photoThumbnail(of: url, pixelSize: thumbnailPixelSize)
     case .initials, .thread:
       renderAvatar?(avatar, thumbnailPixelSize)
     }
   }
 
-  /// The photo at `url`, center-cropped into a circle, as PNG. Decodes only a thumbnail of the file.
-  static func circularThumbnail(of url: URL, pixelSize: Int) -> Data? {
+  /// The photo at `url` as avatars draw it, as PNG. Decodes only a thumbnail of the file.
+  static func photoThumbnail(of url: URL, pixelSize: Int) -> Data? {
     let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
     guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
     let thumbnailOptions = [
@@ -576,18 +576,7 @@ public actor ChatSpotlightIndex {
           )
     else { return nil }
 
-    let bounds = CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize)
-    let scale = max(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
-    let drawn = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-    context.interpolationQuality = .high
-    context.addEllipse(in: bounds)
-    context.clip()
-    context.draw(image, in: CGRect(
-      x: (bounds.width - drawn.width) / 2,
-      y: (bounds.height - drawn.height) / 2,
-      width: drawn.width,
-      height: drawn.height
-    ))
+    AvatarPhoto.draw(image, in: context, bounds: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
 
     guard let output = context.makeImage() else { return nil }
     let data = NSMutableData()

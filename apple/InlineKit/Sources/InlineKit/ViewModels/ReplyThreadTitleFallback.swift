@@ -20,7 +20,7 @@ public enum ReplyThreadTitleFallback {
     if let title = chat.title?.trimmingCharacters(in: .whitespacesAndNewlines), title.isEmpty == false {
       return title
     }
-    return chat.humanReadableTitle ?? "Chat"
+    return chat.humanReadableTitle ?? String(localized: "Chat")
   }
 
   public static func replyTitle(rawTitle: String?, anchorText: String?) -> String {
@@ -134,7 +134,7 @@ public enum ReplyThreadTitleFallback {
       if let userInfo {
         return userInfo.user.displayName
       }
-      return "Direct Message"
+      return String(localized: "Direct Message")
     }
 
     return title(for: chat, anchorText: nil)

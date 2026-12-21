@@ -5,12 +5,13 @@ import { Workspace } from "../workspace/workspace"
 import { SidebarModel } from "./sidebar-model"
 import { chatRow, cid, dialogRow, draftRow, harness, keys, uid, upserts, userRow } from "./test-support"
 
-const setup = (options: { isFollowing?: (chatId: string) => boolean } = {}) => {
+const setup = (options: { isFollowing?: (chatId: string) => boolean; warm?: (chatId: string) => void } = {}) => {
   const h = harness()
   const workspace = new Workspace({ createId: () => "w" })
   const sidebar = new SidebarModel({
     client: h.client,
     workspace,
+    ...(options.warm ? { warm: options.warm } : {}),
     ...(options.isFollowing ? { hooks: { isFollowing: ({ dialog }) => options.isFollowing!(dialog.chatId) } } : {}),
   })
   const listSub = h.sub((query) => query.kind === "sidebar")
@@ -165,6 +166,18 @@ describe("SidebarModel", () => {
     s.workspace.open({ kind: "settings" })
     s.sidebar.selectAdjacent(-1)
     expect(shown()).toEqual({ kind: "chat", chatId: cid(3) })
+  })
+
+  it("loads the chat after the one stepped to, in the direction of the step", async () => {
+    const warmed: string[] = []
+    const s = setup({ warm: (chatId) => void warmed.push(chatId) })
+    deliverSidebar(s)
+    await s.flush()
+    s.sidebar.selectAdjacent(1)
+    s.sidebar.selectAdjacent(1)
+    s.sidebar.selectAdjacent(1)
+    s.sidebar.selectAdjacent(-1)
+    expect(warmed).toEqual([cid(2), cid(3), cid(1)])
   })
 
   it("counts prominent unread chats for the badge", async () => {

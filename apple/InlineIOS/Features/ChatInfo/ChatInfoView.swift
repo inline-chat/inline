@@ -2,6 +2,7 @@ import Auth
 import Combine
 import Foundation
 import GRDB
+import InlineAvatarCore
 import InlineKit
 import InlineUI
 import Logger
@@ -199,7 +200,7 @@ struct ChatInfoView: View {
   }
 
   var chatTitle: String {
-    currentChat?.humanReadableTitle ?? chatItem.chat?.humanReadableTitle ?? "Chat"
+    currentChat?.humanReadableTitle ?? chatItem.chat?.humanReadableTitle ?? String(localized: "Chat")
   }
 
   var isPresentedAsSheet: Bool {
@@ -414,7 +415,7 @@ struct ChatInfoView: View {
       )
     }
     .alert(
-      pendingAutoDeletePeriod.map(ChatAutoDelete.confirmationTitle) ?? "Auto-Delete",
+      pendingAutoDeletePeriod.map(ChatAutoDelete.confirmationTitle) ?? String(localized: "Auto-Delete"),
       isPresented: autoDeleteConfirmationPresented,
       presenting: pendingAutoDeletePeriod
     ) { period in
@@ -527,7 +528,7 @@ struct ChatInfoView: View {
         .disabled(isSavingInfo)
       }
       ToolbarItem(placement: .confirmationAction) {
-        Button(isSavingInfo ? "Saving…" : "Done") {
+        Button(isSavingInfo ? String(localized: "Saving…") : String(localized: "Done")) {
           saveChatInfo()
         }
         .disabled(!canSaveChatInfo || isSavingInfo)
@@ -566,10 +567,10 @@ struct ChatInfoView: View {
         .disabled(currentChatId <= 0)
       if developerMode {
         if currentChatId > 0 {
-          Button("Copy Chat ID", systemImage: "number") { DeveloperIDs.copy(currentChatId, label: "Chat ID") }
+          Button("Copy Chat ID", systemImage: "number") { DeveloperIDs.copy(currentChatId, label: String(localized: "Chat ID")) }
         }
         if case let .user(userId) = chatItem.peerId {
-          Button("Copy User ID", systemImage: "number") { DeveloperIDs.copy(userId, label: "User ID") }
+          Button("Copy User ID", systemImage: "number") { DeveloperIDs.copy(userId, label: String(localized: "User ID")) }
         }
       }
       Button("Translation", systemImage: "translate") { showTranslationOptions = true }
@@ -615,7 +616,7 @@ struct ChatInfoView: View {
   private func actionButton(_ action: PeerInfoAction) -> some View {
     switch action {
     case .open:
-      tile(subject.isThread ? "Open" : "Message", systemImage: subject.isThread ? "bubble.left.and.bubble.right" : "message") {
+      tile(subject.isThread ? String(localized: "Open") : String(localized: "Message"), systemImage: subject.isThread ? "bubble.left.and.bubble.right" : "message") {
         openChat(chatItem.peerId)
       }
     case .search:
@@ -623,7 +624,7 @@ struct ChatInfoView: View {
     case .notifications:
       notificationsButton
     case .follow:
-      tile(isFollowing ? "Following" : "Follow", systemImage: isFollowing ? "checkmark.circle" : "eye") {
+      tile(isFollowing ? String(localized: "Following") : String(localized: "Follow"), systemImage: isFollowing ? "checkmark.circle" : "eye") {
         toggleFollow()
       }
       .accessibilityValue(isFollowing ? "On" : "Off")
@@ -633,12 +634,12 @@ struct ChatInfoView: View {
         AgentOutputModeSection(peer: chatItem.peerId, botUserID: botUserID, style: .actionTile)
       }
     case .share:
-      tile("Share", systemImage: "person.crop.circle.badge.plus") {
+      tile(String(localized: "Share"), systemImage: "person.crop.circle.badge.plus") {
         showBotAccess = true
       }
       .accessibilityHint("Choose who can message this bot")
     case .addMembers:
-      tile("Add", systemImage: "person.badge.plus") {
+      tile(String(localized: "Add"), systemImage: "person.badge.plus") {
         isSearching = true
       }
       .accessibilityHint("Adds people or groups to this thread")
@@ -665,9 +666,9 @@ struct ChatInfoView: View {
       )
     } label: {
       PeerInfoActionTile(
-        notifications.isMuted ? "Unmute" : "Mute",
+        notifications.isMuted ? String(localized: "Unmute") : String(localized: "Mute"),
         systemImage: notifications.isMuted ? "bell.slash.fill" : "bell",
-        detail: notifications.effectiveMode == .mentions || notifications.effectiveMode == .onlyMentions ? "Mentions" : nil,
+        detail: notifications.effectiveMode == .mentions || notifications.effectiveMode == .onlyMentions ? String(localized: "Mentions") : nil,
         isHighlighted: notifications.isMuted
       )
     } primaryAction: {
@@ -676,7 +677,7 @@ struct ChatInfoView: View {
       updateNotificationSelection(next)
       let nextState = PeerInfoNotificationsPresentation(selection: next, globalMode: globalNotifications.mode)
       ToastManager.shared.showToast(
-        nextState.isMuted ? "Muted" : "Unmuted",
+        nextState.isMuted ? String(localized: "Muted") : String(localized: "Unmuted"),
         type: .success,
         systemImage: nextState.isMuted ? "bell.slash.fill" : "bell.fill"
       )
@@ -719,12 +720,12 @@ struct ChatInfoView: View {
   private var editingCards: some View {
     if let chat = currentChat, chat.spaceId != nil, chat.parentChatId == nil {
       PeerInfoIOSCard(
-        "Visibility",
+        String(localized: "Visibility"),
         footer: chat.isPublic == true
-          ? "Everyone in this space can read and join this thread."
+          ? String(localized: "Everyone in this space can read and join this thread.")
           : canChangeChatVisibility
-            ? "Only the people and groups you add can read this thread."
-            : "Only the people and groups added can read this thread. The creator or a space admin can change this."
+            ? String(localized: "Only the people and groups you add can read this thread.")
+            : String(localized: "Only the people and groups added can read this thread. The creator or a space admin can change this.")
       ) {
         HStack {
           Label(chat.isPublic == true ? "Public" : "Private", systemImage: chat.isPublic == true ? "person.2" : "lock")
@@ -769,7 +770,7 @@ struct ChatInfoView: View {
       if let threadsModel {
         PeerInfoIOSThreadsList(
           model: threadsModel,
-          emptyMessage: subject.isThread ? "No subthreads yet." : "No shared threads yet.",
+          emptyMessage: subject.isThread ? String(localized: "No subthreads yet.") : String(localized: "No shared threads yet."),
           onOpen: { openChat($0.peer) },
           onShowInfo: { pushInfo(for: $0.peer) }
         )
@@ -1066,9 +1067,17 @@ private struct IOSClearChatHistorySheet: View {
   }
 
   private var clearConfirmationMessage: String {
-    let target = clearSpace && spaceId != nil ? "all chats in this space" : "this chat"
-    let rangeText = keepLastDays == 0 ? "all history" : "history older than \(keepLastDays) days"
-    return "This will delete \(rangeText) from \(target) for everyone. You will have 5 seconds to undo before it starts."
+    let days = keepLastDays
+    return switch (clearSpace && spaceId != nil, days == 0) {
+    case (true, true):
+      String(localized: "This will delete all history from all chats in this space for everyone. You will have 5 seconds to undo before it starts.")
+    case (true, false):
+      String(localized: "This will delete history older than \(days) days from all chats in this space for everyone. You will have 5 seconds to undo before it starts.")
+    case (false, true):
+      String(localized: "This will delete all history from this chat for everyone. You will have 5 seconds to undo before it starts.")
+    case (false, false):
+      String(localized: "This will delete history older than \(days) days from this chat for everyone. You will have 5 seconds to undo before it starts.")
+    }
   }
 
   @MainActor
@@ -1079,11 +1088,11 @@ private struct IOSClearChatHistorySheet: View {
     let selectedSpaceId = clearSpace ? spaceId : nil
     isSubmitting = true
 
-    DelayedDestructiveActionScheduler.shared.cancelAll()
+    DelayedDestructiveActionScheduler.shared.commitAll()
     let token = DelayedDestructiveActionScheduler.shared.schedule(
       onPerforming: {
         ToastManager.shared.hideToast()
-        ToastManager.shared.showToast("Deleting history...", type: .loading, systemImage: "trash")
+        ToastManager.shared.showToast(String(localized: "Deleting history..."), type: .loading, systemImage: "trash")
       },
       action: {
         if let selectedSpaceId {
@@ -1102,12 +1111,12 @@ private struct IOSClearChatHistorySheet: View {
       },
       onSuccess: {
         ToastManager.shared.hideToast()
-        ToastManager.shared.showToast("History deleted", type: .success, systemImage: "checkmark.circle.fill")
+        ToastManager.shared.showToast(String(localized: "History deleted"), type: .success, systemImage: "checkmark.circle.fill")
       },
       onFailure: { _ in
         ToastManager.shared.hideToast()
         ToastManager.shared.showToast(
-          "Failed to delete history",
+          String(localized: "Failed to delete history"),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -1118,7 +1127,7 @@ private struct IOSClearChatHistorySheet: View {
       Task { @MainActor in
         if DelayedDestructiveActionScheduler.shared.cancel(token) {
           ToastManager.shared.hideToast()
-          ToastManager.shared.showToast("Delete history canceled", type: .info, systemImage: "arrow.uturn.backward")
+          ToastManager.shared.showToast(String(localized: "Delete history canceled"), type: .info, systemImage: "arrow.uturn.backward")
         }
       }
     }
@@ -1153,11 +1162,11 @@ private enum IOSClearChatHistoryRange: Hashable, Identifiable, CaseIterable {
   var title: String {
     switch self {
       case .all:
-        "All history"
+        String(localized: "All history")
       case let .keep(days):
-        "Keep last \(days) days"
+        String(localized: "Keep last \(days) days")
       case .custom:
-        "Custom"
+        String(localized: "Custom")
     }
   }
 }
@@ -1203,7 +1212,8 @@ struct ParticipantAvatarView: UIViewRepresentable {
       let sourceImage = avatarView.currentImage() ?? snapshotImage(from: avatarView)
       guard let resolved = resolveAvatarURL(for: userInfo, fallbackImage: sourceImage) else { return }
 
-      let sourceCornerRadius = max(
+      let isCutout = avatarView.currentImage().map { AvatarPhotoShape($0) } == .cutout
+      let sourceCornerRadius = isCutout ? 0 : max(
         avatarView.layer.cornerRadius,
         min(avatarView.bounds.width, avatarView.bounds.height) / 2
       )
@@ -1382,8 +1392,8 @@ extension ChatInfoView {
   /// Raw IDs for Developer Mode's card.
   var developerIDs: [DeveloperIDs.Entry] {
     var entries: [DeveloperIDs.Entry] = []
-    if currentChatId > 0 { entries.append(.init(label: "Chat ID", id: currentChatId)) }
-    if case let .user(userId) = chatItem.peerId { entries.append(.init(label: "User ID", id: userId)) }
+    if currentChatId > 0 { entries.append(.init(label: String(localized: "Chat ID"), id: currentChatId)) }
+    if case let .user(userId) = chatItem.peerId { entries.append(.init(label: String(localized: "User ID"), id: userId)) }
     return entries
   }
 
@@ -1455,12 +1465,12 @@ extension ChatInfoView {
     Task(priority: .userInitiated) {
       do {
         _ = try await Api.realtime.send(.updateDialogOrder(peerId: peer, pinned: pinned))
-        ToastManager.shared.showToast(pinned ? "Pinned" : "Unpinned", type: .success, systemImage: pinned ? "pin.fill" : "pin.slash")
+        ToastManager.shared.showToast(pinned ? String(localized: "Pinned") : String(localized: "Unpinned"), type: .success, systemImage: pinned ? "pin.fill" : "pin.slash")
       } catch is CancellationError {
         return
       } catch {
         Log.shared.error("Failed to update pin state", error: error)
-        ToastManager.shared.showToast("Couldn’t update pin", type: .error, systemImage: "exclamationmark.triangle")
+        ToastManager.shared.showToast(String(localized: "Couldn’t update pin"), type: .error, systemImage: "exclamationmark.triangle")
       }
     }
   }
@@ -1472,10 +1482,10 @@ extension ChatInfoView {
       do {
         _ = try await Api.realtime.send(.updateDialogFollowMode(peerId: peer, selection: follow ? .following : .unfollowed))
         ToastManager.shared.showToast(
-          follow ? "Following" : "Unfollowed",
+          follow ? String(localized: "Following") : String(localized: "Unfollowed"),
           description: follow
-            ? "New messages will appear in Open Chats."
-            : "Only mentions and replies can bring this thread back.",
+            ? String(localized: "New messages will appear in Open Chats.")
+            : String(localized: "Only mentions and replies can bring this thread back."),
           type: .success,
           systemImage: follow ? "eye.fill" : "eye.slash.fill"
         )
@@ -1483,14 +1493,14 @@ extension ChatInfoView {
         return
       } catch {
         Log.shared.error("Failed to update follow state", error: error)
-        ToastManager.shared.showToast("Couldn’t update follow", type: .error, systemImage: "exclamationmark.triangle.fill")
+        ToastManager.shared.showToast(String(localized: "Couldn’t update follow"), type: .error, systemImage: "exclamationmark.triangle.fill")
       }
     }
   }
 
   func copyChatLink() {
     guard currentChatId > 0, let url = InlineDeepLink.chat(id: currentChatId).webURL else {
-      ToastManager.shared.showToast("Couldn’t copy link", type: .error, systemImage: "exclamationmark.triangle")
+      ToastManager.shared.showToast(String(localized: "Couldn’t copy link"), type: .error, systemImage: "exclamationmark.triangle")
       return
     }
     PeerInfoIOSPasteboard.copy(url.absoluteString, toast: "Copied link")
@@ -1505,7 +1515,7 @@ extension ChatInfoView {
         await participantsWithMembersViewModel.refetchParticipants()
       } catch {
         Log.shared.error("Failed to remove participant", error: error)
-        ToastManager.shared.showToast("Couldn’t remove \(userInfo.user.shortDisplayName)", type: .error, systemImage: "exclamationmark.triangle")
+        ToastManager.shared.showToast(String(localized: "Couldn’t remove \(userInfo.user.shortDisplayName)"), type: .error, systemImage: "exclamationmark.triangle")
       }
     }
   }

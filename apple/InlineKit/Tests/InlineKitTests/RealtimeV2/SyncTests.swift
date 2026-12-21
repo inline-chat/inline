@@ -449,14 +449,8 @@ final class SyncTests {
     #expect(reported == [true, false, false, false, false, true, false, true])
   }
 
-  // Quarantined on CI (timing flake): loaded runners intermittently log a sync_state
-  // error for the teardown. Runs locally and with INLINE_RUN_QUARANTINED_TESTS=1.
   @Test(
     "one transport teardown before a successful state check is not an error",
-    .disabled(
-      if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" && ProcessInfo.processInfo.environment["INLINE_RUN_QUARANTINED_TESTS"] == nil,
-      "Quarantined on CI: timing-flaky teardown retry (see comment)"
-    ),
     arguments: [SyncRequestFailureReason.stopped, .notConnected]
   )
   func singleTeardownStateFailureIsNotReported(reason: SyncRequestFailureReason) async {
@@ -7264,10 +7258,16 @@ private func teardownError(_ reason: SyncRequestFailureReason) -> ProtocolSessio
   reason == .stopped ? .stopped : .notConnected
 }
 
-/// Records error-level sync diagnostics categories in emission order.
+/// Records error-level sync diagnostics categories in emission order, from the test that made the sink only.
+///
+/// Log sinks are process-wide and other suites run in parallel with this one, so a sink also hears every other
+/// test's `Sync`: one that reports a recurring teardown (`sync_state:request_failed:stopped`) failed
+/// "one transport teardown before a successful state check is not an error" on loaded runners. Sync's work runs in
+/// unstructured tasks started from the test, which inherit its `Test.current`; events from other tests don't match.
 private final class SyncDiagnosticsLogSink: LogSink, @unchecked Sendable {
   private let lock = NSLock()
   private var categories: [String] = []
+  private let testID = Test.current?.id
 
   func errorCategories(prefix: String) -> [String] {
     lock.lock()
@@ -7277,6 +7277,7 @@ private final class SyncDiagnosticsLogSink: LogSink, @unchecked Sendable {
 
   func write(_ event: LogEvent) {
     guard event.entry.level == .error,
+          Test.current?.id == testID,
           let error = event.error as? any PrivacySafeErrorCategoryProviding,
           error is SyncStateRequestFailure || error is SyncRecoveryFailure
     else { return }

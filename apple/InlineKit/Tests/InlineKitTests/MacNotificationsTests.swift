@@ -10,6 +10,35 @@ import Testing
 
 @Suite("Mac notifications")
 struct MacNotificationsTests {
+  @Test("reaction alerts read like the server's push")
+  func reactionNotificationText() {
+    let dm = MacNotifications.reactionNotificationText(
+      reactorName: "Dena", emoji: "👍", chatTitle: nil, messagePreview: "ship it"
+    )
+    #expect(dm.title == "Dena")
+    #expect(dm.body == "Reacted 👍 to \"ship it\"")
+
+    let thread = MacNotifications.reactionNotificationText(
+      reactorName: "Dena", emoji: "❤️", chatTitle: "Launch", messagePreview: nil
+    )
+    #expect(thread.title == "Launch")
+    #expect(thread.body == "Dena reacted ❤️ to your message")
+  }
+
+  @Test("only fresh reactions notify, in seconds or legacy milliseconds")
+  func reactionFreshness() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var reaction = InlineProtocol.Reaction()
+    reaction.date = Int64(now.timeIntervalSince1970) - 30
+    #expect(MacNotifications.isFreshReaction(reaction, now: now))
+    reaction.date = (Int64(now.timeIntervalSince1970) - 30) * 1_000
+    #expect(MacNotifications.isFreshReaction(reaction, now: now))
+    reaction.date = Int64(now.timeIntervalSince1970) - 600
+    #expect(!MacNotifications.isFreshReaction(reaction, now: now))
+    reaction.date = 0
+    #expect(!MacNotifications.isFreshReaction(reaction, now: now))
+  }
+
   @Test("quiet generated transcripts cannot notify even when personally addressed")
   func transcriptsNeverNotify() {
     var message = makeMessage(mentioned: true)

@@ -189,7 +189,7 @@ final class MessageBubbleTailView: NSView {
   /// The largest corner radius the tail is drawn for. The view is sized for it and
   /// pinned to the bubble's bottom corner; smaller bubbles draw a proportionally
   /// smaller tail inside the same frame.
-  static let maxCornerRadius: CGFloat = Theme.messageBubbleCornerRadius
+  static var maxCornerRadius: CGFloat { Theme.messageBubbleCornerRadius }
 
   /// Distance the view's frame extends past the bubble's bottom edge, so the
   /// antialiased tip is never clipped.

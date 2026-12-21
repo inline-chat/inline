@@ -12,7 +12,7 @@ struct ReactionUser {
   let reactedAt: Date
 
   var displayName: String {
-    userInfo?.user.firstName ?? userInfo?.user.email?.components(separatedBy: "@").first ?? "User"
+    userInfo?.user.firstName ?? userInfo?.user.email?.components(separatedBy: "@").first ?? String(localized: "User")
   }
 }
 
@@ -302,7 +302,7 @@ class MessageReactionView: UIControl, UIGestureRecognizerDelegate {
       var missing: [(Int64, User)] = []
       for user in users {
         if let shown = shownImages[user.userId] {
-          images[user.userId] = resizeImage(shown, to: CGSize(width: side, height: side))
+          images[user.userId] = UserAvatarMenuImage.draw(shown, side: side, scale: scale)
         } else if let info = user.userInfo {
           if let cached = UserAvatarMenuImage.cached(for: info.user, side: side, scale: scale) {
             images[user.userId] = cached
@@ -615,28 +615,6 @@ class MessageReactionView: UIControl, UIGestureRecognizerDelegate {
     }
 
     return image.withRenderingMode(.alwaysOriginal)
-  }
-
-  private static func resizeImage(_ image: UIImage, to size: CGSize) -> UIImage {
-    let renderer = UIGraphicsImageRenderer(size: size)
-    let resizedImage = renderer.image { _ in
-      let rect = CGRect(origin: .zero, size: size)
-
-      // Create circular clipping path
-      let circlePath = UIBezierPath(ovalIn: rect)
-      circlePath.addClip()
-
-      // Aspect fill within the circle, like the avatar views; photos are not always square.
-      let ratio = max(size.width / max(image.size.width, 1), size.height / max(image.size.height, 1))
-      let drawn = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
-      image.draw(in: CGRect(
-        x: (size.width - drawn.width) / 2,
-        y: (size.height - drawn.height) / 2,
-        width: drawn.width,
-        height: drawn.height
-      ))
-    }
-    return resizedImage.withRenderingMode(.alwaysOriginal)
   }
 
   private static func createDefaultAvatar() -> UIImage {

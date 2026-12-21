@@ -184,9 +184,8 @@ public final class DraftManager {
     }
   }
 
-  func makePayload(peerId: InlineKit.Peer?, attributedString: NSAttributedString) -> DraftPersistencePayload? {
-    guard let peerId else { return nil }
-
+  /// The draft the composer's text would be saved as. Empty text when there is nothing to save.
+  public func draft(from attributedString: NSAttributedString) -> MessageDraft {
     let rawText = attributedString.string
     let textForSave: NSAttributedString
     if rawText.contains(Self.attachmentMarker) {
@@ -203,7 +202,7 @@ public final class DraftManager {
     let (text, extractedEntities) = ProcessEntities.fromAttributedString(textForSave, parseMarkdown: false)
 
     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      return .clear(peerId: peerId)
+      return MessageDraft(text: "", entities: nil)
     }
 
     let entities = entitiesForSave(
@@ -211,10 +210,19 @@ public final class DraftManager {
       text: text,
       extractedEntities: extractedEntities
     )
-    let snapshot = makeSnapshot(text: text, entities: entities)
+    return MessageDraft(text: text, entities: entities)
+  }
+
+  func makePayload(peerId: InlineKit.Peer?, attributedString: NSAttributedString) -> DraftPersistencePayload? {
+    guard let peerId else { return nil }
+
+    let draft = draft(from: attributedString)
+    guard !draft.text.isEmpty else { return .clear(peerId: peerId) }
+
+    let snapshot = makeSnapshot(text: draft.text, entities: draft.entities)
     guard snapshot != lastSavedSnapshot else { return nil }
 
-    return .update(peerId: peerId, text: text, entities: entities, snapshot: snapshot)
+    return .update(peerId: peerId, text: draft.text, entities: draft.entities, snapshot: snapshot)
   }
 
   private func enqueueSave(

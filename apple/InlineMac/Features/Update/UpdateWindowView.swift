@@ -23,7 +23,7 @@ private struct UpdateDialogContent: View {
     case .idle:
       UpdateDialogLayout(
         status: .neutral,
-        title: "Software Updates"
+        title: LocalizedStringResource("Software Updates")
       ) {
         Text("Inline checks for updates automatically in the background.")
       } details: {
@@ -39,7 +39,7 @@ private struct UpdateDialogContent: View {
     case .checking:
       UpdateDialogLayout(
         status: .working,
-        title: "Checking for Updates",
+        title: LocalizedStringResource("Checking for Updates"),
         showsActions: controller.canCancelCurrentOperation
       ) {
         Text("Looking for the latest version of Inline.")
@@ -100,7 +100,7 @@ private struct UpdateDialogContent: View {
     case let .downloading(_, receivedBytes, expectedBytes):
       UpdateDialogLayout(
         status: .working,
-        title: "Downloading Update",
+        title: LocalizedStringResource("Downloading Update"),
         showsActions: controller.canCancelCurrentOperation
       ) {
         Text("You can keep using Inline while the update downloads.")
@@ -126,7 +126,7 @@ private struct UpdateDialogContent: View {
 #endif
       UpdateDialogLayout(
         status: .working,
-        title: "Preparing Update",
+        title: LocalizedStringResource("Preparing Update"),
         showsActions: showsActions
       ) {
         Text("Inline is getting the update ready to install.")
@@ -147,7 +147,7 @@ private struct UpdateDialogContent: View {
     case let .readyToInstall(info):
       UpdateDialogLayout(
         status: .ready,
-        title: "Ready to Update"
+        title: LocalizedStringResource("Ready to Update")
       ) {
         Text("Inline \(info.version) has been downloaded. Inline will reopen automatically.")
       } details: {
@@ -170,7 +170,7 @@ private struct UpdateDialogContent: View {
     case .installing:
       UpdateDialogLayout(
         status: .working,
-        title: "Installing Update",
+        title: LocalizedStringResource("Installing Update"),
         showsActions: controller.canRetryTermination
       ) {
         Text("Inline will close and reopen when the update is finished.")
@@ -203,7 +203,7 @@ private struct UpdateDialogContent: View {
     case .upToDate:
       UpdateDialogLayout(
         status: .success,
-        title: "Inline Is Up to Date"
+        title: LocalizedStringResource("Inline Is Up to Date")
       ) {
         Text("You’re using the latest version of Inline.")
       } details: {
@@ -220,7 +220,7 @@ private struct UpdateDialogContent: View {
     case let .failed(message):
       UpdateDialogLayout(
         status: .failure,
-        title: "Couldn’t Check for Updates"
+        title: LocalizedStringResource("Couldn’t Check for Updates")
       ) {
         Text(message)
           .textSelection(.enabled)

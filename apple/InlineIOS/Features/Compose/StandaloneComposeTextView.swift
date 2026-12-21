@@ -47,7 +47,7 @@ class StandaloneComposeTextView: UITextView {
 
   private func setupPlaceholder() {
     let label = UILabel()
-    label.text = "Write a message"
+    label.text = String(localized: "Write a message")
     label.font = .systemFont(ofSize: 17)
     label.textColor = .secondaryLabel
     label.translatesAutoresizingMaskIntoConstraints = false

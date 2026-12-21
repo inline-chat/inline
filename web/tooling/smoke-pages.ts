@@ -12,6 +12,10 @@
  * element sets inline (`--x-...`) must be one some stylesheet reads. StyleX's
  * runtime once wrote them in kebab case while the CSS read camel case, and
  * every dynamic style (avatar colors, sizes) silently did nothing.
+ *
+ * And every bubble's tail must paint under the bubble's content: it overlaps
+ * the text's first pixels, and over it, it cut the first letter of short
+ * messages.
  */
 
 import { readdirSync } from "node:fs"
@@ -74,6 +78,8 @@ try {
       if (message.type() === "error" || message.type() === "warning") note(`${message.type()}: ${message.text()}`)
     })
     await page.goto(`${base}/${path}`)
+    // A busy machine takes longer to draw a page than `waitMs`. One that never draws fails below.
+    await page.waitForFunction(() => document.body.querySelectorAll("*").length >= 5, undefined, { timeout: 20_000 }).catch(() => undefined)
     await page.waitForTimeout(waitMs)
     const unread = await page.evaluate(() => {
       const read = new Set<string>()
@@ -97,6 +103,13 @@ try {
       return [...set].filter((name) => !read.has(name))
     })
     for (const name of unread) note(`dynamic style: an element sets ${name}, which no stylesheet reads`)
+    const tailsOver = await page.evaluate(
+      () =>
+        Array.from(document.querySelectorAll("[data-message-bubble] > svg")).filter(
+          (tail) => !(Number(getComputedStyle(tail).zIndex) < 0 && getComputedStyle(tail.parentElement!).isolation === "isolate"),
+        ).length,
+    )
+    if (tailsOver > 0) note(`bubble tail: ${tailsOver} paint over their message's content`)
     const elements = await page.evaluate(() => document.body.querySelectorAll("*").length)
     if (elements < 5) note("the page rendered nothing")
     console.log(`${problems.length === 0 ? "ok  " : "FAIL"} ${(path || "/").padEnd(24)} ${String(elements).padStart(6)} elements`)

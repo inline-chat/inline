@@ -14,20 +14,6 @@ export const isValidEmail = (email: string | undefined | null): boolean => {
   return separatorIndex > 0 && separatorIndex < email.length - 1
 }
 
-export const isValidPhoneNumber = (phoneNumber: string | undefined | null): boolean => {
-  if (!phoneNumber) {
-    return false
-  }
-
-  // E.164 phone numbers
-  // ref: https://www.twilio.com/docs/glossary/what-e164
-  if (!/^\+[1-9]\d{1,14}$/.test(phoneNumber)) {
-    return false
-  }
-
-  return true
-}
-
 export const isValid6DigitCode = (code: string | undefined | null): boolean => {
   if (!code) {
     return false

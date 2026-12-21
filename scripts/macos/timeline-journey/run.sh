@@ -10,6 +10,7 @@
 #   SLOT=APP               the lab-screen slot claimed for the run (NO_CLAIM=1 skips the claim)
 #   CAPTURES=external      external (real pixels, screencapture -l) | inapp (the window's own drawing) | none
 #   EXTRA_ARGS=...         more launch arguments
+#   OPEN_FLAGS=-g          launch flags for open (-g: in the background, without taking focus)
 setopt null_glob
 D=${0:a:h}
 ROOT=${D:h:h:h}
@@ -73,7 +74,7 @@ fi
 
 running "Inline Debug --timeline-journey $JOURNEY (window $FRAME, slot $SLOT)"
 echo "$label: load $(sysctl -n vm.loadavg)"
-open -n "$APP" --args --perf-harness -experimental.macTimelineList "$TIMELINE_LIST" --timeline-journey "$JOURNEY" \
+open -n ${=OPEN_FLAGS} "$APP" --args --perf-harness -experimental.macTimelineList "$TIMELINE_LIST" --timeline-journey "$JOURNEY" \
   --timeline-journey-label "$label" --timeline-journey-frame "$FRAME" --timeline-journey-captures "$CAPTURES" ${(z)EXTRA_ARGS}
 for i in {1..80}; do pid=$(pgrep -nx "Inline Debug"); [[ -n $pid ]] && break; sleep 0.25; done
 echo "$label: pid $pid"

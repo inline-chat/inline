@@ -36,9 +36,9 @@ struct ShareView: View {
       return selectedChats[0].displayTitle(users: users)
     }
     if selectedChats.count > 1 {
-      return "\(selectedChats.count) selected"
+      return String(localized: "\(selectedChats.count) selected")
     }
-    guard let content = state.sharedContent else { return "Share to Inline" }
+    guard let content = state.sharedContent else { return String(localized: "Share to Inline") }
     return content.summaryTitle
   }
 
@@ -97,7 +97,7 @@ struct ShareView: View {
       refreshFilteredChats()
     }
     .alert(
-      state.errorState?.title ?? "Error",
+      state.errorState?.title ?? String(localized: "Error"),
       isPresented: Binding(
         get: { state.errorState != nil },
         set: { isPresented in
@@ -707,8 +707,8 @@ private struct ShareDeliveryStatusView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var title: String {
-    if isComplete { return "Sent" }
-    return progress.title.isEmpty ? "Sending" : progress.title
+    if isComplete { return String(localized: "Sent") }
+    return progress.title.isEmpty ? String(localized: "Sending") : progress.title
   }
 
   var body: some View {
@@ -773,7 +773,7 @@ private struct ShareLoadingView: View {
     VStack(spacing: 16) {
       ProgressView()
         .scaleEffect(1.2)
-      Text(progress.title.isEmpty ? "Preparing" : progress.title)
+      Text(progress.title.isEmpty ? String(localized: "Preparing") : progress.title)
         .font(.headline)
         .foregroundStyle(.primary)
       if let detail = progress.detail {
@@ -884,8 +884,8 @@ private struct ShareProgressRing: View {
   }
 
   private var accessibilityProgressLabel: String {
-    if isComplete { return "Sent" }
-    return reportedProgress == nil ? "Share progress" : "Upload progress"
+    if isComplete { return String(localized: "Sent") }
+    return reportedProgress == nil ? String(localized: "Share progress") : String(localized: "Upload progress")
   }
 
   private var accessibilityProgressValue: String {
@@ -952,7 +952,7 @@ private extension SharedChat {
     let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmedTitle.isEmpty { return trimmedTitle }
     if let user { return user.displayTitle }
-    return "Chat"
+    return String(localized: "Chat")
   }
 
   func displayTitle(users: [SharedUser]) -> String {
@@ -1007,7 +1007,7 @@ private extension SharedUser {
        !email.isEmpty {
       return email
     }
-    return "User"
+    return String(localized: "User")
   }
 
   var inlineUser: User {

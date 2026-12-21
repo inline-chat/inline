@@ -27,7 +27,9 @@ final class GridAuthorityTestFixture {
     configurationBlocked: Bool = false,
     control: GridAuthorityMembershipControl? = nil,
     defaultsValues: [String: Bool] = [:],
-    holdsAudioWhileInRoom: Bool = false
+    holdsAudioWhileInRoom: Bool = false,
+    membershipReplyDeadline: Duration = .seconds(10),
+    health: GridHealth? = nil
   ) {
     self.control = control
     defaults = UserDefaults(suiteName: "grid-authority-test-\(namespace)")!
@@ -58,7 +60,8 @@ final class GridAuthorityTestFixture {
     }
     service = GridRoomService(
       realtime: realtime, userDefaults: defaults, engine: engine, auth: auth,
-      sendGridTransaction: send, holdsAudioWhileInRoom: holdsAudioWhileInRoom
+      sendGridTransaction: send, holdsAudioWhileInRoom: holdsAudioWhileInRoom,
+      membershipReplyDeadline: membershipReplyDeadline, health: health
     )
   }
 
@@ -77,6 +80,13 @@ final class GridAuthorityTestFixture {
   func seedAccount() async throws -> AuthAccountMutationToken {
     try await auth.saveInlineProtocolCredentials(credentials(sessionID: 10))
     return try auth.beginAccountMutation()
+  }
+
+  /// The real connection monitor says "connecting" once when it starts. Waiting for that first
+  /// keeps it from landing after this and leaving every read waiting for a connection.
+  func goOnline() async throws {
+    try await eventuallyGridAuthority { self.service.lastRealtimeConnectionState != nil }
+    await service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected))
   }
 
   func admit(
@@ -160,7 +170,7 @@ final class GridAuthorityTestFixture {
       $0.currentCall = call
       $0.callTransferEnabled = true
     }
-    await service.handle(GridRoomLifecycleEvent.realtimeConnection(.connected))
+    try await goOnline()
     control.setupHome = nil
     #expect(service.callTransferEnabled)
   }
@@ -189,25 +199,50 @@ final class GridAuthorityMembershipControl {
   struct Submission {
     let method: InlineProtocol.Method
     let account: AuthAccountMutationToken
+    /// The membership a join was sent with.
+    var expectedMembershipID: String?
   }
 
   var setupHome: GetGridHomeResult?
   var setupGrid: GetGridResult?
   var setupConnection: GridConnectionCredentials?
+  /// Home reads left to get no answer. Like realtime, such a read ends only
+  /// when it is cancelled.
+  var unansweredHomeReads = 0
+  private(set) var homeReads = 0
+  /// The next Grid read answers with what was served when it was asked, but late.
+  var holdsNextGridRead = false
+  private(set) var heldGridRead: CheckedContinuation<Void, Never>?
+  private var isClosed = false
   private(set) var submissions: [Submission] = []
   private(set) var prepareConnectionCount = 0
   private(set) var completed = Set<Int>()
   private var pending: [Int: CheckedContinuation<RpcResult.OneOf_Result?, any Error>] = [:]
+  /// Answers every request itself instead of holding replies for the test to release.
+  var respond: (@MainActor (any Transaction2) async throws -> RpcResult.OneOf_Result?)?
 
   func send(_ transaction: any Transaction2, account: AuthAccountMutationToken) async throws -> RpcResult
     .OneOf_Result?
   {
+    if let respond { return try await respond(transaction) }
     switch transaction.method {
       case .getGridHome:
+        homeReads += 1
+        if unansweredHomeReads > 0 {
+          unansweredHomeReads -= 1
+          while !isClosed {
+            try await Task.sleep(for: .milliseconds(5))
+          }
+          throw CancellationError()
+        }
         guard let setupHome else { throw GridRoomAPIError.invalidResponse }
         return .getGridHome(setupHome)
       case .getGrid:
         guard let setupGrid else { throw GridRoomAPIError.invalidResponse }
+        if holdsNextGridRead {
+          holdsNextGridRead = false
+          await withCheckedContinuation { heldGridRead = $0 }
+        }
         return .getGrid(setupGrid)
       case .prepareGridConnection:
         prepareConnectionCount += 1
@@ -217,13 +252,21 @@ final class GridAuthorityMembershipControl {
         return .setGridAvatarMicrophoneEnabled(.init())
       case .createGridRoom, .joinGridRoom, .leaveGridRoom, .moveGridCallHere:
         let index = submissions.count
-        submissions.append(Submission(method: transaction.method, account: account))
+        var submission = Submission(method: transaction.method, account: account)
+        if case let .joinGridRoom(input) = Self.input(of: transaction) {
+          submission.expectedMembershipID = input.expectedMembershipID
+        }
+        submissions.append(submission)
         defer { completed.insert(index) }
         return try await withCheckedThrowingContinuation { pending[index] = $0 }
       default:
         // GetGrid/Home repair remains unavailable throughout the auth transition and late reply.
         throw GridRoomAPIError.invalidResponse
     }
+  }
+
+  static func input<T: Transaction2>(of transaction: T) -> RpcCall.OneOf_Input? {
+    transaction.input(from: transaction.context)
   }
 
   func succeed(_ index: Int, with response: GridRoomMutationResult) {
@@ -275,11 +318,28 @@ final class GridAuthorityMembershipControl {
     continuation.resume(returning: result)
   }
 
+  /// The server refused the change: nothing was committed.
   func fail(_ index: Int) {
-    pending.removeValue(forKey: index)?.resume(throwing: GridRoomAPIError.invalidResponse)
+    pending.removeValue(forKey: index)?.resume(throwing: TransactionError.rpcError(.with {
+      $0.errorCode = .badRequest
+      $0.message = "Refused"
+    }))
+  }
+
+  /// The connection dropped after the change was sent: the server may have
+  /// made it, but its answer never arrives.
+  func loseReply(_ index: Int) {
+    pending.removeValue(forKey: index)?.resume(throwing: TransactionError.commitOutcomeUnknownAfterReconnect)
+  }
+
+  func releaseGridRead() {
+    heldGridRead?.resume()
+    heldGridRead = nil
   }
 
   func failAll() {
+    isClosed = true
+    releaseGridRead()
     let continuations = Array(pending.values)
     pending.removeAll()
     continuations.forEach { $0.resume(throwing: CancellationError()) }
@@ -309,9 +369,28 @@ actor GridAuthorityAudioDriver: GridAudioDriver {
   private(set) var configurationCalls = 0
   private var recording = false
   private var playing = false
+  private struct Paused: Error {}
+  private var isPaused = false
+  private(set) var resumeCalls = 0
+  nonisolated let events: AsyncStream<GridAudioDriverEvent>
+  private let emit: AsyncStream<GridAudioDriverEvent>.Continuation
 
   init(configurationBlocked: Bool) {
     self.configurationBlocked = configurationBlocked
+    (events, emit) = AsyncStream.makeStream()
+  }
+
+  /// What iOS does when a headset is unplugged or a phone call comes in.
+  func pauseForSafety() {
+    isPaused = true
+    recording = false
+    emit.yield(.safetyPaused)
+  }
+
+  func resumeListeningAfterSafetyPause() async throws {
+    guard isPaused else { return }
+    resumeCalls += 1
+    resume()
   }
 
   func configure(_: InlineRTCConfiguration) async throws {
@@ -329,10 +408,17 @@ actor GridAuthorityAudioDriver: GridAudioDriver {
   }
 
   func setMediaDemandActive(_ active: Bool, epoch _: UInt64) async throws {
+    if active, !playing, isPaused { resume() }
     playing = active
   }
 
+  private func resume() {
+    isPaused = false
+    emit.yield(.listeningResumed)
+  }
+
   func setPrepared(_ prepared: Bool) async throws {
+    if prepared, isPaused { throw Paused() }
     if prepared || !shutdownBlocked {
       recording = prepared
     }

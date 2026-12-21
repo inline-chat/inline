@@ -115,7 +115,7 @@ function Field(props: {
       <RichTextView text={props.field.label} ctx={props.ctx} />
       {props.field.required && (
         <span aria-hidden="true" {...stylex.attrs(styles.required)}>
-          {" *"}
+          *
         </span>
       )}
     </span>
@@ -389,7 +389,10 @@ const styles = stylex.create({
     display: "flex",
     flexDirection: "column",
     gap: space.md,
-    minInlineSize: "220px",
+    minInlineSize: 0,
+    // 220px wide when there is room, narrower in a narrow bubble: this asks for the width without
+    // holding it, as a minimum would. Takes no height (the margin gives back the column's gap).
+    "::before": { content: "''", inlineSize: "220px", maxInlineSize: "100%", marginBlockEnd: `calc(-1 * ${space.md})` },
     margin: 0,
     paddingBlock: space.md,
     paddingInline: space.md,
@@ -403,7 +406,8 @@ const styles = stylex.create({
   title: { fontWeight: font.weightSemibold },
   field: { display: "flex", flexDirection: "column", gap: space.xs, minInlineSize: 0 },
   header: { fontSize: font.sizeCallout, fontWeight: font.weightSemibold, color: color.secondaryLabel },
-  label: { fontWeight: font.weightMedium },
+  // Flex: the label's text is a block, which would push the required mark to its own line.
+  label: { display: "flex", alignItems: "baseline", columnGap: "3px", fontWeight: font.weightMedium },
   required: { color: color.destructive },
   input: {
     minInlineSize: 0,

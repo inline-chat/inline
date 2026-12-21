@@ -14,6 +14,7 @@ import {
   type CoreEndpoint,
   type CoreResource,
   type DialogRow,
+  type DraftRow,
   type QueryDescriptor,
   type Row,
   type RowKey,
@@ -41,6 +42,8 @@ import { createWorkspaceStore, restoreWorkspace, type StorageLike, type Workspac
 import type { ExternalOpener, Workspace } from "../workspace/workspace"
 import { ChatCache, defaultResidentChats, type ChatLease } from "./chat-cache"
 import { ChatModel } from "./chat-model"
+import { DraftSaves } from "./drafts"
+import { untakenText, type KeptText } from "./kept-text"
 import {
   createConnectionDisplay,
   sessionHealthSignal,
@@ -174,6 +177,30 @@ export const relatedRowKeys = (row: Row): RowKey[] => {
   }
 }
 
+/** The exported chats' drafts as they will be once the core has taken `items` (the last keystrokes before the page hides). */
+const withLastDrafts = (data: ClientSnapshotData, items: readonly KeptText[]): ClientSnapshotData => {
+  if (items.length === 0) return data
+  const rows = new Map(data.store.rows.map((row) => [rowKey(row.kind, row.id), row]))
+  for (const item of items) {
+    if (!rows.has(rowKey("chat", item.chatId))) continue
+    const key = rowKey("draft", item.chatId)
+    const stored = rows.get(key)
+    const revision = item.kind === "saveDraft" ? item.revision : (item.draftRevision ?? -1)
+    if (stored?.kind === "draft" && stored.revision > revision) continue
+    rows.delete(key)
+    if (item.kind === "sendText" || (item.text.trim().length === 0 && !item.entities)) continue
+    const draft: DraftRow = {
+      kind: "draft",
+      id: item.chatId,
+      text: item.text,
+      revision,
+      ...(item.entities ? { entities: item.entities } : {}),
+    }
+    rows.set(key, draft)
+  }
+  return { ...data, store: { ...data.store, rows: [...rows.values()] } }
+}
+
 /** Whether a subscription restored from the boot snapshot can stand in for one a model asks for. */
 const adopts = (restored: QueryDescriptor, wanted: QueryDescriptor): boolean => {
   if (wanted.kind === "chatWindow") {
@@ -222,6 +249,8 @@ export class AccountSession {
   readonly restoredFromSnapshot: boolean
   /** Follows actions to their final result; shared by the chat models. */
   readonly intents: IntentTracker
+  /** The composers' drafts on their way to the core; shared by the chat models. */
+  readonly drafts: DraftSaves
   /** Message commands, message row actions and sidebar row actions. */
   readonly actions: SessionActions
 
@@ -255,6 +284,7 @@ export class AccountSession {
     this.client = this.#connection.client
     // Before any subscription, so no result or dialog row is missed.
     this.intents = new IntentTracker({ core: this.core, store: this.client.store })
+    this.drafts = new DraftSaves(this.client)
 
     if (options.buildId !== undefined) {
       this.core.post({ kind: "hello", buildId: options.buildId, protocol: options.protocol ?? 0 })
@@ -309,6 +339,7 @@ export class AccountSession {
       mode: options.sidebarMode ?? "inbox",
       subscribe,
       core: this.core,
+      warm: (chatId) => this.chats.warm(chatId),
       ...(options.sidebarHooks ? { hooks: options.sidebarHooks } : {}),
     })
     // The badge counts every non-archived chat, not only what the visible
@@ -439,7 +470,8 @@ export class AccountSession {
    * The state to paint the next start from (the boot snapshot): the
    * signed-in user, the visible sidebar list and, with `chatId`, that chat's
    * window, each with the rows it needs (`relatedRowKeys`). Rows only the
-   * overlay predicts are not exported. Undefined once disposed.
+   * overlay predicts are not exported; a draft on its way to the core is, as
+   * it was typed. Undefined once disposed.
    */
   exportProvisional(options: ProvisionalExportOptions = {}): ClientSnapshotData | undefined {
     if (this.#disposed) return undefined
@@ -448,7 +480,7 @@ export class AccountSession {
     if (chat && !chat.disposed) handles.push(chat.windowSubscription)
     const queries = new Map(handles.map((handle) => [handle.sub, handle.query]))
     const select = options.select
-    return this.client.exportSubscriptions(handles, {
+    const data = this.client.exportSubscriptions(handles, {
       expand: relatedRowKeys,
       ...(select
         ? {
@@ -459,6 +491,7 @@ export class AccountSession {
           }
         : {}),
     })
+    return withLastDrafts(data, untakenText(this.client).map(({ item }) => item))
   }
 
   /** Save what is kept across reloads now (the app calls it on `pagehide`). */
@@ -602,6 +635,7 @@ export class AccountSession {
       ...(options.newClientKey ? { newClientKey: options.newClientKey } : {}),
       dialog: this.dialogFor(chatId),
       intents: this.intents,
+      drafts: this.drafts,
       post: (command) => {
         if (!this.#disposed) this.core.post(command)
       },

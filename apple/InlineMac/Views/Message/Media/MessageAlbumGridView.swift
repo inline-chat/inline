@@ -141,6 +141,12 @@ final class MessageAlbumGridView: NSView {
     items.first { frames[$0.id]?.contains(point) == true }
   }
 
+  /// The photo's tile under `point` (in this view); nil on a video or between tiles.
+  func photoView(at point: CGPoint) -> NewPhotoView? {
+    guard let item = item(at: point), case let .photo(view) = tiles[item.id] else { return nil }
+    return view
+  }
+
   /// Flashes a white veil over the tile showing `messageId`, as Telegram marks the item of an
   /// album that a reply or link leads to. False when no tile shows it.
   @discardableResult

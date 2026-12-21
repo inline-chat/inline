@@ -11,7 +11,7 @@ enum IPadSidebarAccountMenu {
   ) -> UIMenu {
     let modes: [NotificationMode] = [.all, .mentions, .onlyMentions, .none]
     let notifications = UIMenu(
-      title: "Notifications",
+      title: String(localized: "Notifications"),
       subtitle: String(localized: notificationMode.valueTitle),
       image: UIImage(systemName: notificationMode.systemImage),
       children: modes.map { mode in
@@ -27,7 +27,7 @@ enum IPadSidebarAccountMenu {
         }
       }
     )
-    let settings = UIAction(title: "Settings", image: UIImage(systemName: "gearshape")) { _ in
+    let settings = UIAction(title: String(localized: "Settings"), image: UIImage(systemName: "gearshape")) { _ in
       onSettings()
     }
     return UIMenu(options: .displayInline, children: [notifications, settings])

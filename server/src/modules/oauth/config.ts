@@ -9,6 +9,7 @@ export type OauthServerConfig = {
   authCodeTtlMs: number
   accessTokenTtlMs: number
   refreshTokenTtlMs: number
+  refreshTokenGraceMs: number
   endpointRateLimits: {
     register: RateLimitRule
     providerStart: RateLimitRule
@@ -20,6 +21,8 @@ export type OauthServerConfig = {
     sendSmsCode: RateLimitRule
     verifySmsCode: RateLimitRule
     token: RateLimitRule
+    tokenRefreshPerIp: RateLimitRule
+    tokenRefreshPerGrant: RateLimitRule
   }
   emailAbuseRateLimits: {
     sendPerEmail: RateLimitRule
@@ -75,9 +78,18 @@ export function oauthConfig(): OauthServerConfig {
       min: 60_000,
       max: 7 * 24 * 60 * 60_000,
     }),
-    refreshTokenTtlMs: parsePositiveIntEnv("MCP_OAUTH_REFRESH_TOKEN_TTL_MS", 180 * 24 * 60 * 60_000, {
+    // Idle lifetime: every refresh issues a token with a fresh TTL, so a grant
+    // in use never expires; only a year without any refresh ends it.
+    refreshTokenTtlMs: parsePositiveIntEnv("MCP_OAUTH_REFRESH_TOKEN_TTL_MS", 365 * 24 * 60 * 60_000, {
       min: 60_000,
-      max: 365 * 24 * 60 * 60_000,
+      max: 10 * 365 * 24 * 60 * 60_000,
+    }),
+    // How long a rotated refresh token still works while its replacement is
+    // unused: enough for a lost response or a double refresh, short enough
+    // that an old token from a log or backup is worthless.
+    refreshTokenGraceMs: parsePositiveIntEnv("MCP_OAUTH_REFRESH_TOKEN_GRACE_MS", 5 * 60_000, {
+      min: 1_000,
+      max: 60 * 60_000,
     }),
     endpointRateLimits: {
       register: parseRateLimitRuleEnv("MCP_OAUTH_RATE_LIMIT_REGISTER", { max: 30, windowMs: 60_000 }),
@@ -90,6 +102,11 @@ export function oauthConfig(): OauthServerConfig {
       sendSmsCode: parseRateLimitRuleEnv("MCP_OAUTH_RATE_LIMIT_SEND_SMS_CODE", { max: 10, windowMs: 10 * 60_000 }),
       verifySmsCode: parseRateLimitRuleEnv("MCP_OAUTH_RATE_LIMIT_VERIFY_SMS_CODE", { max: 20, windowMs: 10 * 60_000 }),
       token: parseRateLimitRuleEnv("MCP_OAUTH_RATE_LIMIT_TOKEN", { max: 60, windowMs: 60_000 }),
+      // Hosted clients (ChatGPT, Claude) refresh every user's grant from shared
+      // egress IPs, so refreshes are limited per grant. The per-IP bound only
+      // caps lookup load from garbage tokens.
+      tokenRefreshPerIp: parseRateLimitRuleEnv("MCP_OAUTH_RATE_LIMIT_TOKEN_REFRESH_IP", { max: 1_200, windowMs: 60_000 }),
+      tokenRefreshPerGrant: parseRateLimitRuleEnv("MCP_OAUTH_RATE_LIMIT_TOKEN_REFRESH_GRANT", { max: 30, windowMs: 60_000 }),
     },
     emailAbuseRateLimits: {
       sendPerEmail: parseRateLimitRuleEnv("MCP_OAUTH_EMAIL_ABUSE_SEND_PER_EMAIL", { max: 4, windowMs: 10 * 60_000 }),

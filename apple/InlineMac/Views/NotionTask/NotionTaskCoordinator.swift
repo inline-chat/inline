@@ -36,14 +36,14 @@ class NotionTaskCoordinator: ObservableObject {
   private func selectSpace(from spaces: [NotionSpace], window: NSWindow) async -> Int64? {
     await withCheckedContinuation { continuation in
       let alert = NSAlert()
-      alert.messageText = "Select Space"
-      alert.informativeText = "Choose which space to create the Notion task in:"
+      alert.messageText = String(localized: "Select Space")
+      alert.informativeText = String(localized: "Choose which space to create the Notion task in:")
       alert.alertStyle = .informational
 
       for space in spaces {
         alert.addButton(withTitle: space.spaceName)
       }
-      alert.addButton(withTitle: "Cancel")
+      alert.addButton(withTitle: String(localized: "Cancel"))
 
       alert.beginSheetModal(for: window) { response in
         let index = Int(response.rawValue) - 1000
@@ -79,11 +79,11 @@ class NotionTaskCoordinator: ObservableObject {
 
   private func showSuccessToast(url: String) {
     if let notionURL = URL(string: url) {
-      ToastCenter.shared.showSuccess("Notion task created", actionTitle: "Open") {
+      ToastCenter.shared.showSuccess(String(localized: "Notion task created"), actionTitle: String(localized: "Open")) {
         NSWorkspace.shared.open(notionURL)
       }
     } else {
-      ToastCenter.shared.showSuccess("Notion task created")
+      ToastCenter.shared.showSuccess(String(localized: "Notion task created"))
     }
   }
 
@@ -116,12 +116,12 @@ final class LinearIssueCoordinator: ObservableObject {
       let integrations = try await InlineRPCClient.shared.integrations(userID: userId, spaceID: nil)
 
       guard integrations.hasLinearConnected else {
-        ToastCenter.shared.showError("No Linear integration found. Connect Linear in one of your spaces.")
+        ToastCenter.shared.showError(String(localized: "No Linear integration found. Connect Linear in one of your spaces."))
         return
       }
 
       guard let linearSpaces = integrations.linearSpaces, !linearSpaces.isEmpty else {
-        ToastCenter.shared.showError("No accessible Linear integrations found")
+        ToastCenter.shared.showError(String(localized: "No accessible Linear integrations found"))
         return
       }
 
@@ -132,7 +132,7 @@ final class LinearIssueCoordinator: ObservableObject {
 
       await createIssue(text: text, message: message, spaceId: selectedSpaceId)
     } catch {
-      ToastCenter.shared.showError("Failed to create Linear issue")
+      ToastCenter.shared.showError(String(localized: "Failed to create Linear issue"))
       Log.shared.error("Failed to create Linear issue", error: error)
     }
   }
@@ -140,14 +140,14 @@ final class LinearIssueCoordinator: ObservableObject {
   private func selectSpace(from spaces: [(id: Int64, name: String)], window: NSWindow) async -> Int64? {
     await withCheckedContinuation { continuation in
       let alert = NSAlert()
-      alert.messageText = "Select Space"
-      alert.informativeText = "Choose which space to create the Linear issue in:"
+      alert.messageText = String(localized: "Select Space")
+      alert.informativeText = String(localized: "Choose which space to create the Linear issue in:")
       alert.alertStyle = .informational
 
       for space in spaces {
         alert.addButton(withTitle: space.name)
       }
-      alert.addButton(withTitle: "Cancel")
+      alert.addButton(withTitle: String(localized: "Cancel"))
 
       alert.beginSheetModal(for: window) { response in
         let index = Int(response.rawValue) - 1000
@@ -169,13 +169,13 @@ final class LinearIssueCoordinator: ObservableObject {
 
       guard integrations.hasLinearConnected else {
         hideLoadingToast()
-        ToastCenter.shared.showError("Linear isn’t connected for that space.")
+        ToastCenter.shared.showError(String(localized: "Linear isn’t connected for that space."))
         return
       }
 
       guard let linearTeamId = integrations.linearTeamId, !linearTeamId.isEmpty else {
         hideLoadingToast()
-        ToastCenter.shared.showError("Select a default Linear team for that space first.")
+        ToastCenter.shared.showError(String(localized: "Select a default Linear team for that space first."))
         return
       }
 
@@ -188,16 +188,16 @@ final class LinearIssueCoordinator: ObservableObject {
       hideLoadingToast()
 
       guard let link = result.link, let url = URL(string: link) else {
-        ToastCenter.shared.showError("Failed to create Linear issue")
+        ToastCenter.shared.showError(String(localized: "Failed to create Linear issue"))
         return
       }
 
-      ToastCenter.shared.showSuccess("Linear issue created", actionTitle: "Open") {
+      ToastCenter.shared.showSuccess(String(localized: "Linear issue created"), actionTitle: String(localized: "Open")) {
         NSWorkspace.shared.open(url)
       }
     } catch {
       hideLoadingToast()
-      ToastCenter.shared.showError("Failed to create Linear issue")
+      ToastCenter.shared.showError(String(localized: "Failed to create Linear issue"))
       Log.shared.error("Failed to create Linear issue", error: error)
     }
   }

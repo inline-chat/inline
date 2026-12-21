@@ -208,20 +208,6 @@ const IdentityEndpointGroup = HttpApiGroup.make("identity")
     ),
   )
   .add(
-    HttpApiEndpoint.get(
-      "getLogoutWithToken",
-      "/v1/:token/logout",
-      {
-        params: {
-          token: Schema.String,
-        },
-        payload: LogoutInput.fields,
-        success: IdentityLogoutSuccess,
-        error: identityErrors,
-      },
-    ),
-  )
-  .add(
     HttpApiEndpoint.post("postLogout", "/v1/logout", {
       headers: AuthorizationHeader,
       payload: legacyPostPayloads(LogoutInput),
@@ -465,7 +451,6 @@ export const executeUnauthenticatedIdentity = (
 
 export const executeIdentityLogout = (
   request: HttpServerRequest.HttpServerRequest,
-  pathToken: string | undefined,
 ) =>
   prepareRequest(request).pipe(
     Effect.flatMap(({ input, webRequest }) =>
@@ -480,8 +465,7 @@ export const executeIdentityLogout = (
           onSuccess: () => {
             const authentication =
               normalizeToken(
-                pathToken ??
-                  webRequest.headers.get("authorization") ??
+                webRequest.headers.get("authorization") ??
                   undefined,
               )
             const authenticate =

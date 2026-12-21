@@ -44,12 +44,13 @@ public final class TimeZoneFormatter: @unchecked Sendable {
     }
 
     let hourDifference = (Double(userTimeZone.secondsFromGMT()) - Double(viewerTimeZone.secondsFromGMT())) / 3_600.0
-    let timeDiff = if hourDifference >= 0 {
-      "+\(String(format: "%.1f", hourDifference).replacingOccurrences(of: ".0", with: ""))"
-    } else {
-      "\(String(format: "%.1f", hourDifference).replacingOccurrences(of: ".0", with: ""))"
+    // "+3", "-9", "+5.5" in the user's digits. In right-to-left languages the signed number is isolated
+    // left-to-right, or the minus sign drifts to the other side of the digits.
+    var timeDiff = hourDifference.formatted(.number.precision(.fractionLength(0 ... 1)).sign(strategy: .always()))
+    if Locale.current.language.characterDirection == .rightToLeft {
+      timeDiff = "\u{2066}\(timeDiff)\u{2069}"
     }
 
-    return "\(localTime) (\(timeDiff) hr)"
+    return String(localized: "\(localTime) (\(timeDiff) hr)", comment: "Their local time, then the hour difference from yours, as in 4:12 PM (-3 hr)")
   }
 }

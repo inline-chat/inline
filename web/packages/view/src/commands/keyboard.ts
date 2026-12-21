@@ -47,6 +47,12 @@ export const isTextInputTarget = (target: unknown): boolean => {
   return !nonTextInputTypes.has(type)
 }
 
+/** An input or textarea without text. A select or a rich editor is never "empty": its keys are its own. */
+export const isEmptyField = (target: unknown): boolean => {
+  const field = target as { tagName?: unknown; value?: unknown } | null | undefined
+  return typeof field?.tagName === "string" && field.tagName.toUpperCase() !== "SELECT" && field.value === ""
+}
+
 const nonTextInputTypes = new Set([
   "button",
   "checkbox",
@@ -79,6 +85,7 @@ export const canBeTyping = (combo: KeyCombo, platform: Platform, event?: KeyEven
 }
 
 const allowedWhileTyping = (command: Command, combo: KeyCombo, platform: Platform, event: KeyEventLike): boolean => {
+  if (typeof command.whileTyping === "function") return command.whileTyping(event.target)
   switch (command.whileTyping) {
     case "always":
       return true

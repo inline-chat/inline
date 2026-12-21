@@ -30,9 +30,10 @@ import {
   type ComposerAutocompleteOptions,
   type SuggestFn,
 } from "./autocomplete"
+import type { ComposerAttachments } from "./attachments"
 import { appClipboard } from "./clipboard-key"
 import { clampRect, elementRect, textRect } from "./dom"
-import { escapeLeavesComposer, sendErrorText, sendHint } from "./text"
+import { escapeLeavesComposer, isPlainEscape, sendErrorText } from "./text"
 
 /** What a banner shows about the message being replied to or edited. */
 export type MessagePreview = {
@@ -94,6 +95,8 @@ export type SurfaceOptions = {
   classNames?: ComposerClassNames
   /** Initial `spellcheck`; the view keeps the attribute current afterwards. Default true. */
   spellcheck?: boolean
+  /** The files above the editor: Escape takes the last one off. */
+  attachments?: Pick<ComposerAttachments, "items" | "remove">
 }
 
 export type ComposerModel = {
@@ -106,8 +109,6 @@ export type ComposerModel = {
   readonly autocomplete: ComposerAutocomplete
   readonly platform: Platform
   readonly sendKey: ReadSignal<SendKey>
-  /** Text and hint for the send key, e.g. "↩ to send, ⇧↩ for a new line". */
-  readonly sendHint: ReadSignal<string>
   /** No text in the model and no composition in progress: show the placeholder. */
   readonly empty: ReadSignal<boolean>
   readonly focused: ReadSignal<boolean>
@@ -120,6 +121,12 @@ export type ComposerModel = {
   readonly popup: Part
   /** Focus the editor without scrolling, with the caret where the model has it. Returns false before the surface is attached. */
   focus(): boolean
+  /**
+   * Focus the editor and paste `data` at its caret, exactly as a paste in it
+   * (text, rich text, files). False when the editor cannot take focus (not
+   * attached, or behind a modal dialog); nothing is pasted then.
+   */
+  paste(data: DataTransfer, options?: { plain?: boolean }): boolean
   /** Send (or save the edit). The composer clears only after the core accepts. */
   send(): void
   /** Clear the reply, or cancel the edit (restoring the stashed draft). */
@@ -217,8 +224,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     return reason === null ? null : describeError(reason)
   })
 
-  const hint = computed(() => sendHint(sendKey.get(), platform))
-
   // -------------------------------------------------------------------------
   // DOM parts
 
@@ -231,8 +236,26 @@ const build = (options: ComposerModelOptions): ComposerModel => {
       })
       element.setAttribute("aria-autocomplete", "list")
 
-      const onFocus = () => focused.set(true)
-      const onBlur = () => focused.set(false)
+      // A press in the editor: the browser puts the caret where it landed.
+      let pressed = false
+      const onMouseDown = () => {
+        pressed = true
+      }
+      const onFocus = () => {
+        focused.set(true)
+        const byPress = pressed
+        pressed = false
+        if (byPress) return
+        // Focus given back by code (a menu, dialog or find closed). When the page's selection was
+        // elsewhere meanwhile, the browser puts the caret at the start: put the model's back.
+        queueMicrotask(() => {
+          if (element.ownerDocument.activeElement === element) writeSelection(element, composer.doc.peek().selection)
+        })
+      }
+      const onBlur = () => {
+        focused.set(false)
+        pressed = false
+      }
       const onCompositionStart = () => composing.set(true)
       const onCompositionEnd = () => composing.set(false)
       // Registered after the binding's own keydown, so it sees what the binding took.
@@ -242,6 +265,32 @@ const build = (options: ComposerModelOptions): ComposerModel => {
         event.preventDefault()
         onEscapeEmpty()
       }
+      // Escape takes the last attachment off, also under text. Between the files and a reply or edit
+      // banner the one that came last goes first, as on the Mac (`KeyMonitor`: the newest handler wins).
+      const files = surfaceOptions.attachments
+      let hadFiles = false
+      let hadBanner = false
+      let filesFirst = false
+      const stopOrder = effect(() => {
+        const hasFiles = (files?.items.get().length ?? 0) > 0
+        const hasBanner = composer.editing.get() !== null || composer.reply.get() !== null
+        if (hasFiles && !hadFiles) filesFirst = true
+        if (hasBanner && !hadBanner) filesFirst = false
+        hadFiles = hasFiles
+        hadBanner = hasBanner
+      })
+      // In the capture phase: before the binding's own keydown, which clears the banner.
+      const onEscapeFiles = (event: KeyboardEvent) => {
+        const last = files?.items.peek().at(-1)
+        // An open suggestion goes before everything; files on their way out stay.
+        if (!files || !last || !isPlainEscape(event) || composer.autocomplete.peek() || composer.sending.peek()) return
+        if (hadBanner && !filesFirst) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        files.remove(last.id)
+      }
+      element.addEventListener("keydown", onEscapeFiles, { capture: true })
+      element.addEventListener("mousedown", onMouseDown)
       element.addEventListener("focus", onFocus)
       element.addEventListener("blur", onBlur)
       element.addEventListener("compositionstart", onCompositionStart)
@@ -260,6 +309,9 @@ const build = (options: ComposerModelOptions): ComposerModel => {
 
       return () => {
         stopAria()
+        stopOrder()
+        element.removeEventListener("keydown", onEscapeFiles, { capture: true })
+        element.removeEventListener("mousedown", onMouseDown)
         element.removeEventListener("focus", onFocus)
         element.removeEventListener("blur", onBlur)
         element.removeEventListener("compositionstart", onCompositionStart)
@@ -345,6 +397,20 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     return true
   }
 
+  const paste = (data: DataTransfer, pasteOptions: { plain?: boolean } = {}): boolean => {
+    const root = surfaceElement
+    if (!root || !focus() || root.ownerDocument.activeElement !== root) return false
+    // The binding's own paste listener does the rest. The data is set on the event because not every
+    // supported browser takes it in the `ClipboardEvent` constructor.
+    const event = new Event("paste", { cancelable: true })
+    const clipboardData = pasteOptions.plain
+      ? { files: data.files, getData: (type: string) => (type === "text/plain" ? data.getData(type) : "") }
+      : data
+    Object.defineProperty(event, "clipboardData", { value: clipboardData })
+    root.dispatchEvent(event)
+    return true
+  }
+
   return {
     ...(silent ? { silent } : {}),
     ...(voice ? { voice } : {}),
@@ -352,7 +418,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     autocomplete: list,
     platform,
     sendKey,
-    sendHint: hint,
     empty,
     focused,
     banner,
@@ -360,6 +425,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     surface,
     popup,
     focus,
+    paste,
     send: () => {
       void composer.send()
     },

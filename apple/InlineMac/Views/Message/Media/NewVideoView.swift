@@ -5,11 +5,6 @@ import GRDB
 import InlineKit
 import InlineUI
 import Logger
-#if canImport(QuickLookUI)
-import QuickLookUI
-#elseif canImport(QuickLook)
-import QuickLook
-#endif
 import UniformTypeIdentifiers
 
 // MARK: - Overlay support
@@ -18,7 +13,6 @@ private final class VideoOverlayViewModel: ObservableObject {
   enum Icon {
     case none
     case play
-    case download
     case downloadProgress
     case uploadProgress
   }
@@ -37,7 +31,7 @@ private final class VideoOverlayViewModel: ObservableObject {
 
   func update(
     hasThumbnail: Bool,
-    isVideoDownloaded: Bool,
+    isPlaying: Bool,
     isDownloading: Bool,
     isUploading: Bool,
     downloadProgressFraction: Double,
@@ -48,14 +42,16 @@ private final class VideoOverlayViewModel: ObservableObject {
     if isUploading {
       icon = .uploadProgress
       progress = CGFloat(max(0, min(uploadProgressFraction, 1)))
+    } else if isPlaying {
+      // Also while it downloads: nothing is left to wait for.
+      icon = .none
+      progress = 0
     } else if isDownloading {
       icon = .downloadProgress
       progress = CGFloat(max(0, min(downloadProgressFraction, 1)))
-    } else if isVideoDownloaded {
-      icon = .play
-      progress = 0
     } else {
-      icon = .download
+      // A click plays the video whether or not it is on disk.
+      icon = .play
       progress = 0
     }
 
@@ -224,15 +220,6 @@ private final class VideoOverlayView: NSView {
     return iv
   }()
 
-  private let downloadIcon: NSImageView = {
-    let config = NSImage.SymbolConfiguration(pointSize: 20, weight: .medium)
-    let image = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: "Download")?
-      .withSymbolConfiguration(config)
-    let iv = NSImageView(image: image ?? NSImage())
-    iv.contentTintColor = .white
-    return iv
-  }()
-
   private let progressRing = CircularTransferRingView()
 
   private var cancellable: AnyCancellable?
@@ -243,15 +230,17 @@ private final class VideoOverlayView: NSView {
 
     addSubview(backgroundCircle)
     addSubview(playIcon)
-    addSubview(downloadIcon)
     addSubview(progressRing)
     addSubview(cancelButton)
     progressRing.isHidden = true
     cancelButton.target = self
     cancelButton.action = #selector(handleCancel)
 
+    // Applied in the same turn as the change (the video view updates its model on the main thread), starting with
+    // the current state: hopping through the main queue would draw one frame with every icon showing, then the
+    // right one.
+    apply(state: viewModel.state)
     cancellable = viewModel.$state
-      .receive(on: DispatchQueue.main)
       .sink { [weak self] state in
         self?.apply(state: state)
       }
@@ -266,23 +255,15 @@ private final class VideoOverlayView: NSView {
     switch state.icon {
     case .none:
       playIcon.isHidden = true
-      downloadIcon.isHidden = true
       progressRing.isHidden = true
     case .play:
       playIcon.isHidden = false
-      downloadIcon.isHidden = true
-      progressRing.isHidden = true
-    case .download:
-      playIcon.isHidden = true
-      downloadIcon.isHidden = false
       progressRing.isHidden = true
     case .downloadProgress:
       playIcon.isHidden = true
-      downloadIcon.isHidden = true
       progressRing.setProgress(state.progress)
     case .uploadProgress:
       playIcon.isHidden = true
-      downloadIcon.isHidden = true
       progressRing.setProgress(state.progress)
     }
 
@@ -301,8 +282,8 @@ private final class VideoOverlayView: NSView {
     if changed { needsLayout = true }
   }
 
-  /// Everything centered: the 48 pt circle, the play or download icon at its own size, the 44 pt ring and the
-  /// 24 pt cancel button.
+  /// Everything centered: the 48 pt circle, the play icon at its own size, the 44 pt ring and the cancel button,
+  /// which takes the whole circle so a near miss cancels instead of opening the video.
   override func layout() {
     super.layout()
     func center(_ view: NSView, _ size: NSSize) {
@@ -312,9 +293,8 @@ private final class VideoOverlayView: NSView {
     }
     center(backgroundCircle, NSSize(width: 48, height: 48))
     center(playIcon, playIcon.intrinsicContentSize)
-    center(downloadIcon, downloadIcon.intrinsicContentSize)
     center(progressRing, NSSize(width: 44, height: 44))
-    center(cancelButton, NSSize(width: 24, height: 24))
+    center(cancelButton, NSSize(width: 48, height: 48))
   }
 }
 
@@ -409,6 +389,91 @@ private final class InlineAnimatedVideoPlayerView: NSView {
   }
 }
 
+/// Holds the layer of the video playing silently in the message, at its own size.
+private final class InlineVideoLayerView: NSView {
+  private var playerLayer: CALayer?
+
+  init() {
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.masksToBounds = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder _: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  func show(_ playerLayer: CALayer) {
+    clear()
+    self.playerLayer = playerLayer
+    layer?.addSublayer(playerLayer)
+    placePlayerLayer()
+  }
+
+  func clear() {
+    playerLayer?.removeFromSuperlayer()
+    playerLayer = nil
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    placePlayerLayer()
+  }
+
+  private func placePlayerLayer() {
+    guard let playerLayer, playerLayer.frame != bounds else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    playerLayer.frame = bounds
+    CATransaction.commit()
+  }
+}
+
+/// How much of a video was played, drawn along the bottom of its picture.
+private final class VideoPositionLineView: NSView {
+  static let height: CGFloat = 3
+
+  private let filled = CALayer()
+  private var fraction: Double = 0
+
+  init() {
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.backgroundColor = NSColor.black.withAlphaComponent(0.4).cgColor
+    filled.backgroundColor = NSColor.white.cgColor
+    layer?.addSublayer(filled)
+    isHidden = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder _: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  /// Nil hides the line.
+  func show(_ fraction: Double?) {
+    isHidden = fraction == nil
+    guard let fraction else { return }
+    self.fraction = fraction
+    placeFilled()
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    placeFilled()
+  }
+
+  private func placeFilled() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    let width = bounds.width * fraction
+    let isRightToLeft = userInterfaceLayoutDirection == .rightToLeft
+    filled.frame = CGRect(x: isRightToLeft ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
+    CATransaction.commit()
+  }
+}
+
 final class NewVideoView: NSView {
   private let imageView: NSView = {
     let view = NSView()
@@ -424,6 +489,17 @@ final class NewVideoView: NSView {
   }()
 
   private let animatedPlayerView = InlineAnimatedVideoPlayerView()
+
+  /// Where `inlinePlayer` shows, over the thumbnail and under the overlay.
+  private let inlinePlayerView = InlineVideoLayerView()
+  /// The silent player this message was chosen to show (`InlineVideoPlayback`).
+  private var inlinePlayer: InlineVideoPlayer?
+  private var inlineHasPicture = false
+  private var inlineRemainingTime: Double?
+
+  private let positionLine = VideoPositionLineView()
+  private var positionKey: MediaPlaybackKey?
+  private var positionCancellable: AnyCancellable?
 
   private let backgroundView: BasicView = {
     let view = BasicView()
@@ -465,7 +541,6 @@ final class NewVideoView: NSView {
   private var bottomLeftRadius: CGFloat = Theme.messageBubbleCornerRadius - 1
   private var bottomRightRadius: CGFloat = Theme.messageBubbleCornerRadius - 1
   private var isDownloading = false
-  private var isShowingPreview = false
   private var downloadProgressCancellable: AnyCancellable?
   private var uploadProgressCancellable: AnyCancellable?
   private var uploadProgressBindingTask: Task<Void, Never>?
@@ -532,8 +607,12 @@ final class NewVideoView: NSView {
     updateMasks()
     updateTinyThumbnailBackground()
     syncUploadProgressBinding()
+    syncPlaybackPosition()
+    // Also when only its state changed: a message that was sending can play from now on.
+    if window != nil { InlineVideoPlayback.shared.register(self) }
 
-    if prev.videoInfo?.id == fullMessage.videoInfo?.id,
+    let sameVideo = prev.videoInfo?.id == fullMessage.videoInfo?.id
+    if sameVideo,
        prev.videoInfo?.thumbnail?.bestPhotoSize()?.localPath
        == fullMessage.videoInfo?.thumbnail?.bestPhotoSize()?.localPath {
       // Even if the thumbnail is unchanged, refresh overlay to reflect download/upload state changes.
@@ -549,7 +628,8 @@ final class NewVideoView: NSView {
     isDownloading = false
     activeTransfer = nil
     refreshDownloadFlags()
-    updateImage()
+    // The same video's thumbnail, downloaded while its placeholder was on screen: it fades in over it.
+    updateImage(fadesIn: sameVideo && currentImage == nil)
     updateDurationLabel()
     updateOverlay()
     requestAutoDownloadIfNeeded()
@@ -578,15 +658,20 @@ final class NewVideoView: NSView {
     }
     addSubview(overlayView)
     addSubview(animatedPlayerView, positioned: .below, relativeTo: overlayView)
+    inlinePlayerView.alphaValue = 0
+    addSubview(inlinePlayerView, positioned: .below, relativeTo: overlayView)
+    addSubview(positionLine)
     addSubview(durationBadgeBackground)
     addSubview(durationBadge)
     layoutParts()
 
     updateTinyThumbnailBackground()
+    // Waits for the message view to give it a frame (`setFrameSize`), which says which size to load.
     updateImage()
     setupMasks()
     setupClickGesture()
     syncUploadProgressBinding()
+    syncPlaybackPosition()
     updateDurationLabel()
     updateOverlay()
     updateAnimatedPlayback()
@@ -600,16 +685,44 @@ final class NewVideoView: NSView {
     layoutParts()
   }
 
+  /// Set for a message's single video, whose frame a caption or link preview can widen past the video's aspect: the
+  /// picture is then fitted and centered over its blurred thumbnail (`MessageSizeCalculator.mediaContentRect`).
+  /// Album tiles keep filling (cropping to) their frames.
+  var fitsPictureToFrame = false {
+    didSet {
+      guard fitsPictureToFrame != oldValue else { return }
+      layoutParts()
+      updateImageLayerFrame()
+    }
+  }
+
+  private var naturalPictureSize: CGSize? {
+    MessageSizeCalculator.naturalVideoSize(fullMessage)
+  }
+
+  /// The picture's rect when it is fitted inside a wider frame, else nil (it fills the frame and its bleed).
+  private func fittedPictureRect() -> NSRect? {
+    guard fitsPictureToFrame else { return nil }
+    let rect = MessageSizeCalculator.mediaContentRect(naturalSize: naturalPictureSize, in: bounds)
+    return rect == bounds ? nil : rect
+  }
+
   /// Set when this video reaches the bubble's bottom edge: the picture continues past the view's
   /// bounds into the tail, and the badge and controls stay on the bubble's body.
   var bubbleBleed: MessageBubbleTailGeometry.MediaBleed? {
     didSet {
       guard bubbleBleed != oldValue else { return }
-      // A rasterized layer would cut the picture off at the view's bounds.
-      layer?.shouldRasterize = bubbleBleed == nil
+      updateRasterization()
       layoutParts()
       updateMasks()
     }
+  }
+
+  /// A rasterized layer would cut the picture off at the view's bounds when it bleeds into the tail, and would be
+  /// rendered again for every frame of a video playing in it.
+  private func updateRasterization() {
+    let rasterizes = bubbleBleed == nil && inlinePlayer == nil && animatedPlayerView.isHidden
+    if layer?.shouldRasterize != rasterizes { layer?.shouldRasterize = rasterizes }
   }
 
   /// The picture layers (thumbnail, placeholder, player, image) full height and past the leading and trailing edges
@@ -623,9 +736,19 @@ final class NewVideoView: NSView {
     let left = rightToLeft ? trailingBleed : leadingBleed
     let right = rightToLeft ? leadingBleed : trailingBleed
     let bleedFrame = NSRect(x: -left, y: 0, width: size.width + left + right, height: size.height)
-    for view in [tinyThumbnailBackgroundView, backgroundView, animatedPlayerView, imageView] where view.frame != bleedFrame {
+    let pictureFrame = fittedPictureRect() ?? bleedFrame
+    for view in [tinyThumbnailBackgroundView, backgroundView] where view.frame != bleedFrame {
       view.frame = bleedFrame
     }
+    for view in [animatedPlayerView, inlinePlayerView, imageView] where view.frame != pictureFrame {
+      view.frame = pictureFrame
+    }
+    let line = VideoPositionLineView.height
+    let lineFrame = NSRect(
+      x: pictureFrame.minX, y: isFlipped ? pictureFrame.maxY - line : pictureFrame.minY,
+      width: pictureFrame.width, height: line
+    )
+    if positionLine.frame != lineFrame { positionLine.frame = lineFrame }
     let overlayFrame = NSRect(origin: .zero, size: size)
     if overlayView.frame != overlayFrame { overlayView.frame = overlayFrame }
 
@@ -647,29 +770,50 @@ final class NewVideoView: NSView {
 
   // MARK: - Image loading
 
-  private func updateImage() {
-    imageLoadGeneration += 1
-    let generation = imageLoadGeneration
-
-    guard let thumb = fullMessage.videoInfo?.thumbnail,
-          let size = thumb.bestPhotoSize()
-    else {
-      isThumbnailLoading = false
-      updateOverlay()
-      return
-    }
-
+  /// The thumbnail's file (or link), its cache key, and the key of its decode at the view's size.
+  private func thumbnailRequest() -> (size: PhotoSize, url: URL?, cacheKey: String, preparedKey: String)? {
+    guard let thumb = fullMessage.videoInfo?.thumbnail, let size = thumb.bestPhotoSize() else { return nil }
     let videoId = fullMessage.videoInfo?.video.id ?? thumb.id
     let cacheKey = "video-thumb-\(videoId)"
     let url: URL? =
       (size.localPath.flatMap { FileCache.getUrl(for: .photos, localPath: $0) }) ??
       (size.cdnUrl.flatMap { URL(string: $0) })
+    let targetSize = preferredThumbnailTargetSize(from: size)
+    let preparedKey = url.map {
+      ImageCacheManager.cacheKey(for: $0, cacheKey: cacheKey, targetSize: targetSize, scale: backingScale)
+    } ?? cacheKey
+    return (size, url, cacheKey, preparedKey)
+  }
 
+  /// The prepared key last requested, so a new frame size loads the thumbnail at that size (as the list prewarms it).
+  private var requestedThumbnailKey: String?
+
+  /// Shows the thumbnail the frame calls for. A local file is decoded before the frame is drawn when it can be
+  /// (`ImageCacheManager`), so a chat opens with its videos in place; one that arrives on a later turn, or that
+  /// `fadesIn` (it finished downloading under the placeholder), fades in over the blurred thumbnail.
+  private func updateImage(fadesIn: Bool = false) {
+    imageLoadGeneration += 1
+    let generation = imageLoadGeneration
+
+    guard let thumb = fullMessage.videoInfo?.thumbnail, let request = thumbnailRequest() else {
+      requestedThumbnailKey = nil
+      isThumbnailLoading = false
+      updateOverlay()
+      return
+    }
+    let size = request.size
+    let cacheKey = request.cacheKey
+    let url = request.url
+    let preparedCacheKey = request.preparedKey
+
+    // Before the message view places it, the view would guess a size, decode it, and keep that decode.
+    guard bounds.width > 0, bounds.height > 0 else {
+      requestedThumbnailKey = nil
+      return
+    }
+    requestedThumbnailKey = preparedCacheKey
     let targetSize = preferredThumbnailTargetSize(from: size)
     let scale = backingScale
-    let preparedCacheKey = url.map {
-      ImageCacheManager.cacheKey(for: $0, cacheKey: cacheKey, targetSize: targetSize, scale: scale)
-    } ?? cacheKey
 
     if let url,
        let cached = ImageCacheManager.shared.cachedImage(
@@ -711,10 +855,12 @@ final class NewVideoView: NSView {
     }
 
     isThumbnailLoading = false
+    var isLoading = true
+    defer { isLoading = false }
 
     ImageCacheManager.shared.image(
       for: url,
-      loadSync: false,
+      loadSync: !isScrolling && !inLiveResize,
       cacheKey: cacheKey,
       targetSize: targetSize,
       scale: scale
@@ -723,11 +869,14 @@ final class NewVideoView: NSView {
       guard self.imageLoadGeneration == generation else { return }
 
       self.isThumbnailLoading = false
-      self.updateOverlay()
-      guard let image else { return }
+      guard let image else {
+        self.updateOverlay()
+        return
+      }
 
       self.addImageViewIfNeeded()
-      if self.currentImage == nil {
+      // Called back before `image` returned: the thumbnail is drawn in the same frame as the view.
+      if self.currentImage == nil, fadesIn || !isLoading, !self.tinyThumbnailBackgroundView.isHidden {
         self.animateImageTransition(to: image, key: preparedCacheKey)
       } else {
         self.setImage(image, key: preparedCacheKey)
@@ -742,7 +891,7 @@ final class NewVideoView: NSView {
 
   private func preferredThumbnailTargetSize(from size: PhotoSize) -> CGSize {
     if bounds.width > 0, bounds.height > 0 {
-      return bounds.size
+      return fittedPictureRect()?.size ?? bounds.size
     }
 
     guard let width = size.width,
@@ -760,7 +909,7 @@ final class NewVideoView: NSView {
   }
 
   private func updateTinyThumbnailBackground() {
-    tinyThumbnailBackgroundView.setPhoto(fullMessage.videoInfo?.thumbnail)
+    tinyThumbnailBackgroundView.setPhoto(fullMessage.videoInfo?.thumbnail, renderNow: !isScrolling && !inLiveResize)
     if currentImage == nil {
       backgroundView.isHidden = tinyThumbnailBackgroundView.isShowingThumbnail
     }
@@ -835,7 +984,6 @@ final class NewVideoView: NSView {
 
   private func updateAnimatedPlayback() {
     guard shouldPlayAnimatedInline,
-          !isShowingPreview,
           superview != nil,
           window != nil,
           let local = videoLocalUrl(),
@@ -843,16 +991,13 @@ final class NewVideoView: NSView {
     else {
       animatedPlayerView.stop()
       animatedPlayerView.isHidden = true
+      updateRasterization()
       return
     }
 
     animatedPlayerView.isHidden = false
+    updateRasterization()
     animatedPlayerView.play(url: local)
-  }
-
-  private func videoCdnUrl() -> URL? {
-    guard let urlString = fullMessage.videoInfo?.video.cdnUrl else { return nil }
-    return URL(string: urlString)
   }
 
   // MARK: - Helpers
@@ -971,15 +1116,22 @@ final class NewVideoView: NSView {
       if let uploadProgressSnapshot {
         switch uploadProgressSnapshot.stage {
         case .processing:
-          durationBadge.stringValue = "Processing"
+          durationBadge.stringValue = String(localized: "Processing")
         case .uploading, .completed:
           durationBadge.stringValue = uploadProgressLabel(uploadProgressSnapshot)
         case .failed:
           durationBadge.stringValue = uploadProgressSnapshot.pendingRetryDescription ?? ""
         }
       } else {
-        durationBadge.stringValue = "Processing"
+        durationBadge.stringValue = String(localized: "Processing")
       }
+      return
+    }
+
+    if let inlineRemainingTime {
+      durationBadge.isHidden = false
+      durationBadgeBackground.isHidden = false
+      durationBadge.stringValue = formatDuration(seconds: Int(inlineRemainingTime.rounded(.up)))
       return
     }
 
@@ -1029,7 +1181,7 @@ final class NewVideoView: NSView {
       return "\(percent)%"
     }
 
-    return "Uploading"
+    return String(localized: "Uploading")
   }
 
   private func downloadProgressLabel(_ progress: DownloadProgress) -> String {
@@ -1043,7 +1195,7 @@ final class NewVideoView: NSView {
       return "\(percent)%"
     }
 
-    return "Downloading"
+    return String(localized: "Downloading")
   }
 
   private func formatTransferBytes(_ bytes: Int64) -> String {
@@ -1083,14 +1235,6 @@ final class NewVideoView: NSView {
       return
     }
 
-    if isShowingPreview {
-      if !overlayView.isHidden {
-        overlayView.isHidden = true
-      }
-      updateAnimatedPlayback()
-      return
-    }
-
     let hasThumb = currentImage != nil
     let isVideoDownloaded = hasLocalVideoFile()
 
@@ -1118,7 +1262,7 @@ final class NewVideoView: NSView {
 
     overlayViewModel.update(
       hasThumbnail: hasThumb,
-      isVideoDownloaded: isVideoDownloaded,
+      isPlaying: inlineHasPicture,
       isDownloading: downloading,
       isUploading: isUploading,
       downloadProgressFraction: currentDownloadProgressSnapshot()?.progress ?? 0,
@@ -1169,7 +1313,16 @@ final class NewVideoView: NSView {
 
     downloadProgressCancellable = FileDownloader.shared.videoProgressPublisher(videoId: videoId)
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] progress in
+      .sink { [weak self] _ in
+        // A download that only a player was waiting on stops with it and reports no failure.
+        guard let self, fullMessage.videoInfo?.id == videoId,
+              !FileDownloader.shared.isVideoDownloadActive(videoId: videoId)
+        else { return }
+        clearDownloadProgressBinding(resetState: true)
+        activeTransfer = nil
+        updateDurationLabel()
+        updateOverlay()
+      } receiveValue: { [weak self] progress in
         guard let self else { return }
         guard self.fullMessage.videoInfo?.id == videoId, progress.id == "video_\(videoId)" else { return }
 
@@ -1284,56 +1437,35 @@ final class NewVideoView: NSView {
   private func handleClickAction() {
     if suppressNextClick {
       suppressNextClick = false
-      MessageGestureTrace.debug("NewVideoView.handleClickAction result=suppressed")
-      return
-    }
-
-    // If the file already exists locally, open immediately.
-    if let local = videoLocalUrl(), FileManager.default.fileExists(atPath: local.path) {
-      MessageGestureTrace.debug("NewVideoView.handleClickAction action=openQuickLook local=\(MessageGestureTrace.url(local))")
-      openQuickLook()
-      return
-    }
-
-    // Otherwise kick off a download/upload but don't auto-open when it finishes.
-    MessageGestureTrace.debug("NewVideoView.handleClickAction action=ensureVideoAvailable")
-    ensureVideoAvailable { result in
-      if case let .failure(error) = result {
-        Log.shared.error("Failed to fetch video for preview", error: error)
+      // Only the second half of a double-click on ✕, which must not restart the transfer: a later click does.
+      if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 {
+        MessageGestureTrace.debug("NewVideoView.handleClickAction result=suppressed")
+        return
       }
     }
+
+    MessageGestureTrace.debug("NewVideoView.handleClickAction action=openVideo")
+    openVideo()
   }
 
-  private func openQuickLook() {
-    guard let panel = QLPreviewPanel.shared() else {
-      MessageGestureTrace.debug("NewVideoView.openQuickLook result=noPanel")
-      return
-    }
-
-    if let local = videoLocalUrl(), FileManager.default.fileExists(atPath: local.path) {
-      if panel.isVisible {
-        MessageGestureTrace.debug("NewVideoView.openQuickLook action=close")
-        panel.orderOut(nil)
-        isShowingPreview = false
-      } else {
-        MessageGestureTrace.debug("NewVideoView.openQuickLook action=open local=\(MessageGestureTrace.url(local))")
-        window?.makeFirstResponder(self)
-        panel.updateController()
-        panel.makeKeyAndOrderFront(nil)
-        isShowingPreview = true
-      }
-      updateOverlay()
-      return
-    }
-
-    // If we don't yet have the file, try to fetch it first
-    MessageGestureTrace.debug("NewVideoView.openQuickLook action=fetchBeforeOpen")
-    handleClickAction()
+  /// Plays the video in the viewer at once, from its file or while it downloads.
+  @objc func openVideo(_: Any? = nil) {
+    // One still being sent plays from its file only.
+    guard let video = currentVideoInfo, hasLocalVideoFile() || !isPendingUpload() else { return }
+    VideoViewerController.open(
+      video: video,
+      message: fullMessage.message,
+      title: fullMessage.senderInfo?.user.displayName,
+      thumbnail: currentImage,
+      from: window
+    )
   }
 
-  @objc func openQuickLook(_: Any? = nil) {
-    MessageGestureTrace.debug("NewVideoView.openQuickLookSelector")
-    handleClickAction()
+  /// The message's video with the file this view knows of, which a download can report before the message does.
+  private var currentVideoInfo: VideoInfo? {
+    guard var info = fullMessage.videoInfo else { return nil }
+    if info.video.localPath == nil { info.video.localPath = resolvedVideoLocalPath }
+    return info
   }
 
   override func layout() {
@@ -1348,6 +1480,20 @@ final class NewVideoView: NSView {
     layoutParts()
     updateMasks()
     updateImageLayerFrame()
+    // The first frame, or a new size (an album tile, a wider window): load the thumbnail at it. A window resizing
+    // live scales the one it has until it ends.
+    guard requestedThumbnailKey == nil || !inLiveResize else { return }
+    reloadThumbnailIfSizeChanged()
+  }
+
+  override func viewDidEndLiveResize() {
+    super.viewDidEndLiveResize()
+    reloadThumbnailIfSizeChanged()
+  }
+
+  private func reloadThumbnailIfSizeChanged() {
+    guard bounds.width > 0, bounds.height > 0, thumbnailRequest()?.preparedKey != requestedThumbnailKey else { return }
+    updateImage()
   }
 
   override func viewDidChangeBackingProperties() {
@@ -1355,20 +1501,6 @@ final class NewVideoView: NSView {
     let scale = window?.backingScaleFactor ?? 2.0
     imageLayer.contentsScale = scale
     layer?.rasterizationScale = scale
-  }
-
-  // MARK: - First Responder / QuickLook hooks
-
-  override var acceptsFirstResponder: Bool {
-    true
-  }
-
-  override func becomeFirstResponder() -> Bool {
-    let became = super.becomeFirstResponder()
-    if became {
-      QLPreviewPanel.shared()?.updateController()
-    }
-    return became
   }
 
   deinit {
@@ -1381,8 +1513,10 @@ final class NewVideoView: NSView {
     super.viewDidMoveToSuperview()
 
     if superview == nil {
+      stopInlineVideo()
       animatedPlayerView.stop()
       animatedPlayerView.isHidden = true
+      updateRasterization()
       clearDownloadProgressBinding(resetState: false, resetActivity: false)
       clearUploadProgressBinding(resetState: false)
     } else {
@@ -1400,6 +1534,11 @@ final class NewVideoView: NSView {
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     updateAnimatedPlayback()
+    if window == nil {
+      stopInlineVideo()
+    } else {
+      InlineVideoPlayback.shared.register(self)
+    }
   }
 
   private func requestAutoDownloadIfNeeded() {
@@ -1410,10 +1549,15 @@ final class NewVideoView: NSView {
     guard !FileDownloader.shared.isVideoDownloadActive(videoId: videoInfo.id) else { return }
 
     let sizeBytes = videoInfo.video.size.map(Int64.init)
-    guard AutoDownloadPolicy.shouldDownload(kind: .media, sizeBytes: sizeBytes) else { return }
+    guard AutoDownloadPolicy.shouldDownload(kind: .media, sizeBytes: sizeBytes) else {
+      if AutoDownloadPolicy.shouldPreloadVideoStart(sizeBytes: sizeBytes) {
+        FileDownloader.shared.preloadVideoStart(videoInfo, for: fullMessage.message)
+      }
+      return
+    }
 
     ensureVideoAvailable(priority: .visible) { result in
-      if case let .failure(error) = result {
+      if case let .failure(error) = result, !FileDownloader.isCancellation(error) {
         Log.shared.error("Failed to auto-download video", error: error)
       }
     }
@@ -1430,6 +1574,7 @@ final class NewVideoView: NSView {
     switch activeTransfer {
     case let .downloading(videoId):
       FileDownloader.shared.cancelVideoDownload(videoId: videoId)
+      InlineVideoPlayback.shared.skip(self)
       guard !FileDownloader.shared.isVideoDownloadActive(videoId: videoId) else { return }
       isDownloading = false
       clearDownloadProgressBinding(resetState: true)
@@ -1447,53 +1592,97 @@ final class NewVideoView: NSView {
   }
 }
 
-// MARK: - QLPreviewPanel
+// MARK: - Silent playback in the chat
 
-extension NewVideoView {
-  override func acceptsPreviewPanelControl(_: QLPreviewPanel!) -> Bool {
-    true
+extension NewVideoView: InlineVideoHost {
+  var inlineVideoItem: InlineVideoItem? {
+    guard !isPendingUpload(), let currentVideoInfo else { return nil }
+    return InlineVideoItem(video: currentVideoInfo, message: fullMessage.message)
   }
 
-  override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = self
-    panel.delegate = self
-    panel.reloadData()
-    isShowingPreview = true
-    updateOverlay()
-  }
-
-  override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-    panel.dataSource = nil
-    panel.delegate = nil
-    isShowingPreview = false
-    updateOverlay()
-  }
-}
-
-// MARK: - QLPreviewPanelDataSource
-
-extension NewVideoView: QLPreviewPanelDataSource {
-  func numberOfPreviewItems(in _: QLPreviewPanel!) -> Int { 1 }
-
-  func previewPanel(_: QLPreviewPanel!, previewItemAt _: Int) -> QLPreviewItem! {
-    self
-  }
-}
-
-// MARK: - QLPreviewPanelDelegate
-
-extension NewVideoView: QLPreviewPanelDelegate {
-  func previewPanel(_: QLPreviewPanel!, sourceFrameOnScreenFor _: QLPreviewItem!) -> NSRect {
-    window?.convertToScreen(convert(bounds, to: nil)) ?? .zero
-  }
-
-  func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
-    if event.type == .keyDown, event.keyCode == 53 { // Escape
-      panel.close()
-      return true
+  func inlineVideoVisibility() -> InlineVideoVisibility? {
+    guard let window, !isHiddenOrHasHiddenAncestor,
+          window.isKeyWindow && window.occlusionState.contains(.visible) || InlineVideoPlayback.isBackgroundHarness
+    else { return nil }
+    // The timeline list moves its rows without a scroll view.
+    var ancestor = superview
+    while let current = ancestor {
+      if let list = current as? InlineVideoViewport { return list.inlineVideoVisibility(of: self) }
+      ancestor = current.superview
     }
-    return false
+    guard let scrollView = enclosingScrollView else {
+      return InlineVideoVisibility(picture: convert(bounds, to: nil), viewport: window.contentLayoutRect)
+    }
+    let clipView = scrollView.contentView
+    let insets = scrollView.contentInsets
+    var viewport = clipView.bounds
+    viewport.origin.y += clipView.isFlipped ? insets.top : insets.bottom
+    viewport.size.height = max(0, viewport.height - insets.top - insets.bottom)
+    return InlineVideoVisibility(picture: convert(bounds, to: clipView), viewport: viewport)
   }
+
+  func inlineVideoDidStart(_ player: InlineVideoPlayer) {
+    inlinePlayer = player
+    updateRasterization()
+    inlinePlayerView.alphaValue = 0
+    inlinePlayerView.show(player.layer)
+    player.onRemainingTime = { [weak self, weak player] seconds in
+      guard let self, let player, inlinePlayer === player, inlineHasPicture else { return }
+      inlineRemainingTime = seconds
+      updateDurationLabel()
+    }
+    player.onFirstFrame = { [weak self, weak player] in
+      guard let self, let player, inlinePlayer === player else { return }
+      inlineHasPicture = true
+      inlinePlayerView.alphaValue = 1
+      if player.duration > 0 { inlineRemainingTime = max(0, player.duration - player.currentTime) }
+      updateDurationLabel()
+      updateOverlay()
+      updatePositionLine()
+    }
+  }
+
+  private func stopInlineVideo() {
+    InlineVideoPlayback.shared.unregister(self)
+    // A view that unregisters is no longer told that its player stopped.
+    if inlinePlayer != nil { inlineVideoDidStop() }
+  }
+
+  func inlineVideoDidStop() {
+    inlinePlayer = nil
+    inlineHasPicture = false
+    inlineRemainingTime = nil
+    inlinePlayerView.alphaValue = 0
+    inlinePlayerView.clear()
+    updateRasterization()
+    updateDurationLabel()
+    updateOverlay()
+    updatePositionLine()
+  }
+
+  /// Follows where the message's video was left, for the line along its bottom.
+  private func syncPlaybackPosition() {
+    let key = fullMessage.videoInfo.flatMap { MediaPlaybackKey(video: $0, in: fullMessage.message) }
+    guard key != positionKey else { return }
+    positionKey = key
+    positionCancellable = key.map { key in
+      MediaPlaybackPositionStore.shared.changes
+        .filter { $0 == key }
+        .sink { [weak self] _ in self?.updatePositionLine() }
+    }
+    updatePositionLine()
+  }
+
+  private func updatePositionLine() {
+    let position = inlineHasPicture ? nil : positionKey.flatMap { MediaPlaybackPositionStore.shared.position(for: $0) }
+    positionLine.show(position?.fraction)
+  }
+}
+
+/// A list that moves its rows without an `NSScrollView`, so only it knows what shows.
+@MainActor
+protocol InlineVideoViewport: AnyObject {
+  func inlineVideoVisibility(of view: NSView) -> InlineVideoVisibility?
 }
 
 // MARK: - Gesture Delegate
@@ -1516,22 +1705,10 @@ extension NewVideoView: NSGestureRecognizerDelegate {
   }
 }
 
-// MARK: - QLPreviewItem
-
-extension NewVideoView: QLPreviewItem {
-  var previewItemURL: URL! {
-    videoLocalUrl() ?? videoCdnUrl()
-  }
-
-  var previewItemTitle: String! {
-    "Video"
-  }
-}
-
 // MARK: - Save Support
 
 extension NewVideoView {
-  /// A click downloads at user priority; automatic downloads pass `.visible`.
+  /// Saving downloads at user priority; automatic downloads pass `.visible`.
   func ensureVideoAvailable(
     priority: NativeDownloadPriority = .userInitiated,
     completion: @escaping (Result<URL, Error>) -> Void
@@ -1556,95 +1733,32 @@ extension NewVideoView {
       return
     }
 
-    // If a download is already running globally, observe it instead of starting another one.
-    if FileDownloader.shared.isVideoDownloadActive(videoId: videoInfo.id) {
-      // Re-check the disk before subscribing to avoid flicker if the file just arrived.
-      if let local = videoLocalUrl(), FileManager.default.fileExists(atPath: local.path) {
-        completion(.success(local))
-        return
-      }
-
-      isDownloading = true
-      downloadProgressSnapshot = currentDownloadProgressSnapshot()
-      updateDurationLabel()
-      updateOverlay()
-      downloadProgressCancellable?.cancel()
-      downloadProgressCancellable = FileDownloader.shared.videoProgressPublisher(videoId: videoInfo.id)
-        .receive(on: DispatchQueue.main)
-        .sink { [weak self] progress in
-          guard let self else { return }
-          guard self.fullMessage.videoInfo?.id == videoInfo.id, progress.id == "video_\(videoInfo.id)" else { return }
-
-          // Bail out early if the file landed while we were listening.
-          if let local = self.videoLocalUrl(), FileManager.default.fileExists(atPath: local.path) {
-            self.isDownloading = false
-            self.clearDownloadProgressBinding(resetState: true)
-            self.updateDurationLabel()
-            self.updateOverlay()
-            completion(.success(local))
-            return
-          }
-
-          if progress.error == nil {
-            self.downloadProgressSnapshot = progress
-            self.updateDurationLabel()
-          }
-
-          if let error = progress.error {
-            self.isDownloading = false
-            self.clearDownloadProgressBinding(resetState: true)
-            self.updateDurationLabel()
-            self.updateOverlay()
-            completion(.failure(error))
-            return
-          }
-
-          self.updateOverlay()
-        }
-      return
-    }
-
     isDownloading = true
-    downloadProgressSnapshot = currentDownloadProgressSnapshot()
-    updateDurationLabel()
-    updateOverlay()
+    // Joins a download already running, which then goes on when the viewer that started it closes.
     FileDownloader.shared.downloadVideo(video: videoInfo, for: fullMessage.message, priority: priority) { [weak self] result in
-      // Capture any local file presence before hopping to main to avoid type resolution issues.
-      let localUrl: URL?
-      let localPath: String?
-      switch result {
-      case let .success(url):
-        localUrl = url
-        localPath = url.lastPathComponent
-      case .failure:
-        localUrl = self?.videoLocalUrl()
-        localPath = localUrl?.lastPathComponent
-      }
-      let localExists = localUrl.flatMap { FileManager.default.fileExists(atPath: $0.path) } ?? false
-
       DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
-        if let localPath {
-          self.resolvedVideoLocalPath = localPath
+        var result = result
+        // The view may show another message by now; whoever asked for the file still gets it.
+        if let self, fullMessage.videoInfo?.id == videoInfo.id {
+          if case let .success(file) = result {
+            resolvedVideoLocalPath = file.lastPathComponent
+          } else if let local = videoLocalUrl(), FileManager.default.fileExists(atPath: local.path) {
+            result = .success(local)
+          }
+          // One too large to play by itself can play now.
+          if window != nil, hasLocalVideoFile() { InlineVideoPlayback.shared.register(self) }
+          isDownloading = false
+          clearDownloadProgressBinding(resetState: true)
+          updateDurationLabel()
+          updateOverlay()
         }
-
-        // If the file appeared locally while the download callback queued, prefer it to avoid double triggers.
-        if localExists, let local = localUrl {
-          self.isDownloading = false
-          self.clearDownloadProgressBinding(resetState: true)
-          self.updateDurationLabel()
-          self.updateOverlay()
-          completion(.success(local))
-          return
-        }
-
-        self.isDownloading = false
-        self.clearDownloadProgressBinding(resetState: true)
-        self.updateDurationLabel()
-        self.updateOverlay()
         completion(result)
       }
     }
+    // After the start, which clears the failure a retry would otherwise read here.
+    downloadProgressSnapshot = currentDownloadProgressSnapshot()
+    updateDurationLabel()
+    updateOverlay()
   }
 
   @objc func saveVideo() {
@@ -1666,10 +1780,10 @@ extension NewVideoView {
       }
 
       let alert = NSAlert()
-      alert.messageText = "Download video to save?"
-      alert.informativeText = "The video needs to download before it can be saved."
-      alert.addButton(withTitle: "Download")
-      alert.addButton(withTitle: "Cancel")
+      alert.messageText = String(localized: "Download video to save?")
+      alert.informativeText = String(localized: "The video needs to download before it can be saved.")
+      alert.addButton(withTitle: String(localized: "Download"))
+      alert.addButton(withTitle: String(localized: "Cancel"))
 
       alert.beginSheetModal(for: window) { [weak self] modalResponse in
         guard let self else { return }
@@ -1681,9 +1795,10 @@ extension NewVideoView {
           case let .success(localUrl):
             self.copyVideo(from: localUrl, to: destinationURL)
           case let .failure(error):
+            guard !FileDownloader.isCancellation(error) else { return }
             Log.shared.error("Failed to download video for saving", error: error)
             Task { @MainActor in
-              ToastCenter.shared.showError("Failed to download video")
+              ToastCenter.shared.showError(String(localized: "Failed to download video"))
             }
           }
         }
@@ -1709,10 +1824,10 @@ extension NewVideoView {
       }
 
       let alert = NSAlert()
-      alert.messageText = "Download video to save as GIF?"
-      alert.informativeText = "The animated video needs to download before it can be converted."
-      alert.addButton(withTitle: "Download")
-      alert.addButton(withTitle: "Cancel")
+      alert.messageText = String(localized: "Download video to save as GIF?")
+      alert.informativeText = String(localized: "The animated video needs to download before it can be converted.")
+      alert.addButton(withTitle: String(localized: "Download"))
+      alert.addButton(withTitle: String(localized: "Cancel"))
 
       alert.beginSheetModal(for: window) { [weak self] modalResponse in
         guard let self else { return }
@@ -1724,9 +1839,10 @@ extension NewVideoView {
           case let .success(localUrl):
             self.exportGIF(from: localUrl, to: destinationURL)
           case let .failure(error):
+            guard !FileDownloader.isCancellation(error) else { return }
             Log.shared.error("Failed to download animated video for GIF export", error: error)
             Task { @MainActor in
-              ToastCenter.shared.showError("Failed to download video")
+              ToastCenter.shared.showError(String(localized: "Failed to download video"))
             }
           }
         }
@@ -1743,13 +1859,13 @@ extension NewVideoView {
 
       try FileManager.default.copyItem(at: source, to: destinationURL)
       Task { @MainActor in
-        ToastCenter.shared.showSuccess("Video saved")
+        ToastCenter.shared.showSuccess(String(localized: "Video saved"))
       }
       NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
     } catch {
       Log.shared.error("Failed to save video", error: error)
       Task { @MainActor in
-        ToastCenter.shared.showError("Failed to save video")
+        ToastCenter.shared.showError(String(localized: "Failed to save video"))
       }
     }
   }
@@ -1767,13 +1883,13 @@ extension NewVideoView {
         try fileManager.copyItem(at: exportedURL, to: destinationURL)
 
         await MainActor.run {
-          ToastCenter.shared.showSuccess("GIF saved")
+          ToastCenter.shared.showSuccess(String(localized: "GIF saved"))
           NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
         }
       } catch {
         Log.shared.error("Failed to save GIF", error: error)
         await MainActor.run {
-          ToastCenter.shared.showError("Failed to save GIF")
+          ToastCenter.shared.showError(String(localized: "Failed to save GIF"))
         }
       }
     }

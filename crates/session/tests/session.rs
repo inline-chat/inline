@@ -337,6 +337,36 @@ fn pings_keep_a_quiet_session_alive_and_a_missing_pong_closes_it() {
 }
 
 #[test]
+fn traffic_from_the_server_keeps_a_session_with_a_late_pong_alive() {
+    // A slow uplink: the ping waits behind parts already written, so its pong is late, but
+    // results keep arriving. Only silence past the timeout closes the session.
+    let mut pair = pair(12);
+    pair.client.start_heartbeat(
+        Heartbeat {
+            interval: Duration::from_secs(5),
+            timeout: Duration::from_secs(12),
+        },
+        pair.now,
+    );
+    pair.server.answer_pings = false;
+    for _ in 0..8 {
+        pair.advance(Duration::from_secs(4));
+        pair.client.invoke(b"part----", pair.now).unwrap();
+        let sent = invokes(&pair.drive());
+        pair.server
+            .reply(sent.last().unwrap().0, b"saved---", pair.now.unix_ms);
+        pair.drive();
+    }
+    assert!(!pair.client.is_closed(), "results arrived every 4 s");
+
+    pair.advance(Duration::from_secs(13));
+    assert!(matches!(
+        pair.events.last(),
+        Some(Event::Closed(CloseReason::PingTimeout))
+    ));
+}
+
+#[test]
 fn a_closed_link_releases_requests_with_whether_they_left() {
     let mut pair = pair(11);
     let sent = pair.client.invoke(b"sent----", pair.now).unwrap();

@@ -19,10 +19,6 @@ const cachedUserPhotos = new LocalCache<number, UserPhotoCacheEntry | undefined>
 export const invalidateUserPhotoCache = (userId: number): void => cachedUserPhotos.invalidate(userId)
 export const clearUserPhotoCache = (): void => cachedUserPhotos.clear()
 
-export async function getCachedUserProfilePhotoUrl(userId: number): Promise<string | undefined> {
-  return (await getCachedUserProfilePhoto(userId))?.cdnUrl
-}
-
 export async function getCachedUserProfilePhoto(userId: number): Promise<UserPhotoCacheEntry | undefined> {
   return cachedUserPhotos.get(userId, async () => {
   try {

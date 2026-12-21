@@ -59,6 +59,10 @@ export type TimelineWindow = {
   /** The window's end is the live end of the chat. */
   atLatest: boolean
   loading: "none" | "initial" | "older" | "newer"
+  /** Nothing is loaded because the first page was refused. */
+  failed?: true
+  /** The page last asked for at this end never came. */
+  failedEdge?: "older" | "newer"
   /**
    * History is certified contiguous from the read marker up to this message.
    * TODO(contract): `WindowResource` does not carry it yet. Without it the

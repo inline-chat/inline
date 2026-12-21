@@ -4,7 +4,7 @@ pub async fn run_codex_dev(
     config: &Config,
     owner_auth: AuthCredential,
     folder: PathBuf,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let workspace = canonical_workspace(&folder)?;
     let provider = probe_provider(PROVIDER_ID).map_err(io::Error::other)?;
     let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
@@ -22,14 +22,11 @@ pub async fn run_codex_dev(
             paths: provisioned.paths,
             account: provisioned.account,
             credentials: provisioned.credentials,
-            background_service: false,
             external_shutdown: None,
             shared_owner_control: None,
             owner_control_managed: false,
             shared_manifest_write: None,
-            shared_probe_capacity: Arc::new(tokio::sync::Semaphore::new(1)),
             shared_provider_readiness: None,
-            workspace_picker: None,
         },
     )
     .await
@@ -49,7 +46,7 @@ pub async fn debug_request_settings(
     owner_auth: AuthCredential,
     request: DebugSettingsRequest,
     json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
     let peer_id = Some(proto::InputPeer {
         r#type: Some(proto::input_peer::Type::Chat(proto::InputPeerChat {
@@ -122,113 +119,12 @@ pub(super) fn redact_debug_settings_secrets(value: &mut serde_json::Value) {
     }
 }
 
-pub async fn debug_probe_workspace_picker(
-    config: &Config,
-    owner_auth: AuthCredential,
-    bot_user_id: i64,
-    chat_id: i64,
-    folder: Option<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (config, owner_auth, bot_user_id, chat_id, folder);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the host-local folder picker is available only on macOS",
-        )
-        .into())
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let mut owner = crate::owner_session::OwnerSession::connect(config, owner_auth).await?;
-        let result = owner
-            .call(proto::RequestBotChatSettingsInput {
-                peer_id: Some(proto::InputPeer {
-                    r#type: Some(proto::input_peer::Type::Chat(proto::InputPeerChat {
-                        chat_id,
-                    })),
-                }),
-                bot_user_id,
-                version: 1,
-            })
-            .await?;
-        let response = result.response.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "agent settings response was empty",
-            )
-        })?;
-        let document = match response.result {
-            Some(proto::bot_chat_settings_response::Result::Document(document)) => document,
-            Some(proto::bot_chat_settings_response::Result::Problem(problem)) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionRefused,
-                    safe_diagnostic(&problem.message),
-                )
-                .into());
-            }
-            None => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "agent settings response had no result",
-                )
-                .into());
-            }
-        };
-        let picker = document
-            .sections
-            .into_iter()
-            .flat_map(|section| section.items)
-            .find_map(|item| match item.control {
-                Some(proto::bot_chat_settings_item::Control::Folder(folder))
-                    if folder.allows_local_picker =>
-                {
-                    Some(folder)
-                }
-                _ => None,
-            })
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "agent settings did not advertise a host-local picker",
-                )
-            })?;
-        let port = picker
-            .local_picker_port
-            .and_then(|port| u16::try_from(port).ok())
-            .filter(|port| *port >= 1024)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "agent settings advertised an invalid picker port",
-                )
-            })?;
-        let capability = picker.local_picker_capability.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "agent settings omitted the picker capability",
-            )
-        })?;
-        let endpoint = WorkspacePickerEndpoint { port, capability };
-        match call_workspace_picker(&endpoint, &picker.host_installation_id, bot_user_id, folder)
-            .await?
-        {
-            Some(workspace_id) => {
-                println!("Host-local folder registration succeeded: {workspace_id}");
-            }
-            None => println!("Host-local folder picker is reachable."),
-        }
-        Ok(())
-    }
-}
-
 pub async fn debug_observe_typing(
     config: &Config,
     owner_auth: AuthCredential,
     bot_user_id: i64,
     timeout: Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if bot_user_id <= 0 {
         return Err(
             io::Error::new(io::ErrorKind::InvalidInput, "bot user id must be positive").into(),

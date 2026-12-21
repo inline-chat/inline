@@ -29,7 +29,6 @@ import {
   AddMemberResult,
   CheckUsernameResult,
   CreateSpaceResult,
-  GetInviteCodesResult,
   GetMeResult,
   GetSpaceMembersResult,
   GetSpaceResult,
@@ -39,7 +38,6 @@ import {
   SearchContactsResult,
   UpdateProfilePhotoResult,
   UpdateProfileResult,
-  UpdateStatusResult,
 } from "./v1IdentitySpacesSchemas.effect"
 import {
   makeV1IdentitySpacesRouteGroup,
@@ -91,10 +89,6 @@ const fixtures = {
   updateProfilePhoto: decode(UpdateProfilePhotoResult, {
     user,
   }),
-  updateStatus: decode(UpdateStatusResult, {
-    online: true,
-    lastOnline: 1_700_000_000_000,
-  }),
   createSpace: decode(CreateSpaceResult, {
     space,
     member,
@@ -128,14 +122,6 @@ const fixtures = {
   getSpace: decode(GetSpaceResult, {
     space,
     members: [member],
-  }),
-  getInviteCodes: decode(GetInviteCodesResult, {
-    codes: [
-      {
-        code: "INVITE42",
-        redeemed: false,
-      },
-    ],
   }),
   addMember: decode(AddMemberResult, { member }),
   leaveSpace: decode(LeaveSpaceResult, {
@@ -176,10 +162,6 @@ const makeOperations = (
     calls.push("updateProfilePhoto")
     return Effect.succeed(fixtures.updateProfilePhoto)
   },
-  updateStatus: () => {
-    calls.push("updateStatus")
-    return Effect.succeed(fixtures.updateStatus)
-  },
   createSpace: () => {
     calls.push("createSpace")
     return Effect.succeed(fixtures.createSpace)
@@ -195,10 +177,6 @@ const makeOperations = (
   getSpace: () => {
     calls.push("getSpace")
     return Effect.succeed(fixtures.getSpace)
-  },
-  getInviteCodes: () => {
-    calls.push("getInviteCodes")
-    return Effect.succeed(fixtures.getInviteCodes)
   },
   addMember: () => {
     calls.push("addMember")
@@ -323,11 +301,6 @@ const routeCases: ReadonlyArray<{
     input: { fileUniqueId: "INP123" },
   },
   {
-    operation: "updateStatus",
-    method: "updateStatus",
-    input: { online: true },
-  },
-  {
     operation: "createSpace",
     method: "createSpace",
     input: { name: "Inline", handle: "inline" },
@@ -346,11 +319,6 @@ const routeCases: ReadonlyArray<{
     operation: "getSpace",
     method: "getSpace",
     input: { id: 9 },
-  },
-  {
-    operation: "getInviteCodes",
-    method: "getInviteCodes",
-    input: {},
   },
   {
     operation: "addMember",
@@ -387,7 +355,7 @@ const expectSuccess = async (response: Response) => {
 }
 
 describe("Effect /v1 identity and spaces routes", () => {
-  it("serves every retained header, path-token, and POST form", async () => {
+  it("serves every retained header and POST form and no token-in-path GET", async () => {
     const calls: Array<V1IdentitySpacesOperation> = []
     const tokens: Array<string> = []
     const kernel = makeKernel({
@@ -412,15 +380,14 @@ describe("Effect /v1 identity and spaces routes", () => {
             }),
           ),
         )
-        await expectSuccess(
-          await kernel.handler(
-            new Request(`http://inline.test/v1/42%3Apath-token/${testCase.method}${query}`, {
-              headers: {
-                authorization: "Bearer 42:ignored-token",
-              },
-            }),
-          ),
+        const pathTokenResponse = await kernel.handler(
+          new Request(`http://inline.test/v1/42%3Apath-token/${testCase.method}${query}`, {
+            headers: {
+              authorization: "Bearer 42:ignored-token",
+            },
+          }),
         )
+        expect(pathTokenResponse.status).toBe(404)
         await expectSuccess(
           await kernel.handler(
             new Request(`http://inline.test/v1/${testCase.method}`, {
@@ -436,48 +403,33 @@ describe("Effect /v1 identity and spaces routes", () => {
       }
 
       for (const testCase of routeCases) {
-        expect(calls.filter((operation) => operation === testCase.operation)).toHaveLength(3)
+        expect(calls.filter((operation) => operation === testCase.operation)).toHaveLength(2)
       }
-      expect(tokens.filter((token) => token === "42:path-token")).toHaveLength(routeCases.length)
+      expect(tokens).not.toContain("42:path-token")
       expect(tokens).not.toContain("42:ignored-token")
     } finally {
       await kernel.dispose()
     }
   })
 
-  it("preserves legacy integer coercion and GET boolean coercion", async () => {
-    // The retired Elysia `t.Integer()` route decoded the JSON and form POSTs
-    // below to `{ q: "in", limit: 20 }` as well; captured before deletion.
+  it("preserves legacy integer coercion for searchContacts", async () => {
+    // The retired Elysia `t.Integer()` route decoded these GET, JSON and form
+    // requests to `{ q: "in", limit: 20 }`; pre-2026-08-17 Apple builds send the GET.
     const searchInputs: Array<unknown> = []
-    let statusInput: unknown
-    const operations = makeOperations({
-      searchContacts: (input) => {
-        searchInputs.push(input)
-        return Effect.succeed(fixtures.searchContacts)
-      },
-      updateStatus: (input) => {
-        statusInput = input
-        return Effect.succeed(fixtures.updateStatus)
-      },
+    const kernel = makeKernel({
+      operations: makeOperations({
+        searchContacts: (input) => {
+          searchInputs.push(input)
+          return Effect.succeed(fixtures.searchContacts)
+        },
+      }),
     })
-    const kernel = makeKernel({ operations })
 
     try {
       await expectSuccess(
         await kernel.handler(
           new Request("http://inline.test/v1/searchContacts?q=in&limit=20", {
-            headers: {
-              authorization: "Bearer 42:token",
-            },
-          }),
-        ),
-      )
-      await expectSuccess(
-        await kernel.handler(
-          new Request("http://inline.test/v1/updateStatus?online=false", {
-            headers: {
-              authorization: "Bearer 42:token",
-            },
+            headers: { authorization: "Bearer 42:token" },
           }),
         ),
       )
@@ -485,14 +437,8 @@ describe("Effect /v1 identity and spaces routes", () => {
         await kernel.handler(
           new Request("http://inline.test/v1/searchContacts", {
             method: "POST",
-            headers: {
-              authorization: "Bearer 42:token",
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              q: "in",
-              limit: "20",
-            }),
+            headers: { authorization: "Bearer 42:token", "content-type": "application/json" },
+            body: JSON.stringify({ q: "in", limit: "20" }),
           }),
         ),
       )
@@ -513,7 +459,48 @@ describe("Effect /v1 identity and spaces routes", () => {
         { q: "in", limit: 20 },
         { q: "in", limit: 20 },
       ])
-      expect(statusInput).toEqual({ online: false })
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
+  it("no longer routes removed legacy methods", async () => {
+    const calls: Array<V1IdentitySpacesOperation> = []
+    const tokens: Array<string> = []
+    const kernel = makeKernel({
+      operations: makeOperations({}, calls),
+      sessionAuthentication: {
+        authenticate: (token) => {
+          tokens.push(token)
+          return Effect.succeed(makeSessionIdentity(42, 7))
+        },
+      },
+    })
+
+    try {
+      for (const method of ["getInviteCodes", "updateStatus"]) {
+        const get = await kernel.handler(
+          new Request(`http://inline.test/v1/${method}?q=in&online=true`, {
+            headers: {
+              authorization: "Bearer 42:token",
+            },
+          }),
+        )
+        expect(get.status).toBe(404)
+        const post = await kernel.handler(
+          new Request(`http://inline.test/v1/${method}`, {
+            method: "POST",
+            headers: {
+              authorization: "Bearer 42:token",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ q: "in", online: true }),
+          }),
+        )
+        expect(post.status).toBe(404)
+      }
+      expect(calls).toEqual([])
+      expect(tokens).toEqual([])
     } finally {
       await kernel.dispose()
     }
@@ -848,7 +835,6 @@ describe("Effect /v1 identity and spaces routes", () => {
 
       for (
         const operation of [
-          "getInviteCodes",
           "getMe",
           "getSpaces",
         ] as const
@@ -947,18 +933,7 @@ describe("Effect /v1 identity and spaces routes", () => {
             responses,
           },
         })
-        expect(spec.paths[`/v1/{token}/${testCase.method}`]).toMatchObject({
-          get: {
-            parameters: expect.arrayContaining([
-              expect.objectContaining({
-                in: "path",
-                name: "token",
-                required: true,
-              }),
-            ]),
-            responses,
-          },
-        })
+        expect(spec.paths[`/v1/{token}/${testCase.method}`]).toBeUndefined()
       }
     } finally {
       await kernel.dispose()
@@ -979,12 +954,10 @@ const makeLegacyOperations = (
   searchContacts: async () => unused("searchContacts"),
   updateProfile: async () => unused("updateProfile"),
   updateProfilePhoto: async () => unused("updateProfilePhoto"),
-  updateStatus: async () => unused("updateStatus"),
   createSpace: async () => unused("createSpace"),
   deleteSpace: async () => unused("deleteSpace"),
   getSpaces: async () => unused("getSpaces"),
   getSpace: async () => unused("getSpace"),
-  getInviteCodes: async () => unused("getInviteCodes"),
   addMember: async () => unused("addMember"),
   leaveSpace: async () => unused("leaveSpace"),
   getSpaceMembers: async () => unused("getSpaceMembers"),
@@ -997,16 +970,16 @@ describe("slice 4 compatibility adapter", () => {
     let received: unknown
     const adapter = makeV1IdentitySpacesOperations(
       makeLegacyOperations({
-        searchContacts: async (input, context) => {
+        getUser: async (input, context) => {
           received = { input, context }
-          return fixtures.searchContacts
+          return fixtures.getUser
         },
       }),
     )
 
     await Effect.runPromise(
-      adapter.searchContacts(
-        { q: "inline", limit: 5 },
+      adapter.getUser(
+        { id: 43 },
         {
           currentUserId: 42,
           currentSessionId: 7,
@@ -1016,7 +989,7 @@ describe("slice 4 compatibility adapter", () => {
     )
 
     expect(received).toEqual({
-      input: { q: "inline", limit: 5 },
+      input: { id: 43 },
       context: {
         currentUserId: 42,
         currentSessionId: 7,
@@ -1028,21 +1001,18 @@ describe("slice 4 compatibility adapter", () => {
   it("validates nested retained responses after JSON omits undefined properties", async () => {
     const adapter = makeV1IdentitySpacesOperations(
       makeLegacyOperations({
-        getInviteCodes: async () => ({
-          codes: [
-            {
-              code: "INVITE42",
-              redeemed: false,
-              redeemedAt: undefined,
-            },
-          ],
+        getUser: async () => ({
+          user: {
+            ...minUser,
+            lastName: undefined,
+          },
         }),
       }),
     )
 
     const result = await Effect.runPromise(
-      adapter.getInviteCodes(
-        {},
+      adapter.getUser(
+        { id: 43 },
         {
           currentUserId: 42,
           currentSessionId: 7,
@@ -1052,12 +1022,7 @@ describe("slice 4 compatibility adapter", () => {
     )
 
     expect(result).toEqual({
-      codes: [
-        {
-          code: "INVITE42",
-          redeemed: false,
-        },
-      ],
+      user: minUser,
     })
   })
 

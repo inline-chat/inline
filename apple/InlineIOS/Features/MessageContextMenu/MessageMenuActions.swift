@@ -89,7 +89,7 @@ final class MessageMenuActions: NSObject {
   // MARK: - Menus
 
   func serviceMenu(for message: Message) -> UIMenu {
-    let replyAction = UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
+    let replyAction = UIAction(title: String(localized: "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
       ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
     }
     // Same rule as the gallery and Chat Info: members can't delete others' messages in a space.
@@ -97,7 +97,7 @@ final class MessageMenuActions: NSObject {
       return UIMenu(children: [replyAction])
     }
     let deleteAction = UIAction(
-      title: "Delete",
+      title: String(localized: "Delete"),
       image: UIImage(systemName: "trash"),
       attributes: .destructive
     ) { [weak self] _ in
@@ -125,7 +125,7 @@ final class MessageMenuActions: NSObject {
     var actions: [UIAction] = []
 
     if message.hasText, includesTextCopy {
-      let copyAction = UIAction(title: "Copy", image: UIImage(systemName: "square.on.square")) { _ in
+      let copyAction = UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "square.on.square")) { _ in
         // A rich body copies its blocks, so headings, lists, code and tables keep their shape.
         if let document = richCopy?(), MessageClipboard.write(document) { return }
         guard let text = fullMessage.displayText else {
@@ -146,7 +146,7 @@ final class MessageMenuActions: NSObject {
       let entities = fullMessage.translationEntities ?? message.entities
       let canQuote = !message.isServiceMessage && !isMessageSending && !isMessageFailed
       actions.append(UIAction(
-        title: "Select Text",
+        title: String(localized: "Select Text"),
         image: UIImage(systemName: "selection.pin.in.out")
       ) { [weak self] _ in
         guard let presenter = self?.presenter() else { return }
@@ -166,19 +166,19 @@ final class MessageMenuActions: NSObject {
     }
 
     let copyPhotoAction = UIAction(
-      title: "Copy Photo",
+      title: String(localized: "Copy Photo"),
       image: UIImage(systemName: "doc.on.clipboard")
     ) { _ in
       if let image = photo() {
         UIPasteboard.general.image = image
-        ToastManager.shared.showToast("Photo copied to clipboard", type: .success, systemImage: "doc.on.clipboard")
+        ToastManager.shared.showToast(String(localized: "Photo copied to clipboard"), type: .success, systemImage: "doc.on.clipboard")
       }
     }
 
     if isMessageSending {
       if fullMessage.photoInfo != nil { actions.append(copyPhotoAction) }
       let cancelAction = UIAction(
-        title: fullMessage.showsPhotoUploadProgress ? "Cancel Upload" : "Cancel",
+        title: fullMessage.showsPhotoUploadProgress ? String(localized: "Cancel Upload") : String(localized: "Cancel"),
         image: fullMessage.showsPhotoUploadProgress ? UIImage(systemName: "xmark.circle") : nil,
         attributes: .destructive
       ) { _ in
@@ -194,14 +194,14 @@ final class MessageMenuActions: NSObject {
          FileManager.default.fileExists(atPath: FileHelpers.getLocalCacheDirectory(for: .documents)
            .appendingPathComponent(localPath).path)
       {
-        actions.append(UIAction(title: "Open Document", image: UIImage(systemName: "doc.text.magnifyingglass")) { _ in
+        actions.append(UIAction(title: String(localized: "Open Document"), image: UIImage(systemName: "doc.text.magnifyingglass")) { _ in
           openDocument()
         })
       }
-      actions.append(UIAction(title: "Resend", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+      actions.append(UIAction(title: String(localized: "Resend"), image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
         self?.resendMessage(fullMessage)
       })
-      actions.append(UIAction(title: "Delete", attributes: .destructive) { [weak self] _ in
+      actions.append(UIAction(title: String(localized: "Delete"), attributes: .destructive) { [weak self] _ in
         self?.showDeleteConfirmationForFailed(
           messageId: message.messageId, peerId: message.peerId, chatId: message.chatId
         )
@@ -212,12 +212,12 @@ final class MessageMenuActions: NSObject {
     if fullMessage.photoInfo != nil {
       actions.append(copyPhotoAction)
       actions.append(UIAction(
-        title: "Save Photo",
+        title: String(localized: "Save Photo"),
         image: UIImage(systemName: "square.and.arrow.down")
       ) { _ in
         guard let image = photo() else {
           ToastManager.shared.showToast(
-            "Failed to save photo", type: .error, systemImage: "exclamationmark.triangle"
+            String(localized: "Failed to save photo"), type: .error, systemImage: "exclamationmark.triangle"
           )
           return
         }
@@ -225,18 +225,18 @@ final class MessageMenuActions: NSObject {
         Task { @MainActor in
           let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
           guard status == .authorized || status == .limited else {
-            ToastManager.shared.showToast("Allow photo access in Settings", type: .error, systemImage: "lock")
+            ToastManager.shared.showToast(String(localized: "Allow photo access in Settings"), type: .error, systemImage: "lock")
             return
           }
           do {
             try await PHPhotoLibrary.shared().performChanges {
               PHAssetChangeRequest.creationRequestForAsset(from: image)
             }
-            ToastManager.shared.showToast("Photo saved to Photos Library", type: .success, systemImage: "photo")
+            ToastManager.shared.showToast(String(localized: "Photo saved to Photos Library"), type: .success, systemImage: "photo")
           } catch {
             Log.shared.error("Failed to save photo from the message menu", error: error)
             ToastManager.shared.showToast(
-              "Failed to save photo", type: .error, systemImage: "exclamationmark.triangle"
+              String(localized: "Failed to save photo"), type: .error, systemImage: "exclamationmark.triangle"
             )
           }
         }
@@ -244,17 +244,17 @@ final class MessageMenuActions: NSObject {
     }
 
     if includeReactionsAction {
-      actions.append(UIAction(title: "Reactions", image: UIImage(systemName: "face.smiling")) { [weak self] _ in
+      actions.append(UIAction(title: String(localized: "Reactions"), image: UIImage(systemName: "face.smiling")) { [weak self] _ in
         self?.showReactionEmojiPicker(for: fullMessage)
       })
     }
 
-    actions.append(UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
+    actions.append(UIAction(title: String(localized: "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
       ChatState.shared.setReplyingMessageId(peer: message.peerId, id: message.messageId)
     })
 
     actions.append(UIAction(
-      title: message.isSubthreadPlacement ? "Open Subthread" : "Reply in Thread",
+      title: message.isSubthreadPlacement ? String(localized: "Open Subthread") : String(localized: "Reply in Thread"),
       image: UIImage(systemName: "arrowshape.turn.up.left.circle")
     ) { _ in
       ReplyThreadNavigator.open(message: message, source: .menu)
@@ -262,7 +262,7 @@ final class MessageMenuActions: NSObject {
 
     if !message.isSubthreadPlacement {
       actions.append(UIAction(
-        title: "Forward",
+        title: String(localized: "Forward"),
         image: UIImage(systemName: "arrowshape.turn.up.right")
       ) { [weak self] _ in
         self?.presentForwardSheet(fullMessage)
@@ -271,7 +271,7 @@ final class MessageMenuActions: NSObject {
 
     let pinned = message.pinned == true
     let pinAction = UIAction(
-      title: pinned ? "Unpin" : "Pin",
+      title: pinned ? String(localized: "Unpin") : String(localized: "Pin"),
       image: UIImage(systemName: pinned ? "pin.slash" : "pin")
     ) { [weak self] _ in
       self?.togglePinMessage(message, unpin: pinned)
@@ -279,7 +279,7 @@ final class MessageMenuActions: NSObject {
 
     var editAction: UIAction?
     if message.fromId == Auth.shared.getCurrentUserId() ?? 0, message.hasText, !message.isGridTranscript {
-      editAction = UIAction(title: "Edit", image: UIImage(systemName: "bubble.and.pencil")) { _ in
+      editAction = UIAction(title: String(localized: "Edit"), image: UIImage(systemName: "bubble.and.pencil")) { _ in
         ChatState.shared.setEditingMessageId(peer: message.peerId, id: message.messageId)
       }
     }
@@ -287,7 +287,7 @@ final class MessageMenuActions: NSObject {
     // Same rule as the gallery and Chat Info: members can't delete others' messages in a space.
     let deleteAction: UIAction? = MessageDeletePolicy.checker(peer: message.peerId)(message)
       ? UIAction(
-        title: "Delete",
+        title: String(localized: "Delete"),
         image: UIImage(systemName: "trash"),
         attributes: .destructive
       ) { [weak self] _ in
@@ -306,7 +306,7 @@ final class MessageMenuActions: NSObject {
     let integrationActions = [notionTaskAction(for: message), linearIssueAction(for: message)].compactMap(\.self)
     if !integrationActions.isEmpty {
       menuChildren.append(UIMenu(
-        title: "Actions",
+        title: String(localized: "Actions"),
         image: UIImage(systemName: "ellipsis.circle"),
         children: integrationActions
       ))
@@ -424,8 +424,8 @@ final class MessageMenuActions: NSObject {
     moreConfiguration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
     moreConfiguration.baseForegroundColor = .secondaryLabel
     moreButton.configuration = moreConfiguration
-    moreButton.accessibilityLabel = "More reactions"
-    moreButton.accessibilityHint = "Opens the emoji picker"
+    moreButton.accessibilityLabel = String(localized: "More reactions")
+    moreButton.accessibilityHint = String(localized: "Opens the emoji picker")
     moreButton.accessibilityIdentifier = "moreReactions"
     moreButton.addAction(UIAction { [weak self] _ in
       self?.showReactionEmojiPicker(for: fullMessage)
@@ -614,12 +614,12 @@ final class MessageMenuActions: NSObject {
   func showDeleteConfirmationForFailed(messageId: Int64, peerId: Peer, chatId: Int64) {
     guard let viewController = presenter() else { return }
     let alert = UIAlertController(
-      title: "Delete Failed Message",
-      message: "Are you sure you want to delete this failed message?",
+      title: String(localized: "Delete Failed Message"),
+      message: String(localized: "Are you sure you want to delete this failed message?"),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-    alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Delete"), style: .destructive) { _ in
       Task {
         // Delete locally without server call since it failed to send
         let _ = try? await AppDatabase.shared.dbWriter.write { db in
@@ -704,7 +704,7 @@ final class MessageMenuActions: NSObject {
       }
     }
     ToastManager.shared.showToast(
-      "Forwarded to \(destinations.count) chats", type: .success, systemImage: "arrowshape.turn.up.right"
+      String(localized: "Forwarded to \(destinations.count) chats"), type: .success, systemImage: "arrowshape.turn.up.right"
     )
   }
 
@@ -712,7 +712,7 @@ final class MessageMenuActions: NSObject {
     // Only show "Create Notion Task" if user has integration access
     guard NotionTaskManager.shared.hasAccess else { return nil }
     let spaceId = validSpaceId
-    return UIAction(title: "Create Notion Task", image: UIImage(systemName: "circle.badge.plus")) { _ in
+    return UIAction(title: String(localized: "Create Notion Task"), image: UIImage(systemName: "circle.badge.plus")) { _ in
       Task {
         await NotionTaskManager.shared.handleWillDoAction(for: message, spaceId: spaceId)
       }
@@ -732,14 +732,14 @@ final class MessageMenuActions: NSObject {
       guard hasLinearConnected else { return nil }
     }
 
-    return UIAction(title: "Create Linear Issue", image: UIImage(systemName: "circle.badge.plus")) { _ in
+    return UIAction(title: String(localized: "Create Linear Issue"), image: UIImage(systemName: "circle.badge.plus")) { _ in
       Task { [weak self] in
         guard let self else { return }
         if message.peerId.isThread {
           guard hasLinearConnected else { return }
           guard let linearTeamId, !linearTeamId.isEmpty else {
             ToastManager.shared.showToast(
-              "Select a default Linear team in Space Integrations first.",
+              String(localized: "Select a default Linear team in Space Integrations first."),
               type: .error,
               systemImage: "exclamationmark.triangle"
             )
@@ -756,7 +756,7 @@ final class MessageMenuActions: NSObject {
           )
           guard integrations.hasLinearConnected else {
             ToastManager.shared.showToast(
-              "No Linear integration found. Connect Linear in one of your spaces.",
+              String(localized: "No Linear integration found. Connect Linear in one of your spaces."),
               type: .error,
               systemImage: "exclamationmark.triangle"
             )
@@ -764,13 +764,13 @@ final class MessageMenuActions: NSObject {
           }
           guard let linearSpaces = integrations.linearSpaces, !linearSpaces.isEmpty else {
             ToastManager.shared.showToast(
-              "No accessible Linear integrations found", type: .error, systemImage: "exclamationmark.triangle"
+              String(localized: "No accessible Linear integrations found"), type: .error, systemImage: "exclamationmark.triangle"
             )
             return
           }
           showIntegrationSpaceSelectionSheet(
-            title: "Select Space",
-            message: "Choose which space to create the Linear issue in:",
+            title: String(localized: "Select Space"),
+            message: String(localized: "Choose which space to create the Linear issue in:"),
             spaces: linearSpaces.map { (id: $0.spaceId, name: $0.spaceName) },
             completion: { selectedSpaceId in
               Task { [weak self] in
@@ -782,13 +782,13 @@ final class MessageMenuActions: NSObject {
                   )
                   guard perSpace.hasLinearConnected else {
                     ToastManager.shared.showToast(
-                      "Linear isn’t connected for that space.", type: .error, systemImage: "exclamationmark.triangle"
+                      String(localized: "Linear isn’t connected for that space."), type: .error, systemImage: "exclamationmark.triangle"
                     )
                     return
                   }
                   guard let teamId = perSpace.linearTeamId, !teamId.isEmpty else {
                     ToastManager.shared.showToast(
-                      "Select a default Linear team for that space first.",
+                      String(localized: "Select a default Linear team for that space first."),
                       type: .error,
                       systemImage: "exclamationmark.triangle"
                     )
@@ -797,7 +797,7 @@ final class MessageMenuActions: NSObject {
                   await createLinearIssue(text: text, message: message, spaceId: selectedSpaceId)
                 } catch {
                   ToastManager.shared.showToast(
-                    "Failed to fetch integrations for that space", type: .error, systemImage: "exclamationmark.triangle"
+                    String(localized: "Failed to fetch integrations for that space"), type: .error, systemImage: "exclamationmark.triangle"
                   )
                 }
               }
@@ -805,7 +805,7 @@ final class MessageMenuActions: NSObject {
           )
         } catch {
           ToastManager.shared.showToast(
-            "Failed to fetch integrations", type: .error, systemImage: "exclamationmark.triangle"
+            String(localized: "Failed to fetch integrations"), type: .error, systemImage: "exclamationmark.triangle"
           )
         }
       }
@@ -814,7 +814,7 @@ final class MessageMenuActions: NSObject {
 
   private func createLinearIssue(text _: String, message: Message, spaceId: Int64?) async {
     ToastManager.shared.showToast(
-      "Creating Linear issue…", type: .info, systemImage: "linear-icon", shouldStayVisible: true
+      String(localized: "Creating Linear issue…"), type: .info, systemImage: "linear-icon", shouldStayVisible: true
     )
     do {
       guard let spaceId else { throw InlineRPCClientError.unexpectedResponse }
@@ -825,12 +825,12 @@ final class MessageMenuActions: NSObject {
       )
       guard let link = result.link, let url = URL(string: link) else {
         ToastManager.shared.showToast(
-          "Failed to create Linear issue", type: .error, systemImage: "exclamationmark.triangle"
+          String(localized: "Failed to create Linear issue"), type: .error, systemImage: "exclamationmark.triangle"
         )
         return
       }
       ToastManager.shared.showToast(
-        "Linear issue created",
+        String(localized: "Linear issue created"),
         type: .success,
         systemImage: "checkmark.circle",
         action: { InAppBrowser.shared.open(url) },
@@ -838,7 +838,7 @@ final class MessageMenuActions: NSObject {
       )
     } catch {
       ToastManager.shared.showToast(
-        "Failed to create Linear issue", type: .error, systemImage: "exclamationmark.triangle"
+        String(localized: "Failed to create Linear issue"), type: .error, systemImage: "exclamationmark.triangle"
       )
     }
   }
@@ -854,7 +854,7 @@ final class MessageMenuActions: NSObject {
     for space in spaces {
       alert.addAction(UIAlertAction(title: space.name, style: .default) { _ in completion(space.id) })
     }
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
     // For iPad
     if let popover = alert.popoverPresentationController {
       popover.sourceView = viewController.view
@@ -892,8 +892,8 @@ extension MessageMenuActions: NotionTaskManagerDelegate {
     let spaces = spaces.map { (id: $0.spaceId, name: $0.spaceName) }
     Task { @MainActor [weak self] in
       self?.showIntegrationSpaceSelectionSheet(
-        title: "Select Space",
-        message: "Choose which space to create the Notion task in the selected database:",
+        title: String(localized: "Select Space"),
+        message: String(localized: "Choose which space to create the Notion task in the selected database:"),
         spaces: spaces,
         completion: completion
       )

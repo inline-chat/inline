@@ -19,6 +19,7 @@
  *   (a re-render or a scroll under a still pointer) does not.
  */
 
+import type { PersonPhoto } from "@inline/chat-ui"
 import { avatarStyle, childId, createId, DialogController, initials, type AvatarStyle, type Part } from "@inline/ui"
 import { computed, effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { OpenIntent } from "@inline/view"
@@ -39,7 +40,7 @@ import type { QuickSearchWiring } from "./wiring"
 
 /** What a row's leading icon shows. */
 export type RowVisual =
-  | { readonly kind: "photo"; readonly url: string }
+  | { readonly kind: "photo"; readonly url: string; readonly transparent?: boolean }
   | { readonly kind: "emoji"; readonly emoji: string }
   | { readonly kind: "initials"; readonly initials: string; readonly colors: AvatarStyle; readonly shape: "circle" | "square" }
   | { readonly kind: "command" }
@@ -377,9 +378,11 @@ export class QuickSearchPaletteController {
     return { kind: "initials", initials: letters, colors, shape }
   }
 
-  #personVisual(userId: string, name: string, photo: string | undefined): RowVisual {
-    const url = photo ?? this.quickSearch.photoUrl(userId as never)
-    return url ? { kind: "photo", url } : this.#face(name, name, "circle")
+  #personVisual(userId: string, name: string, user?: PersonPhoto): RowVisual {
+    const photo = user?.photoUrl ? user : this.quickSearch.photo(userId as never)
+    return photo.photoUrl
+      ? { kind: "photo", url: photo.photoUrl, transparent: photo.photoTransparent }
+      : this.#face(name, name, "circle")
   }
 
   #present(item: QuickSearchItem): RowPresentation {
@@ -390,13 +393,13 @@ export class QuickSearchPaletteController {
         const visual: RowVisual = item.emoji
           ? { kind: "emoji", emoji: item.emoji }
           : item.peerUserId !== undefined
-            ? this.#personVisual(item.peerUserId, item.title, undefined)
+            ? this.#personVisual(item.peerUserId, item.title)
             : this.#face(item.title, item.title, "circle")
         return { visual, title, secondary: subtitle, trailing: kindLabel(item), label: itemLabel(item) }
       }
       case "user":
         return {
-          visual: this.#personVisual(item.userId, item.title, item.user?.photoUrl),
+          visual: this.#personVisual(item.userId, item.title, item.user),
           title,
           secondary: subtitle,
           trailing: kindLabel(item),
@@ -422,7 +425,7 @@ export class QuickSearchPaletteController {
         return { visual: { kind: "create" }, title, secondary: [], trailing: kindLabel(item), label: itemLabel(item) }
       case "message": {
         const visual =
-          item.peerUserId !== undefined ? this.#personVisual(item.peerUserId, item.title, undefined) : this.#face(item.title, item.title, "circle")
+          item.peerUserId !== undefined ? this.#personVisual(item.peerUserId, item.title) : this.#face(item.title, item.title, "circle")
         const date = formatHitDate(item.date, (this.#options.now ?? Date.now)())
         return {
           visual,

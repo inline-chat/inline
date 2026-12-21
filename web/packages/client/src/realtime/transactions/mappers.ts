@@ -89,6 +89,7 @@ export const upsertUser = (db: Db, user: User) => {
           cdnUrl: user.profilePhoto.cdnUrl ?? undefined,
           strippedThumb:
             user.profilePhoto.strippedThumb ?? undefined,
+          transparent: user.profilePhoto.transparent ?? undefined,
         }
       : undefined,
   }
@@ -119,6 +120,7 @@ export const upsertChat = (db: Db, chat: Chat) => {
     pinnedMessageIds: existing?.pinnedMessageIds,
   }
   if (existing) {
+    if (model.lastMsgId != null) db.markHistoryMissing(id, model.lastMsgId)
     db.update(model)
   } else {
     db.insert(model)
@@ -335,6 +337,11 @@ export const upsertMessage = (
      * `replyQuote` are always kept when omitted.
      */
     replaceBlockContent?: boolean
+    /**
+     * An update brought it. Anything else (a page, a search hit, a chat
+     * list) can be ahead of sync: messages before it may be missing.
+     */
+    fromUpdate?: boolean
   } = {},
 ) => {
   const model = messageModel(message)
@@ -362,6 +369,10 @@ export const upsertMessage = (
     (chat.lastMsgId == null ||
       compareInlineIds(model.messageId, chat.lastMsgId) >= 0)
   ) {
+    if (!options.fromUpdate) {
+      db.markHistoryMissing(model.chatId, model.messageId)
+    }
+    db.certifyLastMessage(model.chatId, model.messageId)
     db.update({
       ...chat,
       lastMsgId: model.messageId,

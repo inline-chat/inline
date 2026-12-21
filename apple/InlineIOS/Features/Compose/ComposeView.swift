@@ -230,8 +230,6 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   /// persisted draft during the edit and comes back once the edit is sent or cancelled.
   var draftBeforeEdit: NSAttributedString?
 
-  let previewViewModel = SwiftUIPhotoPreviewViewModel()
-  let multiPhotoPreviewViewModel = SwiftUIPhotoPreviewViewModel()
   var isPickerPresented = false
   var activePickerMode: MediaPickerMode = .photos
   var currentPreviewUsesAttachmentPicker = false
@@ -765,7 +763,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     dismissAttachmentPickerIfPresented(animated: true)
 
     ToastManager.shared.showToast(
-      "Attachment processing timed out. Please try again.",
+      String(localized: "Attachment processing timed out. Please try again."),
       type: .error,
       systemImage: "exclamationmark.triangle.fill"
     )
@@ -1099,14 +1097,14 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     guard let presenter = attachmentFlowPresenter() else { return }
 
     let alert = UIAlertController(
-      title: "Discard voice message?",
+      title: String(localized: "Discard voice message?"),
       message: nil,
       preferredStyle: .actionSheet
     )
-    alert.addAction(UIAlertAction(title: "Discard", style: .destructive) { [weak self] _ in
+    alert.addAction(UIAlertAction(title: String(localized: "Discard"), style: .destructive) { [weak self] _ in
       self?.cancelVoiceRecording()
     })
-    alert.addAction(UIAlertAction(title: "Keep", style: .cancel))
+    alert.addAction(UIAlertAction(title: String(localized: "Keep"), style: .cancel))
 
     if let popover = alert.popoverPresentationController {
       if plusButton.isHidden {
@@ -1575,7 +1573,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
           ThreadLinkNavigator.open(target: .chatId(threadId))
           if !result.didOpenInSidebar {
             ToastManager.shared.showToast(
-              "Thread created, but couldn’t open it in the sidebar.",
+              String(localized: "Thread created, but couldn’t open it in the sidebar."),
               type: .error,
               systemImage: "exclamationmark.triangle.fill"
             )
@@ -1747,6 +1745,12 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       self,
       selector: #selector(handleForwardStateChange),
       name: .init("ChatStateClearForwardCalled"),
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleOpenDraftRequest(_:)),
+      name: OpenComposerDraftRequest.notification,
       object: nil
     )
   }
@@ -2491,7 +2495,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         // A send waiting on the switch would go in the form it was leaving; the person sends again.
         self.cancelQueuedPendingVideoSend()
         ToastManager.shared.showToast(
-          item.isSentAsFile ? "This file can only be sent as a file." : "There's no original file for this item.",
+          item.isSentAsFile ? String(localized: "This file can only be sent as a file.") : String(localized: "There's no original file for this item."),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -2522,7 +2526,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     case let .available(summary):
       return .init(isOn: isOn, detail: summary.detailText, isAvailable: !isSwitching)
     case .unavailable:
-      return .init(isOn: isOn, detail: "No original file kept", isAvailable: false)
+      return .init(isOn: isOn, detail: String(localized: "No original file kept"), isAvailable: false)
     case .loading, nil:
       return .init(isOn: isOn, detail: nil, isAvailable: !isSwitching)
     }
@@ -2686,7 +2690,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
       case let .failure(error):
         log.error("Failed to apply edited photo", error: error)
         ToastManager.shared.showToast(
-          "Couldn't save the edited photo.",
+          String(localized: "Couldn't save the edited photo."),
           type: .error,
           systemImage: "exclamationmark.triangle.fill"
         )
@@ -2718,11 +2722,11 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     guard let presenter = attachmentFlowPresenter() else { return }
 
     let alert = UIAlertController(
-      title: "Preview Unavailable",
-      message: "This attachment can't be previewed right now.",
+      title: String(localized: "Preview Unavailable"),
+      message: String(localized: "This attachment can't be previewed right now."),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default))
     presenter.present(alert, animated: true)
   }
 
@@ -2963,7 +2967,7 @@ private final class ComposeAttachmentPreviewItemView: UIView, UIContextMenuInter
     button.translatesAutoresizingMaskIntoConstraints = false
     button.backgroundColor = .clear
     button.addTarget(self, action: #selector(removeTapped), for: .touchUpInside)
-    button.accessibilityLabel = "Remove attachment"
+    button.accessibilityLabel = String(localized: "Remove attachment")
     return button
   }()
 
@@ -3217,8 +3221,8 @@ private final class ComposeAttachmentPreviewItemView: UIView, UIContextMenuInter
     let isFile = originalMenuState?().isOn == true
     tileContentView.isAccessibilityElement = true
     tileContentView.accessibilityTraits = .button
-    tileContentView.accessibilityLabel = "Attachment"
-    tileContentView.accessibilityValue = isFile ? "Original file" : "Compressed"
+    tileContentView.accessibilityLabel = String(localized: "Attachment")
+    tileContentView.accessibilityValue = isFile ? String(localized: "Original file") : String(localized: "Compressed")
     tileContentView.accessibilityCustomActions = [
       UIAccessibilityCustomAction(name: isFile ? "Send Compressed" : "Send as Original") { [weak self] _ in
         self?.onSwitchOriginal?()
@@ -3238,7 +3242,7 @@ private final class ComposeAttachmentPreviewItemView: UIView, UIContextMenuInter
     guard let state = originalMenuState?() else { return nil }
     return UIContextMenuConfiguration(identifier: attachmentId as NSString, previewProvider: nil) { [weak self] _ in
       let original = UIAction(
-        title: "Send as Original",
+        title: String(localized: "Send as Original"),
         subtitle: state.detail,
         image: UIImage(systemName: "doc"),
         attributes: state.isAvailable ? [] : [.disabled],
@@ -3246,7 +3250,7 @@ private final class ComposeAttachmentPreviewItemView: UIView, UIContextMenuInter
       ) { [weak self] _ in
         self?.onSwitchOriginal?()
       }
-      let remove = UIAction(title: "Remove", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+      let remove = UIAction(title: String(localized: "Remove"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
         self?.removeTapped()
       }
       return UIMenu(children: [UIMenu(options: .displayInline, children: [original]), remove])

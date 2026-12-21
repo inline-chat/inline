@@ -51,7 +51,7 @@ struct ChatListItem: Hashable, Identifiable {
       user?.user.username ??
       titleOverride ??
       chat?.humanReadableTitle ??
-      "Chat"
+      String(localized: "Chat")
   }
 
   var hasUnread: Bool {
@@ -157,7 +157,7 @@ extension ChatListItem {
       .joined(separator: " ")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     guard normalizedText.isEmpty == false else { return nil }
-    return "Draft: \(normalizedText)"
+    return String(localized: "Draft: \(normalizedText)")
   }
 
   var sidebarLastMessagePreviewText: String {

@@ -13,7 +13,8 @@ export class DbSyncStorage implements SyncStorage {
   constructor(private readonly db: Db) {}
 
   initialize() {
-    this.initializeTask ??= (async () => {
+    if (this.initializeTask) return this.initializeTask
+    const task = (async () => {
       await this.db.hydrateKinds([
         DbObjectKind.SyncGlobalState,
         DbObjectKind.SyncBucketState,
@@ -37,7 +38,12 @@ export class DbSyncStorage implements SyncStorage {
         })
       }
     })()
-    return this.initializeTask
+    this.initializeTask = task
+    // A failed read is not remembered: the next call reads again.
+    task.catch(() => {
+      if (this.initializeTask === task) this.initializeTask = null
+    })
+    return task
   }
 
   async getState(): Promise<SyncState> {

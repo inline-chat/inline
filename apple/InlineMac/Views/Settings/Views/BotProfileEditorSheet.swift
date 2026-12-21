@@ -20,38 +20,38 @@ private enum BotProfileEditorError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case let .permissionDenied(filename):
-      "Cannot access '\(filename)'. Make sure you have permission to view this file."
+      String(localized: "Cannot access '\(filename)'. Make sure you have permission to view this file.")
     case let .invalidFile(message):
       message
     case .invalidName:
-      "Name cannot be empty."
+      String(localized: "Name cannot be empty.")
     case .invalidUsername:
-      "Username is invalid."
+      String(localized: "Username is invalid.")
     case .usernameTaken:
-      "That username is already taken."
+      String(localized: "That username is already taken.")
     case .uploadFailed:
-      "Failed to upload the new profile photo."
+      String(localized: "Failed to upload the new profile photo.")
     case .updateFailed:
-      "Failed to update the bot profile."
+      String(localized: "Failed to update the bot profile.")
     }
   }
 
   var recoverySuggestion: String? {
     switch self {
     case .permissionDenied:
-      "Try selecting a different file or check the file permissions in Finder."
+      String(localized: "Try selecting a different file or check the file permissions in Finder.")
     case .invalidFile:
-      "Please select a valid image file under 10MB."
+      String(localized: "Please select a valid image file under 10MB.")
     case .invalidName:
-      "Enter a name for this bot."
+      String(localized: "Enter a name for this bot.")
     case .invalidUsername:
-      "Use letters, numbers, and underscores, ending with \"bot\"."
+      String(localized: "Use letters, numbers, and underscores, ending with \"bot\".")
     case .usernameTaken:
-      "Try a different username."
+      String(localized: "Try a different username.")
     case .uploadFailed:
-      "Please try again or select a different image."
+      String(localized: "Please try again or select a different image.")
     case .updateFailed:
-      "Please try again."
+      String(localized: "Please try again.")
     }
   }
 }
@@ -258,8 +258,8 @@ final class BotProfileEditorViewModel: ObservableObject {
     if cocoaError.domain == NSCocoaErrorDomain, cocoaError.code == NSUserCancelledError { return }
 
     errorState = ErrorState(
-      title: "Selection Error",
-      message: "Could not select the image file.",
+      title: String(localized: "Selection Error"),
+      message: String(localized: "Could not select the image file."),
       suggestion: "Please try selecting a different image."
     )
   }
@@ -290,8 +290,8 @@ final class BotProfileEditorViewModel: ObservableObject {
 
   private func showError(_ error: BotProfileEditorError) {
     errorState = ErrorState(
-      title: "Bot Profile Error",
-      message: error.errorDescription ?? "An unknown error occurred",
+      title: String(localized: "Bot Profile Error"),
+      message: error.errorDescription ?? String(localized: "An unknown error occurred"),
       suggestion: error.recoverySuggestion
     )
   }

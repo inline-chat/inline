@@ -201,13 +201,6 @@ export function validateBlockActionReferences(
   if (referenced.some((actionId) => !available.has(actionId))) throw RealtimeRpcError.BadRequest()
 }
 
-export function findCallbackActionById(input: {
-  actions: MessageActions | null | undefined
-  actionId: string
-}): MessageActionCallback | null {
-  return findCallbackAction(input)?.callback ?? null
-}
-
 /** A callback action and the grant it requires, or null for client-only and missing actions. */
 export function findCallbackAction(input: {
   actions: MessageActions | null | undefined

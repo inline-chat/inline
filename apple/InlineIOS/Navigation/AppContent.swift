@@ -342,6 +342,17 @@ extension Router {
     }
   }
 
+  /// A reply thread opened on a reserved id turned out to already exist under another id.
+  func redirectThread(_ redirect: ReplyThreadRedirect) {
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+      replaceDestinations {
+        $0.replacingPeer(.thread(id: redirect.reservedChatId), with: .thread(id: redirect.chatId))
+      }
+    }
+  }
+
   func navigate(_ request: AppNavigationRequest) {
     switch request {
     case let .chat(peer):
@@ -430,6 +441,22 @@ extension Destination {
     }
   }
 
+  func replacingPeer(_ oldPeer: Peer, with newPeer: Peer) -> Destination {
+    guard chatPeer == oldPeer else { return self }
+    return switch self {
+    case .chat:
+      .chat(peer: newPeer)
+    case let .externalChat(_, contextSpaceID, messageID):
+      .externalChat(peer: newPeer, contextSpaceID: contextSpaceID, messageID: messageID)
+    case let .chatMessage(_, messageID):
+      .chatMessage(peer: newPeer, messageID: messageID)
+    case let .voiceMessage(_, messageID):
+      .voiceMessage(peer: newPeer, messageID: messageID)
+    default:
+      self
+    }
+  }
+
   var requiresExactMessageFocus: Bool {
     if case .voiceMessage = self { true } else { false }
   }
@@ -462,7 +489,7 @@ extension Router {
   /// current route as one visit; phone retains its existing push behavior.
   func openPrimaryDestination(_ destination: Destination) {
     if tracksHistory {
-      afterPreparing(destination) { [weak self] in
+      afterPreparing(destination) { [weak self] destination in
         guard let self else { return }
         self[IPadNavigationLane.canonicalTab] = [destination]
         if selectedTab != IPadNavigationLane.canonicalTab {

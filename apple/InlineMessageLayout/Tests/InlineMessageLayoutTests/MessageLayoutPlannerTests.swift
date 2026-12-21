@@ -72,6 +72,52 @@ struct MessageLayoutPlannerTests {
     #expect(time.maxY <= layout.bubble.body.maxY - metrics.bubbleInsets.bottom + 0.5)
   }
 
+  @Test("An Ack follows the time on its line, as near the bubble's side as its bottom", arguments: [false, true])
+  func acknowledgementAfterTime(outgoing: Bool) throws {
+    var input = Fixtures.message("Sounds good", outgoing: outgoing)
+    let before = MessageLayoutPlanner.layout(input)
+    input.acknowledgementSize = CGSize(width: 28, height: 16)
+    let after = MessageLayoutPlanner.layout(input)
+
+    let timeBefore = try #require(before.frame(.time))
+    let time = try #require(after.frame(.time))
+    let pill = try #require(after.frame(.acknowledgement))
+    let body = after.bubble.body
+    #expect(after.timePlacement == .inline)
+    #expect(after.size.height == before.size.height)
+    #expect(abs(pill.minX - time.maxX - metrics.acknowledgementSpacing) <= 0.5)
+    #expect(abs(pill.midY - time.midY) <= 0.5)
+    #expect(abs((body.maxX - pill.maxX) - (body.maxY - pill.maxY)) <= 1)
+    if outgoing {
+      #expect(body.maxX == before.bubble.body.maxX)
+      #expect(time.minX < timeBefore.minX)
+    } else {
+      // The bubble grows past the time, which stays put.
+      #expect(body.minX == before.bubble.body.minX)
+      #expect(abs(time.minX - timeBefore.minX) <= 0.5)
+    }
+  }
+
+  @Test("An Ack takes a row of its own with the time only when the last line is full")
+  func acknowledgementOnFullLine() throws {
+    var string = "This message has enough words to wrap onto a second line."
+    var input = Fixtures.message(string)
+    input.acknowledgementSize = CGSize(width: 28, height: 16)
+    #expect(MessageLayoutPlanner.layout(input).timePlacement == .inline)
+    var layout = MessageLayoutPlanner.layout(input)
+    while layout.timePlacement == .inline {
+      string += " more"
+      input.body = .text(Fixtures.text(string))
+      layout = MessageLayoutPlanner.layout(input)
+    }
+    let text = try #require(layout.frame(.text))
+    let time = try #require(layout.frame(.time))
+    let pill = try #require(layout.frame(.acknowledgement))
+    #expect(pill.minY >= text.maxY)
+    #expect(time.maxX < pill.minX)
+    #expect(abs(layout.bubble.body.maxX - pill.maxX - (metrics.bubbleInsets.trailing - metrics.acknowledgementOutset)) <= 0.5)
+  }
+
   @Test("Bubbles respect the width cap and line up across a group")
   func widthAndAlignment() throws {
     let long = String(repeating: "Wide message ", count: 30)

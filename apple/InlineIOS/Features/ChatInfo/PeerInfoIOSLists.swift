@@ -62,14 +62,14 @@ struct PeerInfoIOSMembersList: View {
       }
 
       if !groups.isEmpty {
-        PeerInfoIOSCard(groups.count == 1 ? "1 Group" : "\(groups.count) Groups") {
+        PeerInfoIOSCard(String(localized: "\(groups.count) Groups")) {
           ForEach(groups) { group in
             groupRow(group)
           }
         }
       }
 
-      PeerInfoIOSCard(people.count == 1 ? "1 Person" : "\(people.count) People") {
+      PeerInfoIOSCard(String(localized: "\(people.count) People")) {
         if canAdd {
           Button(action: onAdd) {
             HStack(spacing: 12) {
@@ -154,7 +154,7 @@ struct PeerInfoIOSMembersList: View {
         .frame(width: 36)
       VStack(alignment: .leading, spacing: 1) {
         Text(group.name).lineLimit(1)
-        Text(group.memberCount == 1 ? "1 person" : "\(group.memberCount) people")
+        Text("\(group.memberCount) people")
           .font(.subheadline)
           .foregroundStyle(.secondary)
       }
@@ -221,7 +221,7 @@ struct PeerInfoIOSThreadsList: View {
 
   private func row(_ item: PeerInfoThreadsModel.Item) -> some View {
     PeerInfoIOSNavigationRow(
-      title: item.chat.humanReadableTitle ?? "Untitled",
+      title: item.chat.humanReadableTitle ?? String(localized: "Untitled"),
       detail: detail(item),
       action: { onOpen(item) },
       leading: {
@@ -259,9 +259,9 @@ struct PeerInfoIOSThreadsList: View {
     case .loading:
       ProgressView().frame(maxWidth: .infinity)
     case .failed:
-      PeerInfoIOSEmptyState(systemImage: "exclamationmark.triangle", message: "Couldn’t load threads.", actionTitle: "Try Again", action: model.retry)
+      PeerInfoIOSEmptyState(systemImage: "exclamationmark.triangle", message: String(localized: "Couldn’t load threads."), actionTitle: String(localized: "Try Again"), action: model.retry)
     case .unsupported where model.items.isEmpty:
-      PeerInfoIOSEmptyState(systemImage: "bubble.left.and.bubble.right", message: "Shared threads need a newer server.")
+      PeerInfoIOSEmptyState(systemImage: "bubble.left.and.bubble.right", message: String(localized: "Shared threads need a newer server."))
     case .loaded where model.items.isEmpty:
       PeerInfoIOSEmptyState(systemImage: "bubble.left.and.bubble.right", message: emptyMessage)
     default:

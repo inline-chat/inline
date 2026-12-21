@@ -63,18 +63,27 @@ export type RevealOptions = {
   readonly url: string | undefined
   readonly kind?: "image" | "video"
   readonly loaded?: LoadedMedia
+  /** The media itself, whatever its URL: one that showed before under another URL (its object URL was let go) does not fade in again. */
+  readonly key?: string
   /** Called on every status change (the lab's height check, diagnostics). */
   readonly onStatus?: (status: RevealStatus) => void
+  /** Called when the element has the decoded media; the returned function when it leaves the page or loads again. */
+  readonly onShown?: (url: string) => () => void
 }
 
 export class RevealController {
   readonly url: string | undefined
   /** The URL revealed before in this session: show it without a fade. */
   readonly instant: boolean
+  /** Show without a fade once decoded: `instant`, or media that showed before under another URL. */
+  readonly unfaded: boolean
   readonly #status
   readonly #kind: "image" | "video"
   readonly #loaded: LoadedMedia | undefined
+  readonly #key: string | undefined
   readonly #onStatus: ((status: RevealStatus) => void) | undefined
+  readonly #onShown: ((url: string) => () => void) | undefined
+  #hide: (() => void) | undefined
   #element: RevealImage | RevealVideo | undefined
   #generation = 0
   #detachVideo: (() => void) | undefined
@@ -86,6 +95,7 @@ export class RevealController {
       this.#start()
       return () => {
         if (this.#element !== element) return
+        this.#hidden()
         this.#generation += 1
         this.#detachVideo?.()
         this.#detachVideo = undefined
@@ -99,7 +109,10 @@ export class RevealController {
     this.#kind = options.kind ?? "image"
     this.#loaded = options.loaded
     this.#onStatus = options.onStatus
+    this.#onShown = options.onShown
     this.instant = options.url !== undefined && options.loaded?.has(options.url) === true
+    this.#key = options.key
+    this.unfaded = this.instant || (options.key !== undefined && options.loaded?.has(options.key) === true)
     this.#status = signal<RevealStatus>(options.url === undefined ? "idle" : this.instant ? "loaded" : "loading")
   }
 
@@ -122,10 +135,16 @@ export class RevealController {
 
   dispose(): void {
     this.#disposed = true
+    this.#hidden()
     this.#generation += 1
     this.#detachVideo?.()
     this.#detachVideo = undefined
     this.#element = undefined
+  }
+
+  #hidden(): void {
+    this.#hide?.()
+    this.#hide = undefined
   }
 
   #set(status: RevealStatus): void {
@@ -138,12 +157,16 @@ export class RevealController {
     const element = this.#element
     const url = this.url
     if (!element || url === undefined || this.#disposed) return
+    this.#hidden()
     const generation = ++this.#generation
     const current = () => generation === this.#generation && !this.#disposed
     if (this.#status.peek() !== "loaded") this.#set("loading")
     const succeed = () => {
       if (!current()) return
       this.#loaded?.add(url)
+      if (this.#key !== undefined) this.#loaded?.add(this.#key)
+      this.#hidden()
+      this.#hide = this.#onShown?.(url)
       this.#set("loaded")
     }
     const fail = () => {

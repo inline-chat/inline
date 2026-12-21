@@ -7,6 +7,7 @@ import { decrypt, encryptBinary } from "@in/server/modules/encryption/encryption
 import { PHOTO_MAX_INPUT_PIXELS } from "@in/server/modules/files/metadata"
 import { FILES_PATH_PREFIX } from "@in/server/modules/files/path"
 import { readFileBytes } from "@in/server/modules/files/readFileBytes"
+import { isPhotoTransparent } from "@in/server/modules/files/photoTransparency"
 import { generateStrippedThumbnail } from "@in/server/modules/files/strippedThumbnail"
 import { FileTypes } from "@in/server/modules/files/types"
 import { createFileObjectIdentity, uploadFileObject } from "@in/server/modules/files/uploadAFile"
@@ -48,26 +49,36 @@ export type RenderedProfilePhoto = {
   stripped: Buffer | null
   /** Format the sizes share: PNG only when the original has transparency. */
   format: "jpeg" | "png"
+  /** Any of the photo is see-through. */
+  transparent: boolean
 }
 
 /**
- * Center-crops the upright original to a square and renders every profile size smaller than
- * that square, largest first, each from the one before it. "a" is always rendered. Sizes never
- * upscale and never duplicate the original's side, except "a" for originals of 160 px or less.
+ * Center-crops the upright original to a square, or pads a transparent one into it, since the apps
+ * show those whole instead of in a circle, and renders every profile size smaller than that square,
+ * largest first, each from the one before it. "a" is always rendered. Sizes never upscale and never
+ * duplicate the original's side, except "a" for originals of 160 px or less.
  */
 export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedProfilePhoto> {
   const header = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS }).metadata()
   const width = header.width ?? 0
   const height = header.height ?? 0
   if (width <= 0 || height <= 0) throw new Error("Profile photo has no dimensions")
-  const keepsAlpha = header.format === "png" && header.hasAlpha === true
+  const keepsAlpha = header.hasAlpha === true
   const mimeType = keepsAlpha ? "image/png" : "image/jpeg"
 
-  // Orientation swaps the edges, not the shorter edge.
-  const side = Math.min(width, height)
+  // Orientation swaps the edges, not which is shorter.
+  const transparent = keepsAlpha && await isPhotoTransparent(input)
+  const side = transparent ? Math.max(width, height) : Math.min(width, height)
   const square = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS })
     .rotate()
-    .resize({ width: side, height: side, fit: "cover", position: "centre" })
+    .resize({
+      width: side,
+      height: side,
+      fit: transparent ? "contain" : "cover",
+      position: "centre",
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    })
     .keepIccProfile()
     .png({ compressionLevel: 0 })
     .toBuffer()
@@ -97,13 +108,14 @@ export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedPro
       return null
     })
 
-  return { sizes, stripped, format: keepsAlpha ? "png" : "jpeg" }
+  return { sizes, stripped, format: keepsAlpha ? "png" : "jpeg", transparent }
 }
 
 /** What every user object carries from the photo graph, copied onto the users row. */
 export type BuiltProfilePhoto = {
   photoId: number
   stripped: Buffer | null
+  transparent: boolean
 }
 
 /** Reads the original's bytes from storage. */
@@ -159,6 +171,7 @@ export async function buildProfilePhoto(
       format: rendered.format,
       width: original.width,
       height: original.height,
+      transparent: rendered.transparent,
       stripped: encryptedStripped?.encrypted ?? null,
       strippedIv: encryptedStripped?.iv ?? null,
       strippedTag: encryptedStripped?.authTag ?? null,
@@ -184,7 +197,7 @@ export async function buildProfilePhoto(
   }
   const photoId = deps.tx ? await writeGraph(deps.tx) : await db.transaction(writeGraph)
 
-  return { photoId, stripped: rendered.stripped }
+  return { photoId, stripped: rendered.stripped, transparent: rendered.transparent }
 }
 
 /**
@@ -195,11 +208,12 @@ export async function buildProfilePhoto(
 export function profilePhotoColumns(
   original: DbFile | null,
   built: BuiltProfilePhoto | null,
-): Pick<DbNewUser, "photoFileId" | "photoId" | "photoStripped"> {
+): Pick<DbNewUser, "photoFileId" | "photoId" | "photoStripped" | "photoTransparent"> {
   return {
     photoFileId: original?.id ?? null,
     photoId: original && built ? built.photoId : null,
     photoStripped: original && built ? built.stripped : null,
+    photoTransparent: original && built ? built.transparent : null,
   }
 }
 

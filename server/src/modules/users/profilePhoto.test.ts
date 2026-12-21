@@ -52,6 +52,38 @@ describe("profile photo sizes", () => {
     expect(rendered.sizes.map((size) => size.type)).toEqual(["c", "a"])
     expect(rendered.sizes.every((size) => size.mimeType === "image/png")).toBe(true)
   })
+
+  test("keeps transparency from formats other than PNG", async () => {
+    const webp = await sharp(await photoBytes(400, 400, true)).webp({ lossless: true }).toBuffer()
+    const rendered = await renderProfilePhoto(webp)
+    expect(rendered.format).toBe("png")
+    expect((await sharp(rendered.sizes.at(-1)!.bytes).metadata()).hasAlpha).toBe(true)
+  })
+
+  test("pads a wide logo on a transparent background instead of cropping it", async () => {
+    const block = await photoBytes(60, 200)
+    const logo = await sharp({ create: { width: 600, height: 200, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+      .composite([{ input: block, left: 0, top: 0 }, { input: block, left: 540, top: 0 }])
+      .png()
+      .toBuffer()
+    const rendered = await renderProfilePhoto(logo)
+    expect(rendered.sizes.map((size) => [size.type, size.side])).toEqual([["c", 320], ["a", 160]])
+    const small = await sharp(rendered.sizes.at(-1)!.bytes).raw().toBuffer({ resolveWithObject: true })
+    const alphaAt = (x: number, y: number) => small.data[(y * small.info.width + x) * small.info.channels + 3]
+    // Both ends are there, and the space above them is clear.
+    expect([alphaAt(4, 80), alphaAt(155, 80), alphaAt(4, 10)]).toEqual([255, 255, 0])
+  })
+
+  test("still crops a wide photo that is opaque or already cut to a circle", async () => {
+    const opaque = await sharp(await photoBytes(600, 200)).png().toBuffer()
+    expect((await renderProfilePhoto(opaque)).sizes.map((size) => [size.type, size.side])).toEqual([["a", 160]])
+    const circle = await sharp(Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><circle cx="200" cy="200" r="200" fill="#c85014"/></svg>',
+    )).png().toBuffer()
+    const rendered = await renderProfilePhoto(circle)
+    expect(rendered.format).toBe("png")
+    expect(rendered.sizes.map((size) => [size.type, size.side])).toEqual([["c", 320], ["a", 160]])
+  })
 })
 
 describe("profile photo graph", () => {
@@ -108,6 +140,7 @@ describe("profile photo graph", () => {
     const encoded = encodeUser({ user, photoFile: original, min: true })
     expect(encoded.profilePhoto?.photoId).toBe(BigInt(user.photoId!))
     expect(encoded.profilePhoto?.strippedThumb?.length).toBeGreaterThan(3)
+    expect(encoded.profilePhoto?.transparent).toBe(false)
     // The legacy original rides along for older clients wherever its URL can be signed.
     expect(encoded.profilePhoto?.fileUniqueId).toBe(encoded.profilePhoto?.cdnUrl ? original.fileUniqueId : undefined)
   })
@@ -118,6 +151,8 @@ describe("profile photo graph", () => {
     const encoded = encodeUser({ user, min: true })
     expect(encoded.profilePhoto?.photoId).toBe(BigInt(user.photoId!))
     expect(encoded.profilePhoto?.cdnUrl).toBeUndefined()
+    // Not known: the apps check the pixels.
+    expect(encodeUser({ user: { ...user, photoTransparent: null }, min: true }).profilePhoto?.transparent).toBeUndefined()
     expect(encoded.profilePhoto?.fileUniqueId).toBeUndefined()
 
     const [cleared] = await db.update(users).set(profilePhotoColumns(null, null)).where(eq(users.id, owner.id)).returning()
@@ -133,7 +168,7 @@ describe("profile photo graph", () => {
       readOriginal: async () => Buffer.from("not an image"),
     })
     expect(columns).toEqual({
-      photoFileId: original.id, photoId: null, photoStripped: null,
+      photoFileId: original.id, photoId: null, photoStripped: null, photoTransparent: null,
     })
   })
 

@@ -224,6 +224,9 @@ impl V2Config {
             Vocabulary::Claude => proto::AgentSessionProvider::Claude,
             Vocabulary::OpenCode => proto::AgentSessionProvider::OpenCode,
             Vocabulary::Amp => proto::AgentSessionProvider::Amp,
+            Vocabulary::Antigravity => proto::AgentSessionProvider::Antigravity,
+            Vocabulary::Pi => proto::AgentSessionProvider::Pi,
+            Vocabulary::Grok => proto::AgentSessionProvider::GrokBuild,
         }
     }
 }
@@ -544,7 +547,7 @@ impl Runtime {
         owner: Arc<dyn OwnerCalls>,
         harness: Arc<dyn HarnessDriver>,
         tools: Option<Arc<Tools>>,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let ledger = Arc::new(Ledger::open(&config.ledger_path)?);
         let (moves_tx, moves) = mpsc::unbounded_channel();
         let (lead_tx, lead) = mpsc::unbounded_channel();
@@ -716,7 +719,7 @@ impl Runtime {
         mut self,
         events: &mut LosslessEventReceiver,
         shutdown: impl std::future::Future<Output = ()>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // Imported before recovery, so replayed requests from allowlisted
         // people find their grants. A passing failure (the connection still
         // coming up) is retried in the background, a refusal never.
@@ -1137,7 +1140,10 @@ impl Runtime {
             .ok()
     }
 
-    async fn handle(&mut self, event: &ClientEvent) -> Result<(), Box<dyn std::error::Error>> {
+    async fn handle(
+        &mut self,
+        event: &ClientEvent,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         match event {
             ClientEvent::MessageStored { message } => self.on_message(message).await,
             ClientEvent::MessageActionInvoked {
@@ -1827,7 +1833,11 @@ impl Runtime {
             .or_else(|| match self.config.vocabulary {
                 Vocabulary::Claude => Some(settings::PERMISSION_FULL_ACCESS[0].to_owned()),
                 Vocabulary::Codex => Some(settings::PERMISSION_FULL_ACCESS[1].to_owned()),
-                Vocabulary::OpenCode | Vocabulary::Amp => None,
+                Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok => None,
             })
             .filter(|mode| settings::permission_allowed(catalog, mode))
     }
@@ -1958,7 +1968,11 @@ impl Runtime {
     async fn catalog_for_chat(&mut self, chat_id: i64) -> Catalog {
         if !matches!(
             self.config.vocabulary,
-            Vocabulary::OpenCode | Vocabulary::Amp
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
         ) {
             return self.catalog().await;
         }
@@ -2661,7 +2675,11 @@ impl Runtime {
                 );
                 if matches!(
                     self.config.vocabulary,
-                    Vocabulary::OpenCode | Vocabulary::Amp
+                    Vocabulary::OpenCode
+                        | Vocabulary::Amp
+                        | Vocabulary::Antigravity
+                        | Vocabulary::Pi
+                        | Vocabulary::Grok
                 ) {
                     let catalog = self.catalog_for_chat(chat_id).await;
                     let info = self.agent.harness.describe();
@@ -2853,6 +2871,9 @@ impl Runtime {
                 Vocabulary::Claude => "Claude Code",
                 Vocabulary::OpenCode => "OpenCode",
                 Vocabulary::Amp => "Amp",
+                Vocabulary::Antigravity => "Antigravity",
+                Vocabulary::Pi => "Pi",
+                Vocabulary::Grok => "Grok Build",
             },
             info.executable
                 .version
@@ -2997,7 +3018,7 @@ impl Runtime {
     async fn on_message(
         &mut self,
         message: &MessageRecord,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.intake(message, None).await.map(drop)
     }
 
@@ -3047,7 +3068,7 @@ impl Runtime {
         &mut self,
         message: &MessageRecord,
         widget_call: Option<i64>,
-    ) -> Result<Option<IntakeDecision>, Box<dyn std::error::Error>> {
+    ) -> Result<Option<IntakeDecision>, Box<dyn std::error::Error + Send + Sync>> {
         // Message updates and reconnect catch-up can redeliver old input.
         // v2 has its own ledger, but work already accepted by v1 must never
         // run again after enabling v2. Read its receipt without changing it.
@@ -3092,7 +3113,7 @@ impl Runtime {
         // invocation on every edit. Keep its latest context without counting
         // another loop hop or replaying a command/mention.
         let agent_message = (message.chat_id.get(), message.message_id.get());
-        let already_handled = || -> Result<bool, Box<dyn std::error::Error>> {
+        let already_handled = || -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
             if self.acted_agent_messages.contains(agent_message) {
                 return Ok(true);
             }
@@ -3373,7 +3394,7 @@ impl Runtime {
         grants: Grants,
         participation: Option<proto::AgentParticipation>,
         widget_call: Option<i64>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let chat_id = group.chat_id;
         // Addressing the agent can make it follow (Inline's opener rule), so
         // an unknown follow mode is read again on the next message.
@@ -3716,7 +3737,7 @@ impl Runtime {
         message_id: i64,
         answer_reply: bool,
         reply_to: Option<i64>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let id = input.id.as_str().to_owned();
         let Some(work) = self.works.get(&chat_id) else {
             self.agent.ledger.set(&id, InputState::Failed)?;
@@ -4011,7 +4032,7 @@ impl Runtime {
         &mut self,
         chat_id: i64,
         participation: Option<&proto::AgentParticipation>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if let Some(work) = self.works.get(&chat_id)
             && !work.task.is_finished()
         {
@@ -4117,7 +4138,7 @@ impl Runtime {
     async fn sessions_picker(
         &mut self,
         group: &GroupMessage,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if let Some(refusal) = self.picker_refusal(group.chat_id, group.author.user_id) {
             self.reply(group.chat_id, group.message_id, &refusal).await;
             return Ok(());
@@ -4583,7 +4604,7 @@ impl Runtime {
         grants: Grants,
         participation: Option<proto::AgentParticipation>,
         fork: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if !grants.permits(Operation::StartWork) {
             return Ok(());
         }
@@ -6059,7 +6080,14 @@ fn native_operation_supported(
     manifest.map_or(
         // Native harnesses learn their manifest when their first session
         // opens. An absent manifest must not remove Claude's existing UI.
-        !matches!(vocabulary, Vocabulary::OpenCode | Vocabulary::Amp),
+        !matches!(
+            vocabulary,
+            Vocabulary::OpenCode
+                | Vocabulary::Amp
+                | Vocabulary::Antigravity
+                | Vocabulary::Pi
+                | Vocabulary::Grok
+        ),
         |manifest| manifest.availability.op(kind).is_supported(),
     )
 }
@@ -6072,7 +6100,14 @@ fn harness_command_candidate(
     if !INLINE_COMMANDS.contains(&name) {
         return true;
     }
-    if !matches!(vocabulary, Vocabulary::OpenCode | Vocabulary::Amp) {
+    if !matches!(
+        vocabulary,
+        Vocabulary::OpenCode
+            | Vocabulary::Amp
+            | Vocabulary::Antigravity
+            | Vocabulary::Pi
+            | Vocabulary::Grok
+    ) {
         return false;
     }
     let kind = match name {
@@ -6098,7 +6133,12 @@ fn harness_command_text(text: &str, bot_username: &str) -> String {
 
 /// `/help`: what this agent answers to.
 fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
-    if acp || vocabulary == Vocabulary::Amp {
+    if acp
+        || matches!(
+            vocabulary,
+            Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Pi | Vocabulary::Grok
+        )
+    {
         return format!(
             "{agent_name} commands:\n/status · current model and folder\n/model, /reasoning, /permissions · settings for this thread\n/stop · stop the current turn; /pause and /resume\n/new <task> · a new thread with a fresh session\n/follow, /unfollow · choose which messages to answer\n/share @name, /unshare @name · who may use me (owner)\n/release · close this session while preserving its history\nThe agent's advertised commands and installed skills work as you type them."
         );
@@ -6113,7 +6153,9 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         Vocabulary::OpenCode => {
             "/plan, /plan off · OpenCode's plan agent, or back to build\n/undo · undo the last turn, files and conversation\nOpenCode's own commands and skills work as you type them; /terminal opens this session in OpenCode alongside Inline.\n"
         }
-        Vocabulary::Amp => unreachable!("ACP providers have capability-limited help above"),
+        Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Pi | Vocabulary::Grok => {
+            unreachable!("ACP providers and Pi have capability-limited help above")
+        }
     };
     let sessions = match vocabulary {
         Vocabulary::Codex | Vocabulary::Claude => {

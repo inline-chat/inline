@@ -165,6 +165,18 @@ public struct SendMessageTransaction: Transaction2 {
     [.chatCreated(chatId: context.chatId)]
   }
 
+  /// When another thread replaced this one, the message was moved there; send it there.
+  public func redirectedAfterFailedDependency() async throws -> (any Transaction2)? {
+    let moved = try await AppDatabase.shared.reader.read { db in
+      try Message.unsentPeer(db, messageId: context.temporaryMessageId, movedFrom: context.chatId)
+    }
+    guard let moved, case let .thread(chatId) = moved else { return nil }
+    var transaction = self
+    transaction.context.peerId = moved
+    transaction.context.chatId = chatId
+    return transaction
+  }
+
   public var executionKey: TransactionExecutionKey? {
     .chatMutation(chatID: context.chatId)
   }
@@ -270,10 +282,7 @@ public struct SendMessageTransaction: Transaction2 {
   public func validateOptimisticState() async -> Bool {
     do {
       return try await AppDatabase.shared.reader.read { db in
-        try Message.fetchOne(
-          db,
-          key: ["messageId": context.temporaryMessageId, "chatId": context.chatId]
-        ) != nil
+        try Message.pending(db, temporaryId: context.temporaryMessageId) != nil
       }
     } catch {
       log.error("Failed to validate optimistic message", error: error)
@@ -314,14 +323,14 @@ public struct SendMessageTransaction: Transaction2 {
             db,
             Column("status").set(to: MessageSendingStatus.failed.rawValue)
           )
-        return try Message.fetchOne(db, key: ["messageId": context.temporaryMessageId, "chatId": context.chatId])
+        return try Message.pending(db, temporaryId: context.temporaryMessageId)
       }
 
       // Update UI
       if let message {
         Task { @MainActor in
           try await Task.sleep(for: .milliseconds(100))
-          MessagesPublisher.shared.messageUpdatedSync(message: message, peer: context.peerId, animated: true)
+          MessagesPublisher.shared.messageUpdatedSync(message: message, peer: message.peerId, animated: true)
         }
       }
 
@@ -336,18 +345,26 @@ public struct SendMessageTransaction: Transaction2 {
     }
   }
 
+  /// Offers Retry instead of leaving the message sending forever. Retry keeps the random id, so a
+  /// send that did reach the server isn't posted twice.
+  public func commitOutcomeUnknown() async {
+    await failed(error: .commitOutcomeUnknownAfterReconnect)
+  }
+
   public func cancelled() async {
     log.debug("Cancelled send message")
 
     do {
       // Remove from database and update chat state
-      try await AppDatabase.shared.dbWriter.write { db in
-        try Message.deleteMessages(db, messageIds: [context.temporaryMessageId], chatId: context.chatId)
+      let deleted = try await AppDatabase.shared.dbWriter.write { db in
+        try Message.deletePending(db, temporaryId: context.temporaryMessageId)
       }
 
       // Remove from UI cache
       Task { @MainActor in
-        MessagesPublisher.shared.messagesDeleted(messageIds: [context.temporaryMessageId], peer: context.peerId)
+        MessagesPublisher.shared.messagesDeleted(
+          messageIds: [context.temporaryMessageId], peer: deleted?.peerId ?? context.peerId
+        )
       }
     } catch {
       log.error("Failed to cancel send message", error: error)

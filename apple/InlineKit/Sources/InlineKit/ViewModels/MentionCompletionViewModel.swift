@@ -171,16 +171,16 @@ public enum MentionCompletionItem: Hashable, Identifiable, Sendable {
         }
         return nil
       case let .group(group):
-        let count = "\(group.memberCount) \(group.memberCount == 1 ? "person" : "people")"
+        let count = String(localized: "\(group.memberCount) people")
         guard let description = group.description, !description.isEmpty else {
           return count
         }
         return "\(description) - \(count)"
       case let .agent(agent):
         guard let description = agent.description, !description.isEmpty else {
-          return "via \(agent.botDisplayName)"
+          return String(localized: "via \(agent.botDisplayName)")
         }
-        return "via \(agent.botDisplayName) · \(description)"
+        return String(localized: "via \(agent.botDisplayName) · \(description)")
     }
   }
 }

@@ -45,9 +45,11 @@ import type {
   UserGroupRow,
   UserSettingsPatch,
 } from "./data"
+import type { UnseenDraft } from "./unseen-draft"
 
 export * from "./content"
 export * from "./data"
+export * from "./unseen-draft"
 
 export const CORE_PROTOCOL_VERSION = 0
 
@@ -106,6 +108,8 @@ export type UserRow = {
   email?: string
   bot?: boolean
   photoUrl?: string
+  /** Some part of the photo is see-through; unset when the server hasn't checked. */
+  photoTransparent?: boolean
   /** IANA time zone, when the user shares it. */
   timeZone?: string
 }
@@ -485,6 +489,13 @@ export type CoreResource = {
    * indicator with a retry, not an error.
    */
   stalledSync?: SyncStall[]
+  /**
+   * Set while this device has none of the account's chats and their first
+   * load has not finished: an empty chat list then means "not here yet", not
+   * "no chats". `failed`: the server kept refusing; the next connection or a
+   * `retrySync` intent tries again.
+   */
+  firstLoad?: "loading" | "failed"
   /** Local message search index; absent when this core has none. */
   searchIndex?: SearchIndexState
   /**
@@ -528,6 +539,18 @@ export type WindowResource = {
   /** True when the window's end is the live end of the chat. */
   atLatest: boolean
   loading: "none" | "initial" | "older" | "newer"
+  /**
+   * Set when the window has no rows because the server refused its first page:
+   * the chat is not known to be empty. An `ensure` of `latest` tries again, and
+   * so does the core on its next connection.
+   */
+  failed?: true
+  /**
+   * The older or newer page last asked for never came, and none is on its way:
+   * there is more history at that end than the window has. An `ensure` of that
+   * range tries again, and so does the core on its next connection.
+   */
+  failedEdge?: "older" | "newer"
   /** The read boundary captured when the subscription opened. */
   unreadBoundary?: MessageID
   /**
@@ -587,7 +610,8 @@ export type Intent =
     }
   | { kind: "react"; chatId: ChatID; messageId: MessageID; emoji: string; action: "add" | "remove" }
   | { kind: "markRead"; chatId: ChatID; maxId: MessageID }
-  | { kind: "saveDraft"; chatId: ChatID; text: string; entities?: Entity[]; revision: number }
+  /** `unseen`: typed before the stored draft was known, so it is joined to that one whatever their revisions. */
+  | { kind: "saveDraft"; chatId: ChatID; text: string; entities?: Entity[]; revision: number; unseen?: UnseenDraft }
   | { kind: "setDialogOpen"; chatId: ChatID; open: boolean }
   /**
    * Retry every stalled sync scope now (`CoreResource.stalledSync`).
@@ -956,8 +980,11 @@ export type Command =
   /**
    * Release rows of this subscription's window outside the inclusive range;
    * the core may keep more. A core that does not implement it ignores it.
+   * An end left out is open: a context keeping the last row it knows at an
+   * end leaves it out, since the core may already have rows past it (a send
+   * just confirmed) that the context has not heard of.
    */
-  | { kind: "trimWindow"; sub: SubId; keep: { from: MessageID; to: MessageID } }
+  | { kind: "trimWindow"; sub: SubId; keep: { from?: MessageID; to?: MessageID } }
 
 // ---------------------------------------------------------------------------
 // Patches: core to UI

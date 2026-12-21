@@ -1,0 +1,444 @@
+{"id": "en-1", "source": "synthetic", "text": "hey! quick question, do you have the latest figma link for onboarding?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-2", "source": "synthetic", "text": "Hi Sarah, I'm the new backend engineer on the payments team. Nice to meet you!", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-3", "source": "synthetic", "text": "can we move our 1:1 to thursday afternoon?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-4", "source": "synthetic", "text": "The iOS app crashes when I open a thread from a push notification. Repro steps below.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-5", "source": "synthetic", "text": "Could you review my PR when you get a chance? It's the migration for the billing table.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-6", "source": "synthetic", "text": "thanks for jumping on that call yesterday, really helped unblock the release", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-7", "source": "synthetic", "text": "Morning! Is the deploy still scheduled for 3pm?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-8", "source": "synthetic", "text": "sending the contract over now", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-9", "source": "synthetic", "text": "Hey, who owns the analytics dashboard these days?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-10", "source": "synthetic", "text": "Do you have 15 minutes tomorrow to walk me through the API docs? I want to make sure I understand the auth flow before I start.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-11", "source": "synthetic", "text": "Just had lunch with Jürgen Schmidt from Siemens, he wants a demo next week.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-12", "source": "synthetic", "text": "Can you book a room at the hotel in São Paulo for the offsite?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-13", "source": "synthetic", "text": "Our new hire Joaquín starts Monday, please add him to the #eng channel.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-14", "source": "synthetic", "text": "Meeting with Nguyễn Văn Minh from VNG at 10am, can you join?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-15", "source": "synthetic", "text": "pls check the staging build asap thx", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-16", "source": "synthetic", "text": "lgtm, ship it", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-17", "source": "synthetic", "text": "ok merged", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-18", "source": "synthetic", "text": "He said \"c'est la vie\" when the deploy failed lol", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-19", "source": "synthetic", "text": "The client keeps saying \"mañana\" whenever we ask about the invoice.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-20", "source": "synthetic", "text": "Can someone ping Björn and Søren about the Copenhagen office lease?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-21", "source": "synthetic", "text": "Flight to Zürich is delayed, I'll miss the standup.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-22", "source": "synthetic", "text": "we're doing a kaizen session on our release process friday", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-23", "source": "synthetic", "text": "Their CEO Takahashi-san wants the deck in Japanese too, can we handle that?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-24", "source": "synthetic", "text": "The schadenfreude when the competitor's site went down during their launch...", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-25", "source": "synthetic", "text": "I am agree with your proposal, please do the needful and revert back to me.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-26", "source": "synthetic", "text": "Kindly share me the updated file, I will check and tell you.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-27", "source": "synthetic", "text": "Yesterday I have finished the task but the build is not passing still.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-28", "source": "synthetic", "text": "Grabbed coffee at the café near Gare du Nord, running 5 min late", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-29", "source": "synthetic", "text": "Do you know if Ana Paula from Itaú signed the NDA?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-30", "source": "synthetic", "text": "Reminder: Diwali party at the Bengaluru office on Friday!", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-31", "source": "synthetic", "text": "Zhang Wei from Alibaba Cloud asked for our SOC 2 report", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-32", "source": "synthetic", "text": "Our Istanbul team (Ayşe, Mehmet, Emre) will join the retro.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-33", "source": "synthetic", "text": "The German word for this is \"Feierabend\" and honestly I need it right now.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-34", "source": "synthetic", "text": "can u send the invite to Krzysztof Wójcik, he's at Allegro now", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-35", "source": "synthetic", "text": "Moving the sync to Monterrey time, i.e. CST", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-36", "source": "synthetic", "text": "ty!! 🙏", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-37", "source": "synthetic", "text": "brb, fixing prod", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-38", "source": "synthetic", "text": "The Moscow and Kyiv vendors both sent quotes, comparing now.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-39", "source": "synthetic", "text": "Is the Ölüdeniz offsite still happening or did finance kill it?", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "en-40", "source": "synthetic", "text": "Please find attached the deck for Volkswagen, slide 7 has the numbers from Herr Müller.", "lang": "en", "kind": "first-message", "accept": ["en"]}
+{"id": "es-1", "source": "synthetic", "text": "hola! tienes un minuto? tengo una duda con el deploy de hoy", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-2", "source": "synthetic", "text": "Buenos días, soy Lucía del equipo de producto, encantada", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-3", "source": "synthetic", "text": "¿Me puedes pasar el link del documento de requisitos?", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-4", "source": "synthetic", "text": "Oye, ¿podemos agendar una llamada mañana por la tarde?", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-5", "source": "synthetic", "text": "La app de iOS se cierra cuando intento subir una foto desde la galería.", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-6", "source": "synthetic", "text": "Cuando puedas, ¿le echas un ojo a mi PR? Es pequeño.", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-7", "source": "synthetic", "text": "Gracias por la ayuda con el cliente ayer, salió todo genial.", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-8", "source": "synthetic", "text": "¿Quién se encarga de las facturas de proveedores este mes?", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-9", "source": "synthetic", "text": "vale, lo reviso luego", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-10", "source": "synthetic", "text": "Hola Javier, te escribo porque el informe trimestral todavía no está en la carpeta compartida. ¿Sabes si ya lo terminaron? Lo necesito para la reunión del jueves.", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-11", "source": "synthetic", "text": "gracias, lo miro ahora", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-12", "source": "synthetic", "text": "¿Mañana a las diez te va bien?", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "es-13", "source": "synthetic", "text": "¿Puedes revisar el documento antes de la reunión?", "lang": "es", "kind": "first-message", "accept": ["es"]}
+{"id": "pt-1", "source": "synthetic", "text": "oi! tudo bem? você tem um minutinho pra falar do deploy?", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-2", "source": "synthetic", "text": "Bom dia, sou a Mariana do time de design, prazer!", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-3", "source": "synthetic", "text": "Você pode me mandar o link da planilha de custos?", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-4", "source": "synthetic", "text": "Podemos marcar uma call amanhã às 15h?", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-5", "source": "synthetic", "text": "O app no iOS está travando quando abro uma conversa pela notificação.", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-6", "source": "synthetic", "text": "Quando puder, dá uma olhada no meu PR? É bem pequeno.", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-7", "source": "synthetic", "text": "Valeu pela ajuda ontem com o cliente, deu tudo certo", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-8", "source": "synthetic", "text": "Quem está cuidando das notas fiscais este mês?", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-9", "source": "synthetic", "text": "beleza, vejo isso depois do almoço", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-10", "source": "synthetic", "text": "Olá João, estou escrevendo porque o relatório trimestral ainda não está na pasta compartilhada. Você sabe se já terminaram? Preciso dele para a reunião de quinta-feira.", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-11", "source": "synthetic", "text": "obrigado, vejo agora", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-12", "source": "synthetic", "text": "Amanhã às dez pode ser?", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "pt-13", "source": "synthetic", "text": "Pode revisar o documento antes da reunião?", "lang": "pt", "kind": "first-message", "accept": ["pt"]}
+{"id": "it-1", "source": "synthetic", "text": "ciao! hai un minuto? ho un dubbio sul deploy di oggi", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-2", "source": "synthetic", "text": "Buongiorno, sono Giulia del team prodotto, piacere di conoscerti", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-3", "source": "synthetic", "text": "Mi puoi mandare il link del documento?", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-4", "source": "synthetic", "text": "Possiamo fissare una call domani pomeriggio?", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-5", "source": "synthetic", "text": "L'app su iOS si chiude quando provo a caricare una foto dalla galleria.", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-6", "source": "synthetic", "text": "Quando hai tempo, puoi dare un'occhiata alla mia PR? È piccola.", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-7", "source": "synthetic", "text": "Grazie mille per l'aiuto di ieri con il cliente, è andato tutto benissimo", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-8", "source": "synthetic", "text": "Chi si occupa delle fatture dei fornitori questo mese?", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-9", "source": "synthetic", "text": "ok, ci guardo dopo pranzo", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-10", "source": "synthetic", "text": "Ciao Marco, ti scrivo perché il report trimestrale non è ancora nella cartella condivisa. Sai se l'hanno finito? Mi serve per la riunione di giovedì.", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-11", "source": "synthetic", "text": "grazie, ci guardo ora", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-12", "source": "synthetic", "text": "Domani alle dieci va bene?", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "it-13", "source": "synthetic", "text": "Puoi rivedere il documento prima della riunione?", "lang": "it", "kind": "first-message", "accept": ["it"]}
+{"id": "fr-1", "source": "synthetic", "text": "salut ! t'as deux minutes ? j'ai une question sur le déploiement", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-2", "source": "synthetic", "text": "Bonjour, je suis Camille de l'équipe produit, ravie de faire ta connaissance", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-3", "source": "synthetic", "text": "Tu peux m'envoyer le lien du doc ?", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-4", "source": "synthetic", "text": "On peut caler un call demain après-midi ?", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-5", "source": "synthetic", "text": "L'app iOS plante quand j'ouvre une conversation depuis une notif.", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-6", "source": "synthetic", "text": "Quand tu as un moment, tu peux jeter un œil à ma PR ? Elle est petite.", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-7", "source": "synthetic", "text": "Merci pour ton aide hier avec le client, tout s'est super bien passé", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-8", "source": "synthetic", "text": "Qui s'occupe des factures fournisseurs ce mois-ci ?", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-9", "source": "synthetic", "text": "ok je regarde ça après le déj", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "fr-10", "source": "synthetic", "text": "Bonjour Thomas, je t'écris parce que le rapport trimestriel n'est toujours pas dans le dossier partagé. Tu sais s'ils l'ont terminé ? J'en ai besoin pour la réunion de jeudi.", "lang": "fr", "kind": "first-message", "accept": ["fr"]}
+{"id": "de-1", "source": "synthetic", "text": "hey, hast du kurz Zeit? hab eine Frage zum Deployment", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-2", "source": "synthetic", "text": "Hallo, ich bin Lena aus dem Produktteam, freut mich!", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-3", "source": "synthetic", "text": "Kannst du mir den Link zum Dokument schicken?", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-4", "source": "synthetic", "text": "Können wir morgen Nachmittag einen Call machen?", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-5", "source": "synthetic", "text": "Die iOS-App stürzt ab, wenn ich einen Thread über eine Push-Benachrichtigung öffne.", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-6", "source": "synthetic", "text": "Kannst du dir meinen PR anschauen, wenn du Zeit hast? Ist nur eine kleine Änderung.", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-7", "source": "synthetic", "text": "Danke für deine Hilfe gestern mit dem Kunden, hat super geklappt", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-8", "source": "synthetic", "text": "Wer kümmert sich diesen Monat um die Lieferantenrechnungen?", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-9", "source": "synthetic", "text": "ok, schau ich mir nach dem Mittagessen an", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-10", "source": "synthetic", "text": "Hallo Jan, ich schreibe dir, weil der Quartalsbericht noch nicht im geteilten Ordner liegt. Weißt du, ob er schon fertig ist? Ich brauche ihn für das Meeting am Donnerstag.", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-11", "source": "synthetic", "text": "danke, schau ich mir jetzt an", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-12", "source": "synthetic", "text": "Passt dir morgen um zehn?", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "de-13", "source": "synthetic", "text": "Kannst du das Dokument vor dem Meeting noch kurz checken?", "lang": "de", "kind": "first-message", "accept": ["de"]}
+{"id": "nl-1", "source": "synthetic", "text": "hoi! heb je even tijd? ik heb een vraag over de deploy", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-2", "source": "synthetic", "text": "Hallo, ik ben Sanne van het productteam, leuk je te ontmoeten!", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-3", "source": "synthetic", "text": "Kun je me de link naar het document sturen?", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-4", "source": "synthetic", "text": "Kunnen we morgenmiddag even bellen?", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-5", "source": "synthetic", "text": "De iOS-app crasht als ik een gesprek open vanuit een pushmelding.", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-6", "source": "synthetic", "text": "Wil je naar mijn PR kijken als je tijd hebt? Het is maar een kleine wijziging.", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-7", "source": "synthetic", "text": "Bedankt voor je hulp gisteren met de klant, ging echt goed", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-8", "source": "synthetic", "text": "Wie regelt deze maand de facturen van leveranciers?", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-9", "source": "synthetic", "text": "oké, ik kijk er na de lunch naar", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-10", "source": "synthetic", "text": "Hoi Pieter, ik stuur je een berichtje omdat het kwartaalrapport nog niet in de gedeelde map staat. Weet jij of het al af is? Ik heb het nodig voor de meeting van donderdag.", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-11", "source": "synthetic", "text": "dank je, ik kijk nu", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-12", "source": "synthetic", "text": "Is morgen om tien uur goed?", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "nl-13", "source": "synthetic", "text": "Kun je het document voor de meeting nog even checken?", "lang": "nl", "kind": "first-message", "accept": ["nl"]}
+{"id": "ca-1", "source": "synthetic", "text": "hola! tens un minut? tinc un dubte amb el deploy d'avui", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-2", "source": "synthetic", "text": "Bon dia, sóc la Laia de l'equip de producte, encantada", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-3", "source": "synthetic", "text": "Em pots passar l'enllaç del document?", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-4", "source": "synthetic", "text": "Podem quedar per fer una trucada demà a la tarda?", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-5", "source": "synthetic", "text": "L'app d'iOS es tanca quan intento pujar una foto des de la galeria.", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-6", "source": "synthetic", "text": "Quan puguis, em revises la PR? És petita.", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-7", "source": "synthetic", "text": "Moltes gràcies per l'ajuda d'ahir amb el client, va anar molt bé", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-8", "source": "synthetic", "text": "Qui s'encarrega de les factures dels proveïdors aquest mes?", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-9", "source": "synthetic", "text": "d'acord, ho miro després de dinar", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-10", "source": "synthetic", "text": "Hola Jordi, t'escric perquè l'informe trimestral encara no és a la carpeta compartida. Saps si ja l'han acabat? El necessito per a la reunió de dijous.", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-11", "source": "synthetic", "text": "gràcies, ho miro ara", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-12", "source": "synthetic", "text": "Demà a les deu et va bé?", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ca-13", "source": "synthetic", "text": "Pots revisar el document abans de la reunió?", "lang": "ca", "kind": "first-message", "accept": ["ca"]}
+{"id": "ro-1", "source": "synthetic", "text": "salut! ai un minut? am o întrebare despre deploy-ul de azi", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-2", "source": "synthetic", "text": "Bună ziua, sunt Ioana din echipa de produs, încântată de cunoștință", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-3", "source": "synthetic", "text": "Îmi poți trimite link-ul la document?", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-4", "source": "synthetic", "text": "Putem programa un call mâine după-amiază?", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-5", "source": "synthetic", "text": "Aplicația de iOS se închide când încerc să încarc o poză din galerie.", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-6", "source": "synthetic", "text": "Când ai timp, te poți uita peste PR-ul meu? E mic.", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-7", "source": "synthetic", "text": "Mulțumesc pentru ajutor ieri cu clientul, a mers foarte bine", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-8", "source": "synthetic", "text": "Cine se ocupă de facturile furnizorilor luna asta?", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-9", "source": "synthetic", "text": "ok, mă uit după prânz", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "ro-10", "source": "synthetic", "text": "Salut Andrei, îți scriu pentru că raportul trimestrial nu e încă în folderul comun. Știi dacă l-au terminat? Am nevoie de el pentru ședința de joi.", "lang": "ro", "kind": "first-message", "accept": ["ro"]}
+{"id": "sv-1", "source": "synthetic", "text": "hej! har du en minut? jag har en fråga om deployen", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-2", "source": "synthetic", "text": "Hej, jag heter Elin och jobbar i produktteamet, trevligt att träffas!", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-3", "source": "synthetic", "text": "Kan du skicka länken till dokumentet?", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-4", "source": "synthetic", "text": "Kan vi ta ett samtal i morgon eftermiddag?", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-5", "source": "synthetic", "text": "iOS-appen kraschar när jag öppnar en tråd från en pushnotis.", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-6", "source": "synthetic", "text": "Kan du kolla på min PR när du har tid? Den är liten.", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-7", "source": "synthetic", "text": "Tack för hjälpen med kunden igår, det gick jättebra", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-8", "source": "synthetic", "text": "Vem tar hand om leverantörsfakturorna den här månaden?", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-9", "source": "synthetic", "text": "okej, jag kollar efter lunch", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-10", "source": "synthetic", "text": "Hej Erik, jag skriver eftersom kvartalsrapporten fortfarande inte ligger i den delade mappen. Vet du om den är klar? Jag behöver den till mötet på torsdag.", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-11", "source": "synthetic", "text": "tack, kollar nu", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-12", "source": "synthetic", "text": "Funkar det i morgon klockan tio?", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "sv-13", "source": "synthetic", "text": "Kan du kolla dokumentet innan mötet?", "lang": "sv", "kind": "first-message", "accept": ["sv"]}
+{"id": "da-1", "source": "synthetic", "text": "hej! har du et øjeblik? jeg har et spørgsmål om deployet", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-2", "source": "synthetic", "text": "Hej, jeg hedder Freja og er i produktteamet, rart at møde dig!", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-3", "source": "synthetic", "text": "Kan du sende mig linket til dokumentet?", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-4", "source": "synthetic", "text": "Kan vi tage et opkald i morgen eftermiddag?", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-5", "source": "synthetic", "text": "iOS-appen crasher, når jeg åbner en tråd fra en pushnotifikation.", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-6", "source": "synthetic", "text": "Gider du kigge på min PR, når du har tid? Den er lille.", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-7", "source": "synthetic", "text": "Tak for hjælpen med kunden i går, det gik rigtig godt", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-8", "source": "synthetic", "text": "Hvem tager sig af leverandørfakturaerne i denne måned?", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-9", "source": "synthetic", "text": "okay, jeg kigger på det efter frokost", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-10", "source": "synthetic", "text": "Hej Mads, jeg skriver fordi kvartalsrapporten stadig ikke ligger i den delte mappe. Ved du, om den er færdig? Jeg skal bruge den til mødet på torsdag.", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-11", "source": "synthetic", "text": "tak, jeg kigger nu", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-12", "source": "synthetic", "text": "Kan du tjekke dokumentet før mødet?", "lang": "da", "kind": "first-message", "accept": ["da"]}
+{"id": "da-13", "source": "synthetic", "text": "Passer det i morgen klokken ti?", "lang": "da", "kind": "first-message", "accept": ["da", "nb"]}
+{"id": "nb-1", "source": "synthetic", "text": "hei! har du et øyeblikk? jeg har et spørsmål om deployen", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-2", "source": "synthetic", "text": "Hei, jeg heter Ingrid og jobber i produktteamet, hyggelig å hilse på deg!", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-3", "source": "synthetic", "text": "Kan du sende meg lenken til dokumentet?", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-4", "source": "synthetic", "text": "Kan vi ta en samtale i morgen ettermiddag?", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-5", "source": "synthetic", "text": "iOS-appen krasjer når jeg åpner en tråd fra et pushvarsel.", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-6", "source": "synthetic", "text": "Kan du se på PR-en min når du har tid? Den er liten.", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-7", "source": "synthetic", "text": "Takk for hjelpen med kunden i går, det gikk kjempebra", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-8", "source": "synthetic", "text": "Hvem tar seg av leverandørfakturaene denne måneden?", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-9", "source": "synthetic", "text": "ok, jeg ser på det etter lunsj", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-10", "source": "synthetic", "text": "Hei Lars, jeg skriver fordi kvartalsrapporten fortsatt ikke ligger i den delte mappen. Vet du om den er ferdig? Jeg trenger den til møtet på torsdag.", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-11", "source": "synthetic", "text": "takk, ser på det nå", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-12", "source": "synthetic", "text": "Passer det i morgen klokka ti?", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "nb-13", "source": "synthetic", "text": "Kan du sjekke dokumentet før møtet?", "lang": "nb", "kind": "first-message", "accept": ["nb"]}
+{"id": "fi-1", "source": "synthetic", "text": "moi! onko sulla hetki? mulla on kysymys tämän päivän deploysta", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-2", "source": "synthetic", "text": "Hei, olen Aino tuotetiimistä, mukava tutustua!", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-3", "source": "synthetic", "text": "Voitko lähettää linkin dokumenttiin?", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-4", "source": "synthetic", "text": "Voidaanko pitää puhelu huomenna iltapäivällä?", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-5", "source": "synthetic", "text": "iOS-sovellus kaatuu, kun avaan ketjun push-ilmoituksesta.", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-6", "source": "synthetic", "text": "Ehditkö katsoa mun PR:n? Se on pieni.", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-7", "source": "synthetic", "text": "Kiitos avusta eilen asiakkaan kanssa, meni tosi hyvin", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-8", "source": "synthetic", "text": "Kuka hoitaa toimittajien laskut tässä kuussa?", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-9", "source": "synthetic", "text": "ok, katson sen lounaan jälkeen", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "fi-10", "source": "synthetic", "text": "Hei Mikko, kirjoitan koska neljännesvuosiraportti ei ole vieläkään jaetussa kansiossa. Tiedätkö, onko se jo valmis? Tarvitsen sen torstain palaveriin.", "lang": "fi", "kind": "first-message", "accept": ["fi"]}
+{"id": "pl-1", "source": "synthetic", "text": "cześć! masz chwilę? mam pytanie o dzisiejszy deploy", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-2", "source": "synthetic", "text": "Dzień dobry, jestem Kasia z zespołu produktowego, miło mi", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-3", "source": "synthetic", "text": "Możesz mi wysłać link do dokumentu?", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-4", "source": "synthetic", "text": "Możemy umówić się na call jutro po południu?", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-5", "source": "synthetic", "text": "Aplikacja na iOS się wywala, kiedy otwieram wątek z powiadomienia push.", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-6", "source": "synthetic", "text": "Jak znajdziesz chwilę, zerkniesz na mojego PR-a? Jest mały.", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-7", "source": "synthetic", "text": "Dzięki za pomoc wczoraj z klientem, wszystko poszło super", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-8", "source": "synthetic", "text": "Kto w tym miesiącu zajmuje się fakturami od dostawców?", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-9", "source": "synthetic", "text": "ok, zerknę po obiedzie", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "pl-10", "source": "synthetic", "text": "Cześć Tomek, piszę, bo raport kwartalny nadal nie jest w udostępnionym folderze. Wiesz, czy już go skończyli? Potrzebuję go na spotkanie w czwartek.", "lang": "pl", "kind": "first-message", "accept": ["pl"]}
+{"id": "cs-1", "source": "synthetic", "text": "ahoj! máš chvilku? mám dotaz k dnešnímu deployi", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-2", "source": "synthetic", "text": "Dobrý den, jsem Tereza z produktového týmu, těší mě", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-3", "source": "synthetic", "text": "Můžeš mi poslat odkaz na ten dokument?", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-4", "source": "synthetic", "text": "Můžeme si zítra odpoledne zavolat?", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-5", "source": "synthetic", "text": "Aplikace na iOS spadne, když otevřu vlákno z push notifikace.", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-6", "source": "synthetic", "text": "Až budeš mít čas, mrkneš mi na PR? Je malý.", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-7", "source": "synthetic", "text": "Díky za pomoc včera s klientem, všechno dopadlo skvěle", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-8", "source": "synthetic", "text": "Kdo má tento měsíc na starosti faktury od dodavatelů?", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-9", "source": "synthetic", "text": "ok, mrknu na to po obědě", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-10", "source": "synthetic", "text": "Ahoj Petře, píšu ti, protože čtvrtletní zpráva pořád není ve sdílené složce. Nevíš, jestli už ji dokončili? Potřebuju ji na čtvrteční poradu.", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-11", "source": "synthetic", "text": "díky, kouknu na to", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "cs-12", "source": "synthetic", "text": "Můžeš zkontrolovat ten dokument před schůzkou?", "lang": "cs", "kind": "first-message", "accept": ["cs"]}
+{"id": "sk-1", "source": "synthetic", "text": "ahoj! máš chvíľku? mám otázku k dnešnému deployu", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-2", "source": "synthetic", "text": "Dobrý deň, som Zuzana z produktového tímu, teší ma", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-3", "source": "synthetic", "text": "Môžeš mi poslať odkaz na ten dokument?", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-4", "source": "synthetic", "text": "Môžeme si zajtra poobede zavolať?", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-5", "source": "synthetic", "text": "Aplikácia na iOS spadne, keď otvorím vlákno z push notifikácie.", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-6", "source": "synthetic", "text": "Keď budeš mať čas, pozrieš sa mi na PR? Je malý.", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-7", "source": "synthetic", "text": "Ďakujem za pomoc včera s klientom, všetko dopadlo výborne", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-8", "source": "synthetic", "text": "Kto má tento mesiac na starosti faktúry od dodávateľov?", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-9", "source": "synthetic", "text": "ok, pozriem sa na to po obede", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-10", "source": "synthetic", "text": "Ahoj Martin, píšem ti, lebo štvrťročná správa stále nie je v zdieľanom priečinku. Nevieš, či ju už dokončili? Potrebujem ju na štvrtkovú poradu.", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-11", "source": "synthetic", "text": "vďaka, pozriem sa na to", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "sk-12", "source": "synthetic", "text": "Môžeš skontrolovať ten dokument pred stretnutím?", "lang": "sk", "kind": "first-message", "accept": ["sk"]}
+{"id": "hr-1", "source": "synthetic", "text": "bok! imaš minutu? imam pitanje oko današnjeg deploya", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-2", "source": "synthetic", "text": "Dobar dan, ja sam Ana iz produktnog tima, drago mi je", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-3", "source": "synthetic", "text": "Možeš li mi poslati link na dokument?", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-4", "source": "synthetic", "text": "Možemo li se sutra popodne čuti?", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-5", "source": "synthetic", "text": "iOS aplikacija se ruši kad otvorim nit iz push obavijesti.", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-6", "source": "synthetic", "text": "Kad stigneš, možeš li pogledati moj PR? Mali je.", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-7", "source": "synthetic", "text": "Hvala na pomoći jučer s klijentom, sve je prošlo odlično", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-8", "source": "synthetic", "text": "Tko se ovaj mjesec bavi računima dobavljača?", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-9", "source": "synthetic", "text": "ok, pogledat ću nakon ručka", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-10", "source": "synthetic", "text": "Bok Ivane, pišem ti jer tromjesečno izvješće još nije u dijeljenoj mapi. Znaš li jesu li ga završili? Treba mi za sastanak u četvrtak.", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-11", "source": "synthetic", "text": "hvala, pogledat ću", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "hr-12", "source": "synthetic", "text": "Možeš li provjeriti dokument prije sastanka?", "lang": "hr", "kind": "first-message", "accept": ["hr"]}
+{"id": "sr-1", "source": "synthetic", "text": "ћао! имаш ли минут? имам питање око данашњег деплоја", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-2", "source": "synthetic", "text": "Добар дан, ја сам Милица из продуктног тима, драго ми је", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-3", "source": "synthetic", "text": "Можеш ли да ми пошаљеш линк ка документу?", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-4", "source": "synthetic", "text": "Можемо ли да се чујемо сутра поподне?", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-5", "source": "synthetic", "text": "iOS апликација се руши кад отворим нит из пуш обавештења.", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-6", "source": "synthetic", "text": "Кад стигнеш, можеш ли да погледаш мој PR? Мали је.", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-7", "source": "synthetic", "text": "Хвала на помоћи јуче са клијентом, све је прошло одлично", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-8", "source": "synthetic", "text": "Ко се овог месеца бави рачунима добављача?", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-9", "source": "synthetic", "text": "ок, погледаћу после ручка", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-10", "source": "synthetic", "text": "Здраво Никола, пишем ти јер тромесечни извештај још увек није у дељеном фолдеру. Знаш ли да ли су га завршили? Треба ми за састанак у четвртак.", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-11", "source": "synthetic", "text": "хвала, погледаћу", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "sr-12", "source": "synthetic", "text": "Можеш ли да провериш документ пре састанка?", "lang": "sr", "kind": "first-message", "accept": ["sr"]}
+{"id": "uk-1", "source": "synthetic", "text": "привіт! маєш хвилинку? є питання щодо сьогоднішнього деплою", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-2", "source": "synthetic", "text": "Добрий день, я Оксана з продуктової команди, приємно познайомитися", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-3", "source": "synthetic", "text": "Можеш скинути посилання на документ?", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-4", "source": "synthetic", "text": "Можемо зідзвонитися завтра після обіду?", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-5", "source": "synthetic", "text": "Застосунок на iOS вилітає, коли я відкриваю тред із пуш-сповіщення.", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-6", "source": "synthetic", "text": "Коли будеш мати час, глянь мій PR, будь ласка. Він невеликий.", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-7", "source": "synthetic", "text": "Дякую за допомогу вчора з клієнтом, усе пройшло чудово", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-8", "source": "synthetic", "text": "Хто цього місяця займається рахунками від постачальників?", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-9", "source": "synthetic", "text": "ок, гляну після обіду", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-10", "source": "synthetic", "text": "Привіт, Андрію! Пишу, бо квартальний звіт досі не в спільній папці. Не знаєш, чи його вже закінчили? Він мені потрібен на зустріч у четвер.", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-11", "source": "synthetic", "text": "дякую, зараз гляну", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "uk-12", "source": "synthetic", "text": "Можеш перевірити документ до зустрічі?", "lang": "uk", "kind": "first-message", "accept": ["uk"]}
+{"id": "ru-1", "source": "synthetic", "text": "привет! есть минутка? вопрос по сегодняшнему деплою", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-2", "source": "synthetic", "text": "Добрый день, я Анна из продуктовой команды, приятно познакомиться", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-3", "source": "synthetic", "text": "Можешь скинуть ссылку на документ?", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-4", "source": "synthetic", "text": "Можем созвониться завтра после обеда?", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-5", "source": "synthetic", "text": "Приложение на iOS вылетает, когда открываю тред из пуш-уведомления.", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-6", "source": "synthetic", "text": "Когда будет время, глянь мой PR, пожалуйста. Он небольшой.", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-7", "source": "synthetic", "text": "Спасибо за помощь вчера с клиентом, всё прошло отлично", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-8", "source": "synthetic", "text": "Кто в этом месяце занимается счетами от поставщиков?", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-9", "source": "synthetic", "text": "ок, посмотрю после обеда", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-10", "source": "synthetic", "text": "Привет, Дима! Пишу, потому что квартальный отчёт до сих пор не в общей папке. Не знаешь, его уже закончили? Он нужен мне к встрече в четверг.", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-11", "source": "synthetic", "text": "спасибо, сейчас гляну", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "ru-12", "source": "synthetic", "text": "Можешь проверить документ до встречи?", "lang": "ru", "kind": "first-message", "accept": ["ru"]}
+{"id": "bg-1", "source": "synthetic", "text": "здрасти! имаш ли минутка? имам въпрос за днешния деплой", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-2", "source": "synthetic", "text": "Добър ден, аз съм Мария от продуктовия екип, приятно ми е", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-3", "source": "synthetic", "text": "Можеш ли да ми пратиш линка към документа?", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-4", "source": "synthetic", "text": "Може ли да се чуем утре следобед?", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-5", "source": "synthetic", "text": "Приложението за iOS се срива, когато отворя нишка от пуш известие.", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-6", "source": "synthetic", "text": "Когато имаш време, ще погледнеш ли моя PR? Малък е.", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-7", "source": "synthetic", "text": "Благодаря за помощта вчера с клиента, всичко мина чудесно", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-8", "source": "synthetic", "text": "Кой се занимава с фактурите от доставчици този месец?", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-9", "source": "synthetic", "text": "добре, ще погледна след обяд", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-10", "source": "synthetic", "text": "Здравей, Иване, пиша ти, защото тримесечният отчет все още не е в споделената папка. Знаеш ли дали са го завършили? Трябва ми за срещата в четвъртък.", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-11", "source": "synthetic", "text": "благодаря, ще погледна сега", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "bg-12", "source": "synthetic", "text": "Можеш ли да провериш документа преди срещата?", "lang": "bg", "kind": "first-message", "accept": ["bg"]}
+{"id": "tr-1", "source": "synthetic", "text": "selam! bir dakikan var mı? bugünkü deploy hakkında bir sorum var", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-2", "source": "synthetic", "text": "Merhaba, ben ürün ekibinden Zeynep, tanıştığımıza memnun oldum", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-3", "source": "synthetic", "text": "Dokümanın linkini atabilir misin?", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-4", "source": "synthetic", "text": "Yarın öğleden sonra kısa bir call yapabilir miyiz?", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-5", "source": "synthetic", "text": "iOS uygulaması bildirimden bir thread açınca çöküyor.", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-6", "source": "synthetic", "text": "Vaktin olunca PR'ıma bakabilir misin? Küçük bir değişiklik.", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-7", "source": "synthetic", "text": "Dün müşteriyle ilgili yardımın için çok teşekkürler, her şey harika geçti", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-8", "source": "synthetic", "text": "Bu ay tedarikçi faturalarıyla kim ilgileniyor?", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-9", "source": "synthetic", "text": "tamam, öğle yemeğinden sonra bakarım", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "tr-10", "source": "synthetic", "text": "Merhaba Emre, çeyrek raporu hâlâ paylaşılan klasörde değil, o yüzden yazıyorum. Bitirdiler mi biliyor musun? Perşembe toplantısı için lazım.", "lang": "tr", "kind": "first-message", "accept": ["tr"]}
+{"id": "id-1", "source": "synthetic", "text": "halo! ada waktu sebentar? aku mau tanya soal deploy hari ini", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-2", "source": "synthetic", "text": "Selamat pagi, saya Putri dari tim produk, senang berkenalan", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-3", "source": "synthetic", "text": "Bisa kirim link dokumennya?", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-4", "source": "synthetic", "text": "Bisa kita jadwalkan call besok sore?", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-5", "source": "synthetic", "text": "Aplikasi iOS-nya crash waktu saya buka thread dari notifikasi push.", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-6", "source": "synthetic", "text": "Kalau sempat, tolong review PR saya ya. Kecil kok.", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-7", "source": "synthetic", "text": "Makasih banyak buat bantuannya kemarin sama klien, semuanya lancar", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-8", "source": "synthetic", "text": "Siapa yang ngurus tagihan vendor bulan ini?", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-9", "source": "synthetic", "text": "oke, nanti aku cek habis makan siang", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-10", "source": "synthetic", "text": "Halo Budi, laporan kuartalan masih belum ada di folder bersama. Kamu tahu apakah sudah selesai? Saya butuh untuk rapat hari Kamis.", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-11", "source": "synthetic", "text": "Bisa tolong cek dokumennya sebelum rapat?", "lang": "id", "kind": "first-message", "accept": ["id"]}
+{"id": "id-12", "source": "synthetic", "text": "Selamat pagi semua", "lang": "id", "kind": "first-message", "accept": ["id", "ms"]}
+{"id": "ms-1", "source": "synthetic", "text": "hai! ada masa sekejap? saya nak tanya pasal deploy hari ini", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-2", "source": "synthetic", "text": "Selamat pagi, saya Aisyah dari pasukan produk, gembira berkenalan", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-3", "source": "synthetic", "text": "Boleh hantar pautan dokumen tu?", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-4", "source": "synthetic", "text": "Boleh kita set call esok petang?", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-5", "source": "synthetic", "text": "Aplikasi iOS terhenti bila saya buka thread daripada notifikasi push.", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-6", "source": "synthetic", "text": "Kalau ada masa, tolong semak PR saya ya. Kecil je.", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-7", "source": "synthetic", "text": "Terima kasih atas bantuan semalam dengan pelanggan, semua berjalan lancar", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-8", "source": "synthetic", "text": "Siapa yang uruskan invois pembekal bulan ni?", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-9", "source": "synthetic", "text": "ok, nanti saya tengok lepas makan tengah hari", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-10", "source": "synthetic", "text": "Boleh tolong semak dokumen tu sebelum mesyuarat?", "lang": "ms", "kind": "first-message", "accept": ["ms"]}
+{"id": "ms-11", "source": "synthetic", "text": "Terima kasih banyak!", "lang": "ms", "kind": "first-message", "accept": ["ms", "id"]}
+{"id": "ar-1", "source": "synthetic", "text": "مرحبا! عندك دقيقة؟ عندي سؤال عن النشر اليوم", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-2", "source": "synthetic", "text": "صباح الخير، أنا سارة من فريق المنتج، سعيدة بالتعرف عليك", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-3", "source": "synthetic", "text": "ممكن ترسل لي رابط المستند؟", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-4", "source": "synthetic", "text": "هل يمكننا ترتيب مكالمة غدا بعد الظهر؟", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-5", "source": "synthetic", "text": "تطبيق iOS يتوقف عندما أفتح محادثة من الإشعار.", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-6", "source": "synthetic", "text": "لما يكون عندك وقت، ممكن تراجع الـ PR الخاص بي؟ هو صغير.", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-7", "source": "synthetic", "text": "شكرا جزيلا على مساعدتك أمس مع العميل، كل شيء سار بشكل ممتاز", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-8", "source": "synthetic", "text": "من المسؤول عن فواتير الموردين هذا الشهر؟", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-9", "source": "synthetic", "text": "تمام، سأراجعه بعد الغداء", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-10", "source": "synthetic", "text": "مرحبا أحمد، أكتب لك لأن التقرير الربعي لم يُرفع بعد إلى المجلد المشترك. هل تعرف إن كانوا قد انتهوا منه؟ أحتاجه لاجتماع يوم الخميس.", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-11", "source": "synthetic", "text": "شكرا، سأنظر فيه الآن", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "ar-12", "source": "synthetic", "text": "هل يمكنك مراجعة المستند قبل الاجتماع؟", "lang": "ar", "kind": "first-message", "accept": ["ar"]}
+{"id": "fa-1", "source": "synthetic", "text": "سلام! یه دقیقه وقت داری؟ یه سوال درباره‌ی دیپلوی امروز دارم", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-2", "source": "synthetic", "text": "سلام، من مریم از تیم محصول هستم، از آشنایی‌تون خوشحالم", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-3", "source": "synthetic", "text": "میشه لینک داکیومنت رو برام بفرستی؟", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-4", "source": "synthetic", "text": "می‌تونیم فردا بعدازظهر یه تماس داشته باشیم؟", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-5", "source": "synthetic", "text": "اپ iOS وقتی یه ترد رو از نوتیفیکیشن باز می‌کنم کرش می‌کنه.", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-6", "source": "synthetic", "text": "هر وقت فرصت کردی PR منو ببین، کوچیکه.", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-7", "source": "synthetic", "text": "مرسی بابت کمک دیروز با مشتری، همه چی عالی پیش رفت", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-8", "source": "synthetic", "text": "این ماه کی مسئول فاکتورهای تأمین‌کننده‌هاست؟", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-9", "source": "synthetic", "text": "باشه، بعد از ناهار نگاه می‌کنم", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-10", "source": "synthetic", "text": "سلام علی، می‌خواستم بگم گزارش فصلی هنوز توی پوشه‌ی مشترک نیست. می‌دونی تمومش کردن یا نه؟ برای جلسه‌ی پنجشنبه لازمش دارم.", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-11", "source": "synthetic", "text": "مرسی، الان نگاه می‌کنم", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "fa-12", "source": "synthetic", "text": "می‌تونی سند رو قبل از جلسه چک کنی؟", "lang": "fa", "kind": "first-message", "accept": ["fa"]}
+{"id": "ur-1", "source": "synthetic", "text": "السلام علیکم! کیا آپ کے پاس ایک منٹ ہے؟ آج کے ڈیپلائے کے بارے میں سوال ہے", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-2", "source": "synthetic", "text": "ہیلو، میں پروڈکٹ ٹیم سے عائشہ ہوں، آپ سے مل کر خوشی ہوئی", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-3", "source": "synthetic", "text": "کیا آپ مجھے ڈاکیومنٹ کا لنک بھیج سکتے ہیں؟", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-4", "source": "synthetic", "text": "کیا ہم کل دوپہر کے بعد کال کر سکتے ہیں؟", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-5", "source": "synthetic", "text": "جب میں نوٹیفکیشن سے تھریڈ کھولتا ہوں تو iOS ایپ کریش ہو جاتی ہے۔", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-6", "source": "synthetic", "text": "جب وقت ملے تو میرا PR دیکھ لیں، چھوٹا سا ہے۔", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-7", "source": "synthetic", "text": "کل کلائنٹ کے ساتھ مدد کا بہت شکریہ، سب کچھ بہت اچھا رہا", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-8", "source": "synthetic", "text": "اس مہینے سپلائرز کے بلز کون دیکھ رہا ہے؟", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-9", "source": "synthetic", "text": "ٹھیک ہے، لنچ کے بعد دیکھتا ہوں", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-10", "source": "synthetic", "text": "السلام علیکم احمد، میں اس لیے لکھ رہا ہوں کہ سہ ماہی رپورٹ ابھی تک شیئرڈ فولڈر میں نہیں ہے۔ کیا آپ کو پتا ہے کہ وہ مکمل ہو گئی؟ مجھے جمعرات کی میٹنگ کے لیے چاہیے۔", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-11", "source": "synthetic", "text": "شکریہ، ابھی دیکھتا ہوں", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "ur-12", "source": "synthetic", "text": "کیا آپ میٹنگ سے پہلے ڈاکیومنٹ چیک کر سکتے ہیں؟", "lang": "ur", "kind": "first-message", "accept": ["ur"]}
+{"id": "he-1", "source": "synthetic", "text": "היי! יש לך דקה? יש לי שאלה על הדיפלוי של היום", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-2", "source": "synthetic", "text": "שלום, אני נועה מצוות המוצר, נעים להכיר", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-3", "source": "synthetic", "text": "תוכל לשלוח לי את הלינק למסמך?", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-4", "source": "synthetic", "text": "אפשר לקבוע שיחה מחר אחר הצהריים?", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-5", "source": "synthetic", "text": "האפליקציה ב-iOS קורסת כשאני פותח שרשור מהתראה.", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-6", "source": "synthetic", "text": "כשיש לך זמן, תוכל לעבור על ה-PR שלי? הוא קטן.", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-7", "source": "synthetic", "text": "תודה רבה על העזרה אתמול עם הלקוח, הכול עבר מעולה", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-8", "source": "synthetic", "text": "מי מטפל בחשבוניות של הספקים החודש?", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-9", "source": "synthetic", "text": "סבבה, אבדוק את זה אחרי הצהריים", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "he-10", "source": "synthetic", "text": "היי דני, אני כותבת כי הדוח הרבעוני עדיין לא בתיקייה המשותפת. אתה יודע אם סיימו אותו? אני צריכה אותו לפגישה ביום חמישי.", "lang": "he", "kind": "first-message", "accept": ["he"]}
+{"id": "hi-1", "source": "synthetic", "text": "नमस्ते! क्या आपके पास एक मिनट है? आज के डिप्लॉय के बारे में एक सवाल है", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-2", "source": "synthetic", "text": "हाय, मैं प्रोडक्ट टीम से प्रिया हूँ, आपसे मिलकर खुशी हुई", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-3", "source": "synthetic", "text": "क्या आप मुझे डॉक्यूमेंट का लिंक भेज सकते हैं?", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-4", "source": "synthetic", "text": "क्या हम कल दोपहर के बाद कॉल कर सकते हैं?", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-5", "source": "synthetic", "text": "जब मैं नोटिफिकेशन से थ्रेड खोलता हूँ तो iOS ऐप क्रैश हो जाता है।", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-6", "source": "synthetic", "text": "जब समय मिले तो मेरा PR देख लीजिए, छोटा सा है।", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-7", "source": "synthetic", "text": "कल क्लाइंट के साथ मदद के लिए बहुत धन्यवाद, सब कुछ बढ़िया रहा", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-8", "source": "synthetic", "text": "इस महीने वेंडर के बिल कौन देख रहा है?", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-9", "source": "synthetic", "text": "ठीक है, लंच के बाद देखता हूँ", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "hi-10", "source": "synthetic", "text": "नमस्ते राहुल, मैं इसलिए लिख रही हूँ क्योंकि तिमाही रिपोर्ट अभी तक शेयर्ड फोल्डर में नहीं है। क्या आपको पता है कि वो पूरी हो गई? मुझे गुरुवार की मीटिंग के लिए चाहिए।", "lang": "hi", "kind": "first-message", "accept": ["hi"]}
+{"id": "zh-Hans-1", "source": "synthetic", "text": "你好！有空吗？想问一下今天部署的事", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-2", "source": "synthetic", "text": "大家好，我是产品组的小王，请多关照", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-3", "source": "synthetic", "text": "能把文档链接发我一下吗？", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-4", "source": "synthetic", "text": "明天下午可以约个会议吗？", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-5", "source": "synthetic", "text": "iOS 版从推送通知打开对话时会闪退。", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-6", "source": "synthetic", "text": "有空的时候帮我看一下这个 PR，改动不大。", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-7", "source": "synthetic", "text": "谢谢你昨天帮忙处理客户的问题，一切都很顺利", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-8", "source": "synthetic", "text": "这个月供应商的发票谁负责？", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-9", "source": "synthetic", "text": "好的，我吃完午饭再看", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-10", "source": "synthetic", "text": "李经理您好，季度报告还没有上传到共享文件夹。请问已经完成了吗？周四开会需要用。", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans"]}
+{"id": "zh-Hans-11", "source": "synthetic", "text": "你好，我是小王", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans", "zh-Hant"]}
+{"id": "zh-Hans-12", "source": "synthetic", "text": "好的，可以", "lang": "zh-Hans", "kind": "first-message", "accept": ["zh-Hans", "zh-Hant"]}
+{"id": "zh-Hant-1", "source": "synthetic", "text": "你好！有空嗎？想問一下今天部署的事", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-2", "source": "synthetic", "text": "大家好，我是產品組的小陳，請多指教", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-3", "source": "synthetic", "text": "可以把文件連結傳給我嗎？", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-4", "source": "synthetic", "text": "明天下午可以約個會議嗎？", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-5", "source": "synthetic", "text": "iOS 版從推播通知打開對話時會閃退。", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-6", "source": "synthetic", "text": "有空的時候幫我看一下這個 PR，改動不大。", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-7", "source": "synthetic", "text": "謝謝你昨天幫忙處理客戶的問題，一切都很順利", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-8", "source": "synthetic", "text": "這個月供應商的發票誰負責？", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-9", "source": "synthetic", "text": "好的，我吃完午餐再看", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "zh-Hant-10", "source": "synthetic", "text": "林經理您好，季度報告還沒有上傳到共用資料夾。請問已經完成了嗎？週四開會需要用。", "lang": "zh-Hant", "kind": "first-message", "accept": ["zh-Hant"]}
+{"id": "ja-1", "source": "synthetic", "text": "お疲れさまです！今ちょっとお時間ありますか？今日のデプロイについて質問です", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-2", "source": "synthetic", "text": "はじめまして、プロダクトチームの田中です。よろしくお願いします", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-3", "source": "synthetic", "text": "資料のリンクを送ってもらえますか？", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-4", "source": "synthetic", "text": "明日の午後、少し打ち合わせできますか？", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-5", "source": "synthetic", "text": "通知からスレッドを開くとiOSアプリが落ちます。", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-6", "source": "synthetic", "text": "お手すきの際にPRのレビューをお願いします。小さめの変更です。", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-7", "source": "synthetic", "text": "昨日はお客様の件で助けていただきありがとうございました", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-8", "source": "synthetic", "text": "今月の仕入先の請求書は誰が担当していますか？", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-9", "source": "synthetic", "text": "了解です、昼食後に確認します", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-10", "source": "synthetic", "text": "本番環境障害発生、至急対応願います。", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-11", "source": "synthetic", "text": "議事録を共有フォルダに格納しました。", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ja-12", "source": "synthetic", "text": "鈴木さん、四半期報告書がまだ共有フォルダにないのですが、完成済みかご存じですか？木曜日の会議で使います。", "lang": "ja", "kind": "first-message", "accept": ["ja"]}
+{"id": "ko-1", "source": "synthetic", "text": "안녕하세요! 잠깐 시간 되세요? 오늘 배포 관련해서 질문이 있어요", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-2", "source": "synthetic", "text": "처음 뵙겠습니다, 프로덕트팀 김민지입니다. 잘 부탁드립니다", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-3", "source": "synthetic", "text": "문서 링크 좀 보내주실 수 있나요?", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-4", "source": "synthetic", "text": "내일 오후에 잠깐 통화 가능하세요?", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-5", "source": "synthetic", "text": "알림에서 스레드를 열면 iOS 앱이 크래시 나요.", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-6", "source": "synthetic", "text": "시간 되실 때 제 PR 리뷰 부탁드려요. 작은 수정이에요.", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-7", "source": "synthetic", "text": "어제 고객 건 도와주셔서 정말 감사합니다, 덕분에 잘 마무리됐어요", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-8", "source": "synthetic", "text": "이번 달 거래처 세금계산서는 누가 담당하시나요?", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-9", "source": "synthetic", "text": "넵 점심 먹고 확인할게요", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "ko-10", "source": "synthetic", "text": "준호님 안녕하세요, 분기 보고서가 아직 공유 폴더에 없어서 연락드려요. 혹시 완료됐는지 아세요? 목요일 회의 때 필요해서요.", "lang": "ko", "kind": "first-message", "accept": ["ko"]}
+{"id": "th-1", "source": "synthetic", "text": "สวัสดีครับ ว่างแป๊บนึงไหมครับ มีคำถามเรื่อง deploy วันนี้", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-2", "source": "synthetic", "text": "สวัสดีค่ะ ฉันชื่อมายด์ อยู่ทีมโปรดักต์ ยินดีที่ได้รู้จักค่ะ", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-3", "source": "synthetic", "text": "ช่วยส่งลิงก์เอกสารให้หน่อยได้ไหม", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-4", "source": "synthetic", "text": "พรุ่งนี้บ่ายคุยกันสั้นๆ ได้ไหมครับ", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-5", "source": "synthetic", "text": "แอป iOS แครชตอนเปิดเธรดจากการแจ้งเตือน", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-6", "source": "synthetic", "text": "ถ้าว่างช่วยรีวิว PR ให้หน่อยนะ แก้นิดเดียว", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-7", "source": "synthetic", "text": "ขอบคุณมากที่ช่วยเรื่องลูกค้าเมื่อวาน ทุกอย่างเรียบร้อยดี", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-8", "source": "synthetic", "text": "เดือนนี้ใครดูแลใบแจ้งหนี้ของซัพพลายเออร์", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-9", "source": "synthetic", "text": "โอเค เดี๋ยวกินข้าวเที่ยงเสร็จแล้วดูให้", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "th-10", "source": "synthetic", "text": "สวัสดีครับพี่ต้น รายงานรายไตรมาสยังไม่อยู่ในโฟลเดอร์ที่แชร์ไว้เลย พี่รู้ไหมว่าทำเสร็จหรือยัง ผมต้องใช้ในประชุมวันพฤหัสครับ", "lang": "th", "kind": "first-message", "accept": ["th"]}
+{"id": "vi-1", "source": "synthetic", "text": "chào anh! anh rảnh chút không? em có câu hỏi về vụ deploy hôm nay", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-2", "source": "synthetic", "text": "Xin chào, mình là Linh bên team product, rất vui được làm quen", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-3", "source": "synthetic", "text": "Bạn gửi mình link tài liệu được không?", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-4", "source": "synthetic", "text": "Chiều mai mình call một chút được không?", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-5", "source": "synthetic", "text": "App iOS bị crash khi mở thread từ thông báo push.", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-6", "source": "synthetic", "text": "Khi nào rảnh review giúp mình cái PR nhé, thay đổi nhỏ thôi.", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-7", "source": "synthetic", "text": "Cảm ơn bạn hôm qua đã hỗ trợ vụ khách hàng, mọi thứ ổn cả", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-8", "source": "synthetic", "text": "Tháng này ai phụ trách hóa đơn của nhà cung cấp vậy?", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-9", "source": "synthetic", "text": "ok, ăn trưa xong mình xem", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "vi-10", "source": "synthetic", "text": "Chào anh Nam, em nhắn vì báo cáo quý vẫn chưa có trong thư mục chung. Anh biết bên đó làm xong chưa ạ? Em cần cho buổi họp thứ Năm.", "lang": "vi", "kind": "first-message", "accept": ["vi"]}
+{"id": "el-1", "source": "synthetic", "text": "γεια! έχεις ένα λεπτό; έχω μια ερώτηση για το σημερινό deploy", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-2", "source": "synthetic", "text": "Καλημέρα, είμαι η Ελένη από την ομάδα προϊόντος, χάρηκα για τη γνωριμία", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-3", "source": "synthetic", "text": "Μπορείς να μου στείλεις το link του εγγράφου;", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-4", "source": "synthetic", "text": "Μπορούμε να κανονίσουμε ένα call αύριο το απόγευμα;", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-5", "source": "synthetic", "text": "Η εφαρμογή στο iOS κρασάρει όταν ανοίγω ένα thread από ειδοποίηση.", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-6", "source": "synthetic", "text": "Όταν βρεις χρόνο, ρίχνεις μια ματιά στο PR μου; Είναι μικρό.", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-7", "source": "synthetic", "text": "Ευχαριστώ πολύ για τη βοήθεια χθες με τον πελάτη, όλα πήγαν τέλεια", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-8", "source": "synthetic", "text": "Ποιος ασχολείται με τα τιμολόγια των προμηθευτών αυτόν τον μήνα;", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-9", "source": "synthetic", "text": "οκ, θα το δω μετά το φαγητό", "lang": "el", "kind": "first-message", "accept": ["el"]}
+{"id": "el-10", "source": "synthetic", "text": "Γεια σου Νίκο, σου γράφω γιατί η τριμηνιαία αναφορά δεν είναι ακόμα στον κοινόχρηστο φάκελο. Ξέρεις αν την τελείωσαν; Τη χρειάζομαι για τη συνάντηση της Πέμπτης.", "lang": "el", "kind": "first-message", "accept": ["el"]}

@@ -13,6 +13,11 @@ import { getCurrentSpaceMembership } from "@in/server/modules/authorization/spac
 import { hasDirectParticipantGrant } from "@in/server/modules/authorization/threadAccess"
 import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
 import { getUserIdFromToken } from "@in/server/modules/auth/sessionAuthentication"
+import { ChatModel } from "./models/chats"
+import { UsersModel } from "./models/users"
+import { getChatAcknowledgements } from "./models/acknowledgements"
+import { setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
+import { getMessageThreadProjectionsMap } from "@in/server/modules/subthreads"
 
 setupTestLifecycle()
 
@@ -101,5 +106,53 @@ test("registered statements keep reserved capacity after access lengths fill the
     preparedShape("test.registered.reserve", { toSQL: () => ({ sql: text }) })
     await client.unsafe(text, [1])
     expect(await retained(client, "registered_reserve")).toHaveLength(1)
+  })
+})
+
+test("hot point lookups run their registered text, prepared, and reuse generic plans", async () => {
+  const { space, users: [user, other] } = await testUtils.createSpaceWithMembers("Hot lookups", ["h1@example.com", "h2@example.com"])
+  const thread = await testUtils.createChat(space.id, "Thread", "thread", true, user.id)
+  await testUtils.createTestMessage({ messageId: 1, chatId: thread!.id, fromId: user.id, text: "parent" })
+  const dm = await testUtils.createPrivateChat(user, other)
+  const context = { currentUserId: user.id }
+  const chatPeer = { type: { oneofKind: "chat" as const, chat: { chatId: BigInt(thread!.id) } } }
+  const userPeer = { type: { oneofKind: "user" as const, user: { userId: BigInt(other.id) } } }
+
+  const options = db.$client.options
+  const previous = options.debug
+  const issued: { text: string; parameters: unknown[] }[] = []
+  options.debug = (_connection, text, parameters) => { issued.push({ text, parameters: [...parameters] }) }
+  try {
+    expect((await ChatModel.getChatFromInputPeerUnchecked(chatPeer, context)).id).toBe(thread!.id)
+    expect((await ChatModel.getChatFromInputPeerUnchecked(userPeer, context)).id).toBe(dm!.id)
+    expect((await ChatModel.getChatFromPeer({ threadId: thread!.id }, context)).id).toBe(thread!.id)
+    expect((await ChatModel.getChatFromPeer({ userId: other.id }, context)).id).toBe(dm!.id)
+    expect(await UsersModel.getActiveUserIds([other.id, user.id, 999_999])).toEqual([other.id, user.id])
+    expect((await getChatAcknowledgements([thread!.id])).size).toBe(0)
+    await setDialogOpenForUsers({ chat: thread!, userIds: [user.id, other.id], open: true })
+    await getMessageThreadProjectionsMap({ parentChatId: thread!.id, parentMessageIds: [1], userId: user.id })
+  } finally {
+    options.debug = previous
+  }
+
+  const needles = {
+    chatById: /from "chats" where "chats"\."id" = \$1$/,
+    privateChat: /from "chats" where \("chats"\."type" = \$1 and "chats"\."min_user_id" = \$2 and "chats"\."max_user_id" = \$3\)$/,
+    activeUsers: /^select "id" from "users" where \("users"\."id" = any/,
+    ownerLock: /for no key update$/,
+    acknowledgements: /from "chat_acknowledgements" where "chat_acknowledgements"\."chat_id" in \(\$1\)/,
+    replyThread: /where \("chats"\."parent_chat_id" = \$1 and "chats"\."parent_message_id" = \$2\)$/,
+    placedSubthread: /from "subthread_parent_messages" .* where \("messages"\."chat_id" = \$1 and "messages"\."message_id" = \$2\)$/,
+  }
+  await withAccessClient(async (client) => {
+    for (const [name, needle] of Object.entries(needles)) {
+      const statement = issued.find(({ text }) => needle.test(text.replace(/\s+/g, " ").trim()))
+      if (!statement) throw new Error(`Expected the ${name} lookup to run`)
+      // Seven executions pass the five custom plans the plan cache observes first.
+      for (let run = 0; run < 7; run++) await client.begin((tx) => tx.unsafe(statement.text, statement.parameters as never[]))
+      const rows = await client`select statement, generic_plans from pg_prepared_statements where statement = ${statement.text}`
+      expect({ name, prepared: rows.length }).toEqual({ name, prepared: 1 })
+      expect({ name, generic: Number(rows[0]!["generic_plans"]) > 0 }).toEqual({ name, generic: true })
+    }
   })
 })

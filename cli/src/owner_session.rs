@@ -36,7 +36,7 @@ impl OwnerSession {
     pub(crate) async fn connect(
         config: &Config,
         credential: AuthCredential,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         match credential {
             AuthCredential::AccessToken { token } => Ok(Self {
                 connection: OwnerConnection::V2(
@@ -112,7 +112,7 @@ impl OwnerSession {
     pub(crate) async fn call<R>(
         &mut self,
         request: R,
-    ) -> Result<R::Response, Box<dyn std::error::Error>>
+    ) -> Result<R::Response, Box<dyn std::error::Error + Send + Sync>>
     where
         R: RpcRequest,
     {
@@ -125,7 +125,7 @@ impl OwnerSession {
     pub(crate) async fn upload(
         &mut self,
         mut input: NativeUploadInput,
-    ) -> Result<proto::UploadComplete, Box<dyn std::error::Error>> {
+    ) -> Result<proto::UploadComplete, Box<dyn std::error::Error + Send + Sync>> {
         if input.client_upload_id.is_none() {
             let mut client_upload_id = [0; 16];
             OsRng.fill_bytes(&mut client_upload_id);
@@ -171,7 +171,9 @@ impl OwnerSession {
         }
     }
 
-    pub(crate) fn credential(&self) -> Result<AuthCredential, Box<dyn std::error::Error>> {
+    pub(crate) fn credential(
+        &self,
+    ) -> Result<AuthCredential, Box<dyn std::error::Error + Send + Sync>> {
         match &self.connection {
             OwnerConnection::V2(_) => Ok(AuthCredential::AccessToken {
                 token: self.access_token.clone().ok_or_else(|| {
@@ -191,7 +193,7 @@ impl OwnerSession {
     pub(crate) async fn into_realtime_session(
         self,
         _config: &Config,
-    ) -> Result<RealtimeSession, Box<dyn std::error::Error>> {
+    ) -> Result<RealtimeSession, Box<dyn std::error::Error + Send + Sync>> {
         match self.connection {
             OwnerConnection::V2(connection) => Ok(connection.into_session()),
             OwnerConnection::V3(connection) => Ok(connection.into_session()),
@@ -201,7 +203,7 @@ impl OwnerSession {
 
 pub(crate) fn resolve_owner_credential(
     auth_store: &AuthStore,
-) -> Result<Option<AuthCredential>, Box<dyn std::error::Error>> {
+) -> Result<Option<AuthCredential>, Box<dyn std::error::Error + Send + Sync>> {
     if let Some(token) = auth_store.load_token()? {
         return Ok(Some(AuthCredential::AccessToken {
             token: AuthToken::try_new(token)?,

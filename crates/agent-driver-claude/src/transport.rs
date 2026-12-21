@@ -98,23 +98,44 @@ pub fn spawn(spec: &CommandSpec) -> io::Result<SpawnedProcess> {
     })
 }
 
+/// The most of one stderr line kept; the rest of an over-long line (a
+/// progress bar redrawn with `\r`, a minified trace) is dropped.
+const STDERR_LINE_BYTES: usize = 16 * 1024;
+
 async fn drain_stderr(stderr: impl AsyncRead + Unpin, tail: StderrTail) {
     let mut reader = BufReader::new(stderr);
-    let mut line = Vec::new();
+    let mut line = Vec::with_capacity(1024);
     loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {
-                tail.push(&line);
-                log::debug!(
-                    target: "inline_agent_driver_claude::stderr",
-                    "{}",
-                    String::from_utf8_lossy(&line).trim_end()
-                );
-            }
+        let available = match reader.fill_buf().await {
+            Ok([]) | Err(_) => break,
+            Ok(available) => available,
+        };
+        let (chunk, ends_line) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(index) => (&available[..=index], true),
+            None => (available, false),
+        };
+        let room = STDERR_LINE_BYTES.saturating_sub(line.len());
+        line.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        let consumed = chunk.len();
+        reader.consume(consumed);
+        if ends_line {
+            flush_stderr_line(&mut line, &tail);
         }
     }
+    flush_stderr_line(&mut line, &tail);
+}
+
+fn flush_stderr_line(line: &mut Vec<u8>, tail: &StderrTail) {
+    if line.is_empty() {
+        return;
+    }
+    tail.push(line);
+    log::debug!(
+        target: "inline_agent_driver_claude::stderr",
+        "{}",
+        String::from_utf8_lossy(line).trim_end()
+    );
+    line.clear();
 }
 
 /// Reads one newline-terminated line, refusing lines over `MAX_LINE_BYTES`.

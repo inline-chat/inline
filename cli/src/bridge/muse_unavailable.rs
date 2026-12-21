@@ -17,14 +17,35 @@ pub(crate) struct MuseLocalSettings {
     pub(crate) chrome: Option<PathBuf>,
 }
 
+// Nothing is saved without Muse, so re-running setup starts from the flags alone.
+pub(crate) fn load_settings() -> MuseLocalSettings {
+    MuseLocalSettings::default()
+}
+
+// Setup fails with UNAVAILABLE before the proxy is used.
+pub(crate) fn normalize_socks5(_value: &str) -> Result<String, String> {
+    Err(UNAVAILABLE.to_owned())
+}
+
 pub(crate) fn runtime_executable() -> Result<PathBuf, String> {
     Err(UNAVAILABLE.to_owned())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MuseSignIn {
+    None,
+}
+
+impl MuseSignIn {
+    pub(crate) fn choose(_interactive: bool, _force_terminal: bool, _remote: bool) -> Self {
+        MuseSignIn::None
+    }
 }
 
 pub(crate) async fn prepare(
     _settings: &MuseLocalSettings,
     _import_cookies: Option<&Path>,
-    _allow_window: bool,
+    _sign_in: MuseSignIn,
 ) -> Result<String, String> {
     Err(UNAVAILABLE.to_owned())
 }

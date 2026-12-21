@@ -13,9 +13,9 @@ enum ChatSymbol: String, CaseIterable, Identifiable {
   var id: String { rawValue }
   var title: String {
     switch self {
-    case .existing: "Bubble"
-    case .hashtag: "Hashtag"
-    case .message: "Message"
+    case .existing: String(localized: "Bubble")
+    case .hashtag: String(localized: "Hashtag")
+    case .message: String(localized: "Message")
     }
   }
 
@@ -115,6 +115,7 @@ struct SidebarChatIdentityIcon: View, Equatable {
         stableAvatarIdentity: descriptor.stableAvatarIdentity,
         profilePhotoID: descriptor.profilePhotoID,
         strippedThumb: descriptor.profileStrippedThumb,
+        photoTransparent: descriptor.profilePhotoTransparent,
         remoteURL: descriptor.remoteURL,
         localURL: descriptor.localURL,
         size: size

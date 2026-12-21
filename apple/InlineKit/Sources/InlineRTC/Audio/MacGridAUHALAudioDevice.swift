@@ -2,6 +2,7 @@
 import Atomics
 import Foundation
 import LiveKit
+import Logger
 
 struct MacGridAUHALAudioDeviceSnapshot: Equatable, Sendable {
   let isInitialized: Bool
@@ -468,7 +469,7 @@ final class MacGridAUHALAudioDevice: CustomAudioDevice, @unchecked Sendable {
   }
 
   func configureInitialRoutes(
-    input: MacGridAudioDevice,
+    input: MacGridAudioDevice?,
     output: MacGridAudioDevice
   ) throws {
     try Self.validate(input: input, output: output)
@@ -482,14 +483,16 @@ final class MacGridAUHALAudioDevice: CustomAudioDevice, @unchecked Sendable {
         }
         state.selectedInput = input
         state.selectedOutput = output
-        inputLatencyNanoseconds.store(
-          Self.estimatedLatencyNanoseconds(
-            device: input,
-            direction: .input,
-            packetizationLatency: 0.010
-          ),
-          ordering: .relaxed
-        )
+        if let input {
+          inputLatencyNanoseconds.store(
+            Self.estimatedLatencyNanoseconds(
+              device: input,
+              direction: .input,
+              packetizationLatency: 0.010
+            ),
+            ordering: .relaxed
+          )
+        }
         outputLatencyNanoseconds.store(
           Self.estimatedLatencyNanoseconds(
             device: output,
@@ -687,6 +690,13 @@ private extension MacGridAUHALAudioDevice {
       // a healthy callback thread merely because the display name changed.
       state.selectedInput = device
       return
+    }
+    // A start that failed leaves the capture worker running with no microphone behind it, and a
+    // running worker refuses a new sample rate.
+    if state.input?.isRunning != true,
+       let bridge = state.delegate as? MacGridWebRTCAudioBridge,
+       bridge.snapshot().captureWorkerActive {
+      _ = bridge.setRecordingActive(false)
     }
     guard let previous = state.input, let delegate = state.delegate else {
       state.selectedInput = device
@@ -1078,10 +1088,10 @@ private extension MacGridAUHALAudioDevice {
   }
 
   static func validate(
-    input: MacGridAudioDevice,
+    input: MacGridAudioDevice?,
     output: MacGridAudioDevice
   ) throws {
-    guard MacGridAudioRouteTransitionPolicy.inputIsUsable(input) else {
+    if let input, !MacGridAudioRouteTransitionPolicy.inputIsUsable(input) {
       throw MacGridAUHALAudioDeviceError.inputRouteUnavailable
     }
     guard output.hasOutput,
@@ -1163,7 +1173,7 @@ private final class MacGridSynchronousResultBox<Value>: @unchecked Sendable {
   var result: Result<Value, Error>?
 }
 
-enum MacGridAUHALAudioDeviceError: LocalizedError, Sendable {
+enum MacGridAUHALAudioDeviceError: LocalizedError, PrivacySafeErrorCategoryProviding, Sendable {
   case notInitialized
   case initialRoutesAlreadyActive
   case inputRouteUnavailable
@@ -1178,6 +1188,26 @@ enum MacGridAUHALAudioDeviceError: LocalizedError, Sendable {
   case admDispatchReturnedNoResult
   case routeRollbackFailed(direction: String, primary: String, rollback: String)
   case terminalStopFailed([String])
+
+  var privacySafeErrorCategory: String {
+    let name = switch self {
+    case .notInitialized: "not_initialized"
+    case .initialRoutesAlreadyActive: "initial_routes_already_active"
+    case .inputRouteUnavailable: "no_microphone"
+    case .outputRouteUnavailable: "no_speaker"
+    case .captureFormatUnavailable: "capture_format_unavailable"
+    case .recordingNotInitialized: "recording_not_initialized"
+    case .playoutNotInitialized: "playout_not_initialized"
+    case .controlPlaneRecordingFailed: "control_plane_recording_failed"
+    case .nativeRecordingDemandUnavailable: "recording_demand_unavailable"
+    case .stableWorkerUnavailable: "worker_unavailable"
+    case .stableWorkerTransitionTimedOut: "worker_transition_timeout"
+    case .admDispatchReturnedNoResult: "dispatch_no_result"
+    case .routeRollbackFailed: "route_rollback_failed"
+    case .terminalStopFailed: "terminal_stop_failed"
+    }
+    return "grid_audio:\(name)"
+  }
 
   var errorDescription: String? {
     switch self {

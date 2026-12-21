@@ -10,8 +10,8 @@ enum RichBlockCodePresentation: String, Codable, Hashable {
 
   var title: String {
     switch self {
-    case .plain: "Plain"
-    case .syntaxHighlighted: "Syntax highlighted"
+    case .plain: String(localized: "Plain")
+    case .syntaxHighlighted: String(localized: "Syntax highlighted")
     }
   }
 }

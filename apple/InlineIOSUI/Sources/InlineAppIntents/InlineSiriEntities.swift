@@ -23,12 +23,12 @@ public struct InlineSiriPersonEntity {
   init(userID: Int64, accountID: Int64, name: String, username: String? = nil) {
     id = "p1:\(accountID):\(userID)"
     let username = username?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let handle = username.flatMap { $0.isEmpty ? nil : IntentPerson.Handle(applicationDefined: "inline:username:\($0)", label: "Inline") }
+    let handle = username.flatMap { $0.isEmpty ? nil : IntentPerson.Handle(applicationDefined: "inline:username:\($0)", label: String(localized: "Inline")) }
     person = IntentPerson(
       identifier: .applicationDefined(id),
       name: .displayName(name),
       handle: handle,
-      aliases: [IntentPerson.Handle(applicationDefined: "inline:user:\(userID)", label: "Inline")],
+      aliases: [IntentPerson.Handle(applicationDefined: "inline:user:\(userID)", label: String(localized: "Inline"))],
       isMe: userID == accountID
     )
   }

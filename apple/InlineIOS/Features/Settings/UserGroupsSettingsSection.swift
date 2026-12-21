@@ -116,7 +116,7 @@ private struct UserGroupSettingsRow: View {
   }
 
   private var subtitle: String {
-    let count = group.memberCount == 1 ? "1 person" : "\(group.memberCount) people"
+    let count = String(localized: "\(group.memberCount) people")
     guard let description = group.description, !description.isEmpty else {
       return count
     }
@@ -157,7 +157,7 @@ private struct UserGroupEditorView: View {
   }
 
   private var title: String {
-    group == nil ? "New User Group" : "Edit User Group"
+    group == nil ? String(localized: "New User Group") : String(localized: "Edit User Group")
   }
 
   private var canSave: Bool {

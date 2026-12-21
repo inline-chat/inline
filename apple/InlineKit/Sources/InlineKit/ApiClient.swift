@@ -23,19 +23,19 @@ public enum APIError: Error, LocalizedError {
   public var errorDescription: String? {
     switch self {
       case .invalidURL:
-        "The upload URL is invalid."
+        String(localized: "The upload URL is invalid.")
       case .invalidResponse:
-        "The server returned an invalid response."
+        String(localized: "The server returned an invalid response.")
       case let .httpError(statusCode):
-        "The server returned HTTP \(statusCode)."
+        String(localized: "The server returned HTTP \(statusCode).")
       case let .decodingError(error):
-        "Failed to decode the server response: \(error.localizedDescription)"
+        String(localized: "Failed to decode the server response: \(error.localizedDescription)")
       case .networkError:
-        "Network request failed."
+        String(localized: "Network request failed.")
       case .rateLimited:
-        "Too many requests. Please wait a bit and try again."
+        String(localized: "Too many requests. Please wait a bit and try again.")
       case let .error(_, _, description):
-        description ?? "The server rejected the request."
+        description ?? String(localized: "The server rejected the request.")
     }
   }
 }
@@ -80,33 +80,6 @@ public final class ApiClient: ObservableObject, @unchecked Sendable {
       self.bytesSent = max(0, bytesSent)
       self.totalBytes = max(0, totalBytes)
       self.fractionCompleted = min(max(fractionCompleted, 0), 1)
-    }
-  }
-
-  private final class UploadTaskDelegate: NSObject, URLSessionTaskDelegate {
-    private let progressHandler: @Sendable (UploadTransferProgress) -> Void
-
-    init(progressHandler: @escaping @Sendable (UploadTransferProgress) -> Void) {
-      self.progressHandler = progressHandler
-    }
-
-    func urlSession(
-      _ session: URLSession,
-      task: URLSessionTask,
-      didSendBodyData bytesSent: Int64,
-      totalBytesSent: Int64,
-      totalBytesExpectedToSend: Int64
-    ) {
-      let fraction = totalBytesExpectedToSend > 0
-        ? Double(totalBytesSent) / Double(totalBytesExpectedToSend)
-        : 0
-      progressHandler(
-        UploadTransferProgress(
-          bytesSent: totalBytesSent,
-          totalBytes: totalBytesExpectedToSend,
-          fractionCompleted: fraction
-        )
-      )
     }
   }
 
@@ -929,44 +902,44 @@ public enum ApiComposeAction: String, Codable, Sendable {
   public func toHumanReadable() -> String {
     switch self {
       case .typing:
-        "typing..."
+        String(localized: "typing...", comment: "Shown after a name: Mo is typing...")
 
       case .uploadingPhoto:
-        "sending photo..."
+        String(localized: "sending photo...", comment: "Shown after a name: Mo is sending photo...")
 
       case .uploadingDocument:
-        "sending file..."
+        String(localized: "sending file...", comment: "Shown after a name: Mo is sending file...")
 
       case .uploadingVideo:
-        "sending video..."
+        String(localized: "sending video...", comment: "Shown after a name: Mo is sending video...")
 
       case .working:
-        "Working"
+        String(localized: "Working")
 
       case .recordingVoice:
-        "recording voice..."
+        String(localized: "recording voice...", comment: "Shown after a name: Mo is recording voice...")
     }
   }
 
   public func toHumanReadableForIOS() -> String {
     switch self {
       case .typing:
-        "typing"
+        String(localized: "typing", comment: "Chat activity, shown after a name")
 
       case .uploadingPhoto:
-        "sending photo"
+        String(localized: "sending photo", comment: "Chat activity, shown after a name")
 
       case .uploadingDocument:
-        "sending file"
+        String(localized: "sending file", comment: "Chat activity, shown after a name")
 
       case .uploadingVideo:
-        "sending video"
+        String(localized: "sending video", comment: "Chat activity, shown after a name")
 
       case .working:
-        "Working"
+        String(localized: "Working")
 
       case .recordingVoice:
-        "recording voice"
+        String(localized: "recording voice", comment: "Chat activity, shown after a name")
     }
   }
 }

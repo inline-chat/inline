@@ -66,7 +66,7 @@ final class MessageActionsView: UIView {
       let button = MessageActionButton(type: .system)
       var action = MessageAction()
       action.actionID = "measure"
-      action.text = "Measure"
+      action.text = String(localized: "Measure")
       if let subtitle { action.subtitle = subtitle }
       button.configure(action: action, outgoing: false)
       button.useMinimalPresentation()
@@ -76,7 +76,7 @@ final class MessageActionsView: UIView {
     let subtitledRows = rows.filter(\.hasSubtitle).count
     let plainRows = rows.count - subtitledRows
     return (plainRows > 0 ? CGFloat(plainRows) * rowHeight(subtitle: nil) : 0)
-      + (subtitledRows > 0 ? CGFloat(subtitledRows) * rowHeight(subtitle: "Measure") : 0)
+      + (subtitledRows > 0 ? CGFloat(subtitledRows) * rowHeight(subtitle: String(localized: "Measure")) : 0)
       + CGFloat(rows.count - 1) * rowSpacing
   }
 

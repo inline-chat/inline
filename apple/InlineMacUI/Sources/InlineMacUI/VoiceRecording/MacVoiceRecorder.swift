@@ -47,21 +47,21 @@ public enum MacVoiceRecorderError: LocalizedError, Equatable {
   public var errorDescription: String? {
     switch self {
     case .busy:
-      "Another voice recording is already active."
+      String(localized: "Another voice recording is already active.")
     case .startFailed:
-      "Could not start voice recording."
+      String(localized: "Could not start voice recording.")
     case .sessionEnded:
-      "The voice recording has already ended."
+      String(localized: "The voice recording has already ended.")
     case .recordingInterrupted:
-      "Voice recording stopped unexpectedly."
+      String(localized: "Voice recording stopped unexpectedly.")
     case .encodingFailed:
-      "Voice recording failed while writing audio."
+      String(localized: "Voice recording failed while writing audio.")
     case .emptyRecording:
-      "Voice recording is empty."
+      String(localized: "Voice recording is empty.")
     case .unsupportedInputFormat:
-      "The active microphone format isn't supported."
+      String(localized: "The active microphone format isn't supported.")
     case .processingFailed:
-      "Could not process voice recording."
+      String(localized: "Could not process voice recording.")
     }
   }
 }

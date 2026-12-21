@@ -455,6 +455,33 @@ pub struct CreateReplyThreadRequest {
     pub agent_context: Option<AgentThreadContext>,
 }
 
+/// Request for the message an Inline reply thread hangs off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyThreadAnchorRequest {
+    /// The reply thread's own chat.
+    pub chat_id: InlineId,
+}
+
+/// The message an Inline reply thread hangs off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyThreadAnchor {
+    /// The reply thread's own chat.
+    pub chat_id: InlineId,
+    /// Chat that holds the anchor message.
+    pub parent_chat_id: InlineId,
+    /// Message the thread replies to.
+    pub parent_message_id: InlineId,
+}
+
+/// Answer to [`ReplyThreadAnchorRequest`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyThreadAnchorResult {
+    /// `None` when the chat isn't a reply thread, or its parent isn't visible
+    /// to this account.
+    #[serde(default)]
+    pub anchor: Option<ReplyThreadAnchor>,
+}
+
 /// Notification behavior for one outgoing message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1398,6 +1425,27 @@ pub struct MessageForwardRecord {
     pub from_message_id: Option<InlineId>,
 }
 
+/// A nudge: a tap on the shoulder that notifies even where plain messages
+/// would not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NudgeKind {
+    /// An ordinary nudge.
+    Normal,
+    /// An urgent nudge (🚨), which notifies even with notifications off.
+    Urgent,
+}
+
+/// Reply thread hanging off a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReplyThreadRecord {
+    /// The reply thread's own chat.
+    pub chat_id: InlineId,
+    /// Messages in the thread when this record was sent.
+    #[serde(default)]
+    pub reply_count: u32,
+}
+
 /// Addressing and presentation metadata retained alongside message content.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageMetadata {
@@ -1436,12 +1484,24 @@ pub struct MessageMetadata {
     /// Where a forwarded message came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward: Option<MessageForwardRecord>,
+    /// Reply thread hanging off this message, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_thread: Option<MessageReplyThreadRecord>,
     /// Whether the photo was sent as a sticker.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_sticker: bool,
     /// Whether the video is an animation (a GIF): looped and silent.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_animated: bool,
+    /// Whether the sender sent it without a notification.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
+    /// Nudge kind, when the message is a nudge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge: Option<NudgeKind>,
+    /// Album identity shared by media sent together, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouped_id: Option<i64>,
     /// Voice waveform, one byte (0-255) per sample.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waveform: Option<Vec<u8>>,

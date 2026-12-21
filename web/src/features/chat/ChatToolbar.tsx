@@ -6,9 +6,9 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import type { ChatRow, DialogRow, Intent, MemberRow, RowKey, UserRow } from "@inline/core-protocol"
+import type { ChatRow, DialogRow, Intent, MemberRow, UserRow } from "@inline/core-protocol"
 import { memberRowId } from "@inline/core-protocol"
-import type { ChatID, SpaceID } from "@inline/ids"
+import type { SpaceID } from "@inline/ids"
 import { computed, type ReadSignal } from "@inline/reactive"
 import { createDerivedModel, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
@@ -18,7 +18,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { toAppUrl } from "@inline/view"
-import { actionHandle, chatTitle, type AccountSession } from "@inline/view/features"
+import { actionHandle, chatTitle, type AccountSession, type ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
 import { createSignal, For, Show } from "solid-js"
 import { canClearHistory } from "./clear-history-rule"
@@ -48,10 +48,10 @@ class ToolbarModel {
   readonly clearable: ReadSignal<boolean>
   readonly #session: AccountSession
   readonly #stopChat: () => void
-  readonly #stop: () => void
   #stopSpace: (() => void) | undefined
 
-  constructor(session: AccountSession, chatId: ChatID, roster: boolean) {
+  constructor(session: AccountSession, chat: ChatModel, roster: boolean) {
+    const chatId = chat.chatId
     this.#session = session
     // The `chat` query brings the chat's dialog row and keeps it current, whatever the sidebar shows.
     const chatSub = session.client.subscribe({ kind: "chat", chatId })
@@ -75,14 +75,12 @@ class ToolbarModel {
     })
     if (!roster) {
       this.people = computed(() => ({ users: [], count: 0 }))
-      this.#stop = () => {}
       return
     }
-    const handle = session.client.subscribe({ kind: "chatParticipants", chatId })
-    this.#stop = () => handle.unsubscribe()
+    const keys = chat.roster
     this.people = computed(() => {
       // People only: the roster also lists the groups with access.
-      const members = (handle.list.get() as RowKey[]).flatMap((key) => {
+      const members = keys.get().flatMap((key) => {
         const row = store.rowByKey(key).get() as MemberRow | undefined
         return row?.kind === "member" ? [row] : []
       })
@@ -105,7 +103,6 @@ class ToolbarModel {
   }
 
   dispose(): void {
-    this.#stop()
     this.#stopChat()
     this.#stopSpace?.()
   }
@@ -113,7 +110,7 @@ class ToolbarModel {
 
 type ChatToolbarProps = {
   session: AccountSession
-  chatId: ChatID
+  chat: ChatModel
   isDirect: boolean
   onOpenPeople: () => void
   /** Copy to the clipboard, with its toast. Without it the copy items are left out. */
@@ -127,7 +124,7 @@ type ChatToolbarProps = {
 export function ChatToolbar(props: ChatToolbarProps) {
   // Rebuilt when the chat turns out to be direct (or not) once its header loads; the menus and
   // dialogs are built again with it (keyed).
-  const model = createDerivedModel(() => new ToolbarModel(props.session, props.chatId, !props.isDirect))
+  const model = createDerivedModel(() => new ToolbarModel(props.session, props.chat, !props.isDirect))
   return (
     <Show when={model()} keyed>
       {(current) => <ToolbarBody model={current} toolbar={props} />}
@@ -146,7 +143,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
   const menu = createModel(() => {
     const current = model
     const session = props.toolbar.session
-    const chatId = props.toolbar.chatId
+    const chatId = props.toolbar.chat.chatId
     return new LazyContextMenu({
       label: "Notifications",
       items: () => {
@@ -176,7 +173,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
   const more = createModel(() => {
     const current = model
     const session = props.toolbar.session
-    const chatId = props.toolbar.chatId
+    const chatId = props.toolbar.chat.chatId
     return new LazyContextMenu({
       label: "Chat actions",
       items: () => {
@@ -252,30 +249,31 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
   const people = () => model.people.get()
   return (
     <div {...stylex.attrs(styles.toolbar)}>
-      {/* A thread keeps the faces' place while its roster arrives, so the title does not move. */}
-      <Show when={!props.toolbar.isDirect && people().count === 0}>
-        <span aria-hidden="true" {...stylex.attrs(styles.peopleSpace)} />
-      </Show>
-      <Show when={people().count > 0}>
-        <button
-          type="button"
-          aria-label={`${people().count} ${people().count === 1 ? "participant" : "participants"}, Chat Info`}
-          onClick={() => props.toolbar.onOpenPeople()}
-          {...stylex.attrs(styles.people)}
-        >
-          <span aria-hidden="true" {...stylex.attrs(styles.faces)}>
-            <For each={people().users}>
-              {(user, index) => (
-                <span {...sx(styles.face, index() > 0 && styles.faceOverlap)}>
-                  <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} size="small" />
-                </span>
-              )}
-            </For>
-          </span>
-          <span aria-hidden="true" {...stylex.attrs(styles.count)}>
-            {people().count}
-          </span>
-        </button>
+      {/* A thread keeps the faces' place, whatever their number and before they are here, so nothing beside them moves. */}
+      <Show when={!props.toolbar.isDirect}>
+        <span {...stylex.attrs(styles.peoplePlace)}>
+          <Show when={people().count > 0}>
+            <button
+              type="button"
+              aria-label={`${people().count} ${people().count === 1 ? "participant" : "participants"}, Chat Info`}
+              onClick={() => props.toolbar.onOpenPeople()}
+              {...stylex.attrs(styles.people)}
+            >
+              <span aria-hidden="true" {...stylex.attrs(styles.faces)}>
+                <For each={people().users}>
+                  {(user, index) => (
+                    <span {...sx(styles.face, index() > 0 && styles.faceOverlap)}>
+                      <Avatar name={userDisplayName(user)} seed={userAvatarSeed(user)} src={user.photoUrl} transparent={user.photoTransparent} size="small" />
+                    </span>
+                  )}
+                </For>
+              </span>
+              <span aria-hidden="true" {...stylex.attrs(styles.count)}>
+                {people().count}
+              </span>
+            </button>
+          </Show>
+        </span>
       </Show>
       <IconButton
         label={`Notifications: ${modeLabel()}`}
@@ -284,7 +282,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         aria-haspopup="menu"
         onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect()
-          menu.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0, returnFocus: event.currentTarget })
+          menu.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
         }}
       />
       <LazyMenuContent menu={menu} />
@@ -296,7 +294,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         onClick={(event) => {
           model.ensureRole()
           const rect = event.currentTarget.getBoundingClientRect()
-          more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0, returnFocus: event.currentTarget })
+          more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
         }}
       />
       <LazyMenuContent menu={more} />
@@ -305,7 +303,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         {(choice) => (
           <choice.chunk.ClearHistoryLauncher
             session={props.toolbar.session}
-            chatId={props.toolbar.chatId}
+            chatId={props.toolbar.chat.chatId}
             chatTitle={model.title.get()}
             onDone={() => props.toolbar.toast?.("History deleted")}
           />
@@ -315,7 +313,7 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         {(choice) => (
           <choice.chunk.ChatExitLauncher
             session={props.toolbar.session}
-            chatId={props.toolbar.chatId}
+            chatId={props.toolbar.chat.chatId}
             viewerId={props.toolbar.session.userId}
             exit={choice.exit}
             chatTitle={model.title.get()}
@@ -377,7 +375,8 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   faces: { display: "flex", alignItems: "center" },
-  peopleSpace: { inlineSize: "56px", blockSize: "24px" },
+  // Three faces and a count of two digits.
+  peoplePlace: { display: "flex", justifyContent: "flex-end", minInlineSize: "76px" },
   face: { display: "flex", borderRadius: radius.pill, boxShadow: `0 0 0 1.5px ${color.windowBackground}` },
   faceOverlap: { marginInlineStart: "-6px" },
   count: { fontSize: font.sizeCallout, fontVariantNumeric: "tabular-nums" },

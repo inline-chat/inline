@@ -19,7 +19,7 @@ public enum BotOnlineStatus {
     guard user.bot, let online = user.online else { return nil }
     if online { return "online" }
     guard let lastOnline = user.lastOnline else { return "offline" }
-    return "last seen \(lastSeen(lastOnline, now: now, calendar: calendar, locale: locale))"
+    return String(localized: "last seen \(lastSeen(lastOnline, now: now, calendar: calendar, locale: locale))")
   }
 
   static func lastSeen(_ date: Date, now: Date, calendar: Calendar, locale: Locale) -> String {

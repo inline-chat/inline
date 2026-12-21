@@ -97,7 +97,7 @@ test("explicit opt-out and shape-budget overflow still execute correctly without
     await client.unsafe(query, [1])
     proxy.reset()
     expect((await client.unsafe(query, [2], { prepare: false }))[0]?.["value"]).toBe(2)
-    expect(proxy.snapshot().frames["H"]).toBe(1)
+    expect(proxy.snapshot().frames["P"]).toBe(1) // unnamed: parsed again, not retained
     for (let i = 1; i < MAX_BROAD_PREPARED_QUERY_SHAPES; i++) {
       await client.unsafe(`select $1::int + ${i} as value`, [0])
       await client.unsafe(`select $1::int + ${i} as value`, [1])
@@ -106,7 +106,7 @@ test("explicit opt-out and shape-budget overflow still execute correctly without
     await client.unsafe(overflow, [1])
     proxy.reset()
     expect((await client.unsafe(overflow, [2]))[0]?.["value"]).toBe(MAX_PREPARED_QUERY_SHAPES + 2)
-    expect(proxy.snapshot().frames["H"]).toBe(1)
+    expect(proxy.snapshot().frames["P"]).toBe(1) // unnamed: parsed again, not retained
     const access = `select $1::int as access_value ${accessQueryComment("sync.replay")}`
     await client.unsafe(access, [1])
     proxy.reset()
@@ -128,7 +128,7 @@ test("nullable scalar type changes and custom typed parameters keep their origin
     await typed()
     proxy.reset()
     expect((await typed())[0]?.["typed"]).toBe(7)
-    expect(proxy.snapshot().frames["H"]).toBe(1)
+    expect(proxy.snapshot().frames["P"]).toBe(1) // unnamed: parsed again, not retained
   })
 })
 
@@ -161,7 +161,7 @@ test("default policy leaves unrelated partial-index predicates unnamed after rep
     for (let run = 0; run < 12; run++) expect(await client.unsafe(query, [false])).toHaveLength(10)
     proxy.reset()
     expect(await client.unsafe(query, [false])).toHaveLength(10)
-    expect(proxy.snapshot().frames["H"]).toBe(1)
+    expect(proxy.snapshot().frames["P"]).toBe(1) // unnamed: parsed again, not retained
     const retained = await client`select name from pg_prepared_statements where statement = ${query}`
     expect(retained).toHaveLength(0)
     const plan = await client.unsafe(`explain (format json) ${query}`, [false])

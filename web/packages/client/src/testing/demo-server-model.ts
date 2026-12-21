@@ -138,6 +138,8 @@ export type DemoPersistedState = {
   /** Seconds; seeded dates are derived from it, so they do not move. */
   anchor: number
   userSeq: number
+  /** How far `assumeUnknownPast` moved every chat, if it did: chats without a record of their own restart there too. */
+  pastMargin?: number
   chats: DemoPersistedChat[]
   /** `UserSettings` as protobuf JSON, once the account changed them. */
   userSettings?: unknown
@@ -200,6 +202,7 @@ export class DemoServerModel extends ServerModel {
   /** Seeded messages whose stored copy differs from the plan (edited, reacted to). */
   private readonly modified = new Map<bigint, Set<bigint>>()
   private readonly touched = new Set<bigint>()
+  private pastMargin = 0
   private readonly unreadMemo = new Map<bigint, { readMaxId: bigint; version: number; count: number }>()
   private readonly versions = new Map<bigint, number>()
   private readonly dialogState = new Map<bigint, DemoDialogOverrides>()
@@ -1600,6 +1603,7 @@ export class DemoServerModel extends ServerModel {
       scale: this.account.scale,
       anchor: this.account.anchor,
       userSeq: this.bucketSeq("user"),
+      ...(this.pastMargin > 0 ? { pastMargin: this.pastMargin } : {}),
       chats,
       ...(this.settingsChanged ? { userSettings: UserSettings.toJson(this.userSettings) } : {}),
     }
@@ -1614,6 +1618,7 @@ export class DemoServerModel extends ServerModel {
    * of dropping new events as duplicates. A fresh replica repairs anyway.
    */
   assumeUnknownPast(margin = unknownPastMargin(this.now())) {
+    this.pastMargin = margin
     this.setBucketHead("user", 1 + margin, this.account.anchor)
     for (const plan of this.plans.values()) {
       const chat = this.chats.get(plan.id)
@@ -1632,6 +1637,7 @@ export class DemoServerModel extends ServerModel {
    */
   restore(state: DemoPersistedState) {
     const now = this.now()
+    if (state.pastMargin) this.assumeUnknownPast(state.pastMargin)
     if (state.userSeq > 0) this.setBucketHead("user", state.userSeq, now)
     if (state.userSettings != null) {
       try {
@@ -1743,6 +1749,7 @@ export const isDemoPersistedState = (value: unknown): value is DemoPersistedStat
     typeof state.scale === "string" &&
     typeof state.anchor === "number" &&
     typeof state.userSeq === "number" &&
+    (state.pastMargin == null || typeof state.pastMargin === "number") &&
     Array.isArray(state.chats) &&
     state.chats.every(
       (chat) =>

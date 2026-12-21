@@ -4,6 +4,7 @@ import GRDB
 import InlineKit
 import InlineUI
 import Logger
+import Observation
 import QuickLook
 import UIKit
 
@@ -33,6 +34,19 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     didSet {
       updateUIForDocumentState()
     }
+  }
+
+  /// This document as playable audio, nil for other files.
+  private var audioItem: AudioPlaybackItem?
+  /// Set while this document is the current audio.
+  private var audioPlayback: AudioPlaybackControls?
+  private var audioObservationGeneration = 0
+  private var savedPositionSubscription: AnyCancellable?
+
+  /// What changes the icon and the ring. The time changes on its own, much more often.
+  private struct AudioPlaybackControls: Equatable {
+    var isPlaying: Bool
+    var isBuffering: Bool
   }
 
   private var previewController: QLPreviewController?
@@ -82,9 +96,11 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
 
     super.init(frame: .zero)
 
+    audioItem = makeAudioItem()
     setupViews()
     setupContent()
     setupProgressLayer()
+    audioPlayback = currentAudioPlayback()
 
     if let document {
       documentState = determineDocumentState(document)
@@ -146,6 +162,7 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
   let verticalStackView = createVerticalStackView()
   let fileNameLabel = createFileNameLabel()
   let fileSizeLabel = createFileSizeLabel()
+  private let audioProgressLine = DocumentAudioProgressLine()
   private var mediaWidthConstraint: NSLayoutConstraint!
   private var mediaHeightConstraint: NSLayoutConstraint!
 
@@ -155,14 +172,23 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
   static let preferredHeight: CGFloat = 40
 
   /// Width of this view for a file, as its stacks lay it out; the next message view plans with
-  /// it. The size label reserves one and a half times its text, as `setupContent` does.
-  static func preferredWidth(fileName: String?, size: Int?) -> CGFloat {
+  /// it. The size label reserves its width as `setupContent` does.
+  static func preferredWidth(fileName: String?, size: Int?, mimeType: String?) -> CGFloat {
     let name = (fileName ?? "Unknown File") as NSString
-    let sizeText = FileHelpers.formatFileSize(UInt64(size ?? 0)) as NSString
     let nameWidth = name.size(withAttributes: [.font: UIFont.systemFont(ofSize: 15)]).width
-    let sizeWidth = sizeText.size(withAttributes: [.font: UIFont.systemFont(ofSize: 13)]).width * 1.5
+    let sizeWidth = reservedSizeLabelWidth(fileName: fileName, size: size, mimeType: mimeType)
     return ceil(38 + 8 + max(nameWidth, sizeWidth) + 4)
   }
+
+  /// Room for the download's and the playback's text, so the bubble keeps its width.
+  private static func reservedSizeLabelWidth(fileName: String?, size: Int?, mimeType: String?) -> CGFloat {
+    let sizeText = FileHelpers.formatFileSize(UInt64(size ?? 0)) as NSString
+    let sizeWidth = sizeText.size(withAttributes: [.font: UIFont.systemFont(ofSize: 13)]).width * 1.5
+    guard AudioDocumentSupport.isPlayableAudio(mimeType: mimeType, fileName: fileName) else { return sizeWidth }
+    return max(sizeWidth, ("0:00:00 / 0:00:00" as NSString).size(withAttributes: [.font: timeFont]).width)
+  }
+
+  private static let timeFont = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
 
   override var intrinsicContentSize: CGSize {
     let targetSize = CGSize(
@@ -191,6 +217,18 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     verticalStackView.addArrangedSubview(fileNameLabel)
     verticalStackView.addArrangedSubview(fileSizeLabel)
 
+    // Over the bottom edge of the text, so it never changes the row's height.
+    audioProgressLine.translatesAutoresizingMaskIntoConstraints = false
+    audioProgressLine.isHidden = true
+    addSubview(audioProgressLine)
+    audioProgressLine.onScrub = { [weak self] in self?.showScrubbedTime($0) }
+    audioProgressLine.onSeek = { [weak self] in
+      guard self?.audioPlayback != nil else { return }
+      SharedAudioPlayer.shared.seekCurrent(to: $0)
+    }
+    audioProgressLine.onCancel = { [weak self] in self?.updateAudioProgress() }
+    audioProgressLine.onSkip = { AudioPlaybackCenter.shared.skip(by: $0) }
+
     mediaWidthConstraint = fileIconButton.widthAnchor.constraint(equalToConstant: 38)
     mediaHeightConstraint = fileIconButton.heightAnchor.constraint(equalToConstant: 38)
 
@@ -202,6 +240,11 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
 
       mediaWidthConstraint,
       mediaHeightConstraint,
+
+      audioProgressLine.leadingAnchor.constraint(equalTo: verticalStackView.leadingAnchor),
+      audioProgressLine.trailingAnchor.constraint(equalTo: verticalStackView.trailingAnchor),
+      audioProgressLine.bottomAnchor.constraint(equalTo: verticalStackView.bottomAnchor, constant: 3),
+      audioProgressLine.heightAnchor.constraint(equalToConstant: DocumentAudioProgressLine.height),
 
       thumbnailView.leadingAnchor.constraint(equalTo: fileIconButton.leadingAnchor),
       thumbnailView.trailingAnchor.constraint(equalTo: fileIconButton.trailingAnchor),
@@ -293,13 +336,16 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
   func setupContent() {
     fileNameLabel.textColor = textColor
     fileSizeLabel.textColor = labelColor
+    audioProgressLine.setColor(progressBarColor)
     configureThumbnail()
 
-    fileNameLabel.text = document?.fileName ?? "Unknown File"
+    fileNameLabel.text = document?.fileName ?? String(localized: "Unknown File")
     fileSizeLabel.text = FileHelpers.formatFileSize(UInt64(document?.size ?? 0))
 
     // Set fixed width for fileSizeLabel to prevent layout shifts
-    let maxSizeTextWidth = fileSizeLabel.intrinsicContentSize.width * 1.5
+    let maxSizeTextWidth = Self.reservedSizeLabelWidth(
+      fileName: document?.fileName, size: document?.size, mimeType: document?.mimeType
+    )
     if let fileSizeMinWidthConstraint {
       fileSizeMinWidthConstraint.constant = maxSizeTextWidth
     } else {
@@ -333,6 +379,10 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     progressSubscription?.cancel()
     progressSubscription = nil
     clearUploadProgressBinding(resetState: true)
+    let previousAudioItem = audioItem
+    audioItem = makeAudioItem()
+    audioPlayback = currentAudioPlayback()
+    if audioItem != previousAudioItem { audioProgressLine.cancelScrubbing() }
 
     setupContent()
 
@@ -350,9 +400,15 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
 
     updateUIForDocumentState()
     invalidateIntrinsicContentSize()
+    observeAudioPlayback()
   }
 
   @objc func fileIconButtonTapped() {
+    if showsAudioControls {
+      toggleAudioPlayback()
+      return
+    }
+
     switch documentState {
       case .uploadFailed:
         resendFailedDocument()
@@ -379,7 +435,9 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
       case .uploading:
         cancelUpload()
       case .downloading:
-        cancelDownload()
+        // This download feeds the player; stopping it belongs to the player's controls.
+        if audioPlayback != nil, AudioPlaybackCenter.shared.isStreaming { toggleAudioPlayback() }
+        else { cancelDownload() }
       case .needsDownload:
         downloadFile()
     }
@@ -390,7 +448,8 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
 
     var touchedView: UIView? = touch.view
     while let view = touchedView, view !== self {
-      if view is UIControl {
+      // A tap on the line is a tap on the file; only dragging along it scrubs.
+      if view is UIControl, view !== audioProgressLine {
         return false
       }
       touchedView = view.superview
@@ -400,6 +459,17 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func updateFileIcon() {
+    if showsAudioControls {
+      let isPlaying = audioPlayback?.isPlaying == true
+      iconView.isHidden = false
+      thumbnailTransferOverlay.isHidden = !hasDocumentThumbnail
+      iconView.image = UIImage(systemName: isPlaying ? "pause.fill" : "play.fill")
+      iconView.tintColor = hasDocumentThumbnail || outgoing ? .white : ThemeManager.shared.selected.accent
+      fileIconButton.accessibilityLabel = isPlaying ? String(localized: "Pause audio") : String(localized: "Play audio")
+      return
+    }
+
+    fileIconButton.accessibilityLabel = nil
     iconView.isHidden = hasDocumentThumbnail && documentState == .locallyAvailable
     thumbnailTransferOverlay.isHidden = !hasDocumentThumbnail || documentState == .locallyAvailable
     let thumbnailOverlayColor: UIColor = hasDocumentThumbnail ? .white : (outgoing ? .white : .systemGray)
@@ -440,10 +510,11 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     }
 
     UIView.performWithoutAnimation {
+      fileSizeLabel.font = .systemFont(ofSize: 13)
       switch documentState {
         case .uploadFailed:
           hideProgressRing()
-          fileSizeLabel.text = "Failed to send"
+          fileSizeLabel.text = String(localized: "Failed to send")
         case .locallyAvailable:
           hideProgressRing()
           fileSizeLabel.text = FileHelpers.formatFileSize(UInt64(document?.size ?? 0))
@@ -474,11 +545,128 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
             fileSizeLabel.text = "\(uploadedStr) / \(totalStr)"
           }
       }
+      updateAudioProgress()
+      if showsAudioControls, audioPlayback?.isBuffering == true, !isDownloading { showUploadingSpinner() }
     }
 
     updateFileIcon()
     updateProgressLayerColor()
     invalidateIntrinsicContentSize()
+  }
+
+  private var isDownloading: Bool {
+    if case .downloading = documentState { return true }
+    return false
+  }
+
+  // MARK: - Audio
+
+  /// Audio that can be heard: not while it uploads, when the icon cancels or resends it.
+  private var showsAudioControls: Bool {
+    guard audioItem != nil else { return false }
+    return switch documentState {
+      case .uploadFailed, .uploading: false
+      case .locallyAvailable, .needsDownload, .downloading: true
+    }
+  }
+
+  private func makeAudioItem() -> AudioPlaybackItem? {
+    guard let documentInfo, let message = fullMessage?.message else { return nil }
+    return AudioDocumentSupport.playbackItem(for: message, document: documentInfo)
+  }
+
+  private func currentAudioPlayback() -> AudioPlaybackControls? {
+    let center = AudioPlaybackCenter.shared
+    guard let audioItem, center.item == audioItem else { return nil }
+    return AudioPlaybackControls(
+      isPlaying: center.isPlaying || center.isStarting, isBuffering: center.isBuffering
+    )
+  }
+
+  /// Plays at once. A file that is not here yet plays while it downloads.
+  private func toggleAudioPlayback() {
+    guard let documentInfo, let message = fullMessage?.message else { return }
+    do {
+      try SharedAudioPlayer.shared.toggleAudioDocumentPlayback(for: message, document: documentInfo)
+      applyAudioPlayback()
+      if !isDownloading, let document, case .downloading = determineDocumentState(document) {
+        documentState = determineDocumentState(document)
+        startMonitoringProgress()
+      }
+    } catch AudioPlaybackError.missingLocalFile {
+      downloadFile()
+    } catch {
+      SharedAudioPlayer.shared.reportPlaybackError(error, kind: .audioFile)
+    }
+  }
+
+  private func observeAudioPlayback() {
+    audioObservationGeneration += 1
+    savedPositionSubscription = nil
+    guard superview != nil, let audioItem else { return }
+    trackAudioPlayback(audioObservationGeneration)
+    guard let key = MediaPlaybackKey(audioItem) else { return }
+    savedPositionSubscription = MediaPlaybackPositionStore.shared.changes
+      .filter { $0 == key }
+      .sink { [weak self] _ in self?.updateAudioProgress() }
+  }
+
+  private func trackAudioPlayback(_ generation: Int) {
+    withObservationTracking {
+      applyAudioPlayback()
+    } onChange: { [weak self] in
+      Task { @MainActor [weak self] in
+        guard let self, audioObservationGeneration == generation else { return }
+        trackAudioPlayback(generation)
+      }
+    }
+  }
+
+  private func applyAudioPlayback() {
+    let playback = currentAudioPlayback()
+    if audioPlayback != playback {
+      audioPlayback = playback
+      updateUIForDocumentState()
+    } else {
+      updateAudioProgress()
+    }
+  }
+
+  /// The time and the line of the current audio, or the line of a file that was left midway.
+  private func updateAudioProgress() {
+    guard showsAudioControls, let audioItem else {
+      audioProgressLine.isHidden = true
+      audioProgressLine.isScrubbable = false
+      return
+    }
+    guard audioPlayback != nil else {
+      let saved = MediaPlaybackKey(audioItem).flatMap { MediaPlaybackPositionStore.shared.position(for: $0) }
+      audioProgressLine.isHidden = saved == nil
+      audioProgressLine.isScrubbable = false
+      audioProgressLine.setFraction(saved?.fraction ?? 0)
+      return
+    }
+    let center = AudioPlaybackCenter.shared
+    let (time, duration) = (center.currentTime, center.duration)
+    audioProgressLine.isHidden = duration <= 0
+    audioProgressLine.isScrubbable = duration > 0
+    audioProgressLine.setFraction(duration > 0 ? time / duration : 0)
+    // A download redraws this label as it goes, so a drag writes its own time again.
+    showTime(audioProgressLine.isScrubbing ? audioProgressLine.fraction * duration : time, duration: duration)
+  }
+
+  private func showScrubbedTime(_ fraction: Double) {
+    let duration = AudioPlaybackCenter.shared.duration
+    guard audioPlayback != nil, duration > 0 else { return }
+    showTime(fraction * duration, duration: duration)
+  }
+
+  private func showTime(_ time: TimeInterval, duration: TimeInterval) {
+    let text = AudioPlaybackTime.progressLabel(time, duration: duration)
+    guard fileSizeLabel.text != text else { return }
+    fileSizeLabel.font = Self.timeFont
+    fileSizeLabel.text = text
+    audioProgressLine.accessibilityValue = text
   }
 
   private func updateProgressLayerColor() {
@@ -496,8 +684,6 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     }
 
     documentState = .downloading(bytesReceived: 0, totalBytes: Int64(document.size ?? 0))
-
-    startMonitoringProgress()
 
     FileDownloader.shared.downloadDocument(document: documentInfo, for: fullMessage.message, priority: priority) { [weak self] result in
       guard let self else { return }
@@ -517,8 +703,8 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
             self.progressSubscription = nil
             if !FileDownloader.isCancellation(error) {
               ToastManager.shared.showToast(
-                "File download failed",
-                description: "Please try again.",
+                String(localized: "File download failed"),
+                description: String(localized: "Please try again."),
                 type: .error,
                 systemImage: "exclamationmark.triangle.fill"
               )
@@ -526,6 +712,9 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
         }
       }
     }
+
+    // After the start, which clears the failure a retry would otherwise read here.
+    startMonitoringProgress()
   }
 
   func cancelDownload() {
@@ -678,11 +867,11 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
     guard let viewController = findViewController() else { return }
 
     let alert = UIAlertController(
-      title: "Cannot Open Document",
-      message: "This document type is not supported for preview.",
+      title: String(localized: "Cannot Open Document"),
+      message: String(localized: "This document type is not supported for preview."),
       preferredStyle: .alert
     )
-    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default))
     viewController.present(alert, animated: true)
   }
 
@@ -885,7 +1074,13 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
 
     progressSubscription = FileDownloader.shared.documentProgressPublisher(documentId: documentId)
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] progress in
+      .sink { [weak self] _ in
+        // A stream's download ends with playback, with no error to show.
+        guard let self, self.documentInfo?.id == documentId, isDownloading,
+              !FileDownloader.shared.isDocumentDownloadActive(documentId: documentId)
+        else { return }
+        documentState = .needsDownload
+      } receiveValue: { [weak self] progress in
         guard let self else { return }
 
         Self.log.trace("📄 Document \(documentId) progress: \(progress)")
@@ -990,12 +1185,14 @@ class DocumentView: UIView, UIGestureRecognizerDelegate {
       progressSubscription?.cancel()
       progressSubscription = nil
       clearUploadProgressBinding(resetState: false)
+      observeAudioPlayback()
     } else {
       syncUploadProgressBinding()
       if let document, case .downloading = determineDocumentState(document) {
         startMonitoringProgress()
       }
       requestAutoDownloadIfNeeded()
+      observeAudioPlayback()
     }
   }
 

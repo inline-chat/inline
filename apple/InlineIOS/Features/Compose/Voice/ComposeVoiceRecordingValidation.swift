@@ -77,17 +77,17 @@ enum ComposeVoiceRecorderError: LocalizedError, Equatable {
   var errorDescription: String? {
     switch self {
       case .preparationFailed, .startFailed:
-        "Could not start voice recording. Please try again."
+        String(localized: "Could not start voice recording. Please try again.")
       case .notRecording:
-        "No active voice recording. Please try again."
+        String(localized: "No active voice recording. Please try again.")
       case .emptyRecording, .invalidRecording:
-        "Could not capture voice audio. Please try again."
+        String(localized: "Could not capture voice audio. Please try again.")
       case .fileTooLarge:
-        "Voice recording is too large to send."
+        String(localized: "Voice recording is too large to send.")
       case .tooShort:
-        "Voice message is too short. Please try again."
+        String(localized: "Voice message is too short. Please try again.")
       case .captureStopped, .encodingFailed:
-        "Recording stopped unexpectedly. Review the recording or try again."
+        String(localized: "Recording stopped unexpectedly. Review the recording or try again.")
     }
   }
 }

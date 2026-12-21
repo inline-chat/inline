@@ -16,6 +16,7 @@ describe("encodePhoto", () => {
       format: "jpeg",
       width: 1600,
       height: 1200,
+      transparent: true,
       stripped: encrypted.encrypted,
       strippedIv: encrypted.iv,
       strippedTag: encrypted.authTag,
@@ -27,6 +28,8 @@ describe("encodePhoto", () => {
     const stripped = result.sizes.find((size) => size.type === "s")
 
     expect(result.format).toBe(Photo_Format.JPEG)
+    expect(result.transparent).toBe(true)
+    expect(encodePhoto({ photo: { ...photo, transparent: null } }).transparent).toBeUndefined()
     expect(stripped?.w).toBe(16)
     expect(stripped?.h).toBe(12)
     expect(stripped?.bytes).toEqual(Buffer.from([1, 12, 16, 10, 20, 30]))

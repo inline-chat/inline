@@ -3,6 +3,8 @@ import Foundation
 /// Physical fields whose change requires rebuilding an AUHAL input even when
 /// the durable device UID remains stable, such as a Bluetooth profile switch.
 struct AudioInputRouteFingerprint: Equatable, Sendable {
+  /// A device that comes back keeps its UID but not this, and audio stays bound to the old one.
+  let deviceID: UInt32
   let sampleRate: Double
   let channelCount: UInt32
   let bytesPerPacket: UInt32

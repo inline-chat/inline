@@ -173,7 +173,7 @@ private struct AccountPlanTagContent: View {
 
   private func teamLabel(_ team: Space) -> String {
     let others = teams.spaces.count - 1
-    return others > 0 ? "Pro through \(team.displayName) and \(others) more" : "Pro through \(team.displayName)"
+    return others > 0 ? String(localized: "Pro through \(team.displayName) and \(others) more") : String(localized: "Pro through \(team.displayName)")
   }
 }
 

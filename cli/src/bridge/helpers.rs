@@ -49,54 +49,6 @@ pub(super) fn safe_diagnostic(error: &str) -> String {
     truncate(&normalized, 512)
 }
 
-/// Chat can be shared with people who do not have access to the provider host.
-/// Keep host paths in local diagnostics, not in the provider explanation we post.
-pub(super) fn safe_chat_diagnostic(error: &str) -> Option<String> {
-    // Scrub complete URLs before truncating, while preserving useful slash
-    // commands that the general transcript scrubber treats as filesystem paths.
-    let redacted_urls = error
-        .split_whitespace()
-        .map(|word| {
-            if word.contains("://") {
-                inline_agent_bridge::sanitize_diagnostic_text(word).unwrap_or_default()
-            } else {
-                word.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let message = safe_diagnostic(&redacted_urls);
-    let has_host_path = error
-        .split(|character: char| {
-            character.is_whitespace()
-                || matches!(
-                    character,
-                    '"' | '\'' | '`' | '=' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
-                )
-        })
-        .any(|word| {
-            // An ordinary help URL is useful; file URLs and absolute paths are not.
-            let lowered = word.to_ascii_lowercase();
-            if lowered.starts_with("https://") || lowered.starts_with("http://") {
-                return false;
-            }
-            word.split(':').any(|part| {
-                if matches!(
-                    part.trim_end_matches(['.', '!', '?']),
-                    "/status" | "/compact" | "/resume" | "/new" | "/stop" | "/help"
-                ) {
-                    return false;
-                }
-                part.starts_with('/')
-                    || part.starts_with('\\')
-                    || part.starts_with("~/")
-                    || part.starts_with("~\\")
-            })
-        });
-    (!message.is_empty() && message != "[redacted provider diagnostic]" && !has_host_path)
-        .then_some(message)
-}
-
 pub(super) fn safe_relative_path(path: &Path, workspace: &Path) -> Option<PathBuf> {
     let has_unsafe_component = |path: &Path| {
         path.components().any(|component| {
@@ -295,7 +247,9 @@ pub(super) fn is_executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
-pub(super) fn workspace_id(path: &Path) -> Result<WorkspaceId, Box<dyn std::error::Error>> {
+pub(super) fn workspace_id(
+    path: &Path,
+) -> Result<WorkspaceId, Box<dyn std::error::Error + Send + Sync>> {
     let digest = Sha256::digest(path.to_string_lossy().as_bytes());
     let mut value = String::from("workspace-");
     for byte in digest.iter().take(12) {
@@ -306,7 +260,7 @@ pub(super) fn workspace_id(path: &Path) -> Result<WorkspaceId, Box<dyn std::erro
 
 pub(super) fn read_optional_json<T: for<'de> Deserialize<'de>>(
     path: &Path,
-) -> Result<Option<T>, Box<dyn std::error::Error>> {
+) -> Result<Option<T>, Box<dyn std::error::Error + Send + Sync>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -316,7 +270,7 @@ pub(super) fn read_optional_json<T: for<'de> Deserialize<'de>>(
 
 pub(super) fn read_required_json<T: for<'de> Deserialize<'de>>(
     path: &Path,
-) -> Result<T, Box<dyn std::error::Error>> {
+) -> Result<T, Box<dyn std::error::Error + Send + Sync>> {
     read_optional_json(path)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "bridge secrets are missing").into())
 }
@@ -344,7 +298,9 @@ pub(super) fn try_acquire_instance_lock(path: &Path) -> io::Result<Option<fs::Fi
     }
 }
 
-pub(super) fn acquire_instance_lock(path: &Path) -> Result<fs::File, Box<dyn std::error::Error>> {
+pub(super) fn acquire_instance_lock(
+    path: &Path,
+) -> Result<fs::File, Box<dyn std::error::Error + Send + Sync>> {
     try_acquire_instance_lock(path)?.ok_or_else(|| BridgeAlreadyRunning.into())
 }
 
@@ -370,7 +326,7 @@ pub(super) fn acquire_account_mutation_lock(paths: &BridgePaths) -> io::Result<f
 pub(super) fn write_private_json<T: Serialize>(
     path: &Path,
     value: &T,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bridge path has no parent"))?;
@@ -425,13 +381,6 @@ pub(super) fn now_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
-}
-
-pub(super) fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 
 pub(super) fn interaction_random_id(kind: &str, token: &str) -> RandomId {
@@ -560,23 +509,4 @@ pub(super) fn truncate(value: &str, maximum: usize) -> String {
         boundary -= 1;
     }
     format!("{}…", &value[..boundary])
-}
-
-pub(super) fn truncate_utf16(value: &str, maximum: usize) -> String {
-    if value.encode_utf16().count() <= maximum {
-        return value.to_string();
-    }
-    let content_limit = maximum.saturating_sub(1);
-    let mut output = String::new();
-    let mut units = 0;
-    for character in value.chars() {
-        let character_units = character.len_utf16();
-        if units + character_units > content_limit {
-            break;
-        }
-        output.push(character);
-        units += character_units;
-    }
-    output.push('…');
-    output
 }

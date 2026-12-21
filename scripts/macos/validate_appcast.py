@@ -5,7 +5,7 @@ Checks:
   - at least one <item>
   - sparkle:version + sparkle:shortVersionString present
   - enclosure has url + sparkle:edSignature + length
-  - optional: require short version, hardware, minimum OS, URL, and length for one selected build
+  - optional: require short version, hardware, minimum OS, URL, length, and signature for one selected build
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ def main() -> int:
     parser.add_argument("--require-url")
     parser.add_argument("--require-short-version")
     parser.add_argument("--require-length")
+    parser.add_argument("--require-signature")
     parser.add_argument("--require-hardware")
     parser.add_argument("--require-minimum-system-version")
     args = parser.parse_args()
@@ -126,6 +127,16 @@ def main() -> int:
         ):
             selected = f" for build {args.require_build}" if args.require_build else ""
             print(f"Appcast missing enclosure length {args.require_length}{selected}", file=sys.stderr)
+            return 1
+
+    if args.require_signature:
+        if not any(
+            (item.find("enclosure") is not None)
+            and (item.find("enclosure").get(sparkle_tag("edSignature")) == args.require_signature)
+            for item in selected_items
+        ):
+            selected = f" for build {args.require_build}" if args.require_build else ""
+            print(f"Appcast missing the verified update signature{selected}", file=sys.stderr)
             return 1
 
     if args.require_hardware:

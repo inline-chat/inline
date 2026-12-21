@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { Dialog, Space, User } from "@inline-chat/protocol/core"
 import { chatId, dialogId, spaceId, userId } from "@inline/ids"
 import { Db, DbObjectKind } from "../../index"
+import { userRow } from "../../queries/rows"
 import {
   getDialogId,
   upsertDialog,
@@ -30,6 +31,18 @@ describe("Inline model mappers", () => {
     ).toEqual(
       expect.objectContaining({ strippedThumb }),
     )
+  })
+
+  it("carries whether a profile photo is transparent to the user row, and leaves it unset when not known", () => {
+    const db = new Db({ autoHydrate: false })
+    const rowFor = (id: number, transparent?: boolean) => {
+      const profilePhoto = { cdnUrl: `https://cdn.inline.chat/${id}`, ...(transparent === undefined ? {} : { transparent }) }
+      upsertUser(db, { id: BigInt(id), profilePhoto } satisfies User)
+      return userRow(db.get(db.ref(DbObjectKind.User, userId(id)))!)
+    }
+    expect(rowFor(1, true).photoTransparent).toBe(true)
+    expect(rowFor(2, false).photoTransparent).toBe(false)
+    expect(rowFor(3)).not.toHaveProperty("photoTransparent")
   })
 
   it("keeps the native Inline dialog identity rules and chat-list fields", () => {

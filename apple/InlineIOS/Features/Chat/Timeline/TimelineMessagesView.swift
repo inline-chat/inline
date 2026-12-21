@@ -152,8 +152,8 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
   private var warmups: [InlineTinyThumbnailWarmup] = []
 
   // Translation
-  private let translation: TranslationViewModel
-  private var hasDetectedLanguages = false
+  /// Newest message assessed for the chat's language; only newer ones trigger another assessment.
+  private var newestDetectedMessageID: Int64?
 
   // Uncached unread line
   /// The unread line was not cached when the chat opened: the list stays empty and hidden while
@@ -259,7 +259,6 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
     )
     list = TimelineListView(rows: TimelineRows(height: { _, _ in 0 }, make: { _, _ in UIView() }))
     menuActions = MessageMenuActions(peerId: peer, spaceId: spaceId, theme: theme)
-    translation = TranslationViewModel(peerId: peer)
     super.init(frame: .zero)
     setUpMenu()
     backgroundColor = .clear
@@ -475,8 +474,8 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
   /// The top inset is the navigation bar and the pinned header; the bottom one is the compose area.
   private func applyInsets(_ timing: TimelineTiming) {
     guard let window else { return }
-    let barHeight = findViewController()?.navigationController?.navigationBar.frame.height ?? 0
-    if barHeight > 0 { lastNavigationInset = window.safeAreaInsets.top + barHeight }
+    let barBottom = navigationBarBottom(in: window)
+    if barBottom > 0 { lastNavigationInset = barBottom }
     let navigationInset = lastNavigationInset > 0 ? lastNavigationInset : window.safeAreaInsets.top
     // The chat header sizes its blur from this, as it does for the collection view.
     NotificationCenter.default.post(
@@ -768,12 +767,12 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
           jumpToDay(dayStart)
         }
       case .unreadLine:
-        view.showLabel("Unread messages", style: .line, theme: theme)
+        view.showLabel(String(localized: "Unread messages"), style: .line, theme: theme)
       case let .statusNotice(text):
         view.showLabel(text, style: .notice, theme: theme)
       case .collapsedHistory:
         // As the collection view: tapping brings the hidden history back.
-        view.showLabel("Cleared", style: .action, theme: theme) { [weak self] in
+        view.showLabel(String(localized: "Cleared"), style: .action, theme: theme) { [weak self] in
           Task { @MainActor in
             do {
               try await self?.collapseHistory(maxID: nil)
@@ -877,8 +876,8 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
 
   private static func dayTitle(_ day: Date) -> String {
     let calendar = Calendar.autoupdatingCurrent
-    if calendar.isDateInToday(day) { return "Today" }
-    if calendar.isDateInYesterday(day) { return "Yesterday" }
+    if calendar.isDateInToday(day) { return String(localized: "Today") }
+    if calendar.isDateInYesterday(day) { return String(localized: "Yesterday") }
     let sameYear = calendar.isDate(day, equalTo: Date(), toGranularity: .year)
     // "Mon, November 16", as the collection view's sections read.
     let format = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.wide).day()
@@ -987,9 +986,11 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
     // item of an album is offered.
     let messages = ids.flatMap { Self.chatMessages(snapshot.row(for: $0)) }.filter { !$0.message.isServiceMessage }
     guard !messages.isEmpty else { return }
-    translation.messagesDisplayed(messages: messages)
-    if !hasDetectedLanguages {
-      hasDetectedLanguages = true
+    TranslationCoordinator.shared.messagesDisplayed(peer: peer, messages: messages)
+    // The first rows shown, then only newly arrived messages (not ones scrolled back to).
+    let newest = messages.map(\.message.messageId).max()
+    if let newest, newest > (newestDetectedMessageID ?? .min) {
+      newestDetectedMessageID = newest
       let peer = peer
       Task { await TranslationDetector.shared.analyzeMessages(peer: peer, messages: messages) }
     }
@@ -1043,7 +1044,7 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
     }
     if focusLoaded {
       pendingFocus = nil
-      ToastManager.shared.showToast("Message unavailable", type: .error, systemImage: "exclamationmark.triangle.fill")
+      ToastManager.shared.showToast(String(localized: "Message unavailable"), type: .error, systemImage: "exclamationmark.triangle.fill")
     }
     switch openAnchor {
       case .latest:
@@ -1143,7 +1144,7 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
           if landed == nil {
             pendingFocus = nil
             ToastManager.shared.showToast(
-              "Message unavailable", type: .error, systemImage: "exclamationmark.triangle.fill"
+              String(localized: "Message unavailable"), type: .error, systemImage: "exclamationmark.triangle.fill"
             )
           }
         } else if case .latest = target, list.isTracking {
@@ -1358,6 +1359,10 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
             ? try await MessageHistoryRepairCoordinator.shared.loadOlder(peer: peer, beforeID: boundary)
             : try await MessageHistoryRepairCoordinator.shared.loadNewer(peer: peer, afterID: boundary)
           if outcome == .empty {
+            // The page proved nothing lies past this edge, in the database only. The window's coverage is read
+            // again (and published), or a list showing the newest message never learns it is at the live end
+            // (chat syncs mark every chat's history unknown) and stops following arrivals at the bottom.
+            _ = await viewModel.loadBatchAsync(at: direction, allowUnavailableLocal: true)
             block()
             return
           }
@@ -1553,7 +1558,7 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
           // A useful cached latest window, with the coverage still unknown.
           _ = try? await viewModel.loadLatestWindowAsync()
         }
-        ToastManager.shared.showToast("Could not load latest history", type: .error)
+        ToastManager.shared.showToast(String(localized: "Could not load latest history"), type: .error)
       }
     }
   }
@@ -1609,7 +1614,7 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
       #if DEBUG
       debugLog("TIMELINE_DEBUG focus unavailable (cleared) \(messageID)")
       #endif
-      ToastManager.shared.showToast("Message unavailable", type: .error, systemImage: "exclamationmark.triangle.fill")
+      ToastManager.shared.showToast(String(localized: "Message unavailable"), type: .error, systemImage: "exclamationmark.triangle.fill")
       return
     }
     pendingFocus = PendingFocus(
@@ -1732,7 +1737,7 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
     guard highlights else { return }
     guard focus.exact else {
       if let requested, !(focus.messageId < requested && focus.messageId == highestPositiveMessageId) {
-        ToastManager.shared.showToast("Message unavailable. Showing nearby history.", type: .info)
+        ToastManager.shared.showToast(String(localized: "Message unavailable. Showing nearby history."), type: .info)
       }
       return
     }
@@ -1810,14 +1815,15 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
     let time = { (date: Date) in date.formatted(date: .omitted, time: .shortened) }
     var words = "\(Self.dayTitle(calendar.startOfDay(for: first))) \(time(first))"
     if last.timeIntervalSince(first) >= 60 {
-      words += calendar.isDate(first, inSameDayAs: last)
-        ? " to \(time(last))"
-        : " to \(Self.dayTitle(calendar.startOfDay(for: last))) \(time(last))"
+      let end = calendar.isDate(first, inSameDayAs: last)
+        ? time(last)
+        : "\(Self.dayTitle(calendar.startOfDay(for: last))) \(time(last))"
+      words = String(localized: "\(words) to \(end)", comment: "VoiceOver: when the messages on screen were sent, a start and end time")
     }
     if distanceFromBottom <= 12, viewModel.historyCoverage.isAtCertifiedLiveEnd {
-      words += ", latest messages"
+      words = String(localized: "\(words), latest messages", comment: "VoiceOver: a time range, then that the page reached the newest messages")
     } else if list.layout.distanceToOldest.map({ $0 <= 0.5 }) == true, snapshot.coverage.reachesOldest {
-      words += ", start of the conversation"
+      words = String(localized: "\(words), start of the conversation", comment: "VoiceOver: a time range, then that the page reached the first message")
     }
     return words
   }
@@ -1897,6 +1903,7 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
     updateAffordance(force: false)
     updateDatePill()
     readPass(force: false)
+    InlineVideoPlayback.shared.setNeedsUpdate()
   }
 
   private func scrollEnded() {
@@ -2280,6 +2287,12 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
     return presentMediaGallery(anchor: anchor, sourceImage: sourceImage)
   }
 
+  var mediaViewport: CGRect {
+    guard !isPreview else { return .zero }
+    let top = max(0, lastNavigationInset + pinnedHeaderHeight - 10)
+    return bounds.inset(by: UIEdgeInsets(top: top, left: 0, bottom: composeBottomInset, right: 0))
+  }
+
   /// Every photo and video in the chat, paged from cache and server, starting at `anchor`, with the
   /// collection view's actions: show in chat, forward, delete.
   @discardableResult
@@ -2296,6 +2309,7 @@ final class TimelineMessagesView: UIView, SendMessageAnimationListGate,
       else { return }
       menuActions.presentForwardSheet(fullMessage)
     }
+    actions.isAvailable = { [weak self] in self?.window != nil }
     // The server's rule: anyone in a DM, in a space your own messages or any as an admin.
     let canDeleteMessage = MessageDeletePolicy.checker(peer: peer)
     actions.canDelete = { item in item.message.map(canDeleteMessage) ?? false }

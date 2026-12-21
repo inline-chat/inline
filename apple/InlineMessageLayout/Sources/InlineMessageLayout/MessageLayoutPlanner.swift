@@ -104,17 +104,20 @@ public enum MessageLayoutPlanner {
     let statusSize = input.footer.statusSize ?? .zero
     // Over large emoji and media the time sits in a pill, so its frame includes the pill's padding.
     let pill = isEmoji || overlaysMedia ? m.timeOverlayPadding : .zero
+    // What the Ack pill adds to the footer's width, and how much of it hangs into the padding.
+    let acknowledgement = input.acknowledgementSize
+    let acknowledgementOutset = acknowledgement == nil || isEmoji || overlaysMedia ? 0 : m.acknowledgementOutset
+    let acknowledgementWidth = acknowledgement.map { $0.width + m.acknowledgementSpacing - acknowledgementOutset } ?? 0
     // A long footer ("Sent via Codex · 10:04" at the largest text sizes) wraps inside the bubble
     // instead of widening it past the screen.
     let timeRoom = maximumContentWidth - pill.width * 2
       - (input.footer.statusSize == nil ? 0 : m.timeStatusSpacing + statusSize.width)
-      - (input.acknowledgementSize.map { $0.width + m.acknowledgementSpacing } ?? 0)
+      - acknowledgementWidth
     let time = typeset(input.footer.time, width: max(timeRoom, 1))
     let timeWidth = time.size.width + (input.footer.statusSize == nil ? 0 : m.timeStatusSpacing + statusSize.width)
       + pill.width * 2
     let timeHeight = max(time.size.height, statusSize.height) + pill.height * 2
-    let acknowledgement = input.acknowledgementSize
-    let footerWidth = timeWidth + (acknowledgement.map { $0.width + m.acknowledgementSpacing } ?? 0)
+    let footerWidth = timeWidth + acknowledgementWidth
     let footerHeight = max(timeHeight, acknowledgement?.height ?? 0)
 
     // A fixed-width block with nothing under it, such as a file, takes the time beside its
@@ -213,7 +216,8 @@ public enum MessageLayoutPlanner {
       let timeTextTop = lastLine.baseline - (time.lines.first?.baseline ?? time.size.height)
       let centering = (timeHeight - time.size.height) / 2 + (footerHeight - timeHeight) / 2
       footerTop = grid.round(max(0, timeTextTop - centering))
-      contentHeight = max(bodySize.height, footerTop + footerHeight)
+      // An Ack pill taller than the time is centered on it and never makes the row taller.
+      contentHeight = max(bodySize.height, footerTop + (footerHeight + timeHeight) / 2)
       alignedText = text.lineCount == 1 ? text : text.aligned(toWidth: contentWidth)
     } else {
       placement = .below
@@ -363,14 +367,14 @@ public enum MessageLayoutPlanner {
       contentOrigin.y + footerTop
     }
     frames[.time] = CGRect(
-      x: footerMaxX - timeWidth,
+      x: footerMaxX - footerWidth,
       y: footerY + (footerHeight - timeHeight) / 2,
       width: timeWidth,
       height: timeHeight
     )
     if let acknowledgement {
       frames[.acknowledgement] = CGRect(
-        x: footerMaxX - timeWidth - m.acknowledgementSpacing - acknowledgement.width,
+        x: footerMaxX + acknowledgementOutset - acknowledgement.width,
         y: footerY + (footerHeight - acknowledgement.height) / 2,
         width: acknowledgement.width,
         height: acknowledgement.height

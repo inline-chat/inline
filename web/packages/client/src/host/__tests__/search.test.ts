@@ -19,7 +19,8 @@ afterEach(async () => {
 
 /** A replica whose index must be rebuilt (an older normalizer), as after an upgrade. */
 const boot = async () => {
-  const mh = new ModelHost({ host: { searchStartDelayMs: 1_000 } })
+  // Later than the catch-up `start` waits for (its confirming discovery takes about 2 s), so a test sees the backfill begin.
+  const mh = new ModelHost({ host: { searchStartDelayMs: 10_000 } })
   running.push(mh)
   mh.model.addUser(2n, "Ada")
   mh.model.addChat({ id: 10n, title: "Design", participants: [2n] })

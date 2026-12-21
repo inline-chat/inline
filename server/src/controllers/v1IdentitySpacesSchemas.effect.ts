@@ -3,7 +3,6 @@ import { HttpApiSchema } from "effect/unstable/httpapi"
 import {
   HttpStatusCode,
   UnixSeconds,
-  WireNonNegativeInteger,
   WirePositiveInteger,
   WireSafeInteger,
 } from "../core/schema/scalars"
@@ -184,23 +183,6 @@ export const UpdateProfilePhotoResult = Schema.Struct({
 })
 export type UpdateProfilePhotoResult = typeof UpdateProfilePhotoResult.Type
 
-export const UpdateStatusInput = Schema.Struct({
-  online: Schema.Boolean,
-}).annotate({
-  identifier: "UpdateStatusInput",
-})
-export type UpdateStatusInput = typeof UpdateStatusInput.Type
-
-export const UpdateStatusResult = Schema.Struct({
-  online: Schema.Boolean,
-  // The retained method currently exposes Date#getTime(), so this is
-  // milliseconds even though most Inline timestamps use seconds.
-  lastOnline: Schema.optionalKey(Schema.NullOr(WireNonNegativeInteger)),
-}).annotate({
-  identifier: "UpdateStatusResult",
-})
-export type UpdateStatusResult = typeof UpdateStatusResult.Type
-
 export const CreateSpaceInput = Schema.Struct({
   name: Schema.String,
   handle: OptionalString,
@@ -253,26 +235,6 @@ export const GetSpaceResult = Schema.Struct({
   identifier: "GetSpaceResult",
 })
 export type GetSpaceResult = typeof GetSpaceResult.Type
-
-export const GetInviteCodesInput = Schema.Struct({}).annotate({
-  identifier: "GetInviteCodesInput",
-})
-export type GetInviteCodesInput = typeof GetInviteCodesInput.Type
-
-export const InviteCodeInfo = Schema.Struct({
-  code: Schema.String,
-  redeemed: Schema.Boolean,
-  redeemedAt: OptionalString,
-}).annotate({
-  identifier: "InviteCodeInfo",
-})
-
-export const GetInviteCodesResult = Schema.Struct({
-  codes: Schema.Array(InviteCodeInfo),
-}).annotate({
-  identifier: "GetInviteCodesResult",
-})
-export type GetInviteCodesResult = typeof GetInviteCodesResult.Type
 
 export const AddMemberInput = Schema.Struct({
   spaceId: V1InputId,

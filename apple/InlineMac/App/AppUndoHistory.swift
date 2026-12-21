@@ -35,11 +35,11 @@ final class AppUndoHistory {
     var title: String {
       switch self {
       case let .closeChats(chats):
-        chats.count == 1 ? "Close Chat" : "Close Chats"
+        chats.count == 1 ? String(localized: "Close Chat") : String(localized: "Close Chats")
       case .closeFolder:
-        "Close Folder"
+        String(localized: "Close Folder")
       case .archiveChat:
-        "Archive Chat"
+        String(localized: "Archive Chat")
       }
     }
   }
@@ -67,11 +67,11 @@ final class AppUndoHistory {
   }
 
   var undoMenuTitle: String {
-    undoEntries.last.map { "Undo \($0.action.title)" } ?? "Undo"
+    undoEntries.last.map { String(localized: "Undo \($0.action.title)") } ?? String(localized: "Undo")
   }
 
   var redoMenuTitle: String {
-    redoEntries.last.map { "Redo \($0.action.title)" } ?? "Redo"
+    redoEntries.last.map { String(localized: "Redo \($0.action.title)") } ?? String(localized: "Redo")
   }
 
   func beginIntent() -> Intent {
@@ -108,7 +108,7 @@ final class AppUndoHistory {
     let action = Action.archiveChat(peer: peer, spaceID: spaceID, closed: closed)
     _ = try await execute(action, direction: .redo, using: dependencies)
     guard record(action, intent: intent) else { return }
-    ToastCenter.shared.showSuccess("Chat archived", actionTitle: "Undo") { [weak self] in
+    ToastCenter.shared.showSuccess(String(localized: "Chat archived"), actionTitle: String(localized: "Undo")) { [weak self] in
       Task { await self?.undo(intent, using: dependencies) }
     }
   }
@@ -163,7 +163,7 @@ final class AppUndoHistory {
       guard epoch == startingEpoch else { return false }
       insertUndo(entry)
       Log.shared.error("Failed to undo \(entry.action.title)", error: error)
-      ToastCenter.shared.showError("Couldn’t \(undoFailureVerb(for: entry.action))")
+      ToastCenter.shared.showError(undoFailureMessage(for: entry.action))
       return false
     }
   }
@@ -196,7 +196,7 @@ final class AppUndoHistory {
         trim(&redoEntries)
       }
       Log.shared.error("Failed to redo \(entry.action.title)", error: error)
-      ToastCenter.shared.showError("Couldn’t \(redoFailureVerb(for: entry.action))")
+      ToastCenter.shared.showError(redoFailureMessage(for: entry.action))
     }
   }
 
@@ -322,25 +322,25 @@ final class AppUndoHistory {
     entries.removeFirst(entries.count - Self.limit)
   }
 
-  private func undoFailureVerb(for action: Action) -> String {
+  private func undoFailureMessage(for action: Action) -> String {
     switch action {
     case .closeChats:
-      "reopen that chat"
+      String(localized: "Couldn’t reopen that chat")
     case .closeFolder:
-      "restore that folder"
+      String(localized: "Couldn’t restore that folder")
     case .archiveChat:
-      "unarchive that chat"
+      String(localized: "Couldn’t unarchive that chat")
     }
   }
 
-  private func redoFailureVerb(for action: Action) -> String {
+  private func redoFailureMessage(for action: Action) -> String {
     switch action {
     case .closeChats:
-      "close that chat again"
+      String(localized: "Couldn’t close that chat again")
     case .closeFolder:
-      "close that folder again"
+      String(localized: "Couldn’t close that folder again")
     case .archiveChat:
-      "archive that chat again"
+      String(localized: "Couldn’t archive that chat again")
     }
   }
 }

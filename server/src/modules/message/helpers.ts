@@ -21,27 +21,6 @@ export const getMentionedUserIds = (entities: MessageEntities | undefined): numb
   return Array.from(userIds)
 }
 
-export const getMentionedGroupIds = (entities: MessageEntities | undefined): number[] => {
-  if (!entities) {
-    return []
-  }
-
-  const groupIds = new Set<number>()
-
-  for (const entity of entities.entities) {
-    if (entity?.type !== MessageEntity_Type.GROUP_MENTION || entity.entity.oneofKind !== "groupMention") {
-      continue
-    }
-
-    const groupId = Number(entity.entity.groupMention.groupId)
-    if (Number.isSafeInteger(groupId) && groupId > 0) {
-      groupIds.add(groupId)
-    }
-  }
-
-  return Array.from(groupIds)
-}
-
 /**
  * Check if a user is mentioned in a message
  *
