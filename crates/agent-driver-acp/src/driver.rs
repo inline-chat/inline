@@ -152,14 +152,14 @@ async fn acp_local_media(
             "inspect ACP local {expected_top_level_type} attachment: {error}"
         ))
     })?;
-    if !metadata.file_type().is_file()
-        || usize::try_from(metadata.len()).map_or(true, |size| {
-            size == 0 || size > MAX_NATIVE_PROMPT_MEDIA_BYTES
-        })
-    {
+    if !metadata.file_type().is_file() || metadata.len() == 0 {
         return Err(DriverError::Rejected(format!(
-            "ACP local {expected_top_level_type} attachment is not a bounded regular file"
+            "ACP local {expected_top_level_type} attachment is not a regular file"
         )));
+    }
+    // Too large to inline: the agent still gets the file as a resource link.
+    if usize::try_from(metadata.len()).map_or(true, |size| size > MAX_NATIVE_PROMPT_MEDIA_BYTES) {
+        return Ok(None);
     }
     let bytes = tokio::fs::read(&path).await.map_err(|error| {
         DriverError::Transient(format!(
@@ -2629,6 +2629,45 @@ mod tests {
             blocks.as_slice(),
             [acp::ContentBlock::Text(_), acp::ContentBlock::ResourceLink(link)]
                 if link.uri == "file:///private/cache/report.pdf"
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_image_too_large_to_inline_goes_as_a_link_not_a_failed_turn() {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("huge.png");
+        let file = std::fs::File::create(&path).expect("image");
+        file.set_len(MAX_NATIVE_PROMPT_MEDIA_BYTES as u64 + 1)
+            .expect("sparse size");
+        let local_uri = url::Url::from_file_path(&path)
+            .expect("file URL")
+            .to_string();
+        let blocks = acp_prompt_blocks(
+            TurnInput {
+                text: "Inspect the image".to_string(),
+                attachments: vec![InputAttachment {
+                    kind: InputAttachmentKind::Image,
+                    uri: "https://cdn.inline.chat/huge.png".to_string(),
+                    local_uri: Some(local_uri.clone()),
+                    mime_type: Some("image/png".to_string()),
+                    file_name: Some("huge.png".to_string()),
+                    size_bytes: Some(MAX_NATIVE_PROMPT_MEDIA_BYTES as u64 + 1),
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                }],
+                context: None,
+                client_message_id: None,
+            },
+            &acp::PromptCapabilities::new().image(true),
+            false,
+        )
+        .await
+        .expect("prompt blocks");
+        assert!(matches!(
+            blocks.as_slice(),
+            [acp::ContentBlock::Text(_), acp::ContentBlock::ResourceLink(link)]
+                if link.uri == local_uri
         ));
     }
 
