@@ -501,50 +501,84 @@ pub async fn run_service(
     // The service manager starts `bridge run` without flags, so a `trace`
     // file in the account folder turns on trace detail across restarts.
     let trace = trace || paths.root.join(TRACE_MARKER).is_file();
-    match run_owned_service(&paths, trace).await {
-        Ok(()) => {
-            service_ledger.clear();
-            Ok(())
-        }
-        Err(error) => {
-            let setup = match error.downcast_ref::<BridgeSetupRequired>() {
-                Some(setup) => Some(BridgeSetupRequired::new(
-                    setup.reason,
-                    setup.message.clone(),
-                )),
-                None => match classify_failure(error.as_ref()) {
-                    // An explicit revocation that surfaced from an owner request.
-                    FailureClass::NeedsSetup => owner_sign_in_expired(&paths),
-                    // A bare 401/403 from an owner request: verify the session
-                    // before stopping; otherwise restart with backoff.
-                    FailureClass::AuthSuspect
-                        if probe_owner_session(&paths).await == SessionProbe::Revoked =>
-                    {
-                        owner_sign_in_expired(&paths)
-                    }
-                    _ => None,
-                },
-            };
-            if let Some(setup) = setup {
-                stop_service_for_setup(Some(&paths), &setup);
+    loop {
+        let error = match run_owned_service(&paths, trace).await {
+            Ok(()) => {
+                service_ledger.clear();
                 return Ok(());
             }
-            // Transient or unclassified: exit for the service manager to
-            // restart, then wait out the persisted, jittered backoff.
-            let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
-            service_ledger.record_error(&failure, error.as_ref(), unix_now());
-            if is_typed_transient(error.as_ref()) {
-                // A proven network or server outage is not a bad build: exit
-                // 75 so the update supervisor does not count it toward rollback.
-                eprintln!(
-                    "The bridge could not reach Inline and will restart: {}",
-                    safe_diagnostic(&error.to_string())
-                );
-                return Err(crate::errors::ReportedExit(SERVICE_RETRY_EXIT).into());
-            }
-            Err(error)
+            Err(error) => error,
+        };
+        let setup = match error.downcast_ref::<BridgeSetupRequired>() {
+            Some(setup) => Some(BridgeSetupRequired::new(
+                setup.reason,
+                setup.message.clone(),
+            )),
+            None => match classify_failure(error.as_ref()) {
+                // An explicit revocation that surfaced from an owner request.
+                FailureClass::NeedsSetup => owner_sign_in_expired(&paths),
+                // A bare 401/403 from an owner request: verify the session
+                // before stopping; otherwise restart with backoff.
+                FailureClass::AuthSuspect
+                    if probe_owner_session(&paths).await == SessionProbe::Revoked =>
+                {
+                    owner_sign_in_expired(&paths)
+                }
+                _ => None,
+            },
+        };
+        if let Some(setup) = setup {
+            stop_service_for_setup(Some(&paths), &setup);
+            return Ok(());
+        }
+        // Transient or unclassified: exit for the service manager to
+        // restart, then wait out the persisted, jittered backoff.
+        let failure = crate::errors::json_cli_error_from_error(error.as_ref()).code;
+        service_ledger.record_error(&failure, error.as_ref(), unix_now());
+        if !is_typed_transient(error.as_ref()) {
+            return Err(error);
+        }
+        if started_by_update_supervisor() {
+            // A proven network or server outage is not a bad build: exit 75
+            // so the update supervisor does not count it toward rollback.
+            eprintln!(
+                "The bridge could not reach Inline and will restart: {}",
+                safe_diagnostic(&error.to_string())
+            );
+            return Err(crate::errors::ReportedExit(SERVICE_RETRY_EXIT).into());
+        }
+        // A supervisor from before exit 75 (self-update never replaces it)
+        // counts every failed exit toward rolling this build back, and so
+        // does nothing for a bridge run without one. Retry here instead.
+        let delay = service_ledger
+            .load()
+            .map(|record| record.retry_delay(unix_now()))
+            .unwrap_or_default()
+            .max(SERVICE_RETRY_IN_PROCESS_MIN);
+        eprintln!(
+            "The bridge could not reach Inline; retrying in {}: {}",
+            describe_delay(delay),
+            safe_diagnostic(&error.to_string())
+        );
+        let mut termination = Box::pin(wait_for_termination());
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = &mut termination => return Ok(()),
         }
     }
+}
+
+/// The shortest wait before an in-process retry, matching the ten seconds a
+/// supervisor or service manager waits before restarting a failed exit.
+const SERVICE_RETRY_IN_PROCESS_MIN: Duration = Duration::from_secs(10);
+
+/// Whether an update supervisor that understands exit 75 started this
+/// process: only those set their pid in the environment.
+fn started_by_update_supervisor() -> bool {
+    std::env::var(setup::SUPERVISOR_PID_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .is_some()
 }
 
 pub async fn supervise_service(
@@ -783,7 +817,14 @@ async fn run_owned_service(
         service_setup_required("account_invalid", "the bridge account is incomplete", error)
     })?;
     let runtime_config = account_runtime_config(&paths, &account);
-    service::install_runtime_logging(&paths)?;
+    // Once per process: the service retries this function in place after an
+    // outage when no update supervisor restarts it.
+    static RUNTIME_LOGGING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if !RUNTIME_LOGGING.load(std::sync::atomic::Ordering::SeqCst) {
+        service::install_runtime_logging(&paths)?;
+        RUNTIME_LOGGING.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     install_bridge_logger(trace);
     eprintln!(
         "Inline bridge service starting version={} os={} arch={}",
@@ -961,7 +1002,7 @@ async fn run_owned_service(
                         shared_manifest_write: Some(provider_manifest_write.clone()),
                         shared_provider_readiness: Some(provider_readiness.clone()),
                     },
-                )
+                ))
                 .await;
                 let error = match result {
                     Ok(()) => break Ok(()),

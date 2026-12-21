@@ -108,6 +108,14 @@ adapters older than the current pin park with a setup notice (the ACP wire
 protocol is still v1). Inline does not upgrade OpenCode or rewrite its
 configuration.
 
+Self-update replaces the bridge runtime, never its update supervisor
+(`bin/inline`); setup and `inline bridge refresh` do. A runtime started by a
+supervisor that sets `INLINE_BRIDGE_SUPERVISOR_PID` exits 75 after an Inline
+outage, which that supervisor restarts without counting toward rollback. Under
+an older supervisor, which counts every failed exit, the runtime retries in
+place instead. Release notes for a version that changes the supervisor should
+tell bridge users to run `inline bridge refresh` once.
+
 After an upgrade from v1, v2 tries to continue existing conversations in their
 native sessions and folders. Codex and Claude may replace an unavailable v1
 session with a fresh one. OpenCode and Amp preserve an unavailable saved
