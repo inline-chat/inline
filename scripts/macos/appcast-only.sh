@@ -128,6 +128,17 @@ require_env() {
   fi
 }
 
+# Downloads and Sparkle's sign_update need none of the keys loaded from scripts/.env, so they
+# run with only what a download needs. sign_update gets the key as a file.
+run_bare() {
+  local -a keep=()
+  local name
+  for name in PATH HOME TMPDIR LANG LC_ALL HTTPS_PROXY https_proxy HTTP_PROXY http_proxy NO_PROXY no_proxy; do
+    if [[ -n "${!name:-}" ]]; then keep+=("${name}=${!name}"); fi
+  done
+  env -i ${keep[@]+"${keep[@]}"} "$@"
+}
+
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
     echo "Missing required command: $1" >&2
@@ -238,7 +249,7 @@ APPCAST_URL="${BASE_URL}/mac/${CHANNEL}/appcast.xml"
 
 echo "• Verify remote DMG bytes"
 REMOTE_DMG_PATH="${TEMP_DIR}/remote-Inline.dmg"
-curl -fSL --retry 4 --retry-all-errors "${DMG_URL}" -o "${REMOTE_DMG_PATH}"
+run_bare curl -fSL --retry 4 --retry-all-errors "${DMG_URL}" -o "${REMOTE_DMG_PATH}"
 if ! cmp -s "${DMG_PATH}" "${REMOTE_DMG_PATH}"; then
   echo "Remote DMG does not match local artifact at ${DMG_URL}" >&2
   exit 1
@@ -255,8 +266,8 @@ COMMIT_LONG="${SOURCE_COMMIT}"
 DMG_LENGTH="${DMG_SIZE}"
 
 echo "${SPARKLE_PRIVATE_KEY}" > "${SIGNING_KEY_PATH}"
-bash "${ROOT_DIR}/scripts/macos/fetch-sparkle.sh" "${SPARKLE_VERSION}" "${SPARKLE_DIR}"
-"${SPARKLE_DIR}/bin/sign_update" -f "${SIGNING_KEY_PATH}" "${DMG_PATH}" > "${SIGN_UPDATE_PATH}"
+run_bare bash "${ROOT_DIR}/scripts/macos/fetch-sparkle.sh" "${SPARKLE_VERSION}" "${SPARKLE_DIR}"
+run_bare "${SPARKLE_DIR}/bin/sign_update" -f "${SIGNING_KEY_PATH}" "${DMG_PATH}" > "${SIGN_UPDATE_PATH}"
 rm -f "${SIGNING_KEY_PATH}"
 UPDATE_SIGNATURE=$(bun run "${ROOT_DIR}/scripts/macos/sparkle-keys.ts" verify-update \
   --app-path "${APP_PATH}" \
@@ -264,7 +275,7 @@ UPDATE_SIGNATURE=$(bun run "${ROOT_DIR}/scripts/macos/sparkle-keys.ts" verify-up
   --sign-update "${SIGN_UPDATE_PATH}")
 
 set +e
-HTTP_STATUS=$(curl -sS -L -D "${APPCAST_HEADERS_PATH}" -o "${APPCAST_PATH}" -w "%{http_code}" "${APPCAST_URL}")
+HTTP_STATUS=$(run_bare curl -sS -L -D "${APPCAST_HEADERS_PATH}" -o "${APPCAST_PATH}" -w "%{http_code}" "${APPCAST_URL}")
 CURL_STATUS=$?
 set -e
 APPCAST_EXPECTED_ETAG=""
