@@ -214,7 +214,7 @@ describe("release integrity helpers", () => {
       const download = join(dir, "remote-Inline.dmg");
       const appKey = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
       expect(assertRemoteDmgKeyInUse(url, "4766", download, {}).sparklePublicKey).toBe(appKey);
-      expect(() => assertRemoteDmgKeyInUse(url, "4766", download, { [appKey]: "2026-12-20" })).toThrow("Build 4766 would become the newest item");
+      expect(() => assertRemoteDmgKeyInUse(url, "4766", download, { [appKey]: "2026-12-20" })).toThrow("Build 4766 would be the newest item");
       expect(() => assertRemoteDmgKeyInUse(url, "4767", download, {})).toThrow("holds build 4766, not build 4767");
       expect(() => assertRemoteDmgKeyInUse(`file://${dir}/missing.dmg`, "4766", download, {})).toThrow("DMG not reachable");
       expect(existsSync(download)).toBe(false);
@@ -244,12 +244,11 @@ describe("release integrity helpers", () => {
     for (const tool of ["create-dmg --version", "xcodebuild \\", "bun run"]) expect(build.indexOf(tool), tool).toBeGreaterThan(drop);
   });
 
-  test("rollback and drop-build check the DMG they leave newest", () => {
+  test("rollback checks the DMG it makes newest; drop-build never changes the newest", () => {
     const rollback = releaseAppSource.slice(releaseAppSource.indexOf('id: "verify-rollback-dmg"'), releaseAppSource.indexOf('id: "validate-appcast"', releaseAppSource.indexOf('id: "verify-rollback-dmg"')));
     expect(rollback).toContain("assertRemoteDmgKeyInUse(ctx.dmgUrl, ctx.rollbackSelectedBuild,");
-    const prune = releaseAppSource.slice(releaseAppSource.indexOf('id: "prepare-prune"'), releaseAppSource.indexOf('id: "validate-appcast"', releaseAppSource.indexOf('id: "prepare-prune"')));
-    expect(prune).toContain('id: "verify-prune-dmg"');
-    expect(prune).toContain("assertRemoteDmgKeyInUse(ctx.pruneLatestUrl, ctx.pruneLatestBuild,");
+    expect(releaseAppSource).not.toContain('id: "verify-prune-dmg"');
+    expect(readFileSync(resolve(import.meta.dir, "prune_appcast.py"), "utf8")).toContain("Refusing to drop the latest appcast item");
   });
 
   test("source cleanliness ignores unrelated work and catches every macOS release input", () => {

@@ -169,6 +169,7 @@ function usage(): string {
     "  - This script intentionally does not auto-load scripts/.env. Export env vars in your shell.",
     "  - Skipped steps stay visible in the append-only summary.",
     "  - --rollback only republishes appcast.xml; it does not rebuild or downgrade already-installed builds.",
+    "  - --rollback refuses a target build that embeds a retired update key, with no override: ship a fixed build instead.",
     "  - Existing appcast fetch/parse failures stop the release unless --create-new-appcast sees an actual 404.",
   ].join("\n");
 }
@@ -629,9 +630,9 @@ export async function firstVacantMacBuild(
 }
 
 /**
- * Downloads the DMG a rollback or drop-build would leave newest on a feed and refuses
- * it when it is not the expected build or embeds a retired update key: fresh downloads
- * and every install that still trusts that key would get it.
+ * Downloads the DMG a rollback would make newest on a feed and refuses it when it is not
+ * the expected build or embeds a retired update key: fresh downloads and every install that
+ * still trusts that key would get it. Drop-build needs no check: it never removes the newest.
  */
 export function assertRemoteDmgKeyInUse(url: string, build: string, path: string, retired = retiredSparkleKeys()): BuiltAppMetadata {
   const download = spawnSync({ cmd: ["curl", "-fsSL", "--retry", "4", "--retry-all-errors", url, "-o", path], stdout: "pipe", stderr: "pipe" });
@@ -646,7 +647,7 @@ export function assertRemoteDmgKeyInUse(url: string, build: string, path: string
     try {
       assertSparkleKeyInUse(metadata.sparklePublicKey, retired);
     } catch (error) {
-      throw new Error(`Build ${build} would become the newest item, and ${error instanceof Error ? error.message : String(error)} Ship a build signed with the current key instead.`);
+      throw new Error(`Build ${build} would be the newest item, and ${error instanceof Error ? error.message : String(error)} Ship a build signed with the current key instead.`);
     }
     return metadata;
   } finally {
@@ -1839,23 +1840,6 @@ async function main() {
       },
     });
 
-    tasks.push({
-      id: "verify-prune-dmg",
-      title: "Verify the DMG left newest and its update key",
-      enabled: true,
-      dryRun: (ctx, ui) => {
-        ui.info("Would run:");
-        ui.info("  curl -fsSL <latest-remaining-dmg-url> -o <temp>/remote-Inline.dmg");
-        ui.info("  Refuse it unless it is the latest remaining build and its SUPublicEDKey is not retired.");
-      },
-      run: async (ctx, ui) => {
-        if (!ctx.pruneLatestBuild || !ctx.pruneLatestUrl) {
-          throw new Error("Pruned appcast metadata missing. prepare-prune must run first.");
-        }
-        assertRemoteDmgKeyInUse(ctx.pruneLatestUrl, ctx.pruneLatestBuild, resolve(ctx.tempDir, "remote-Inline.dmg"));
-        ui.detail("Verified DMG", `${ctx.pruneLatestUrl} (build ${ctx.pruneLatestBuild}, current update key)`);
-      },
-    });
 
     tasks.push({
       id: "validate-appcast",
