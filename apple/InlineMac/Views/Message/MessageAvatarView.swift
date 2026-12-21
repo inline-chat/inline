@@ -304,7 +304,8 @@ final class MessageAcknowledgementView: NSView {
     let nextActors = message.acknowledgementActors
     let nextAvatarActors = nextActors.count <= 3 ? nextActors.filter { $0.userInfo != nil } : []
     let isVisible = !nextActors.isEmpty
-    let shouldAnimate = animated && window != nil
+    // Another message replaces this one in place: whatever was playing, even a removal, ends at once.
+    let shouldAnimate = animated && window != nil && !showsOtherMessage
     let shouldAnimateRemoval = shouldAnimate && wasVisible && !isVisible
     // An unchanged pill keeps what is playing: the server confirms an Ack while its pill still pops.
     if isAnimatingRemoval || wasVisible != isVisible || showsOtherMessage { stopMotion() }
