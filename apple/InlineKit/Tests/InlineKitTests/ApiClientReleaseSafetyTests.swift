@@ -13,7 +13,10 @@ struct ApiClientReleaseSafetyTests {
   func macOSSessionMetadataUsesComputerName() throws {
     #if os(macOS)
       let sessionInfo = try #require(SessionInfo.get())
-      #expect(sessionInfo.deviceName == SCDynamicStoreCopyComputerName(nil, nil) as String?)
+      let name = try #require(sessionInfo.deviceName)
+      #expect(!name.isEmpty)
+      #expect(!name.hasSuffix(".local"))
+      #expect(name == SCDynamicStoreCopyComputerName(nil, nil) as String?)
     #endif
   }
 

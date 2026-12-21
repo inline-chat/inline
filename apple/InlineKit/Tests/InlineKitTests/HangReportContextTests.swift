@@ -50,6 +50,18 @@ struct HangReportContextTests {
     #expect(Set(unknown.keys) == ["duration_ms", "elapsed_ms"])
   }
 
+  @Test("a hang report gets every tag")
+  func hangEvent() {
+    let event = Event(level: .error)
+    let exception = Exception(value: "App hanging for at least 2000 ms.", type: "App Hanging")
+    exception.mechanism = Mechanism(type: "AppHang")
+    event.exceptions = [exception]
+
+    HangReportContext().annotate(event, detectionDelay: 2)
+
+    #expect(Set((event.tags ?? [:]).keys) == ["hang.visible", "hang.app_active", "hang.throttled"])
+  }
+
   @Test("only hang reports are tagged")
   func otherEvents() {
     let event = Event(level: .error)

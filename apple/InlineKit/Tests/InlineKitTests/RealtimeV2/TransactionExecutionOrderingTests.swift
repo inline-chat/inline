@@ -313,6 +313,25 @@ struct TransactionExecutionOrderingTests {
     #expect(await persistence.contains(mutation.id, owner: owner))
   }
 
+  @Test("a saved push registration comes back from disk as work that is never saved")
+  func pushRegistrationDecodesAsTransient() throws {
+    let registration = UpdatePushNotificationDetailsTransaction(applePushToken: "previous-phone")
+    let data = try JSONEncoder().encode(registration)
+    // Saved with its kind, an old record would decode as saved work and be sent again.
+    let keys = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys
+    #expect(Set(keys) == ["context"])
+
+    let decoded = try TransactionTypeRegistry.decodeTransaction(
+      type: TransactionTypeRegistry.typeString(for: registration),
+      data: data
+    )
+    guard case let .mutation(config) = decoded.type else {
+      Issue.record("A push registration decoded as something other than a mutation")
+      return
+    }
+    #expect(config.transient)
+  }
+
   @Test("chat mutations share only their conversation lane")
   func chatMutationKeysMatchWithinOneChat() {
     let first = SendMessageTransaction(
