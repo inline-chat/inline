@@ -7,12 +7,22 @@ final class WebMFile {
   let info: CWebMInfo
   private let file: OpaquePointer
 
+  /// Opus packets are at most 61 KB.
+  static let audioPacketLimit = 1 << 20
+
+  /// The largest compressed picture taken for one of `pixels`: a little over the picture itself,
+  /// uncompressed. Each reader holds its largest packet, and the share extension has little memory.
+  static func videoPacketLimit(pixels: Int) -> Int {
+    min(16 << 20, max(1 << 20, 4 * pixels))
+  }
+
   /// With `measure`, reads every block's time first, for `info.end_ns`, and refuses a file the
-  /// conversion would fail on later. Readers that only follow a track can skip it.
-  init(_ url: URL, measure: Bool) throws {
+  /// conversion would fail on later. Readers that only follow a track can skip it. A packet over
+  /// `maxPacketBytes` is damage.
+  init(_ url: URL, measure: Bool, maxPacketBytes: Int) throws {
     var info = CWebMInfo()
     guard let file = url.withUnsafeFileSystemRepresentation({ path in
-      path.flatMap { cwebm_open($0, measure, &info) }
+      path.flatMap { cwebm_open($0, measure, maxPacketBytes, &info) }
     }) else {
       throw WebMVideoConversionError.unreadable
     }
