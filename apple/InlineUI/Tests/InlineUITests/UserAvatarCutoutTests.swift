@@ -70,12 +70,26 @@ struct UserAvatarCutoutTests {
   @Test("nothing stands in for a transparent photo while it loads")
   func loading() throws {
     for (transparent, expected) in [(true, 0), (false, 1), (nil, 1)] as [(Bool?, Int)] {
-      var user = User(id: 42, email: nil, firstName: "Jared")
-      user.profileCdnUrl = FileManager.default.temporaryDirectory.appending(path: "missing.png").absoluteString
-      user.profilePhotoTransparent = transparent
-      for render in [renderView(UserInfo(user: user)), renderLayer(UserInfo(user: user))] {
+      let user = missingPhoto(transparent: transparent)
+      for render in [renderView(user), renderLayer(user)] {
+        // Read in the same main-actor turn the view was placed in. Kingfisher reports a load on the
+        // main queue, so this is still loading even though the file is missing.
         let bitmap = try Bitmap(render.view)
         #expect((bitmap.alpha(x: 32, y: 32) > 0.3 ? 1 : 0) == expected)
+      }
+    }
+  }
+
+  @Test("a photo that fails to load shows what an opaque one does, transparent or not")
+  func failure() async throws {
+    for transparent in [true, false, nil] as [Bool?] {
+      let user = missingPhoto(transparent: transparent)
+      for render in [renderView(user), renderLayer(user)] {
+        // Kingfisher retries once, a second later, before it gives up.
+        let bitmap = try await render.waiting(for: .seconds(5)) { $0.alpha(x: 32, y: 32) > 0.9 }
+        let label = "\(type(of: render.view)), transparent: \(String(describing: transparent))"
+        #expect(bitmap.alpha(x: 32, y: 32) > 0.9, "\(label)")
+        #expect(bitmap.alpha(x: 3, y: 62) < 0.05, "\(label)")
       }
     }
   }
@@ -88,13 +102,19 @@ struct UserAvatarCutoutTests {
 
     /// The photos are yellow in the middle; initials, placeholders and gradients are not.
     func waitingForPhoto() async throws -> Bitmap {
-      let deadline = ContinuousClock.now + .seconds(20)
+      let bitmap = try await waiting(for: .seconds(20)) { $0.isPhotoYellow(x: 32, y: 40) }
+      if !bitmap.isPhotoYellow(x: 32, y: 40) { Issue.record("The photo never showed") }
+      return bitmap
+    }
+
+    /// The first rendering that passes `check`, or the last one when none does in time.
+    func waiting(for duration: Duration, until check: (Bitmap) -> Bool) async throws -> Bitmap {
+      let deadline = ContinuousClock.now + duration
       while ContinuousClock.now < deadline {
         let bitmap = try Bitmap(view)
-        if bitmap.isPhotoYellow(x: 32, y: 40) { return bitmap }
+        if check(bitmap) { return bitmap }
         try await Task.sleep(for: .milliseconds(20))
       }
-      Issue.record("The photo never showed")
       return try Bitmap(view)
     }
   }
@@ -187,6 +207,15 @@ struct UserAvatarCutoutTests {
     let bounds = CGRect(x: 0, y: 0, width: 256, height: 256)
     context.addPath(CGPath(roundedRect: bounds, cornerWidth: 56, cornerHeight: 56, transform: nil))
     context.fillPath()
+  }
+
+  /// A user whose photo file is missing, so it never loads.
+  private func missingPhoto(transparent: Bool?) -> UserInfo {
+    var user = User(id: 42, email: nil, firstName: "Jared")
+    user.profileCdnUrl = FileManager.default.temporaryDirectory
+      .appending(path: "missing-\(UUID().uuidString).png").absoluteString
+    user.profilePhotoTransparent = transparent
+    return UserInfo(user: user)
   }
 
   private func user(photo draw: (CGContext) -> Void, transparent: Bool? = nil) throws -> UserInfo {
