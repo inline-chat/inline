@@ -17,6 +17,8 @@ enum ScrollToMessageReason: String, Sendable, Codable {
   case search
   /// Jumping to an unseen mention or reply from the @ button.
   case mention
+  /// Jumping to an unseen reaction from the heart button.
+  case reaction
   case unknown
 }
 

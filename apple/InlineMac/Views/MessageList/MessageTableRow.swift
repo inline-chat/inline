@@ -561,6 +561,12 @@ class MessageTableCell: NSView {
     }
   }
 
+  /// Marks the reaction the reader jumped to from the heart button.
+  func sparkNewestReaction() {
+    (messageView as? MessageViewAppKit)?.sparkNewestReaction()
+    (messageView as? MinimalMessageViewAppKit)?.sparkNewestReaction()
+  }
+
   // MARK: - Reply thread source
 
   private var replyThreadSourceLayer: CALayer?
