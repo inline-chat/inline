@@ -1977,12 +1977,15 @@ class MessageSizeCalculator {
       attributedString = processed
     }
 
-    let parentAvailableWidth = getAvailableWidth(tableWidth: width, style: .minimal)
-    // Outgoing text wraps short of the trailing edge, where the send status ticks: the clock never covers
-    // a line, and nothing reflows when it shows or goes.
-    let textAvailableWidth = max(1, isOutgoing
-      ? min(parentAvailableWidth, uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve)
-      : parentAvailableWidth)
+    // Every outgoing block (text, photos, albums, files) stops short of the trailing edge, where the send
+    // status ticks: the clock never covers content, and nothing reflows when it shows or goes.
+    let parentAvailableWidth = isOutgoing
+      ? max(1, min(
+        getAvailableWidth(tableWidth: width, style: .minimal),
+        uncappedAvailableWidth(tableWidth: width, style: .minimal) - Self.minimalSendStatusReserve
+      ))
+      : getAvailableWidth(tableWidth: width, style: .minimal)
+    let textAvailableWidth = max(1, parentAvailableWidth)
     var documentWidth: CGFloat?
     var attachmentsWidth: CGFloat?
 
