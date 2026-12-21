@@ -2,6 +2,9 @@
 //
 // - The lock is the directory `heavy.lock`; its owner.json names the process holding it.
 //   It is free again once that process is gone.
+// - A process is named by its pid and the time it started. The pid alone is not enough: after
+//   a waiter is killed, another program can get its pid, and a ticket that only names the pid
+//   would hold up the line for as long as that program runs.
 // - Waiters line up as ticket files in `queue/`, named by the time they joined. Only the
 //   oldest ticket whose process is alive may take the lock, so a waiter that polls more
 //   often can't pass one that came first. Tickets of dead processes are deleted.
@@ -19,6 +22,8 @@ export interface Owner {
   /** The command a `--lock` run holds the lock for. */
   command?: string
   startedAt?: string
+  /** When the process `pid` started, as `ps` prints it. Recorded when it joins or locks. */
+  procStart?: string
 }
 
 export type Attempt = { acquired: true } | { acquired: false; ahead: number; holder?: Owner }
@@ -37,11 +42,27 @@ export function isAlive(pid: number) {
   }
 }
 
-export function heavyLock(state: string, alive: (pid: number) => boolean = isAlive) {
+/** When each running process started, by pid. All of them in one look: asking `ps` for a list of pids fails as a whole on one bad pid. */
+export function processStarts() {
+  const starts = new Map<number, string>()
+  const out = Bun.spawnSync(["ps", "-axo", "pid=,lstart="], { env: { ...process.env, LC_ALL: "C" } }).stdout.toString()
+  for (const line of out.split("\n")) {
+    const match = line.trim().match(/^(\d+)\s+(.+)$/)
+    if (match) starts.set(Number(match[1]), match[2].trim())
+  }
+  return starts
+}
+
+export function heavyLock(state: string, alive: (pid: number) => boolean = isAlive, starts: () => Map<number, string> = processStarts) {
   const lockDir = path.join(state, "heavy.lock")
   const ownerFile = path.join(lockDir, "owner.json")
   const queueDir = path.join(state, "queue")
   const ticketPid = (name: string) => Number(name.slice(name.indexOf("-") + 1, -".json".length))
+  /** Adds when the owner's process started, so it can be told from a later one with its pid. */
+  const stamped = (owner: Owner): Owner => ({ ...owner, procStart: owner.procStart ?? starts().get(owner.pid) })
+  /** Whether the process that wrote `owner` still runs. Without a recorded start, the pid decides. */
+  const running = (owner: Owner, started = starts()) =>
+    alive(owner.pid) && (!owner.procStart || started.get(owner.pid) === owner.procStart)
 
   /** The live holder of the lock; undefined when it is free or its holder died. */
   function holder(): Owner | undefined {
@@ -50,7 +71,7 @@ export function heavyLock(state: string, alive: (pid: number) => boolean = isAli
     try {
       owner = JSON.parse(readFileSync(ownerFile, "utf8"))
     } catch {}
-    if (owner) return alive(owner.pid) ? owner : undefined
+    if (owner) return running(owner) ? owner : undefined
     try {
       // Between its mkdir and its owner.json a new holder has no name yet.
       return Date.now() - statSync(lockDir).mtimeMs < ownerlessGraceMs ? { pid: 0 } : undefined
@@ -70,7 +91,7 @@ export function heavyLock(state: string, alive: (pid: number) => boolean = isAli
       rmSync(lockDir, { recursive: true, force: true })
       return tryLock(owner)
     }
-    writeFileSync(ownerFile, JSON.stringify({ ...owner, startedAt: new Date().toISOString() }))
+    writeFileSync(ownerFile, JSON.stringify({ ...stamped(owner), startedAt: new Date().toISOString() }))
     return undefined
   }
 
@@ -84,12 +105,18 @@ export function heavyLock(state: string, alive: (pid: number) => boolean = isAli
     rmSync(lockDir, { recursive: true, force: true })
   }
 
-  /** Live tickets, oldest first; deletes the tickets of dead processes. */
+  /** Live tickets, oldest first; deletes the tickets of processes that are gone. */
   function line() {
     if (!existsSync(queueDir)) return []
+    const names = readdirSync(queueDir).filter((name) => name.endsWith(".json")).sort()
+    const started = starts()
     const live: string[] = []
-    for (const name of readdirSync(queueDir).filter((name) => name.endsWith(".json")).sort()) {
-      if (alive(ticketPid(name))) live.push(name)
+    for (const name of names) {
+      let ticket: Owner = { pid: ticketPid(name) }
+      try {
+        ticket = { ...JSON.parse(readFileSync(path.join(queueDir, name), "utf8")), pid: ticketPid(name) }
+      } catch {}
+      if (running(ticket, started)) live.push(name)
       else rmSync(path.join(queueDir, name), { force: true })
     }
     return live
@@ -99,7 +126,7 @@ export function heavyLock(state: string, alive: (pid: number) => boolean = isAli
   function join(owner: Owner) {
     mkdirSync(queueDir, { recursive: true })
     const ticket = `${String(Date.now()).padStart(15, "0")}-${owner.pid}.json`
-    writeFileSync(path.join(queueDir, ticket), JSON.stringify({ ...owner, joinedAt: new Date().toISOString() }))
+    writeFileSync(path.join(queueDir, ticket), JSON.stringify({ ...stamped(owner), joinedAt: new Date().toISOString() }))
     return ticket
   }
 
@@ -111,7 +138,7 @@ export function heavyLock(state: string, alive: (pid: number) => boolean = isAli
     // Someone deleted it: put it back under the same name, so it keeps its place.
     if (!existsSync(file)) {
       mkdirSync(queueDir, { recursive: true })
-      writeFileSync(file, JSON.stringify(owner))
+      writeFileSync(file, JSON.stringify(stamped(owner)))
     }
     const ahead = line().indexOf(ticket)
     if (ahead > 0) return { acquired: false, ahead, holder: holder() }

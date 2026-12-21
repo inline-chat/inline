@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describeWait, heavyLock, isAlive, ownerlessGraceMs } from "./lock"
@@ -140,6 +140,44 @@ describe("bun run check heavy lock", () => {
     expect(lock.attempt(ta, { pid: a.pid })).toMatchObject({ acquired: false, ahead: 0 })
     expect(lock.attempt(tb, { pid: b.pid })).toMatchObject({ acquired: false, ahead: 1 })
     expect(lock.line()).toEqual([ta, tb])
+  })
+
+  it("drops a ticket and a lock whose pid now belongs to another process", async () => {
+    const lock = heavyLock(tempDir())
+    const [reused, next] = [waiter(), waiter()]
+    // A waiter and a holder were killed and their pid went to a process that started at
+    // another time: here the same live process, with the recorded start changed.
+    const rewrite = (file: string) => {
+      const owner = JSON.parse(readFileSync(file, "utf8"))
+      expect(owner.procStart).toBeString()
+      writeFileSync(file, JSON.stringify({ ...owner, procStart: "Thu Jan  1 00:00:00 1970" }))
+    }
+    const stale = lock.join({ pid: reused.pid })
+    await Bun.sleep(2)
+    const ticket = lock.join({ pid: next.pid })
+    expect(lock.line()).toEqual([stale, ticket])
+    rewrite(path.join(lock.queueDir, stale))
+    expect(lock.line()).toEqual([ticket])
+
+    expect(lock.tryLock({ pid: reused.pid })).toBeUndefined()
+    expect(lock.holder()).toMatchObject({ pid: reused.pid })
+    rewrite(path.join(lock.lockDir, "owner.json"))
+    expect(lock.holder()).toBeUndefined()
+    expect(lock.attempt(ticket, { pid: next.pid })).toEqual({ acquired: true })
+  })
+
+  it("keeps a ticket and a lock written without a start time while their pid runs", async () => {
+    const lock = heavyLock(tempDir())
+    const [old, holder] = [waiter(), waiter()]
+    mkdirSync(lock.queueDir, { recursive: true })
+    const ticket = `${String(Date.now()).padStart(15, "0")}-${old.pid}.json`
+    writeFileSync(path.join(lock.queueDir, ticket), JSON.stringify({ pid: old.pid }))
+    expect(lock.line()).toEqual([ticket])
+    mkdirSync(lock.lockDir)
+    writeFileSync(path.join(lock.lockDir, "owner.json"), JSON.stringify({ pid: holder.pid }))
+    expect(lock.holder()).toEqual({ pid: holder.pid })
+    await die(old)
+    expect(lock.line()).toEqual([])
   })
 
   it("says where a waiter stands and what holds the lock", () => {
