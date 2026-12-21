@@ -1195,6 +1195,10 @@ struct InlineMenuPickerLabel: View {
 }
 
 private final class ChatInfoAvatarQuickLookPresenter: NSObject, ObservableObject {
+  /// The panel keeps its data source unretained, so the presenter that filled it lives on after its chat info closes,
+  /// until another avatar takes its place.
+  @MainActor private static var filledPanel: ChatInfoAvatarQuickLookPresenter?
+
   private var item: ChatInfoAvatarPreviewItem?
   private var tempURL: URL?
   private var isLoading = false
@@ -1238,6 +1242,7 @@ private final class ChatInfoAvatarQuickLookPresenter: NSObject, ObservableObject
       return
     }
 
+    Self.filledPanel = self
     panel.dataSource = self
     panel.delegate = self
     panel.reloadData()
