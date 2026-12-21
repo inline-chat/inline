@@ -293,7 +293,8 @@ const fullVoiceRelations = {
   },
 } as const
 
-const messageAttachmentRelations = {
+/** Everything a client is shown of an attachment. */
+export const messageAttachmentRelations = {
   externalTask: true,
   linkEmbed: {
     with: {
