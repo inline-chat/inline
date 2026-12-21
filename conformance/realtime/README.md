@@ -7,6 +7,8 @@ any language conforms when replaying every script gives the same outputs.
 
 - Files named for a behavior come from `crates/core/tests/client.rs`. After a
   deliberate change: `UPDATE_TRACES=1 cargo test -p inline-core --test client`.
+- `random-*` files come from `crates/core/tests/random.rs`: random inputs, sensible
+  and not, for what the others do not reach. That test can record thousands more.
 - `lab-*` files come from the network lab: short runs full of faults. After a
   deliberate change: `scripts/realtime-conformance.sh`.
 
