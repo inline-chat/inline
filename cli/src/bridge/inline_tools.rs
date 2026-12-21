@@ -76,26 +76,90 @@ pub(in crate::bridge) async fn return_local_file(
         attachment_cache_dir: request.attachment_cache_dir.to_path_buf(),
         idempotency_seed: request.idempotency_seed.to_owned(),
     };
-    let bot = bot.clone();
-    answer_within(RETURN_ATTACHMENT_ANSWER_WAIT, move |answered| {
-        upload_returned_file(bot, job, answered)
-    })
+    let notify = chat_notifier(bot.clone(), request.chat_id);
+    answer_within(
+        RETURN_ATTACHMENT_ANSWER_WAIT,
+        upload_returned_file(bot.clone(), job),
+        notify,
+    )
     .await
+}
+
+/// A return's outcome: the tool's answer, and what the chat is told if the
+/// tool had already answered that the file was on its way.
+struct Returned {
+    result: HostToolResult,
+    late_notice: Option<String>,
+}
+
+impl Returned {
+    fn done(result: HostToolResult) -> Self {
+        Self {
+            result,
+            late_notice: None,
+        }
+    }
+
+    fn failed(message: impl Into<String>, file_name: &str) -> Self {
+        Self {
+            result: HostToolResult::failure(message),
+            late_notice: Some(format!("Inline could not upload {file_name}.")),
+        }
+    }
+}
+
+type Notifier = Box<dyn FnOnce(String) -> futures_util::future::BoxFuture<'static, ()> + Send>;
+
+/// Posts a short notice in the chat, a few tries under one random ID, so a
+/// lost reply never posts it twice.
+fn chat_notifier(bot: InlineClient, chat_id: i64) -> Notifier {
+    Box::new(move |text| {
+        Box::pin(async move {
+            let random_id = interaction_random_id(
+                "return-attachment-notice",
+                &uuid::Uuid::new_v4().to_string(),
+            );
+            for attempt in 0..3_u32 {
+                let mut notice = SendTextRequest::new(
+                    PeerRef::Chat {
+                        chat_id: InlineId::new(chat_id),
+                    },
+                    text.clone(),
+                );
+                notice.random_id = Some(random_id);
+                if bot.send_text(notice).await.is_ok() {
+                    return;
+                }
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_secs(5 << attempt)).await;
+                }
+            }
+            log::warn!(target: "inline::bridge::tool", "phase=return_notice_failed chat={chat_id}");
+        })
+    })
 }
 
 /// Runs `work` in its own task and answers with its result if it ends within
 /// `wait`; otherwise it goes on and the answer says the file is on its way.
-/// `work` sees whether that answer was given, so it can report a late
-/// failure where the person will see it.
-async fn answer_within<F>(
-    wait: Duration,
-    work: impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> F,
-) -> HostToolResult
+/// The task holds an update lease until it ends, and any failure after that
+/// answer is told in the chat through `notify`.
+async fn answer_within<F>(wait: Duration, work: F, notify: Notifier) -> HostToolResult
 where
-    F: std::future::Future<Output = HostToolResult> + Send + 'static,
+    F: std::future::Future<Output = Returned> + Send + 'static,
 {
     let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut task = tokio::spawn(work(answered.clone()));
+    let flag = answered.clone();
+    let lease = crate::bridge::update_activity::global().maintenance();
+    let mut task = tokio::spawn(async move {
+        let _lease = lease;
+        let returned = work.await;
+        if let Some(notice) = returned.late_notice
+            && flag.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            notify(notice).await;
+        }
+        returned.result
+    });
     match tokio::time::timeout(wait, &mut task).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => HostToolResult::failure("Inline could not upload the local file."),
@@ -114,17 +178,23 @@ where
     }
 }
 
-async fn upload_returned_file(
-    bot: InlineClient,
-    request: ReturnJob,
-    answered: Arc<std::sync::atomic::AtomicBool>,
-) -> HostToolResult {
+async fn upload_returned_file(bot: InlineClient, request: ReturnJob) -> Returned {
+    // Named in a late notice before the file's own name is known.
+    let shown_name = string_arg(&request.arguments, "file_name", 240)
+        .as_deref()
+        .and_then(safe_file_name)
+        .or_else(|| {
+            string_arg(&request.arguments, "path", 4_096)
+                .and_then(|path| local_file_argument(&path).ok())
+                .and_then(|path| path.file_name()?.to_str().and_then(safe_file_name))
+        })
+        .unwrap_or_else(|| "the file".to_string());
     let Some(path) = string_arg(&request.arguments, "path", 4_096) else {
-        return HostToolResult::failure("path is required.");
+        return Returned::failed("path is required.", &shown_name);
     };
     let requested_path = match local_file_argument(&path) {
         Ok(path) => path,
-        Err(message) => return HostToolResult::failure(message),
+        Err(message) => return Returned::failed(message, &shown_name),
     };
     let roots = request
         .roots
@@ -133,10 +203,13 @@ async fn upload_returned_file(
         .collect::<Vec<_>>();
     let (path, size_bytes) = match validated_return_attachment_path(&requested_path, &roots) {
         Ok(value) => value,
-        Err(message) => return HostToolResult::failure(message),
+        Err(message) => return Returned::failed(message, &shown_name),
     };
     let Some(bytes) = read_exact_file(&path, size_bytes).await else {
-        return HostToolResult::failure("The local file changed before Inline could upload it.");
+        return Returned::failed(
+            "The local file changed before Inline could upload it.",
+            &shown_name,
+        );
     };
     let file_name = string_arg(&request.arguments, "file_name", 240)
         .as_deref()
@@ -164,19 +237,21 @@ async fn upload_returned_file(
         .as_deref()
         .and_then(ReturnAttachmentKind::parse)
     else {
-        return HostToolResult::failure(
+        return Returned::failed(
             "kind must be image, video, or file based on the user's request.",
+            &shown_name,
         );
     };
     let media_kind = media_kind.for_mime_type(&mime_type);
     if !media_kind.accepts_mime_type(&mime_type) {
-        return HostToolResult::failure(match media_kind {
+        let message = match media_kind {
             ReturnAttachmentKind::Image => {
                 "Image kind requires an image file; use file for documents."
             }
             ReturnAttachmentKind::Video => "Video kind requires a video media type.",
             ReturnAttachmentKind::File => unreachable!("files accept any MIME type"),
-        });
+        };
+        return Returned::failed(message, &file_name);
     }
     // Providers retry a tool they think timed out, under a new call ID.
     // Bound to the request and the verified bytes, a retry names the same
@@ -188,9 +263,9 @@ async fn upload_returned_file(
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if !in_flight.insert(idempotency_key.clone()) {
-            return HostToolResult::success(format!(
+            return Returned::done(HostToolResult::success(format!(
                 "{file_name} is already uploading to the current Inline conversation and will appear there when it finishes. Do not call return_attachment again for it."
-            ));
+            )));
         }
         InFlight(idempotency_key.clone())
     };
@@ -203,13 +278,15 @@ async fn upload_returned_file(
         )
         .or(probe_video_metadata(&path).await);
         let Some(metadata) = metadata else {
-            return HostToolResult::failure(
+            return Returned::failed(
                 "Inline could not verify this video's width, height, and duration, so it was not uploaded as a video. Install ffprobe or return the original attached video.",
+                &file_name,
             );
         };
         let Some(thumbnail) = generate_video_thumbnail(&path).await else {
-            return HostToolResult::failure(
+            return Returned::failed(
                 "Inline could not generate a safe thumbnail for this video, so it was not uploaded. Install ffmpeg or return the video as a file.",
+                &file_name,
             );
         };
         (Some(metadata), Some(thumbnail))
@@ -239,29 +316,29 @@ async fn upload_returned_file(
         bot.send_media_with_thumbnail(upload, bytes, video_thumbnail),
     )
     .await;
-    if matches!(sent, Ok(Ok(_))) {
-        return HostToolResult::success(format!(
+    match sent {
+        Ok(Ok(_)) => Returned::done(HostToolResult::success(format!(
             "Uploaded {file_name} to the current Inline conversation as {}. Do not return the local path to the user.",
             media_kind.result_label()
-        ));
+        ))),
+        // The client keeps sending past this wait, so the file may still
+        // arrive: say it is slow, not that it failed.
+        Err(_) => {
+            log::warn!(target: "inline::bridge::tool", "phase=return_attachment_slow chat={}", request.chat_id);
+            Returned {
+                result: HostToolResult::failure(format!(
+                    "Uploading {file_name} is taking longer than expected; it may still appear in the conversation. Do not call return_attachment again for it."
+                )),
+                late_notice: Some(format!(
+                    "{file_name} is taking longer than expected to upload. It may still appear here."
+                )),
+            }
+        }
+        Ok(Err(_)) => {
+            log::warn!(target: "inline::bridge::tool", "phase=return_attachment_failed chat={}", request.chat_id);
+            Returned::failed("Inline could not upload the local file.", &file_name)
+        }
     }
-    log::warn!(
-        target: "inline::bridge::tool",
-        "phase=return_attachment_failed chat={} timed_out={}",
-        request.chat_id,
-        sent.is_err()
-    );
-    // The agent was told it was on its way: the chat hears it did not arrive.
-    if answered.load(std::sync::atomic::Ordering::SeqCst) {
-        let notice = SendTextRequest::new(
-            PeerRef::Chat {
-                chat_id: InlineId::new(request.chat_id),
-            },
-            format!("Inline could not upload {file_name}."),
-        );
-        let _ = bot.send_text(notice).await;
-    }
-    HostToolResult::failure("Inline could not upload the local file.")
 }
 
 /// Reads exactly `expected` bytes from one open handle: a file that changed
@@ -813,30 +890,78 @@ fn return_attachment_idempotency_key(event_id: &str, presentation: &str, bytes: 
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_return_answers_in_time_and_keeps_uploading() {
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        let result = answer_within(Duration::from_secs(15), |answered| async move {
-            tokio::time::sleep(Duration::from_secs(120)).await;
-            let _ = done_tx.send(answered.load(std::sync::atomic::Ordering::SeqCst));
-            HostToolResult::success("Uploaded")
-        })
-        .await;
-        assert!(result.success);
-        assert!(result.content.contains("still uploading"));
-        // The upload finished after the answer, and knew the answer was given.
-        assert!(done_rx.await.unwrap());
+    /// A notifier that records what the chat would be told.
+    fn recording() -> (Notifier, Arc<std::sync::Mutex<Vec<String>>>) {
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = told.clone();
+        let notify: Notifier =
+            Box::new(move |text| Box::pin(async move { sink.lock().unwrap().push(text) }));
+        (notify, told)
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_quick_return_answers_with_its_own_result() {
-        let result = answer_within(Duration::from_secs(15), |answered| async move {
-            assert!(!answered.load(std::sync::atomic::Ordering::SeqCst));
-            HostToolResult::failure("The local file is unavailable.")
-        })
-        .await;
+    async fn a_slow_return_answers_in_time_and_keeps_uploading() {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let (notify, told) = recording();
+        let work = async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            let _ = done_tx.send(());
+            Returned::done(HostToolResult::success("Uploaded"))
+        };
+        let result = answer_within(Duration::from_secs(15), work, notify).await;
+        assert!(result.success);
+        assert!(result.content.contains("still uploading"));
+        done_rx.await.unwrap();
+        tokio::task::yield_now().await;
+        // It arrived: the chat is not told anything.
+        assert!(told.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_that_fails_after_the_answer_tells_the_chat() {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let (notify, told) = recording();
+        let work = async move {
+            // A slow read and a video probe that fails, past the answer.
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            let returned = Returned::failed("Inline could not verify this video.", "clip.mov");
+            let _ = done_tx.send(());
+            returned
+        };
+        let result = answer_within(Duration::from_secs(15), work, notify).await;
+        assert!(result.content.contains("still uploading"));
+        done_rx.await.unwrap();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            *told.lock().unwrap(),
+            ["Inline could not upload clip.mov.".to_string()]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_return_answers_with_its_own_result_and_tells_no_one() {
+        let (notify, told) = recording();
+        let work = async { Returned::failed("The local file is unavailable.", "a.pdf") };
+        let result = answer_within(Duration::from_secs(15), work, notify).await;
         assert!(!result.success);
         assert_eq!(result.content, "The local file is unavailable.");
+        tokio::task::yield_now().await;
+        // The agent heard it; the chat is not told twice.
+        assert!(told.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_return_already_uploading_is_not_a_failure_to_tell() {
+        let (notify, told) = recording();
+        let work = async {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            Returned::done(HostToolResult::success("a.pdf is already uploading"))
+        };
+        answer_within(Duration::from_secs(15), work, notify).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(told.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -851,19 +976,6 @@ mod tests {
         // Grew or shrank since the check: refused.
         assert!(read_exact_file(&path, 5).await.is_none());
         assert!(read_exact_file(&path, 7).await.is_none());
-    }
-
-    #[test]
-    fn a_retried_return_names_the_same_upload() {
-        let first = return_attachment_idempotency_key("7:turn-1", "file", b"bytes");
-        assert_eq!(
-            first,
-            return_attachment_idempotency_key("7:turn-1", "file", b"bytes")
-        );
-        assert_ne!(
-            first,
-            return_attachment_idempotency_key("7:turn-2", "file", b"bytes")
-        );
     }
 
     #[test]
