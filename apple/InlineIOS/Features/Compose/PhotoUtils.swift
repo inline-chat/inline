@@ -258,18 +258,18 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
         self?.pendingAttachmentTasks[pendingId] = nil
       }
 
-      guard let self else { return }
       do {
         let immediateThumbnail = immediateVideoThumbnail(from: url)
         if let immediateThumbnail, isCurrentDestination() {
-          updatePendingVideoAttachmentThumbnail(pendingId, image: immediateThumbnail)
+          self?.updatePendingVideoAttachmentThumbnail(pendingId, image: immediateThumbnail)
         }
 
-        // A file instead of a video when it's in a format that can't be converted.
+        // A file instead of a video when it's in a format that can't be converted. The view isn't
+        // held meanwhile: leaving the chat frees it, which cancels this.
         let mediaItem = try await loadVideo(url, immediateThumbnail)
 
-        guard !isPendingVideoAttachmentCanceled(pendingId) else {
-          finishPendingVideoAttachmentProcessing(pendingId)
+        guard let self, !isPendingVideoAttachmentCanceled(pendingId) else {
+          self?.finishPendingVideoAttachmentProcessing(pendingId)
           await mediaItem.discardUnsent()
           return
         }
@@ -287,8 +287,8 @@ extension ComposeView: UIImagePickerControllerDelegate, UINavigationControllerDe
         }
       } catch {
         Log.shared.error("Failed to save video", error: error)
-        guard !isPendingVideoAttachmentCanceled(pendingId) else {
-          finishPendingVideoAttachmentProcessing(pendingId)
+        guard let self, !isPendingVideoAttachmentCanceled(pendingId) else {
+          self?.finishPendingVideoAttachmentProcessing(pendingId)
           return
         }
         cancelQueuedPendingVideoSend()

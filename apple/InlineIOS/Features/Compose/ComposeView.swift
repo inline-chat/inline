@@ -312,6 +312,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
 
   deinit {
     inlineCommandTask?.cancel()
+    // Videos still converting for this composer, which nobody can send now.
+    for task in pendingAttachmentTasks.values { task.cancel() }
     stopDraftSaveTimer()
     clearAttachmentUploadTracking(cancelUploads: true)
     removeObservers()
