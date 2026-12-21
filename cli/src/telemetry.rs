@@ -260,20 +260,59 @@ pub(crate) fn report_bridge_runtime_error(
     );
 }
 
+/// Attempts after which an owner connection that still looks like the
+/// user's network reports anyway (about 10–15 minutes of backoff).
+const OWNER_NOISE_QUIET_ATTEMPTS: u32 = 8;
+
 /// `report_bridge_runtime_error` for the owner connection, minus the user's
 /// own network: a service that starts or reconnects while DNS, Wi-Fi or a VPN
-/// is down, or whose connect times out, is not a bridge failure. The caller
-/// passes whether the bridge's typed check already found it transient.
+/// is down, or whose connect times out, is not a bridge failure at first.
+/// One that keeps failing that way reports from attempt 8 under the fixed
+/// `owner_unreachable_persistent` tag, so a server-side break still shows.
+/// The caller passes whether the bridge's typed check found it transient.
 pub(crate) fn report_bridge_owner_connection_error(
     phase: &str,
     error: &(dyn std::error::Error + 'static),
     attempt: Option<u32>,
     typed_transient: bool,
 ) {
-    if is_owner_connection_noise(error, typed_transient) {
-        return;
+    match owner_connection_report(error, attempt, typed_transient) {
+        OwnerReport::Skip => {}
+        OwnerReport::AsIs => report_bridge_runtime_error("owner", phase, error, attempt),
+        OwnerReport::Persistent => capture_bridge_runtime_event(
+            "owner",
+            phase,
+            "owner_unreachable_persistent",
+            attempt,
+            Some(&error.to_string()),
+            None,
+        ),
     }
-    report_bridge_runtime_error("owner", phase, error, attempt);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OwnerReport {
+    Skip,
+    AsIs,
+    Persistent,
+}
+
+fn owner_connection_report(
+    error: &(dyn std::error::Error + 'static),
+    attempt: Option<u32>,
+    typed_transient: bool,
+) -> OwnerReport {
+    if !is_owner_connection_noise(error, typed_transient) {
+        return OwnerReport::AsIs;
+    }
+    match attempt {
+        Some(attempt)
+            if attempt >= OWNER_NOISE_QUIET_ATTEMPTS && should_report_bridge_attempt(attempt) =>
+        {
+            OwnerReport::Persistent
+        }
+        _ => OwnerReport::Skip,
+    }
 }
 
 fn is_owner_connection_noise(
@@ -1172,6 +1211,24 @@ mod tests {
             &std::io::Error::other("connection closed"),
             true
         ));
+        let dns = std::io::Error::other("failed to lookup address information");
+        for (attempt, report) in [
+            (1, OwnerReport::Skip),
+            (7, OwnerReport::Skip),
+            (8, OwnerReport::Persistent),
+            (9, OwnerReport::Skip),
+            (16, OwnerReport::Persistent),
+        ] {
+            assert_eq!(
+                owner_connection_report(&dns, Some(attempt), false),
+                report,
+                "{attempt}"
+            );
+        }
+        assert_eq!(
+            owner_connection_report(&std::io::Error::other("database is locked"), Some(1), false),
+            OwnerReport::AsIs
+        );
         for message in [
             "database disk image is malformed",
             "InvalidInput: Bad request (HTTP 400)",
