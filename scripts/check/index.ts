@@ -22,6 +22,7 @@ import { createHash } from "node:crypto"
 import { digestTreeLines } from "../ci/validation-gates.mjs"
 import { planChecks, hostAvailable, type Check, type HostLoad } from "./plan"
 import { heavyLock, describeWait, type Owner } from "./lock"
+import { allGone, processTree, signalAll } from "./stop"
 
 const args = process.argv.slice(2)
 const flag = (name: string) => args.includes(`--${name}`)
@@ -135,7 +136,18 @@ function remoteLoad(): HostLoad | undefined {
 
 // --- cleanup however this process ends: done, Ctrl-C, kill or hangup ---
 const atExit: (() => void)[] = []
-let onSignal: (signal: NodeJS.Signals, number: number) => void = (_signal, number) => process.exit(128 + number)
+// The command a check or a `--lock` run has started. A signal goes to it and to everything
+// it started (see stop.ts); this process exits, which frees the lock, only once they are gone.
+let building: number | undefined
+let stopping: number[] | undefined
+function onSignal(signal: NodeJS.Signals, number: number) {
+  if (building === undefined) process.exit(128 + number)
+  const first = !stopping
+  // Listed once: after a parent dies, its children can no longer be found through it.
+  stopping ??= processTree(building)
+  signalAll(stopping, signal)
+  if (first) void allGone(stopping).then(() => process.exit(128 + number))
+}
 let guarded = false
 function guardExit(undo: () => void) {
   atExit.push(undo)
@@ -169,11 +181,16 @@ function commandFor(check: Check, place: { derivedData: string; reports: string 
 
 async function stream(cmd: string[], logFile: string, env: Record<string, string> = {}, cwd = root) {
   const proc = Bun.spawn(cmd, { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" })
+  building = proc.pid
   const out = Bun.file(logFile).writer()
   const pump = async (stream: ReadableStream<Uint8Array>) => { for await (const chunk of stream) out.write(chunk) }
   await Promise.all([pump(proc.stdout), pump(proc.stderr)])
   const code = await proc.exited
   await out.end()
+  // Stopped by a signal: the handler exits once the build is gone. Don't return, or the
+  // run would record a failure and start its next check meanwhile.
+  if (stopping) await new Promise(() => {})
+  building = undefined
   return code
 }
 
@@ -333,8 +350,10 @@ async function runLocked(command: string[]) {
     process.exit(127)
   }
   // Stopping this process stops the command first; the lock is freed once it has ended.
-  onSignal = (signal) => child.kill(signal)
-  process.exit(await child.exited)
+  building = child.pid
+  const code = await child.exited
+  if (stopping) await allGone(stopping)
+  process.exit(code)
 }
 
 if (lockCommand) await runLocked(lockCommand)

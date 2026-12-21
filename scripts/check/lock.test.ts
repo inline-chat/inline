@@ -194,4 +194,19 @@ describe("bun run check --lock", () => {
     expect(isAlive(commandPid)).toBe(false)
     expect(existsSync(box.lock.lockDir)).toBe(false)
   }, 20_000)
+
+  it("on a signal, also stops what its command started before it frees the lock", async () => {
+    const box = sandbox()
+    // Like a build: a shell that starts the real work and waits for it. A signal to the
+    // shell alone would leave the sleep running with the lock already free.
+    const holder = box.spawn("sh", "-c", `sleep 30 & echo $! >> ${box.out}; wait`)
+    await until(() => box.read() !== "")
+    const startedPid = Number(box.read().trim())
+    expect(isAlive(startedPid)).toBe(true)
+
+    holder.kill("SIGTERM")
+    await holder.exited
+    expect(isAlive(startedPid)).toBe(false)
+    expect(existsSync(box.lock.lockDir)).toBe(false)
+  }, 20_000)
 })
