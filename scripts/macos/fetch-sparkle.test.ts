@@ -1,6 +1,6 @@
 import { spawnSync } from "bun";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -46,7 +46,6 @@ function expectReal() {
   expect(readFileSync(join(root, "sparkle/Sparkle.xcframework/Info.plist"), "utf8")).not.toBe("unchecked");
   expect(existsSync(join(root, "sparkle/Sparkle.xcframework/extra.dylib"))).toBe(false);
   expect(existsSync(join(root, "sparkle/bin/sign_update"))).toBe(true);
-  expect(readFileSync(join(root, "sparkle/.sparkle-sha256"), "utf8")).toBe(`${pinned}\n`);
   expect(readdirSync(join(root, "sparkle")).filter((name) => name.startsWith(".sparkle-unpack"))).toEqual([]);
 }
 
@@ -66,29 +65,36 @@ describe("fetch-sparkle.sh", () => {
     expect(existsSync(join(root, "curl.log"))).toBe(false);
   });
 
-  test("uses a folder it checked without downloading", () => {
+  test("fails, and trusts nothing, when no matching zip comes", () => {
     unchecked();
+    // A marker from an earlier version of this script means nothing.
     writeFileSync(join(root, "sparkle/.sparkle-sha256"), `${pinned}\n`);
-    expect(fetch("2.9.3", join(root, "missing.zip")).exitCode).toBe(0);
-    expect(existsSync(join(root, "curl.log"))).toBe(false);
-  });
-
-  test("never uses a folder it did not check when no matching zip comes", () => {
-    unchecked();
     writeFileSync(join(root, "other.zip"), "not sparkle");
     const result = fetch("2.9.3", join(root, "other.zip"));
     expect(result.exitCode).toBe(1);
     expect(result.output).toContain("not the pinned");
-    expect(existsSync(join(root, "sparkle/.sparkle-sha256"))).toBe(false);
   });
 
-  test("forgets its marker as soon as it starts changing a folder", () => {
-    writeFileSync(join(root, "other.zip"), "not sparkle");
-    mkdirSync(join(root, "sparkle"));
-    // Marked, but Info.plist is gone: an unpack that stopped halfway.
-    writeFileSync(join(root, "sparkle/.sparkle-sha256"), `${pinned}\n`);
-    expect(fetch("2.9.3", join(root, "other.zip")).exitCode).toBe(1);
-    expect(existsSync(join(root, "sparkle/.sparkle-sha256"))).toBe(false);
+  test.skipIf(!existsSync(realZip))("leaves files that match the zip alone, and restores any changed since", () => {
+    expect(fetch("2.9.3", realZip).exitCode).toBe(0);
+    const framework = join(root, "sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework");
+    const signUpdate = readFileSync(join(root, "sparkle/bin/sign_update"));
+    const link = readlinkSync(join(framework, "Sparkle"));
+    const unpacked = statSync(join(root, "sparkle/Sparkle.xcframework")).ino;
+
+    expect(fetch("2.9.3", join(root, "missing.zip")).exitCode).toBe(0);
+    expect(statSync(join(root, "sparkle/Sparkle.xcframework")).ino).toBe(unpacked);
+
+    writeFileSync(join(root, "sparkle/bin/sign_update"), "#!/bin/sh\nexit 0\n");
+    unlinkSync(join(framework, "Sparkle"));
+    symlinkSync("Versions/B/Autoupdate", join(framework, "Sparkle"));
+    writeFileSync(join(framework, "Versions/B/extra.dylib"), "added");
+    expect(fetch("2.9.3", join(root, "missing.zip")).exitCode).toBe(0);
+    expect(readFileSync(join(root, "sparkle/bin/sign_update")).equals(signUpdate)).toBe(true);
+    expect(readlinkSync(join(framework, "Sparkle"))).toBe(link);
+    expect(existsSync(join(framework, "Versions/B/extra.dylib"))).toBe(false);
+    expect(readFileSync(join(root, "curl.log"), "utf8")).toBe("called\n");
+    expectReal();
   });
 
   test.skipIf(!existsSync(realZip))("unpacks a folder it did not check again from the matching zip beside it", () => {
@@ -114,6 +120,6 @@ describe("fetch-sparkle.sh", () => {
     expect(result.exitCode).toBe(0);
     expect(existsSync(join(root, "sparkle/Sparkle.xcframework/Info.plist"))).toBe(true);
     expect(existsSync(join(root, "sparkle/bin/sign_update"))).toBe(true);
-    expect(readFileSync(join(root, "sparkle/.sparkle-sha256"), "utf8")).toBe(`${pinned}\n`);
+    expect(readFileSync(join(root, "sparkle/sparkle.zip")).equals(readFileSync(realZip))).toBe(true);
   });
 });
