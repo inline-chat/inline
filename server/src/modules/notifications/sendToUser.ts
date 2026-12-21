@@ -26,6 +26,7 @@ import { normalizeGlobalNotificationMode } from "./notificationSettingsCompat"
 import { resolveEffectiveNotificationMode } from "./dialogNotificationSettings"
 import { getInheritedDialogNotificationSettings } from "./inheritedDialogNotificationSettings"
 import { getAppBadgeCount } from "./appBadge"
+import { devOutboxDeliversToApns, devOutboxDir, recordDevPush } from "@in/server/modules/devOutbox/devOutbox"
 
 type AlertPushPayload = {
   kind: "alert"
@@ -532,8 +533,11 @@ export const preparePushNotificationToUser = async (
         continue
       }
 
-      const apnProvider = getApnProvider()
-      if (!apnProvider) {
+      // Dev outbox (scripts/verify): every push is also written to a file; it reaches APNs only
+      // with INLINE_DEV_OUTBOX_APNS=1 (a simulator's real sandbox token).
+      const outbox = devOutboxDir()
+      const apnProvider = !outbox || devOutboxDeliversToApns() ? getApnProvider() : undefined
+      if (!apnProvider && !outbox) {
         Log.shared.error("APN provider not found", { userId, sessionId: session.id })
         continue
       }
@@ -573,6 +577,13 @@ export const preparePushNotificationToUser = async (
       const token = session.applePushToken
       const sendPush = async (notification: Notification) => {
         if (!token) return
+        if (outbox) {
+          recordDevPush({
+            userId, sessionId: session.id, token, topic: notification.topic,
+            headers: notification.headers(), payload: JSON.parse(notification.compile()),
+          }, outbox)
+        }
+        if (!apnProvider) return
         try {
           const result = await apnProvider.send(notification, token)
           if (result.failed.length > 0) {

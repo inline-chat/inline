@@ -8,6 +8,7 @@ import { CodeEmail } from "@inline-chat/email-templates"
 import { SEND_EMAIL, isProd } from "@in/server/env"
 import { styleText } from "node:util"
 import { Log } from "@in/server/utils/log"
+import { recordDevEmail } from "@in/server/modules/devOutbox/devOutbox"
 import type { UserName } from "@in/server/modules/cache/userNames"
 import { render } from "@react-email/render"
 import * as React from "react"
@@ -62,6 +63,13 @@ export const sendEmail = async (input: SendEmailInput) => {
   const template = await getTemplate(input.content)
 
   if (!isProd && !SEND_EMAIL) {
+    // Local end-to-end verification reads sign-in codes from the dev outbox (scripts/verify).
+    recordDevEmail({
+      to: input.to,
+      subject: template.subject,
+      text: template.text,
+      ...(input.content.template === "code" ? { code: String(input.content.variables.code) } : {}),
+    })
     // let's log the email beautifully with formatting, subject, email, from and text so it's easy to read and matches the email
 
     Log.shared.info(
