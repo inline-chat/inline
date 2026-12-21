@@ -1008,7 +1008,11 @@ async fn run_owned_service(
                     Ok(()) => break Ok(()),
                     Err(error) => error,
                 };
-                if cycle_started.elapsed() >= STABLE_AFTER {
+                // A panic is never "stable": a site that panics after a long
+                // cycle would otherwise retry at once, every time.
+                if cycle_started.elapsed() >= STABLE_AFTER
+                    && error.downcast_ref::<ProviderPanicked>().is_none()
+                {
                     failures = 0;
                 }
                 let mut retry_shutdown = Some(provider_shutdown.clone());
@@ -1375,6 +1379,19 @@ fn join_provider_task(
     })
 }
 
+/// A provider cycle panicked. Its text is fixed: the payload can quote the
+/// user's messages, so it goes to the local log only, never to Sentry.
+#[derive(Debug)]
+pub(crate) struct ProviderPanicked;
+
+impl std::fmt::Display for ProviderPanicked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the provider panicked")
+    }
+}
+
+impl std::error::Error for ProviderPanicked {}
+
 /// Runs one provider cycle and turns a panic inside it into that cycle's
 /// error, so the provider backs off and starts again like any failed cycle.
 async fn catch_provider_cycle_panic<F>(
@@ -1384,7 +1401,16 @@ where
     F: std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
 {
     use futures_util::FutureExt;
-    match std::panic::AssertUnwindSafe(cycle).catch_unwind().await {
+    let mut cycle = Box::pin(cycle);
+    let caught = std::panic::AssertUnwindSafe(cycle.as_mut())
+        .catch_unwind()
+        .await;
+    // Drop the cycle under the same guard: a destructor that panics on state
+    // the first panic poisoned must not escape and end the provider task.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(cycle))).is_err() {
+        eprintln!("A provider's cleanup panicked after its cycle ended.");
+    }
+    match caught {
         Ok(result) => result,
         Err(panic) => {
             let detail = panic
@@ -1392,7 +1418,11 @@ where
                 .map(|message| (*message).to_string())
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "no message".to_string());
-            Err(io::Error::other(format!("the provider panicked: {detail}")).into())
+            eprintln!(
+                "A provider panicked; restarting it: {}",
+                safe_diagnostic(&detail)
+            );
+            Err(ProviderPanicked.into())
         }
     }
 }

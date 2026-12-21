@@ -719,6 +719,12 @@ fn should_report_bridge_attempt(attempt: u32) -> bool {
 
 fn classify_bridge_runtime_failure(error: &(dyn std::error::Error + 'static)) -> &'static str {
     if error
+        .downcast_ref::<crate::bridge::ProviderPanicked>()
+        .is_some()
+    {
+        return "provider_panic";
+    }
+    if error
         .downcast_ref::<std::io::Error>()
         .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionAborted)
     {
@@ -837,13 +843,18 @@ fn install_panic_hook() {
             event.tags.insert("surface".into(), "process".into());
             event.tags.insert("error_code".into(), "panic".into());
             event.tags.insert("phase".into(), "panic".into());
-            if let Some(location) = panic.location() {
-                event.tags.insert(
-                    "panic_location".into(),
-                    panic_location_code(location.file(), location.line()),
-                );
+            let location = panic
+                .location()
+                .map(|location| panic_location_code(location.file(), location.line()));
+            if let Some(location) = &location {
+                event.tags.insert("panic_location".into(), location.clone());
             }
-            sentry::capture_event(event);
+            // A bridge provider restarts after a panic, so one site can panic
+            // every cycle: report each site once per process, in memory only.
+            let key = format!("panic:{}", location.as_deref().unwrap_or("unknown"));
+            if admit_in_process(&key) {
+                sentry::capture_event(event);
+            }
             previous(panic);
         }));
     });
