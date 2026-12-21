@@ -1023,7 +1023,9 @@ class DocumentView: NSView {
       )
       if case .needsDownload = documentState {
         documentState = determineDocumentState(documentInfo)
-        if case .downloading = documentState { startMonitoringProgress() }
+        // Watched whatever this read finds: a download cancelled a moment ago may still be ending, and the stream's
+        // own download then registers only after it, which this row still shows.
+        startMonitoringProgress()
       }
     } catch AudioPlaybackError.missingLocalFile {
       downloadAction(saveToDownloadsWhenFinished: false)
