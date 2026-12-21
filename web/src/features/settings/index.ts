@@ -4,6 +4,7 @@
  */
 
 export { SettingsView } from "./SettingsView"
+export { UnsentMessages } from "./unsent"
 export type { SettingsAccount, SettingsViewProps } from "./types"
 export {
   broadcastPreferencesChannel,

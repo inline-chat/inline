@@ -87,8 +87,8 @@ describe("copy", () => {
   it("says plainly what signing out erases, and counts unsent messages", () => {
     expect(signOutWarning(0)).toMatch(/stored on this device are erased/)
     expect(signOutWarning(0)).not.toMatch(/not been sent/)
-    expect(signOutWarning(1)).toMatch(/1 message has not been sent yet and will be lost\.$/)
-    expect(signOutWarning(3)).toMatch(/3 messages have not been sent yet/)
+    expect(signOutWarning(1)).toMatch(/At least 1 message has not been sent yet and will be lost\.$/)
+    expect(signOutWarning(3)).toMatch(/At least 3 messages have not been sent yet/)
   })
 
   it("names the send keys in the platform's words", () => {

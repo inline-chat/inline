@@ -7,7 +7,8 @@
  *
  * What it reads from the model, and nothing else: `items` (the core's
  * order; never reordered here), `item(key)`, `selectedChatId`,
- * `dialogByChat`, `mode`, and it calls `open` and `setMode`.
+ * `dialogByChat`, `mode`, `prominentUnread`, and it calls `open` and
+ * `setMode`.
  *
  * Rows are positioned here, imperatively (`transform`, `aria-posinset`,
  * `tabindex`), so a reorder moves elements without rendering a row body.
@@ -78,7 +79,7 @@ import { TitleTypeahead } from "./typeahead"
 /** The part of `SidebarModel` the list uses. */
 export type SidebarSource = Pick<
   SidebarModel,
-  "items" | "item" | "selectedChatId" | "dialogByChat" | "open" | "mode" | "setMode"
+  "items" | "item" | "selectedChatId" | "dialogByChat" | "prominentUnread" | "open" | "mode" | "setMode"
 > &
   Partial<Pick<SidebarModel, "warm">>
 
@@ -406,6 +407,8 @@ export class SidebarController {
       effect(() => {
         if (!this.#unreadEnabled.get()) return
         this.displayKeys.get()
+        // A chat read, or a message arriving, without the list moving.
+        this.model.prominentUnread.get()
         untracked(() => this.#scheduleUnreadCount(this.#unreadTimer, UNREAD_COUNT_DELAY))
       }),
       effect(() => {
@@ -878,7 +881,7 @@ export class SidebarController {
     if (next.size > 0) this.#scheduleFill()
   }
 
-  /** Each timer debounces its own trigger: list changes, scrolling. */
+  /** Each timer debounces its own trigger: list and unread changes, scrolling. */
   #scheduleUnreadCount(timer: Timer, delay: number): void {
     if (this.#disposed) return
     timer.start(delay, () => this.#countUnread())

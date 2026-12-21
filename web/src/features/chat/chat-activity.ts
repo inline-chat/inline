@@ -7,9 +7,11 @@
  *
  * The counts come with the dialog row (the server's `unreadActivity`
  * updates). Which messages they are is asked of the server
- * (`unreadActivity`, oldest first) when a count changes, and kept here; a
- * read (`readActivity`) is sent once and the server's update brings the new
- * counts to every device.
+ * (`unreadActivity`, oldest first) when a count changes and when the
+ * connection comes up, and kept here; a read (`readActivity`) is sent once
+ * and the server's update brings the new counts to every device. A read that
+ * was not confirmed is forgotten: the next list has the message again, and
+ * nothing is retried on a timer.
  *
  * Framework-free. `watch` takes the message area's element.
  */
@@ -17,7 +19,7 @@
 import type { DialogRow, Intent } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
-import { actionHandle, type ActionOutcome, type IntentTracker } from "@inline/view/features"
+import { actionHandle, isOnline, type ActionOutcome, type IntentTracker } from "@inline/view/features"
 import type { StoreClient } from "@inline/reactive"
 
 export type ActivityKind = "mention" | "reaction"
@@ -25,7 +27,7 @@ export type ActivityKind = "mention" | "reaction"
 export type ChatActivityOptions = {
   readonly chatId: ChatID
   readonly dialog: ReadSignal<DialogRow | undefined>
-  readonly client: Pick<StoreClient, "intent" | "store">
+  readonly client: Pick<StoreClient, "intent" | "store" | "subscribe">
   readonly intents?: IntentTracker
   /** Show a message (a jump with the highlight). */
   readonly jumpTo: (messageId: MessageID) => void
@@ -43,7 +45,7 @@ export class ChatActivity {
   readonly reactions: ReadSignal<number>
   /** Unread message IDs by kind, oldest first, as the server last listed them (minus what was read since). */
   readonly #ids = { mention: signal<readonly MessageID[]>([]), reaction: signal<readonly MessageID[]>([]) }
-  /** Read (or being read) by this model: never listed again. */
+  /** Read (or being read) by this model: not listed again unless the read fails. */
   readonly #pendingRead = new Set<MessageID>()
   readonly #stop: Dispose
   #disposed = false
@@ -52,18 +54,24 @@ export class ChatActivity {
     this.#options = options
     this.mentions = computed(() => Math.max(0, options.dialog.get()?.unreadMentionsCount ?? 0))
     this.reactions = computed(() => Math.max(0, options.dialog.get()?.unreadReactionsCount ?? 0))
-    // List the messages again whenever a count changes (a new mention, a read elsewhere).
-    const stopMentions = effect(() => {
-      const count = this.mentions.get()
-      untracked(() => void this.#refill("mention", count))
+    const core = options.client.subscribe({ kind: "core" })
+    const online = computed(() => {
+      const resource = core.resource.get()
+      return resource?.kind === "core" && isOnline(resource.connection)
     })
-    const stopReactions = effect(() => {
-      const count = this.reactions.get()
-      untracked(() => void this.#refill("reaction", count))
-    })
+    // List the messages again whenever a count changes (a new mention, a read elsewhere), and when the
+    // connection comes up: the core refuses the request without one.
+    const follow = (kind: ActivityKind, unread: ReadSignal<number>) =>
+      effect(() => {
+        const count = unread.get()
+        if (online.get() || count === 0) untracked(() => void this.#refill(kind, count))
+      })
+    const stopMentions = follow("mention", this.mentions)
+    const stopReactions = follow("reaction", this.reactions)
     this.#stop = () => {
       stopMentions()
       stopReactions()
+      core.unsubscribe()
     }
   }
 
@@ -149,8 +157,13 @@ export class ChatActivity {
     for (const kind of ["mention", "reaction"] as const) {
       this.#ids[kind].set(this.#ids[kind].peek().filter((id) => !fresh.includes(id)))
     }
-    // Kept in `#pendingRead` for good: a refill answered after the read must not bring them back.
-    void this.#intent({ kind: "readActivity", chatId: this.#options.chatId, messageIds: [...fresh] }, "mark them as read")
+    // Once confirmed, kept in `#pendingRead` for good: a refill answered after the read must not bring them back.
+    // Otherwise the next refill lists them. Not put back here: a visible one would be sent again at once, and again.
+    void this.#intent({ kind: "readActivity", chatId: this.#options.chatId, messageIds: [...fresh] }, "mark them as read").then(
+      (outcome) => {
+        if (outcome.status !== "confirmed") for (const id of fresh) this.#pendingRead.delete(id)
+      },
+    )
   }
 
   #refilling = { mention: 0, reaction: 0 }

@@ -325,9 +325,15 @@ describe("SidebarController", () => {
     s.clock.advance(50)
     // Rows 0..9 visible (10 rows of 40 px in 406 px); DMs at indices 2, 5, 8, ... 59.
     expect(s.controller.unreadBelow.peek()).toEqual({ count: 17, target: 11 })
-    // A chat read elsewhere without moving: picked up when scrolling stops.
+    // A chat read elsewhere without moving, and one that gets a message: recounted 50 ms later, without a scroll.
     s.deliver([dialog(12, { peerUserId: uid(12), unreadCount: 0 })])
     expect(s.controller.unreadBelow.peek()).toEqual({ count: 17, target: 11 })
+    s.clock.advance(50)
+    expect(s.controller.unreadBelow.peek()).toEqual({ count: 16, target: 14 })
+    s.deliver([dialog(12, { peerUserId: uid(12), unreadCount: 1 })])
+    s.clock.advance(50)
+    expect(s.controller.unreadBelow.peek()).toEqual({ count: 17, target: 11 })
+    s.deliver([dialog(12, { peerUserId: uid(12), unreadCount: 0 })])
     s.controller.setViewport(1, 406)
     s.clock.advance(250)
     expect(s.controller.unreadBelow.peek()).toEqual({ count: 16, target: 14 })

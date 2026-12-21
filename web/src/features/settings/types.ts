@@ -40,7 +40,7 @@ export type SettingsViewProps = {
   readonly preferences: PreferencesStore
   /** Without it the Account page is not listed. */
   readonly account?: SettingsAccount
-  /** Unsent messages the core holds, for the sign-out warning. Default 0. */
+  /** At least how many messages are not sent yet (`UnsentMessages`), for the sign-out warning. Default 0. */
   readonly pendingCount?: number
   /** `buildShortcutReference(app.registry, platform)` for this platform. */
   readonly shortcuts: ShortcutReference
@@ -48,7 +48,7 @@ export type SettingsViewProps = {
   readonly notificationPrompt?: PermissionPrompt
   /** The build ID to show on About. */
   readonly buildId: string
-  /** Clears the media cache. Without it the button is disabled with the reason. */
+  /** Clears the media cache. Without it the row is neither shown nor found by search. */
   readonly onClearCachedMedia?: () => Promise<void> | void
   /** For the search highlight. Default: the system clock. */
   readonly clock?: Clock

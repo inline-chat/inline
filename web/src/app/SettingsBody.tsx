@@ -11,7 +11,7 @@ import type { Destination } from "@inline/view"
 import { detectPlatform } from "@inline/view"
 import { createMemo, Show } from "solid-js"
 import { BotsSection, DeviceSessions, NotificationModePicker, PrivacyControls, ProfileEditor } from "../features/account-panes"
-import { SettingsView } from "../features/settings"
+import { SettingsView, UnsentMessages } from "../features/settings"
 import type { PaneViewProps } from "./PaneArea"
 import { SettingsPaneModel } from "./settings-pane"
 
@@ -29,6 +29,7 @@ export function SettingsBody(props: Omit<PaneViewProps, "leading">) {
         platform: detectPlatform({ navigator, desktop: false }),
       }),
   )
+  const unsent = createModel(() => new UnsentMessages(props.shell.session.client))
   const prompt = () => props.services.notificationPrompt.get()
   const destination = (): Extract<Destination, { kind: "settings" }> | undefined =>
     props.destination.kind === "settings" ? props.destination : undefined
@@ -54,6 +55,7 @@ export function SettingsBody(props: Omit<PaneViewProps, "leading">) {
             platform={props.services.platform}
             preferences={props.services.preferences}
             account={merged()}
+            pendingCount={unsent.count.get()}
             shortcuts={model.shortcuts}
             {...(prompt() ? { notificationPrompt: prompt()! } : {})}
             buildId={props.services.buildId}
