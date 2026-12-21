@@ -177,7 +177,9 @@ describe("Apple manual release boundaries", () => {
   })
 
   it("the macOS publisher keeps secrets in the steps that use them and installs pinned tools", () => {
-    const release = (workflow("macos-tip-nightly.yml") as any).jobs.release
+    const mac = workflow("macos-tip-nightly.yml") as any
+    const release = mac.jobs.release
+    expect(JSON.stringify(mac.env ?? {})).not.toMatch(/secrets\.|github\.token/)
     expect(JSON.stringify(release.env)).not.toMatch(/secrets\.|github\.token/)
     const steps = release.steps as Step[]
     expect(steps[0]?.with?.["persist-credentials"]).toBe(false)
@@ -194,5 +196,17 @@ describe("Apple manual release boundaries", () => {
       .sort()
     expect(install).toContain(`npm rebuild --prefix scripts/macos/dmg ${scripted.join(" ")}\n`)
     expect(steps.find(step => step.name === "Import Developer ID certificate")!.run).toContain(`trap 'rm -f "$certificate_path"' EXIT`)
+    // The checkout keeps no token, so the tag push depends on this step's token and helper,
+    // and is proven before release-app.ts builds and publishes.
+    const publish = steps.find(step => step.name === "Publish the frozen channel release")!
+    expect(publish.env?.GH_TOKEN).toBe("${{ github.token }}")
+    const run = publish.run!
+    expect(run).toContain("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0='!gh auth git-credential'")
+    const dryRun = run.indexOf('git push --dry-run --force origin "$EXPECTED_SHA:refs/tags/$MACOS_RELEASE_CHANNEL"')
+    expect(dryRun).toBeGreaterThan(run.indexOf("export GIT_CONFIG_COUNT"))
+    expect(dryRun).toBeLessThan(run.indexOf("scripts/macos/release-app.ts"))
+    for (const name of ["Verify checkout is still a green main commit", "Verify published GitHub and Sparkle state"]) {
+      expect(steps.find(step => step.name === name)!.env?.GH_TOKEN, name).toBe("${{ github.token }}")
+    }
   })
 })
