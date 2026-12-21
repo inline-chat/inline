@@ -140,13 +140,15 @@ const atExit: (() => void)[] = []
 // it started (see stop.ts); this process exits, which frees the lock, only once they are gone.
 let building: number | undefined
 let stopping: number[] | undefined
+let stopped: Promise<void> | undefined
 function onSignal(signal: NodeJS.Signals, number: number) {
   if (building === undefined) process.exit(128 + number)
-  const first = !stopping
-  // Listed once: after a parent dies, its children can no longer be found through it.
-  stopping ??= processTree(building)
+  // The list only grows: after a parent dies, its children can no longer be found through it.
+  stopping ??= processTree([building])
   signalAll(stopping, signal)
-  if (first) void allGone(stopping).then(() => process.exit(128 + number))
+  if (stopped) return
+  stopped = allGone(stopping, signal)
+  void stopped.then(() => process.exit(128 + number))
 }
 let guarded = false
 function guardExit(undo: () => void) {
@@ -189,7 +191,7 @@ async function stream(cmd: string[], logFile: string, env: Record<string, string
   await out.end()
   // Stopped by a signal: the handler exits once the build is gone. Don't return, or the
   // run would record a failure and start its next check meanwhile.
-  if (stopping) await new Promise(() => {})
+  if (stopped) await new Promise(() => {})
   building = undefined
   return code
 }
@@ -352,7 +354,7 @@ async function runLocked(command: string[]) {
   // Stopping this process stops the command first; the lock is freed once it has ended.
   building = child.pid
   const code = await child.exited
-  if (stopping) await allGone(stopping)
+  if (stopped) await stopped
   process.exit(code)
 }
 
