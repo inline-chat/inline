@@ -435,6 +435,28 @@ describe("native upload finalizer integrity", () => {
       expect(publication.media.kind === "photo" && publication.media.sizes?.length).toBe(3)
     })
 
+    test("a large transparent photo is recorded as transparent, also when its sizes were made early", async () => {
+      const block = await sharp({ create: { width: 800, height: 600, channels: 4, background: "#c85014" } }).png().toBuffer()
+      const png = Uint8Array.from(await sharp({
+        create: { width: 1600, height: 1200, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+      }).composite([{ input: block, gravity: "centre" }]).png().toBuffer())
+      const { upload: camera } = await cameraPhoto()
+      const photo = {
+        ...camera, fileName: "logo.png", mimeType: "image/png",
+        byteCount: BigInt(png.length), sha256: createHash("sha256").update(png).digest(),
+      } as InlineUploadRecord
+      for (const warm of [false, true]) {
+        const { store } = recordingStore()
+        const finalizer = new UploadMediaFinalizer(unusedStore, async () => {}, store)
+        if (warm) finalizer.warmPhotoSizes(photo, png)
+        const publication = await finalizer.prepareBufferedPublication({
+          upload: photo, frames: [png], assertOwnership: async () => {},
+        })
+        expect(publication.media).toMatchObject({ kind: "photo", format: "png", transparent: true })
+        expect(publication.media.kind === "photo" && publication.media.sizes?.map((size) => size.type)).toEqual(["e", "d", "c"])
+      }
+    })
+
     test("discarding a photo removes its sizes after any early write lands", async () => {
       const { jpeg, upload } = await cameraPhoto()
       const photo = { ...upload, resultFileUniqueId: inlineUploadFileUniqueId(upload) } as InlineUploadRecord

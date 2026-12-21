@@ -47,34 +47,44 @@ export type RenderedProfilePhotoSize = {
 export type RenderedProfilePhoto = {
   sizes: RenderedProfilePhotoSize[]
   stripped: Buffer | null
-  /** Format the sizes share: PNG only when the original has transparency. */
+  /** Format the sizes share: PNG only when the photo is transparent, so opaque ones stay small. */
   format: "jpeg" | "png"
   /** Any of the photo is see-through. */
   transparent: boolean
 }
+
+/** The largest size rendered; the square is never built bigger than this. */
+const LARGEST_PROFILE_PHOTO_BOX = Math.max(...PROFILE_PHOTO_SIZES.map((size) => size.box))
 
 /**
  * Center-crops the upright original to a square, or pads a transparent one into it, since the apps
  * show those whole instead of in a circle, and renders every profile size smaller than that square,
  * largest first, each from the one before it. "a" is always rendered. Sizes never upscale and never
  * duplicate the original's side, except "a" for originals of 160 px or less.
+ *
+ * The square is built at most at the largest size, since it is never stored: a wide logo padded to
+ * its long side would otherwise take hundreds of MB, and more pixels than sharp then accepts.
  */
 export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedProfilePhoto> {
   const header = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS }).metadata()
   const width = header.width ?? 0
   const height = header.height ?? 0
   if (width <= 0 || height <= 0) throw new Error("Profile photo has no dimensions")
-  const keepsAlpha = header.hasAlpha === true
-  const mimeType = keepsAlpha ? "image/png" : "image/jpeg"
 
+  // A photo whose pixels can't be read is cropped and flattened, so its sizes are opaque, as recorded.
+  const transparent = header.hasAlpha === true && await isPhotoTransparent(input).catch((error) => {
+    log.warn("Failed to read profile photo transparency", { error })
+    return false
+  })
+  const mimeType = transparent ? "image/png" : "image/jpeg"
   // Orientation swaps the edges, not which is shorter.
-  const transparent = keepsAlpha && await isPhotoTransparent(input)
   const side = transparent ? Math.max(width, height) : Math.min(width, height)
+  const squareSide = Math.min(side, LARGEST_PROFILE_PHOTO_BOX)
   const square = await sharp(input, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS })
     .rotate()
     .resize({
-      width: side,
-      height: side,
+      width: squareSide,
+      height: squareSide,
       fit: transparent ? "contain" : "cover",
       position: "centre",
       background: { r: 0, g: 0, b: 0, alpha: 0 },
@@ -91,7 +101,7 @@ export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedPro
     let pipeline = sharp(source, { limitInputPixels: PHOTO_MAX_INPUT_PIXELS })
       .resize({ width: target, height: target, fit: "fill" })
       .keepIccProfile()
-    const bytes = keepsAlpha
+    const bytes = transparent
       ? await pipeline.png({ compressionLevel: 7 }).toBuffer()
       : await pipeline.flatten({ background: { r: 255, g: 255, b: 255 } })
         .jpeg({ quality: JPEG_QUALITY, mozjpeg: false })
@@ -108,7 +118,7 @@ export async function renderProfilePhoto(input: Uint8Array): Promise<RenderedPro
       return null
     })
 
-  return { sizes, stripped, format: keepsAlpha ? "png" : "jpeg", transparent }
+  return { sizes, stripped, format: transparent ? "png" : "jpeg", transparent }
 }
 
 /** What every user object carries from the photo graph, copied onto the users row. */

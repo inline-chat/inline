@@ -147,6 +147,18 @@ const readWithSignal = async <T>(
   }
 }
 
+type PhotoSizesResult = {
+  sizes: InlineUploadPublicationPhotoSize[]
+  /** Unknown when the photo couldn't be read. */
+  transparent: boolean | null
+}
+
+const photoTransparency = (bytes: Uint8Array, upload: InlineUploadRecord): Promise<boolean | null> =>
+  isPhotoTransparent(bytes).catch((error: unknown) => {
+    log.warn("Failed to read transparency for native upload", { error, userId: upload.userId })
+    return null
+  })
+
 export class UploadMediaFinalizer implements MediaUploadFinalizer {
   constructor(
     private readonly partStore: UploadPartStore,
@@ -160,7 +172,7 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
   ) {}
 
   readonly #warmSizes = new Map<string, {
-    promise: Promise<InlineUploadPublicationPhotoSize[] | undefined>
+    promise: Promise<PhotoSizesResult | undefined>
     expiresAt: number
   }>()
 
@@ -179,25 +191,31 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
     this.#warmSizes.set(key, { promise, expiresAt: now + PHOTO_SIZES_WARM_TTL_MS })
   }
 
-  /** Sizes for a photo being published: the warmed ones when ready, else made now. Never throws. */
+  /**
+   * Sizes for a photo being published, and whether it is transparent: the warmed ones when ready,
+   * else made now. Never throws.
+   */
   async #photoSizesFor(
     file: File,
     upload: InlineUploadRecord,
     signal?: AbortSignal,
-  ): Promise<InlineUploadPublicationPhotoSize[]> {
+  ): Promise<PhotoSizesResult> {
     const key = upload.resultFileUniqueId ?? inlineUploadFileUniqueId(upload)
     const warmed = this.#warmSizes.get(key)
     this.#warmSizes.delete(key)
     if (warmed && warmed.expiresAt > Date.now()) {
-      const sizes = await warmed.promise
-      if (sizes) return sizes
+      const result = await warmed.promise
+      if (result) return result
     }
+    let bytes: Uint8Array | undefined
     try {
-      return await this.#storePhotoSizes(new Uint8Array(await file.arrayBuffer()), upload, signal)
+      bytes = new Uint8Array(await file.arrayBuffer())
+      return await this.#storePhotoSizes(bytes, upload, signal)
     } catch (error) {
+      if (signal?.aborted) return { sizes: [], transparent: null }
       // The photo publishes with its full size alone; viewers load that, as before.
-      if (!signal?.aborted) log.warn("Native upload photo sizes failed", { error, uploadDbId: upload.id })
-      return []
+      log.warn("Native upload photo sizes failed", { error, uploadDbId: upload.id })
+      return { sizes: [], transparent: bytes ? await photoTransparency(bytes, upload) : null }
     }
   }
 
@@ -205,8 +223,11 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
     bytes: Uint8Array,
     upload: InlineUploadRecord,
     signal?: AbortSignal,
-  ): Promise<InlineUploadPublicationPhotoSize[]> {
+  ): Promise<PhotoSizesResult> {
     const rendered = await this.renderSizes(bytes)
+    throwIfAborted(signal)
+    // Read from the smallest size when one was made, so a large PNG isn't decoded a second time.
+    const transparent = await photoTransparency(rendered.at(-1)?.bytes ?? bytes, upload)
     throwIfAborted(signal)
     const stem = (upload.fileName.replace(/\.[^.]*$/, "") || "photo")
     const stored = await Promise.allSettled(rendered.map(async (size) => {
@@ -242,7 +263,7 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
     if (stored.every((result) => result.status === "rejected") && rendered.length > 0) {
       throw (stored[0] as PromiseRejectedResult).reason
     }
-    return stored.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])
+    return { sizes: stored.flatMap((result) => result.status === "fulfilled" ? [result.value] : []), transparent }
   }
 
   async preparePublication(input: {
@@ -473,7 +494,7 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
         // before hashing; the HTTP upload path still strips on the server.
         const sizesStartedAt = Date.now()
         let sizesMs = 0
-        const [strippedResult, fileResult, sizesResult, transparentResult] = await Promise.allSettled([
+        const [strippedResult, fileResult, sizesResult] = await Promise.allSettled([
           generateStrippedThumbnail(file).catch((error) => {
             log.warn("Failed to generate stripped thumbnail for native upload", {
               error,
@@ -483,15 +504,13 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
           }),
           this.#prepareFileObject(file, FileTypes.PHOTO, metadata, upload, signal, alreadyStored),
           this.#photoSizesFor(file, upload, signal).finally(() => { sizesMs = Date.now() - sizesStartedAt }),
-          file.arrayBuffer().then((bytes) => isPhotoTransparent(new Uint8Array(bytes))).catch((error) => {
-            log.warn("Failed to read transparency for native upload", { error, userId: upload.userId })
-            return null
-          }),
         ])
         // Every write settled first, so a failure leaves no size landing after its discard.
         if (fileResult.status === "rejected") throw fileResult.reason
         const stripped = strippedResult.status === "fulfilled" ? strippedResult.value : null
-        const sizes = sizesResult.status === "fulfilled" ? sizesResult.value : []
+        const { sizes, transparent } = sizesResult.status === "fulfilled"
+          ? sizesResult.value
+          : { sizes: [], transparent: null }
         log.debug("UPLOAD_TRACE phase=photo_sizes", {
           uploadDbId: upload.id,
           sizes: sizes.map((size) => size.type).join(","),
@@ -505,7 +524,7 @@ export class UploadMediaFinalizer implements MediaUploadFinalizer {
             format: metadata.mimeType === "image/jpeg" ? "jpeg" : "png",
             width: metadata.width,
             height: metadata.height,
-            transparent: transparentResult.status === "fulfilled" ? transparentResult.value : null,
+            transparent,
             stripped: encryptedStripped?.encrypted ?? null,
             strippedIv: encryptedStripped?.iv ?? null,
             strippedTag: encryptedStripped?.authTag ?? null,
