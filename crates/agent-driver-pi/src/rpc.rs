@@ -23,6 +23,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
 /// Stderr lines kept for diagnostics.
 const STDERR_TAIL_LINES: usize = 40;
+/// How long `close` waits for Pi's exit after killing it.
+const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// How to start one Pi process.
 #[derive(Clone, Debug)]
@@ -215,7 +217,8 @@ impl PiProcess {
         }
     }
 
-    /// Orderly shutdown: close stdin, give Pi `grace` to finish, then kill.
+    /// Orderly shutdown: close stdin, give Pi `grace` to finish, then kill
+    /// and wait at most `KILL_WAIT` more.
     pub async fn close(&self, grace: Duration) -> Exit {
         let _ = self.writer.send(None);
         if let Ok(exit) = tokio::time::timeout(grace, self.wait()).await {
@@ -224,7 +227,15 @@ impl PiProcess {
         if let Some(child) = self.child.lock().await.as_mut() {
             let _ = child.start_kill();
         }
-        self.wait().await
+        // Exit is signalled at stdout EOF, which a child that inherited Pi's
+        // stdout can hold open after the kill: never wait on it forever.
+        match tokio::time::timeout(KILL_WAIT, self.wait()).await {
+            Ok(exit) => exit,
+            Err(_) => Exit {
+                code: None,
+                stderr: self.stderr_tail(),
+            },
+        }
     }
 
     pub fn stderr_tail(&self) -> String {
@@ -382,4 +393,31 @@ pub(crate) fn truncate(text: &str, max_chars: usize) -> String {
         out.push('…');
     }
     out
+}
+
+#[cfg(all(test, unix))]
+mod close_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn close_returns_after_the_kill_even_when_a_grandchild_holds_stdout() {
+        // `sh` ignores stdin closing; its background `sleep` inherits stdout
+        // and keeps it open after `sh` is killed.
+        let launch = Launch {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30 & sleep 30".into()],
+            cwd: std::env::temp_dir(),
+            env_remove: Vec::new(),
+        };
+        let (process, _records) = PiProcess::spawn(&launch).expect("spawn sh");
+        let started = tokio::time::Instant::now();
+        let exit = tokio::time::timeout(
+            Duration::from_secs(20),
+            process.close(Duration::from_millis(100)),
+        )
+        .await
+        .expect("close is bounded after the kill");
+        assert_eq!(exit.code, None);
+        assert!(started.elapsed() < KILL_WAIT + Duration::from_secs(5));
+    }
 }
