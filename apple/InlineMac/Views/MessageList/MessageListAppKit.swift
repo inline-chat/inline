@@ -257,6 +257,7 @@ class MessageListAppKit: NSViewController {
         self_.endUnreadFetch(placesLine: false)
         switch event {
           case let .scrollToMsg(request):
+            if let reply = request.replyMessageId { self_.replyReturns.jumped(from: reply, to: request.messageId) }
             // scroll and highlight
             self_.scrollToMsgAndHighlight(request)
 
@@ -962,6 +963,10 @@ class MessageListAppKit: NSViewController {
     let scrollToBottomButton = ScrollToBottomButtonHostingView()
     scrollToBottomButton.onClick = { [weak self] in
       guard let weakSelf = self else { return }
+      if let reply = weakSelf.replyReturns.next(visible: Set(weakSelf.visibleMessageIDs())) {
+        weakSelf.scrollToMsgAndHighlight(ScrollToMessageRequest(messageId: reply, reason: .reply))
+        return
+      }
       weakSelf.scrollToNewestAvailable(animated: true)
       weakSelf.setScrollToBottomButtonShown(false)
     }
@@ -1986,7 +1991,11 @@ class MessageListAppKit: NSViewController {
     }
   }
 
+  /// The replies a click jumped from; the scroll button goes back to them first.
+  private var replyReturns = ReplyReturns()
+
   private func scrollToNewestAvailable(animated: Bool) {
+    replyReturns.removeAll()
     releaseReadingHold()
     // Returning to latest forgets the reading place; the place being left is not saved again
     // while the latest messages load or the list scrolls down to them.
@@ -2707,6 +2716,7 @@ class MessageListAppKit: NSViewController {
     }
 
     reportVisibleActivity()
+    if !replyReturns.isEmpty, let newest = visibleMessageIDs().last { replyReturns.scrolled(newestVisible: newest) }
 
     // Measured from the bottom origin `scrollToBottomWithInset` scrolls to, which includes the
     // bottom inset under the composer. Negative while elastic scrolling past the bottom.
