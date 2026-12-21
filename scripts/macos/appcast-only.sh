@@ -255,6 +255,7 @@ COMMIT_LONG="${SOURCE_COMMIT}"
 DMG_LENGTH="${DMG_SIZE}"
 
 echo "${SPARKLE_PRIVATE_KEY}" > "${SIGNING_KEY_PATH}"
+bash "${ROOT_DIR}/scripts/macos/fetch-sparkle.sh" "${SPARKLE_VERSION}" "${SPARKLE_DIR}"
 "${SPARKLE_DIR}/bin/sign_update" -f "${SIGNING_KEY_PATH}" "${DMG_PATH}" > "${SIGN_UPDATE_PATH}"
 rm -f "${SIGNING_KEY_PATH}"
 UPDATE_SIGNATURE=$(bun run "${ROOT_DIR}/scripts/macos/sparkle-keys.ts" verify-update \
