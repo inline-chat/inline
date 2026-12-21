@@ -92,6 +92,22 @@ describe("2026-12-20-profile-photo-transparency", () => {
     expect(reverted.photoStripped).toEqual(earlier.photoStripped)
   })
 
+  test("reads the original without holding the user row, and skips if the photo changed meanwhile", async () => {
+    const { userId } = await userWithPhoto("image/png", 600, 200, "png")
+    const item = await itemFor(userId)
+    const bytes = await png(600, 200, false)
+    const changing: BuildProfilePhotoDeps = {
+      ...deps(bytes),
+      readOriginal: async () => {
+        // From another connection: this would wait forever if the item held the row.
+        await db.update(users).set({ photoId: null }).where(eq(users.id, userId))
+        return bytes
+      },
+    }
+    await expect(db.transaction((tx) => recordTransparency(tx, item, changing))).rejects.toThrow("photo changed since the plan")
+    expect(await rowOf(userId)).toMatchObject({ photoId: null, photoTransparent: null })
+  })
+
   test("skips photos that changed since the plan or can't be read", async () => {
     const { userId } = await userWithPhoto("image/png", 200, 200, "png")
     const item = await itemFor(userId)
