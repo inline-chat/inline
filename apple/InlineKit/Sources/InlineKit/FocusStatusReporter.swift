@@ -107,12 +107,13 @@ public final class FocusStatusReporter: ObservableObject {
       let status = await Self.readSystemStatus()
       guard let self else { return }
       isReading = false
+      // Report even when something changed during the read. Skipping it would never report on a Mac where a
+      // read takes longer than the poll.
+      report(status)
       if needsAnotherRead {
-        // Something changed during this read, so its answer may already be old.
+        // The answer may already be old, so read again.
         needsAnotherRead = false
         refresh()
-      } else {
-        report(status)
       }
     }
   }
