@@ -578,9 +578,11 @@ export const preparePushNotificationToUser = async (
       const sendPush = async (notification: Notification) => {
         if (!token) return
         if (outbox) {
+          // The apn typings leave out these two methods the library has at run time.
+          const wire = notification as Notification & { headers(): Record<string, unknown>; compile(): string }
           recordDevPush({
             userId, sessionId: session.id, token, topic: notification.topic,
-            headers: notification.headers(), payload: JSON.parse(notification.compile()),
+            headers: wire.headers(), payload: JSON.parse(wire.compile()),
           }, outbox)
         }
         if (!apnProvider) return
