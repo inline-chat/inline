@@ -258,8 +258,11 @@ final class MediaGalleryTopBar: MediaGalleryPassthroughView {
 
 // MARK: - Bottom bar
 
-/// Caption, thumbnail strip, video controls, and share with the position counter.
-/// Everything else lives in the top menu.
+/// From the bottom up: share with the position counter, the thumbnail strip, video controls, and
+/// the caption. Everything else lives in the top menu.
+///
+/// The rows every page has sit at the bottom and never move as pages turn. The ones only some
+/// pages have fade in above them, so going from a photo to a video leaves the strip in place.
 final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
   let strip = MediaGalleryThumbnailStrip()
   let videoControls = MediaGalleryVideoControls()
@@ -270,8 +273,19 @@ final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
   private let captionLabel = UILabel()
   private let counterPanel = MediaGalleryChromeStyle.glassPanel(cornerRadius: 16)
   private let counterLabel = UILabel()
+  private let captionRow = UIView()
   private var captionHeight: NSLayoutConstraint!
+  private var captionBottom: NSLayoutConstraint!
+  private var controlsBottom: NSLayoutConstraint!
   private var isCaptionExpanded = false
+  private var showsCaption = false
+  private var showsControls = false
+  private var showsStrip = false
+  /// The strip keeps its place while the gallery is still finding out what surrounds the item.
+  private var reservesStrip = false
+
+  private static let rowSpacing: CGFloat = 10
+  private static let controlsHeight: CGFloat = 48
 
   init() {
     super.init(frame: .zero)
@@ -286,7 +300,6 @@ final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
     captionScroll.addSubview(captionLabel)
     captionPanel.contentView.addSubview(captionScroll)
     captionPanel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleCaption)))
-    let captionRow = UIView()
     captionRow.translatesAutoresizingMaskIntoConstraints = false
     captionRow.addSubview(captionPanel)
 
@@ -301,19 +314,26 @@ final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
     actions.addSubview(shareButton)
     actions.addSubview(counterPanel)
 
-    // As in Photos, a video's controls sit above the thumbnail strip.
-    let stack = UIStackView(arrangedSubviews: [captionRow, videoControls, strip, actions])
-    stack.axis = .vertical
-    stack.spacing = 10
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
+    let rows = [captionRow, videoControls, strip, actions]
+    for row in rows {
+      addSubview(row)
+      NSLayoutConstraint.activate([
+        row.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+        row.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+      ])
+    }
+    for row in [captionRow, videoControls, strip] { row.alpha = 0 }
+    counterPanel.alpha = 0
 
     captionHeight = captionScroll.heightAnchor.constraint(equalToConstant: 0)
+    captionBottom = captionRow.bottomAnchor.constraint(equalTo: actions.topAnchor)
+    controlsBottom = videoControls.bottomAnchor.constraint(equalTo: actions.topAnchor)
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-      stack.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
-      stack.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -4),
+      captionRow.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+      captionBottom,
+      controlsBottom,
+      strip.bottomAnchor.constraint(equalTo: actions.topAnchor, constant: -Self.rowSpacing),
+      actions.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -4),
 
       captionPanel.topAnchor.constraint(equalTo: captionRow.topAnchor),
       captionPanel.bottomAnchor.constraint(equalTo: captionRow.bottomAnchor),
@@ -330,7 +350,7 @@ final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
       captionHeight,
 
       strip.heightAnchor.constraint(equalToConstant: MediaGalleryThumbnailStrip.height),
-      videoControls.heightAnchor.constraint(equalToConstant: 48),
+      videoControls.heightAnchor.constraint(equalToConstant: Self.controlsHeight),
 
       actions.heightAnchor.constraint(equalToConstant: 44),
       shareButton.leadingAnchor.constraint(equalTo: actions.leadingAnchor, constant: 16),
@@ -357,46 +377,71 @@ final class MediaGalleryBottomBar: MediaGalleryPassthroughView {
       if counter != counterLabel.text { changed.append(counterLabel) }
       MediaGalleryChromeStyle.fadeContents(of: changed)
     }
-    captionLabel.text = caption
-    isCaptionExpanded = false
-    captionLabel.numberOfLines = 3
-    counterLabel.text = counter
-    counterPanel.isHidden = counter == nil
-    let captionHidden = caption?.isEmpty ?? true
-    let rowsChange = captionPanel.superview?.isHidden != captionHidden || videoControls.isHidden == isVideo
-    let apply = {
-      // Stack views count repeated hides inside animations; set only what changes.
-      if let row = self.captionPanel.superview, row.isHidden != captionHidden { row.isHidden = captionHidden }
-      if self.videoControls.isHidden == isVideo { self.videoControls.isHidden = !isVideo }
-      self.setNeedsLayout()
+    let hasCaption = caption?.isEmpty == false
+    // A caption on its way out keeps its text, so it fades instead of shrinking. The same caption
+    // again, from a refresh in the background, leaves an expanded one open.
+    if hasCaption, caption != captionLabel.text {
+      captionLabel.text = caption
+      isCaptionExpanded = false
+      captionLabel.numberOfLines = 3
     }
-    // Paging between a photo with a caption and one without, or to a video, grows or shrinks
-    // the bar; animate it rather than jumping the strip.
-    if animated, rowsChange, window != nil {
-      UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-        apply()
-        self.superview?.layoutIfNeeded()
+    if let counter { counterLabel.text = counter }
+    let hasCounter = counter != nil
+    if counterPanel.alpha != (hasCounter ? 1 : 0) {
+      UIView.animate(withDuration: window == nil ? 0 : 0.2, delay: 0, options: [.beginFromCurrentState]) {
+        self.counterPanel.alpha = hasCounter ? 1 : 0
       }
-    } else {
-      apply()
     }
+    setRows(caption: hasCaption, controls: isVideo, animated: animated)
   }
 
   /// The strip shows once the gallery has more than one item, which for a chat is usually just
-  /// after the open lands; it grows in rather than popping the bar taller.
-  func setStripVisible(_ visible: Bool, animated: Bool) {
-    guard strip.isHidden == visible else { return }
-    strip.isHidden = !visible
-    guard animated, visible, window != nil else { return }
-    // An explicit fade: the strip appears in the same pass that reloads it and resizes the bar.
-    let fade = CABasicAnimation(keyPath: "opacity")
-    fade.fromValue = 0
-    fade.toValue = 1
-    fade.duration = 0.25
-    fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    strip.layer.add(fade, forKey: "appear")
-    UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-      self.superview?.layoutIfNeeded()
+  /// after the open lands. `reserved` holds its place until then, so the rows above don't move.
+  func setStripVisible(_ visible: Bool, reserved: Bool, animated: Bool) {
+    guard showsStrip != visible || reservesStrip != reserved else { return }
+    showsStrip = visible
+    reservesStrip = reserved
+    setRows(caption: showsCaption, controls: showsControls, animated: animated)
+  }
+
+  private func setRows(caption: Bool, controls: Bool, animated: Bool) {
+    let captionWasShowing = showsCaption
+    let controlsWereShowing = showsControls
+    showsCaption = caption
+    showsControls = controls
+
+    let aboveStrip = -Self.rowSpacing - (showsStrip || reservesStrip ? MediaGalleryThumbnailStrip.height + Self.rowSpacing : 0)
+    let aboveControls = aboveStrip - (controls ? Self.controlsHeight + Self.rowSpacing : 0)
+    let place = {
+      // A row that is leaving fades where it is.
+      if controls { self.controlsBottom.constant = aboveStrip }
+      if caption { self.captionBottom.constant = aboveControls }
+      self.setNeedsLayout()
+    }
+    let fade = {
+      self.captionRow.alpha = caption ? 1 : 0
+      self.videoControls.alpha = controls ? 1 : 0
+      self.strip.alpha = self.showsStrip ? 1 : 0
+    }
+    guard animated, window != nil else {
+      place()
+      fade()
+      return
+    }
+    // A row that wasn't on screen takes its place before it fades in; one that was slides there.
+    let slides = (caption && captionWasShowing) || (controls && controlsWereShowing)
+    if !slides {
+      UIView.performWithoutAnimation {
+        place()
+        self.superview?.layoutIfNeeded()
+      }
+    }
+    UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+      if slides {
+        place()
+        self.superview?.layoutIfNeeded()
+      }
+      fade()
     }
   }
 
@@ -437,7 +482,12 @@ final class MediaGalleryVideoControls: UIView {
   private let durationLabel = UILabel()
   private(set) var isScrubbing = false
   private var duration: Double = 0
+  private var showsPause: Bool?
+  private var displayLink: CADisplayLink?
 
+  /// The playhead in seconds. The player reports a few times a second; while it plays, the thumb
+  /// reads this on every frame so it glides instead of stepping.
+  var playhead: (() -> Double)?
   /// Seeks to a fraction of the video. `exact` is false while the thumb is still moving.
   var onSeek: ((_ fraction: Double, _ exact: Bool) -> Void)?
   var onScrubChange: ((Bool) -> Void)?
@@ -499,20 +549,18 @@ final class MediaGalleryVideoControls: UIView {
   func update(elapsed: Double, duration: Double, isPlaying: Bool, isMuted: Bool) {
     self.duration = duration
     durationLabel.text = Self.format(duration)
-    // While scrubbing, the label follows the thumb rather than the seek catching up.
-    if isScrubbing {
-      elapsedLabel.text = Self.format(Double(slider.value) * duration)
-    } else {
-      elapsedLabel.text = Self.format(elapsed)
-      slider.value = duration > 0 ? Float(elapsed / duration) : 0
+    showElapsed(elapsed)
+    setGliding(isPlaying && isOnScreen)
+    if showsPause != isPlaying {
+      showsPause = isPlaying
+      playButton.setImage(
+        UIImage(
+          systemName: isPlaying ? "pause.fill" : "play.fill",
+          withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        ),
+        for: .normal
+      )
     }
-    playButton.setImage(
-      UIImage(
-        systemName: isPlaying ? "pause.fill" : "play.fill",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-      ),
-      for: .normal
-    )
     playButton.accessibilityLabel = isPlaying ? String(localized: "Pause") : String(localized: "Play")
     let muteSymbol = isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
     if muteButton.accessibilityValue != muteSymbol {
@@ -549,6 +597,42 @@ final class MediaGalleryVideoControls: UIView {
     UIView.performWithoutAnimation { scrubPreview.frame = frame }
   }
 
+  private func showElapsed(_ elapsed: Double) {
+    // While scrubbing, the label follows the thumb rather than the seek catching up.
+    let shown = isScrubbing ? Double(slider.value) * duration : elapsed
+    let text = Self.format(shown)
+    if elapsedLabel.text != text { elapsedLabel.text = text }
+    if !isScrubbing { slider.value = duration > 0 ? Float(elapsed / duration) : 0 }
+  }
+
+  private var isOnScreen: Bool {
+    window != nil && alpha > 0 && (superview?.alpha ?? 0) > 0
+  }
+
+  private func setGliding(_ gliding: Bool) {
+    guard gliding != (displayLink != nil) else { return }
+    displayLink?.invalidate()
+    displayLink = nil
+    guard gliding, playhead != nil else { return }
+    let link = CADisplayLink(target: self, selector: #selector(glide))
+    link.add(to: .main, forMode: .common)
+    displayLink = link
+  }
+
+  @objc private func glide() {
+    guard isOnScreen, let playhead else {
+      setGliding(false)
+      return
+    }
+    showElapsed(playhead())
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    // The display link retains this view; it ends with the window.
+    if window == nil { setGliding(false) }
+  }
+
   static func format(_ seconds: Double) -> String {
     let total = max(0, Int(seconds.rounded(.down)))
     let hours = total / 3600
@@ -580,20 +664,102 @@ final class MediaGalleryVideoControls: UIView {
 
 // MARK: - Thumbnail strip
 
-/// A scrubbable row of thumbnails with the current item widened to its aspect ratio.
-final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
-  static let height: CGFloat = 42
-  private static let baseWidth: CGFloat = 28
-  private static let spacing: CGFloat = 2
-  private static let currentMargin: CGFloat = 6
+/// Places the strip's thumbnails. The one at the center widens to its own shape, and the rest make
+/// room. The scroll offset alone says where the center is, so a page that is part-way through a
+/// swipe is part-way widened here.
+private final class MediaGalleryStripLayout: UICollectionViewLayout {
+  static let baseWidth: CGFloat = 28
+  static let spacing: CGFloat = 2
+  static let step = baseWidth + spacing
+  /// The extra room on each side of the widened thumbnail.
+  private static let margin: CGFloat = 6
 
-  private let layout = UICollectionViewFlowLayout()
+  /// 1 widens the centered thumbnail; 0 keeps all of them narrow, while the strip is dragged.
+  var expansion: CGFloat = 1
+  var widenedWidth: ((Int) -> CGFloat)?
+
+  private var count: Int {
+    guard let collectionView, collectionView.numberOfSections > 0 else { return 0 }
+    return collectionView.numberOfItems(inSection: 0)
+  }
+
+  override var collectionViewContentSize: CGSize {
+    guard let collectionView else { return .zero }
+    return CGSize(
+      width: collectionView.bounds.width + CGFloat(max(0, count - 1)) * Self.step,
+      height: collectionView.bounds.height
+    )
+  }
+
+  override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+    true
+  }
+
+  override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+    guard let collectionView, count > 0 else { return [] }
+    let origin = collectionView.bounds.width / 2
+    // Widening pushes thumbnails outward by less than three places.
+    let first = max(0, Int(((rect.minX - origin) / Self.step).rounded(.down)) - 3)
+    let last = min(count - 1, Int(((rect.maxX - origin) / Self.step).rounded(.up)) + 3)
+    guard first <= last else { return [] }
+    return (first ... last).map(attributes(at:)).filter { $0.frame.intersects(rect) }
+  }
+
+  override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+    guard indexPath.item < count else { return nil }
+    return attributes(at: indexPath.item)
+  }
+
+  private func attributes(at index: Int) -> UICollectionViewLayoutAttributes {
+    let bounds = collectionView?.bounds ?? .zero
+    let position = min(max(0, bounds.minX / Self.step), CGFloat(max(0, count - 1)))
+    let lower = Int(position.rounded(.down))
+    let fraction = position - CGFloat(lower)
+    let lowerExtra = extraWidth(of: lower, progress: 1 - fraction)
+    let upperExtra = extraWidth(of: lower + 1, progress: fraction)
+    // The room is shared evenly by both sides, which keeps the centered thumbnail centered.
+    let shift: CGFloat = if index < lower {
+      -(lowerExtra + upperExtra) / 2
+    } else if index == lower {
+      -upperExtra / 2
+    } else if index == lower + 1 {
+      lowerExtra / 2
+    } else {
+      (lowerExtra + upperExtra) / 2
+    }
+    let progress = index == lower ? 1 - fraction : index == lower + 1 ? fraction : 0
+    let width = Self.baseWidth + growth(of: index, progress: progress)
+    let attributes = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
+    attributes.frame = CGRect(
+      x: bounds.width / 2 + CGFloat(index) * Self.step + shift - width / 2, y: 0,
+      width: width, height: bounds.height
+    )
+    return attributes
+  }
+
+  private func growth(of index: Int, progress: CGFloat) -> CGFloat {
+    guard progress > 0, index < count, let widenedWidth else { return 0 }
+    return max(0, widenedWidth(index) - Self.baseWidth) * progress * expansion
+  }
+
+  private func extraWidth(of index: Int, progress: CGFloat) -> CGFloat {
+    guard index < count else { return 0 }
+    return growth(of: index, progress: progress) + Self.margin * 2 * progress * expansion
+  }
+}
+
+/// A scrubbable row of thumbnails with the current item widened to its aspect ratio.
+final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
+  static let height: CGFloat = 42
+
+  private let layout = MediaGalleryStripLayout()
   private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
   private var items: [MediaGalleryItem] = []
   private var currentIndex = 0
   /// While the user drags the strip, no item is widened so the row stays still under the finger.
   private var isScrubbing = false
   private var lastScrubbedIndex: Int?
+  private var laidOutWidth: CGFloat = 0
 
   /// The user tapped or dragged to an item.
   var onSelect: ((Int) -> Void)?
@@ -604,11 +770,10 @@ final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICo
   init() {
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
-    layout.scrollDirection = .horizontal
-    layout.minimumLineSpacing = Self.spacing
-    layout.minimumInteritemSpacing = Self.spacing
+    layout.widenedWidth = { [weak self] index in self?.widenedWidth(at: index) ?? MediaGalleryStripLayout.baseWidth }
     collectionView.backgroundColor = .clear
     collectionView.showsHorizontalScrollIndicator = false
+    collectionView.contentInsetAdjustmentBehavior = .never
     collectionView.decelerationRate = .fast
     collectionView.dataSource = self
     collectionView.delegate = self
@@ -630,55 +795,52 @@ final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICo
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let inset = max(0, bounds.width / 2 - Self.baseWidth / 2)
-    if layout.sectionInset.left != inset {
-      layout.sectionInset = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
-      layout.invalidateLayout()
-      collectionView.layoutIfNeeded()
-      scrollToCurrent(animated: false)
-    }
+    guard bounds.width != laidOutWidth else { return }
+    laidOutWidth = bounds.width
+    collectionView.layoutIfNeeded()
+    follow(position: CGFloat(currentIndex), animated: false)
   }
 
-  func update(items: [MediaGalleryItem], currentIndex: Int, animated: Bool) {
-    let itemsChanged = items.map(\.id) != self.items.map(\.id)
+  private func widenedWidth(at index: Int) -> CGFloat {
+    guard items.indices.contains(index) else { return MediaGalleryStripLayout.baseWidth }
+    let size = items[index].pixelSize ?? CGSize(width: 1, height: 1)
+    return min(max(Self.height * size.width / max(size.height, 1), MediaGalleryStripLayout.baseWidth), Self.height * 1.8)
+  }
+
+  func update(items: [MediaGalleryItem], currentIndex: Int) {
+    let previous = self.items
     self.items = items
-    guard !isScrubbing || itemsChanged else { return }
-    let indexChanged = currentIndex != self.currentIndex
-    self.currentIndex = currentIndex
-    if itemsChanged {
-      isScrubbing = false
-      collectionView.reloadData()
-      collectionView.layoutIfNeeded()
-      scrollToCurrent(animated: false)
-    } else if indexChanged {
-      let changes = {
-        self.layout.invalidateLayout()
-        self.collectionView.layoutIfNeeded()
-        self.scrollToCurrent(animated: false)
+    guard items.map(\.id) != previous.map(\.id) else {
+      if !isScrubbing { self.currentIndex = currentIndex }
+      // The same items with new details: a thumbnail that failed on an expired link tries again.
+      if items != previous {
+        for indexPath in collectionView.indexPathsForVisibleItems where items.indices.contains(indexPath.item) {
+          (collectionView.cellForItem(at: indexPath) as? Cell)?.configure(items[indexPath.item])
+        }
       }
-      animated ? UIView.animate(withDuration: 0.25, animations: changes) : changes()
+      return
     }
+    self.currentIndex = currentIndex
+    isScrubbing = false
+    layout.expansion = 1
+    collectionView.reloadData()
+    collectionView.layoutIfNeeded()
+    follow(position: CGFloat(currentIndex), animated: false)
   }
 
-  private func scrollToCurrent(animated: Bool) {
-    guard items.indices.contains(currentIndex),
-          let attributes = layout.layoutAttributesForItem(at: IndexPath(item: currentIndex, section: 0))
-    else { return }
-    let x = attributes.center.x - collectionView.bounds.width / 2
-    let maxX = max(0, collectionView.contentSize.width - collectionView.bounds.width)
-    collectionView.setContentOffset(CGPoint(x: min(max(0, x), maxX), y: 0), animated: animated)
+  /// Centers a place in the gallery, which falls between two items while a page is being swiped.
+  /// A drag of the strip itself leads instead.
+  func follow(position: CGFloat, animated: Bool) {
+    guard !isScrubbing, !items.isEmpty else { return }
+    let clamped = min(max(0, position), CGFloat(items.count - 1))
+    let offset = CGPoint(x: clamped * MediaGalleryStripLayout.step, y: 0)
+    // Also stops a scroll under way, so it doesn't finish somewhere else.
+    collectionView.setContentOffset(offset, animated: animated)
   }
 
-  private func indexNearestCenter() -> Int? {
-    let center = CGPoint(x: collectionView.contentOffset.x + collectionView.bounds.width / 2, y: Self.height / 2)
-    if let indexPath = collectionView.indexPathForItem(at: center) {
-      return indexPath.item
-    }
-    return collectionView.indexPathsForVisibleItems.min {
-      guard let a = collectionView.layoutAttributesForItem(at: $0),
-            let b = collectionView.layoutAttributesForItem(at: $1) else { return false }
-      return abs(a.center.x - center.x) < abs(b.center.x - center.x)
-    }?.item
+  private var nearestIndex: Int? {
+    guard !items.isEmpty else { return nil }
+    return min(max(0, Int((collectionView.contentOffset.x / MediaGalleryStripLayout.step).rounded())), items.count - 1)
   }
 
   // MARK: Data source
@@ -694,19 +856,6 @@ final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICo
     return cell
   }
 
-  func collectionView(
-    _ collectionView: UICollectionView,
-    layout collectionViewLayout: UICollectionViewLayout,
-    sizeForItemAt indexPath: IndexPath
-  ) -> CGSize {
-    guard !isScrubbing, indexPath.item == currentIndex else {
-      return CGSize(width: Self.baseWidth, height: Self.height)
-    }
-    let size = items[indexPath.item].pixelSize ?? CGSize(width: 1, height: 1)
-    let width = min(max(Self.height * size.width / max(size.height, 1), Self.baseWidth), Self.height * 1.8)
-    return CGSize(width: width + Self.currentMargin * 2, height: Self.height)
-  }
-
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     onSelect?(indexPath.item)
   }
@@ -714,21 +863,28 @@ final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICo
   // MARK: Scrubbing
 
   func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    // Caught again while still coasting: the same scrub goes on.
+    guard !isScrubbing else { return }
     isScrubbing = true
     lastScrubbedIndex = currentIndex
     selectionFeedback.prepare()
     onScrubChange?(true)
-    UIView.animate(withDuration: 0.2) {
-      self.layout.invalidateLayout()
-      self.collectionView.layoutIfNeeded()
-    }
+    setExpansion(0)
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    guard isScrubbing, let index = indexNearestCenter(), index != lastScrubbedIndex else { return }
+    guard isScrubbing, let index = nearestIndex, index != lastScrubbedIndex else { return }
     lastScrubbedIndex = index
     selectionFeedback.selectionChanged()
     onSelect?(index)
+  }
+
+  func scrollViewWillEndDragging(
+    _ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>
+  ) {
+    // Comes to rest on a thumbnail, not between two.
+    let step = MediaGalleryStripLayout.step
+    targetContentOffset.pointee.x = (targetContentOffset.pointee.x / step).rounded() * step
   }
 
   func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -736,18 +892,31 @@ final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICo
   }
 
   func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    // Caught by a finger that is still down.
+    guard !scrollView.isTracking else { return }
     endScrubbing()
   }
 
   private func endScrubbing() {
     guard isScrubbing else { return }
     isScrubbing = false
-    if let index = lastScrubbedIndex { currentIndex = index }
+    if let index = lastScrubbedIndex {
+      currentIndex = index
+      onSelect?(index)
+    }
+    setExpansion(1)
+    follow(position: CGFloat(currentIndex), animated: true)
     onScrubChange?(false)
-    UIView.animate(withDuration: 0.25) {
+  }
+
+  private func setExpansion(_ expansion: CGFloat) {
+    UIView.animate(
+      withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
+      options: [.beginFromCurrentState, .allowUserInteraction]
+    ) {
+      self.layout.expansion = expansion
       self.layout.invalidateLayout()
       self.collectionView.layoutIfNeeded()
-      self.scrollToCurrent(animated: false)
     }
   }
 
@@ -804,9 +973,7 @@ final class MediaGalleryThumbnailStrip: UIView, UICollectionViewDataSource, UICo
 
     override func layoutSubviews() {
       super.layoutSubviews()
-      // The current item's margin is part of its cell, so the image stays inset.
-      let inset = bounds.width > MediaGalleryThumbnailStrip.baseWidth + 1 ? MediaGalleryThumbnailStrip.currentMargin : 0
-      imageView.frame = bounds.insetBy(dx: inset, dy: 0)
+      imageView.frame = bounds
       videoBadge.sizeToFit()
       videoBadge.frame.origin = CGPoint(x: imageView.frame.minX + 3, y: imageView.frame.maxY - videoBadge.bounds.height - 3)
     }

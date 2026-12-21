@@ -146,6 +146,74 @@ struct MediaGalleryDeviceTests {
     try await Self.waitForDismissal(viewer)
   }
 
+  @Test("Going from a photo to a video leaves the thumbnail strip in place, and its thumbnails follow the swipe")
+  func stripStaysPutAcrossKinds() async throws {
+    let (window, presenter, restore) = try Self.makeWindow()
+    defer { restore() }
+    let videoURL = try await Self.makeVideo(seconds: 40)
+    let video = MediaGalleryItem(
+      id: 2, kind: .video, mediaURL: videoURL, fallbackURL: nil, thumbnailURL: nil,
+      pixelSize: CGSize(width: 320, height: 240), strippedThumbnail: nil, duration: 40, message: nil
+    )
+    let items = try [
+      MediaGalleryItem.photo(url: Self.makePhoto(index: 1), id: 1), video,
+      MediaGalleryItem.photo(url: Self.makePhoto(index: 3), id: 3),
+    ]
+    let viewer = MediaGalleryViewController(
+      source: StaticMediaGallerySource(items: items), initialItemID: 1, sourceImage: nil,
+      sourceViewProvider: { _ in nil }
+    )
+    presenter.present(viewer, animated: false)
+    _ = try await Self.waitForImage(in: viewer) { _ in true }
+    // Paging waits for the opening to land.
+    for _ in 0 ..< 30 where viewer.isAnimatingTransition {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(!viewer.isAnimatingTransition)
+    let strip = try #require(Self.descendant(MediaGalleryThumbnailStrip.self, of: viewer.view))
+    let controls = try #require(Self.descendant(MediaGalleryVideoControls.self, of: viewer.view))
+    let thumbnails = try #require(Self.descendant(UICollectionView.self, of: strip))
+    window.layoutIfNeeded()
+    let place = strip.convert(strip.bounds, to: window)
+    #expect(strip.alpha == 1)
+    #expect(controls.alpha == 0, "a photo has no video controls")
+
+    viewer.perform(NSSelectorFromString("showNextFromKeyboard"))
+    _ = try await Self.waitForPlayback(in: viewer)
+    #expect(viewer.visibleItemID == 2)
+    #expect(strip.convert(strip.bounds, to: window) == place, "the strip moved when a video came on screen")
+    #expect(controls.alpha == 1)
+    #expect(controls.convert(controls.bounds, to: window).maxY <= place.minY, "the controls sit above the strip")
+
+    // Half of a swipe away pauses the video but keeps it; turning back plays it on.
+    let pager = try #require(viewer.view.subviews.compactMap { $0 as? UICollectionView }.first)
+    let page = pager.bounds.width
+    let offset = thumbnails.contentOffset.x
+    pager.contentOffset.x = page * 1.6
+    #expect(thumbnails.contentOffset.x > offset, "the thumbnails follow the swipe")
+    #expect(viewer.visibleItemID == 3)
+    #expect(viewer.currentVideoPlayer != nil, "the video stays while its page is on screen")
+    #expect(viewer.currentVideoPlayer?.timeControlStatus == .paused)
+    pager.contentOffset.x = page
+    #expect(abs(thumbnails.contentOffset.x - offset) < 1)
+    _ = try await Self.waitForPlayback(in: viewer)
+
+    // A phone on its side has no room for the strip; upright again, it returns to its place.
+    viewer.traitOverrides.verticalSizeClass = .compact
+    viewer.updateTraitsIfNeeded()
+    window.layoutIfNeeded()
+    #expect(strip.alpha == 0)
+    #expect(controls.convert(controls.bounds, to: window).maxY > place.minY, "the controls take the strip's place")
+    viewer.traitOverrides.remove(UITraitVerticalSizeClass.self)
+    viewer.updateTraitsIfNeeded()
+    window.layoutIfNeeded()
+    #expect(strip.alpha == 1)
+    #expect(strip.convert(strip.bounds, to: window) == place)
+
+    viewer.dismissGallery()
+    try await Self.waitForDismissal(viewer)
+  }
+
   // MARK: - Helpers
 
   private static func makeWindow() throws -> (UIWindow, UIViewController, () -> Void) {
@@ -162,6 +230,13 @@ struct MediaGalleryDeviceTests {
       window.isHidden = true
       previousKeyWindow?.makeKey()
     })
+  }
+
+  private static func descendant<View: UIView>(_ type: View.Type, of view: UIView) -> View? {
+    for subview in view.subviews {
+      if let match = subview as? View ?? descendant(type, of: subview) { return match }
+    }
+    return nil
   }
 
   private static func waitForImage(
@@ -182,7 +257,12 @@ struct MediaGalleryDeviceTests {
       if let player = viewer.currentVideoPlayer, player.timeControlStatus == .playing { return player }
       try await Task.sleep(for: .milliseconds(100))
     }
-    Issue.record("The video never started playing.")
+    let player = viewer.currentVideoPlayer
+    let state = player.map { player in
+      "status \(player.timeControlStatus.rawValue), waiting \(player.reasonForWaitingToPlay?.rawValue ?? "-"), "
+        + "item status \(player.currentItem?.status.rawValue ?? -1)"
+    } ?? "none"
+    Issue.record("The video never started playing: item \(viewer.visibleItemID.map(String.init) ?? "none"), player \(state).")
     throw CancellationError()
   }
 
