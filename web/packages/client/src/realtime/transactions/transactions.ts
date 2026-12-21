@@ -104,6 +104,15 @@ export class Transactions {
     this.sent.set(transactionId, wrapper)
   }
 
+  /** Calls sent and not answered. One whose caller stopped waiting holds nobody up. */
+  get unanswered(): number {
+    let count = 0
+    for (const calls of [this.inFlight, this.sent]) {
+      for (const id of calls.keys()) if (!this.abandoned.has(id)) count += 1
+    }
+    return count
+  }
+
   complete(rpcMsgId: bigint): TransactionWrapper | null {
     const transactionId = this.rpcMap.get(rpcMsgId)
     if (!transactionId) return null
@@ -114,6 +123,7 @@ export class Transactions {
     this.rpcMap.delete(rpcMsgId)
     this.order.delete(transactionId)
     this.abandoned.delete(transactionId)
+    this.pump()
 
     return wrapper ?? null
   }
@@ -143,6 +153,12 @@ export class Transactions {
     for (const wrapper of [...this.inFlight.values(), ...this.sent.values()]) {
       if (wrapper.transaction === transaction) this.abandoned.add(wrapper.id)
     }
+    this.pump()
+  }
+
+  /** A call ended: queued work that waited for room may go. */
+  private pump() {
+    if (this.queue.size > 0) void this.queueStream.send(undefined)
   }
 
   /**

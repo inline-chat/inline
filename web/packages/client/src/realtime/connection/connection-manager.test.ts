@@ -416,6 +416,38 @@ describe("ConnectionManager", () => {
     expect(context.manager.state).toBe("open")
     await context.manager.stop()
   })
+
+  it("keeps backing off from a server that accepts and then closes, and starts over once a connection lasted", async () => {
+    let clock = 0
+    const attempts: number[] = []
+    const context = createConnection({
+      now: () => clock,
+      backoffDelayMs: (attempt) => {
+        attempts.push(attempt)
+        return 1
+      },
+    })
+    const reopen = async () => {
+      await waitFor(() => context.manager.state === "connectingTransport")
+      await context.transport.connect()
+      await context.transport.emitMessage(
+        ServerProtocolMessage.create({ body: { oneofKind: "connectionOpen", connectionOpen: {} } }),
+      )
+      await waitFor(() => context.manager.state === "open")
+    }
+    await openConnection(context)
+    for (let i = 0; i < 3; i += 1) {
+      clock += 1_000
+      await context.transport.disconnect("closed")
+      await reopen()
+    }
+    expect(attempts).toEqual([1, 2, 3])
+    clock += 20_000
+    await context.transport.disconnect("closed")
+    await waitFor(() => attempts.length === 4)
+    expect(attempts.at(-1)).toBe(1)
+    await context.manager.stop()
+  })
 })
 
 describe("defaultBackoffDelayMs", () => {

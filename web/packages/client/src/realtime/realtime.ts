@@ -124,6 +124,11 @@ type TransactionContinuation = {
 
 /** A page takes a second at most; a slow connection may need several for a large one. */
 const QUERY_TIMEOUT_MS = 30_000
+/**
+ * Queued calls sent and not answered at once. Sync and probes need room beside
+ * them (the Mac's `maximumOutstandingTransactions`).
+ */
+const MAX_UNANSWERED = 32
 /** Local commits of one acknowledged result before it settles as uncertain. */
 export const MAX_RESULT_SETTLEMENT_ATTEMPTS = 8
 
@@ -1060,7 +1065,8 @@ export class RealtimeClient {
   private async drainQueue() {
     while (
       this.isRealtimeActive() &&
-      this.connectionState === "connected"
+      this.connectionState === "connected" &&
+      this.transactions.unanswered < MAX_UNANSWERED
     ) {
       const dequeued = this.transactions.dequeue((blocker) =>
         this.resolveTransactionBlocker(blocker),
