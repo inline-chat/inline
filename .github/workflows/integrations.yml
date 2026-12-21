@@ -362,8 +362,8 @@ jobs:
       - name: Check CI shell scripts
         run: |
           sudo apt-get update && sudo apt-get install -y shellcheck
-          bash -n scripts/apple/run-ci-checks.sh scripts/apple/build-ci-app.sh scripts/ci/ensure-public-workspaces.sh
-          shellcheck scripts/apple/run-ci-checks.sh scripts/apple/build-ci-app.sh
+          bash -n scripts/apple/run-ci-checks.sh scripts/apple/build-ci-app.sh scripts/ci/ensure-public-workspaces.sh scripts/macos/fetch-sparkle.sh
+          shellcheck scripts/apple/run-ci-checks.sh scripts/apple/build-ci-app.sh scripts/macos/fetch-sparkle.sh
       - name: Test release parsers and scripts
         working-directory: scripts
         run: bun --no-env-file test release-cli.test.ts release-npm.test.ts

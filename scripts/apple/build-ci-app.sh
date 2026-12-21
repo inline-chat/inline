@@ -46,12 +46,7 @@ release_settings=()
 if [[ "$platform" == macos ]]; then
   sparkle_version="${SPARKLE_VERSION:-2.9.3}"
   sparkle_dir="${SPARKLE_DIR:-$repo_root/.action/sparkle/$sparkle_version}"
-  if [[ ! -f "$sparkle_dir/Sparkle.xcframework/Info.plist" ]]; then
-    mkdir -p "$sparkle_dir"
-    curl -fsSL "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle_version/Sparkle-for-Swift-Package-Manager.zip" \
-      -o "$sparkle_dir/sparkle.zip"
-    unzip -qo "$sparkle_dir/sparkle.zip" -d "$sparkle_dir"
-  fi
+  bash "$repo_root/scripts/macos/fetch-sparkle.sh" "$sparkle_version" "$sparkle_dir"
   sparkle_framework_path="$sparkle_dir/Sparkle.xcframework/macos-arm64_x86_64"
   if [[ ! -d "$sparkle_framework_path" ]]; then
     echo "error: Sparkle framework path not found: $sparkle_framework_path" >&2
