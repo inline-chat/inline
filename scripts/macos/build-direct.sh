@@ -109,6 +109,13 @@ elif [[ "${EXPERIMENTAL_TIP}" != "1" ]]; then
 fi
 verify_frozen_source
 
+# create-dmg pinned with its whole tree in scripts/macos/dmg wins over a global one when installed.
+PINNED_CREATE_DMG_MODULES="${ROOT_DIR}/scripts/macos/dmg/node_modules"
+if [[ -z "${CREATE_DMG_DIR:-}" && -f "${PINNED_CREATE_DMG_MODULES}/create-dmg/package.json" ]]; then
+  export CREATE_DMG_DIR="${PINNED_CREATE_DMG_MODULES}/create-dmg"
+  export PATH="${PINNED_CREATE_DMG_MODULES}/.bin:${PATH}"
+fi
+
 if [[ -z "${CREATE_DMG_NODE_BIN_DIR}" ]]; then
   for candidate in /opt/homebrew/opt/node@20/bin /usr/local/opt/node@20/bin; do
     if [[ -x "${candidate}/node" ]]; then
@@ -146,7 +153,7 @@ if [[ -z "${MACOS_CERTIFICATE_NAME:-}" ]]; then
 fi
 
 if ! command -v create-dmg >/dev/null 2>&1; then
-  echo "create-dmg is required (install via npm install --global create-dmg)" >&2
+  echo "create-dmg is required. Install the pinned one: npm ci --prefix scripts/macos/dmg --ignore-scripts && npm rebuild --prefix scripts/macos/dmg fs-xattr macos-alias" >&2
   exit 1
 fi
 if ! create-dmg --version >/dev/null 2>&1; then
