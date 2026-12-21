@@ -501,6 +501,7 @@ pub async fn run_service(
     // The service manager starts `bridge run` without flags, so a `trace`
     // file in the account folder turns on trace detail across restarts.
     let trace = trace || paths.root.join(TRACE_MARKER).is_file();
+    let parent = parent_process();
     loop {
         let error = match run_owned_service(&paths, trace).await {
             Ok(()) => {
@@ -548,8 +549,9 @@ pub async fn run_service(
             return Err(crate::errors::ReportedExit(SERVICE_RETRY_EXIT).into());
         }
         // A supervisor from before exit 75 (self-update never replaces it)
-        // counts every failed exit toward rolling this build back, and so
-        // does nothing for a bridge run without one. Retry here instead.
+        // counts every failed exit toward rolling this build back, and a
+        // bridge run without a supervisor has nobody to restart it. Retry
+        // here instead.
         let delay = service_ledger
             .load()
             .map(|record| record.retry_delay(unix_now()))
@@ -565,6 +567,10 @@ pub async fn run_service(
             _ = tokio::time::sleep(delay) => {}
             _ = &mut termination => return Ok(()),
         }
+        if parent_process() != parent {
+            eprintln!("The process that started the bridge is gone; not retrying.");
+            return Ok(());
+        }
     }
 }
 
@@ -573,12 +579,26 @@ pub async fn run_service(
 const SERVICE_RETRY_IN_PROCESS_MIN: Duration = Duration::from_secs(10);
 
 /// Whether an update supervisor that understands exit 75 started this
-/// process: only those set their pid in the environment.
+/// process: only those set their pid in the environment, and only on the
+/// process they start (an agent's shell inherits the variable, not the parent).
 fn started_by_update_supervisor() -> bool {
-    std::env::var(setup::SUPERVISOR_PID_ENV)
+    let supervisor = std::env::var(setup::SUPERVISOR_PID_ENV)
         .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .is_some()
+        .and_then(|value| value.parse::<u32>().ok());
+    #[cfg(unix)]
+    return supervisor.is_some_and(|supervisor| std::os::unix::process::parent_id() == supervisor);
+    #[cfg(not(unix))]
+    return supervisor.is_some();
+}
+
+/// This process's parent, to notice an old supervisor that went away while
+/// the service waited to retry (it can't reach a service with no control
+/// socket, and the service manager may kill it before it gives up).
+fn parent_process() -> Option<u32> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(not(unix))]
+    return None;
 }
 
 pub async fn supervise_service(
