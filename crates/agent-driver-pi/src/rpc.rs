@@ -231,10 +231,14 @@ impl PiProcess {
         // stdout can hold open after the kill: never wait on it forever.
         match tokio::time::timeout(KILL_WAIT, self.wait()).await {
             Ok(exit) => exit,
-            Err(_) => Exit {
-                code: None,
-                stderr: self.stderr_tail(),
-            },
+            Err(_) => {
+                // Hand the killed child to tokio's orphan reaper.
+                drop(self.child.lock().await.take());
+                Exit {
+                    code: None,
+                    stderr: self.stderr_tail(),
+                }
+            }
         }
     }
 
@@ -405,7 +409,7 @@ mod close_tests {
         // and keeps it open after `sh` is killed.
         let launch = Launch {
             program: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), "sleep 30 & sleep 30".into()],
+            args: vec!["-c".into(), "sleep 8 & sleep 8".into()],
             cwd: std::env::temp_dir(),
             env_remove: Vec::new(),
         };
@@ -419,5 +423,7 @@ mod close_tests {
         .expect("close is bounded after the kill");
         assert_eq!(exit.code, None);
         assert!(started.elapsed() < KILL_WAIT + Duration::from_secs(5));
+        // The killed Pi is handed to tokio's reaper rather than kept.
+        assert!(process.child.lock().await.is_none());
     }
 }
