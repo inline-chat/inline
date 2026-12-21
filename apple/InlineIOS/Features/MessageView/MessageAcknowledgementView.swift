@@ -107,8 +107,9 @@ final class MessageAcknowledgementView: UIView {
     }
     updateAccessibility(message)
 
-    // Another message replaces this one in place, without motion.
-    if animated, window != nil, !showsOtherMessage {
+    // The row asks for motion only while it keeps showing the same message, so a message's first Ack pops here even
+    // though this pill has not shown that message yet.
+    if animated, window != nil {
       enters = enters || appears
       arrivingFaces.formUnion(Set(avatarActors.map(\.acknowledgement.userId)).subtracting(previousFaces))
     } else {
