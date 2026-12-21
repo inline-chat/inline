@@ -55,6 +55,17 @@ export const isTypingKey = (key: string): boolean => {
   return points.length === 1 && !/\p{C}/u.test(key)
 }
 
+/** Whether a key press types a character (Space excluded), rather than being a shortcut or a navigation key. */
+export const typesCharacter = (event: KeyFacts): boolean => {
+  // AltGr arrives as Ctrl+Alt on Windows and types characters (@ on German layouts).
+  const altGr = event.ctrlKey && event.altKey && !event.metaKey
+  if (!altGr && (event.ctrlKey || event.metaKey)) return false
+  // Option on a Mac types a different character (é, ü, –). Alt that still reports a
+  // plain letter or digit is a menu or app shortcut elsewhere.
+  if (event.altKey && !altGr && /^[a-z0-9]$/i.test(event.key)) return false
+  return isTypingKey(event.key)
+}
+
 /**
  * Type anywhere to focus: a plain character key pressed while focus is not in
  * an editable field moves focus to the composer before the browser handles
@@ -64,13 +75,7 @@ export const isTypingKey = (key: string): boolean => {
 export const shouldFocusForKey = (event: KeyFacts, context: { targetIsEditable: boolean; composerFocused: boolean }): boolean => {
   if (context.targetIsEditable || context.composerFocused) return false
   if (event.defaultPrevented || event.isComposing) return false
-  // AltGr arrives as Ctrl+Alt on Windows and types characters (@ on German layouts).
-  const altGr = event.ctrlKey && event.altKey && !event.metaKey
-  if (!altGr && (event.ctrlKey || event.metaKey)) return false
-  // Option on a Mac types a different character (é, ü, –). Alt that still reports a
-  // plain letter or digit is a menu or app shortcut elsewhere.
-  if (event.altKey && !altGr && /^[a-z0-9]$/i.test(event.key)) return false
-  return isTypingKey(event.key)
+  return typesCharacter(event)
 }
 
 /** Escape alone, that nothing took first and no composition needs. */

@@ -220,7 +220,8 @@ export class FindBarController {
         model.focusRequest.get()
         untracked(() => {
           if (element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
-          element.select()
+          if (model.focusSelectsText) element.select()
+          else element.setSelectionRange(element.value.length, element.value.length)
           model.setFieldFocused(element.ownerDocument.activeElement === element)
         })
       }),

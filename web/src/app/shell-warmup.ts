@@ -9,7 +9,8 @@
  * so the warm-up fills the holder the first use reads rather than only the
  * module cache: the menu kit's shared `menuKit` (every lazy context menu
  * opens from it), the composer's `loadAutocompleteChunk` (later composers
- * then have the popup from their first frame), the message layers and Quick
+ * then have the popup from their first frame), mentions and find through the
+ * app's loadables (each open chat reads those), the message layers and Quick
  * Search through the shell's own loaders, emoji through the session's
  * `SessionEmoji`. The composer's paste module has no exported holder; its
  * module is imported (the controller's `loadPasteModule` then resolves a
@@ -65,6 +66,8 @@ export const queueShellWarmup = (input: {
 export type ShellWarmSources = {
   readonly content: () => unknown
   readonly layers: () => unknown
+  readonly mentions: () => unknown
+  readonly find: () => unknown
   readonly quickSearch: () => unknown
   readonly chatInfo: () => unknown
   readonly settings: () => unknown
@@ -83,6 +86,8 @@ export const shellWarmers = (sources: ShellWarmSources): ShellWarmers => ({
   menus: () => loadMenuKit(),
   composerAutocomplete: () => loadAutocompleteChunk(),
   composerPaste: () => chunkImporters.composerPaste(),
+  mentions: sources.mentions,
+  find: sources.find,
   emoji: () => sources.emoji?.loadServices(),
   emojiPickers: () => sources.emoji?.loadPickers(),
   quickSearch: sources.quickSearch,

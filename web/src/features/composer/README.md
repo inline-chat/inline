@@ -122,6 +122,7 @@ const model = createComposerModel(withAttachments({ send, saveDraft, safeUrl, ..
 | `autocomplete.ts` | `createComposerAutocomplete`: rows from `suggest`, `onAccept`, the cursor once its chunk is here (`cursor`, `chunk` signals), key handling, `loadAutocompleteChunk`. DOM-free. |
 | `text.ts` | The send shortcut, error words, the type-anywhere and Escape rules. Pure. |
 | `type-anywhere.ts` | The document listeners for typing and pasting anywhere. |
+| `hold-typing.ts` | Holds what is typed between Mod+F or Mod+K and their field, so it never lands in the message being written. |
 | `dom.ts` | Browser glue: the rectangle of a model range (via `offsetToDomPoint`), editable-target check. |
 | `ComposerView.tsx`, `AutocompletePopup.tsx`, `icons.tsx` | Views. |
 | `composer.stylex.ts` | Composer metrics. |

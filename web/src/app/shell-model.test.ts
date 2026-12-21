@@ -123,7 +123,7 @@ describe("ShellModel", () => {
     expect(s.frames).toHaveLength(1)
   })
 
-  const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>) => {
+  const quickSearchShell = (load: () => Promise<(session: AccountSession) => QuickSearchWiring>, document?: Document) => {
     const time = manualTime()
     const harness = coreHarness(time)
     const session = new AccountSession({ userId: "7" as UserID, token: "t", connect: () => harness.connection, clock: time })
@@ -134,6 +134,7 @@ describe("ShellModel", () => {
       toasts: new ToastQueue({ clock: createManualClock() }),
       nextFrame: (fn) => void frames.push(fn),
       quickSearch: load,
+      ...(document ? { document } : {}),
     })
     return { session, shell, frames }
   }
@@ -161,6 +162,44 @@ describe("ShellModel", () => {
     expect(s.shell.toasts.toasts.peek()).toEqual([])
     s.shell.dispose()
     expect(calls).toEqual(["open", "open", "dispose"])
+  })
+
+  it("searches for what was typed while Quick Search loaded, and does not open once cancelled", async () => {
+    const calls: string[] = []
+    const wiring = {
+      open: () => void calls.push("open"),
+      dispose: () => {},
+      model: { setQuery: (text: string) => void calls.push(`query ${text}`) },
+    }
+    const loads: (() => void)[] = []
+    const view = new EventTarget()
+    const document = Object.assign(new EventTarget(), { defaultView: view, querySelector: () => null, activeElement: null })
+    const s = quickSearchShell(
+      () => new Promise((resolve) => loads.push(() => resolve(() => wiring as unknown as QuickSearchWiring))),
+      document as unknown as Document,
+    )
+    const press = (key: string) => {
+      const event = Object.assign(new Event("keydown", { cancelable: true }), { key, ctrlKey: false, metaKey: false, altKey: false })
+      view.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    s.session.registry.run(navigationCommandIds.quickSearch)
+    expect([press("r"), press("o")]).toEqual([true, true])
+    // Escape: the late palette stays closed, and typing goes where focus is.
+    expect(press("Escape")).toBe(true)
+    expect(press("x")).toBe(false)
+
+    s.session.registry.run(navigationCommandIds.quickSearch)
+    press("r")
+    loads[0]!()
+    await microtasks()
+    // Until the palette is there, keys are still held.
+    expect(press("o")).toBe(true)
+    s.session.registry.run(navigationCommandIds.quickSearch)
+    expect(calls).toEqual([])
+    for (const frame of s.frames.splice(0)) frame()
+    expect(calls).toEqual(["open", "query ro"])
+    expect(press("x")).toBe(false)
   })
 
   it("a preload wires Quick Search without opening it", async () => {

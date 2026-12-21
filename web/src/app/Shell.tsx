@@ -94,6 +94,8 @@ export function Shell(props: { services: AppServices; session: AccountSession })
       warmers: shellWarmers({
         content: () => views.content.load(),
         layers: () => shell.messageActions.loadLayers(),
+        mentions: () => views.mentions.load(),
+        find: () => views.find.load(),
         quickSearch: () => shell.loadQuickSearch(),
         chatInfo: () => views.chatInfo.load(),
         settings: () => views.settings.load(),

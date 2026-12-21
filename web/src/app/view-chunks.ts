@@ -67,6 +67,8 @@ export const afterFirstPaint = [
   "menus",
   "composerAutocomplete",
   "composerPaste",
+  "mentions",
+  "find",
   "emoji",
   "emojiPickers",
   "quickSearch",

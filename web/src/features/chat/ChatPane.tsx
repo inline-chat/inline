@@ -282,6 +282,8 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
             else composer.model.focus()
           }
         },
+        holdTyping: (onCancel) => shell.holdTyping(onCancel),
+        onUnavailable: () => shell.toasts.show({ id: "find", title: "Find couldn't load", tone: "neutral", duration: 3000 }),
       }),
   )
   createModel(() => ({ dispose: shell.registerFind(paneId, find, () => surface.element()) }))

@@ -35,6 +35,7 @@ import { MessageActions, messageRowRect, type MessageLayersFactory } from "../fe
 import { registerFindCommands } from "../features/find/commands"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
+import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import type { ChatCandidate } from "@inline/view/quick-search"
@@ -195,6 +196,8 @@ export class ShellModel {
   #media: { dispose(): void } | undefined
   #pageForms: { readonly unsaved: boolean; dispose(): void } | undefined
   #quickSearchLoad: Promise<QuickSearchWiring | undefined> | undefined
+  /** What is typed while Quick Search loads for a Mod+K. */
+  #quickSearchTyping: HeldTyping | undefined
   #sidebar: HTMLElement | null = null
   /** Focus was last in a composer: the user was typing a message. */
   #wasInComposer = false
@@ -583,10 +586,12 @@ export class ShellModel {
   /**
    * Open Quick Search. Before its code has loaded (the first Mod+K within
    * moments of start), it loads, the palette mounts, and it opens on the
-   * next frame; without a loader, or when loading fails, a toast says so
-   * instead of doing nothing.
+   * next frame with what was typed since; without a loader, or when loading
+   * fails, a toast says so instead of doing nothing.
    */
   openQuickSearch(): void {
+    // Already on its way.
+    if (this.#quickSearchTyping) return
     const wiring = this.#quickSearch.peek()
     if (wiring) {
       wiring.open()
@@ -596,18 +601,38 @@ export class ShellModel {
       this.toasts.show({ id: "quick-search", title: "Quick search isn't available yet", tone: "neutral", duration: 3000 })
       return
     }
+    // Focus is still in the composer until the palette is there: keep the search out of the message being written.
+    let cancelled = false
+    const settled = () => (this.#quickSearchTyping = undefined)
+    const held = this.holdTyping(() => {
+      cancelled = true
+      settled()
+    })
+    this.#quickSearchTyping = held
     void this.loadQuickSearch().then((loaded) => {
-      if (this.#disposed) return
+      if (this.#disposed || cancelled) return
       if (!loaded) {
+        held?.release()
+        settled()
         this.toasts.show({ id: "quick-search", title: "Quick search couldn't load", tone: "neutral", duration: 3000 })
         return
       }
       // The palette mounts in the commit this load caused; open once it is there.
       const nextFrame = this.#options.nextFrame ?? ((fn: () => void) => void Promise.resolve().then(fn))
       nextFrame(() => {
-        if (!this.#disposed) loaded.open()
+        if (this.#disposed || cancelled) return
+        settled()
+        const typed = held?.release()
+        loaded.open()
+        if (typed) loaded.model.setQuery(typed)
       })
     })
+  }
+
+  /** Hold what is typed until the field it is meant for exists. Undefined without a document (tests). */
+  holdTyping(onCancel: () => void): HeldTyping | undefined {
+    const view = this.#options.document?.defaultView
+    return view ? holdTyping(view, onCancel) : undefined
   }
 
   /**
@@ -629,6 +654,7 @@ export class ShellModel {
     if (this.#disposed) return
     this.#disposed = true
     for (const detach of this.#detach.splice(0)) detach()
+    this.#quickSearchTyping?.release()
     this.#quickSearch.peek()?.dispose()
     this.#quickSearch.set(undefined)
     this.messageActions.dispose()

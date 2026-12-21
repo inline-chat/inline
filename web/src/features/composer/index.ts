@@ -12,6 +12,7 @@ export {
 export { createComposerAutocomplete, type ComposerAutocomplete, type ComposerSuggestion, type SuggestFn } from "./autocomplete"
 export { isEditableTarget } from "./dom"
 export { listenTypeAnywhere } from "./type-anywhere"
+export { type HeldTyping, holdTyping } from "./hold-typing"
 export { escapeLeavesComposer, sendErrorText, sendShortcut, shouldFocusForKey } from "./text"
 export {
   ATTACHMENT_INFO_TIMEOUT_MS,
