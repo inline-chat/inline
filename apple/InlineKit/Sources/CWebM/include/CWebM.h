@@ -60,9 +60,10 @@ typedef struct CWebMFile CWebMFile;
 
 // Null when the file isn't WebM or Matroska, or is too damaged to read. With `measure`, it also
 // reads every block's time for `end_ns`, and is null for a file the conversion would fail on: a
-// damaged cluster, a recording over four hours, or a track whose times jump back. Without it,
-// `end_ns` is only the file's own duration, if it gives one.
-CWebMFile *cwebm_open(const char *path, bool measure, CWebMInfo *info);
+// damaged cluster, a recording over four hours, a track whose times jump back, or video blocks
+// holding more than one picture. Without it, `end_ns` is only the file's own duration, if it gives
+// one. Packets over `max_packet_bytes` are damage: `cwebm_next` gives -1 for them.
+CWebMFile *cwebm_open(const char *path, bool measure, size_t max_packet_bytes, CWebMInfo *info);
 void cwebm_close(CWebMFile *file);
 
 // Reads one track's packets in order. 1: a packet, valid until the next call. 0: the end.
@@ -89,13 +90,13 @@ typedef struct {
   bool full_range;
 } CWebMPicture;
 
-// Refuses pictures of more than `max_pixels`.
+// Refuses pictures of more than `max_pixels`, before decoding when their headers give their size.
 CWebMDecoder *cwebm_decoder_create(CWebMVideoCodec codec, unsigned int threads, uint64_t max_pixels);
 void cwebm_decoder_destroy(CWebMDecoder *decoder);
 
 // 1: a picture, valid until the next call. 0: nothing to show for this packet. -1: damaged, or
 // a kind of VP8 or VP9 this build doesn't decode (10-bit, RGB, VP9 over 5120 pixels on a side).
-// -2: a picture larger than the decoder's `max_pixels`.
+// -2: a picture larger than the decoder's `max_pixels`, shown or not.
 int cwebm_decoder_decode(CWebMDecoder *decoder, const CWebMPacket *packet, CWebMPicture *picture);
 
 // Copies a picture as 4:2:0 with interleaved chroma (NV12). The planes must hold

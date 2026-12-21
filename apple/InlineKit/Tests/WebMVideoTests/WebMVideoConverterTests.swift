@@ -85,6 +85,12 @@ struct WebMVideoConverterTests {
     ("over-four-hours", .unreadable),
     // Its header says 320 x 180, its first keyframe 16383 x 16383.
     ("vp8-oversized-keyframe", .tooLarge),
+    // 77 seconds of sound laced into blocks that all say 0 s.
+    ("laced-audio-overrun", .unreadable),
+    // 33,024 one-byte frames laced into one cluster, which the parser would all keep.
+    ("laced-cluster-overflow", .unreadable),
+    // Two pictures laced into one video block.
+    ("laced-video", .unreadable),
   ])
   func refusesUnsupported(name: String, expected: WebMVideoConversionError) async throws {
     let source = try url(name)
@@ -95,7 +101,7 @@ struct WebMVideoConverterTests {
   func refusesOutputOverLimit() async throws {
     let source = try url("vp9-opus-stereo")
     await #expect(throws: WebMVideoConversionError.outputTooLarge) {
-      try await WebMVideoConverter.convertToMP4(at: source, options: WebMVideoConversionOptions(maxOutputBytes: 100_000))
+      try await WebMVideoConverter.convertToMP4(at: source, options: WebMVideoConversionOptions(maxOutputBytes: 20_000))
     }
     let converted = try await WebMVideoConverter.convertToMP4(at: source, options: WebMVideoConversionOptions(maxOutputBytes: 10_000_000))
     try? FileManager.default.removeItem(at: converted)
@@ -103,7 +109,7 @@ struct WebMVideoConverterTests {
 
   @Test("sound whose packets change length partway loses none of it")
   func keepsSoundAcrossPacketLengths() throws {
-    let file = try WebMFile(try url("mixed-opus-packets"), measure: false)
+    let file = try WebMFile(try url("mixed-opus-packets"), measure: false, maxPacketBytes: WebMFile.audioPacketLimit)
     let decoder = try OpusPacketDecoder(channels: Int(file.info.audio_channels))
     var lengths: [Int] = []
     while let packet = try file.next(CWebMTrackAudio) {
@@ -138,6 +144,37 @@ struct WebMVideoConverterTests {
     defer { try? FileManager.default.removeItem(at: output) }
     let video = try #require(try await AVURLAsset(url: output).loadTracks(withMediaType: .video).first)
     #expect(try await video.load(.naturalSize) == CGSize(width: 80, height: 60))
+  }
+
+  @Test("checks every VP9 frame's size before decoding it, shown or not", arguments: [
+    // A 64 x 64 inter frame, then a 5120 x 5120 keyframe, with an index of the two.
+    ("superframe", true),
+    ("hidden in a superframe", true),
+    // Libvpx decodes frames that follow each other without an index too.
+    ("without an index", true),
+    // An inter frame that gives 5120 x 5120 as its size instead of a reference's.
+    ("inter frame size", true),
+    ("two small frames", false),
+  ])
+  func refusesHiddenLargePictures(layout: String, refused: Bool) throws {
+    let small = try videoPackets(of: "vp9-64")
+    let large = try #require(try videoPackets(of: "vp9-5120-keyframe").first)
+    var hidden = large
+    hidden[0] &= ~0x02 // show_frame
+    let packet = switch layout {
+    case "superframe": superframe([small[1], large])
+    case "hidden in a superframe": superframe([small[1], hidden])
+    case "without an index": small[1] + hidden
+    case "inter frame size": interFrame(width: 5_120, height: 5_120)
+    default: superframe([small[1], small[2]])
+    }
+    let decoder = try VideoPacketDecoder(codec: CWebMVideoCodecVP9, maxPixels: 1_280 * 720)
+    #expect(try decode(small[0], with: decoder) != nil)
+    if refused {
+      #expect(throws: WebMVideoConversionError.tooLarge) { try decode(packet, with: decoder) }
+    } else {
+      #expect(try decode(packet, with: decoder) != nil)
+    }
   }
 
   @Test("a writer is stuck when it takes nothing of either track, however long one of them waits")
@@ -190,6 +227,45 @@ struct WebMVideoConverterTests {
 
   private func url(_ name: String) throws -> URL {
     try #require(Bundle.module.url(forResource: name, withExtension: "webm", subdirectory: "Samples"))
+  }
+
+  private func videoPackets(of name: String) throws -> [[UInt8]] {
+    let file = try WebMFile(try url(name), measure: false, maxPacketBytes: 1 << 20)
+    var packets: [[UInt8]] = []
+    while let packet = try file.next(CWebMTrackVideo) {
+      packets.append(Array(UnsafeBufferPointer(start: packet.data, count: packet.size)))
+    }
+    return packets
+  }
+
+  private func decode(_ bytes: [UInt8], with decoder: VideoPacketDecoder) throws -> CWebMPicture? {
+    try bytes.withUnsafeBufferPointer { buffer in
+      try decoder.decode(CWebMPacket(data: buffer.baseAddress, size: buffer.count, time_ns: 0, continues: false))
+    }
+  }
+
+  /// VP9 frames one after another, then an index of their sizes, four bytes each.
+  private func superframe(_ frames: [[UInt8]]) -> [UInt8] {
+    let marker = UInt8(0xC0 | 3 << 3 | (frames.count - 1))
+    var bytes = frames.flatMap { $0 } + [marker]
+    for frame in frames {
+      bytes += (0 ..< 4).map { UInt8(truncatingIfNeeded: frame.count >> (8 * $0)) }
+    }
+    return bytes + [marker]
+  }
+
+  /// The header of a shown VP9 inter frame that gives its own size, and nothing after it.
+  private func interFrame(width: Int, height: Int) -> [UInt8] {
+    // frame_marker, profile 0, show_existing_frame, frame_type (inter), show_frame,
+    // error_resilient_mode, reset_frame_context, refresh_frame_flags, three references, found_ref x 3.
+    var bits = "10" + "00" + "0" + "1" + "1" + "0" + "00" + String(repeating: "0", count: 8 + 12) + "000"
+    for side in [width - 1, height - 1] {
+      let binary = String(side, radix: 2)
+      bits += String(repeating: "0", count: 16 - binary.count) + binary
+    }
+    bits += String(repeating: "0", count: 64)
+    let characters = Array(bits)
+    return stride(from: 0, to: characters.count / 8 * 8, by: 8).map { UInt8(String(characters[$0 ..< $0 + 8]), radix: 2)! }
   }
 
   private func write(_ data: Data) throws -> URL {

@@ -11,14 +11,14 @@
 #include "mkvparser/mkvreader.h"
 #include "vpx/vp8dx.h"
 #include "vpx/vpx_decoder.h"
+#include "vpx/vpx_frame_buffer.h"
 
 namespace {
 
-// More than any real packet; keeps a damaged size field from asking for gigabytes.
-constexpr long kMaximumPacketBytes = 64 * 1024 * 1024;
-
-// Real clusters hold a few thousand blocks: 32 seconds of 2.5 ms sound with its video is 15,000.
-constexpr long kMaximumClusterBlocks = 1 << 16;
+// Real clusters hold a few thousand frames: the 32 seconds a cluster can span of 2.5 ms sound with
+// 60 fps video is 15,000. The parser keeps every frame of the cluster it is in, and a laced block
+// holds up to 256 of them, so the frames are what is counted.
+constexpr long kMaximumClusterFrames = 1 << 15;
 
 // A damaged file can carry any time at all. These keep sums of them far from overflowing, and a jump
 // in the times from becoming hours of silence. Longer recordings are sent as files.
@@ -65,10 +65,12 @@ struct CWebMFile {
   std::unique_ptr<mkvparser::Cluster> cluster;
   long long clusterEnd = 0;
   long clusterCount = 0;
-  long blockCount = 0;
+  long frameCount = 0;
   const mkvparser::BlockEntry *entry = nullptr;
   int frame = 0;
 
+  // Larger packets are damage, or a file made to take memory.
+  long maxPacketBytes = 0;
   uint8_t *buffer = nullptr;
   size_t capacity = 0;
 
@@ -102,7 +104,7 @@ struct CWebMFile {
       if (size < 0) return -1;
       if (id == libwebm::kMkvCluster) {
         cluster.reset(mkvparser::Cluster::Create(segment.get(), clusterCount++, position - segment->m_start));
-        blockCount = 0;
+        frameCount = 0;
         entry = nullptr;
         return cluster ? 1 : -1;
       }
@@ -133,12 +135,15 @@ struct CWebMFile {
         entry = nullptr;
         continue;
       }
-      if (++blockCount > kMaximumClusterBlocks) return -1;
       entry = next;
       frame = 0;
       const mkvparser::Block *block = entry->GetBlock();
       if (block == nullptr) return -1;
+      frameCount += block->GetFrameCount();
+      if (frameCount > kMaximumClusterFrames) return -1;
       const long long track = block->GetTrackNumber();
+      // A picture to a block: video isn't laced, and a laced block's frames all have its time.
+      if (track == videoTrack && block->GetFrameCount() != 1) return -1;
       if (track == first || track == second) return 1;
     }
   }
@@ -162,10 +167,11 @@ struct CWebMFile {
   }
 };
 
-CWebMFile *cwebm_open(const char *path, bool measure, CWebMInfo *info) {
+CWebMFile *cwebm_open(const char *path, bool measure, size_t max_packet_bytes, CWebMInfo *info) {
   *info = {};
   std::unique_ptr<CWebMFile> file(new (std::nothrow) CWebMFile);
   if (!file || file->reader.Open(path) != 0) return nullptr;
+  file->maxPacketBytes = static_cast<long>(std::min<size_t>(max_packet_bytes, 1 << 30));
 
   long long position = 0;
   mkvparser::EBMLHeader header;
@@ -244,7 +250,7 @@ int cwebm_next(CWebMFile *file, CWebMTrack track, CWebMPacket *packet) {
   packet->time_ns = time;
   packet->continues = file->frame > 0;
   const mkvparser::Block::Frame &frame = block->GetFrame(file->frame++);
-  if (frame.len <= 0 || frame.len > kMaximumPacketBytes) return -1;
+  if (frame.len <= 0 || frame.len > file->maxPacketBytes) return -1;
 
   const size_t size = static_cast<size_t>(frame.len);
   if (size > file->capacity) {
@@ -260,10 +266,148 @@ int cwebm_next(CWebMFile *file, CWebMTrack track, CWebMPacket *packet) {
   return 1;
 }
 
+namespace {
+
+// Reads a VP9 frame header one bit at a time, first bit first. -1 past its end.
+struct HeaderBits {
+  const uint8_t *data;
+  size_t size;
+  size_t position = 0;
+
+  long read(int count) {
+    long value = 0;
+    for (int i = 0; i < count; ++i, ++position) {
+      if (position / 8 >= size) return -1;
+      value = (value << 1) | ((data[position / 8] >> (7 - position % 8)) & 1);
+    }
+    return value;
+  }
+};
+
+// The size a VP9 inter frame gives itself instead of taking a reference's (frame_size_with_refs),
+// which `vpx_codec_peek_stream_info` doesn't read. False when it gives none, or isn't an inter frame.
+bool interFrameSize(const uint8_t *data, size_t size, uint64_t *pixels) {
+  HeaderBits bits{data, size};
+  if (bits.read(2) != 2) return false;  // frame_marker
+  const long low = bits.read(1);
+  const long high = bits.read(1);
+  if (low < 0 || high < 0) return false;
+  if (low + 2 * high == 3 && bits.read(1) != 0) return false;  // reserved_zero
+  if (bits.read(1) != 0) return false;  // show_existing_frame: no size of its own
+  if (bits.read(1) != 1) return false;  // frame_type: a keyframe, which the peek reads
+  const long show = bits.read(1);
+  const long resilient = bits.read(1);
+  if (show < 0 || resilient < 0) return false;
+  if (show == 0 && bits.read(1) != 0) return false;  // intra_only, which the peek reads
+  if (resilient == 0 && bits.read(2) < 0) return false;  // reset_frame_context
+  if (bits.read(8) < 0) return false;  // refresh_frame_flags
+  for (int i = 0; i < 3; ++i) {
+    if (bits.read(4) < 0) return false;  // ref_frame_idx and its sign bias
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (bits.read(1) != 0) return false;  // found_ref: a reference's size, checked when it was set
+  }
+  const long width = bits.read(16);
+  const long height = bits.read(16);
+  if (width < 0 || height < 0) return false;
+  *pixels = static_cast<uint64_t>(width + 1) * static_cast<uint64_t>(height + 1);
+  return true;
+}
+
+// The frame buffers a VP9 decoder may hold: its own minimum for decoders given their buffers.
+constexpr int kFrameBufferCount = VP9_MAXIMUM_REF_BUFFERS + VPX_MAXIMUM_WORK_BUFFERS;
+
+struct FrameBuffer {
+  uint8_t *data = nullptr;
+  size_t size = 0;
+  bool used = false;
+};
+
+}  // namespace
+
 struct CWebMDecoder {
   vpx_codec_ctx_t context;
   vpx_codec_iface_t *interface;
+  CWebMVideoCodec codec;
   uint64_t maxPixels;
+
+  // VP9 asks this decoder for its frame buffers, and is refused any larger than a picture of
+  // `maxPixels` needs at any shape. A frame the checks before decoding can't see (one VP9 packet
+  // can hold several, back to back) then fails before its picture takes memory.
+  size_t maxFrameBufferBytes = 0;
+  bool refusedFrameBuffer = false;
+  FrameBuffer frameBuffers[kFrameBufferCount];
+
+  ~CWebMDecoder() {
+    for (FrameBuffer &buffer : frameBuffers) free(buffer.data);
+  }
+
+  // Each frame of a packet within `maxPixels`, as far as its header says before decoding.
+  bool fits(const uint8_t *data, size_t size) const {
+    if (codec != CWebMVideoCodecVP9) return fitsFrame(data, size);
+    // A superframe ends in an index of its frames' sizes, some of them frames never shown. libvpx
+    // refuses an index that doesn't match its packet.
+    const uint8_t marker = data[size - 1];
+    if ((marker & 0xe0) == 0xc0) {
+      const size_t frames = (marker & 0x7) + 1;
+      const size_t bytes = ((marker >> 3) & 0x3) + 1;
+      const size_t indexSize = 2 + bytes * frames;
+      if (size >= indexSize && data[size - indexSize] == marker) {
+        const uint8_t *entry = data + size - indexSize + 1;
+        size_t offset = 0;
+        for (size_t i = 0; i < frames; ++i) {
+          size_t frameSize = 0;
+          for (size_t j = 0; j < bytes; ++j) frameSize |= static_cast<size_t>(*entry++) << (8 * j);
+          if (frameSize > size - offset) return true;
+          if (frameSize > 0 && !fitsFrame(data + offset, frameSize)) return false;
+          offset += frameSize;
+        }
+        return true;
+      }
+    }
+    return fitsFrame(data, size);
+  }
+
+  // A keyframe, and in VP9 an intra-only frame, gives its size before the decoder allocates for it.
+  // So can a VP9 inter frame. VP8 inter frames can't change the size.
+  bool fitsFrame(const uint8_t *data, size_t size) const {
+    vpx_codec_stream_info_t stream = {sizeof(stream), 0, 0, 0};
+    if (vpx_codec_peek_stream_info(interface, data, static_cast<unsigned int>(size), &stream) == VPX_CODEC_OK &&
+        static_cast<uint64_t>(stream.w) * stream.h > maxPixels) {
+      return false;
+    }
+    uint64_t pixels = 0;
+    return codec != CWebMVideoCodecVP9 || !interFrameSize(data, size, &pixels) || pixels <= maxPixels;
+  }
+
+  // As libvpx's own: a free buffer, grown and zeroed when too small.
+  static int getFrameBuffer(void *owner, size_t minimumSize, vpx_codec_frame_buffer_t *frameBuffer) {
+    auto *decoder = static_cast<CWebMDecoder *>(owner);
+    if (minimumSize > decoder->maxFrameBufferBytes) {
+      decoder->refusedFrameBuffer = true;
+      return -1;
+    }
+    for (FrameBuffer &buffer : decoder->frameBuffers) {
+      if (buffer.used) continue;
+      if (buffer.size < minimumSize) {
+        free(buffer.data);
+        buffer.data = static_cast<uint8_t *>(calloc(1, minimumSize));
+        buffer.size = buffer.data == nullptr ? 0 : minimumSize;
+        if (buffer.data == nullptr) return -1;
+      }
+      buffer.used = true;
+      frameBuffer->data = buffer.data;
+      frameBuffer->size = buffer.size;
+      frameBuffer->priv = &buffer;
+      return 0;
+    }
+    return -1;
+  }
+
+  static int releaseFrameBuffer(void *, vpx_codec_frame_buffer_t *frameBuffer) {
+    if (auto *buffer = static_cast<FrameBuffer *>(frameBuffer->priv)) buffer->used = false;
+    return 0;
+  }
 };
 
 CWebMDecoder *cwebm_decoder_create(CWebMVideoCodec codec, unsigned int threads, uint64_t max_pixels) {
@@ -271,9 +415,21 @@ CWebMDecoder *cwebm_decoder_create(CWebMVideoCodec codec, unsigned int threads, 
   std::unique_ptr<CWebMDecoder> decoder(new (std::nothrow) CWebMDecoder);
   if (!decoder) return nullptr;
   decoder->interface = codec == CWebMVideoCodecVP8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx();
-  decoder->maxPixels = max_pixels;
+  decoder->codec = codec;
+  decoder->maxPixels = std::min<uint64_t>(max_pixels, 1ULL << 40);
+  // Three full planes (4:4:4) of the picture with the 32-pixel border VP9 decodes with, its sides
+  // rounded up to 8 and its rows to 32: the border adds under a million pixels at the 5120-pixel
+  // sides this build allows.
+  decoder->maxFrameBufferBytes = static_cast<size_t>(3 * (decoder->maxPixels + 1'000'000));
   const vpx_codec_dec_cfg_t config = {threads, 0, 0};
   if (vpx_codec_dec_init(&decoder->context, decoder->interface, &config, 0) != VPX_CODEC_OK) return nullptr;
+  if (codec == CWebMVideoCodecVP9 &&
+      vpx_codec_set_frame_buffer_functions(
+        &decoder->context, CWebMDecoder::getFrameBuffer, CWebMDecoder::releaseFrameBuffer, decoder.get()
+      ) != VPX_CODEC_OK) {
+    vpx_codec_destroy(&decoder->context);
+    return nullptr;
+  }
   return decoder.release();
 }
 
@@ -284,17 +440,12 @@ void cwebm_decoder_destroy(CWebMDecoder *decoder) {
 }
 
 int cwebm_decoder_decode(CWebMDecoder *decoder, const CWebMPacket *packet, CWebMPicture *picture) {
-  const unsigned int size = static_cast<unsigned int>(packet->size);
-  // A keyframe, and in VP9 an intra-only frame, gives its size before the decoder allocates for it:
-  // the container's own size can be anything. Other frames give none (an error to pass over). VP8
-  // ones can't change the size; VP9 ones can, and are caught after decoding, within the 5120 x 5120
-  // this build decodes at most.
-  vpx_codec_stream_info_t stream = {sizeof(stream), 0, 0, 0};
-  if (vpx_codec_peek_stream_info(decoder->interface, packet->data, size, &stream) == VPX_CODEC_OK &&
-      static_cast<uint64_t>(stream.w) * stream.h > decoder->maxPixels) {
-    return -2;
+  if (packet->size == 0 || packet->size > UINT32_MAX) return -1;
+  // The container's own size can be anything: each frame's is checked before it is decoded.
+  if (!decoder->fits(packet->data, packet->size)) return -2;
+  if (vpx_codec_decode(&decoder->context, packet->data, static_cast<unsigned int>(packet->size), nullptr, 0) != VPX_CODEC_OK) {
+    return decoder->refusedFrameBuffer ? -2 : -1;
   }
-  if (vpx_codec_decode(&decoder->context, packet->data, size, nullptr, 0) != VPX_CODEC_OK) return -1;
   const vpx_image_t *image = nullptr;
   vpx_codec_iter_t iterator = nullptr;
   while (const vpx_image_t *next = vpx_codec_get_frame(&decoder->context, &iterator)) image = next;

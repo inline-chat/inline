@@ -64,7 +64,8 @@ public enum WebMVideoConverter {
     at sourceURL: URL,
     options: WebMVideoConversionOptions = WebMVideoConversionOptions()
   ) async throws -> URL {
-    let info = try WebMFile(sourceURL, measure: true).info
+    // Measuring reads no packets.
+    let info = try WebMFile(sourceURL, measure: true, maxPacketBytes: 0).info
     guard info.video_codec != CWebMVideoCodecUnsupported else { throw WebMVideoConversionError.unsupportedVideo }
     guard info.audio_codec != CWebMAudioCodecUnsupported else { throw WebMVideoConversionError.unsupportedAudio }
     if info.audio_codec == CWebMAudioCodecOpus, !(1 ... 2).contains(info.audio_channels) {
@@ -188,7 +189,7 @@ private final class WebMConversion: @unchecked Sendable {
   }
 
   private func writeVideo() async throws -> CMTime {
-    let file = try WebMFile(source, measure: false)
+    let file = try WebMFile(source, measure: false, maxPacketBytes: WebMFile.videoPacketLimit(pixels: maxSourcePixels))
     let decoder = try VideoPacketDecoder(codec: info.video_codec, maxPixels: maxSourcePixels)
     let renderer = PictureRenderer(
       width: size.width, height: size.height,
@@ -200,6 +201,8 @@ private final class WebMConversion: @unchecked Sendable {
 
     while let packet = try file.next(CWebMTrackVideo) {
       try Task.checkCancellation()
+      // Decoding takes most of the time and never waits: this lets other work have the thread.
+      await Task.yield()
       guard let picture = try decoder.decode(packet) else { continue }
       let time = max(0, packet.time_ns - info.start_ns)
       if let last {
@@ -221,15 +224,20 @@ private final class WebMConversion: @unchecked Sendable {
     return CMTime(value: last + min(spacing, 1_000_000_000), timescale: Self.nanosecondsPerSecond)
   }
 
-  /// Sound goes where its packets' times say: a stretch without packets becomes silence.
+  /// Sound goes where its packets' times say: a stretch without packets becomes silence. Packets
+  /// laced into one block share its time and follow each other, so sound that runs on more than a
+  /// second past the file's end is a file made to grow, and refused.
   private func writeAudio(to input: AVAssetWriterInput) async throws -> CMTime {
-    let file = try WebMFile(source, measure: false)
+    let file = try WebMFile(source, measure: false, maxPacketBytes: WebMFile.audioPacketLimit)
     let decoder = try OpusPacketDecoder(channels: Int(info.audio_channels))
     let tolerance: Int64 = 2_400 // 50 ms: below what anyone notices, above recorders' jitter.
+    let rate = Int64(OpusPacketDecoder.sampleRate)
+    let limit = (info.end_ns - info.start_ns) * rate / Int64(Self.nanosecondsPerSecond) + rate
     var position: Int64 = 0
 
     while let packet = try file.next(CWebMTrackAudio) {
       try Task.checkCancellation()
+      await Task.yield()
       let start = packet.time_ns - info.start_ns - info.audio_codec_delay_ns
       let target = start * Int64(OpusPacketDecoder.sampleRate) / Int64(Self.nanosecondsPerSecond)
       let samples = try autoreleasepool { try decoder.decode(packet) }
@@ -243,6 +251,7 @@ private final class WebMConversion: @unchecked Sendable {
       // has been written already.
       let skipped = position == 0 ? max(0, -target) : gap < -tolerance ? Int64(samples.frameCount) : 0
       try await write(samples.dropping(frames: Int(min(skipped, Int64(samples.frameCount)))), at: &position, to: input)
+      guard position <= limit else { throw WebMVideoConversionError.unreadable }
     }
     input.markAsFinished()
     return CMTime(value: position, timescale: Int32(OpusPacketDecoder.sampleRate))
@@ -310,13 +319,14 @@ private final class WebMConversion: @unchecked Sendable {
     return (even(width), even(height))
   }
 
-  /// Half again the source's own rate, because H.264 needs more bits than VP9 for the same picture.
+  /// Half again the source's own rate, because H.264 needs more bits than VP9 for the same picture,
+  /// and at least the 100 kbps any video gets.
   fileprivate static func videoBitrate(of source: URL, info: CWebMInfo, options: WebMVideoConversionOptions) -> Int {
     let most = options.maxVideoBitrateKbps * 1_000
     let seconds = Double(info.end_ns - info.start_ns) / Double(nanosecondsPerSecond)
     let bytes = (try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     guard seconds > 0, bytes > 0 else { return most }
-    return min(most, max(1_000_000, Int(min(Double(bytes) * 8 / seconds * 1.5, Double(most)))))
+    return min(most, max(100_000, Int(min(Double(bytes) * 8 / seconds * 1.5, Double(most)))))
   }
 
   fileprivate static func audioBitrate(info: CWebMInfo, options: WebMVideoConversionOptions) -> Int {
