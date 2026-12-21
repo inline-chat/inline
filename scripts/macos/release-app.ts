@@ -2134,6 +2134,8 @@ async function main() {
       if (!existsSync(ctx.dmgPath)) throw new Error(`DMG not found at ${ctx.dmgPath}`);
       if (!existsSync(ctx.appPath)) throw new Error(`App not found at ${ctx.appPath}`);
 
+      // sign_update handles the private key: use it only from a checked Sparkle zip.
+      await runStreaming(ui, ["bash", resolve(ctx.rootDir, "scripts/macos/fetch-sparkle.sh"), sparkleVersion, ctx.sparkleDir], { cwd: ctx.rootDir });
       const signUpdateBin = resolve(ctx.sparkleDir, "bin/sign_update");
       if (!existsSync(signUpdateBin)) {
         throw new Error(`Sparkle tool not found: ${signUpdateBin}\nExpected Sparkle tools under --sparkle-dir (default: <root>/.action/sparkle/${sparkleVersion}).`);

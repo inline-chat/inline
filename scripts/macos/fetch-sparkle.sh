@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Downloads and unpacks Sparkle's release zip, only when its SHA-256 matches the pin below.
-# The framework ships inside Inline signed with our Developer ID, and sign_update from the
-# same zip handles the update signing key.
+# Unpacks Sparkle's release zip, only when its SHA-256 matches the pin below. The framework
+# ships inside Inline signed with our Developer ID, and sign_update from the same zip handles
+# the update signing key.
+#
+# A folder this script unpacked has a marker and is used as is. Any other folder, such as one
+# unpacked before the pin existed, is unpacked again from a zip that matches the pin: the one
+# beside it if it matches, otherwise a new download.
 # Usage: fetch-sparkle.sh <version> <dir>
 set -euo pipefail
 
 version="${1:?usage: fetch-sparkle.sh <version> <dir>}"
 dir="${2:?usage: fetch-sparkle.sh <version> <dir>}"
-
-# A folder unpacked earlier is used as it is.
-[[ -f "$dir/Sparkle.xcframework/Info.plist" ]] && exit 0
 
 case "$version" in
   # The release asset's digest on GitHub, matched by a copy downloaded before.
@@ -20,14 +21,34 @@ case "$version" in
     ;;
 esac
 
-mkdir -p "$dir"
-download=$(mktemp "$dir/.sparkle.zip.XXXXXX")
-trap 'rm -f "$download"' EXIT
-curl -fsSL --retry 3 "https://github.com/sparkle-project/Sparkle/releases/download/$version/Sparkle-for-Swift-Package-Manager.zip" -o "$download"
-actual=$(shasum -a 256 "$download" | awk '{print $1}')
-if [[ "$actual" != "$expected" ]]; then
-  echo "The Sparkle $version download has SHA-256 $actual, not the pinned $expected. It was not used." >&2
-  exit 1
+marker="$dir/.sparkle-sha256"
+if [[ -f "$dir/Sparkle.xcframework/Info.plist" && -f "$marker" && "$(<"$marker")" == "$expected" ]]; then
+  exit 0
 fi
-mv -f "$download" "$dir/sparkle.zip"
-unzip -qo "$dir/sparkle.zip" -d "$dir"
+
+sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+
+mkdir -p "$dir"
+staging=$(mktemp -d "$dir/.sparkle-unpack.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+
+zip="$dir/sparkle.zip"
+if [[ ! -f "$zip" || "$(sha256 "$zip")" != "$expected" ]]; then
+  curl -fsSL --retry 3 "https://github.com/sparkle-project/Sparkle/releases/download/$version/Sparkle-for-Swift-Package-Manager.zip" -o "$staging/sparkle.zip"
+  actual=$(sha256 "$staging/sparkle.zip")
+  if [[ "$actual" != "$expected" ]]; then
+    echo "The Sparkle $version download has SHA-256 $actual, not the pinned $expected. It was not used." >&2
+    exit 1
+  fi
+  mv -f "$staging/sparkle.zip" "$zip"
+fi
+
+# Replace each top-level entry of the zip whole, so nothing from an unchecked copy stays inside.
+mkdir "$staging/tree"
+unzip -q "$zip" -d "$staging/tree"
+for entry in "$staging/tree"/*; do
+  name=$(basename "$entry")
+  rm -rf "${dir:?}/$name"
+  mv "$entry" "$dir/$name"
+done
+printf '%s\n' "$expected" > "$marker"

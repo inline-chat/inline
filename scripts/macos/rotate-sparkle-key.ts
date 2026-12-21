@@ -137,8 +137,14 @@ function assertNoReleaseRunning(root: string): void {
 
 /** Proves Sparkle's own tool accepts the key, where the release tools are installed. */
 function assertSparkleAccepts(root: string, privateKey: string, publicKey: string): boolean {
-  const tool = resolve(root, `.action/sparkle/${sparkleVersion}/bin/sign_update`);
+  const sparkleDir = resolve(root, `.action/sparkle/${sparkleVersion}`);
+  const tool = resolve(sparkleDir, "bin/sign_update");
   if (!existsSync(tool)) return false;
+  // The tool reads the private key, so it must come from a checked Sparkle zip.
+  const checked = spawnSync({ cmd: ["bash", resolve(import.meta.dir, "fetch-sparkle.sh"), sparkleVersion, sparkleDir], stdout: "ignore", stderr: "pipe" });
+  if (checked.exitCode !== 0) {
+    throw new Error(`Sparkle's tools at ${sparkleDir} do not match the pinned download: ${checked.stderr.toString().trim()} Nothing was changed.`);
+  }
   const directory = mkdtempSync(resolve(tmpdir(), "inline-sparkle-key-"));
   try {
     const sample = resolve(directory, "sample.dmg");
