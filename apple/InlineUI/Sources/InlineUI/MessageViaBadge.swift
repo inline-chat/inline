@@ -1,7 +1,14 @@
 import CoreText
 import InlineKit
 import SwiftUI
-import TextProcessing
+
+#if os(macOS)
+private typealias PlatformFont = NSFont
+private typealias PlatformColor = NSColor
+#else
+private typealias PlatformFont = UIFont
+private typealias PlatformColor = UIColor
+#endif
 
 /// Icons for agents people commonly send through. An agent without one gets
 /// no badge, only the "Sent via" label.
