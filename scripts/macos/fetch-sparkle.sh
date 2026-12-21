@@ -3,9 +3,10 @@
 # ships inside Inline signed with our Developer ID, and sign_update from the same zip handles
 # the update signing key.
 #
-# A folder this script unpacked has a marker and is used as is. Any other folder, such as one
-# unpacked before the pin existed, is unpacked again from a zip that matches the pin: the one
-# beside it if it matches, otherwise a new download.
+# Every run checks the zip (the copy kept beside the files if it matches the pin, otherwise a
+# new download), unpacks it to a staging folder and compares that with the files here: every
+# path, file content and link target. Whatever differs is replaced from the checked zip, so a
+# file changed since an earlier run is never used, and matching files are left alone.
 # Usage: fetch-sparkle.sh <version> <dir>
 set -euo pipefail
 
@@ -21,37 +22,44 @@ case "$version" in
     ;;
 esac
 
-marker="$dir/.sparkle-sha256"
-if [[ -f "$dir/Sparkle.xcframework/Info.plist" && -f "$marker" && "$(<"$marker")" == "$expected" ]]; then
-  exit 0
-fi
-
 sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 
+# Every path under <root>/<name> without following links: folders, link targets and file
+# SHA-256s, sorted. A path that cannot be read shows up as an error line, so it differs.
+listing() (
+  cd "$1" || exit 0
+  {
+    find "./$2" -type d -print | sed 's/^/d /'
+    find "./$2" -type l -print0 | while IFS= read -r -d '' link; do printf 'l %s -> %s\n' "$link" "$(readlink "$link")"; done
+    find "./$2" -type f -exec shasum -a 256 {} + | sed 's/^/f /'
+    find "./$2" ! -type d ! -type l ! -type f -print | sed 's/^/? /'
+  } 2>&1 | LC_ALL=C sort || true
+)
+
 mkdir -p "$dir"
-# The marker goes before anything changes and comes back last, so an unpack that stops
-# halfway is never trusted.
-rm -f "$marker"
 staging=$(mktemp -d "$dir/.sparkle-unpack.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 
+# Work from a copy in staging, so the bytes checked are the bytes unpacked.
 zip="$dir/sparkle.zip"
-if [[ ! -f "$zip" || "$(sha256 "$zip")" != "$expected" ]]; then
+if [[ -f "$zip" ]]; then cp "$zip" "$staging/sparkle.zip"; fi
+if [[ ! -f "$staging/sparkle.zip" || "$(sha256 "$staging/sparkle.zip")" != "$expected" ]]; then
   curl -fsSL --retry 3 "https://github.com/sparkle-project/Sparkle/releases/download/$version/Sparkle-for-Swift-Package-Manager.zip" -o "$staging/sparkle.zip"
   actual=$(sha256 "$staging/sparkle.zip")
   if [[ "$actual" != "$expected" ]]; then
     echo "The Sparkle $version download has SHA-256 $actual, not the pinned $expected. It was not used." >&2
     exit 1
   fi
-  mv -f "$staging/sparkle.zip" "$zip"
+  cp -f "$staging/sparkle.zip" "$zip"
 fi
 
-# Replace each top-level entry of the zip whole, so nothing from an unchecked copy stays inside.
+# Replace a top-level entry of the zip whole when anything inside it differs.
 mkdir "$staging/tree"
-unzip -q "$zip" -d "$staging/tree"
+unzip -q "$staging/sparkle.zip" -d "$staging/tree"
 for entry in "$staging/tree"/*; do
   name=$(basename "$entry")
-  rm -rf "${dir:?}/$name"
-  mv "$entry" "$dir/$name"
+  if [[ "$(listing "$staging/tree" "$name")" != "$(listing "$dir" "$name")" ]]; then
+    rm -rf "${dir:?}/$name"
+    mv "$entry" "$dir/$name"
+  fi
 done
-printf '%s\n' "$expected" > "$marker"
