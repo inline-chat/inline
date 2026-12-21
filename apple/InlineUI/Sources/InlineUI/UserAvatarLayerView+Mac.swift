@@ -172,7 +172,18 @@ public final class UserAvatarLayerView: NSView {
 
   override public func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    // Photos are cached per scale; redraw at the new screen's.
+    redrawForScreenScale()
+  }
+
+  /// A row configured off-window drew at the main screen's scale; AppKit reports another one through
+  /// `viewDidChangeBackingProperties`, and joining the window checks again in case it doesn't.
+  override public func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil { redrawForScreenScale() }
+  }
+
+  /// Photos and the badge are drawn per scale; redraw at the screen's.
+  private func redrawForScreenScale() {
     guard let configuration, signature?.scale != displayScale else { return }
     configure(with: configuration.userInfo, size: configuration.size, viaMark: configuration.viaMark)
   }
