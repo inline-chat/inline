@@ -6681,7 +6681,23 @@ async fn upload_native_media(
         random_id.get().unsigned_abs(),
     );
     let source_path = std::env::temp_dir().join(format!("{base}.body"));
-    tokio::fs::write(&source_path, &bytes).await?;
+    // The bytes move into the write and are freed when it ends, so a large
+    // file is not held in memory, or copied, for the whole upload.
+    let written = {
+        let path = source_path.clone();
+        tokio::task::spawn_blocking(move || std::fs::write(path, bytes)).await
+    };
+    match written {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = tokio::fs::remove_file(&source_path).await;
+            return Err(error.into());
+        }
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&source_path).await;
+            return Err(std::io::Error::other(error).into());
+        }
+    }
 
     let thumbnail_result: Result<Option<String>, NativeUploadError> = async {
         let Some(thumbnail) = thumbnail else {
