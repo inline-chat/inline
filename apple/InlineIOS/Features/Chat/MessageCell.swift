@@ -933,6 +933,11 @@ extension MessageCollectionViewCell {
     {
       return false
     }
+    // So does the loaded voice message's waveform, in older rows too.
+    if !showsNextMessageView, let messageView, messageView.shouldShowVoiceMessage {
+      let voice = messageView.voiceMessageView
+      if voice.scrubs(at: gestureRecognizer.location(in: voice)) { return false }
+    }
 
     // Do not begin swipe-to-reply if replying is not allowed
     if !canReply { return false }
