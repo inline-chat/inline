@@ -27,7 +27,7 @@ host.coreResource()
 await host.finishPendingErase(userId)           // finish an erase a killed core left (boot sweep); true if there was one
 ```
 
-In the browser pass `media: { imagePreparer: browserImagePreparer }` (from `../media`) so photos are measured, compressed and previewed in the worker; without one, photos keep the UI's width and height hints and only JPEG and PNG go as photos.
+Photos are measured, compressed and previewed in the worker wherever the platform has `OffscreenCanvas` (`media.imagePreparer` replaces that); without it they keep the UI's width and height hints, and only JPEG and PNG go as photos.
 
 `HostStorage` is `{ store, kind: "persistent" | "memory", erase() }`. `openOpfsHostStorage(userId, location?)` opens the OPFS replica, falls back to memory only when the browser cannot keep one, and erases with `eraseOpfsSqliteReplica`. Tests use an in-memory SQLite "disk" (`__tests__/fixtures.ts`).
 

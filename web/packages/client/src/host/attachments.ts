@@ -46,6 +46,7 @@ import { DbObjectKind, messageKey, MessageSendingStatus, type Message, type Pend
 import { decodeRecord, encodeRecord } from "../media/bytes"
 import type { ByteStore } from "../media/store/byte-store"
 import type { ImagePreparer } from "../media/image/prepare-image"
+import { withoutMetadata } from "../media/metadata"
 import type { MediaCore } from "../media"
 import { entitiesToProtocol, isValidEntityList } from "../queries/rows"
 import type { RealtimeClient } from "../realtime/realtime"
@@ -66,8 +67,6 @@ import { inputPeerForChat } from "./peers"
 
 /** An attachment no send names is discarded this long after a restart finds it. */
 export const UNSENT_ATTACHMENT_TTL_MS = 60 * 60 * 1000
-
-const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"])
 
 type StoredAttachment = { id: string; info: AttachmentInfo; createdAt: number }
 
@@ -279,35 +278,38 @@ export class AttachmentCoordinator implements MediaSendIntents {
     }
     const mimeType = intent.mimeType || "application/octet-stream"
     let kind: AttachmentInfo["kind"] =
-      intent.as ?? (PHOTO_TYPES.has(mimeType) ? "photo" : mimeType.startsWith("video/") ? "video" : "document")
+      intent.as ?? (mimeType.startsWith("image/") ? "photo" : mimeType.startsWith("video/") ? "video" : "document")
     // The server takes MP4 videos with a known size only; any other (a Mac's screen recording is a .mov) goes as a file.
     if (kind === "video" && !(mimeType === "video/mp4" && intent.width && intent.height)) kind = "document"
     let source: Blob = file
     let uploadType = mimeType
-    let width = intent.width
-    let height = intent.height
-    let preview: Uint8Array | undefined
-    if (kind === "photo") {
-      const prepared = await this.options.imagePreparer?.prepareImage(file, "photo").catch(() => undefined)
-      if (prepared?.kind === "image") {
+    let { width, height, preview } = intent
+    // Pictures and videos never tell where, when or with what they were taken; a file that cannot be read does not go.
+    try {
+      if (kind === "photo" && this.options.imagePreparer) {
+        const prepared = await this.options.imagePreparer.prepareImage(file)
         source = prepared.blob
-        uploadType = prepared.mimeType
-        width = prepared.width
-        height = prepared.height
-        preview = prepared.tinyPreview
-      } else if (prepared?.kind === "identifying") {
-        this.options.log.warn("attachment.identifying")
-        report(result(tx, "rejected", { reason: "invalid" }))
-        return
-      } else if (prepared?.kind === "document" || (!this.options.imagePreparer && mimeType !== "image/jpeg" && mimeType !== "image/png")) {
-        // The server takes JPEG and PNG photos only.
-        kind = "document"
+        if (prepared.kind === "photo") {
+          uploadType = prepared.mimeType
+          width = prepared.width
+          height = prepared.height
+          preview = prepared.tinyPreview ?? preview
+        } else {
+          kind = "document"
+          width = height = preview = undefined
+        }
+      } else if (kind === "photo" || mimeType.startsWith("video/")) {
+        source = await withoutMetadata(file)
+        // Without a preparer: the server takes JPEG and PNG photos only.
+        if (kind === "photo" && mimeType !== "image/jpeg" && mimeType !== "image/png") kind = "document"
       }
+    } catch (error) {
+      this.options.log.warn("attachment.unreadable", { error })
+      report(result(tx, "rejected", { reason: "invalid" }))
+      return
     }
     // The UI's poster frame (a video's) when the core made none; an oversized one is ignored.
-    if (!preview && intent.preview && intent.preview.length > 0 && intent.preview.length <= ATTACHMENT_PREVIEW_MAX_BYTES) {
-      preview = intent.preview.slice()
-    }
+    preview = preview && preview.length > 0 && preview.length <= ATTACHMENT_PREVIEW_MAX_BYTES ? preview.slice() : undefined
     const info: AttachmentInfo = {
       kind,
       fileName: nameForType(intent.fileName, kind, uploadType),

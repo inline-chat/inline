@@ -1,8 +1,8 @@
 # Media core
 
-The part of the account core that moves and keeps bytes: durable resumable uploads, ranged downloads, a cache with a budget, and a scheduler that decides what to fetch first. It runs in the core's worker (no DOM, no `window`, no view framework), next to sync and independent of it. Nothing here is wired into the host yet; `MediaCore` takes every dependency so the host can construct it.
+The part of the account core that moves and keeps bytes: durable resumable uploads, ranged downloads, a cache with a budget, and a scheduler that decides what to fetch first. It runs in the core's worker (no DOM, no `window`, no view framework), next to sync and independent of it. `MediaCore` takes every dependency; the host constructs it (`host/account-core.ts`).
 
-The Mac and iOS implementation is the behavioral specification: `apple/InlineKit/Sources/InlineKit/Files/NativeUpload.swift`, `NativeDownload.swift`, `CDNRangeSource.swift`, `MediaCacheSweep.swift`, `ImageCompression.swift`, `UserSettings/AutoDownloadSettings.swift`. Wire mapping comes from `packages/protocol` (`rpcUploadTransport`, `rpcDownloadTransport`, `transfers.ts`), unchanged.
+The Mac and iOS implementation is the behavioral specification: `apple/InlineKit/Sources/InlineKit/Files/NativeUpload.swift`, `NativeDownload.swift`, `CDNRangeSource.swift`, `MediaCacheSweep.swift`, `MediaSendPreparation.swift`, `UserSettings/AutoDownloadSettings.swift`. Wire mapping comes from `packages/protocol` (`rpcUploadTransport`, `rpcDownloadTransport`, `transfers.ts`), unchanged.
 
 ## Layout
 
@@ -13,7 +13,7 @@ The Mac and iOS implementation is the behavioral specification: `apple/InlineKit
 | `constants.ts` | Every number, with its Swift or server source. |
 | `bytes.ts` | Hex, base64, incremental SHA-256, JSON for records with bytes and bigints. |
 | `store/byte-store.ts` | `ByteStore` interface, `MemoryByteStore` (writers buffer until checkpoint, so a crash can be simulated). |
-| `store/opfs-byte-store.ts` | `OpfsByteStore` (unverified, see below). |
+| `store/opfs-byte-store.ts` | `OpfsByteStore`. |
 | `upload/job.ts` | `UploadJobRecord`, `MediaJobStore`, `MemoryMediaJobStore`, `ByteStoreJobStore` (one JSON file per job). |
 | `upload/part-window.ts` | `PartWindow`: the adaptive part window shared by every upload of the account. |
 | `upload/upload-engine.ts` | `UploadEngine`: staging, hashing, create, parts, finish, resume, cancel, expiry, retries, events. |
@@ -22,7 +22,8 @@ The Mac and iOS implementation is the behavioral specification: `apple/InlineKit
 | `cache/media-cache.ts` | `MediaCache`: entries by file and variant, budget, LRU, pins, sweep, erase. |
 | `scheduler.ts` | `MediaScheduler`: priorities, concurrency, dedupe, cancellation, auto-download limits, offline pause. |
 | `settings.ts` | `MediaSettings`, `shouldAutoDownload`. |
-| `image/prepare-image.ts` | `ImagePreparer` interface, the preparation logic over an `ImageCodec`, and the browser codec (unverified). |
+| `image/prepare-image.ts` | `ImagePreparer` interface, the preparation logic over an `ImageCodec`, and the browser codec. |
+| `metadata.ts` | `withoutMetadata`: a picture or video without what says where, when and with what it was taken, nothing decoded. `namesCamera`. |
 | `testing/transfer-server.ts` | `TransferServer`: the scripted server for tests (upload state machine, `GET_FILE_PART`, signed HTTP ranges, faults). |
 
 ## Public API
@@ -64,7 +65,9 @@ The pieces (`UploadEngine`, `MediaCache`, `MediaScheduler`, `downloadToCache`, t
 
 **Scheduler.** One task per cache key however many ask. Priority is the highest claim: opened, visible, nearby, prefetch; ties go in arrival order. Up to 4 files at once, at most 1 of them a prefetch. `setVisible`, `setNearby` and `setPrefetch` replace their set; a task with no claims left is canceled (its partial kept). Automatic claims obey the auto-download limits; an explicit `open` ignores them. Transient failures retry twice with backoff; a failed file is skipped by automatic claims until opened. Offline stops running downloads without spending attempts. Back online, a file that failed for a passing reason may be asked for again (`HostMedia` does, for what is on screen); one the server refused is not.
 
-**Images.** `prepareImage(blob, "photo" | "original")` returns `{ blob, mimeType, width, height, tinyPreview }` or "send as a document". JPEG and other types go to JPEG within 1600 px at 0.87; PNG stays PNG within 1280 px; when the result is over 80% (JPEG) or 90% (PNG) of the original, the original goes, as in `ImageCompressor`. The encoded type is checked: a canvas that returns another type than asked (WebKit and WebP, for example) never passes for it. The server takes only JPEG and PNG photos, so anything else must be re-encoded or sent as a document. GIF goes as a document. An original that carries EXIF, XMP, IPTC or a comment (`carriesMetadata`) is never sent: the re-encoded copy goes even when it is larger, and without one the answer is `identifying` and the attachment is refused. The server stores these bytes as they come.
+**Images.** `prepareImage(file)` makes a picked image a photo by the Mac's rules (`MediaSendPreparation`): one a camera took goes within 1600 px, anything else (screenshots, graphics) within 2560 px; JPEG at 0.8, and PNG only when some of it is see-through. A camera photo over one part tries 0.72 and 0.68, to go in one round trip. It answers `{ kind: "file" }` for what is not shown as a photo: too thin (over 20 to 1) or tiny (both sides under 50 px), a GIF, or what this browser cannot draw (Chrome and HEIC). Web only: a JPEG or PNG within its size that a copy would not make smaller goes as it is. The encoded type is checked: engines differ in what a canvas returns. Drawn in sRGB: wider colors are brought into it. Hosts use the browser's codec wherever the platform has `OffscreenCanvas` (`HostMediaConfig.imagePreparer`).
+
+**What a file says of its maker** (camera, place and date) is taken out here, as on the Mac. A photo is drawn anew; an image that goes as a file and every video go through `withoutMetadata`, which cuts those blocks out (JPEG, PNG, WebP) or blanks them in place (HEIC, AVIF, MP4, MOV, with the samples of a GPS track). Pixels, sound, color profile and which way is up stay. Any other document goes as it is.
 
 ## Constants and their sources
 
@@ -89,7 +92,8 @@ The pieces (`UploadEngine`, `MediaCache`, `MediaScheduler`, `downloadToCache`, t
 | `SWEEP_MINIMUM_AGE_MS`, `SWEEP_INTERVAL_MS`, `SWEEP_LAUNCH_DELAY_MS` | 7 days, 24 h, 60 s | `MediaCacheSweep` |
 | `AUTO_DOWNLOAD_DEFAULT_*_MB`, `AUTO_DOWNLOAD_MAX_MB` | media 25, file 10, voice 10; max 2048 (MiB) | `AutoDownloadSettingsManager` |
 | `DEFAULT_CACHE_BUDGET_BYTES` | 1 GiB | web only; the Mac has no byte budget |
-| `JPEG_*`, `PNG_*` | 1600 px / 0.87 / 0.8; 1280 px / 0.9 | `ImageCompressionOptions.defaultPhoto`, `.defaultPNG` |
+| `CAMERA_PHOTO_MAX_SIDE`, `GRAPHIC_PHOTO_MAX_SIDE` | 1600 px, 2560 px | `MediaSendPreparation.target(for:)` |
+| `PHOTO_QUALITY`, `ONE_PART_PHOTO_QUALITIES` | 0.8; 0.72, 0.68 | `PhotoTarget.jpegQuality`, `onePartQualities` |
 | `TINY_PREVIEW_*` | 40 px, 0.5 | web only |
 
 ## Storage layout
@@ -143,13 +147,13 @@ CREATE INDEX media_upload_jobs_transaction ON media_upload_jobs(transaction_id);
 
 A `MediaJobStore` over it replaces `ByteStoreJobStore`; nothing else changes.
 
-## Verified, and only against the scripted server
+## Verified
 
-Every test runs the real engine, cache, scheduler and downloader on a virtual clock against `TransferServer`, an in-memory model of the server's upload state machine and `/file` range serving, with faults: lost acknowledgement, late duplicate part, failure before a request arrives, a held request at every step with a restart, slow parts, server-side expiry, a session that cannot see an upload, wrong or changing lengths, truncated and failing bodies, rejected links. None of it has run against the real server, in a browser, or on OPFS.
+Every test runs the real engine, cache, scheduler and downloader on a virtual clock against `TransferServer`, an in-memory model of the server's upload state machine and `/file` range serving, with faults: lost acknowledgement, late duplicate part, failure before a request arrives, a held request at every step with a restart, slow parts, server-side expiry, a session that cannot see an upload, wrong or changing lengths, truncated and failing bodies, rejected links. In Chrome, on OPFS, photos, videos, voice messages and files were sent to a real server and read back (22 December 2026); `tooling/photo-check.ts` keeps checking photos in the demo account.
 
 Not verified:
 
-- `OpfsByteStore` and `browserImageCodec` in any browser. `createWritable` arrived late in Safari; orientation, color space and `convertToBlob` types differ by engine.
+- `browserImageCodec` in Safari and Firefox (Chrome: `tooling/photo-check.ts`): orientation, color space and `convertToBlob` types differ by engine. `createWritable` arrived late in Safari.
 - CORS on the media origin: `HttpRangeSource` needs `Range` and `If-Range` allowed and `Content-Range` and `ETag` exposed, or a cross-origin download cannot resume.
 - The real RPC adapter: the core's `ProtocolClient.callRpc` takes no `AbortSignal`; the host must wrap it so an abort settles the promise (and a late reply is dropped).
 - Hashing a 500 MB source in a worker with the JavaScript SHA-256 (correct against `node:crypto`, speed not measured).

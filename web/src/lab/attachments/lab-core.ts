@@ -64,7 +64,7 @@ export class LabCore implements CoreEndpoint {
   readonly log = signal<readonly LabLogEntry[]>([])
   /** What each `attachFile` carried from the composer's probe. */
   readonly attachHints = signal<
-    readonly { fileName: string; as: string | null; width: number | null; height: number | null; duration: number | null; previewBytes: number | null }[]
+    readonly { fileName: string; width: number | null; height: number | null; duration: number | null; previewBytes: number | null }[]
   >([])
   /** Downloads and uploads advance on their own. Off: only the controls move them. */
   readonly auto = signal(true)
@@ -264,7 +264,6 @@ export class LabCore implements CoreEndpoint {
           ...this.attachHints.peek().slice(-9),
           {
             fileName: intent.fileName,
-            as: intent.as ?? null,
             width: intent.width ?? null,
             height: intent.height ?? null,
             duration: intent.duration ?? null,
@@ -337,8 +336,9 @@ export class LabCore implements CoreEndpoint {
     }
     width ??= intent.width
     height ??= intent.height
-    const kind: AttachmentInfo["kind"] =
-      intent.as === "document" ? "document" : isPhoto && width && height ? "photo" : intent.mimeType.startsWith("video/") ? "video" : "document"
+    // The core's rule: too thin or too tiny for a photo goes as a file.
+    const isShown = width && height && Math.max(width, height) <= 20 * Math.min(width, height) && Math.max(width, height) >= 50
+    const kind: AttachmentInfo["kind"] = isPhoto && isShown ? "photo" : intent.mimeType.startsWith("video/") ? "video" : "document"
     const attachment: Attachment = {
       id: intent.attachmentId,
       blob: intent.file,

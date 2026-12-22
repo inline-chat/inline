@@ -61,7 +61,6 @@ import {
   type AttachmentProber,
   browserAttachmentProber,
   type ProbeKind,
-  sendsAsFile,
   serialProber,
 } from "./attachment-probe"
 import type { ComposerModelOptions } from "./model"
@@ -247,14 +246,13 @@ const sameStatus = (a: AttachmentStatus, b: AttachmentStatus) =>
 
 const activityRank: Record<UploadActivity, number> = { uploadingVideo: 3, uploadingPhoto: 2, uploadingDocument: 1 }
 
-/** The `attachFile` fields a probe gives: size, length, preview, and the Mac's photo-or-file rule. */
+/** The `attachFile` fields a probe gives: size, length and preview. */
 export const attachHints = (
   hints: AttachmentProbe | undefined,
   kind: ProbeKind | undefined,
-): { as?: "document"; width?: number; height?: number; duration?: number; preview?: Uint8Array; thumbnail?: Blob } => {
+): { width?: number; height?: number; duration?: number; preview?: Uint8Array; thumbnail?: Blob } => {
   if (!hints || !kind) return {}
   const sized = hints.width !== undefined && hints.height !== undefined && hints.width > 0 && hints.height > 0
-  if (kind === "image" && sized && sendsAsFile(hints.width!, hints.height!)) return { as: "document" }
   return {
     ...(sized ? { width: hints.width!, height: hints.height! } : {}),
     ...(kind === "video" && hints.duration !== undefined ? { duration: hints.duration } : {}),

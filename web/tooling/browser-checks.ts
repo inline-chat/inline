@@ -4,7 +4,8 @@
  *
  *   1. the Solid binding tests in Chrome (packages/reactive, `test:chrome`),
  *   2. the timeline lab's 25 operations (`tooling/run-lab.ts timeline`),
- *   3. every page with no errors or warnings (`tooling/smoke-pages.ts`).
+ *   3. every page with no errors or warnings (`tooling/smoke-pages.ts`),
+ *   4. photos sent from the composer (`tooling/photo-check.ts`).
  *
  * Starts its own development server (Solid's diagnostics exist only in
  * development builds) on --port (default 8021) and stops it at the end, or
@@ -80,6 +81,7 @@ try {
   ok = await run("Solid binding tests in Chrome", ["bun", "run", "test:chrome"], `${web}packages/reactive`)
   ok = (await run("Timeline lab", ["bun", "tooling/run-lab.ts", "timeline", "--base", base, "--timeout", "300"])) && ok
   ok = (await run("Pages", ["bun", "tooling/smoke-pages.ts", "--base", base])) && ok
+  ok = (await run("Photos", ["bun", "tooling/photo-check.ts", "--base", base])) && ok
 } finally {
   stop()
   if (server && !ok) console.log(`\n== The development server\n${said.trim() || "It said nothing."}`)

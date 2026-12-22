@@ -51,19 +51,6 @@ export const VIDEO_PROBE_TIMEOUT_MS = 4_000
 /** How long the composer waits for any probe before handing the file to the core without it. */
 export const ATTACHMENT_PROBE_TIMEOUT_MS = 6_000
 
-/**
- * The Mac's rule for an image that would make a poor photo message: very
- * wide or tall (sides more than 20:1), or very small (both sides under
- * 50 px) goes as a file (`apple/InlineMac/Views/Compose/GlassComposeAppKit.swift`
- * `shouldSendAsFile`, also in `LegacyComposeAppKit.swift`).
- */
-export const sendsAsFile = (width: number, height: number): boolean => {
-  if (!(width > 0) || !(height > 0)) return false
-  const ratio = Math.max(width / height, height / width)
-  if (ratio > 20) return true
-  return width < 50 && height < 50
-}
-
 /** The preview's size for a source of `width` by `height`: inside 40 px (or `maxSide`), never enlarged. */
 export const previewSize = (width: number, height: number, maxSide = PREVIEW_MAX_SIDE): { width: number; height: number } => {
   const scale = Math.min(1, maxSide / Math.max(width, height, 1))

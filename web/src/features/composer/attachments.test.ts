@@ -476,22 +476,6 @@ describe("composer attachments: size, length and preview before attachFile", () 
     expect(core.intents("attachFile")[0]?.intent).toMatchObject({ width: 1280, height: 720, duration: 12, preview: jpeg })
   })
 
-  it("applies the Mac's rule: very small or very wide images go as files (GlassComposeAppKit.shouldSendAsFile)", async () => {
-    const sizes = [
-      { width: 40, height: 30 },
-      { width: 4200, height: 200 },
-      { width: 49, height: 400 },
-    ]
-    const { core, attachments, tick } = probed(() => Promise.resolve({ ...sizes.shift()!, preview: jpeg }))
-    attachments.add([file("icon.png", "image/png"), file("banner.png", "image/png"), file("tall.png", "image/png")])
-    for (let i = 0; i < 3; i++) await tick()
-    const posted = core.intents("attachFile").map(({ intent }) => intent)
-    expect(posted.map((intent) => intent.as)).toEqual(["document", "document", undefined])
-    // As a file: no photo size or preview.
-    expect(posted[0]).not.toHaveProperty("width")
-    expect(posted[2]).toMatchObject({ width: 49, height: 400 })
-  })
-
   it("hands the file over without hints when the probe fails or takes too long", async () => {
     const failing = probed(() => Promise.reject(new Error("cannot decode")))
     failing.attachments.add([file("a.heic", "image/png")])

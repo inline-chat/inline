@@ -5,6 +5,7 @@ import { chatId as makeChatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { PART_SIZE, type MediaCore } from "../../media"
 import { createImagePreparer } from "../../media/image/prepare-image"
+import { ascii, exif, jpeg } from "../../media/testing/pictures"
 import { testBytes } from "../../media/testing/transfer-server"
 import { blobBytes, mediaOf, MediaModelHost } from "./media-host"
 import { self } from "./model-host"
@@ -87,11 +88,14 @@ describe("attachFile", () => {
 
 /** Files staged through a host with an image preparer: what the server is asked to store for each. */
 describe("what a file is uploaded as", () => {
-  const stage = async (files: readonly { name: string; type: string; width?: number; height?: number }[], encodes = true) => {
+  const stage = async (
+    files: readonly { name: string; type: string; width?: number; height?: number; bytes?: readonly number[] }[],
+    image: { width: number; height: number } | null = { width: 1200, height: 900 },
+  ) => {
     const mh = new MediaModelHost({
       imagePreparer: createImagePreparer({
-        decode: async () => ({ width: 1200, height: 900, close: () => {} }),
-        encode: async (_image, target) => new Blob([new Uint8Array(500)], { type: encodes ? target.type : "image/bmp" }),
+        decode: async (file) => (image && file.type !== "image/svg+xml" ? { ...image, close: () => {} } : undefined),
+        draw: () => ({ isTransparent: () => false, encode: async (type) => new Blob([new Uint8Array(500)], { type }) }),
       }),
     })
     running.push(mh)
@@ -99,11 +103,11 @@ describe("what a file is uploaded as", () => {
     await mh.seedDisk()
     await mh.start()
     const results = []
-    for (const [index, { name, type, ...size }] of files.entries()) {
+    for (const [index, { name, type, bytes, ...size }] of files.entries()) {
       mh.intent(`f${index}`, {
         kind: "attachFile",
         attachmentId: attachmentId(),
-        file: new Blob([testBytes(5_000, index) as Uint8Array<ArrayBuffer>], { type }),
+        file: new Blob([(bytes ? Uint8Array.from(bytes) : testBytes(5_000, index)) as Uint8Array<ArrayBuffer>], { type }),
         fileName: name,
         mimeType: type,
         ...size,
@@ -111,9 +115,10 @@ describe("what a file is uploaded as", () => {
       results.push((await mh.final(`f${index}`)).status)
     }
     const accepted = results.filter((status) => status === "confirmed").length
-    await mh.until(() => mh.transfers.uploads.size >= accepted, "uploads created")
+    await mh.until(() => mh.transfers.finalized.length >= accepted, "uploaded")
     const uploads = Array.from(mh.transfers.uploads.values(), ({ input }) => [UploadKind[input.kind], input.mimeType, input.fileName])
-    return { results, uploads }
+    const sent = Array.from(mh.transfers.uploads.values(), ({ parts }) => Array.from(parts.get(0)!))
+    return { results, uploads, sent }
   }
 
   it("a photo is named after the type it became, so the server takes it", async () => {
@@ -123,17 +128,31 @@ describe("what a file is uploaded as", () => {
       { name: "shot", type: "image/webp" },
       { name: "Trip.JPEG", type: "image/jpeg" },
       { name: "v1.2.png", type: "image/png" },
+      { name: "from the web.avif", type: "image/avif" },
     ])
     expect(uploads).toEqual([
       ["PHOTO", "image/jpeg", "IMG_0001.jpg"],
       ["PHOTO", "image/jpeg", "photo.jpg"],
       ["PHOTO", "image/jpeg", "shot.jpg"],
       ["PHOTO", "image/jpeg", "Trip.JPEG"],
-      ["PHOTO", "image/png", "v1.2.png"],
+      ["PHOTO", "image/jpeg", "v1.2.jpg"],
+      ["PHOTO", "image/jpeg", "from the web.jpg"],
     ])
   })
 
-  it("only an MP4 of a known size goes as a video; every other one goes as a file, as it is", async () => {
+  it("an image that is no photo goes as a file, under its own name", async () => {
+    const files = [
+      { name: "logo.svg", type: "image/svg+xml" },
+      { name: "party.gif", type: "image/gif" },
+    ]
+    expect((await stage(files)).uploads).toEqual([
+      ["DOCUMENT", "image/svg+xml", "logo.svg"],
+      ["DOCUMENT", "image/gif", "party.gif"],
+    ])
+    expect((await stage([{ name: "line.png", type: "image/png" }], { width: 4200, height: 200 })).uploads).toEqual([["DOCUMENT", "image/png", "line.png"]])
+  })
+
+  it("only an MP4 of a known size goes as a video; every other one goes as a file", async () => {
     const size = { width: 1920, height: 1080 }
     const { uploads } = await stage([
       { name: "clip.MP4", type: "video/mp4", ...size },
@@ -151,11 +170,18 @@ describe("what a file is uploaded as", () => {
     ])
   })
 
-  it("refuses a photo whose camera and location data cannot be removed", async () => {
-    // Not a readable JPEG, so it may carry some; and nothing here can encode a clean copy.
-    const { results, uploads } = await stage([{ name: "a.jpg", type: "image/jpeg" }], false)
-    expect(results).toEqual(["rejected"])
-    expect(uploads).toEqual([])
+  it("no picture and no video goes with its place and camera, also one this browser cannot draw", async () => {
+    const place = [0, 0, 0, 16, ...ascii("udta"), ...ascii("48.9,02.")]
+    const video = [0, 0, 0, 8, ...ascii("ftyp"), 0, 0, 0, 24, ...ascii("moov"), ...place]
+    const files = [
+      { name: "a.jpg", type: "image/jpeg", bytes: jpeg(exif({ make: "Apple" })) },
+      { name: "clip.mov", type: "video/quicktime", bytes: video },
+      { name: "clip.mp4", type: "video/mp4", width: 640, height: 360, bytes: video },
+    ]
+    const { uploads, sent } = await stage(files, null)
+    expect(uploads.map(([kind]) => kind)).toEqual(["DOCUMENT", "DOCUMENT", "VIDEO"])
+    const blanked = [...video.slice(0, 20), ...ascii("free"), ...Array<number>(8).fill(0)]
+    expect(sent).toEqual([jpeg(), blanked, blanked])
   })
 })
 

@@ -75,12 +75,16 @@ export const AUTO_DOWNLOAD_MAX_MB = 2_048
 /** Web-only default cache budget. The Mac client has no byte budget; it relies on the sweep and Keep Media. */
 export const DEFAULT_CACHE_BUDGET_BYTES = 1024 * 1024 * 1024
 
-/** `ImageCompressionOptions.defaultPhoto` and `.defaultPNG`. */
-export const JPEG_MAX_DIMENSION = 1_600
-export const JPEG_QUALITY = 0.87
-export const JPEG_MIN_COMPRESSION_RATIO = 0.8
-export const PNG_MAX_DIMENSION = 1_280
-export const PNG_MIN_COMPRESSION_RATIO = 0.9
+/**
+ * The longest side a photo is sent at: one a camera took, and anything else
+ * (screenshots and graphics need their small text). `MediaSendPreparation.target(for:)`.
+ */
+export const CAMERA_PHOTO_MAX_SIDE = 1_600
+export const GRAPHIC_PHOTO_MAX_SIDE = 2_560
+/** `PhotoTarget.jpegQuality`. */
+export const PHOTO_QUALITY = 0.8
+/** Tried in turn for a camera photo over one part, which goes in one round trip once it fits. `onePartQualities`. */
+export const ONE_PART_PHOTO_QUALITIES = [0.72, 0.68]
 /** Web-only: the local placeholder an optimistic row paints in its first frame. */
 export const TINY_PREVIEW_MAX_DIMENSION = 40
 export const TINY_PREVIEW_QUALITY = 0.5

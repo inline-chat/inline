@@ -107,7 +107,7 @@ const control = {
   },
   /** Paste a file on the editor (what the binding does with a clipboard file). */
   pasteFile: async () => lab.composer.composer.pasteFiles([await generatedImage()]),
-  /** Tiny and very wide images: both must go as files (`attachHints[].as`). */
+  /** Tiny and very wide images: both must go as files. */
   addOddImages: async () => {
     const tiny = await pictureBlob({ width: 40, height: 30, hue: 10, label: "" })
     const wide = await pictureBlob({ width: 2100, height: 100, hue: 90, label: "" })
@@ -185,7 +185,7 @@ Object.assign(globalThis, {
     get heightChanges() {
       return lab.heightChanges.peek()
     },
-    /** What the composer's probe added to each attachFile: size, length, preview bytes, `as: "document"` (the Mac's small or wide rule). */
+    /** What the composer's probe added to each attachFile: size, length, preview bytes. */
     get attachHints() {
       return lab.core.attachHints.peek()
     },

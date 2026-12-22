@@ -53,6 +53,7 @@ import {
   MediaCore,
   MediaError,
   type ByteStore,
+  browserImagePreparer,
   type ImagePreparer,
   type MediaAsset,
   type MediaClock,
@@ -114,7 +115,9 @@ export type BrowserFacts = { online: boolean; visible: boolean }
 
 /**
  * The account's media core. Defaults: an OPFS byte store where the platform
- * has one, else memory; `globalThis.fetch`; RPCs over the realtime socket.
+ * has one, else memory; `globalThis.fetch`; RPCs over the realtime socket;
+ * photos prepared where the platform can draw, else sent as they are but for
+ * what `withoutMetadata` takes out.
  */
 export type HostMediaConfig = {
   /** Byte store for an account (all of it lives under `accounts/<accountKey>/media/`). */
@@ -521,6 +524,7 @@ export class AccountCore implements QueryAccount {
             },
           )
         }))
+    const imagePreparer = config?.imagePreparer ?? (typeof OffscreenCanvas === "function" ? browserImagePreparer : undefined)
     const core = await MediaCore.open({
       accountKey: config?.accountKey?.(this.userId) ?? `u${this.userId}`,
       rpc,
@@ -528,7 +532,7 @@ export class AccountCore implements QueryAccount {
       store,
       ...(config?.clock ? { clock: config.clock } : {}),
       ...(config?.settings ? { settings: config.settings } : {}),
-      ...(config?.imagePreparer ? { imagePreparer: config.imagePreparer } : {}),
+      ...(imagePreparer ? { imagePreparer } : {}),
       refreshUrl: (asset, stale) => this.refreshMediaUrl(asset, stale),
       log: this.options.logger.withScope("Media"),
     })
@@ -542,7 +546,7 @@ export class AccountCore implements QueryAccount {
       media: core,
       store,
       userId: this.userId,
-      ...(config?.imagePreparer ? { imagePreparer: config.imagePreparer } : {}),
+      ...(imagePreparer ? { imagePreparer } : {}),
       now: this.options.now ?? Date.now,
       onChange: (attachmentId) => this.media?.attachmentChanged(attachmentId),
       track: this.options.track,
@@ -836,13 +840,10 @@ export class AccountCore implements QueryAccount {
     const core = this.mediaCore
     if (!core) return undefined
     // Prepared as any photo: camera and location data gone, and a JPEG or PNG, the only types the server takes.
-    let source = file
-    let type = mimeType
-    const prepared = await core.prepareImage(file, "photo").catch(() => undefined)
-    if (prepared?.kind === "image") {
-      source = prepared.blob
-      type = prepared.mimeType
-    } else if (prepared || (type !== "image/jpeg" && type !== "image/png")) return undefined
+    const prepared = await core.prepareImage(file).catch(() => undefined)
+    const source = prepared?.blob ?? file
+    const type = prepared?.kind === "photo" ? prepared.mimeType : mimeType
+    if (type !== "image/jpeg" && type !== "image/png") return undefined
     const job = await core.uploads.start({ source, fileName: nameForType(fileName, "photo", type), mimeType: type, kind: UploadKind.PHOTO })
     let finished = false
     try {
