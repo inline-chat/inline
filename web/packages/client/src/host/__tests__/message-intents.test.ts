@@ -1,4 +1,4 @@
-import { RpcError_Code, type ClientMessage } from "@inline-chat/protocol/core"
+import { RpcError_Code, type ClientMessage, type ReadActivityInput } from "@inline-chat/protocol/core"
 import {
   newClientKey,
   rowKey,
@@ -413,5 +413,26 @@ describe("bot buttons and forms", () => {
     mh.intent("b1", { kind: "invokeAction", chatId: chat, messageId: makeMessageId(1), actionId: "approve" })
     expect(await mh.final("b1")).toMatchObject({ status: "rejected", reason: "offline" })
     expect(mh.extraRpcs).toEqual([])
+  })
+})
+
+describe("readActivity", () => {
+  it("reads the messages seen, and with all of a kind only those this device knows of", async () => {
+    const mh = await boot()
+    const sent: ReadActivityInput[] = []
+    mh.respond = (_method, input) => {
+      if (input.oneofKind !== "readActivity") return undefined
+      sent.push(input.readActivity)
+      return { result: { oneofKind: "readActivity", readActivity: {} } }
+    }
+    mh.intent("r1", { kind: "readActivity", chatId: chat, messageIds: [makeMessageId(2)] })
+    expect((await mh.final("r1")).status).toBe("confirmed")
+    mh.intent("r2", { kind: "readActivity", chatId: chat, allMentions: true })
+    expect((await mh.final("r2")).status).toBe("confirmed")
+    expect(sent).toMatchObject([
+      { messageIds: [2n], allMentions: false, allReactions: false },
+      { messageIds: [], allMentions: true, allReactions: false, maxId: 3n },
+    ])
+    expect(sent[0]!.maxId).toBeUndefined()
   })
 })

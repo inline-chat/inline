@@ -1141,6 +1141,9 @@ const perform = async (
     }
 
     case "readActivity": {
+      const all = intent.allMentions === true || intent.allReactions === true
+      // "All" are those this device knows of, as on the Mac: one that comes in meanwhile stays unread.
+      const newest = all ? db.get(db.ref(DbObjectKind.Chat, intent.chatId))?.lastMsgId : undefined
       await realtime.execute(
         new RpcActionTransaction(Method.READ_ACTIVITY, {
           oneofKind: "readActivity",
@@ -1149,6 +1152,7 @@ const perform = async (
             messageIds: (intent.messageIds ?? []).map((id) => BigInt(id)),
             allMentions: intent.allMentions === true,
             allReactions: intent.allReactions === true,
+            ...(isPositiveId(newest) ? { maxId: BigInt(newest) } : {}),
           },
         }),
       )
