@@ -407,6 +407,45 @@ describe("a committed send", () => {
     30_000,
   )
 
+  test.each(["finding who follows", "storing the follow"])(
+    "a person follows a thread in the end when %s failed on every early try, with no bot in it",
+    async (fails) => {
+      spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+      const { sender, other, chat, send } = await thread()
+      const { pushed } = recordPushes()
+      // As many as a step tries.
+      let failures = 3
+      const failAtFirst = () => {
+        if (failures-- > 0) throw new Error("connection lost")
+      }
+      const lookUp = threadAutoFollow.resolveThreadAutoFollowUserIds
+      const store = dialogFollow.setDialogFollowModeForUsers
+      if (fails === "finding who follows") {
+        spyOn(threadAutoFollow, "resolveThreadAutoFollowUserIds").mockImplementation(async (input) => {
+          failAtFirst()
+          return lookUp(input)
+        })
+      } else {
+        spyOn(dialogFollow, "setDialogFollowModeForUsers").mockImplementation(async (input) => {
+          if (input.userIds.includes(sender.id)) failAtFirst()
+          return store(input)
+        })
+      }
+
+      await send("find flights")
+      await applicationBackgroundWork.waitForIdle()
+
+      expect(failures).toBeLessThan(0)
+      const [dialog] = await db
+        .select()
+        .from(dialogs)
+        .where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, sender.id)))
+      expect(dialog?.followMode).toBe("following")
+      expect(pushed(other.id, "newMessage")).toHaveLength(1)
+    },
+    30_000,
+  )
+
   test("a bot still gets a thread's first message when nobody can say who follows it", async () => {
     spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
     spyOn(threadAutoFollow, "resolveThreadAutoFollowUserIds").mockRejectedValue(new Error("connection lost"))
