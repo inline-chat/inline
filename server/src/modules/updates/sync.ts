@@ -727,10 +727,13 @@ async function processChatUpdates(input: ProcessChatUpdatesInput): Promise<Proce
 
       case "agentSessionState": {
         const state = serverUpdate.update.agentSessionState
-        // After a move the work is published in another (thread) chat.
-        const sessionPeer = state.chatId !== undefined && state.chatId !== BigInt(chatId)
-          ? { type: { oneofKind: "chat" as const, chat: { chatId: state.chatId } } }
+        // After a move the work is published in another chat. That is always a direct subthread of
+        // the one it leaves (agentSessions/move.ts), so this bucket's chat is its parent.
+        const movedToChatId = state.chatId !== undefined && state.chatId !== BigInt(chatId) ? state.chatId : undefined
+        const sessionPeer = movedToChatId !== undefined
+          ? { type: { oneofKind: "chat" as const, chat: { chatId: movedToChatId } } }
           : peerId
+        const parentChatId = movedToChatId !== undefined ? chatId : chatRecord?.parentChatId
         inflatedUpdates.push({
           seq: update.seq,
           date: encodeDateStrict(update.date),
@@ -743,7 +746,7 @@ async function processChatUpdates(input: ProcessChatUpdatesInput): Promise<Proce
                 botUserId: state.botUserId,
                 provider: state.provider,
                 statusMessageId: state.statusMessageId,
-                parentChatId: chatRecord?.parentChatId ? BigInt(chatRecord.parentChatId) : undefined,
+                parentChatId: parentChatId ? BigInt(parentChatId) : undefined,
                 parentSessionId: state.parentSessionId,
                 relation: state.relation,
                 state: state.state,
