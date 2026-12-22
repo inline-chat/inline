@@ -1369,9 +1369,13 @@ impl Sync {
                 bucket.cursor = cursor;
                 bucket.buffer.retain(|seq, _| *seq > cursor.seq);
                 bucket.gap_since = bucket.has_gap().then_some(self.now);
-                bucket.failures = 0;
-                bucket.retry_at = None;
-                bucket.limited = false;
+                // Live data that could be stored says nothing about fetches
+                // that fail: those keep their wait.
+                if repairing || page.is_some() || bucket.write_retry_at.is_some() {
+                    bucket.failures = 0;
+                    bucket.retry_at = None;
+                    bucket.limited = false;
+                }
                 bucket.write_retry_at = None;
                 if repairing {
                     bucket.repair = None;
@@ -1425,6 +1429,16 @@ impl Sync {
                 if permanent && repairing {
                     // No snapshot can be imported: stop until a hint returns.
                     return self.retire(key);
+                }
+                if permanent
+                    && page.is_none()
+                    && let Some(through) = through
+                {
+                    // It may refer to something that is not here. A page
+                    // brings what its updates refer to.
+                    bucket.buffer.retain(|seq, _| *seq > through.seq);
+                    bucket.target = bucket.target.max(through.seq);
+                    return;
                 }
                 if permanent && let Some(through) = through {
                     // This content can never apply: rebuild the bucket through

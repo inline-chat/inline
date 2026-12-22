@@ -1059,6 +1059,127 @@ fn a_process_that_only_makes_calls_does_not_sync() {
 }
 
 #[test]
+fn live_updates_do_not_shorten_the_wait_the_server_asked_for() {
+    let mut s = Script::online(27);
+    s.take();
+    // Something may be missing: ask, and be told to wait.
+    s.step(Step::Reach(CHAT, 3, None));
+    let (call, _) = s.sent_sync().expect("a fetch");
+    s.input(Input::Answered(
+        call,
+        Err(error(429, proto::rpc_error::Code::RateLimit, 20)),
+    ));
+    s.input(Input::Updates(vec![update_for(CHAT, 1, EPOCH)]));
+    s.commit_all();
+    assert_eq!(s.core.core().cursor(CHAT).seq, 1);
+    assert!(s.sent_sync().is_none());
+    s.wait(10_000);
+    s.input(Input::Heard(Attempt(1)));
+    s.wait(9_999);
+    s.input(Input::Heard(Attempt(1)));
+    assert!(s.sent_sync().is_none());
+    s.wait(1);
+    assert!(s.sent_sync().is_some());
+    s.finish("wait-asked-for");
+}
+
+#[test]
+fn a_live_update_that_refers_to_something_missing_is_fetched_with_it() {
+    let mut s = Script::online(28);
+    s.take();
+    s.input(Input::Updates(vec![update_for(CHAT, 1, EPOCH)]));
+    let (op, write) = s.store();
+    assert!(matches!(write, StoreOp::Apply { .. }));
+    s.input(Input::Stored(op, StoreResult::Failed { permanent: true }));
+    let page = || {
+        proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+            seq: 1,
+            date: EPOCH,
+            r#final: Some(true),
+            result_type: proto::get_updates_result::ResultType::Slice as i32,
+            updates: vec![update_for(CHAT, 1, EPOCH)],
+            sidecars: Some(proto::UpdateSidecars {
+                users: vec![proto::User {
+                    id: 9,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let (call, _) = s.sent_sync().expect("a page, at once");
+    s.answer(call, page());
+    // Not even so: only now is the chat rebuilt.
+    let (op, write) = s.store();
+    assert!(matches!(
+        write,
+        StoreOp::Apply {
+            sidecars: Some(_),
+            ..
+        }
+    ));
+    s.input(Input::Stored(op, StoreResult::Failed { permanent: true }));
+    s.input(Input::Heard(Attempt(1)));
+    s.wait(2_000);
+    let (op, write) = s.store();
+    assert!(matches!(write, StoreOp::Repair { target, .. } if target.seq == 1));
+    s.input(Input::Stored(
+        op,
+        StoreResult::Committed {
+            cursor: Cursor {
+                seq: 1,
+                date: EPOCH,
+            },
+            probe: false,
+        },
+    ));
+    s.quiet();
+    assert!(!s.core.core().status().catching_up);
+    s.finish("missing-reference");
+}
+
+#[test]
+fn work_worth_sending_only_now_is_dropped_while_the_server_is_busy() {
+    let mut s = Script::online(29);
+    s.take();
+    let focus = |at: u64| Item {
+        ephemeral: Some(Ephemeral {
+            key: Some("focus".into()),
+            expires_at: Instant::from_millis(at),
+        }),
+        ..Item::default()
+    };
+    let busy = |s: &mut Script, call| {
+        s.input(Input::Answered(
+            call,
+            Err(error(429, proto::rpc_error::Code::RateLimit, 40)),
+        ));
+    };
+    let old = s.submit(focus(30_000));
+    let call = s.prepare()[0];
+    busy(&mut s, call);
+    let new = s.submit(focus(31_000));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, Settlement::Cancelled) if *item == old))
+    );
+    let call = s.prepare()[0];
+    busy(&mut s, call);
+    for _ in 0..4 {
+        s.wait(8_000);
+        s.input(Input::Heard(Attempt(1)));
+    }
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, Settlement::Expired) if *item == new))
+    );
+    s.finish("busy-server-short-lived-work");
+}
+
+#[test]
 fn a_missed_page_is_fetched_and_live_updates_continue_after_it() {
     let mut s = Script::online(25);
     s.take();

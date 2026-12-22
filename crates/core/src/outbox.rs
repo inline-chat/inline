@@ -220,12 +220,14 @@ impl<A> Outbox<A> {
                 .items
                 .iter()
                 .filter(|(_, entry)| {
-                    matches!(entry.state, State::Queued | State::Blocked)
-                        && entry
-                            .item
-                            .ephemeral
-                            .as_ref()
-                            .is_some_and(|other| other.key.as_ref() == Some(key))
+                    matches!(
+                        entry.state,
+                        State::Queued | State::Blocked | State::RetryAt(_)
+                    ) && entry
+                        .item
+                        .ephemeral
+                        .as_ref()
+                        .is_some_and(|other| other.key.as_ref() == Some(key))
                 })
                 .map(|(id, _)| *id)
                 .collect();
@@ -507,14 +509,17 @@ impl<A> Outbox<A> {
 impl Entry {
     /// When this unsent entry goes stale.
     fn expiry(&self) -> Option<Instant> {
-        let unsent = matches!(self.state, State::Blocked | State::Queued);
+        let waits = matches!(
+            self.state,
+            State::Blocked | State::Queued | State::RetryAt(_)
+        );
         let blocked = self
             .item
             .blocked
             .filter(|_| self.state == State::Blocked)
             .and_then(|blocked| blocked.until);
         let ephemeral = self.item.ephemeral.as_ref().map(|e| e.expires_at);
-        unsent
+        waits
             .then(|| [blocked, ephemeral].into_iter().flatten().min())
             .flatten()
     }

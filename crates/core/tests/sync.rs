@@ -243,7 +243,9 @@ fn a_failed_fetch_backs_off_but_contiguous_live_data_does_not_wait() {
 #[test]
 fn a_write_that_can_never_apply_rebuilds_the_bucket() {
     let mut harness = connected(SyncConfig::default(), 11);
-    harness.server_write(CHAT, true);
+    harness.server_write(CHAT, false);
+    harness.input(Input::Live(vec![hint_for(CHAT, 1)]));
+    harness.answer(0);
     harness.fail_write(0, true);
     assert_eq!(
         problems(&harness),
