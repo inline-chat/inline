@@ -48,35 +48,24 @@ export async function openRecipientDialogs(
   const { chat } = input
   await announceOpenChats(chat, followed, steps)
 
-  const openUserIds = await steps.retry("find who to open the chat for", () => userIdsToOpenFor(input))
-  if (openUserIds && openUserIds.length > 0) {
-    const opened = await steps.retry("open the chat", async (attempt) => {
-      const userIds = attempt === 0 ? openUserIds : await withoutReaders(input, openUserIds)
-      const { dialogs, changedDialogs } = await openDialogs(chat, userIds)
-      // An earlier attempt may have stored part of this without announcing it.
-      return attempt === 0 ? changedDialogs : dialogs
-    })
-    await announceOpenChats(chat, opened ?? [], steps)
-  }
+  const openUserIds = (await steps.retry("find who to open the chat for", () => userIdsToOpenFor(input))) ?? []
+  await steps.retryForEach("open the chat", openUserIds, async (userIds, isRepeat) => {
+    const { dialogs, changedDialogs } = await openDialogs(chat, isRepeat ? await withoutReaders(input, userIds) : userIds)
+    // An earlier attempt may have stored part of this without announcing it.
+    await announceOpenChats(chat, isRepeat ? dialogs : changedDialogs, steps)
+  })
 
   // A reply thread leaves the archive only for the people it opens for.
-  const unarchiveUserIds = isReplyThread(chat) ? openUserIds ?? [] : input.audience.userIds
-  const unarchived = await steps.retry("unarchive the chat", async (attempt) =>
-    unarchiveIfNeeded({
+  const unarchiveUserIds = isReplyThread(chat) ? openUserIds : input.audience.userIds
+  await steps.retryForEach("unarchive the chat", unarchiveUserIds, async (userIds, isRepeat) => {
+    const unarchived = await unarchiveIfNeeded({
       chat,
       updateGroup: input.audience,
       senderUserId: input.senderUserId,
-      userIds: attempt === 0 ? unarchiveUserIds : await withoutReaders(input, unarchiveUserIds),
-    }),
-  )
-  if (!unarchived || unarchived.length === 0) return
-  steps.start("announce the unarchived chat", () => announceUnarchived(chat, unarchived))
-  if (isLinkedSubthread(chat)) {
-    const shown = await steps.retry("show the thread in the chat list", () =>
-      promoteLinkedSubthreadDialogsToChatList({ chat, userIds: unarchived }),
-    )
-    await announceOpenChats(chat, shown?.activatedDialogs ?? [], steps)
-  }
+      userIds: isRepeat ? await withoutReaders(input, userIds) : userIds,
+    })
+    await announceUnarchivedChats(chat, unarchived, steps)
+  })
 }
 
 /**
@@ -99,6 +88,16 @@ async function announceOpenChats(chat: DbChat, dialogs: DbDialog[], steps: Deliv
   await steps.retry("announce the open chat", () => emitChatListOpenUpdates({ chat, dialogs }))
 }
 
+async function announceUnarchivedChats(chat: DbChat, userIds: number[], steps: DeliverySteps): Promise<void> {
+  if (userIds.length === 0) return
+  steps.start("announce the unarchived chat", () => announceUnarchived(chat, userIds))
+  if (!isLinkedSubthread(chat)) return
+  const shown = await steps.retry("show the thread in the chat list", () =>
+    promoteLinkedSubthreadDialogsToChatList({ chat, userIds }),
+  )
+  await announceOpenChats(chat, shown?.activatedDialogs ?? [], steps)
+}
+
 function openDialogs(chat: DbChat, userIds: number[]) {
   return isLinkedSubthread(chat)
     ? showAndOpenLinkedSubthreadDialogs({ chat, userIds, leaveOpenChatsAlone: true })
@@ -106,34 +105,42 @@ function openDialogs(chat: DbChat, userIds: number[]) {
 }
 
 /** Follows the thread for the people and bots this message brings into it. Answers the dialogs to announce. */
-export async function followThread(input: DialogDelivery): Promise<DbDialog[]> {
+export async function followThread(input: DialogDelivery, steps: DeliverySteps): Promise<DbDialog[]> {
   const { chat, senderUserId } = input
+  const followUserIds = await steps.retry("find who follows the thread", () => userIdsToFollow(input))
+  const followed: DbDialog[] = []
+  await steps.retryForEach("follow the thread", followUserIds ?? [], async (userIds) => {
+    const { changedDialogs, unhiddenDialogs } = await setDialogFollowModeForUsers({
+      chat,
+      userIds,
+      followMode: DIALOG_FOLLOWING,
+      showInChatList: true,
+    })
+    const unhiddenUserIds = new Set(unhiddenDialogs.map((dialog) => dialog.userId))
+    followed.push(
+      ...changedDialogs.filter(
+        (dialog) =>
+          dialog.userId === senderUserId ||
+          (unhiddenUserIds.has(dialog.userId) && dialog.open === true && dialog.order != null && dialog.archived !== true),
+      ),
+    )
+  })
+  return followed
+}
+
+async function userIdsToFollow(input: DialogDelivery): Promise<number[]> {
+  const { chat } = input
   const candidateUserIds = await resolveThreadAutoFollowUserIds({
     chat,
-    currentUserId: senderUserId,
+    currentUserId: input.senderUserId,
     eligibleUserIds: new Set(input.audience.userIds),
     newMessageId: input.messageId,
     addressedUserIds: getAddressedUserIds(input.text, input.entities),
     senderIsBot: input.senderIsBot,
   })
   if (candidateUserIds.length === 0) return []
-
   const unfollowedUserIds = new Set(await getUnfollowedDialogUserIds({ chatId: chat.id, userIds: candidateUserIds }))
-  const userIds = candidateUserIds.filter((userId) => !unfollowedUserIds.has(userId))
-  if (userIds.length === 0) return []
-
-  const { changedDialogs, unhiddenDialogs } = await setDialogFollowModeForUsers({
-    chat,
-    userIds,
-    followMode: DIALOG_FOLLOWING,
-    showInChatList: true,
-  })
-  const unhiddenUserIds = new Set(unhiddenDialogs.map((dialog) => dialog.userId))
-  return changedDialogs.filter(
-    (dialog) =>
-      dialog.userId === senderUserId ||
-      (unhiddenUserIds.has(dialog.userId) && dialog.open === true && dialog.order != null && dialog.archived !== true),
-  )
+  return candidateUserIds.filter((userId) => !unfollowedUserIds.has(userId))
 }
 
 /** Everyone in a DM; in a thread, the people mentioned, replied to or following it. */

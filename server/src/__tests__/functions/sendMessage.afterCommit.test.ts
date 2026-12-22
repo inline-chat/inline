@@ -163,6 +163,36 @@ describe("a committed send", () => {
     expect(received(recipient.id, "chatOpen")).toBe(true)
   }, 30_000)
 
+  test("opens the chat for everyone else while one recipient's row stays locked", async () => {
+    spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+    const { chat, other: busy, send } = await thread()
+    const free = (await testUtils.createUser(email("free")))!
+    const archiver = (await testUtils.createUser(email("archiver")))!
+    for (const user of [free, archiver]) await testUtils.addParticipant(chat.id, user.id)
+    await db.insert(dialogs).values([
+      { chatId: chat.id, userId: busy.id, open: false, archived: true, followMode: "following" },
+      { chatId: chat.id, userId: free.id, open: false, followMode: "following" },
+      { chatId: chat.id, userId: archiver.id, archived: true },
+    ])
+    const dialogOf = async (user: DbUser) =>
+      (await db.select().from(dialogs).where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, user.id))))[0]
+    const { received } = recordPushes()
+
+    await holdingUserRow(busy.id, async () => {
+      await send("hello")
+      // One lock timeout for the attempt with everyone, and before a second one could end.
+      const deadline = Date.now() + 8_000
+      while (!received(free.id, "chatOpen") && Date.now() < deadline) await Bun.sleep(20)
+      expect((await dialogOf(free))?.open).toBe(true)
+      expect(received(free.id, "chatOpen")).toBe(true)
+      expect(received(busy.id, "chatOpen")).toBe(false)
+    })
+    await applicationBackgroundWork.waitForIdle()
+
+    expect((await dialogOf(busy))?.open).toBe(true)
+    expect((await dialogOf(archiver))?.archived).toBe(false)
+  }, 30_000)
+
   test("leaves a chat closed for a recipient who read the message before the opening could be repeated", async () => {
     const { recipient, chat, peerId, context } = await dm()
     const theirDialog = and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, recipient.id))
