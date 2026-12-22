@@ -85,23 +85,24 @@ describe("scripted transport", () => {
     await transport.answerSendMessage(call, { messageId: 7n, seq: 1, fromId: 1n })
     await transport.answerSendMessage(call, { messageId: 7n, seq: 1, fromId: 1n })
     await sent
+    await time.settle()
     expect(db.get(db.ref(DbObjectKind.Message, messageKey(chatId(10), messageId(7))))?.message).toBe("hi")
 
     // Two pushes, held and released in reverse order, the first duplicated.
     transport.hold()
-    await transport.pushUpdates([incoming(1, 8n, "one")])
-    await transport.pushUpdates([incoming(2, 9n, "two")])
+    await transport.pushUpdates([incoming(2, 8n, "one")])
+    await transport.pushUpdates([incoming(3, 9n, "two")])
     expect(transport.held()).toHaveLength(2)
     await transport.release([1, 0, 0])
     await time.settle()
 
-    // Sequence 2 arrived first: a gap. The bucket is fenced and fetched from
-    // its cursor; nothing in it is applied until the page arrives.
+    // Sequence 3 arrived first: a gap after the send's own, 1. The bucket is fenced and fetched
+    // from its cursor; nothing in it is applied until the page arrives.
     const page = transport.requireRpc(Method.GET_UPDATES)
-    expect(page.input.oneofKind === "getUpdates" && page.input.getUpdates.startSeq).toBe(0n)
+    expect(page.input.oneofKind === "getUpdates" && page.input.getUpdates.startSeq).toBe(1n)
     await transport.answerGetUpdates(page, {
-      updates: [incoming(1, 8n, "one"), incoming(2, 9n, "two")],
-      seq: 2n,
+      updates: [incoming(2, 8n, "one"), incoming(3, 9n, "two")],
+      seq: 3n,
     })
     await time.settle()
 

@@ -1244,6 +1244,11 @@ export class RealtimeClient {
           error,
         })
       }
+      if (this.sync) {
+        this.trackOwnerTask(this.sync.processAnswer(rpcResult), (error) => {
+          this.log.error("sync.answer.failed", { method: transaction.method, error })
+        })
+      }
       this.transactions.satisfy(
         transaction.satisfiedBlockersOnSuccess ?? [],
       )

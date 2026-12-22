@@ -23,6 +23,7 @@ describe("the realtime event loop", () => {
         // A failed commit (storage full) while applying a live update.
         throw new Error("commit failed")
       },
+      processAnswer: async () => {},
     }
     const client = new RealtimeClient({
       auth: new AuthStore(),

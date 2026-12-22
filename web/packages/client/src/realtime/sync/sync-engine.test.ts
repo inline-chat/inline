@@ -369,6 +369,25 @@ describe("SyncEngine", () => {
     await context.engine.stop()
   })
 
+  it("takes the answer to a call into its chat's order, so the next push is no gap", async () => {
+    const context = createEngine()
+    await context.storage.setBucketState(chatKey, { seq: 1, date: 1_001 })
+    await context.engine.connectionOpened()
+
+    const receipt = Update.create({ update: { oneofKind: "updateMessageId", updateMessageId: { messageId: 102n, randomId: 5n } } })
+    await context.engine.processAnswer({ oneofKind: "sendMessage", sendMessage: { updates: [receipt, messageUpdate(2, 102)], addedUserIds: [], unaddedUserIds: [] } })
+    await context.engine.processAnswer({ oneofKind: "reserveChatIds", reserveChatIds: { reservations: [] } })
+    await context.engine.processPush([messageUpdate(3, 103)])
+    await context.engine.idle()
+
+    const chatFetches = context.client.calls.filter(
+      ({ input }) => input.oneofKind === "getUpdates" && input.getUpdates.bucket?.type.oneofKind === "chat",
+    )
+    expect(chatFetches).toHaveLength(0)
+    expect(await context.storage.getBucketState(chatKey)).toMatchObject({ seq: 3 })
+    await context.engine.stop()
+  })
+
   it("reads all that is new after a reconnect, not just up to a change it had heard of", async () => {
     const context = createEngine()
     const user: SyncBucketKey = { kind: "user" }

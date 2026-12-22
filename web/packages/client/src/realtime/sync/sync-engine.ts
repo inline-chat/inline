@@ -494,6 +494,20 @@ export class SyncEngine {
   }
 
   /**
+   * The changes in the answer to one of this session's calls, which the server
+   * does not push to it. The call applied them; here they take their place in
+   * their bucket's order, as pushed ones do (InlineKit sends both through
+   * `Sync.process`). Without it the next pushed one looks like it comes after
+   * a gap, and waits for a fetch.
+   */
+  async processAnswer(result: RpcResult["result"]) {
+    const answer: unknown = Object.entries(result).find(([key]) => key === result.oneofKind)?.[1]
+    if (typeof answer !== "object" || answer === null || !("updates" in answer)) return
+    const sequenced = (answer.updates as Update[]).filter((update) => (update.seq ?? 0) > 0)
+    if (sequenced.length > 0) await this.processPush(sequenced)
+  }
+
+  /**
    * Test/debug barrier. It waits for current work only; scheduled retry timers
    * intentionally remain outside the barrier.
    */
