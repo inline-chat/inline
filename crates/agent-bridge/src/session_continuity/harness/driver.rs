@@ -59,6 +59,21 @@ pub trait HarnessDriver: Send + Sync {
         Box::pin(async { Err(DriverError::Unsupported("session lookup")) })
     }
 
+    /// When one native session last changed, in Unix seconds: cheap enough
+    /// to ask every few seconds. `None` when this harness has no such session
+    /// or cannot tell.
+    fn session_updated_at<'a>(
+        &'a self,
+        session: &'a ProviderSessionId,
+    ) -> DriverFuture<'a, Option<i64>> {
+        Box::pin(async move {
+            Ok(self
+                .session(session)
+                .await?
+                .and_then(|summary| summary.updated_at))
+        })
+    }
+
     /// The whole visible conversation of one native session, oldest turn
     /// first: what was asked, the agent's prose, and how many steps each turn
     /// took. Tool calls and their output are counted, never copied.
@@ -274,6 +289,10 @@ pub struct SessionQuery {
     /// Page size; drivers clamp it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Words to look for in a session's title and first message (and, where
+    /// the harness knows them, its folder and branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
 }
 
 /// One page of native sessions.

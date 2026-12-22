@@ -94,11 +94,14 @@ const HELD_LOOKUP_RETRIES: [Duration; 200] = [Duration::from_millis(20); 200];
 const HELD_LOOKUPS_BEFORE_NOTICE: usize = 4;
 /// How long the harness's pickers are reused.
 const CATALOG_TTL: Duration = Duration::from_secs(60);
-/// How often idle imported threads catch up with their native sessions.
-#[cfg(not(test))]
-const IMPORT_CATCH_UP: Duration = Duration::from_secs(120);
-#[cfg(test)]
-const IMPORT_CATCH_UP: Duration = Duration::from_secs(3);
+/// Idle imported threads look for turns taken in the native app at every
+/// [`CONNECTION_CHECK`]; one whose session was untouched this long (seconds),
+/// or couldn't be read, at this pace.
+const IMPORT_QUIET_AFTER: i64 = 60 * 60;
+const IMPORT_QUIET_CATCH_UP: Duration = Duration::from_secs(30);
+/// A long session takes a while to read, and changes all the time while a
+/// turn runs in it: reading it again waits this many times what it took.
+const IMPORT_COST_SHARE: u32 = 20;
 /// How long heartbeats reuse the harness's listing before asking again.
 const CAPABILITIES_REFRESH: Duration = Duration::from_secs(600);
 const NO_ACCESS: &str = "You don't have access to do that with this agent.";
@@ -417,6 +420,23 @@ impl OwnerCalls for OwnerConnection {
             })
         })
     }
+
+    fn read(&self, chat_id: i64) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.0
+                .read(chat_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+/// The page a session picker (`/sessions`) shows.
+struct Picker {
+    page: inline_agent_bridge::harness::SessionPage,
+    /// Sessions on the pages before it.
+    offset: usize,
+    search: Option<String>,
 }
 
 pub(crate) struct Runtime {
@@ -468,10 +488,12 @@ pub(crate) struct Runtime {
     /// Chat → whether Inline knows a session for its work, for threads with
     /// no work running here yet. A session keeps its folder.
     known_sessions: HashMap<i64, bool>,
-    /// Sessions each picker card listed, and the cursor of its next page.
-    pickers: HashMap<i64, (Vec<SessionSummary>, Option<SessionPageCursor>)>,
-    /// When idle imported threads last caught up with their native session.
-    last_catch_up: Option<Instant>,
+    /// The page each session picker shows.
+    pickers: HashMap<i64, Picker>,
+    /// The catch-up under way; the next one waits for it.
+    catch_up: Option<tokio::task::JoinHandle<()>>,
+    /// When each imported thread is worth looking at again.
+    catch_up_due: Arc<std::sync::Mutex<HashMap<i64, Instant>>>,
     /// The harness's pickers, refreshed now and then.
     catalog: Option<(tokio::time::Instant, Catalog)>,
     /// Thread listings for harnesses whose commands depend on the folder.
@@ -677,7 +699,8 @@ impl Runtime {
             parents_checked: HashSet::new(),
             known_sessions: HashMap::new(),
             pickers: HashMap::new(),
-            last_catch_up: None,
+            catch_up: None,
+            catch_up_due: Arc::default(),
             catalog: None,
             chat_catalogs: HashMap::new(),
             catalog_refreshing: HashMap::new(),
@@ -1369,12 +1392,13 @@ impl Runtime {
                         )
                         .await
                     }
-                    Ok(ActionData::MoreSessions { o }) => {
+                    Ok(ActionData::MoreSessions { o, q }) => {
                         self.on_more_sessions(
                             chat_id.get(),
                             message_id.get(),
                             actor_user_id.get(),
                             o,
+                            q,
                         )
                         .await
                     }
@@ -4478,36 +4502,42 @@ impl Runtime {
             self.reply(group.chat_id, group.message_id, &refusal).await;
             return Ok(());
         }
-        let page = match self.session_page(None).await {
+        let search = super::import::search_words(command_arguments(&group.text, "sessions"));
+        let page = match self.session_page(None, search.clone()).await {
             Ok(page) => page,
             Err(error) => {
                 self.reply(group.chat_id, group.message_id, &error).await;
                 return Ok(());
             }
         };
-        let (doc, actions) = super::import::picker(
-            self.config.vocabulary,
-            &page.sessions,
-            0,
-            page.next.is_some(),
-            now_seconds(),
-        );
+        let picker = Picker {
+            page,
+            offset: 0,
+            search,
+        };
+        let (doc, actions) = self.show_picker(&picker).await;
         match api::send_doc(
             &self.agent.bot,
             group.chat_id,
             Some(group.message_id),
             &doc,
-            actions,
+            Some(actions),
             Notify::Normal,
         )
         .await
         {
             Ok(message_id) => {
                 self.agent.sent.lock().expect("sent").insert(message_id);
-                self.pickers.insert(message_id, (page.sessions, page.next));
+                self.pickers.insert(message_id, picker);
             }
             Err(error) => {
-                log::warn!(target: "inline::bridge::v2", "session picker failed: {error}")
+                log::warn!(target: "inline::bridge::v2", "session picker failed: {error}");
+                self.reply(
+                    group.chat_id,
+                    group.message_id,
+                    "Couldn't show your sessions. Try /sessions again.",
+                )
+                .await;
             }
         }
         Ok(())
@@ -4540,9 +4570,40 @@ impl Runtime {
         None
     }
 
+    /// A picker page as a message. A session Inline already has, imported or
+    /// started here, shows as a link to its thread.
+    async fn show_picker(&self, picker: &Picker) -> (super::doc::Doc, proto::MessageActions) {
+        let sessions = &picker.page.sessions;
+        let threads = futures_util::future::join_all(
+            sessions
+                .iter()
+                .map(|session| self.thread_of(&session.key.session)),
+        )
+        .await;
+        let opened = sessions
+            .iter()
+            .zip(threads)
+            .filter_map(|(session, thread)| {
+                Some((session.key.session.to_string(), thread.ok().flatten()?))
+            })
+            .collect();
+        super::import::picker(
+            self.config.vocabulary,
+            &super::import::PickerPage {
+                sessions,
+                offset: picker.offset,
+                more: picker.page.next.is_some(),
+                search: picker.search.as_deref(),
+                opened: &opened,
+            },
+            now_seconds(),
+        )
+    }
+
     async fn session_page(
         &self,
         cursor: Option<SessionPageCursor>,
+        search: Option<String>,
     ) -> Result<inline_agent_bridge::harness::SessionPage, String> {
         tokio::time::timeout(
             Duration::from_secs(20),
@@ -4551,6 +4612,7 @@ impl Runtime {
                 archived: false,
                 cursor,
                 limit: Some(super::import::PICKER_PAGE),
+                search,
             }),
         )
         .await
@@ -4574,31 +4636,32 @@ impl Runtime {
         message_id: i64,
         actor: i64,
         offset: usize,
+        search: Option<String>,
     ) -> Option<String> {
         if let Some(refusal) = self.picker_refusal(chat_id, actor) {
             return Some(refusal);
         }
         // After a restart the cursor is gone; Claude's is the offset itself.
         let cursor = match self.pickers.get(&message_id) {
-            Some((_, next)) => next.clone(),
+            Some(picker) => picker.page.next.clone(),
             None => SessionPageCursor::new(offset.to_string()).ok(),
         };
-        let page = match self.session_page(cursor).await {
+        let page = match self.session_page(cursor, search.clone()).await {
             Ok(page) => page,
             Err(error) => return Some(error),
         };
-        let (doc, actions) = super::import::picker(
-            self.config.vocabulary,
-            &page.sessions,
+        let picker = Picker {
+            page,
             offset,
-            page.next.is_some(),
-            now_seconds(),
-        );
-        if let Err(error) = api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, actions).await
+            search,
+        };
+        let (doc, actions) = self.show_picker(&picker).await;
+        if let Err(error) =
+            api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, Some(actions)).await
         {
             return Some(format!("Couldn't show more sessions: {error}"));
         }
-        self.pickers.insert(message_id, (page.sessions, page.next));
+        self.pickers.insert(message_id, picker);
         None
     }
 
@@ -4615,14 +4678,25 @@ impl Runtime {
         let summary = self
             .pickers
             .get(&message_id)
-            .and_then(|(sessions, _)| {
-                sessions
+            .and_then(|picker| {
+                picker
+                    .page
+                    .sessions
                     .iter()
                     .find(|session| session.key.session.as_str() == id)
             })
             .cloned();
         if let Err(answer) = self.open_native(id, summary, message_id).await {
             self.reply_markdown(chat_id, message_id, &answer).await;
+        }
+        // Its button becomes a link to its thread.
+        if let Some(picker) = self.pickers.get(&message_id) {
+            let (doc, actions) = self.show_picker(picker).await;
+            if let Err(error) =
+                api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, Some(actions)).await
+            {
+                log::warn!(target: "inline::bridge::v2", "session picker refresh failed: {error}");
+            }
         }
         None
     }
@@ -4653,22 +4727,30 @@ impl Runtime {
         };
         let title = super::import::session_title(&summary);
         // A session Inline already has opens where it is.
-        if let Some(chat_id) = self.thread_of(&session).await {
-            return Err(format!(
-                "[{}](inline://chat?id={chat_id}) already has this session.",
-                link_text(&title)
-            ));
+        match self.thread_of(&session).await {
+            Ok(Some(chat_id)) => {
+                return Err(format!(
+                    "[{}](inline://chat?id={chat_id}) already has this session.",
+                    link_text(&title)
+                ));
+            }
+            Ok(None) => {}
+            // Without an answer, opening it could make a second thread.
+            Err(error) => {
+                return Err(format!(
+                    "Couldn't check whether that session is already here: {error}. Try again."
+                ));
+            }
         }
-        let Some(folder) = super::import::session_folder(&summary) else {
-            return Err(match &summary.folder {
-                Some(folder) => format!(
-                    "This session's folder, `{}`, isn't on this machine.",
-                    folder.display()
-                ),
-                None => format!(
-                    "{product} doesn't say which folder this session works in, so it can't open here."
-                ),
-            });
+        let (folder, own_folder) = super::import::session_folder(&summary, &self.config.folder);
+        // Where it goes on, when its own folder is gone.
+        let moved = match &summary.folder {
+            Some(gone) if !own_folder => format!(
+                " Its folder, `{}`, is gone, so it works in `{}` now.",
+                gone.display(),
+                folder.display()
+            ),
+            _ => String::new(),
         };
         let created = match self
             .agent
@@ -4691,9 +4773,7 @@ impl Runtime {
         self.own_threads.insert(chat_id, true);
         self.set_thread_folder(chat_id, folder.clone());
         let connected = self
-            .agent
-            .owner
-            .connect(proto::ConnectAgentSessionInput {
+            .connect_session(proto::ConnectAgentSessionInput {
                 peer_id: Some(chat_peer(chat_id)),
                 bot_user_id: self.config.bot_user_id,
                 provider: self.agent.provider as i32,
@@ -4752,7 +4832,9 @@ impl Runtime {
         tokio::spawn(async move {
             let imported = super::import::pass(&agent, chat_id, Some(&folder)).await;
             let answer = match imported {
-                Ok(_) => format!("Opened {link} with its conversation. Continue it there."),
+                Ok(_) => {
+                    format!("Opened {link} with its conversation. Continue it there.{moved}")
+                }
                 Err(error) => {
                     log::warn!(target: "inline::bridge::v2", "import failed chat={chat_id}: {error}");
                     format!(
@@ -4783,14 +4865,12 @@ impl Runtime {
 
     /// The thread that already has this native session, by this bridge's
     /// record or Inline's.
-    async fn thread_of(&self, session: &ProviderSessionId) -> Option<i64> {
+    async fn thread_of(&self, session: &ProviderSessionId) -> Result<Option<i64>, String> {
         if let Ok(Some(record)) = self.agent.ledger.import_by_session(session.as_str()) {
-            return Some(record.chat_id);
+            return Ok(Some(record.chat_id));
         }
         let result = self
-            .agent
-            .owner
-            .connect(proto::ConnectAgentSessionInput {
+            .connect_session(proto::ConnectAgentSessionInput {
                 peer_id: None,
                 bot_user_id: self.config.bot_user_id,
                 provider: self.agent.provider as i32,
@@ -4798,11 +4878,26 @@ impl Runtime {
                 session_ref: session.to_string(),
                 ..Default::default()
             })
-            .await
-            .ok()?;
-        match result.agent_session?.peer_id?.r#type? {
-            proto::peer::Type::Chat(chat) => Some(chat.chat_id),
-            proto::peer::Type::User(_) => None,
+            .await?;
+        let peer = result
+            .agent_session
+            .and_then(|session| session.peer_id)
+            .and_then(|peer| peer.r#type);
+        Ok(match peer {
+            Some(proto::peer::Type::Chat(chat)) => Some(chat.chat_id),
+            Some(proto::peer::Type::User(_)) | None => None,
+        })
+    }
+
+    /// One session connect from the run loop, bounded: the loop serves every
+    /// chat, so a call that never answers must not hold it.
+    async fn connect_session(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> Result<proto::ConnectAgentSessionResult, String> {
+        match tokio::time::timeout(WORK_LOOKUP_PATIENCE, self.agent.owner.connect(input)).await {
+            Ok(result) => result,
+            Err(_) => Err("Inline did not answer in time".to_owned()),
         }
     }
 
@@ -4810,17 +4905,20 @@ impl Runtime {
     /// native app since, so they read in order when someone comes back.
     fn catch_up_idle_imports(&mut self) {
         if self
-            .last_catch_up
-            .is_some_and(|last| last.elapsed() < IMPORT_CATCH_UP)
+            .catch_up
+            .as_ref()
+            .is_some_and(|catch_up| !catch_up.is_finished())
         {
             return;
         }
-        self.last_catch_up = Some(Instant::now());
         let Ok(imports) = self.agent.ledger.imports() else {
             return;
         };
+        let now = Instant::now();
+        let due = self.catch_up_due.lock().expect("catch-up").clone();
         let idle: Vec<_> = imports
             .into_iter()
+            .filter(|record| due.get(&record.chat_id).is_none_or(|due| *due <= now))
             .filter(|record| {
                 self.works.get(&record.chat_id).is_none_or(|work| {
                     work.task.is_finished()
@@ -4848,13 +4946,29 @@ impl Runtime {
             return;
         }
         let agent = self.agent.clone();
-        tokio::spawn(async move {
+        let due = self.catch_up_due.clone();
+        self.catch_up = Some(tokio::spawn(async move {
             for (record, folder, work) in idle {
+                let started = Instant::now();
                 let pass = tokio::time::timeout(
                     Duration::from_secs(60),
                     super::import::pass(&agent, record.chat_id, folder.as_deref()),
                 )
                 .await;
+                let quiet = match &pass {
+                    Ok(Ok(Some(pass))) => pass
+                        .updated_at
+                        .is_none_or(|at| now_seconds() - at > IMPORT_QUIET_AFTER),
+                    _ => true,
+                };
+                let wait = match quiet {
+                    true => IMPORT_QUIET_CATCH_UP,
+                    false => Duration::ZERO,
+                }
+                .max(started.elapsed() * IMPORT_COST_SHARE);
+                due.lock()
+                    .expect("catch-up")
+                    .insert(record.chat_id, Instant::now() + wait);
                 match pass {
                     // Turns came in from another client: a session this
                     // bridge still holds open would answer without them, so
@@ -4881,7 +4995,7 @@ impl Runtime {
                     }
                 }
             }
-        });
+        }));
     }
 
     async fn reply_markdown(&self, chat_id: i64, message_id: i64, text: &str) {
@@ -6379,7 +6493,7 @@ fn mentioned_users(message: &GroupMessage) -> Vec<i64> {
 
 /// Commands Inline answers itself; the harness's own commands with these
 /// names are not forwarded.
-pub(super) const INLINE_COMMANDS: &[&str] = &[
+pub(crate) const INLINE_COMMANDS: &[&str] = &[
     "new",
     "fork",
     "sessions",
@@ -6679,7 +6793,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
     };
     let sessions = match vocabulary {
         Vocabulary::Codex | Vocabulary::Claude => {
-            "/sessions · open a session from this machine here, with its whole conversation (or paste its link or id)\n"
+            "/sessions [words] · open a session from this machine here, with its whole conversation (or paste its link or id)\n"
         }
         _ => "",
     };

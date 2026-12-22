@@ -802,6 +802,9 @@ impl HarnessDriver for CodexHarness {
             if let Some(cursor) = &query.cursor {
                 params["cursor"] = json!(cursor.as_str());
             }
+            if let Some(search) = &query.search {
+                params["searchTerm"] = json!(search);
+            }
             let response = connection
                 .request(Request {
                     method: "thread/list",
