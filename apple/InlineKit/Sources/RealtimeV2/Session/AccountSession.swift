@@ -46,6 +46,10 @@ actor AccountSession {
     case terminating
   }
 
+  /// The session whose own work is running. What that work asks of the client, it asks of this
+  /// session: while one ends the client has no current session, and then it has the next one.
+  @TaskLocal static var current: AccountSession?
+
   let owner: TransactionOwner
   let dependencies: Dependencies
   let log = Log.scoped("RealtimeV2.Session")
@@ -53,6 +57,8 @@ actor AccountSession {
   var core: ClientCore
   private(set) var ending: Ending?
   var hasEnded: Bool { ending != nil }
+  /// Nothing of it runs any more.
+  private(set) var isOver = false
 
   // The loop.
   private let clock = ContinuousClock()
@@ -95,6 +101,7 @@ actor AccountSession {
   // What was started and has not finished, for an orderly end.
   private var running = 0
   private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+  private var pauses: [UUID: Task<Void, Never>] = [:]
 
   /// `facts` is what is known about the app and the device now. Later changes are
   /// inputs.
@@ -116,7 +123,7 @@ actor AccountSession {
     guard beginRunning() else { return }
     defer { finishedRunning() }
     pump()
-    await restoreWork()
+    await Self.$current.withValue(self) { await restoreWork() }
   }
 
   /// Ends the account's client. Returns once nothing of it runs any more.
@@ -127,6 +134,7 @@ actor AccountSession {
     alarm = nil
     dropCallers()
     await links.finish()
+    for pause in pauses.values { pause.cancel() }
     await stop()
     await outgoing.finish()
     await writes.finish()
@@ -138,8 +146,9 @@ actor AccountSession {
     while running > 0 {
       await withCheckedContinuation { idleWaiters.append($0) }
     }
-    await endWork(ending)
+    await Self.$current.withValue(self) { await endWork(ending) }
     await records.finish()
+    isOver = true
   }
 
   private func dropCallers() {
@@ -238,9 +247,18 @@ actor AccountSession {
   func run(_ operation: @escaping @Sendable (AccountSession) async -> Void) -> Task<Void, Never> {
     running += 1
     return Task {
-      await operation(self)
+      await Self.$current.withValue(self) { await operation(self) }
       finishedRunning()
     }
+  }
+
+  /// Waits, at most until the session ends.
+  func pause(_ duration: Duration) async {
+    guard !hasEnded else { return }
+    let id = UUID(), pause = Task { _ = try? await Task.sleep(for: duration) }
+    pauses[id] = pause
+    await pause.value
+    pauses[id] = nil
   }
 
   /// The end also waits for work a caller does on its own; false once it has

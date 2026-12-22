@@ -86,6 +86,13 @@ extension AccountSession {
     return true
   }
 
+  /// Saves a read that nobody waits for when the process ends before it can go
+  /// out: the next launch makes it.
+  func keep(_ record: TransactionWrapper) async -> Bool {
+    guard ending == .terminating, record.transaction.isSavedRead else { return false }
+    return await save(record)
+  }
+
   private func abandon(_ id: TransactionId) {
     removeRecord(id)
     submissions.removeAll { $0.id == id }
@@ -198,9 +205,7 @@ extension AccountSession {
       await record.transaction.failed(error: .timeout)
       SendTelemetry.record(record, .failed, error: .timeout)
     }
-    // What this started may not be saved when the app quits: the next launch
-    // comes here again.
-    if ending != .terminating { removeRecord(record.id) }
+    removeRecord(record.id)
   }
 
   // MARK: - Holding work back
@@ -375,8 +380,7 @@ extension AccountSession {
       switch TransactionCompletionFailure(failure!, historyUnavailable: unavailable ?? .admission) {
       case _ where readsAgain(record, after: failure!):
         goesAgain = true
-        // Whatever got in the way has some time to pass.
-        if !hasEnded { try? await Task.sleep(for: .seconds(min(60, 1 << min(record.rpcErrorRetryCount, 6)))) }
+        await pause(before: record)
       case .superseded:
         await transaction.cancelled()
         SendTelemetry.record(record, .canceled)
@@ -404,14 +408,19 @@ extension AccountSession {
     removeRecord(record.id)
   }
 
-  /// Whether saved work that reads history asks once more: the history changed
-  /// meanwhile, sync was late, or the app is quitting. Nobody waits for it, so
-  /// nobody else would ask.
-  private func readsAgain(_ record: TransactionWrapper, after failure: any Error) -> Bool {
-    guard record.transaction.isSaved, record.transaction.historyReadBucket != nil else { return false }
+  /// Whether a saved read asks once more: the history changed meanwhile, sync
+  /// was late, the server was in trouble, or the app is quitting. Nobody waits
+  /// for it, so nobody else would ask.
+  private func readsAgain(_ record: TransactionWrapper, after failure: (any Error)? = nil) -> Bool {
+    guard record.transaction.isSavedRead else { return false }
     if ending == .terminating { return true }
     if failure is CancellationError || failure as? TransactionExecutionError == .invalid { return false }
     return record.rpcErrorRetryCount < 20
+  }
+
+  /// Whatever got in the way of a read has some time to pass.
+  private func pause(before record: TransactionWrapper) async {
+    await pause(.seconds(min(60, 1 << min(record.rpcErrorRetryCount, 6))))
   }
 
   func settled(_ item: ItemID, _ settlement: Settlement) {
@@ -430,6 +439,12 @@ extension AccountSession {
   /// Tells the transaction and its caller how it ended without a result.
   private func conclude(_ entry: Work, _ settlement: Settlement) async {
     let (record, transaction) = (entry.record, entry.record.transaction)
+    if settlement.isServerTrouble, readsAgain(record) {
+      await pause(before: record)
+      if !hasEnded { return submit(record, caller: entry.caller) }
+      entry.caller?.resume(throwing: CancellationError())
+      return
+    }
     let error: any Error
     switch settlement {
     case .unknown:
@@ -450,9 +465,7 @@ extension AccountSession {
         error = entry.verdict ?? CancellationError()
       }
     }
-    // As in `expire`.
-    let isCutShort = ending == .terminating && settlement == .unknown
-    if !isCutShort { removeRecord(record.id) }
+    removeRecord(record.id)
     entry.caller?.resume(throwing: error)
     reconsiderHeldWork()
   }
@@ -623,12 +636,16 @@ private extension Transaction {
   var isSaved: Bool {
     if case let .mutation(config) = type { !config.transient } else { false }
   }
+
+  /// Repairs what this device shows, so it is not given up like other reads.
+  var isSavedRead: Bool { isSaved && historyReadBucket != nil }
 }
 
 private extension TransactionWrapper {
   /// Older than anyone still wants it done. Work the server recognizes when it
   /// comes twice may wait longer.
   var isTooOld: Bool {
+    guard !transaction.isSavedRead else { return false }
     let limit: TimeInterval = transaction.effectiveReconnectReplayPolicy == .neverReplay ? 600 : 24 * 3600
     return Date().timeIntervalSince(date) > limit
   }

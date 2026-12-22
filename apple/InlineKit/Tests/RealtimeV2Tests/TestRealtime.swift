@@ -109,8 +109,8 @@ struct TestTransaction: Transaction {
   var log = Log()
   /// Holds its result before it is stored.
   var gate: Gate?
-  /// Holds what it does when nothing can tell whether it ran.
-  var unknownGate: Gate?
+  /// What it does when it failed, or when nothing can tell whether it ran.
+  var repair: (@Sendable () async -> Void)?
   /// Stores its result by other means.
   var store: (@Sendable () async -> Void)?
 
@@ -148,11 +148,14 @@ struct TestTransaction: Transaction {
     await store?()
     await log.add("applied")
   }
-  func failed(error: TransactionError) async { await log.add("failed") }
+  func failed(error: TransactionError) async {
+    await log.add("failed")
+    await repair?()
+  }
   func cancelled() async { await log.add("cancelled") }
   func commitOutcomeUnknown() async {
     await log.add("unknown")
-    await unknownGate?.pass()
+    await repair?()
   }
 }
 

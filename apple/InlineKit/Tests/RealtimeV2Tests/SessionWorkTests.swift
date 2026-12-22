@@ -406,21 +406,93 @@ struct SessionWorkTests {
     }
   }
 
-  @Test("work that may have run is settled again when the app quits in the middle of it")
-  func quitsWhileSettling() async throws {
-    let gate = Gate()
-    var transaction = TestTransaction("maybe", lane: 1)
-    transaction.unknownGate = gate
-    let maybe = TransactionWrapper(
-      id: .generate(), date: Date(timeIntervalSinceNow: -30), transaction: transaction, dispatchPhase: .mayHaveExecuted
-    )
-    let persistence = TestPersistence([maybe])
-    try await TestRealtime.run(TestRealtime(persistence: persistence)) { test in
-      #expect(await eventually { await gate.arrivals == 1 })
-      let quit = Task { await test.realtime.prepareForTermination() }
+  /// `age` is that of saved work that may have run; without one, the server refuses new work.
+  @Test("a repair that begins while the app quits is made at the next launch", arguments: [nil, 30, 700], [true, false])
+  func quitsWhileRepairing(age: TimeInterval?, isEnding: Bool) async throws {
+    let (gate, client, persistence) = (Gate(), Client(), TestPersistence())
+    let chat = BucketKey.chat(peer: .with { $0.chat.chatID = 10 })
+    var read = TestTransaction("read", replays: true)
+    read.method = .getChatHistory
+    read.historyReadBucket = chat
+    var change = TestTransaction("change", lane: 1)
+    change.repair = { [read] in
+      await gate.pass()
+      await client.realtime?.sendQueued(read)
+    }
+    if let age {
+      let record = TransactionWrapper(
+        id: .generate(), date: Date(timeIntervalSinceNow: -age), transaction: change, dispatchPhase: .mayHaveExecuted
+      )
+      try await persistence.saveTransaction(record, for: .init(accountID: 0, generation: 0))
+    }
+    let handler: TestServer.Handler = { call in
+      switch call.method {
+      case .sendMessage: .error(.with { $0.code = 400; $0.errorCode = .badRequest })
+      case .getChatHistory: .result(.getChatHistory(.with { $0.seq = 0 }))
+      default: nil
+      }
+    }
+    let store = TestStore.synced([chat: .at(0)])
+    let first = TestRealtime(.v3, store: store, persistence: persistence, handler: handler)
+    await client.set(first.realtime)
+    if age == nil { await first.realtime.sendQueued(change) }
+    #expect(await eventually { await gate.arrivals == 1 })
+    let quit = Task { await first.realtime.prepareForTermination() }
+    if isEnding, age != 700 {
+      #expect(await eventually { await first.realtime.session == nil })
+    } else {
       try await Task.sleep(for: .milliseconds(50))
-      await gate.open()
-      await quit.value
+    }
+    await gate.open()
+    await quit.value
+    #expect(await persistence.saved.values.map(\.transaction.method) == [.getChatHistory])
+
+    try await TestRealtime.run(TestRealtime(.v3, store: store, persistence: persistence, handler: handler)) { _ in
+      #expect(await eventually { await read.log.events.last == "applied" })
+      #expect(await eventually { await persistence.saved.isEmpty })
+    }
+  }
+
+  private actor Client {
+    private(set) var realtime: RealtimeV2?
+    func set(_ value: RealtimeV2) { realtime = value }
+  }
+
+  @Test("a saved read is made however long the app was closed")
+  func savedReadDoesNotExpire() async throws {
+    let chat = BucketKey.chat(peer: .with { $0.chat.chatID = 10 })
+    var read = TestTransaction("read", replays: true)
+    read.method = .getChatHistory
+    read.historyReadBucket = chat
+    let old = TransactionWrapper(
+      id: .generate(), date: Date(timeIntervalSinceNow: -7 * 24 * 3600), transaction: read, dispatchPhase: .queued
+    )
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)]), persistence: TestPersistence([old])) { call in
+      call.method == .getChatHistory ? .result(.getChatHistory(.with { $0.seq = 0 })) : nil
+    }
+    try await TestRealtime.run(test) { _ in
+      #expect(await eventually { await read.log.events == ["applied"] })
+    }
+  }
+
+  @Test("a saved read outlasts a server in trouble, and does not hold up quitting")
+  func savedReadOutlastsTrouble() async throws {
+    let (chat, persistence) = (BucketKey.chat(peer: .with { $0.chat.chatID = 10 }), TestPersistence())
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)]), persistence: persistence) { call in
+      guard call.method == .getChatHistory else { return nil }
+      return .error(.with { $0.code = 429; $0.errorCode = .rateLimit; $0.retryAfterSeconds = 1 })
+    }
+    try await TestRealtime.run(test) { test in
+      var read = TestTransaction("read", replays: true)
+      read.method = .getChatHistory
+      read.historyReadBucket = chat
+      await test.realtime.sendQueued(read)
+      #expect(await eventually(within: .seconds(10)) { await test.server.count(of: .getChatHistory) == 6 })
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(await read.log.events == ["optimistic"])
+      let asked = ContinuousClock.now
+      await test.realtime.prepareForTermination()
+      #expect(asked.duration(to: .now) < .seconds(2))
       #expect(await persistence.saved.count == 1)
     }
   }

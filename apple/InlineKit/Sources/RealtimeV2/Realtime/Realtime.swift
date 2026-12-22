@@ -176,6 +176,9 @@ public actor RealtimeV2 {
     if let expected {
       guard (try? auth.validateAccountMutation(expected)) != nil else { return nil }
     }
+    if let own = AccountSession.current, await !own.isOver {
+      return expected == nil || expected?.userID == own.owner.accountID ? own : nil
+    }
     // The first send may be faster than the start.
     await start()
     guard let account = servedAccount else { return nil }
@@ -442,7 +445,7 @@ public actor RealtimeV2 {
     do {
       try await session.admit(record, requiresOptimisticState: requiresOptimisticState)
     } catch {
-      return false
+      return await session.keep(record)
     }
     await session.enqueue(record)
     return true

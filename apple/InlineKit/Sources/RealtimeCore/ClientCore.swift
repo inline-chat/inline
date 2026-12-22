@@ -795,6 +795,22 @@ private extension SyncEngine.Failure {
   }
 }
 
+public extension Settlement {
+  /// Whether another time may end better: the server failed or was busy, or its
+  /// answers got lost.
+  var isServerTrouble: Bool {
+    switch self {
+    case .unknown: true
+    case let .rejected(answer):
+      switch Verdict(answer) {
+      case .failed, .slowDown: true
+      case .accepted, .rejected: false
+      }
+    default: false
+    }
+  }
+}
+
 private extension Verdict {
   /// What a queued item's answer means. The numeric code tells server trouble
   /// apart: several kinds share `INTERNAL_ERROR`.
