@@ -8,6 +8,7 @@
  * - A person's message is said at once. A bot's is said when its text has
  *   been still for a moment: agents write their answers in place.
  * - Many at once (the connection came back) are one line: "12 new messages".
+ * - A deleted message's line goes: the log can be read back.
  *
  * Framework-free; loaded with the content chunk.
  */
@@ -69,18 +70,31 @@ export const announceMessages = (area: HTMLElement, options: MessageAnnouncerOpt
   /** The newest message seen; undefined until the chat's first page is here. */
   let newest: bigint | undefined
   const waiting = new Map<RowKey, Dispose>()
+  /** The lines in the log, oldest first, and the message each is about. */
+  const lines: { readonly entry: HTMLElement; readonly key?: RowKey }[] = []
 
-  const line = (text: string) => {
+  const line = (text: string, key?: RowKey) => {
     const entry = log.ownerDocument.createElement("p")
     entry.textContent = text
     log.append(entry)
-    while (log.childElementCount > KEPT_LINES) log.firstElementChild?.remove()
+    lines.push({ entry, ...(key ? { key } : {}) })
+    if (lines.length > KEPT_LINES) lines.shift()!.entry.remove()
   }
 
-  const say = (message: MessageRow) => {
+  const say = (key: RowKey, message: MessageRow) => {
     if (!firstToSay(message.id)) return
     const body = spokenBody(message, options.textOf ? { text: options.textOf(message) } : {})
-    line(message.service ? body : `${options.person(message.fromId)?.name ?? "New message"}: ${body}`)
+    line(message.service ? body : `${options.person(message.fromId)?.name ?? "New message"}: ${body}`, key)
+  }
+
+  /** Drop the lines of messages that are gone from the list. */
+  const forget = (keys: readonly RowKey[]) => {
+    for (let index = lines.length - 1; index >= 0; index--) {
+      const { entry, key } = lines[index]!
+      if (!key || keys.includes(key)) continue
+      entry.remove()
+      lines.splice(index, 1)
+    }
   }
 
   /** Say a bot's message once it stops changing; a deleted one is not said. */
@@ -97,7 +111,7 @@ export const announceMessages = (area: HTMLElement, options: MessageAnnouncerOpt
       cancel?.()
       cancel = clock.setTimeout(() => {
         end()
-        if (message) untracked(() => say(message))
+        if (message) untracked(() => say(key, message))
       }, BOT_QUIET_MS)
     })
     waiting.set(key, end)
@@ -125,14 +139,18 @@ export const announceMessages = (area: HTMLElement, options: MessageAnnouncerOpt
     }
     for (const { key, message } of incoming) {
       if (options.person(message.fromId)?.bot) sayWhenStill(key)
-      else say(message)
+      else say(key, message)
     }
   }
 
   const stop = effect(() => {
     const keys = chat.rowKeys.get()
     const { ready, atLatest } = chat.window.get()
-    if (ready && atLatest) untracked(() => arrived(keys))
+    if (!ready || !atLatest) return
+    untracked(() => {
+      forget(keys)
+      arrived(keys)
+    })
   })
 
   return () => {

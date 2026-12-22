@@ -121,6 +121,15 @@ describe("incoming messages, said", () => {
     expect(t.lines()).toEqual([])
   })
 
+  it("drops the line of a message that is deleted later", () => {
+    const t = setup()
+    t.arrive(4, 5)
+    t.rowKeys.set(t.rowKeys.peek().filter((_, index) => index !== 3))
+    expect(t.lines()).toEqual(["Ada: m5"])
+    t.arrive(6)
+    expect(t.lines()).toEqual(["Ada: m5", "Ada: m6"])
+  })
+
   it("counts many that come at once, and says them in order when they are few", () => {
     const t = setup()
     t.arrive(4, 5)
