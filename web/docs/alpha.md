@@ -15,6 +15,8 @@ Sign-in (email, phone, Google, Apple), the sidebar (inbox, all, archived), chats
 - Notifications arrive only while an Inline tab is open (no Web Push yet).
 - No calls.
 - Qualified on Chrome and Edge. Safari and Firefox mostly work but are not qualified.
-- The first paint loads about 208 kB of compressed JavaScript, over the 200 kB target (CI holds it at 208).
+- The first paint loads about 207 kB of compressed JavaScript, over the 200 kB target (CI holds it at 208).
+- Videos other than MP4 are sent as files, and a video the browser cannot play offers a download instead.
+- Messages cannot be reached or acted on with the keyboard alone, and new ones are not announced to screen readers.
 
 Report problems in the Inline team chat with the build ID from Settings → About.

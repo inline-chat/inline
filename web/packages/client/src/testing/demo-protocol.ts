@@ -38,6 +38,7 @@ export type DemoDeliverContent =
   | "blocks"
   | "buttons"
   | "form"
+  | "images"
 
 export const DEMO_DELIVER_CONTENT: readonly DemoDeliverContent[] = [
   "text",
@@ -59,6 +60,7 @@ export const DEMO_DELIVER_CONTENT: readonly DemoDeliverContent[] = [
   "blocks",
   "buttons",
   "form",
+  "images",
 ]
 
 /** Compose actions other members can show (`UpdateComposeAction`). */

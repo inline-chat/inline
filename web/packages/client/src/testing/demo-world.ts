@@ -595,7 +595,8 @@ export class DemoWorld {
       }
       case "blocks":
       case "buttons":
-      case "form": {
+      case "form":
+      case "images": {
         const bot = botMessage(content === "blocks" ? "summary" : content, this.random)
         body = bot.text
         extras = bot.extras
