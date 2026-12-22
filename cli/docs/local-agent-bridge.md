@@ -156,7 +156,7 @@ names are forwarded as typed.
 | `/queue <message>` | Run after the current turn |
 | `/compact`, `/clear` | Shrink or reset the session context, when the provider supports it |
 | `/new <task>`, `/fork [message]` | New thread with a fresh session; continue this conversation in a new thread |
-| `/sessions` | Codex and Claude: open a local session in a new thread |
+| `/sessions [words]` | Codex and Claude: open a local session in a new thread; words narrow the list (Claude: title, prompts, branch, folder; Codex: its own search) |
 | `/release` (alias `/close`), `/terminal` | Let the session go; continue it in a terminal (not ACP) |
 | `/follow`, `/unfollow` | Answer every message here, or only mentions and replies |
 | `/share`, `/unshare`, `/allowlist` | Owner-only access changes |
@@ -168,10 +168,21 @@ Mid-turn direct input steers the running turn when the provider supports it.
 
 - `/sessions` (or pasting a `codex://threads/…` link, `claude --resume <id>`
   or a bare id) opens a native session from this machine in a new thread
-  (`bridge/v2/import.rs`). The visible conversation is imported through
-  Inline's agent-history sync at original times without unread counts; tool
-  calls become one summary line per turn. Import is idempotent per item, and
-  turns taken later in the native app are caught up before work resumes.
+  (`bridge/v2/import.rs`). The picker lists 7 per page, because a message holds
+  8 rows of buttons; sessions Inline already has are links to their threads.
+  Sessions started by the Agent SDK or `claude -p` are left out.
+- The whole visible conversation is imported, across Claude compactions and
+  with messages sent while a turn ran, through Inline's agent-history sync at
+  original times and already read; tool calls become one summary line per turn.
+  Import is idempotent per item. When the session's folder is gone, it goes on
+  in its repository, else the default folder, and the reply says so.
+- Turns taken later in the native app reach an idle thread within seconds: it
+  is checked every 5 s, or every 30 s once the session was untouched for an
+  hour (`IMPORT_QUIET_CATCH_UP`), and before work resumes.
+- Claude gets Inline's note on the owner's message (`<inline-message/>`) through
+  a `UserPromptSubmit` hook (`crates/agent-driver-claude/src/harness/prompt_notes.rs`).
+  As a message of its own it would carry Claude Code's non-user mark, which
+  small models read onto the owner's words and refuse them.
 - A session held by another client is probed every minute while input waits;
   `/release` or `/terminal` lets Inline's hold go. Do not drive one session
   from two clients at once.

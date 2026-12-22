@@ -143,6 +143,26 @@ OpenCode `/compact`. Amp explains alternatives when compaction is unavailable.
 If an older saved session cannot be resumed, its binding stays intact; retry
 or use `/new` to explicitly start a fresh conversation.
 
+### Sessions you already have
+
+Continue a Codex or Claude Code session you started in the terminal or the
+desktop app. In the bot's DM, send:
+
+```text
+/sessions
+/sessions login bug
+```
+
+The first lists the sessions on the bridge machine, newest first; words after it
+narrow the list. Pick one and it opens in its own thread with the whole
+conversation. You can also paste `claude --resume <id>`, a `codex://threads/…`
+link or a session id.
+
+Turns you take later in the terminal or app show up in the thread within
+seconds, and what you do in Inline is part of the same session. Codex lets one
+app write to a session at a time: send `/release` in the thread before you go
+back to the terminal, or wait a minute after the last reply.
+
 ### Skills
 
 Skills installed for Codex, Claude Code, OpenCode, Amp, Antigravity, Pi or Grok Build on the bridge machine
