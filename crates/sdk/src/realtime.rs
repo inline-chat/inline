@@ -233,12 +233,14 @@ pub enum RealtimeEvent {
     Grid(proto::GridEvent),
     /// Ephemeral bot-owned interaction delivered outside sequenced buckets.
     Bot(proto::BotEvent),
-    /// Server acknowledgement for a previously sent client message.
+    /// Server acknowledgement for a previously sent client message. A
+    /// [`RealtimeSession`] keeps these to itself.
     Ack {
         /// Client message ID acknowledged by the server.
         msg_id: u64,
     },
-    /// Server pong response.
+    /// Server pong response. A [`RealtimeSession`] sends its own pings, and
+    /// keeps their pongs to itself.
     Pong {
         /// Pong nonce.
         nonce: u64,
@@ -528,6 +530,7 @@ impl RealtimeSession {
         let admission_by_caller = admission.clone();
         let attempted = Arc::new(AtomicBool::new(false));
         let attempted_by_actor = attempted.clone();
+        let attempted_by_caller = attempted.clone();
         let commands = self.commands.clone();
         let permits = self.rpc_permits.clone();
         let response = async move {
@@ -548,13 +551,22 @@ impl RealtimeSession {
                 })
                 .await
                 .map_err(|_| RealtimeError::ConnectionClosed)?;
-            response_rx
-                .await
-                .map_err(|_| RealtimeError::ConnectionClosed)?
+            // The session says how the call ended. Without it, nothing can tell.
+            response_rx.await.unwrap_or_else(|_| {
+                Err(
+                    if attempted_by_caller.load(Ordering::Acquire)
+                        && !rpc_method_is_read_only(method)
+                    {
+                        RealtimeError::CommitOutcomeUnknown
+                    } else {
+                        RealtimeError::ConnectionClosed
+                    },
+                )
+            })
         };
         let read_only = rpc_method_is_read_only(method);
         match with_optional_timeout("rpc", self.rpc_timeout, response).await {
-            Err(RealtimeError::Timeout { .. } | RealtimeError::ConnectionClosed)
+            Err(RealtimeError::Timeout { .. })
                 if (admission.load(Ordering::Acquire) == SESSION_COMMAND_ADMITTED
                     || attempted.load(Ordering::Acquire))
                     && !read_only =>
@@ -1194,11 +1206,12 @@ async fn run_realtime_session(
                         let _ = rpc.response.send(Err(rejected_before_execution()));
                     }
                 }
-                Some(LinkEvent::Released { call, .. }) => {
+                Some(LinkEvent::Released { call, transmitted }) => {
                     if let Some(rpc) = pending.remove(&call) {
+                        let harmless = !transmitted || rpc_method_is_read_only(rpc.method);
                         let _ = rpc.response.send(Err(if revoked {
                             RealtimeError::AuthenticationInvalidated
-                        } else if *closed.borrow() {
+                        } else if *closed.borrow() && harmless {
                             RealtimeError::ConnectionClosed
                         } else {
                             RealtimeError::CommitOutcomeUnknown
@@ -3438,6 +3451,39 @@ mod tests {
         let recovered = session.call(proto::GetMeInput {}).await.unwrap();
         assert_eq!(recovered.user.unwrap().id, 2);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn realtime_session_knows_which_changes_never_left() {
+        use crate::realtime_link::{LinkEnd, LinkPeer, LinkRequest};
+        let change = proto::Method::DeleteChat;
+        for (method, transmitted, is_known) in [
+            (change, false, true),
+            (change, true, false),
+            (proto::Method::GetMe, true, true),
+        ] {
+            let (link, mut peer) = LinkPeer::pair();
+            let session = RealtimeSession::over(link, None, None, Duration::from_secs(1), 4);
+            let call = tokio::spawn(async move {
+                let input = proto::rpc_call::Input::GetMe(proto::GetMeInput {});
+                session.invoke(method, input).await
+            });
+            let Some(LinkRequest::Send(call_id, _)) = peer.next().await else {
+                panic!("no call");
+            };
+            peer.events.send(LinkEvent::Closed(LinkEnd::Error)).unwrap();
+            let released = LinkEvent::Released {
+                call: call_id,
+                transmitted,
+            };
+            peer.events.send(released).unwrap();
+            let error = call.await.unwrap().unwrap_err();
+            assert_eq!(
+                matches!(error, RealtimeError::ConnectionClosed),
+                is_known,
+                "{method:?} transmitted={transmitted}: {error:?}"
+            );
+        }
     }
 
     #[tokio::test]

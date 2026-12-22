@@ -942,7 +942,9 @@ mod tests {
             },
         );
         let started = tokio::time::Instant::now();
-        // A thousand bytes a second get through, ten times.
+        // A thousand bytes a second get through, ten times, between two looks at
+        // the line.
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let mut buffer = vec![0; 1_000];
         for _ in 0..10 {
             tokio::time::sleep(Duration::from_secs(1)).await;
