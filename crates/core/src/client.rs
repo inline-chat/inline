@@ -798,12 +798,16 @@ impl Core {
         for call in self.calls.expire(self.now) {
             self.forget(call);
         }
-        let (replace_link, ended) = self.calls.stuck(self.now);
-        for call in ended {
-            self.forget(call);
-        }
-        if replace_link && let Some(ready) = self.ready {
-            self.link(link::Input::Stuck(ready.attempt));
+        // Without a link nothing can be stuck on it: a call that the wire keeps
+        // for the next one starts its time there.
+        if let Some(ready) = self.ready {
+            let (replace_link, ended) = self.calls.stuck(self.now);
+            for call in ended {
+                self.forget(call);
+            }
+            if replace_link {
+                self.link(link::Input::Stuck(ready.attempt));
+            }
         }
         for _ in 0..MAX_ROUNDS {
             let mut progressed = self.drain_link();
@@ -920,8 +924,8 @@ impl Core {
             self.grace_until,
             self.link_deadline,
             self.sync_deadline,
-            self.calls.deadline(online),
-            self.outbox.deadline(online),
+            self.calls.deadline(online, self.now),
+            self.outbox.deadline(online, self.now),
             self.waits.values().filter_map(|wait| wait.deadline).min(),
         ]
         .into_iter()

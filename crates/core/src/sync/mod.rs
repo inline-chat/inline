@@ -399,6 +399,9 @@ struct Bucket {
     urgent: bool,
     /// Writes of live data wait until then after a store failure.
     write_retry_at: Option<Instant>,
+    /// Temporary store failures in a row. Kept apart from `failures`, which
+    /// counts fetches: a commit ends the one and says nothing about the other.
+    write_failures: u32,
     failures: u32,
 }
 
@@ -634,6 +637,7 @@ impl Sync {
                     {
                         bucket.retry_at = None;
                         bucket.failures = 0;
+                        bucket.write_failures = 0;
                     }
                 }
                 if self.discovery.open() {
@@ -907,6 +911,7 @@ impl Sync {
             self.discovery.again = true;
             return;
         }
+        self.discovery.retry_at = None;
         let date = (self.last_sync_date > 0).then_some(self.last_sync_date);
         let op = self.op(Owner::Discovery);
         self.discovery.phase = DiscoveryPhase::Requested;
@@ -1369,14 +1374,15 @@ impl Sync {
                 bucket.cursor = cursor;
                 bucket.buffer.retain(|seq, _| *seq > cursor.seq);
                 bucket.gap_since = bucket.has_gap().then_some(self.now);
+                bucket.write_failures = 0;
+                bucket.write_retry_at = None;
                 // Live data that could be stored says nothing about fetches
                 // that fail: those keep their wait.
-                if repairing || page.is_some() || bucket.write_retry_at.is_some() {
+                if repairing || page.is_some() {
                     bucket.failures = 0;
                     bucket.retry_at = None;
                     bucket.limited = false;
                 }
-                bucket.write_retry_at = None;
                 if repairing {
                     bucket.repair = None;
                     if key == BucketKey::User {
@@ -1410,54 +1416,54 @@ impl Sync {
             }
             // A cursor write that reports no cursor breaks the contract:
             // treat it as not written.
-            StoreResult::Done => {
-                self.bucket_failed(
-                    key,
-                    Problem::StoreFailed { permanent: false },
-                    RequestFailure::Transient,
-                );
-            }
+            StoreResult::Done => self.store_failed(key),
             StoreResult::Conflict { current } => {
                 // Someone else moved the cursor: start over from it.
                 bucket.cursor = current;
                 bucket.buffer.retain(|seq, _| *seq > current.seq);
+                if self.bootstrapping
+                    && let Some(repair) = &mut bucket.repair
+                {
+                    // Another writer's cursor does not mean that the whole
+                    // account is here: its snapshot is still needed.
+                    repair.target.seq = repair.target.seq.max(current.seq);
+                    repair.target.date = repair.target.date.max(current.date);
+                    return self.store_failed(key);
+                }
                 bucket.pass = None;
                 bucket.repair = None;
                 bucket.latest_wanted += 1;
             }
             StoreResult::Failed { permanent } => {
-                if permanent && repairing {
+                if permanent && repairing && !self.bootstrapping {
                     // No snapshot can be imported: stop until a hint returns.
                     return self.retire(key);
                 }
-                if permanent
-                    && page.is_none()
-                    && let Some(through) = through
-                {
+                if !permanent || repairing {
+                    return self.store_failed(key);
+                }
+                let Some(through) = through else {
+                    return;
+                };
+                if page.is_none() {
                     // It may refer to something that is not here. A page
                     // brings what its updates refer to.
                     bucket.buffer.retain(|seq, _| *seq > through.seq);
                     bucket.target = bucket.target.max(through.seq);
                     return;
                 }
-                if permanent && let Some(through) = through {
-                    // This content can never apply: rebuild the bucket through
-                    // it from a snapshot instead.
-                    bucket.repair = Some(Repair {
-                        target: through,
-                        reason: RepairReason::Refused,
-                    });
-                    bucket.buffer.retain(|seq, _| *seq > through.seq);
-                }
+                // This content can never apply: rebuild the bucket through it
+                // from a snapshot instead.
+                bucket.repair = Some(Repair {
+                    target: through,
+                    reason: RepairReason::Refused,
+                });
+                bucket.buffer.retain(|seq, _| *seq > through.seq);
                 self.bucket_failed(
                     key,
-                    Problem::StoreFailed { permanent },
+                    Problem::StoreFailed { permanent: true },
                     RequestFailure::Transient,
                 );
-                if !permanent && let Some(bucket) = self.buckets.get_mut(&key) {
-                    // Live data waits out the store's trouble too.
-                    bucket.write_retry_at = bucket.retry_at;
-                }
             }
         }
     }
@@ -1505,6 +1511,7 @@ impl Sync {
             bucket.limited = false;
             bucket.urgent = false;
             bucket.write_retry_at = None;
+            bucket.write_failures = 0;
             bucket.failures = 0;
         }
         // Without access the bucket's changes are not ours to wait for.
@@ -1545,6 +1552,26 @@ impl Sync {
         self.queue.push_back(Output::Event(Event::Problem {
             bucket: Some(key),
             problem,
+        }));
+    }
+
+    /// The store could not write for now. Everything of the bucket waits that
+    /// out, and what already waits for longer keeps its time.
+    fn store_failed(&mut self, key: BucketKey) {
+        let Some(bucket) = self.buckets.get_mut(&key) else {
+            return;
+        };
+        bucket.write_failures += 1;
+        let failures = bucket.write_failures;
+        let delay = self.retry_delay(failures, RequestFailure::Transient);
+        let at = self.now.saturating_add(delay);
+        if let Some(bucket) = self.buckets.get_mut(&key) {
+            bucket.write_retry_at = Some(at);
+            bucket.retry_at = Some(bucket.retry_at.map_or(at, |fetch| fetch.max(at)));
+        }
+        self.queue.push_back(Output::Event(Event::Problem {
+            bucket: Some(key),
+            problem: Problem::StoreFailed { permanent: false },
         }));
     }
 
@@ -1897,7 +1924,9 @@ impl Sync {
                 .active
                 .iter()
                 .filter_map(|key| self.buckets.get(key))
-                .any(|bucket| bucket.busy() && bucket.failures < stalled);
+                .any(|bucket| {
+                    bucket.busy() && bucket.failures.max(bucket.write_failures) < stalled
+                });
         if catching_up != self.catching_up {
             self.catching_up = catching_up;
             self.queue

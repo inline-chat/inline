@@ -446,12 +446,13 @@ impl<A> Outbox<A> {
     }
 
     /// When something here needs attention, given whether requests can be sent.
-    pub fn deadline(&self, online: bool) -> Option<Instant> {
+    /// A retry that is already due waits for a free place, not for time.
+    pub fn deadline(&self, online: bool, now: Instant) -> Option<Instant> {
         self.items
             .values()
             .flat_map(|entry| {
                 let retry = match entry.state {
-                    State::RetryAt(at) if online => Some(at),
+                    State::RetryAt(at) if online && at > now => Some(at),
                     _ => None,
                 };
                 [entry.expiry(), retry]
@@ -621,9 +622,9 @@ mod tests {
         );
         let next = outbox.submit(send("a"), true);
         assert_eq!(start(&mut outbox, at(0)), []);
-        assert_eq!(outbox.deadline(false), Some(at(30_000)));
+        assert_eq!(outbox.deadline(false, at(0)), Some(at(30_000)));
         outbox.unblock(blocked, None);
-        assert_eq!(outbox.deadline(true), None);
+        assert_eq!(outbox.deadline(true, at(0)), None);
         assert_eq!(start(&mut outbox, at(0)), [blocked]);
         succeed(&mut outbox, blocked);
         assert_eq!(start(&mut outbox, at(0)), [next]);
@@ -654,7 +655,7 @@ mod tests {
             retry_after: Some(Duration::from_secs(40)),
         };
         finish(&mut outbox, first, Outcome::Answered("busy"), hint);
-        assert_eq!(outbox.deadline(true), Some(at(40_000)));
+        assert_eq!(outbox.deadline(true, at(0)), Some(at(40_000)));
         assert_eq!(start(&mut outbox, at(39_999)), []);
         assert_eq!(start(&mut outbox, at(40_000)), [first]);
     }

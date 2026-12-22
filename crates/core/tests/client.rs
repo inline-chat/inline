@@ -1201,3 +1201,213 @@ fn a_missed_page_is_fetched_and_live_updates_continue_after_it() {
     assert_eq!(s.core.core().cursor(CHAT).seq, 4);
     s.finish("missed-page");
 }
+
+#[test]
+fn a_store_that_works_again_starts_its_retries_over() {
+    let mut s = Script::online(33);
+    s.take();
+    let mut delays = Vec::new();
+    for seq in 1..=8 {
+        s.input(Input::Updates(vec![update_for(CHAT, seq, EPOCH)]));
+        let (op, _) = s.store();
+        let failed_at = s.now;
+        s.input(Input::Stored(op, StoreResult::Failed { permanent: false }));
+        while !s.out.iter().any(|o| matches!(o, Output::Store(..))) {
+            s.input(Input::Heard(Attempt(1)));
+            s.wait(100);
+        }
+        delays.push(s.now - failed_at);
+        s.commit_all();
+        assert_eq!(s.core.core().cursor(CHAT).seq, seq);
+        s.take();
+    }
+    // Each was a first failure: none waits longer for those before it.
+    assert!(delays.iter().all(|delay| *delay <= 1_300), "{delays:?}");
+    s.finish("store-retries-start-over");
+}
+
+impl Script {
+    /// Goes to the next deadline and checks that it was worth waking for:
+    /// whatever is due now must be done, not asked about again.
+    fn wake(&mut self) {
+        self.now = self.deadline.expect("a deadline").max(self.now);
+        self.input(Input::Timeout);
+        assert!(
+            self.deadline.is_none_or(|at| at > self.now),
+            "asked to be woken at once, at {}",
+            self.now
+        );
+    }
+}
+
+#[test]
+fn a_retry_without_a_free_place_waits_for_one() {
+    let mut s = Script::online(34);
+    s.take();
+    let call = |s: &mut Script| CallId(s.step(Step::Call(get_me(), read(None))));
+    let first = call(&mut s);
+    let others: Vec<_> = (0..48).map(|_| call(&mut s)).collect();
+    assert_eq!(s.sends().len(), 48, "all places are taken");
+    s.input(Input::Refused(first));
+    assert_eq!(s.sends(), [others[47]], "its place goes to the next");
+    s.wake();
+    s.input(Input::Heard(Attempt(1)));
+    assert!(s.sends().is_empty());
+    s.answer(others[0], me());
+    assert_eq!(s.sends(), [first], "a free place is used at once");
+    s.finish("retry-without-a-place");
+}
+
+#[test]
+fn queued_work_that_is_due_again_waits_for_a_free_place() {
+    let mut s = Script::online(35);
+    s.take();
+    let items: Vec<_> = (0..33)
+        .map(|index| s.submit(in_lane(&format!("chat {index}"))))
+        .collect();
+    let calls = s.prepare();
+    assert_eq!(calls.len(), 32, "all places are taken");
+    s.input(Input::Answered(
+        calls[0],
+        Err(error(500, proto::rpc_error::Code::InternalError, 0)),
+    ));
+    let last = s.prepare();
+    assert_eq!(last.len(), 1, "its place goes to the next");
+    s.wake();
+    s.input(Input::Heard(Attempt(1)));
+    assert!(s.prepare().is_empty());
+    s.answer(calls[1], sent());
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Prepare(item) if *item == items[0])),
+        "a free place is used at once"
+    );
+    s.finish("queued-retry-without-a-place");
+}
+
+#[test]
+fn asking_again_forgets_the_time_it_waited_for() {
+    let mut s = Script::online(36);
+    s.take();
+    s.step(Step::Discover);
+    let (call, _) = s.sent_sync().expect("the position");
+    s.input(Input::Answered(
+        call,
+        Err(error(500, proto::rpc_error::Code::InternalError, 0)),
+    ));
+    // The machine is late: what comes first after the wait is not the timeout.
+    s.now += 5_000;
+    s.input(Input::Heard(Attempt(1)));
+    s.step(Step::Discover);
+    s.step(Step::Discover);
+    assert!(s.sent_sync().is_some());
+    assert!(s.deadline.is_none_or(|at| at > s.now));
+    s.finish("discover-late");
+}
+
+#[test]
+fn a_new_account_is_loaded_even_if_its_cursor_moves_meanwhile() {
+    let mut config = Config::default();
+    config.sync.bootstrap = Bootstrap::Snapshot;
+    let mut s = Script::with(config, Restored::default(), 37);
+    s.input(Input::SignedIn(true));
+    s.connect(1, false);
+    let (call, _) = s.sent_sync().expect("the position");
+    s.answer(
+        call,
+        proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+            date: EPOCH,
+            updates_found: Some(false),
+            seq: Some(12),
+        }),
+    );
+    let at = |seq| Cursor { seq, date: EPOCH };
+    for (result, expected, target) in [
+        (StoreResult::Conflict { current: at(3) }, 3, 12),
+        (StoreResult::Conflict { current: at(15) }, 15, 15),
+        (StoreResult::Failed { permanent: true }, 15, 15),
+    ] {
+        let (op, _) = s.store();
+        s.input(Input::Stored(op, result));
+        assert!(!s.out.iter().any(|o| matches!(o, Output::Store(..))));
+        while !s.out.iter().any(|o| matches!(o, Output::Store(..))) {
+            s.input(Input::Heard(Attempt(1)));
+            s.wait(100);
+        }
+        assert!(matches!(
+            s.out.iter().find(|o| matches!(o, Output::Store(..))),
+            Some(Output::Store(_, StoreOp::Repair {
+                bucket: BucketKey::User, reason: RepairReason::Bootstrap, expected: from, target: to,
+            })) if from.seq == expected && to.seq == target
+        ));
+    }
+    s.commit_all();
+    s.quiet();
+    assert_eq!(s.core.core().cursor(BucketKey::User).seq, 15);
+    assert!(s.core.core().last_sync_date() > 0);
+    s.finish("new-account-conflict");
+}
+
+#[test]
+fn a_call_kept_for_the_next_link_is_not_stuck_while_there_is_none() {
+    let mut s = Script::online(38);
+    s.take();
+    let options = CallOptions {
+        class: Class::Direct,
+        replay: Replay::Once,
+        timeout: None,
+    };
+    let call = CallId(s.step(Step::Call(send_message(1), options)));
+    assert_eq!(s.sends(), [call]);
+    // The wire keeps its calls for the next link, so it releases nothing. For
+    // two minutes no attempt gets through.
+    s.input(Input::Closed(Attempt(1), Close::Error));
+    let mut attempt = 1;
+    while s.now < 120_000 {
+        s.wait(1_000);
+        while let Some(index) = s.out.iter().position(|o| matches!(o, Output::Open(_))) {
+            attempt += 1;
+            s.out.remove(index);
+            s.input(Input::Closed(Attempt(attempt), Close::Error));
+        }
+    }
+    assert!(attempt > 10);
+    assert!(!s.out.iter().any(|o| matches!(o, Output::Finished(..))));
+    s.wait(10_000);
+    attempt += 1;
+    s.connect(attempt, false);
+    s.input(Input::Heard(Attempt(attempt)));
+    s.answer(call, sent());
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Finished(done, Outcome::Answered(_)) if *done == call))
+    );
+    s.finish("kept-call-offline");
+}
+
+#[test]
+fn a_wait_for_two_chats_forgets_the_one_it_reached() {
+    const OTHER: BucketKey = BucketKey::Chat(ChatPeer::Chat(6));
+    let mut s = Script::online(39);
+    s.take();
+    let wait = s.step(Step::Apply(
+        vec![update_for(CHAT, 1, EPOCH), update_for(OTHER, 2, EPOCH)],
+        None,
+    ));
+    s.commit_all();
+    assert_eq!(s.core.core().cursor(CHAT).seq, 1);
+    let ended = |s: &Script| {
+        s.out.iter().find_map(|o| match o {
+            Output::Reached(done, end) if done.0 == wait => Some(*end),
+            _ => None,
+        })
+    };
+    s.step(Step::Retire(CHAT));
+    assert_eq!(ended(&s), None, "the other chat is still on its way");
+    s.input(Input::Updates(vec![update_for(OTHER, 1, EPOCH)]));
+    s.commit_all();
+    assert_eq!(ended(&s), Some(WaitEnd::Reached));
+    s.finish("wait-for-two-chats");
+}

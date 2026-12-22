@@ -339,11 +339,14 @@ impl<R, A> Calls<R, A> {
     }
 
     /// When something here needs attention, given whether calls can be sent.
-    pub fn deadline(&self, online: bool) -> Option<Instant> {
+    /// A retry that is already due waits for a free place, not for time.
+    pub fn deadline(&self, online: bool, now: Instant) -> Option<Instant> {
         self.calls
             .values()
             .flat_map(|call| {
-                let retry = call.not_before.filter(|_| online && !call.on_wire);
+                let retry = call
+                    .not_before
+                    .filter(|at| online && !call.on_wire && *at > now);
                 let stuck = (online && call.on_wire)
                     .then(|| call.wired_at.saturating_add(self.config.stuck_after));
                 [call.deadline, retry, stuck]
@@ -489,7 +492,7 @@ mod tests {
     fn expiry_says_whether_bytes_left() {
         let mut calls = ledger();
         let offline = calls.start("a", Class::Direct, Replay::Once, Some(at(10)));
-        assert_eq!(calls.deadline(false), Some(at(10)));
+        assert_eq!(calls.deadline(false, at(0)), Some(at(10)));
         calls.expire(at(10));
         assert_eq!(
             calls.poll_finished(),
@@ -510,7 +513,7 @@ mod tests {
         let mut calls = ledger();
         let id = calls.start("w", Class::Direct, Replay::Safe, None);
         drain(&mut calls, at(0));
-        assert_eq!(calls.deadline(true), Some(at(75_000)));
+        assert_eq!(calls.deadline(true, at(0)), Some(at(75_000)));
         assert_eq!(calls.stuck(at(74_999)), (false, vec![]));
         assert_eq!(calls.stuck(at(75_000)), (true, vec![]));
         calls.restart_clocks(at(76_000));
@@ -528,7 +531,7 @@ mod tests {
             assert!(calls.next_to_send(now).is_some());
             calls.refused(id, now, &mut rng);
             assert!(calls.next_to_send(now).is_none(), "waits out the refusal");
-            let retry = calls.deadline(true).expect("a retry time");
+            let retry = calls.deadline(true, now).expect("a retry time");
             assert!(retry > now);
             now = retry;
         }
