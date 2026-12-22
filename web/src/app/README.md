@@ -192,6 +192,7 @@ What the signed-in shell needs for its first paint loads first (the entry and th
 | Notifications and badge (`notifications-chunk.ts`) | Warmup | The bell's dot is there from the first frame (its prompt is made at once); the tab badge appears a moment after the paint; nothing is missed (the core's `newMessages` list) |
 | Message action layers (`layers-chunk.ts`: reaction picker, confirmation alert) | Warmup; or the first Delete, Add Reaction or bot confirm step | Nothing: the question or picker is held and opens with the chunk; if it cannot load, it is declined with a toast |
 | Boot sweep (`storageSweep`) | Warmup (not in the demo) | Nothing to show |
+| What the boot snapshot saves (`snapshotCapture`, `boot-snapshot/capture.ts`) | Warmup | Nothing to show; a page hidden before it is here keeps the snapshot of the time before |
 | Menu kit (`menus`: `@inline/ui/menu-kit`, the shared `menuKit`) | Warmup; or the first secondary click, context menu key or Shift+F10 on a row | Nothing: the browser's menu is prevented at once and the menu opens where it would have when the chunk arrives |
 | Composer autocomplete (`composerAutocomplete`) | Warmup (through `loadAutocompleteChunk`); or the first `@`, `:` or `/` | No popup; rows appear with the chunk; keys keep their plain meaning meanwhile |
 | Composer HTML paste (`composerPaste`) | Warmup; or the first HTML paste | Plain text and the composer's own payloads paste at once; an HTML paste is parsed when it arrives, where the caret was |

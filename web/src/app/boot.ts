@@ -151,6 +151,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       onError: (error) => log.warn("service worker", { error }),
     })
   })
+  // Reads the screen for the next start: nothing is saved before the first paint.
+  let snapshotCapture: typeof import("./boot-snapshot/capture") | undefined
+  warmup.add(async () => {
+    snapshotCapture = await chunkImporters.snapshotCapture()
+  })
   const clearServiceWorkerCaches = async () => {
     if (serviceWorker) return serviceWorker.clearCaches()
     const { clearServiceWorkerCaches: clear } = await chunkImporters.serviceWorker()
@@ -298,6 +303,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
     bootSnapshot: {
       ...(snapshotRead.kind === "snapshot" ? { initial: snapshotRead.snapshot } : {}),
       scheduler,
+      capture: () => snapshotCapture?.captureBootSnapshot,
       elapsed: () => performance.now(),
     },
     opener: (destination) => {

@@ -228,6 +228,23 @@ describe("boot snapshot: saving", () => {
     expect(tab.saves).toHaveLength(1)
   })
 
+  it("saves nothing until the code that reads the screen is here, and keeps what is stored", async () => {
+    const before = await ranBefore(account())
+    const stored = before.local.getItem(BOOT_SNAPSHOT_KEY)
+    let loaded = false
+    const tab = openTab(before.auth, { local: before.local, captureLoaded: () => loaded })
+    await tab.settle()
+    answer(tab.cores[0]!, account())
+    await tab.settle()
+    tab.fake.lifecycle.setVisible(false)
+    expect(tab.saves).toEqual([])
+    expect(tab.local.getItem(BOOT_SNAPSHOT_KEY)).toBe(stored)
+    // Here by the time the page goes: this hide still has its save.
+    loaded = true
+    tab.fake.lifecycle.pageHide(false)
+    expect(tab.saves).toMatchObject([{ reason: "pagehide", written: true }])
+  })
+
   it("does not save before the core is ready", async () => {
     const tab = openTab(signedIn())
     await tab.settle()
