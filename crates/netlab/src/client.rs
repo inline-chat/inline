@@ -571,6 +571,13 @@ impl Client {
                     self.core.handle_input(self.instant(), Input::Applied(item));
                 }
             }
+            Output::Unsent(item) => {
+                if let Some(id) = self.items.get(&item)
+                    && let Some(saved) = self.saved.get_mut(id)
+                {
+                    saved.maybe_sent = false;
+                }
+            }
             Output::Settled(item, settlement) => {
                 let id = self.items.remove(&item).expect("a known item");
                 self.saved.remove(&id);

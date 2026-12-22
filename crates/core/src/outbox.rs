@@ -18,8 +18,10 @@
 //!   crash can never forget that bytes may have left.
 //! - An item that may run only once and lost its answer settles as
 //!   [`Settlement::Unknown`]; it is never sent as a new request.
-//! - Only unsent work can be cancelled. Cancelling sent work changes nothing
-//!   here; the host may stop waiting for it.
+//! - An item that did not run (it never left, or the server refused it) is
+//!   prepared again before its next try.
+//! - Only work that waits can be cancelled. Cancelling work that is on its way
+//!   changes nothing here; the host may stop waiting for it.
 
 use crate::calls::{Outcome, Replay};
 use inline_session::{Instant, Rng};
@@ -105,6 +107,14 @@ impl Default for OutboxConfig {
     }
 }
 
+impl OutboxConfig {
+    fn backoff(&self, failures: u32) -> Duration {
+        self.retry_base
+            .saturating_mul(1 << failures.saturating_sub(1).min(16))
+            .min(self.retry_max)
+    }
+}
+
 /// How the server's answer to an item is to be taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -133,8 +143,8 @@ pub enum Settlement<A> {
     /// It waited too long (blocked, or ephemeral), or was ephemeral and there
     /// was no connection. Its bytes never left.
     Expired,
-    /// It was cancelled, or replaced by a newer ephemeral item. Its bytes
-    /// never left.
+    /// It was cancelled while it waited, or replaced by a newer ephemeral item.
+    /// Work that may be sent again can have run in an earlier try.
     Cancelled,
     /// The host could not prepare its request.
     Unprepared,
@@ -148,6 +158,11 @@ pub enum Output<A> {
     Prepare(ItemId),
     /// Apply this item's result and answer with [`Outbox::applied`].
     Apply(ItemId, A),
+    /// This item, which may run only once, did not run: the server refused it, or
+    /// it never left. It goes again later, after another
+    /// [`Prepare`](Output::Prepare). Until then its record should say so, or a
+    /// restart gives up on it.
+    Unsent(ItemId),
     /// The item ended. Forget its record.
     Settled(ItemId, Settlement<A>),
 }
@@ -176,8 +191,8 @@ struct Entry {
     item: Item,
     state: State,
     retries: u32,
-    /// Bytes may have left at least once.
-    sent: bool,
+    /// How often in a row the server refused to run it.
+    refusals: u32,
 }
 
 /// The queue. `A` is an answer.
@@ -240,14 +255,13 @@ impl<A> Outbox<A> {
         } else {
             State::Queued
         };
-        let sent = item.maybe_sent;
         self.items.insert(
             id,
             Entry {
                 item,
                 state,
                 retries: 0,
-                sent,
+                refusals: 0,
             },
         );
         id
@@ -266,20 +280,19 @@ impl<A> Outbox<A> {
         }
     }
 
-    /// Cancels unsent work. Returns whether it was cancelled; sent work goes on
-    /// and settles as usual.
-    pub fn cancel(&mut self, id: ItemId) -> bool {
-        let unsent = self.items.get(&id).is_some_and(|entry| {
-            !entry.sent
-                && matches!(
-                    entry.state,
-                    State::Blocked | State::Queued | State::Preparing | State::RetryAt(_)
-                )
+    /// Cancels work that waits. Returns whether it was cancelled; work that is on
+    /// its way goes on and settles as usual. `left` says whether a connection has
+    /// its call: one that waits for the next connection has not left.
+    pub fn cancel(&mut self, id: ItemId, left: bool) -> bool {
+        let waits = self.items.get(&id).is_some_and(|entry| match entry.state {
+            State::Blocked | State::Queued | State::Preparing | State::RetryAt(_) => true,
+            State::OnWire => !left,
+            State::Applying => false,
         });
-        if unsent {
+        if waits {
             self.settle(id, Settlement::Cancelled);
         }
-        unsent
+        waits
     }
 
     /// The answer to [`Output::Prepare`]. Returns whether the item still wants
@@ -303,13 +316,6 @@ impl<A> Outbox<A> {
     /// The item's replay class, for the call that carries it.
     pub fn replay(&self, id: ItemId) -> Option<Replay> {
         self.items.get(&id).map(|entry| entry.item.replay)
-    }
-
-    /// The item's bytes were handed to the socket.
-    pub fn sent(&mut self, id: ItemId) {
-        if let Some(entry) = self.items.get_mut(&id) {
-            entry.sent = true;
-        }
     }
 
     /// The item's call ended.
@@ -336,13 +342,21 @@ impl<A> Outbox<A> {
                 Verdict::Failed => self.retry(id, None, Settlement::Rejected(answer), now, rng),
                 Verdict::SlowDown { retry_after } => {
                     self.retry(id, retry_after, Settlement::Rejected(answer), now, rng);
+                    self.unsent(id);
                 }
             },
             Outcome::Unknown if once => self.settle(id, Settlement::Unknown),
             Outcome::Unknown => self.retry(id, None, Settlement::Unknown, now, rng),
-            // The server never ran it: try again later, whatever its class.
+            // It never ran, so it may go again however often that takes.
             Outcome::Refused | Outcome::Full => {
-                entry.state = State::RetryAt(now.saturating_add(self.config.retry_max));
+                entry.refusals += 1;
+                let delay = crate::jitter(self.config.backoff(entry.refusals), 200, rng);
+                entry.state = State::RetryAt(now.saturating_add(delay));
+                self.unsent(id);
+            }
+            Outcome::Unsent => {
+                entry.state = State::Queued;
+                self.unsent(id);
             }
             Outcome::Expired { sent } | Outcome::Cancelled { sent } => {
                 let settlement = if sent && once {
@@ -491,13 +505,15 @@ impl<A> Outbox<A> {
         if entry.retries > self.config.max_retries {
             return self.settle(id, give_up);
         }
-        let backoff = self
-            .config
-            .retry_base
-            .saturating_mul(1 << (entry.retries - 1).min(16))
-            .min(self.config.retry_max);
+        let backoff = self.config.backoff(entry.retries);
         let delay = hint.unwrap_or_else(|| crate::jitter(backoff, 200, rng));
         entry.state = State::RetryAt(now.saturating_add(delay));
+    }
+
+    fn unsent(&mut self, id: ItemId) {
+        if self.replay(id) == Some(Replay::Once) {
+            self.queue.push_back(Output::Unsent(id));
+        }
     }
 
     fn settle(&mut self, id: ItemId, settlement: Settlement<A>) {
@@ -697,23 +713,64 @@ mod tests {
             outbox.poll_output(),
             Some(Output::Settled(once, Settlement::Unknown))
         );
-        assert!(!outbox.cancel(safe), "it may be on the server already");
         assert_eq!(start(&mut outbox, at(0)), [safe]);
     }
 
     #[test]
-    fn cancelling_works_only_until_bytes_leave() {
+    fn cancelling_works_while_it_waits_even_after_a_try_that_may_have_run() {
+        let mut outbox = queue();
+        let restored = outbox.submit(
+            Item {
+                maybe_sent: true,
+                ..send("a")
+            },
+            false,
+        );
+        assert!(outbox.cancel(restored, false));
+        let retried = outbox.submit(send("a"), true);
+        start(&mut outbox, at(0));
+        finish(&mut outbox, retried, Outcome::Unknown, Verdict::Failed);
+        assert!(outbox.cancel(retried, false));
+        assert!(outbox.is_empty());
+    }
+
+    #[test]
+    fn work_that_never_ran_says_so_and_is_prepared_again() {
+        let mut outbox = queue();
+        let edit = outbox.submit(Item::default(), true);
+        let message = outbox.submit(send("a"), true);
+        assert_eq!(start(&mut outbox, at(0)), [edit, message]);
+        finish(&mut outbox, edit, Outcome::Unsent, Verdict::Failed);
+        // Only work that a restart would give up on.
+        finish(&mut outbox, message, Outcome::Unsent, Verdict::Failed);
+        assert_eq!(outbox.poll_output(), Some(Output::Unsent(edit)));
+        assert_eq!(outbox.poll_output(), None);
+        assert_eq!(start(&mut outbox, at(0)), [edit, message]);
+        // However often the server refuses it.
+        let mut now = 0;
+        for _ in 0..20 {
+            finish(&mut outbox, edit, Outcome::Refused, Verdict::Failed);
+            assert_eq!(outbox.poll_output(), Some(Output::Unsent(edit)));
+            now += 40_000;
+            assert_eq!(start(&mut outbox, at(now)), [edit]);
+        }
+        let busy = Verdict::SlowDown { retry_after: None };
+        finish(&mut outbox, edit, Outcome::Answered("busy"), busy);
+        assert_eq!(outbox.poll_output(), Some(Output::Unsent(edit)));
+    }
+
+    #[test]
+    fn cancelling_does_not_work_once_it_is_on_its_way() {
         let mut outbox = queue();
         let waiting = outbox.submit(send("a"), false);
-        assert!(outbox.cancel(waiting));
+        assert!(outbox.cancel(waiting, false));
         assert_eq!(
             outbox.poll_output(),
             Some(Output::Settled(waiting, Settlement::Cancelled))
         );
         let sent = outbox.submit(send("a"), true);
         start(&mut outbox, at(0));
-        outbox.sent(sent);
-        assert!(!outbox.cancel(sent));
+        assert!(!outbox.cancel(sent, true));
         assert!(outbox.contains(sent));
     }
 

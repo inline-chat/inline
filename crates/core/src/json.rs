@@ -455,12 +455,14 @@ pub(crate) fn encode_output(output: &Output) -> Value {
                 Outcome::Unknown => json!(["Unknown"]),
                 Outcome::Expired { sent } => json!(["Expired", sent]),
                 Outcome::Refused => json!(["Refused"]),
+                Outcome::Unsent => json!(["Unsent"]),
                 Outcome::Full => json!(["Full"]),
                 Outcome::Cancelled { sent } => json!(["Cancelled", sent]),
             }
         ]),
         Output::Store(op, write) => json!(["Store", op_id(*op), encode_write(write)]),
         Output::Prepare(item) => json!(["Prepare", item.0]),
+        Output::Unsent(item) => json!(["Unsent", item.0]),
         Output::Apply(item, result) => json!(["Apply", item.0, wire(result)]),
         Output::Settled(item, settlement) => json!([
             "Settled",

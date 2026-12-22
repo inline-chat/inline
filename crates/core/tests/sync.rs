@@ -3,9 +3,10 @@
 
 use inline_core::sync::{
     Bootstrap, BucketKey, ChatPeer, Cursor, Event, Input, Problem, RepairReason, Request,
-    RequestFailure, StoreOp, StoreResult, SyncConfig,
+    RequestFailure, Response, StoreOp, StoreResult, SyncConfig,
 };
 use inline_core::testing::{EPOCH, Entry, Harness, hint_for};
+use inline_protocol::proto;
 use inline_session::{Rng, SeededRng};
 use std::time::Duration;
 
@@ -703,7 +704,20 @@ fn a_bucket_that_keeps_failing_stops_showing_as_updating() {
         harness.advance(waited);
     }
     assert!(!harness.sync.is_catching_up(), "one chat is not the app");
-    assert!(waited > Duration::from_secs(200), "and it slows down");
+    let seconds = waited.as_secs();
+    assert!(
+        (24..=36).contains(&seconds),
+        "and it slows down: {seconds} s"
+    );
+    // Somebody who opens the chat does not wait that long.
+    harness.fail(0, RequestFailure::Transient);
+    assert!(harness.requests.is_empty());
+    harness.input(Input::CatchUp {
+        bucket: CHAT,
+        through: 1,
+    });
+    assert!(fetches(&harness).iter().any(|(bucket, _)| *bucket == CHAT));
+    harness.fail(0, RequestFailure::Transient);
     // A new connection is a new chance.
     harness.input(Input::Disconnected);
     harness.input(Input::Connected);
@@ -756,6 +770,186 @@ fn a_new_account_starts_from_a_snapshot_when_asked_to() {
     harness.input(Input::Connected);
     harness.answer(0);
     assert!(harness.writes.is_empty());
+}
+
+#[test]
+fn a_first_snapshot_gets_the_chats_it_waits_for_and_no_others() {
+    let config = SyncConfig {
+        bootstrap: Bootstrap::Snapshot,
+        ..SyncConfig::default()
+    };
+    let mut harness = Harness::new(config, 24);
+    harness.server_write(BucketKey::User, false);
+    harness.server_write(CHAT, false);
+    harness.input(Input::Connected);
+    harness.answer(0);
+    assert!(matches!(
+        harness.writes.as_slice(),
+        [(_, StoreOp::Repair { .. })]
+    ));
+    let other = BucketKey::Chat(ChatPeer::Chat(77));
+    harness.input(Input::Live(vec![hint_for(CHAT, 1), hint_for(other, 1)]));
+    assert!(harness.requests.is_empty(), "the snapshot has it");
+    harness.input(Input::CatchUp {
+        bucket: CHAT,
+        through: 1,
+    });
+    let asked: Vec<BucketKey> = fetches(&harness).iter().map(|(key, _)| *key).collect();
+    assert_eq!(asked, [CHAT]);
+}
+
+/// Lets everything but the account's snapshot happen, until `done`.
+fn without_the_snapshot(harness: &mut Harness, done: impl Fn(&Harness) -> bool) {
+    for _ in 0..200 {
+        if done(harness) {
+            return;
+        }
+        let write = harness
+            .writes
+            .iter()
+            .position(|(_, write)| !matches!(write, StoreOp::Repair { .. }));
+        if let Some(index) = write {
+            harness.commit(index);
+        } else if !harness.requests.is_empty() {
+            harness.answer(0);
+        } else if let Some(at) = harness.deadline {
+            harness.advance(at.saturating_duration_since(harness.now));
+        } else {
+            break;
+        }
+    }
+    panic!("it stopped at {:?}", harness.store.cursor(CHAT));
+}
+
+fn starting(seed: u64) -> Harness {
+    let config = SyncConfig {
+        bootstrap: Bootstrap::Snapshot,
+        ..SyncConfig::default()
+    };
+    let mut harness = Harness::new(config, seed);
+    harness.input(Input::Connected);
+    harness.answer(0);
+    harness
+}
+
+#[test]
+fn a_first_snapshot_serves_whoever_asks_for_more_meanwhile() {
+    let mut harness = starting(26);
+    for _ in 0..9 {
+        harness.server_write(CHAT, false);
+    }
+    for through in [5, 9] {
+        harness.input(Input::CatchUp {
+            bucket: CHAT,
+            through,
+        });
+    }
+    without_the_snapshot(&mut harness, |h| h.store.cursor(CHAT).seq == 9);
+}
+
+#[test]
+fn a_first_snapshot_gets_a_chat_whose_update_takes_long_to_show() {
+    let mut harness = starting(27);
+    let date = harness.date();
+    harness.server.write_hidden(CHAT, date);
+    harness.input(Input::CatchUp {
+        bucket: CHAT,
+        through: 1,
+    });
+    without_the_snapshot(&mut harness, |h| {
+        let behind = |event: &Event| {
+            matches!(
+                event,
+                Event::Problem {
+                    problem: Problem::BehindTarget,
+                    ..
+                }
+            )
+        };
+        h.events.iter().any(behind)
+    });
+    harness.server.publish();
+    without_the_snapshot(&mut harness, |h| h.store.cursor(CHAT).seq == 1);
+}
+
+#[test]
+fn chats_that_are_behind_together_are_looked_for_as_often_as_one() {
+    let looks = |chats: i64| {
+        let mut harness = connected(SyncConfig::default(), 28);
+        let date = harness.date();
+        let hints: Vec<_> = (0..chats)
+            .map(|chat| {
+                let bucket = BucketKey::Chat(ChatPeer::Chat(100 + chat));
+                harness.server.write_hidden(bucket, date);
+                hint_for(bucket, 1)
+            })
+            .collect();
+        let mut looks = 0;
+        harness.input(Input::Live(hints.clone()));
+        for _ in 0..5_000 {
+            if !harness.writes.is_empty() {
+                harness.commit(0);
+            } else if let Some((_, request)) = harness.requests.first() {
+                // The server lists them each time, and has nothing to show.
+                if matches!(request, Request::GetUpdatesState(_)) {
+                    looks += 1;
+                    harness.input(Input::Live(hints.clone()));
+                }
+                harness.answer(0);
+            } else if let Some(at) = harness.deadline {
+                harness.advance(at.saturating_duration_since(harness.now));
+            } else {
+                return looks;
+            }
+        }
+        panic!("it never stops looking");
+    };
+    assert_eq!(looks(1), looks(6));
+}
+
+#[test]
+fn a_round_that_was_given_up_does_not_come_back_with_its_answer() {
+    let mut harness = connected(SyncConfig::default(), 29);
+    let before = harness.store.last_sync_date;
+    harness.advance(Duration::from_secs(100));
+    harness.input(Input::Discover);
+    // The answer takes long. Meanwhile a chat's update does not show.
+    let date = harness.date();
+    harness.server.write_hidden(CHAT, date);
+    harness.input(Input::Live(vec![hint_for(CHAT, 1)]));
+    let behind = |event: &Event| {
+        matches!(
+            event,
+            Event::Problem {
+                problem: Problem::BehindTarget,
+                ..
+            }
+        )
+    };
+    while !harness.events.iter().any(behind) {
+        let fetch = harness
+            .requests
+            .iter()
+            .position(|(_, request)| matches!(request, Request::GetUpdates(_)));
+        match (fetch, harness.deadline) {
+            (Some(index), _) => harness.answer(index),
+            (None, Some(at)) => harness.advance(at.saturating_duration_since(harness.now)),
+            (None, None) => panic!("it stopped"),
+        }
+    }
+    let [(op, Request::GetUpdatesState(_))] = harness.requests.as_slice() else {
+        panic!("expected the first look alone, got {:?}", harness.requests);
+    };
+    let late = proto::GetUpdatesStateResult {
+        date: harness.date(),
+        updates_found: Some(true),
+        seq: Some(0),
+    };
+    harness.input(Input::Response(*op, Ok(Response::UpdatesState(late))));
+    harness.requests.clear();
+    harness.advance(Duration::from_secs(5));
+    assert!(harness.writes.is_empty(), "{:?}", harness.writes);
+    assert_eq!(harness.store.last_sync_date, before);
 }
 
 #[test]

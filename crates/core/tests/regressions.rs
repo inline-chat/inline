@@ -268,6 +268,69 @@ fn a_gap_whose_fill_never_becomes_visible_recovers_later() {
 }
 
 #[test]
+fn a_gap_whose_fill_takes_seconds_to_become_visible_needs_nobody_to_ask() {
+    let mut h = Harness::new(SyncConfig::default(), 5);
+    h.input(Input::Connected);
+    h.settle();
+    h.server_write(CHAT, false);
+    let early = update_for(CHAT, 3, h.date());
+    h.input(Input::Live(vec![early]));
+    while !problems(&h).contains(&Problem::BehindTarget) {
+        if !h.writes.is_empty() {
+            h.commit(0);
+        } else if !h.requests.is_empty() {
+            h.answer(0);
+        } else {
+            let at = h.deadline.expect("it keeps looking");
+            h.advance(at.saturating_duration_since(h.now));
+        }
+    }
+    h.server_write(CHAT, false);
+    h.server_write(CHAT, false);
+    h.settle();
+    h.assert_converged();
+}
+
+#[test]
+fn a_promise_the_server_never_keeps_is_not_asked_about_forever() {
+    let mut h = Harness::new(SyncConfig::default(), 7);
+    h.store.last_sync_date = h.date();
+    h.restart();
+    h.advance(Duration::from_secs(100));
+    h.server_write(CHAT, false);
+    h.input(Input::Connected);
+    let mut rounds = 0;
+    let end = h.now.saturating_add(Duration::from_secs(3_600));
+    while h.now < end {
+        if !h.writes.is_empty() {
+            h.commit(0);
+        } else if let Some(at) = h
+            .requests
+            .iter()
+            .position(|(_, r)| matches!(r, Request::GetUpdatesState(_)))
+        {
+            // Every round hints at an update that no page has.
+            rounds += 1;
+            let (op, _) = h.requests.remove(at);
+            h.input(Input::Live(vec![hint_for(CHAT, 3)]));
+            let state = proto::GetUpdatesStateResult {
+                date: h.date(),
+                updates_found: Some(true),
+                seq: Some(0),
+            };
+            h.input(Input::Response(op, Ok(Response::UpdatesState(state))));
+        } else if !h.requests.is_empty() {
+            h.answer(0);
+        } else {
+            let Some(at) = h.deadline else { break };
+            h.advance(at.saturating_duration_since(h.now));
+        }
+    }
+    assert!((2..=5).contains(&rounds), "{rounds} rounds");
+    assert!(!h.sync.is_catching_up());
+}
+
+#[test]
 fn an_empty_page_that_skipped_sequences_is_not_final() {
     let config = SyncConfig {
         page_limit: 2,

@@ -96,8 +96,11 @@ pub enum Outcome<A> {
         /// Whether its bytes ever left.
         sent: bool,
     },
-    /// The server kept refusing it before running it.
+    /// The server refused it before running it: a few times, or once for queued
+    /// work, which has its own way of trying again.
     Refused,
+    /// Queued work only: its link closed before its bytes left.
+    Unsent,
     /// Too many calls are waiting.
     Full,
     /// Its caller gave up.
@@ -241,13 +244,14 @@ impl<R, A> Calls<R, A> {
     }
 
     /// The server refused the call before running it (busy, draining). It is
-    /// safe to send again whatever its class.
+    /// safe to send again whatever its class. Queued work goes back to its
+    /// queue: what is on record about it has to change first.
     pub fn refused(&mut self, id: CallId, now: Instant, rng: &mut dyn Rng) {
         let Some(call) = self.calls.get_mut(&id) else {
             return;
         };
         call.refusals += 1;
-        if call.refusals > self.config.max_refusals {
+        if call.class == Class::Outbox || call.refusals > self.config.max_refusals {
             self.remove(id);
             self.finished.push_back((id, Outcome::Refused));
             return;
@@ -274,9 +278,26 @@ impl<R, A> Calls<R, A> {
         if transmitted && (call.replay == Replay::Once || (linked && call.stuck)) {
             self.remove(id);
             self.finished.push_back((id, Outcome::Unknown));
+        } else if !call.transmitted && call.class == Class::Outbox {
+            self.remove(id);
+            self.finished.push_back((id, Outcome::Unsent));
         } else {
             call.stuck |= transmitted && linked;
             self.wait_again(id);
+        }
+    }
+
+    /// Ends queued work that no session has and whose bytes never left. Without
+    /// a link its queue keeps it, not this ledger.
+    pub fn take_back(&mut self) {
+        let idle: Vec<CallId> = self.waiting[Class::Outbox as usize]
+            .iter()
+            .filter(|id| self.calls.get(id).is_some_and(|call| !call.transmitted))
+            .copied()
+            .collect();
+        for id in idle {
+            self.remove(id);
+            self.finished.push_back((id, Outcome::Unsent));
         }
     }
 
@@ -358,6 +379,11 @@ impl<R, A> Calls<R, A> {
     /// Whether the call is still open.
     pub fn contains(&self, id: CallId) -> bool {
         self.calls.contains_key(&id)
+    }
+
+    /// Whether a session has the call.
+    pub fn is_on_wire(&self, id: CallId) -> bool {
+        self.calls.get(&id).is_some_and(|call| call.on_wire)
     }
 
     /// The calls a session has, oldest first.

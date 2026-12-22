@@ -1,0 +1,25 @@
+{
+"name": "first-snapshot-with-an-open-chat",
+"config": {"bootstrap":"Snapshot"},
+"seed": 39,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":0},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQA="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgDA=="]],"out":[["Store","56b4792c:2",["Repair","user",[0,0],[12,1800000000],"Bootstrap"]],["Timeout",15000]]},
+{"at":0,"do":["Updates",["ygEKCAUQBRoEEgIIBQ=="]],"out":[["Timeout",15000]]},
+{"at":0,"do":["Reach","chat:5",5,null],"id":1,"out":[["Send",2,"CBraAREKCBoGCgQaAggFGJBOIAUoZA=="],["Timeout",12000]]},
+{"at":0,"do":["Reach","chat:5",9,null],"id":2,"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Timeout",250]]},
+{"at":250,"do":["Timeout"],"out":[["Send",3,"CBraAREKCBoGCgQaAggFGJBOIAUoZA=="],["Timeout",12250]]},
+{"at":1000,"do":["Answered",3,["Ok","2gEKGIGkp9oGIAEoAQ=="]],"out":[["Timeout",1250]]},
+{"at":1250,"do":["Timeout"],"out":[["Send",4,"CBraAREKCBoGCgQaAggFGJBOIAUoZA=="],["Timeout",13250]]},
+{"at":2000,"do":["Answered",4,["Ok","2gEKGIKkp9oGIAEoAQ=="]],"out":[["Timeout",2250]]},
+{"at":2250,"do":["Timeout"],"out":[["Send",5,"CBraAREKCBoGCgQaAggFGJBOIAUoZA=="],["Timeout",14250]]},
+{"at":3000,"do":["Answered",5,["Ok","2gEKGIOkp9oGIAEoAQ=="]],"out":[["Problem","chat:5","BehindTarget"],["Timeout",3820]]},
+{"at":3820,"do":["Timeout"],"out":[["Send",6,"CBraAREKCBoGCgQaAggFGJBOIAkoZA=="],["Timeout",15820]]},
+{"at":4000,"do":["Answered",6,["Ok","2gH2AQoYCAEQgKSn2gYiDgoMCAEQARoEEgIIBSAFChgIAhCApKfaBiIOCgwIAhABGgQSAggFIAUKGAgDEICkp9oGIg4KDAgDEAEaBBICCAUgBQoYCAQQgKSn2gYiDgoMCAQQARoEEgIIBSAFChgIBRCApKfaBiIOCgwIBRABGgQSAggFIAUKGAgGEICkp9oGIg4KDAgGEAEaBBICCAUgBQoYCAcQgKSn2gYiDgoMCAcQARoEEgIIBSAFChgICBCApKfaBiIOCgwICBABGgQSAggFIAUKGAgJEICkp9oGIg4KDAgJEAEaBBICCAUgBRAJGICkp9oGIAEoAg=="]],"out":[["Store","56b4792c:8",["Apply","chat:5","Fetched",[0,0],[9,1800000000],["CAEQgKSn2gYiDgoMCAEQARoEEgIIBSAF","CAIQgKSn2gYiDgoMCAIQARoEEgIIBSAF","CAMQgKSn2gYiDgoMCAMQARoEEgIIBSAF","CAQQgKSn2gYiDgoMCAQQARoEEgIIBSAF","CAUQgKSn2gYiDgoMCAUQARoEEgIIBSAF","CAYQgKSn2gYiDgoMCAYQARoEEgIIBSAF","CAcQgKSn2gYiDgoMCAcQARoEEgIIBSAF","CAgQgKSn2gYiDgoMCAgQARoEEgIIBSAF","CAkQgKSn2gYiDgoMCAkQARoEEgIIBSAF"],null]],["Timeout",18820]]},
+{"at":4000,"do":["Stored","56b4792c:8",["Committed",9,1800000000,false]],"out":[["Reached",1,"Reached"],["Reached",2,"Reached"],["Timeout",18820]]}
+]
+}

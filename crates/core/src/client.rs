@@ -164,6 +164,10 @@ pub enum Output {
     Prepare(ItemId),
     /// Apply this item's result and answer with [`Input::Applied`].
     Apply(ItemId, proto::RpcResult),
+    /// This item, which may run only once, did not run. It goes again later,
+    /// after another [`Output::Prepare`]. Take "may have run" back from its
+    /// record, or a restart gives up on it.
+    Unsent(ItemId),
     /// The item ended. Forget its record.
     Settled(ItemId, Settlement<Answer>),
     /// A wait ended.
@@ -406,10 +410,17 @@ impl Core {
         self.settle();
     }
 
-    /// Cancels an item whose bytes never left. Returns whether it was.
+    /// Cancels an item that waits. Returns whether it was cancelled: one that is
+    /// on its way goes on.
     pub fn cancel_item(&mut self, now: Instant, item: ItemId) -> bool {
         self.advance(now);
-        let cancelled = self.outbox.cancel(item);
+        let call = self.item_calls.get(&item).copied();
+        let left = call.is_some_and(|call| self.calls.is_on_wire(call));
+        let cancelled = self.outbox.cancel(item, left);
+        if cancelled && let Some(call) = call {
+            self.item_calls.remove(&item);
+            self.abandon(call);
+        }
         self.settle();
         cancelled
     }
@@ -602,6 +613,7 @@ impl Core {
                 self.abandon(call);
             }
         }
+        self.calls.take_back();
     }
 
     fn abandon(&mut self, call: CallId) {
@@ -657,6 +669,10 @@ impl Core {
             };
             let call = self.start(Owner::Outbox(item), request, options);
             self.item_calls.insert(item, call);
+            // The link was lost while the item was prepared.
+            if self.ready.is_none() {
+                self.calls.take_back();
+            }
         }
     }
 
@@ -871,6 +887,7 @@ impl Core {
                 outbox::Output::Apply(item, Err(error)) => {
                     Output::Settled(item, Settlement::Rejected(Err(error)))
                 }
+                outbox::Output::Unsent(item) => Output::Unsent(item),
                 outbox::Output::Settled(item, settlement) => Output::Settled(item, settlement),
             });
             progressed = true;
@@ -886,9 +903,6 @@ impl Core {
         while let Some((call, request)) = self.calls.next_to_send(self.now) {
             self.queue.push_back(Output::Send(call, request.clone()));
             self.unacked.insert(call);
-            if let Some(Owner::Outbox(item)) = self.owners.get(&call) {
-                self.outbox.sent(*item);
-            }
             progressed = true;
         }
         progressed

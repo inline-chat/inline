@@ -52,6 +52,8 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_WAITING_DIRECT_WRITES: usize = 1_024;
 /// A problem that repeats within this long is logged at debug level.
 const PROBLEM_WARN_EVERY: Duration = Duration::from_secs(60);
+/// Being offline this long is no longer just a bad moment.
+const OFFLINE_WARN_AFTER: Duration = Duration::from_secs(60);
 
 /// What the account needs from its owner, beside [`SyncHost`].
 pub(crate) trait AccountHost: SyncHost {
@@ -395,6 +397,10 @@ struct Driver<H> {
     status: AccountStatus,
     status_tx: watch::Sender<AccountStatus>,
     warned: HashMap<String, tokio::time::Instant>,
+    /// What the server last said to a request of sync that it did not serve.
+    sync_refusal: Option<String>,
+    /// Since when connecting fails, and whether that was told.
+    offline: Option<(tokio::time::Instant, bool)>,
 }
 
 async fn run<H: AccountHost>(
@@ -477,6 +483,8 @@ async fn run<H: AccountHost>(
         status: AccountStatus::default(),
         status_tx,
         warned: HashMap::new(),
+        sync_refusal: None,
+        offline: None,
     };
     if start.seed_current {
         driver.core.seed_current(Instant::ZERO);
@@ -705,6 +713,7 @@ impl<H: AccountHost> Driver<H> {
                 self.status.online = status.link == link::Status::Online;
                 if self.status.online {
                     self.status.failure = None;
+                    self.offline = None;
                 }
                 let caught_up = self.status.online && !status.catching_up;
                 if caught_up && self.core.last_sync_date() > 0 {
@@ -717,7 +726,7 @@ impl<H: AccountHost> Driver<H> {
             }
             Output::Problem { bucket, problem } => self.problem(bucket, problem),
             // Sends are not queued here yet.
-            Output::Prepare(_) | Output::Apply(..) | Output::Settled(..) => {
+            Output::Prepare(_) | Output::Apply(..) | Output::Unsent(_) | Output::Settled(..) => {
                 debug_assert!(false, "nothing was submitted");
             }
             Output::Timeout(_) => {}
@@ -750,13 +759,19 @@ impl<H: AccountHost> Driver<H> {
                 operation: "rpc",
                 timeout: CALL_TIMEOUT,
             }),
-            Outcome::Refused | Outcome::Full => Err(rejected_before_execution()),
+            Outcome::Refused | Outcome::Unsent | Outcome::Full => Err(rejected_before_execution()),
             Outcome::Cancelled { .. } => Err(RealtimeError::ConnectionClosed),
         });
     }
 
     fn problem(&mut self, bucket: Option<BucketKey>, problem: Problem) {
-        let text = format!("Inline sync problem bucket={bucket:?}: {problem:?}");
+        let mut text = format!("Inline sync problem bucket={bucket:?}: {problem:?}");
+        let refusal = self.sync_refusal.take();
+        if problem == Problem::RequestFailed
+            && let Some(refusal) = refusal
+        {
+            text += &format!(" ({refusal})");
+        }
         let now = tokio::time::Instant::now();
         if self
             .warned
@@ -826,6 +841,17 @@ impl<H: AccountHost> Driver<H> {
 
     fn failed(&mut self, error: BackendError) {
         log::info!("Inline connection failed: {}", error.message);
+        let (since, told) = self
+            .offline
+            .get_or_insert_with(|| (tokio::time::Instant::now(), false));
+        if !*told && since.elapsed() >= OFFLINE_WARN_AFTER {
+            *told = true;
+            log::warn!(
+                "Inline cannot connect for {} s: {}",
+                since.elapsed().as_secs(),
+                error.message
+            );
+        }
         self.status.online = false;
         self.status.failures += 1;
         self.status.failure = Some(error);
@@ -880,6 +906,11 @@ impl<H: AccountHost> Driver<H> {
         match event {
             LinkEvent::Acked(call) => self.input(Input::Acked(CallId(call))),
             LinkEvent::Answered(call, answer) => {
+                if let Err(error) = &*answer
+                    && !self.calls.contains_key(&CallId(call))
+                {
+                    self.sync_refusal = Some(format!("{:?} {}", error.error_code(), error.code));
+                }
                 self.input(Input::Answered(CallId(call), *answer));
             }
             LinkEvent::Refused(call) => {

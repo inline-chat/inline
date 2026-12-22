@@ -64,7 +64,8 @@ pub struct SyncConfig {
     /// Failures in a row after which a bucket (or discovery) stops counting as
     /// catching up and retries more slowly.
     pub stalled_after: u32,
-    /// Longest retry delay once stalled.
+    /// Longest retry delay once stalled. Somebody who waits for the bucket
+    /// shortens it.
     pub stalled_retry_max: Duration,
     /// Retry delay when the server says to slow down without a hint.
     pub rate_limited_delay: Duration,
@@ -96,7 +97,7 @@ impl Default for SyncConfig {
             retry_base: Duration::from_secs(1),
             retry_max: Duration::from_secs(5),
             stalled_after: 5,
-            stalled_retry_max: Duration::from_secs(300),
+            stalled_retry_max: Duration::from_secs(30),
             rate_limited_delay: Duration::from_secs(60),
             bootstrap: Bootstrap::Replay,
         }
@@ -446,6 +447,13 @@ struct Next {
 }
 
 impl Bucket {
+    /// Whether it may start something. Until the account's first snapshot is
+    /// here, that is only what somebody waits for, the snapshot included.
+    fn may_start(&self, key: BucketKey, bootstrapping: bool) -> bool {
+        let waited_for = self.repair.is_some() || self.urgent && key != BucketKey::User;
+        matches!(self.work, Work::Idle) && (!bootstrapping || waited_for)
+    }
+
     fn wants_fetch(&self) -> bool {
         self.target > self.cursor.seq || self.latest_wanted > self.latest_served
     }
@@ -518,6 +526,9 @@ struct Discovery {
     /// The server asked for that wait: nothing shortens it.
     limited: bool,
     failures: u32,
+    /// How often, since the last round that got everything, the server promised
+    /// an update and did not show it.
+    broken_promises: u32,
     /// The server's date is behind our checkpoint: this round may move it back,
     /// once the account is rebuilt.
     rewound: bool,
@@ -632,6 +643,7 @@ impl Sync {
                     self.discovery.retry_at = None;
                 }
                 self.discovery.failures = 0;
+                self.discovery.broken_promises = 0;
                 for key in &self.active {
                     if let Some(bucket) = self.buckets.get_mut(key)
                         && !bucket.limited
@@ -642,11 +654,7 @@ impl Sync {
                     }
                 }
                 if self.discovery.open() {
-                    self.discovery.phase = DiscoveryPhase::Idle;
-                    self.discovery.targets.clear();
-                    // A late answer to the old round's request is ignored.
-                    self.owners
-                        .retain(|_, owner| !matches!(owner, Owner::Discovery));
+                    self.close_round();
                 }
                 if self.seed_pending {
                     self.seed();
@@ -667,7 +675,13 @@ impl Sync {
             Input::CatchUp { bucket, through } => {
                 let bucket = self.aliases.canonical(bucket);
                 self.hint(bucket, Some(through));
-                self.touch(bucket).urgent = true;
+                let stalled_after = self.config.stalled_after;
+                let bucket = self.touch(bucket);
+                bucket.urgent = true;
+                // Somebody waits now, and trouble that lasted may be over.
+                if bucket.failures >= stalled_after && !bucket.limited {
+                    bucket.retry_at = None;
+                }
             }
             Input::Moved { bucket, cursor } => self.moved(bucket, cursor),
             Input::DirectChat { chat_id, user_id } => self.pair(chat_id, user_id),
@@ -1238,6 +1252,7 @@ impl Sync {
     fn page_done(&mut self, key: BucketKey, final_page: bool, progressed: bool) {
         let behind_delay = self.config.behind_target_delay;
         let behind_retries = self.config.behind_target_retries;
+        let bootstrapping = self.bootstrapping;
         let now = self.now;
         let Some(bucket) = self.buckets.get_mut(&key) else {
             return;
@@ -1263,16 +1278,20 @@ impl Sync {
                     return;
                 }
                 bucket.pass = None;
-                // Give up on this hint and the live copies past it; a later
-                // hint or discovery brings them back.
-                if let Some(end) = pass.end
-                    && bucket.target <= end
-                {
-                    bucket.target = bucket.cursor.seq;
-                }
                 bucket.buffer.clear();
                 bucket.gap_since = None;
-                self.abandon_round_for(key);
+                // Before the first snapshot, the server lists nothing as
+                // changed, so whoever waits is served by asking on.
+                if !(bootstrapping && bucket.urgent) {
+                    // Give up on this hint and the live copies past it;
+                    // another look brings them back.
+                    if let Some(end) = pass.end
+                        && bucket.target <= end
+                    {
+                        bucket.target = bucket.cursor.seq;
+                    }
+                    self.look_again_for(key);
+                }
                 return self.bucket_failed(key, Problem::BehindTarget, RequestFailure::Transient);
             }
             return self.finish_pass(key);
@@ -1296,7 +1315,8 @@ impl Sync {
             bucket.failures = 0;
             bucket.retry_at = None;
             bucket.limited = false;
-            bucket.urgent = false;
+            // Someone may have asked for more than this pass was for.
+            bucket.urgent = bucket.urgent && bucket.wants_fetch();
         }
     }
 
@@ -1423,6 +1443,7 @@ impl Sync {
                 bucket.cursor = current;
                 bucket.buffer.retain(|seq, _| *seq > current.seq);
                 if self.bootstrapping
+                    && key == BucketKey::User
                     && let Some(repair) = &mut bucket.repair
                 {
                     // Another writer's cursor does not mean that the whole
@@ -1439,7 +1460,7 @@ impl Sync {
                 bucket.latest_wanted += 1;
             }
             StoreResult::Failed { permanent } => {
-                if permanent && repairing && !self.bootstrapping {
+                if permanent && repairing && !(self.bootstrapping && key == BucketKey::User) {
                     // No snapshot can be imported: stop until a hint returns.
                     if key == BucketKey::User {
                         self.discovery.rewound = false;
@@ -1529,20 +1550,41 @@ impl Sync {
         }));
     }
 
-    /// A round whose target cannot be met must not wait forever: it closes
-    /// without a checkpoint and runs again later. After a few of those the
-    /// next connection or hint decides; the old checkpoint still finds it.
-    fn abandon_round_for(&mut self, key: BucketKey) {
+    /// The server promised an update of this bucket and does not show it. A round
+    /// that waits for it must not wait forever: it closes without a checkpoint.
+    /// Another look follows soon. After a few of those the next connection or
+    /// hint decides; the old checkpoint still finds it.
+    fn look_again_for(&mut self, key: BucketKey) {
         if self.discovery.open() && self.discovery.targets.contains_key(&key) {
-            self.discovery.phase = DiscoveryPhase::Idle;
-            self.discovery.targets.clear();
-            self.discovery.failures += 1;
-            if self.discovery.failures < self.config.stalled_after {
-                self.discovery.again = true;
-                let delay = self.retry_delay(self.discovery.failures, RequestFailure::Transient);
-                self.discovery.retry_at = Some(self.now.saturating_add(delay));
-            }
+            self.close_round();
         }
+        // One look serves every bucket, and counts once.
+        let is_first = !self.discovery.again;
+        if is_first {
+            self.discovery.broken_promises += 1;
+        }
+        let broken = self.discovery.broken_promises.max(1);
+        if broken >= self.config.stalled_after {
+            return;
+        }
+        self.discovery.again = true;
+        // A round that waits for other buckets ends first.
+        if matches!(self.discovery.phase, DiscoveryPhase::Idle)
+            && !self.discovery.limited
+            && (is_first || self.discovery.retry_at.is_none())
+        {
+            let delay = self.retry_delay(broken, RequestFailure::Transient);
+            self.discovery.retry_at = Some(self.now.saturating_add(delay));
+        }
+    }
+
+    /// Ends the open round without a checkpoint. A late answer to its request
+    /// is ignored.
+    fn close_round(&mut self) {
+        self.discovery.phase = DiscoveryPhase::Idle;
+        self.discovery.targets.clear();
+        self.owners
+            .retain(|_, owner| !matches!(owner, Owner::Discovery));
     }
 
     fn bucket_failed(&mut self, key: BucketKey, problem: Problem, failure: RequestFailure) {
@@ -1701,10 +1743,11 @@ impl Sync {
         let now = self.now;
         let grace = self.config.gap_grace;
         let online = self.online;
+        let bootstrapping = self.bootstrapping;
         let Some(bucket) = self.buckets.get_mut(&key) else {
             return false;
         };
-        if !matches!(bucket.work, Work::Idle) || (self.bootstrapping && bucket.repair.is_none()) {
+        if !bucket.may_start(key, bootstrapping) {
             return false;
         }
 
@@ -1856,6 +1899,7 @@ impl Sync {
             return;
         }
         self.discovery.retry_at = None;
+        self.discovery.broken_promises = 0;
         let date = candidate.saturating_sub(self.config.checkpoint_safety_gap_seconds);
         if date <= self.last_sync_date && !self.discovery.rewound {
             self.discovery.phase = DiscoveryPhase::Idle;
@@ -1874,9 +1918,11 @@ impl Sync {
             deadline = Some(deadline.map_or(at, |current| current.min(at)));
         };
         // Each deadline matches a condition `step` acts on when it passes.
-        for bucket in self.active.iter().filter_map(|key| self.buckets.get(key)) {
-            if !matches!(bucket.work, Work::Idle) || (self.bootstrapping && bucket.repair.is_none())
-            {
+        for key in &self.active {
+            let Some(bucket) = self.buckets.get(key) else {
+                continue;
+            };
+            if !bucket.may_start(*key, self.bootstrapping) {
                 continue;
             }
             if let Some(at) = bucket.write_retry_at

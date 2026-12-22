@@ -125,6 +125,8 @@ impl World {
                 Output::Store(op, write) => self.writes.push((op, write)),
                 Output::Prepare(item) => self.prepares.push(item),
                 Output::Apply(item, _) => self.applies.push(item),
+                // It is prepared again, or it was cancelled meanwhile.
+                Output::Unsent(item) => assert!(!self.prepares.contains(&item)),
                 Output::Finished(call, _) => assert!(self.calls.remove(&call.0)),
                 Output::Settled(item, _) => {
                     assert!(self.items.remove(&item.0));

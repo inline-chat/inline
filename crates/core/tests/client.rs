@@ -822,7 +822,7 @@ fn blocked_work_waits_for_what_it_needs() {
 }
 
 #[test]
-fn unsent_work_can_be_cancelled_and_sent_work_cannot() {
+fn work_that_waits_can_be_cancelled_and_work_on_its_way_cannot() {
     let mut s = Script::online(19);
     s.take();
     let first = s.submit(in_lane("a"));
@@ -843,7 +843,152 @@ fn unsent_work_can_be_cancelled_and_sent_work_cannot() {
             .iter()
             .any(|o| matches!(o, Output::Settled(done, Settlement::Unprepared) if *done == third))
     );
+    // The connection goes, and with it the answer to the first one: it waits for
+    // the next connection, and does not have to go again.
+    s.input(Input::Closed(Attempt(1), Close::Error));
+    s.input(Input::Released {
+        call: CallId(3),
+        transmitted: true,
+    });
+    s.take();
+    assert_eq!(s.step(Step::CancelItem(first)), 1);
+    s.wait(3_000);
+    s.connect(2, false);
+    s.quiet();
+    assert_eq!(s.prepare(), []);
     s.finish("cancelled-work");
+}
+
+#[test]
+fn work_that_never_ran_is_prepared_again() {
+    let mut s = Script::online(27);
+    s.take();
+    let unsent = |s: &mut Script, item| {
+        let told: Vec<ItemId> = s
+            .take()
+            .into_iter()
+            .filter_map(|output| match output {
+                Output::Unsent(item) => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [item]);
+    };
+    let edit = s.submit(Item::default());
+    let calls = s.prepare();
+    // The connection was gone before its bytes left.
+    s.input(Input::Closed(Attempt(1), Close::Error));
+    s.input(Input::Released {
+        call: calls[0],
+        transmitted: false,
+    });
+    unsent(&mut s, edit);
+    s.wait(3_000);
+    s.connect(2, false);
+    s.quiet();
+    // A server that is busy for a while refuses it more often than a call is
+    // tried again.
+    for _ in 0..8 {
+        let calls = s.prepare();
+        assert_eq!(calls.len(), 1, "prepared, so recorded, before each try");
+        s.input(Input::Refused(calls[0]));
+        unsent(&mut s, edit);
+        while !s.out.iter().any(|o| matches!(o, Output::Prepare(_))) {
+            s.wait(5_000);
+            s.input(Input::Heard(Attempt(2)));
+        }
+    }
+    let calls = s.prepare();
+    s.answer(calls[0], me());
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Apply(item, _) if *item == edit))
+    );
+    s.finish("unsent-work");
+}
+
+#[test]
+fn work_that_no_connection_took_is_known_not_to_have_run() {
+    let mut s = Script::online(38);
+    for _ in 0..48 {
+        s.step(Step::Call(get_me(), read(None)));
+    }
+    s.take();
+    let edits: Vec<ItemId> = (0..14).map(|_| s.submit(Item::default())).collect();
+    // 60 calls fit a connection: twelve edits left, one waits for its turn, and
+    // one is being prepared.
+    for edit in &edits[..13] {
+        s.input(Input::Prepared(*edit, Some(send_message(edit.0))));
+    }
+    assert_eq!(s.sends().len(), 12);
+    let unsent = |s: &mut Script| -> Vec<ItemId> {
+        let told = |output| match output {
+            Output::Unsent(item) => Some(item),
+            _ => None,
+        };
+        s.take().into_iter().filter_map(told).collect()
+    };
+    s.input(Input::Closed(Attempt(1), Close::Error));
+    assert_eq!(unsent(&mut s), [edits[12]]);
+    s.input(Input::Prepared(edits[13], Some(send_message(edits[13].0))));
+    assert_eq!(unsent(&mut s), [edits[13]]);
+    s.finish("work-no-connection-took");
+}
+
+#[test]
+fn a_first_snapshot_does_not_hold_up_a_chat_that_somebody_opens() {
+    let mut config = Config::default();
+    config.sync.bootstrap = Bootstrap::Snapshot;
+    let mut s = Script::with(config, Restored::default(), 39);
+    s.input(Input::SignedIn(true));
+    s.connect(1, false);
+    let (call, _) = s.sent_sync().expect("the position");
+    s.answer(
+        call,
+        proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+            date: EPOCH,
+            updates_found: Some(false),
+            seq: Some(12),
+        }),
+    );
+    s.store();
+    s.input(Input::Updates(vec![hint_for(CHAT, 5)]));
+    assert!(s.sent_sync().is_none(), "the snapshot has it");
+    for seq in [5, 9] {
+        s.step(Step::Reach(CHAT, seq, None));
+    }
+    // The server shows the update only at the seventh try.
+    for tries in 0.. {
+        assert!(tries < 20, "it asks on");
+        let Some((call, request)) = s.sent_sync() else {
+            s.wait(1_000);
+            continue;
+        };
+        let Some(proto::rpc_call::Input::GetUpdates(input)) = &request.input else {
+            panic!("{request:?}");
+        };
+        let reply = if tries < 7 {
+            s.nothing_new(request)
+        } else {
+            proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+                updates: (input.start_seq + 1..=input.seq_end)
+                    .map(|seq| update_for(CHAT, seq, EPOCH))
+                    .collect(),
+                seq: input.seq_end,
+                date: EPOCH,
+                r#final: Some(true),
+                result_type: proto::get_updates_result::ResultType::Slice as i32,
+                ..Default::default()
+            })
+        };
+        s.answer(call, reply);
+        s.commit_all();
+        if s.core.core().cursor(CHAT).seq == 9 {
+            break;
+        }
+    }
+    s.finish("first-snapshot-with-an-open-chat");
 }
 
 #[test]

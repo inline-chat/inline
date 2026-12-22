@@ -17,6 +17,14 @@
 {"at":0,"do":["CancelItem",1],"id":0,"out":[["Timeout",12000]]},
 {"at":0,"do":["CancelItem",2],"id":1,"out":[["Settled",2,["Cancelled"]],["Timeout",12000]]},
 {"at":0,"do":["Submit",{"lane":"b","replay":"Safe"}],"id":3,"out":[["Prepare",3],["Timeout",12000]]},
-{"at":0,"do":["Prepared",3,null],"out":[["Settled",3,["Unprepared"]],["Timeout",12000]]}
+{"at":0,"do":["Prepared",3,null],"out":[["Settled",3,["Unprepared"]],["Timeout",12000]]},
+{"at":0,"do":["Closed",1,"Error"],"out":[["Status","Connecting",false],["Timeout",1011]]},
+{"at":0,"do":["Released",3,true],"out":[["Timeout",1011]]},
+{"at":0,"do":["CancelItem",1],"id":1,"out":[["Settled",1,["Cancelled"]],["Timeout",1011]]},
+{"at":1011,"do":["Timeout"],"out":[["Open",2],["Timeout",11011]]},
+{"at":3000,"do":["Ready",2,false],"out":[["Send",4,"CBjKAQYQ8aOn2gY="],["Send",5,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",15000]]},
+{"at":3000,"do":["Answered",4,["Ok","ygEKCIOkp9oGEAAgAA=="]],"out":[["Timeout",15000]]},
+{"at":3000,"do":["Answered",5,["Ok","2gEKGIOkp9oGIAEoAQ=="]],"out":[["Store","1fb9d382:6",["SaveCheckpoint",1799999988]],["Timeout",18000]]},
+{"at":3000,"do":["Stored","1fb9d382:6",["Done"]],"out":[["Status","Online",false],["Timeout",18000]]}
 ]
 }
