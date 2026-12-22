@@ -314,7 +314,6 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
           <choice.chunk.ChatExitLauncher
             session={props.toolbar.session}
             chatId={props.toolbar.chat.chatId}
-            viewerId={props.toolbar.session.userId}
             exit={choice.exit}
             chatTitle={model.title.get()}
             onDone={(done) => props.toolbar.toast?.(done)}

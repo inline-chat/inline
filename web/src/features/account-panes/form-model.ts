@@ -13,7 +13,7 @@ import { rowKey } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type ReadSignal } from "@inline/reactive"
 import type { AccountSession } from "@inline/view/features"
-import { actionHandle, isOnline, type ActionOutcome } from "@inline/view/features"
+import { actionHandle, isOnline, type ActionHandle, type ActionOutcome } from "@inline/view/features"
 
 export type ConfirmedOutcome = Extract<ActionOutcome, { status: "confirmed" }>
 
@@ -54,15 +54,19 @@ export class ActionForm {
    * outcome, or undefined after a refusal (whose text is in `error`).
    * `what` names the action after "Couldn't": "create the thread".
    */
-  async run(intent: Intent, what: string): Promise<ConfirmedOutcome | undefined> {
+  run(intent: Intent, what: string): Promise<ConfirmedOutcome | undefined> {
+    const { client, intents } = this.session
+    return this.follow(() => actionHandle(client.intent(intent), what, { store: client.store, tracker: intents }), what)
+  }
+
+  /** The same for an action the session carries out. */
+  async follow(start: () => ActionHandle, what: string): Promise<ConfirmedOutcome | undefined> {
     if (this.#busy.peek() || this.#disposed) return undefined
     this.#busy.set(true)
     this.#error.set(undefined)
     this.#done.set(false)
     try {
-      const { client, intents } = this.session
-      const handle = actionHandle(client.intent(intent), what, { store: client.store, tracker: intents })
-      const outcome = await handle.outcome
+      const outcome = await start().outcome
       if (this.#disposed) return undefined
       if (outcome.status === "confirmed") {
         this.#done.set(true)

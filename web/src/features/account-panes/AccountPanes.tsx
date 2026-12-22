@@ -755,17 +755,10 @@ export function ThreadSettings(
       setConfirming(true)
       return
     }
-    const outcome = await remove.run({ kind: "deleteChat", chatId: props.chatId }, "delete the thread")
-    setConfirming(false)
-    if (!outcome) return
-    // Every pane on the deleted thread (its chat, its info) goes back to nothing.
-    const workspace = props.session.workspace
-    for (const pane of workspace.panes.peek()) {
-      const destination = pane.entries[pane.index]?.destination
-      if (destination && "chatId" in destination && destination.chatId === props.chatId) {
-        workspace.replace({ kind: "empty" }, pane.id)
-      }
-    }
+    const { session, chatId } = props
+    const what = "delete the thread"
+    // The session closes the thread's panes, this one with them.
+    if (!(await remove.follow(() => session.exitChat(chatId, "delete", what), what))) setConfirming(false)
   }
   return (
     <>
