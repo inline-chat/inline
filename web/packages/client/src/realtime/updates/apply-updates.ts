@@ -26,7 +26,7 @@ import {
 import { DbQueryPlanType } from "../../database/types"
 import { updateBucketKey } from "../sync/update-bucket-key"
 import { syncBucketId } from "../sync/sync-types"
-import { countCleared, readDialog } from "./unread-count"
+import { countCleared, countTrimmed, readDialog, storedMessageCounts } from "./unread-count"
 import {
   applySidecarDialog,
   getDialogId,
@@ -110,6 +110,13 @@ const dialogForPeer = (
 ): DbModels[DbObjectKind.Dialog] | undefined => {
   const dialogId = dialogIdForPeer(peer)
   return dialogId == null ? undefined : db.get(db.ref(DbObjectKind.Dialog, dialogId))
+}
+
+/** A pin is a mark on its message: it goes with it, and no update of its own says so. */
+export const dropPins = (db: Db, chatId: ChatID, gone: (id: MessageID) => boolean) => {
+  const chat = db.get(db.ref(DbObjectKind.Chat, chatId))
+  const kept = chat?.pinnedMessageIds?.filter((id) => !gone(id))
+  if (chat && kept?.length !== chat.pinnedMessageIds?.length) db.replace({ ...chat, pinnedMessageIds: kept })
 }
 
 const updateDialogForPeer = (
@@ -389,6 +396,7 @@ const applyUpdate = (
         )
       }
       const chatRef = db.ref(DbObjectKind.Chat, chatId)
+      dropPins(db, chatId, (id) => deletedIds.has(id))
       const chat = db.get(chatRef)
       if (chat?.lastMsgId != null && deletedIds.has(chat.lastMsgId)) {
         const previous = db
@@ -941,13 +949,17 @@ const applyUpdate = (
       const beforeDate = Number(update.update.clearChatHistory.beforeDate ?? 0n)
       if (beforeDate > 0) {
         // The last days were kept: the newest messages, and the chat's last message, stay.
+        countTrimmed(db, chatId, update.seq, beforeDate)
+        dropPins(db, chatId, (id) => (db.get(db.ref(DbObjectKind.Message, messageKey(chatId, id)))?.date ?? beforeDate) < beforeDate)
         db.clearMessagesBefore(chatId, beforeDate)
+        if (db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId == null) countCleared(db, chatId, update.seq)
         return "applied"
       }
       // Everything went, up to the clear. It can come late, after messages written since (one sent on the way back
       // online), and those stay. Dates are in seconds: one from the very second of the clear returns with its own update.
       const clearedAt = Number(update.date ?? 0n)
       db.clearMessagesBefore(chatId, clearedAt > 0 ? clearedAt + 1 : Number.MAX_SAFE_INTEGER)
+      dropPins(db, chatId, () => true)
       countCleared(db, chatId, update.seq)
       return "applied"
     }
@@ -1041,10 +1053,16 @@ const applyUpdate = (
  * Before these updates apply: read the unread messages one deletes, which say
  * whether they counted, and, when it deletes a chat's last message, the newest
  * stored ones, so the one before it becomes the last. Memory has few of either
- * for a chat that is not open.
+ * for a chat that is not open. For cleared older history, the same, and the
+ * chat's pins, whose dates say which of them go.
  */
 export const hydrateDeletedMessages = async (db: Db, updates: readonly Update[]) => {
   for (const { update } of updates) {
+    if (update.oneofKind === "clearChatHistory") {
+      const { target } = update.clearChatHistory
+      if (target.oneofKind === "peerId") await hydrateTrimmed(db, target.peerId, Number(update.clearChatHistory.beforeDate ?? 0n))
+      continue
+    }
     if (update.oneofKind !== "deleteMessages") continue
     const { peerId } = update.deleteMessages
     const chatId = getChatIdForPeer(db, peerId)
@@ -1056,6 +1074,25 @@ export const hydrateDeletedMessages = async (db: Db, updates: readonly Update[])
     const last = db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId
     if (last != null && messageIds.includes(last)) await db.hydrateNewestMessages(chatId, messageIds.length + 1)
   }
+}
+
+const hydrateTrimmed = async (db: Db, peer: Peer, before: number) => {
+  const chatId = getChatIdForPeer(db, peer)
+  if (!chatId || before <= 0) return
+  const pins = db.get(db.ref(DbObjectKind.Chat, chatId))?.pinnedMessageIds ?? []
+  if (pins.length > 0) await db.hydrateObjects(DbObjectKind.Message, pins.map((id) => messageKey(chatId, id)))
+  const { unreadCount = 0, readMaxId } = dialogForPeer(db, peer) ?? {}
+  if (unreadCount === 0) return
+  // A chat numbers its messages one after another: no more than these came after the last one read.
+  const unread = Number((db.newestKnownMessage(chatId) ?? 0n) - BigInt(readMaxId ?? 0))
+  await db.scanChatMessages(
+    chatId,
+    (message) =>
+      (message.date ?? before) < before &&
+      (readMaxId == null || compareInlineIds(message.messageId, readMaxId) > 0) &&
+      storedMessageCounts(message),
+    { limit: unreadCount, maxScanned: unread },
+  )
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   UpdateApplicationError,
 } from "../../index"
 import { createSqliteMemoryPersistenceStore } from "../../database/sqlite/openers"
+import { getMessages } from "../transactions"
 import { applyUpdates, applyUpdateSidecars } from "../updates"
 
 const chatPeer = (chatId: bigint) => ({
@@ -126,6 +127,41 @@ describe("realtime update application", () => {
       lastMsgId: messageId(41),
       date: 101,
     })
+  })
+
+  it("lets a pin go with its message, and with a message the server no longer has", () => {
+    const db = new Db({ autoHydrate: false })
+    const pins = () => db.get(db.ref(DbObjectKind.Chat, threadChatId))?.pinnedMessageIds
+    db.insert({ kind: DbObjectKind.Chat, id: threadChatId, title: "Thread", lastMsgId: messageId(45), date: 105, pinnedMessageIds: [40, 42, 41, 43, 44].map(messageId) })
+    for (const id of [41, 42, 43, 44, 45]) {
+      db.insert({ kind: DbObjectKind.Message, id: messageKey(threadChatId, messageId(id)), messageId: messageId(id), chatId: threadChatId, fromId: userId(7), date: 60 + id })
+    }
+    const cleared = (beforeDate?: bigint) =>
+      Update.create({
+        date: 200n,
+        update: {
+          oneofKind: "clearChatHistory",
+          clearChatHistory: {
+            target: { oneofKind: "peerId", peerId: chatPeer(801n) },
+            ...(beforeDate ? { beforeDate } : {}),
+            deleteReplyThreads: false,
+            deletedChatIds: [],
+            orphanedChatIds: [],
+            detachedChatIds: [],
+          },
+        },
+      })
+
+    applyUpdates(db, [Update.create({ update: { oneofKind: "deleteMessages", deleteMessages: { peerId: chatPeer(801n), messageIds: [43n] } } })])
+    expect(pins()).toEqual([40, 42, 41, 44].map(messageId))
+    // Messages 41 and 42 are from before; 40 never came to this device.
+    applyUpdates(db, [cleared(103n)])
+    expect(pins()).toEqual([40, 44].map(messageId))
+    // The chat's view asks for it.
+    getMessages({ peerId: chatPeer(801n), messageIds: [messageId(40)] }).apply({ oneofKind: "getMessages", getMessages: { messages: [] } }, db)
+    expect(pins()).toEqual([messageId(44)])
+    applyUpdates(db, [cleared()])
+    expect(pins()).toEqual([])
   })
 
   it("removes the mapped thread dialog when the chat is deleted", () => {

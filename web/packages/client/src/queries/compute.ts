@@ -337,14 +337,15 @@ export const computeQuery = (
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRow(dialog))
       account.wantChat?.(chat.id)
-      // The newest pin, for the pinned bar.
-      const pinned = chat.pinnedMessageIds?.[0]
-      if (pinned != null) {
+      // The pins, for the pinned bar, which goes through them one by one.
+      const missing: string[] = []
+      for (const pinned of chat.pinnedMessageIds ?? []) {
         const pinnedKey = messageKey(chat.id, pinned)
         const message = collect.message(pinnedKey)
         if (message) collect.addMessage(account, message)
-        else account.wantMessages?.([pinnedKey])
+        else missing.push(pinnedKey)
       }
+      if (missing.length > 0) account.wantMessages?.(missing)
       // A reply thread shows the message it replies to (Mac `ReplyThreadAnchor`).
       if (chat.parentChatId != null && chat.parentMessageId != null) {
         const parentKey = messageKey(chat.parentChatId, chat.parentMessageId)

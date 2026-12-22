@@ -290,11 +290,11 @@ describe("invariant 5: chat windows follow certified history", () => {
     expect((ui.window(2) as { certifiedThrough?: string }).certifiedThrough).toBe("101")
   })
 
-  it("reads a pinned message back after the window evicts it, so the pinned bar never empties", async () => {
+  it("reads the pinned messages back after the window evicts them, so the pinned bar always has its text", async () => {
     const disk = new FakeDisk()
     await disk.seed(
       seed().map((value) =>
-        value.kind === DbObjectKind.Chat ? { ...value, pinnedMessageIds: [messageId(5)] } : value,
+        value.kind === DbObjectKind.Chat ? { ...value, pinnedMessageIds: [messageId(5), messageId(9)] } : value,
       ),
     )
     const host = new CoreHost({
@@ -313,11 +313,12 @@ describe("invariant 5: chat windows follow certified history", () => {
     await ui.until(() => ui.core(1)?.phase === "ready", "ready")
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
     ui.subscribeTo(3, { kind: "chat", chatId: thread })
-    // The pinned bar's message travels as a row beside the chat's.
-    const pinnedShown = () => (ui.state.rows.get(rowKey("message", messageKey(thread, messageId(5)))) as MessageRow | undefined)?.text === "m5"
+    // The pinned bar goes through the pins, so the messages of all of them travel as rows beside the chat's.
+    const pinnedShown = () =>
+      [5, 9].every((id) => (ui.state.rows.get(rowKey("message", messageKey(thread, messageId(id)))) as MessageRow | undefined)?.text === `m${id}`)
     await ui.until(pinnedShown, "pinned read")
 
-    // The window's resident rows are reconciled (a trim): message 5 is not in it, so it leaves memory.
+    // The window's resident rows are reconciled (a trim): they are not in it, so they leave memory.
     const account = (host as unknown as { account: { db: { reconcileResidentMessageWindow(id: typeof thread): void } } }).account
     account.db.reconcileResidentMessageWindow(thread)
     await host.idle()

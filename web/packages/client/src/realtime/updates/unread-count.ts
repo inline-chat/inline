@@ -198,6 +198,25 @@ export const applyEarlyRead = (db: Db, id: DialogID) => {
   readDialog(db, id, early.read, early.unreadCount)
 }
 
+/**
+ * The chat's history from before `before` (seconds) is about to go: the unread
+ * messages in it that counted leave the count. `hydrateDeletedMessages` read
+ * their rows into memory.
+ */
+export const countTrimmed = (db: Db, id: ChatID, seq: number | undefined, before: number) => {
+  const reach = reachOf(db, id)
+  if (!seq || seq <= reach.from) return
+  const read = dialogOf(db, id)?.readMaxId
+  const going = db.queryCollection(
+    DbQueryPlanType.Objects,
+    DbObjectKind.Message,
+    (message) => message.chatId === id && BigInt(message.messageId) > 0n && (message.date ?? before) < before && after(message.messageId, read),
+  )
+  for (const message of going) {
+    if (counted(db, id, reach, message.messageId)) change(db, id, reach, { seq, id: message.messageId, by: -1 })
+  }
+}
+
 /** Every message a chat had by `seq` is gone: like a copy that counted none. */
 export const countCleared = (db: Db, id: ChatID, seq: number | undefined) => {
   const dialog = dialogOf(db, id)

@@ -129,6 +129,21 @@ describe("the unread count", () => {
     expect(unread()).toBe(1)
   })
 
+  it("lets the unread messages go that older history takes with it", () => {
+    const { db, page, unread } = setup()
+    page(posted(5, 4), posted(6, 5, quiet), posted(7, 6), posted(8, 7))
+    expect(unread()).toBe(3)
+    page(cleared(9, 6), posted(10, 8))
+    expect(unread()).toBe(3)
+    // A copy that was made after the clear has it already.
+    upsertDialog(db, dialogWith(3, 3), chatAt(12, 9))
+    page(cleared(11, 7), posted(12, 9))
+    expect(unread()).toBe(3)
+    // Nothing is left: none is unread, whatever is known of them here.
+    page(cleared(13, 99))
+    expect(unread()).toBe(0)
+  })
+
   it("does not take a read's count of a message that is still on its way", () => {
     const { db, page, unread } = setup()
     page(posted(5, 4), posted(6, 5))

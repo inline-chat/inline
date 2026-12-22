@@ -1,9 +1,11 @@
 import type { GetMessagesInput, InputPeer, RpcCall, RpcResult } from "@inline-chat/protocol/core"
 import { Method } from "@inline-chat/protocol/core"
-import type { MessageID } from "@inline/ids"
+import { messageId, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
+import { dropPins } from "../updates"
 import { protocolMessageKey } from "../updates/deferred-message-updates"
+import { chatIdForPeer } from "./dialog-for-peer"
 import { toBigInt } from "./helpers"
 import { upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
@@ -47,6 +49,10 @@ export class GetMessagesTransaction implements Transaction<GetMessagesContext> {
         if (this.context.again && !db.get(db.ref(DbObjectKind.Message, protocolMessageKey(message)))) continue
         upsertMessage(db, message)
       }
+      // What did not come is not there any more: its pin can still be listed here, when it went with older history.
+      const chat = chatIdForPeer(db, this.context.peerId)
+      const found = new Set(result.getMessages.messages.map((message) => messageId(message.id)))
+      if (chat) dropPins(db, chat, (id) => this.context.messageIds.includes(id) && !found.has(id))
     })
   }
 }
