@@ -1,6 +1,9 @@
+@testable import Auth
 import Foundation
 import InlineKit
-import RealtimeV2
+import InlineProtocol
+import RealtimeTestSupport
+@testable import RealtimeV2
 import Testing
 
 @Suite("Bulk message deletion")
@@ -40,8 +43,29 @@ struct DeleteMessageTransactionTests {
       DeleteReactionTransaction(emoji: "👍", messageId: 2, peerId: peer, chatId: 12),
     ]
     for transaction in transactions {
-      #expect(transaction.effectiveReconnectReplayPolicy == .replaySafe, "\(transaction.method)")
+      #expect(transaction.effectiveReconnectReplayPolicy == .replayIfLost, "\(transaction.method)")
     }
+  }
+
+  @Test("Deleting what is already gone is not a failure", arguments: [true, false])
+  func alreadyGone(isGone: Bool) async throws {
+    let (auth, store) = (Auth.mocked(authenticated: true), TestStore(lastSyncDate: 1_799_999_000))
+    let server = TestServer { call in
+      guard call.method == .deleteMessages else { return nil }
+      return .error(.with { $0.code = 400; $0.errorCode = isGone ? .messageIDInvalid : .peerIDInvalid })
+    }
+    let realtime = RealtimeV2(
+      transport: server, auth: auth.handle, applyUpdates: store, syncStorage: store, watchesDevice: false
+    )
+    var failure: (any Error)?
+    do {
+      try await MessageDeletion.delete(messageIds: [2], peerId: .thread(id: 12), chatId: 12, realtime: realtime)
+    } catch {
+      failure = error
+    }
+    await realtime.prepareForTermination()
+    #expect(await server.count(of: .deleteMessages) == 1)
+    #expect((failure == nil) == isGone)
   }
 
   @Test("Waiting for confirmation does not change the delete RPC")

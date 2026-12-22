@@ -190,6 +190,7 @@ extension Replay {
     switch json.string {
     case "Read": self = .read
     case "Safe": self = .safe
+    case "IfLost": self = .ifLost
     case "Once": self = .once
     default: fatalError("unknown replay \(json)")
     }

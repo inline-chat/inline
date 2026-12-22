@@ -284,7 +284,7 @@ struct Outbox {
         queue.append(.apply(id, answer))
       case .rejected:
         settle(id, .rejected(answer))
-      case .failed where once:
+      case .failed where once || replay == .ifLost:
         settle(id, .rejected(answer))
       case .failed:
         retry(id, hint: nil, giveUp: .rejected(answer), now: now, random: &random)

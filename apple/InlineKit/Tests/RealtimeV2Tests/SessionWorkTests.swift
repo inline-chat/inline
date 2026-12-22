@@ -312,6 +312,21 @@ struct SessionWorkTests {
     }
   }
 
+  @Test("work that goes again only when lost lets the next go after a server failure")
+  func failureEndsWhatRepeatsIfLost() async throws {
+    let test = TestRealtime { call in
+      call.sendMessage.message == "react" ? .error(.with { $0.code = 500; $0.errorCode = .internalError }) : .result(nil)
+    }
+    try await TestRealtime.run(test) { test in
+      var react = TestTransaction("react", lane: 1)
+      react.reconnectReplayPolicy = .replayIfLost
+      await test.realtime.sendQueued(react)
+      await test.realtime.sendQueued(TestTransaction("next", lane: 1))
+      #expect(await eventually { await sent(test.server) == ["react", "next"] })
+      #expect(await react.log.events == ["optimistic", "failed"])
+    }
+  }
+
   @Test("a page of history is not read while a delete is on its way")
   func historyWaitsForDelete() async throws {
     let (gate, chat) = (Gate(), BucketKey.chat(peer: .with { $0.chat.chatID = 10 }))

@@ -49,7 +49,7 @@ public struct AddReactionTransaction: Transaction2 {
   }
 
   /// The server keeps one reaction per person and emoji; a second one changes nothing.
-  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replayIfLost }
 
   // Methods
 

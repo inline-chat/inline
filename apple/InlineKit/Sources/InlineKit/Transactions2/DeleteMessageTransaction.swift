@@ -48,7 +48,7 @@ public struct DeleteMessageTransaction: Transaction2 {
   }
 
   /// Message IDs are never used again, so a second delete finds nothing to do.
-  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replayIfLost }
 
   // Methods
   public func optimistic() async {

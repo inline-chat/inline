@@ -586,9 +586,13 @@ private extension TransactionExecutionKey {
 private extension Transaction {
   /// What may happen when the answer is lost.
   var replay: Replay {
-    guard effectiveReconnectReplayPolicy == .replaySafe else { return .once }
-    if case .query = type { return .read }
-    return .safe
+    switch effectiveReconnectReplayPolicy {
+    case .neverReplay: return .once
+    case .replayIfLost: return .ifLost
+    case .replaySafe:
+      if case .query = type { return .read }
+      return .safe
+    }
   }
 
   var isSaved: Bool {
@@ -600,7 +604,7 @@ private extension TransactionWrapper {
   /// Older than anyone still wants it done. Work the server recognizes when it
   /// comes twice may wait longer.
   var isTooOld: Bool {
-    let limit: TimeInterval = transaction.effectiveReconnectReplayPolicy == .replaySafe ? 24 * 3600 : 600
+    let limit: TimeInterval = transaction.effectiveReconnectReplayPolicy == .neverReplay ? 600 : 24 * 3600
     return Date().timeIntervalSince(date) > limit
   }
 

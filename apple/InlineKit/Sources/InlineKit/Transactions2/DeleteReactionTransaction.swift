@@ -53,7 +53,7 @@ public struct DeleteReactionTransaction: Transaction2 {
   }
 
   /// Removing what is already gone changes nothing.
-  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replayIfLost }
 
   // Methods
   public func optimistic() async {
