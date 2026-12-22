@@ -405,7 +405,6 @@ public extension ApiDialog {
     if let existing {
       dialog.draftMessage = existing.draftMessage
       dialog.notificationSettings = existing.notificationSettings
-      dialog.unreadMark = existing.unreadMark
       if open == nil {
         dialog.open = existing.open
       }
@@ -431,8 +430,14 @@ public extension ApiDialog {
       dialog.translationEnabled = existing.translationEnabled
       dialog.translationLegacyImportPending = existing.translationLegacyImportPending
       dialog.copyActivityCounts(from: existing)
-      dialog.keepReadState(of: existing, serverReadMaxId: readInboxMaxId)
+      // This shape carries no unread mark.
+      dialog.unreadMark = existing.unreadMark
+      let needsServerCount = try dialog.mergeReadState(
+        db, over: existing, serverCount: unreadCount,
+        countPoint: Dialog.countPoint(db, peerId: existing.peerId, sequence: nil)
+      )
       try dialog.save(db)
+      if needsServerCount { dialog.askForServerCount(db) }
     } else {
       try dialog.save(db, onConflict: .replace)
     }
@@ -449,8 +454,11 @@ public extension InlineProtocol.Dialog {
   }
 
   @discardableResult
-  /// - Parameter unreadCountIsOrdered: the chat snapshot that came with this dialog is at exactly
-  ///   the local chat cursor, so its unread count covers the same messages this device applied.
+  /// - Parameters:
+  ///   - preservingExistingReadState: leaves the read cursor, mark and activity to the user's own updates.
+  ///   - unreadCountIsOrdered: the chat snapshot that came with this dialog is at exactly
+  ///     the local chat cursor, so its unread count covers the same messages this device applied.
+  ///     Any other count may include messages still on their way, so the local one stays.
   /// - Throws: `DialogSaveError.unknownPeer` for a peer kind this version can't store.
   func saveFull(
     _ db: Database,
@@ -500,30 +508,24 @@ public extension InlineProtocol.Dialog {
       if activityCounts == nil || preservingExistingReadState {
         newDialog.copyActivityCounts(from: existing)
       }
-      let localReadMaxId = max(0, existing.readInboxMaxId ?? 0)
-      let serverReadMaxId = hasReadMaxID ? max(0, readMaxID) : 0
-      if preservingExistingReadState {
-        newDialog.unreadMark = existing.unreadMark
-        newDialog.readInboxMaxId = existing.readInboxMaxId
-        newDialog.unreadCount = existing.unreadCount
-      }
-      newDialog.keepReadState(of: existing, serverReadMaxId: hasReadMaxID ? readMaxID : nil)
+      // Like Telegram resetting a peer's read state only from a dialog whose pts matches local state.
+      let countsThisChat = existing.chatId == nil || existing.chatId == newDialog.chatId
+      let needsServerCount = try newDialog.mergeReadState(
+        db, over: existing,
+        serverCount: hasUnreadCount && unreadCount >= 0 && countsThisChat ? Int(unreadCount) : nil,
+        countPoint: unreadCountIsOrdered ? .same
+          : preservingExistingReadState ? .other
+          : Dialog.countPoint(db, peerId: existing.peerId, sequence: nil),
+        keepsCursor: preservingExistingReadState
+      )
       if preservingExistingReadState {
         newDialog.readOutboxMaxId = existing.readOutboxMaxId
-        // A kept count is replaced only by one ordered with it: the same read cursor and a chat
-        // cursor this device is neither ahead of nor behind. Like Telegram resetting a peer's read
-        // state from a dialog whose pts matches local state.
-        if unreadCountIsOrdered, hasUnreadCount, unreadCount >= 0,
-           serverReadMaxId == localReadMaxId,
-           existing.chatId == (hasChatID ? chatID : nil)
-        {
-          newDialog.unreadCount = Int(unreadCount)
-        }
       }
       if let activityCounts, !preservingExistingReadState {
         try newDialog.applySnapshotActivityCounts(db, activityCounts, existing: existing)
       }
       try newDialog.save(db, onConflict: .replace)
+      if needsServerCount { newDialog.askForServerCount(db) }
       Dialog.logUnreadDropFromServer(before: existing, after: newDialog)
       return newDialog
     } else {
@@ -533,6 +535,10 @@ public extension InlineProtocol.Dialog {
         try newDialog.applyServerActivityCounts(db, activityCounts)
       }
       try newDialog.save(db, onConflict: .replace)
+      // The chat was applied here before without a dialog, up to another point than this count.
+      if !unreadCountIsOrdered, try Dialog.countPoint(db, peerId: newDialog.peerId, sequence: nil) == .other {
+        newDialog.askForServerCount(db)
+      }
       return newDialog
     }
   }

@@ -135,7 +135,7 @@ struct SendReconciliationOrderingTests {
       case .catchup:
         try update.apply(
           db, publishChanges: false, suppressNotifications: true,
-          materializeMissingReferences: true, incrementUnreadCount: false
+          materializeMissingReferences: true, counting: .none
         )
       case .historyPage:
         try HistoryPageReducer.save([protocolCopy()], db: db)

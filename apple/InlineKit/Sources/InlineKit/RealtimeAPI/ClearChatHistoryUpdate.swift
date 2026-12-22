@@ -4,13 +4,15 @@ import InlineProtocol
 import Logger
 
 extension InlineProtocol.UpdateClearChatHistory {
-  @discardableResult
-  func apply(_ db: Database) throws -> [Peer] {
-    try apply(db, publishChanges: true)
+  struct Outcome {
+    var reloadPeers: [Peer] = []
+    /// Chats that may have lost unread messages this device doesn't store: only the server knows their
+    /// unread count now.
+    var uncountedPeers: [Peer] = []
   }
 
   @discardableResult
-  func apply(_ db: Database, publishChanges: Bool) throws -> [Peer] {
+  func apply(_ db: Database, publishChanges: Bool) throws -> Outcome {
     switch target {
       case let .peerID(peerID):
         return try applyPeer(db, peer: peerID.toPeer(), publishChanges: publishChanges)
@@ -18,20 +20,21 @@ extension InlineProtocol.UpdateClearChatHistory {
         return try applySpace(db, spaceId: spaceID, publishChanges: publishChanges)
       case nil:
         Log.shared.error("Clear history update missing target")
-        return []
+        return Outcome()
     }
   }
 
-  private func applyPeer(_ db: Database, peer: Peer, publishChanges: Bool) throws -> [Peer] {
+  private func applyPeer(_ db: Database, peer: Peer, publishChanges: Bool) throws -> Outcome {
     guard let chat = try Chat.getByPeerId(db: db, peerId: peer) else {
       // Compatibility clears may arrive without a sequence-witnessed chat
       // snapshot. An absent root still fences a dispatched cold catalog.
       try SyncRemovalRevision.advance(db)
       Log.shared.error("Failed to find chat for peer \(peer)")
-      return []
+      return Outcome()
     }
 
     try MessageHistoryCoverageStore.invalidateAll(db, chatId: chat.id)
+    let unreadBefore = try UnreadBeforeClear(db, chatIds: [chat.id])
 
     let cutoffDate = hasBeforeDate ? Date(timeIntervalSince1970: TimeInterval(beforeDate)) : nil
 
@@ -81,14 +84,7 @@ extension InlineProtocol.UpdateClearChatHistory {
     updatedChat.lastMsgId = latestMessage?.messageId
     try updatedChat.save(db)
 
-    if var dialog = try Dialog.get(peerId: peer).fetchOne(db) {
-      dialog.unreadCount = try Message.localUnreadCount(
-        db,
-        chatId: chat.id,
-        after: dialog.readInboxMaxId ?? 0
-      )
-      try dialog.update(db)
-    }
+    let uncountedPeers = try unreadBefore.lowerCounts(db, clearedEverything: cutoffDate == nil)
 
     let sideEffectPeers = try applyServerSideEffects(db)
     let reloadPeers = uniquePeers([peer] + sideEffectPeers)
@@ -103,10 +99,10 @@ extension InlineProtocol.UpdateClearChatHistory {
       }
     }
 
-    return reloadPeers
+    return Outcome(reloadPeers: reloadPeers, uncountedPeers: uncountedPeers)
   }
 
-  private func applySpace(_ db: Database, spaceId: Int64, publishChanges: Bool) throws -> [Peer] {
+  private func applySpace(_ db: Database, spaceId: Int64, publishChanges: Bool) throws -> Outcome {
     // Space clears are sequenced in the space bucket, including when no chat
     // is cached. Fence cold chat snapshots before any per-chat selection.
     try SyncRemovalRevision.advance(db)
@@ -119,6 +115,7 @@ extension InlineProtocol.UpdateClearChatHistory {
     for chatID in affectedChatIds {
       try MessageHistoryCoverageStore.invalidateAll(db, chatId: chatID)
     }
+    let unreadBefore = try UnreadBeforeClear(db, chatIds: affectedChatIds)
 
     let cutoffDate = hasBeforeDate ? Date(timeIntervalSince1970: TimeInterval(beforeDate)) : nil
 
@@ -183,7 +180,7 @@ extension InlineProtocol.UpdateClearChatHistory {
     }
 
     try refreshSpaceLastMessageIds(db, spaceId: spaceId)
-    try refreshSpaceUnreadCounts(db, spaceId: spaceId)
+    let uncountedPeers = try unreadBefore.lowerCounts(db, clearedEverything: cutoffDate == nil)
 
     let sideEffectPeers = try applyServerSideEffects(db)
     let reloadPeers = uniquePeers(
@@ -200,7 +197,7 @@ extension InlineProtocol.UpdateClearChatHistory {
       }
     }
 
-    return reloadPeers
+    return Outcome(reloadPeers: reloadPeers, uncountedPeers: uncountedPeers)
   }
 
   private func applyServerSideEffects(_ db: Database) throws -> [Peer] {
@@ -578,17 +575,6 @@ extension InlineProtocol.UpdateClearChatHistory {
       """,
       arguments: [spaceId]
     )
-  }
-
-  private func refreshSpaceUnreadCounts(_ db: Database, spaceId: Int64) throws {
-    let dialogs = try Dialog
-      .filter(sql: #""chatId" IN (SELECT "id" FROM "chat" WHERE "spaceId" = ?)"#, arguments: [spaceId])
-      .fetchAll(db)
-    for var dialog in dialogs {
-      guard let chatId = dialog.chatId else { continue }
-      dialog.unreadCount = try Message.localUnreadCount(db, chatId: chatId, after: dialog.readInboxMaxId ?? 0)
-      try dialog.update(db)
-    }
   }
 
   private func uniqueIds(_ ids: [Int64]) -> [Int64] {

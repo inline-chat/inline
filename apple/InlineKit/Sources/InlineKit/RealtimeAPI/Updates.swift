@@ -58,6 +58,7 @@ public actor UpdatesEngine: Sendable {
     batchIndex: Int? = nil,
     accessContext: ChatAccessPageContext? = nil,
     reloadPeers: inout Set<Peer>,
+    unread: inout UnreadPage,
     deferredEffects: inout [DeferredUpdateEffect]
   ) -> Bool {
     log.trace("apply realtime update")
@@ -66,23 +67,15 @@ public actor UpdatesEngine: Sendable {
       switch update.update {
         case let .newMessage(newMessageUpdate):
           log.trace("apply new message update")
-          if source == .syncCatchup {
-            try newMessageUpdate.apply(
-              db,
-              publishChanges: false,
-              suppressNotifications: false,
-              materializeMissingReferences: true,
-              incrementUnreadCount: false
-            )
-            reloadPeers.insert(newMessageUpdate.message.peerID.toPeer())
-          } else {
-            try newMessageUpdate.apply(
-              db,
-              publishChanges: true,
-              suppressNotifications: false,
-              materializeMissingReferences: true
-            )
-          }
+          let messagePeer = newMessageUpdate.message.peerID.toPeer()
+          try newMessageUpdate.apply(
+            db,
+            publishChanges: source != .syncCatchup,
+            suppressNotifications: false,
+            materializeMissingReferences: true,
+            counting: unread.counting(messagesIn: messagePeer)
+          )
+          if source == .syncCatchup { reloadPeers.insert(messagePeer) }
           // Someone wrote to this person in a DM. If it is a bot whose chat
           // had no composer, the store asks again whether they can answer.
           deferredEffects.append(.messageArrived(
@@ -122,20 +115,16 @@ public actor UpdatesEngine: Sendable {
           }
 
         case let .deleteMessages(deleteMessages):
-          if source == .syncCatchup {
-            try deleteMessages.apply(db, publishChanges: false)
-            reloadPeers.insert(deleteMessages.peerID.toPeer())
-          } else {
-            try deleteMessages.apply(db, publishChanges: true)
+          let deletedPeer = deleteMessages.peerID.toPeer()
+          if try deleteMessages.apply(db, publishChanges: source != .syncCatchup) {
+            unread.needsServerCount(deletedPeer)
           }
+          if source == .syncCatchup { reloadPeers.insert(deletedPeer) }
 
         case let .clearChatHistory_p(clearChatHistory):
-          if source == .syncCatchup {
-            let peers = try clearChatHistory.apply(db, publishChanges: false)
-            reloadPeers.formUnion(peers)
-          } else {
-            try clearChatHistory.apply(db, publishChanges: true)
-          }
+          let cleared = try clearChatHistory.apply(db, publishChanges: source != .syncCatchup)
+          for peer in cleared.uncountedPeers { unread.needsServerCount(peer) }
+          if source == .syncCatchup { reloadPeers.formUnion(cleared.reloadPeers) }
 
         case let .messageAttachment(updateMessageAttachment):
           let peer = try updateMessageAttachment.apply(db, publishChanges: source != .syncCatchup)
@@ -292,7 +281,7 @@ public actor UpdatesEngine: Sendable {
           try markAsUnread.apply(db)
 
         case let .updateReadMaxID(updateReadMaxID):
-          try updateReadMaxID.apply(db)
+          if try updateReadMaxID.apply(db) { unread.needsServerCount(updateReadMaxID.peerID.toPeer()) }
 
         case let .unreadActivity(unreadActivity):
           try unreadActivity.apply(db)
@@ -316,12 +305,16 @@ public actor UpdatesEngine: Sendable {
           try dialogFolder.apply(db)
 
         case let .chatOpen(chatOpen):
-          let didApply = try chatOpen.apply(db)
-          if !didApply {
-            log.error(
-              "Accounting malformed chatOpen envelope without applying its projection",
-              error: DurableUpdateFailure(phase: "chatOpen_envelope", cause: .invalidData)
-            )
+          switch try chatOpen.apply(db) {
+            case .applied:
+              break
+            case .appliedWithoutCount:
+              unread.needsServerCount(chatOpen.dialog.peer.toPeer())
+            case .malformed:
+              log.error(
+                "Accounting malformed chatOpen envelope without applying its projection",
+                error: DurableUpdateFailure(phase: "chatOpen_envelope", cause: .invalidData)
+              )
           }
 
         case let .messageActionAnswered(messageActionAnswered):
@@ -632,6 +625,7 @@ public actor UpdatesEngine: Sendable {
           }
           var chunkReloadPeers = Set<Peer>()
           var chunkDeferredEffects: [DeferredUpdateEffect] = []
+          var unread = try UnreadPage(db, source: source, bucketCommit: bucketCommit)
           if applySidecarsInChunk, let sidecars, hasSidecars(sidecars) {
             let sidecarSpan = PerformanceTrace.begin(
               "UpdateApplySidecars",
@@ -650,7 +644,6 @@ public actor UpdatesEngine: Sendable {
                 source: source,
                 reloadPeers: &chunkReloadPeers,
                 bucketKey: bucketCommit?.key,
-                bucketCommit: bucketCommit,
                 userAuthorizedChats: userAuthorizedChats,
                 userAuthorizedChatIDs: userAuthorizedChatIDs,
                 userAuthorizedDialogPeers: userAuthorizedDialogPeers,
@@ -675,6 +668,7 @@ public actor UpdatesEngine: Sendable {
               batchIndex: chunkStartOffset + offset,
               accessContext: accessContext,
               reloadPeers: &chunkReloadPeers,
+              unread: &unread,
               deferredEffects: &chunkDeferredEffects
             ) {
               writeApplied += 1
@@ -688,19 +682,15 @@ public actor UpdatesEngine: Sendable {
               writeFailed += 1
             }
           }
-          if bucketCommit?.key == .user, let sidecars {
-            // A User read reducer can reach the frontier that rejected this
-            // count before apply. Recheck only counts in this same writer;
-            // structural sidecars and User-owned fields must not replay.
-            do {
-              try self.applyDialogSidecarCounts(
-                sidecars,
-                bucketCommit: bucketCommit,
-                db: db
-              )
-            } catch {
-              throw privacySafeDurableApplyError(error, phase: "dialog_counts")
-            }
+          // Counts come last: they stand for the chat after this page, and a read in it can reach the
+          // cursor a count belongs to.
+          do {
+            let counted = applySidecarsInChunk
+              ? try self.applyDialogSidecarCounts(sidecars, bucketCommit: bucketCommit, db: db)
+              : []
+            chunkDeferredEffects += try unread.finish(db, counted: counted).map { .checkUnreadCount(peer: $0) }
+          } catch {
+            throw privacySafeDurableApplyError(error, phase: "dialog_counts")
           }
           let committedState: BucketState? = if isFinalChunk,
                                                 priorFailedCount == 0,
@@ -803,9 +793,9 @@ public actor UpdatesEngine: Sendable {
                 db: db,
                 source: source,
                 reloadPeers: &emptyReloadPeers,
-                bucketKey: bucketCommit.key,
-                bucketCommit: bucketCommit
+                bucketKey: bucketCommit.key
               )
+              try self.applyDialogSidecarCounts(sidecars, bucketCommit: bucketCommit, db: db)
             } catch {
               throw privacySafeDurableApplyError(error, phase: "sidecars")
             }
@@ -961,7 +951,7 @@ public actor UpdatesEngine: Sendable {
 
     do {
       try validateAccountMutation(snapshot.mutationToken)
-      let committedState = try await database.dbWriter.write { db in
+      let (committedState, needsServerCount) = try await database.dbWriter.write { db in
         try validateAccountMutation(snapshot.mutationToken)
         try requireRemovalAdmission(
           bucketKey, expectedRevision: snapshot.expectedRemovalRevision, in: db
@@ -975,7 +965,7 @@ public actor UpdatesEngine: Sendable {
           existing.seq >= Int64(snapshot.chat.chat.seq)
         {
           if try Chat.fetchOne(db, id: snapshot.chat.chat.id) != nil {
-            return BucketState(date: existing.date, seq: existing.seq)
+            return (BucketState(date: existing.date, seq: existing.seq), false)
           }
           guard existing.seq == Int64(snapshot.chat.chat.seq) else {
             throw DurableUpdateApplyError.cursorRegression(
@@ -1005,8 +995,16 @@ public actor UpdatesEngine: Sendable {
         try chat.saveWithValidLastMsg(db)
         try Acknowledgement.save(db, cursors: snapshot.chat.chat.acknowledgements.cursors, chatId: chat.id)
 
-        let dialogID = Dialog.getDialogId(peerId: peer)
-        if try Dialog.fetchOne(db, id: dialogID) == nil {
+        // The snapshot becomes this device's position in the chat, so its count does too. The user's
+        // own updates move the read cursor; a count at another one has to be asked for again.
+        var needsServerCount = false
+        if var existing = try Dialog.get(peerId: peer).fetchOne(db) {
+          if existing.takeServerCount(of: snapshot.chat.dialog) {
+            try existing.update(db)
+          } else {
+            needsServerCount = true
+          }
+        } else {
           _ = try snapshot.chat.dialog.saveFull(db)
         }
 
@@ -1045,7 +1043,7 @@ public actor UpdatesEngine: Sendable {
           messageIds: snapshot.chat.pinnedMessageIds
         )
 
-        return try GRDBSyncStorage.advanceBucketState(
+        let state = try GRDBSyncStorage.advanceBucketState(
           for: bucketKey,
           state: BucketState(
             date: snapshot.targetState.date,
@@ -1053,7 +1051,9 @@ public actor UpdatesEngine: Sendable {
           ),
           in: db
         )
+        return (state, needsServerCount)
       }
+      if needsServerCount { await applyDeferredEffects([.checkUnreadCount(peer: peer)]) }
 
       let reloadStartedAt = Date()
       let reloadSpan = PerformanceTrace.begin(
@@ -1620,7 +1620,6 @@ public actor UpdatesEngine: Sendable {
     source: UpdateApplySource,
     reloadPeers: inout Set<Peer>,
     bucketKey: BucketKey? = nil,
-    bucketCommit: UpdateBucketCommit? = nil,
     userAuthorizedChats: [Int64: InlineProtocol.Chat] = [:],
     userAuthorizedChatIDs: Set<Int64> = [],
     userAuthorizedDialogPeers: Set<Peer> = [],
@@ -1700,7 +1699,6 @@ public actor UpdatesEngine: Sendable {
         _ = try dialog.saveFull(db)
       }
     }
-    try applyDialogSidecarCounts(sidecars, bucketCommit: bucketCommit, db: db)
   }
 
   /// An earlier update in the same page (a removal, a chat deletion) can delete
@@ -1743,11 +1741,15 @@ public actor UpdatesEngine: Sendable {
     }
   }
 
+  /// Returns the chats whose count this page settled.
+  @discardableResult
   private nonisolated func applyDialogSidecarCounts(
-    _ sidecars: InlineProtocol.UpdateSidecars,
+    _ sidecars: InlineProtocol.UpdateSidecars?,
     bucketCommit: UpdateBucketCommit?,
     db: Database
-  ) throws {
+  ) throws -> Set<Peer> {
+    guard let sidecars else { return [] }
+    var counted = Set<Peer>()
     let chatSnapshots = Dictionary(sidecars.chats.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     for dialog in sidecars.dialogs {
       guard let peer = validatedPeer(dialog.peer),
@@ -1755,11 +1757,7 @@ public actor UpdatesEngine: Sendable {
       // Enrichment has no User-bucket sequence, so a delayed Chat page must not undo newer
       // archive/read/open/folder state. Its count applies only at the same read frontier and
       // exact Chat sequence; an unpushed local read puts the cursor ahead, so its count stays.
-      // The server leaves `readMaxID` out for a chat that was never read, and it then reads as 0.
-      guard dialog.hasUnreadCount, dialog.unreadCount >= 0,
-            dialog.readMaxID >= 0,
-            dialog.readMaxID == max(0, existing.readInboxMaxId ?? 0),
-            dialog.hasChatID, existing.chatId == dialog.chatID,
+      guard dialog.hasChatID, existing.chatId == dialog.chatID,
             let snapshot = chatSnapshots[dialog.chatID],
             validatedPeer(snapshot.peerID) == peer,
             let chat = try Chat.fetchOne(db, id: dialog.chatID),
@@ -1770,11 +1768,12 @@ public actor UpdatesEngine: Sendable {
               bucketCommit: bucketCommit,
               db: db
             ),
-            Int64(snapshot.seq) == coveredSequence else { continue }
-      existing.unreadCount = Int(dialog.unreadCount)
-      existing.serverReadInboxMaxId = max(existing.serverReadInboxMaxId ?? 0, dialog.readMaxID)
+            Int64(snapshot.seq) == coveredSequence,
+            existing.takeServerCount(of: dialog) else { continue }
       try existing.update(db)
+      counted.insert(peer)
     }
+    return counted
   }
 
   private nonisolated func requireStructuralReferences(for chat: Chat, db: Database) throws {
@@ -2248,6 +2247,8 @@ enum DeferredUpdateEffect: Sendable {
   case agentSettings(InlineProtocol.AgentSettings)
   case incomingDirectMessage(fromUserID: Int64)
   case fetchMissingDialog(peer: Peer)
+  /// What is stored here could not settle a chat's unread count (see `UnreadState`).
+  case checkUnreadCount(peer: Peer)
 
   nonisolated func perform() {
     switch self {
@@ -2274,6 +2275,8 @@ enum DeferredUpdateEffect: Sendable {
         Task { @MainActor in AgentGrantStore.shared.noteIncomingDirectMessage(fromUserID: fromUserID) }
       case let .fetchMissingDialog(peer):
         Task { await MissingDialogFetcher.shared.fetch(peer) }
+      case let .checkUnreadCount(peer):
+        ReadStateSync.shared.schedule(peer, validatingCount: true)
     }
   }
 }
@@ -2642,7 +2645,7 @@ extension InlineProtocol.UpdateNewMessage {
     publishChanges: Bool,
     suppressNotifications: Bool,
     materializeMissingReferences: Bool,
-    incrementUnreadCount: Bool = true
+    counting: UnreadPage.Counting = .insertedMessages
   ) throws {
     // A send the user cancelled after it was dispatched; it's being deleted on the server.
     if CancelledSends.shared.isLanded(chatId: message.chatID, messageId: message.id) { return }
@@ -2662,55 +2665,19 @@ extension InlineProtocol.UpdateNewMessage {
       try Chat.updateLastMsgId(db, chatId: message.chatID, lastMsgId: msg.messageId, date: msg.date)
     }
 
-    // Increase unread count only when this message is newly inserted, not ours,
-    // and newer than the read cursor. Catch-up sidecars already carry server
-    // unread totals, so adding a local delta there would double count.
     if msg.out == false {
-      // Runs for every incoming message: cached statements over the two counters, no record decode.
-      let dialogID = Dialog.getDialogId(peerId: msg.peerId)
-      let dialogBefore = try Row.fetchOne(
-        db.cachedStatement(sql: "SELECT unreadCount, readInboxMaxId FROM dialog WHERE id = ?"),
-        arguments: [dialogID]
-      ).map { row in
-        // `decode` throws on a value that doesn't convert, as the `Dialog` fetch it replaces did.
-        try (
-          unreadCount: row.decode(Int?.self, forColumn: "unreadCount"),
-          readInboxMaxId: row.decode(Int64?.self, forColumn: "readInboxMaxId")
-        )
+      let counts = switch counting {
+        case .everyMessage: true
+        case .insertedMessages: !hadMessage
+        case .none: false
       }
-      var didIncrement = false
-      var reason = "not_newer_than_read_max"
-
-      if !msg.countsTowardUnread {
-        reason = msg.countsAsUnread ? "service_message" : "quiet_message"
-      } else if !incrementUnreadCount {
-        reason = "increment_disabled"
-      } else if hadMessage {
-        reason = "duplicate_message"
-      } else if let dialog = dialogBefore {
-        let readInboxMaxId = dialog.readInboxMaxId ?? 0
-        if msg.messageId > readInboxMaxId {
-          try db.cachedStatement(sql: "UPDATE dialog SET unreadCount = ? WHERE id = ?")
-            .execute(arguments: [(dialog.unreadCount ?? 0) + 1, dialogID])
-          didIncrement = true
-          reason = "incremented"
-        }
-      } else {
-        reason = "missing_dialog"
-      }
-
-      // Catch-up replays and duplicates are the expected bulk case; keep them out of the persistent log.
-      let unreadBefore = dialogBefore.flatMap(\.unreadCount).map(String.init) ?? "nil"
-      let readMax = dialogBefore.flatMap(\.readInboxMaxId).map(String.init) ?? "nil"
-      if reason == "increment_disabled" || reason == "duplicate_message" {
-        Log.shared.debug(
-          "[UnreadDiag] incoming_message peer=\(msg.peerId) chatId=\(msg.chatId) msgId=\(msg.messageId) hadExisting=\(hadMessage) increment=\(didIncrement) reason=\(reason) unreadBefore=\(unreadBefore) readMax=\(readMax)"
-        )
-      } else {
-        Log.shared.info(
-          "[UnreadDiag] incoming_message peer=\(msg.peerId) chatId=\(msg.chatId) msgId=\(msg.messageId) hadExisting=\(hadMessage) increment=\(didIncrement) reason=\(reason) unreadBefore=\(unreadBefore) readMax=\(readMax)"
-        )
-      }
+      let count: Dialog.AppliedMessageCount? = msg.countsTowardUnread && counts
+        ? try Dialog.countAppliedMessage(db, peerId: msg.peerId, messageId: msg.messageId)
+        : nil
+      let diagnostic =
+        "[UnreadDiag] incoming_message peer=\(msg.peerId) chatId=\(msg.chatId) msgId=\(msg.messageId) hadExisting=\(hadMessage) counting=\(counting) countsAsUnread=\(msg.countsTowardUnread) result=\(count.map { "\($0)" } ?? "not_counted")"
+      // The persistent log keeps every change of the count.
+      if count == nil { Log.shared.debug(diagnostic) } else { Log.shared.info(diagnostic) }
     }
 
     #if os(macOS)
@@ -2948,13 +2915,15 @@ extension InlineProtocol.UpdateDeleteMessages {
     try apply(db, publishChanges: true)
   }
 
-  func apply(_ db: Database, publishChanges: Bool) throws {
+  /// Returns true when only the server knows the chat's unread count now.
+  @discardableResult
+  func apply(_ db: Database, publishChanges: Bool) throws -> Bool {
     guard let chat = try Chat.getByPeerId(db: db, peerId: peerID.toPeer()) else {
       Log.shared.error("Failed to find chat for peer \(peerID.toPeer())")
       throw RealtimeUpdateApplyError.missingChat(peerID.toPeer())
     }
 
-    try Message.deleteMessages(db, messageIds: messageIds, chatId: chat.id)
+    let needsServerCount = try Message.deleteMessages(db, messageIds: messageIds, chatId: chat.id)
     NotificationSyncCleaner.enqueueAfterCommit(db, ops: NotificationSyncOps(deletions: [
       .init(threadID: "chat_\(chat.id)", messageIDs: Set(messageIds)),
     ]))
@@ -2966,6 +2935,7 @@ extension InlineProtocol.UpdateDeleteMessages {
         }
       }
     }
+    return needsServerCount
   }
 }
 
@@ -3703,9 +3673,16 @@ extension InlineProtocol.UpdateDialogCollapsedMaxId {
 }
 
 extension InlineProtocol.UpdateChatOpen {
+  enum Outcome {
+    case applied
+    /// Applied, but its count belongs to another point of the chat and there was none to keep.
+    case appliedWithoutCount
+    case malformed
+  }
+
   @discardableResult
-  func apply(_ db: Database) throws -> Bool {
-    guard isValidChatOpenEnvelope(self) else { return false }
+  func apply(_ db: Database) throws -> Outcome {
+    guard isValidChatOpenEnvelope(self) else { return .malformed }
     Log.shared.debug("update chat open for chat \(chat.id)")
 
     if hasUser {
@@ -3721,12 +3698,15 @@ extension InlineProtocol.UpdateChatOpen {
       )
     }
     try Acknowledgement.save(db, cursors: chat.acknowledgements.cursors, chatId: chat.id, publishChanges: true)
-    _ = try dialog.saveFull(db)
-    try DialogCatalogStore.include(
-      dialogID: Dialog.getDialogId(peerId: dialog.peer.toPeer()),
-      in: db
-    )
-    return true
+    // The server opens a chat after storing the message that opened it. That message is usually still on
+    // its way here, so the count can already include it.
+    let peer = dialog.peer.toPeer()
+    let dialogID = Dialog.getDialogId(peerId: peer)
+    let countPoint = try Dialog.countPoint(db, peerId: peer, sequence: chat.hasSeq ? Int64(chat.seq) : nil)
+    let hadDialog = try Dialog.exists(db, key: dialogID)
+    _ = try dialog.saveFull(db, unreadCountIsOrdered: countPoint == .same)
+    try DialogCatalogStore.include(dialogID: dialogID, in: db)
+    return !hadDialog && countPoint == .other ? .appliedWithoutCount : .applied
   }
 }
 
@@ -3765,43 +3745,32 @@ extension InlineProtocol.UpdateDialogFolder {
 }
 
 extension InlineProtocol.UpdateReadMaxId {
-  func apply(_ db: Database) throws {
-    Log.shared.debug(
-      "update read max id for peer \(peerID.toPeer()) readMaxId: \(readMaxID) unreadCount: \(unreadCount)"
-    )
+  /// Returns true when only the server knows the chat's unread count now.
+  @discardableResult
+  func apply(_ db: Database) throws -> Bool {
+    let peer = peerID.toPeer()
+    Log.shared.debug("update read max id for peer \(peer) readMaxId: \(readMaxID) unreadCount: \(unreadCount)")
 
-    if var dialog = try Dialog.get(peerId: peerID.toPeer()).fetchOne(db) {
-      let currentReadMaxID = max(0, dialog.readInboxMaxId ?? 0)
-      // The server has reads through here, whatever this device has read since.
-      let confirmed = readMaxID > max(0, dialog.serverReadInboxMaxId ?? 0)
-      if confirmed { dialog.serverReadInboxMaxId = readMaxID }
-      guard readMaxID > currentReadMaxID else {
-        // Behind a read made here, its count predates that read (Telegram keeps a local read
-        // mark that is ahead of the server's the same way).
-        if confirmed { try dialog.update(db) }
-        // Direct transaction results and sequenced User-bucket replay can
-        // deliver the same read projection through different paths. Treat an
-        // equal marker as already applied so it cannot erase a later explicit
-        // MARK: - unread; reject a lower marker so neither frontier nor count can
-
-        // regress.
-        Log.shared.debug(
-          "Ignored non-advancing read max id for peer \(peerID.toPeer()) current: \(currentReadMaxID) incoming: \(readMaxID)"
-        )
-        return
-      }
-      dialog.readInboxMaxId = readMaxID
-      dialog.unreadCount = Int(unreadCount)
-      dialog.unreadMark = false
-      try dialog.update(db)
-      if let chatID = try dialog.chatId ?? Chat.getByPeerId(db: db, peerId: peerID.toPeer())?.id {
-        NotificationSyncCleaner.enqueueAfterCommit(db, ops: NotificationSyncOps(reads: [
-          .init(threadID: "chat_\(chatID)", upToMessageID: readMaxID),
-        ]))
-      }
-    } else {
-      Log.shared.warning("Could not find dialog for peer \(peerID.toPeer()) to update read state")
+    guard var dialog = try Dialog.get(peerId: peer).fetchOne(db) else {
+      Log.shared.warning("Could not find dialog for peer \(peer) to update read state")
+      return false
     }
+    let before = dialog.unread
+    let read = try dialog.readElsewhere(db, through: readMaxID, serverCount: Int(unreadCount))
+    // The server has reads through here, whatever this device has read since.
+    if dialog.unread != before { try dialog.update(db) }
+    guard read.advanced else {
+      // Direct transaction results and sequenced User-bucket replay can deliver the same read through
+      // different paths, and an equal one must not erase a later "Mark as unread".
+      Log.shared.debug("Ignored non-advancing read max id for peer \(peer) incoming: \(readMaxID)")
+      return false
+    }
+    if let chatID = try dialog.chatId ?? Chat.getByPeerId(db: db, peerId: peer)?.id {
+      NotificationSyncCleaner.enqueueAfterCommit(db, ops: NotificationSyncOps(reads: [
+        .init(threadID: "chat_\(chatID)", upToMessageID: readMaxID),
+      ]))
+    }
+    return read.needsServerCount
   }
 }
 

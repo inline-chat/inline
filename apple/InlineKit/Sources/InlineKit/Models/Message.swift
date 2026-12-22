@@ -990,22 +990,25 @@ public extension Message {
 
   /// Missing fields preserve ordinary-message behavior. Typed transcripts are
   /// also quiet if a transitional server omitted the explicit flag.
-  var countsAsUnread: Bool {
-    if isGridTranscript {
-      return false
-    }
-    guard let contentPayload, contentPayload.hasCountsAsUnread else { return true }
-    return contentPayload.countsAsUnread
-  }
+  var countsAsUnread: Bool { Self.countsAsUnread(contentPayload) }
 
   /// Whether this message adds to the dialog's unread count, as the server counts it: an incoming
   /// message that counts as unread. A service message counts only when the server says so
   /// explicitly (a pin does, a thread backlink does not); one cached before service messages
   /// counted carries no flag and stays quiet, as the server's backfill left it.
   var countsTowardUnread: Bool {
-    guard out != true else { return false }
-    guard let contentPayload, contentPayload.hasServiceMessage else { return countsAsUnread }
-    return contentPayload.hasCountsAsUnread && contentPayload.countsAsUnread
+    out != true && Self.incomingCountsTowardUnread(contentPayload)
+  }
+
+  private static func countsAsUnread(_ payload: Client_MessageContentPayload?) -> Bool {
+    guard let payload else { return true }
+    if payload.hasServiceMessage, case .gridTranscript = payload.serviceMessage.event { return false }
+    return !payload.hasCountsAsUnread || payload.countsAsUnread
+  }
+
+  private static func incomingCountsTowardUnread(_ payload: Client_MessageContentPayload?) -> Bool {
+    guard let payload, payload.hasServiceMessage else { return countsAsUnread(payload) }
+    return payload.hasCountsAsUnread && payload.countsAsUnread
   }
 
   /// Stored messages after `readInboxMaxId` (through `maxId`) that count toward unread, for a
@@ -1016,13 +1019,42 @@ public extension Message {
     after readInboxMaxId: Int64,
     through maxId: Int64 = .max
   ) throws -> Int {
-    try Message
-      .filter(Message.Columns.chatId == chatId)
-      .filter(Message.Columns.messageId > readInboxMaxId)
-      .filter(Message.Columns.messageId <= maxId)
-      .filter(Message.Columns.out == false)
-      .fetchAll(db)
-      .count(where: \.countsTowardUnread)
+    try countTowardUnread(Row.fetchCursor(
+      db.cachedStatement(sql: """
+      SELECT contentPayload FROM message
+      WHERE chatId = ? AND messageId > ? AND messageId <= ? AND "out" = 0
+      """),
+      arguments: [chatId, readInboxMaxId, maxId]
+    ))
+  }
+
+  /// How many of `messageIds` are stored, and how many of those count toward unread.
+  internal static func storedUnread(
+    _ db: Database, chatId: Int64, among messageIds: [Int64]
+  ) throws -> (stored: Int, counted: Int) {
+    var stored = 0
+    var counted = 0
+    for start in stride(from: 0, to: messageIds.count, by: 500) {
+      let rows = Message
+        .filter(Message.Columns.chatId == chatId)
+        .filter(messageIds[start ..< min(start + 500, messageIds.count)].contains(Message.Columns.messageId))
+      stored += try rows.fetchCount(db)
+      counted += try countTowardUnread(
+        Row.fetchCursor(db, rows.filter(Message.Columns.out == false).select(Message.Columns.contentPayload))
+      )
+    }
+    return (stored, counted)
+  }
+
+  /// Counts incoming rows from their payload alone: most have none, and decoding whole messages would
+  /// make a long unread range slow.
+  private static func countTowardUnread(_ rows: RowCursor) throws -> Int {
+    var count = 0
+    while let row = try rows.next() {
+      let payload = try row.decode(Client_MessageContentPayload?.self, atIndex: 0)
+      if incomingCountsTowardUnread(payload) { count += 1 }
+    }
+    return count
   }
 
   /// The agent that sent this for its sender, or nil when the sender sent it themselves.
@@ -2129,13 +2161,17 @@ public extension Message {
   ///   - db: The GRDB `Database` instance to perform the deletion on.
   ///   - messageIds: An array of **absolute** message IDs to delete.
   ///   - chatId: The identifier of the chat the messages belong to.
+  /// - Returns: Whether unread messages that are not stored here may be among them, so only the server
+  ///   knows the chat's unread count now.
   /// - Throws: Rethrows any database error that occurs.
+  @discardableResult
   static func deleteMessages(
     _ db: Database,
     messageIds: [Int64],
     chatId: Int64,
     deleteMedia: Bool = false
-  ) throws {
+  ) throws -> Bool {
+    let needsServerCount = try Dialog.uncountMessages(db, chatId: chatId, messageIds: messageIds)
     let promotesLast = try Chat.fetchOne(db, id: chatId)?.lastMsgId.map(messageIds.contains) ?? false
     if promotesLast {
       // The composite SET NULL FK would also null chat.id. Clear its nullable
@@ -2164,6 +2200,7 @@ public extension Message {
         }
       }
     }
+    return needsServerCount
   }
 
   /// Generated transcript rows are history, never sidebar activity. The
