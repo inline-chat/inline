@@ -1194,11 +1194,14 @@ struct SyncEngine {
       if let rotation, let index = order.firstIndex(where: { $0 > rotation }) {
         order = Array(order[index...] + order[..<index])
       }
-      let urgent = Set(order.filter { $0 != .user && buckets[$0]?.urgent == true })
-      let first = order.contains(.user) ? [BucketKey.user] : []
-      order = first + order.filter(urgent.contains) + order.filter { $0 != .user && !urgent.contains($0) }
-      for key in order where step(key) && key != .user {
-        rotation = key
+      var urgent: [BucketKey] = [], rest: [BucketKey] = []
+      for key in order where key != .user {
+        if buckets[key]?.urgent == true { urgent.append(key) } else { rest.append(key) }
+      }
+      var free = max(config.maxConcurrentFetches, 1) - inFlight
+      for key in (active.contains(.user) ? [.user] : []) + urgent + rest where step(key, hasCapacity: free > 0) {
+        free -= 1
+        if key != .user { rotation = key }
       }
     }
 
@@ -1208,8 +1211,7 @@ struct SyncEngine {
 
   /// Issues the bucket's next piece of work, if any. Returns whether it issued
   /// something that used capacity.
-  private mutating func step(_ key: BucketKey) -> Bool {
-    let hasCapacity = inFlight < max(config.maxConcurrentFetches, 1)
+  private mutating func step(_ key: BucketKey, hasCapacity: Bool) -> Bool {
     guard buckets[key] != nil, buckets[key]!.work.isIdle, !bootstrapping || buckets[key]!.repair != nil
     else { return false }
 
