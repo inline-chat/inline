@@ -76,10 +76,9 @@ export type PendingProviderAttempt = {
 }
 
 /**
- * Keeps one pending attempt. The app passes `sessionStorage`: it survives the
- * redirect in the same tab and is gone when the tab closes. The verifier is
- * a secret for the life of the attempt; it is single use and cleared on any
- * return.
+ * Keeps one pending attempt across the redirect. The app passes
+ * `localStorage`. The verifier is a secret for the life of the attempt; it is
+ * single use and cleared on any return.
  */
 export class ProviderAttemptStore {
   constructor(

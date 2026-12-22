@@ -15,6 +15,7 @@ import type {
   SignInUser,
 } from "./api"
 import type { Clock, TimerHandle } from "./clock"
+import { EMAIL_CODE_LIFETIME_MS, type PendingCodeStore } from "./pending-code"
 import {
   buildProviderStartUrl,
   createProviderAttempt,
@@ -50,9 +51,6 @@ export type PendingAction =
 /** One send per contact per minute (otpDeliveryBudget.ts:26). */
 export const RESEND_COOLDOWN_MS = 60_000
 
-/** Email challenges live ten minutes (emailLoginChallenges.ts:13). */
-export const EMAIL_CODE_LIFETIME_MS = 10 * 60_000
-
 export const INVITE_CODE_LENGTH = 8
 
 /** The server's username rule (`server/src/utils/normalize.ts`, `isValidUsername`), checked before sending. */
@@ -78,6 +76,8 @@ export type SignInModelOptions = {
    */
   signOut?: () => Promise<unknown>
   provider?: ProviderSignInOptions
+  /** Keeps the code step across a reload of the tab. Without it a reload starts over. */
+  pendingCodes?: PendingCodeStore
   /**
    * How long a code is known to live, per method. A wrong-code answer after
    * that is reported as `expiredCode`; the server does not tell the two apart.
@@ -210,6 +210,7 @@ class SignInModelImpl implements SignInModel {
     this.canGoBack = computed(
       () => this.pathSignal.get().length > 1 && this.pendingSignal.get() !== "signOut",
     )
+    this.restoreCode()
   }
 
   get method() {
@@ -351,6 +352,7 @@ class SignInModelImpl implements SignInModel {
       this.setResendAt(now + this.resendCooldownMs)
       this.pendingSignal.set(null)
     })
+    this.keepCode()
   }
 
   async submitInvite(raw: string) {
@@ -514,6 +516,8 @@ class SignInModelImpl implements SignInModel {
   }
 
   dispose() {
+    // Signed in elsewhere (another tab): this tab's code is not to be asked for after a sign-out.
+    if (this.authStore.isLoggedIn()) this.options.pendingCodes?.clear()
     this.disposed = true
     this.generation += 1
     this.cancelTick()
@@ -607,6 +611,53 @@ class SignInModelImpl implements SignInModel {
       this.pathSignal.set(path)
       this.pendingSignal.set(null)
       this.errorSignal.set(null)
+    })
+    this.keepCode()
+  }
+
+  /** While a code is awaited, what a reload needs to ask for it again; at any other step, nothing. */
+  private keepCode() {
+    const method = this.methodSignal.peek()
+    const step = this.step.peek()
+    const address = method === "email" ? this.email : this.phoneE164
+    if ((method !== "email" && method !== "phone") || (step !== "code" && step !== "invite") || !address) {
+      this.options.pendingCodes?.clear()
+      return
+    }
+    this.options.pendingCodes?.save({
+      method,
+      step,
+      contact: this.contactSignal.peek() ?? address,
+      address,
+      challengeToken: this.challengeToken,
+      existingUser: this.existingUserSignal.peek(),
+      inviteCode: this.inviteCodeSignal.peek(),
+      sentAt: this.codeSentAt,
+      resendAt: this.resendAtSignal.peek(),
+    })
+  }
+
+  /** After a reload: the step that waited for a code, with its countdown still running. */
+  private restoreCode() {
+    const kept = this.options.pendingCodes?.load(this.clock.now())
+    if (!kept) return
+    this.email = kept.method === "email" ? kept.address : null
+    this.phoneE164 = kept.method === "phone" ? kept.address : null
+    this.challengeToken = kept.challengeToken
+    this.codeSentAt = kept.sentAt
+    const invited = kept.step === "invite" || kept.inviteCode !== null
+    batch(() => {
+      this.methodSignal.set(kept.method)
+      this.contactSignal.set(kept.contact)
+      this.existingUserSignal.set(kept.existingUser)
+      this.inviteCodeSignal.set(kept.inviteCode)
+      this.setResendAt(kept.resendAt)
+      this.pathSignal.set([
+        "welcome",
+        kept.method,
+        ...(invited ? (["invite"] as const) : []),
+        ...(kept.step === "code" ? (["code"] as const) : []),
+      ])
     })
   }
 

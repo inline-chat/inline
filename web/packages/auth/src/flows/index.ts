@@ -28,6 +28,12 @@ export {
   type UserAgentEnvironment,
 } from "./device"
 export {
+  EMAIL_CODE_LIFETIME_MS,
+  PENDING_CODE_STORAGE_KEY,
+  PendingCodeStore,
+  type PendingCode,
+} from "./pending-code"
+export {
   PROVIDER_ATTEMPT_STORAGE_KEY,
   PROVIDER_ATTEMPT_TTL_MS,
   ProviderAttemptStore,
@@ -49,7 +55,6 @@ export {
   type ValidatedProviderReturn,
 } from "./provider"
 export {
-  EMAIL_CODE_LIFETIME_MS,
   INVITE_CODE_LENGTH,
   RESEND_COOLDOWN_MS,
   createSignInModel,

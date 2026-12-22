@@ -229,16 +229,16 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
         return flows.module.signOut({ authStore, api: flows.api, clock: flows.module.systemClock })
       }
 
+  // This tab's own storage: it survives a reload and goes with the tab.
+  const tabStorage = (() => {
+    try {
+      return sessionStorage
+    } catch {
+      return undefined
+    }
+  })()
   // The address bar, wrapped so entries from before a sign-out read as `/` (history-session.ts).
-  const history = createSessionHistory(createBrowserHistory(window), {
-    storage: (() => {
-      try {
-        return sessionStorage
-      } catch {
-        return undefined
-      }
-    })(),
-  })
+  const history = createSessionHistory(createBrowserHistory(window), { storage: tabStorage })
 
   const notificationPrompt = signal<PermissionPrompt | undefined>(undefined)
   const runtime = new AppRuntime<LazySignIn>({
@@ -253,6 +253,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
             clock: module.systemClock,
             signOut: deps.signOut,
             timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...(tabStorage ? { pendingCodes: new module.PendingCodeStore(tabStorage) } : {}),
             ...(admitAccount ? { admitAccount } : {}),
             ...(storage && globalThis.crypto?.subtle
               ? {
