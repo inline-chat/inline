@@ -159,12 +159,12 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
     entities: sent.entities,
     audience,
   }
-  const following = steps.retry("follow the thread", () => followThread(dialogs))
+  const following = followThread(dialogs, steps)
   await steps.waitAtMost(deliveryLimits.followBeforeMessage, "follow the thread", async () => {
     await following
   })
   await steps.waitAtMost(deliveryLimits.dialogsBeforeMessage, "update recipients' chat lists", async () => {
-    await Promise.all([participation, following.then((followed) => openRecipientDialogs(dialogs, followed ?? [], steps))])
+    await Promise.all([participation, following.then((followed) => openRecipientDialogs(dialogs, followed, steps))])
   })
 
   await push(
