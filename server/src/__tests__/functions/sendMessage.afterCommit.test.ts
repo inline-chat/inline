@@ -370,6 +370,56 @@ describe("a committed send", () => {
     expect(projected).toHaveBeenCalledTimes(1)
   }, 30_000)
 
+  test.each(["finding who follows", "storing the bot's follow"])(
+    "a bot gets a thread's first message only once it follows, also when %s failed on every early try",
+    async (fails) => {
+      spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+      const projected = spyOn(BotUpdateProjector, "messageCreated")
+      const { chat, other: bot, send } = await thread()
+      await db.update(users).set({ bot: true }).where(eq(users.id, bot.id))
+      const arrival = recordFollowModeOnArrival(chat, bot)
+      // As many as a step tries.
+      let failures = 3
+      const failAtFirst = () => {
+        if (failures-- > 0) throw new Error("connection lost")
+      }
+      const lookUp = threadAutoFollow.resolveThreadAutoFollowUserIds
+      const store = dialogFollow.setDialogFollowModeForUsers
+      if (fails === "finding who follows") {
+        spyOn(threadAutoFollow, "resolveThreadAutoFollowUserIds").mockImplementation(async (input) => {
+          failAtFirst()
+          return lookUp(input)
+        })
+      } else {
+        spyOn(dialogFollow, "setDialogFollowModeForUsers").mockImplementation(async (input) => {
+          if (input.userIds.includes(bot.id)) failAtFirst()
+          return store(input)
+        })
+      }
+
+      await send("find flights")
+      await applicationBackgroundWork.waitForIdle()
+
+      expect(failures).toBeLessThan(0)
+      expect(arrival.followMode).toBe("following")
+      expect(projected).toHaveBeenCalledTimes(1)
+    },
+    30_000,
+  )
+
+  test("a bot still gets a thread's first message when nobody can say who follows it", async () => {
+    spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+    spyOn(threadAutoFollow, "resolveThreadAutoFollowUserIds").mockRejectedValue(new Error("connection lost"))
+    const { other: bot, send } = await thread()
+    await db.update(users).set({ bot: true }).where(eq(users.id, bot.id))
+    const { pushed } = recordPushes()
+
+    await send("find flights")
+    await applicationBackgroundWork.waitForIdle()
+
+    expect(pushed(bot.id, "newMessage")).toHaveLength(1)
+  }, 30_000)
+
   test("a person doesn't wait for a thread's followers when telling bots apart fails once", async () => {
     spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
     spyOn(threadAutoFollow, "getBotUserIds").mockRejectedValueOnce(new Error("connection lost"))
