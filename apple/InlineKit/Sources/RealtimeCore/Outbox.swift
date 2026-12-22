@@ -173,7 +173,7 @@ struct Outbox {
     var expiry: Millis? {
       switch state {
       case .blocked: earliest(item.blocked?.until, item.ephemeral?.expiresAt)
-      case .queued: item.ephemeral?.expiresAt
+      case .queued, .retryAt: item.ephemeral?.expiresAt
       default: nil
       }
     }
@@ -207,8 +207,9 @@ struct Outbox {
     }
     if let key = item.ephemeral?.key {
       for other in order where items[other]?.item.ephemeral?.key == key {
-        if [.queued, .blocked].contains(items[other]!.state) {
-          settle(other, .cancelled)
+        switch items[other]!.state {
+        case .queued, .blocked, .retryAt: settle(other, .cancelled)
+        default: break
         }
       }
     }

@@ -996,9 +996,13 @@ struct SyncEngine {
       buckets[key]!.cursor = cursor
       buckets[key]!.buffer.remove(through: cursor.seq)
       buckets[key]!.gapSince = buckets[key]!.hasGap ? now : nil
-      buckets[key]!.failures = 0
-      buckets[key]!.retryAt = nil
-      buckets[key]!.limited = false
+      // Live data that could be stored says nothing about fetches that fail:
+      // those keep their wait.
+      if repairing || page != nil || buckets[key]!.writeRetryAt != nil {
+        buckets[key]!.failures = 0
+        buckets[key]!.retryAt = nil
+        buckets[key]!.limited = false
+      }
       buckets[key]!.writeRetryAt = nil
       if repairing {
         buckets[key]!.repair = nil
@@ -1035,6 +1039,13 @@ struct SyncEngine {
       if permanent, repairing {
         // No snapshot can be imported: stop until a hint returns.
         return retire(key)
+      }
+      if permanent, page == nil, let through {
+        // It may refer to something that is not here. A page brings what its
+        // updates refer to.
+        buckets[key]!.buffer.remove(through: through.seq)
+        buckets[key]!.target = max(buckets[key]!.target, through.seq)
+        return
       }
       if permanent, let through {
         // This content can never apply: rebuild the bucket through it from a
