@@ -99,8 +99,6 @@ export type IntentAccount = {
   watch(check: () => boolean): () => void
   serialize<T>(chain: string, task: () => Promise<T>): Promise<T>
   retrySync(): void
-  /** The server refused a participant change: fetch the chat's roster again. */
-  refreshRoster?(chatId: ChatID): void
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
   /**

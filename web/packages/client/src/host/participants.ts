@@ -11,8 +11,8 @@
  * refused ("not a participant"), which settles `rejected` although the
  * person is gone (documented in the contract).
  *
- * A refusal marks the chat's roster incomplete and fetches it again, so the
- * list converges on the server's instead of guessing a rollback.
+ * A refusal marks the chat's roster incomplete, so it is fetched again where
+ * it is listed and converges on the server's instead of guessing a rollback.
  */
 import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
@@ -56,8 +56,6 @@ export type ParticipantAccount = {
   readonly db: Db
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
-  /** The server refused a change to this chat's roster: fetch it again. */
-  refreshRoster?(chatId: ChatID): void
   /** Evaluate `check` now and after every committed batch until it returns true. */
   watch?(check: () => boolean): () => void
 }
@@ -159,9 +157,6 @@ export const runParticipantIntent = async (
       ),
     ),
   )
-  if (outcomes.some((outcome) => outcome === "rpc-error" || outcome === "invalid" || outcome === "dependency-failed")) {
-    account.refreshRoster?.(chatId)
-  }
   if (outcomes.every((outcome) => outcome === "ok")) {
     report({ tx, status: "confirmed" })
   } else if (outcomes.some((outcome) => outcome === "rpc-error")) {

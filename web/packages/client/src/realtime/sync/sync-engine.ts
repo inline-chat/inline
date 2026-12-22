@@ -23,6 +23,7 @@ import {
   upsertDialog,
   upsertMessage,
   upsertSpace,
+  upsertUser,
 } from "../transactions/mappers"
 import { provenRanges } from "../../database/history-coverage"
 import {
@@ -36,7 +37,7 @@ import {
 } from "../updates/deferred-message-updates"
 import { isRefused } from "../refused"
 import { purgeRevision, wasPurgedSince } from "../updates/account-context"
-import { purgeChat, purgeSpace, reconcileSpaceMember } from "../updates/membership"
+import { markRosterIncomplete, purgeChat, purgeSpace, reconcileSpaceMember } from "../updates/membership"
 import { applySpaceSettings } from "../updates/settings"
 import { replayProjectedDeferredUpdates } from "../updates/deferred-replay"
 import { countUnread } from "../updates/unread-count"
@@ -1163,6 +1164,7 @@ export class SyncEngine {
     const applyRepair = () => {
       this.db.batch(() => {
         const broken = this.db.residentMessageWindowFollowed(repairedId)?.hole
+        if (chatResult.getChat.user) upsertUser(this.db, chatResult.getChat.user)
         upsertChat(this.db, chatResult.getChat.chat!)
         upsertDialog(this.db, chatResult.getChat.dialog!, chatResult.getChat.chat)
         if (chatResult.getChat.anchorMessage) {
@@ -1172,6 +1174,8 @@ export class SyncEngine {
           upsertMessage(this.db, message)
         }
 
+        // The bucket skipped who came and went (InlineKit marks it too).
+        markRosterIncomplete(this.db, repairedId)
         // The bucket skipped history: nothing certified before survives.
         // The pages fetched for the repair are themselves a proof.
         this.db.resetHistoryCoverage(repairedId)

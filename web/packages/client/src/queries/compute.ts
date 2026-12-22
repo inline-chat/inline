@@ -98,6 +98,8 @@ export type QueryAccount = {
   wantMessages?(keys: readonly string[]): void
   /** A chat is on screen, stored or not: read it from the server once per session (pinned messages, title). */
   wantChat?(chatId: ChatID): void
+  /** A chat's participants or a space's members are listed: fetch them when the device does not hold them all. */
+  wantRoster?(scope: "chat" | "space", id: string): void
   /** Fetch state of a chat's participants or a space's members. */
   roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
   /** The resource of a subscription the host answers itself (media, search), by its handle. */
@@ -515,6 +517,9 @@ const chatParticipants = (collect: Collector, account: QueryAccount, chatId: Cha
     keys.push(collect.add(participantRow(participant)))
     collect.addUser(participant.userId)
   }
+  // The people come after the chat: without it there is nothing to keep them with.
+  if (!chat) account.wantChat?.(chatId)
+  account.wantRoster?.("chat", chatId)
   const fetch = account.roster?.("chat", chatId) ?? { loading: false, failed: false }
   return collect.result(keys, {
     kind: "roster",
@@ -539,6 +544,7 @@ const spaceMembers = (collect: Collector, account: QueryAccount, spaceId: string
     keys.push(collect.add(spaceMemberRow(member)))
     collect.addUser(member.userId)
   }
+  account.wantRoster?.("space", spaceId)
   const fetch = account.roster?.("space", spaceId) ?? { loading: false, failed: false }
   return collect.result(keys, {
     kind: "roster",

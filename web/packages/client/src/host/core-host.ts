@@ -779,8 +779,10 @@ export class CoreHost implements CoreEndpoint {
       context.queries.setReady(sub, true, { since: account.feed.cursor })
       return
     }
-    if (account && query.kind === "chatParticipants") account.ensureRoster("chat", query.chatId)
-    if (account && query.kind === "spaceMembers") account.ensureRoster("space", query.spaceId)
+    // Opening it tries again what could not be had before.
+    if (account && query.kind === "chat") account.retryChat(query.chatId)
+    if (account && query.kind === "chatParticipants") account.retryRoster("chat", query.chatId)
+    if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
     if (account && query.kind === "userSettings") account.ensureSettings()
     if (account && handledQuery(query)) {
       const handle = this.nextHandle++

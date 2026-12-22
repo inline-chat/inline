@@ -7,7 +7,7 @@ import {
   DbObjectKind,
   type UserGroupID,
 } from "../../database/models"
-import { putUserGroup, saveParticipant, saveParticipantGroup } from "../updates/membership"
+import { markRosterIncomplete, putUserGroup, saveParticipant, saveParticipantGroup } from "../updates/membership"
 import { upsertUser } from "./mappers"
 import { Mutation, type Transaction } from "./transaction"
 
@@ -34,7 +34,8 @@ const grantRef = (db: Db, context: AddChatParticipantContext) =>
  * registry: the core host keeps it durable itself (`host/participants.ts`).
  *
  * Optimistic: the grant row, when the chat and the person (or group) are on
- * the device; a refusal removes it again unless it was there before.
+ * the device; a refusal removes it again unless it was there before, and has
+ * the list fetched again where it is shown.
  */
 export class AddChatParticipantTransaction implements Transaction<AddChatParticipantContext> {
   readonly method = Method.ADD_CHAT_PARTICIPANT
@@ -97,6 +98,7 @@ export class AddChatParticipantTransaction implements Transaction<AddChatPartici
   }
 
   failed(_error: unknown, db: Db) {
+    markRosterIncomplete(db, this.context.chatId)
     if (this.context.existed) return
     const ref = grantRef(db, this.context)
     if (db.get(ref)) db.delete(ref)

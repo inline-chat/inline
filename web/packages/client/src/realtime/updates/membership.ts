@@ -162,7 +162,8 @@ export const applySpaceRoster = (
   })
 }
 
-const markRosterIncomplete = (db: Db, chatId: ChatID) => {
+/** The device's list of a chat's people is not the server's: where it is listed it is fetched again. */
+export const markRosterIncomplete = (db: Db, chatId: ChatID) => {
   const chat = db.get(db.ref(DbObjectKind.Chat, chatId))
   if (chat && chat.participantRosterComplete !== false) {
     db.replace({ ...chat, participantRosterComplete: false })
