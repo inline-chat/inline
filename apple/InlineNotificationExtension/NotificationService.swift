@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import InlineIntents
 import InlineNotificationFence
+import InlineSharedSnapshot
 import OSLog
 import UIKit
 import UserNotifications
@@ -124,8 +125,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     @MainActor func enrichAvatar() async {
       guard !Task.isCancelled, delivery.isPending, isAccountCurrent() else { return }
       let avatarSource: InlineMessageIntentDonation.UserAvatar.Source
-      if let avatarURL = sender.profilePhotoUrl {
-        let data = await Self.loadAvatarImageData(from: avatarURL)
+      if showsThread(content) {
+        // The thread's own icon is shown, so there is no photo to wait for.
+        avatarSource = sender.fallbackAvatarSource
+      } else if let avatarURL = sender.profilePhotoUrl {
+        let data = await Self.avatarImageData(for: sender, from: avatarURL)
         avatarSource = data.map { .imageData($0) } ?? .configuredPhotoUnavailable
       } else {
         avatarSource = sender.fallbackAvatarSource
@@ -202,12 +206,32 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 // MARK: - Private helpers
 
 private extension NotificationService {
+  /// Whether the notification shows a thread rather than the person who wrote.
+  func showsThread(_ content: UNNotificationContent) -> Bool {
+    boolValue(content.userInfo["isThread"]) && (content.title.nonEmpty ?? content.subtitle.nonEmpty) != nil
+  }
+
+  /// The sender's photo: the app's own copy when it is the one the push names, else a download,
+  /// else whatever copy there is, which beats a blank avatar on a bad connection.
   @concurrent
-  static func loadAvatarImageData(from url: URL) async -> Data? {
+  static func avatarImageData(for sender: SenderPayload, from url: URL) async -> Data? {
+    let exported = SharedSnapshotStore.appGroupFileURL(relativePath: SharedSnapshotStore.avatarDirectoryName())
+      .flatMap { InlineNotificationAvatar.exported(userID: sender.id, photoURL: url, in: $0) }
+    if let exported, exported.isCurrent, let data = avatarImageData(CGImageSourceCreateWithURL(exported.url as CFURL, nil)) {
+      return data
+    }
     guard !Task.isCancelled else { return nil }
-    guard let data = await InlineNotificationAvatar.data(from: url), !Task.isCancelled,
-          data.count <= InlineNotificationAvatar.maximumBytes,
-          let source = CGImageSourceCreateWithData(data as CFData, nil),
+    if let data = await InlineNotificationAvatar.data(from: url), data.count <= InlineNotificationAvatar.maximumBytes,
+       let image = avatarImageData(CGImageSourceCreateWithData(data as CFData, nil))
+    {
+      return image
+    }
+    guard !Task.isCancelled else { return nil }
+    return exported.flatMap { avatarImageData(CGImageSourceCreateWithURL($0.url as CFURL, nil)) }
+  }
+
+  static func avatarImageData(_ source: CGImageSource?) -> Data? {
+    guard !Task.isCancelled, let source,
           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
