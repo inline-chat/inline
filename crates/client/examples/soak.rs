@@ -208,7 +208,11 @@ impl App {
 
     /// Ends the process without a word, and starts it again.
     async fn kill(&self) {
-        drop(self.running.lock().unwrap().take());
+        // Writers keep what is left of it until the next one runs.
+        let runtime = (self.running.lock().unwrap().as_mut()).and_then(|app| app.runtime.take());
+        if let Some(runtime) = runtime {
+            runtime.shutdown_background();
+        }
         let client = self.start();
         let _ = client.resume_session().await;
     }
