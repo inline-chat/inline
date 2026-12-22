@@ -14,7 +14,7 @@ struct HistorySnapshotCarrierTests {
     let storage = HistoryCarrierStorage()
     let realtime = RealtimeV2(
       transport: transport, auth: auth.handle,
-      applyUpdates: HistoryCarrierApplyUpdates(), syncStorage: storage
+      applyUpdates: HistoryCarrierApplyUpdates(storage: storage), syncStorage: storage
     )
     let id = UUID()
     let clock = ContinuousClock()
@@ -43,7 +43,7 @@ struct HistorySnapshotCarrierTests {
     let storage = HistoryCarrierStorage()
     let realtime = RealtimeV2(
       transport: transport, auth: auth.handle,
-      applyUpdates: HistoryCarrierApplyUpdates(), syncStorage: storage
+      applyUpdates: HistoryCarrierApplyUpdates(storage: storage), syncStorage: storage
     )
     let id = UUID()
     let query = historyQuery(realtime, id: id)
@@ -74,7 +74,7 @@ struct HistorySnapshotCarrierTests {
     let storage = HistoryCarrierStorage()
     let realtime = RealtimeV2(
       transport: transport, auth: auth.handle,
-      applyUpdates: HistoryCarrierApplyUpdates(), syncStorage: storage
+      applyUpdates: HistoryCarrierApplyUpdates(storage: storage), syncStorage: storage
     )
     let id = UUID()
     let query = historyQuery(realtime, id: id)
@@ -303,11 +303,26 @@ private actor HistoryCarrierTransport: Transport {
 }
 
 private actor HistoryCarrierApplyUpdates: ApplyUpdates {
+  let storage: HistoryCarrierStorage
+
+  init(storage: HistoryCarrierStorage) {
+    self.storage = storage
+  }
+
   func apply(
     updates: [InlineProtocol.Update], source: UpdateApplySource,
     sidecars: InlineProtocol.UpdateSidecars?
   ) async -> UpdateApplyResult {
     .success(count: updates.count)
+  }
+
+  func apply(
+    updates: [InlineProtocol.Update], source: UpdateApplySource,
+    sidecars: InlineProtocol.UpdateSidecars?, bucketCommit: UpdateBucketCommit?,
+    mutationToken: AuthAccountMutationToken?
+  ) async -> UpdateApplyResult {
+    if let bucketCommit { _ = await storage.advanceBucketState(for: bucketCommit.key, state: bucketCommit.state) }
+    return .success(count: updates.count)
   }
 }
 
@@ -327,6 +342,10 @@ private actor HistoryCarrierStorage: SyncStorage {
 
   func getBucketState(for key: BucketKey) async -> BucketState {
     buckets[key] ?? BucketState(date: 0, seq: 0)
+  }
+
+  func getBucketStates() async -> [BucketKey: BucketState] {
+    buckets
   }
 
   func setBucketState(for key: BucketKey, state: BucketState) async -> Bool {

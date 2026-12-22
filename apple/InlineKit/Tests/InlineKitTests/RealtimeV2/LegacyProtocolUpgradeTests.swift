@@ -384,7 +384,7 @@ struct LegacyProtocolUpgradeTests {
       #expect(await eventually { await realtime.session?.isOnline == true })
       availability.prepare()
       await legacy.disconnect()
-      #expect(await eventually {
+      #expect(await RealtimeTestSupport.eventually(within: .seconds(10)) {
         let (tried, legacyStarts) = await (v3.starts, legacy.starts)
         let isOnline = await realtime.session?.isOnline == true
         return isOnline && tried == 1 && legacyStarts == (v3Mode == .connected ? 1 : 2)

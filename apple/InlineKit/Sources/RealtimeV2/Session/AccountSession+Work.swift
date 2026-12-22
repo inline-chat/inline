@@ -335,6 +335,7 @@ extension AccountSession {
     do {
       if let bucket = transaction.historyReadBucket {
         try await admitHistory(result, from: bucket, keys: transaction.historyReadExecutionKeys)
+        if let verdict = work[item]?.verdict { throw verdict }
       }
       try await transaction.apply(result)
       SendTelemetry.record(record, .sent)
@@ -437,7 +438,7 @@ extension AccountSession {
   // MARK: - Cancelling
 
   /// The caller of this work stopped waiting. Unsent work is cancelled; sent
-  /// work goes on by itself.
+  /// work goes on by itself, but nobody needs the page of history it reads.
   private func cancel(_ id: TransactionId) {
     if let index = submissions.firstIndex(where: { $0.id == id }), let placed = submissions[index].placed {
       submissions.remove(at: index)
@@ -446,6 +447,7 @@ extension AccountSession {
     guard let item = items[id] else { return }
     let caller = work[item]?.caller
     work[item]?.caller = nil
+    if work[item]?.record.transaction.historyReadBucket != nil { work[item]!.verdict = CancellationError() }
     withCore { _ = $0.cancelItem(item, now: $1) }
     caller?.resume(throwing: CancellationError())
   }

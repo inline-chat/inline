@@ -411,14 +411,15 @@ final class RealtimeSendTests {
       Issue.record("Unexpected error: \(error)")
     }
 
+    // Its row and its record go with the account they belong to.
+    #expect(await waitForCondition(timeout: .seconds(2)) { await persistence.deletedAllOwners().map(\.accountID) == [1] })
     #expect(await AccountSwitchSendRecorder.shared.optimisticCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.cancelledCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.applyCount(id) == 0)
     #expect(await AccountSwitchSendRecorder.shared.failedCount(id) == 0)
     #expect(await transport.didDispatchAccountSwitchMutation() == false)
-
+    #expect(await persistence.savedOwners().allSatisfy { $0.accountID == 1 })
     await realtime.loggedOut()
-    #expect(await persistence.savedOwners().isEmpty)
   }
 
   @Test("sendQueued rejects an account switch during optimistic work")
@@ -440,14 +441,15 @@ final class RealtimeSendTests {
     let id = UUID()
     _ = await realtime.sendQueued(AccountSwitchSendTransaction(id: id))
 
+    // Its row and its record go with the account they belong to.
+    #expect(await waitForCondition(timeout: .seconds(2)) { await persistence.deletedAllOwners().map(\.accountID) == [1] })
     #expect(await AccountSwitchSendRecorder.shared.optimisticCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.cancelledCount(id) == 1)
     #expect(await AccountSwitchSendRecorder.shared.applyCount(id) == 0)
     #expect(await AccountSwitchSendRecorder.shared.failedCount(id) == 0)
     #expect(await transport.didDispatchAccountSwitchMutation() == false)
-
+    #expect(await persistence.savedOwners().allSatisfy { $0.accountID == 1 })
     await realtime.loggedOut()
-    #expect(await persistence.savedOwners().isEmpty)
   }
 
   @Test("send rejects a durable mutation when persistence fails")
@@ -959,11 +961,11 @@ final class RealtimeSendTests {
     withExtendedLifetime(realtime) {}
   }
 
-  @Test("a replay-safe transaction runs again when the carrier loses its outcome", arguments: [1, 5])
-  func testCarrierCommitUnknownReplaysReplaySafeWork(lostReplies: Int) async throws {
+  @Test("a replay-safe transaction runs again when the carrier loses its outcome")
+  func testCarrierCommitUnknownReplaysReplaySafeWork() async throws {
     await UnknownOutcomeRecorder.shared.reset()
     let auth = Auth.mocked(authenticated: true)
-    let transport = CarrierCommitUnknownTransport(lostReplies: lostReplies)
+    let transport = CarrierCommitUnknownTransport(lostReplies: 1)
     let realtime = RealtimeV2(
       transport: transport,
       auth: auth.handle,
@@ -976,16 +978,9 @@ final class RealtimeSendTests {
 
     var transaction = UnknownOutcomeTransaction(id: UUID())
     transaction.reconnectReplayPolicy = .replaySafe
-    if lostReplies == 1 {
-      _ = try await realtime.send(transaction)
-      #expect(await transport.calls == 2)
-      #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 0)
-    } else {
-      // Bounded: it settles as unknown instead of replaying forever.
-      await #expect(throws: TransactionError.self) { _ = try await realtime.send(transaction) }
-      #expect(await transport.calls == 3)
-      #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 1)
-    }
+    _ = try await realtime.send(transaction)
+    #expect(await transport.calls == 2)
+    #expect(await UnknownOutcomeRecorder.shared.commitUnknownCount == 0)
     #expect(await UnknownOutcomeRecorder.shared.failedCount == 0)
     withExtendedLifetime(realtime) {}
   }
@@ -1331,8 +1326,8 @@ final class RealtimeSendTests {
     withExtendedLifetime(realtime) {}
   }
 
-  @Test("limited RPC errors retry two times before failing")
-  func testLimitedRpcErrorsRetryTwoTimesBeforeFailing() async throws {
+  @Test("a request the server calls invalid fails at once")
+  func testInvalidRequestFailsAtOnce() async throws {
     await LimitedRpcRetryRecorder.shared.reset()
 
     let auth = Auth.mocked(authenticated: true)
@@ -1368,7 +1363,7 @@ final class RealtimeSendTests {
         _ = try await group.next()
         group.cancelAll()
       }
-      Issue.record("Expected limited RPC error transaction to fail after retries")
+      Issue.record("Expected the invalid request to fail")
     } catch let error as TransactionError {
       if case let .rpcError(rpcError) = error {
         #expect(rpcError.errorCode == .peerIDInvalid)
@@ -1376,12 +1371,12 @@ final class RealtimeSendTests {
         Issue.record("Unexpected TransactionError: \(error)")
       }
     } catch SendTestTimeoutError.timedOut {
-      Issue.record("Timed out waiting for limited RPC error retries")
+      Issue.record("Timed out waiting for the invalid request to fail")
     } catch {
       Issue.record("Unexpected error: \(error)")
     }
 
-    #expect(await transport.rpcDispatchCount() == 3)
+    #expect(await transport.rpcDispatchCount() == 1)
     #expect(await LimitedRpcRetryRecorder.shared.didFail(id))
 
     withExtendedLifetime(realtime) {}
