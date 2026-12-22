@@ -3,17 +3,19 @@
  * showing one photo at fit size (or a video with the browser's controls),
  * with Previous and Next for the media of the loaded window, the position,
  * and Close. A photo the chat already shows is drawn from that image until
- * its large size arrives. Left and Right step (mirrored in right to left; on
- * a focused video they seek), and a video the browser cannot play says so and
- * offers its file.
+ * its large size arrives, and can be zoomed (`viewer-zoom.ts`). Left and Right
+ * step (mirrored in right to left; on a focused video they seek, on a photo
+ * that is zoomed in they move it), and a video the browser cannot play says
+ * so and offers its file.
  * Escape and a click beside the media close, focus returns to what opened it (the kit's
- * `DialogController`). No zoom yet. Part of the viewer's chunk.
+ * `DialogController`). Part of the viewer's chunk.
  */
 
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { ChevronIcon, CloseIcon, IconButton, Progress, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
+import { motion } from "@inline/ui/tokens/motion.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
@@ -22,6 +24,7 @@ import { RevealController } from "../content/reveal"
 import { shownPhotoUrl } from "../content/shown-photos"
 import type { MediaSource } from "../content/sources"
 import { type MediaViewerModel, VideoPlayback, type ViewerItem } from "./media-viewer"
+import type { ViewerZoom } from "./viewer-zoom"
 
 const directionOf = (element: Element): "ltr" | "rtl" =>
   element.closest("[dir]")?.getAttribute("dir") === "rtl" ||
@@ -35,7 +38,8 @@ const onStage = (event: Event) => event.target instanceof Element && event.targe
 
 export function MediaViewer(props: { model: MediaViewerModel }) {
   const onKeyDown = (event: KeyboardEvent & { currentTarget: HTMLDialogElement }) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    // Shift types "+" on many keyboards.
+    if (event.altKey || event.ctrlKey || event.metaKey || (event.shiftKey && event.key !== "+")) return
     // A focused video's own keys: the arrows seek.
     if (event.target instanceof Element && event.target.localName === "video") return
     if (props.model.key(event.key, directionOf(event.currentTarget))) event.preventDefault()
@@ -103,12 +107,12 @@ function Current(props: { model: MediaViewerModel }) {
   // Keyed by the item, so stepping to another one starts its view afresh (a video from the start).
   return (
     <Show when={item() && source() ? item()!.key : undefined} keyed fallback={<div {...stylex.attrs(styles.media)} />}>
-      {(_key) => <MediaView source={source()!} item={item()!} />}
+      {(_key) => <MediaView source={source()!} item={item()!} zoom={props.model.zoom} />}
     </Show>
   )
 }
 
-function MediaView(props: { source: MediaSource; item: ViewerItem }) {
+function MediaView(props: { source: MediaSource; item: ViewerItem; zoom: ViewerZoom }) {
   const label = () => (props.item.kind === "video" ? "Video" : "Photo")
   const url = createMemo(() => {
     const state = props.source.state.get()
@@ -125,6 +129,9 @@ function MediaView(props: { source: MediaSource; item: ViewerItem }) {
     return untrack(() => new RevealController({ url: props.item.kind === "photo" ? next : undefined }))
   })
   const failed = () => props.source.state.get().status === "failed" || reveal().status.get() === "failed"
+  const isPhoto = () => props.item.kind === "photo"
+  const view = () => props.zoom.view.get()
+  const zoomed = () => isPhoto() && view().scale > 1
   const playback = createModel(() => new VideoPlayback())
   const retry = () => {
     props.source.retry()
@@ -144,8 +151,16 @@ function MediaView(props: { source: MediaSource; item: ViewerItem }) {
         }
       >
         <div
+          ref={attach<HTMLDivElement>(untrack(isPhoto) ? props.zoom.part : null)}
           data-viewer-content=""
-          {...sx(styles.box, props.item.width > 0 && props.item.height > 0 && dynamic.box(props.item.width, props.item.height))}
+          {...sx(
+            styles.box,
+            props.item.width > 0 && props.item.height > 0 && dynamic.box(props.item.width, props.item.height),
+            isPhoto() && styles.zoomable,
+            isPhoto() && view().glides && styles.glides,
+            zoomed() && styles.zoomed,
+            zoomed() && dynamic.zoom(view().x, view().y, view().scale),
+          )}
         >
           <Show when={placeholder !== undefined && reveal().status.get() !== "loaded"}>
             <img src={placeholder} alt="" aria-hidden="true" decoding="sync" {...stylex.attrs(styles.layer)} />
@@ -269,9 +284,15 @@ const styles = stylex.create({
     minInlineSize: 0,
     blockSize: "100%",
     containerType: "size",
+    // A photo that is zoomed in stays between the bar and the buttons.
+    overflow: "hidden",
   },
   // Sized from the item (`dynamic.box`), so nothing moves when the media arrives.
   box: { position: "relative", flexShrink: 0, inlineSize: "100%", blockSize: "100%" },
+  // Its own pinch and pan, not the page's.
+  zoomable: { cursor: "zoom-in", touchAction: "none" },
+  zoomed: { cursor: { default: "grab", ":active": "grabbing" } },
+  glides: { transitionProperty: "transform", transitionDuration: motion.durationNormal, transitionTimingFunction: motion.easeOut },
   layer: { position: "absolute", inset: 0, inlineSize: "100%", blockSize: "100%", objectFit: "contain" },
   waiting: { opacity: 0 },
   progress: { position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" },
@@ -310,4 +331,5 @@ const dynamic = stylex.create({
     blockSize: "auto",
     aspectRatio: `${width} / ${height}`,
   }),
+  zoom: (x: number, y: number, scale: number) => ({ transform: `translate(${x}px, ${y}px) scale(${scale})` }),
 })

@@ -8,8 +8,8 @@
  * What it shows comes from the media layer: the photo at its largest stored
  * size, asked with priority `opened` (`sources.open`) and held while shown
  * (`sources.hold`), so it is not dropped for being off the timeline. The
- * photos on either side are held too, so a step shows them at once. No zoom
- * yet; a video plays with the browser's controls.
+ * photos on either side are held too, so a step shows them at once. A photo
+ * can be zoomed (`viewer-zoom.ts`); a video plays with the browser's controls.
  */
 
 import type { MessageRow, MessageRowId, PhotoInfo, VideoInfo } from "@inline/core-protocol"
@@ -17,6 +17,7 @@ import { computed, effect, signal, type Dispose, type ReadSignal } from "@inline
 import { DialogController } from "@inline/ui"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
+import { ViewerZoom } from "./viewer-zoom"
 
 export type ViewerItem = {
   readonly key: string
@@ -156,6 +157,8 @@ export class MediaViewerModel {
   readonly canNext: ReadSignal<boolean>
   /** "3 of 12", or undefined for one item. */
   readonly position: ReadSignal<string | undefined>
+  /** Zoom of the photo shown; each one starts as a whole. */
+  readonly zoom = new ViewerZoom(() => this.current.peek()?.width ?? 0)
   readonly dialog: Pick<DialogController, "open" | "close" | "isOpen"> & Partial<Pick<DialogController, "content" | "surface">>
   readonly #index: ReturnType<typeof signal<number>>
   readonly #stop: Dispose
@@ -218,15 +221,21 @@ export class MediaViewerModel {
   }
 
   previous(): void {
-    if (this.canPrevious.peek()) this.#index.set(this.#index.peek() - 1)
+    if (this.canPrevious.peek()) this.#show(this.#index.peek() - 1)
   }
 
   next(): void {
-    if (this.canNext.peek()) this.#index.set(this.#index.peek() + 1)
+    if (this.canNext.peek()) this.#show(this.#index.peek() + 1)
   }
 
-  /** Left and right step (mirrored in right to left); returns whether the key was taken. */
+  #show(index: number): void {
+    this.zoom.reset()
+    this.#index.set(index)
+  }
+
+  /** Left and right step (mirrored in right to left), or move a photo that is zoomed in; returns whether the key was taken. */
   key(key: string, dir: "ltr" | "rtl" = "ltr"): boolean {
+    if (this.zoom.key(key)) return true
     const forward = dir === "rtl" ? "ArrowLeft" : "ArrowRight"
     const back = dir === "rtl" ? "ArrowRight" : "ArrowLeft"
     if (key === forward) {
