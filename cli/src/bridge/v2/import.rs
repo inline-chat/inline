@@ -447,6 +447,7 @@ pub(crate) async fn pass(
     if !first && updated_at.is_some() && updated_at == seen_at {
         return Ok(Some(Pass { created: 0 }));
     }
+    let read_at = now_seconds();
     let turns = agent
         .harness
         .history(&session, folder)
@@ -488,7 +489,7 @@ pub(crate) async fn pass(
     }
     agent
         .ledger
-        .imported(chat_id, updated_at)
+        .imported(chat_id, updated_at.map(|at| seen(at, read_at)))
         .map_err(|error| error.to_string())?;
     if synced.created > 0 {
         log::info!(
@@ -500,6 +501,13 @@ pub(crate) async fn pass(
     Ok(Some(Pass {
         created: synced.created,
     }))
+}
+
+/// How far a history read at `read_at` saw a session that last changed at
+/// `updated_at`. Both are whole seconds: a session that changed in the second
+/// of the read may have changed again after it, so the next pass reads it too.
+fn seen(updated_at: i64, read_at: i64) -> i64 {
+    updated_at.min(read_at - 1)
 }
 
 /// The lock that keeps one pass at a time on a thread.
@@ -913,6 +921,13 @@ mod tests {
             .map(|turn| turn.id)
             .collect();
         assert_eq!(kept, ["new", "running"]);
+    }
+
+    #[test]
+    fn a_session_read_while_it_changes_is_read_again() {
+        assert_eq!(seen(100, 105), 100, "long done: seen");
+        assert_ne!(seen(100, 100), 100, "it may have gone on in that second");
+        assert_ne!(seen(101, 100), 101, "it went on right after");
     }
 
     #[test]
