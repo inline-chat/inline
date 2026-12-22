@@ -99,7 +99,8 @@ public struct GetMessagesTransaction: Transaction2 {
           response.messages.allSatisfy({ requested.contains($0.id) })
     else { throw HistoryPageAdmissionError.malformedPage }
     try HistoryPageReducer.validateMessages(response.messages, chatId: chatID, peer: context.peer, descending: false)
-    _ = try HistoryPageReducer.save(response.messages, db: db)
+    // The newest one may come back after a delete that failed.
+    try Chat.updateLastMsgIds(db, messages: HistoryPageReducer.save(response.messages, db: db))
     try HistoryPageReducer.reconcileExactAbsences(
       requested: requested, returned: Set(response.messages.map(\.id)), chatId: chatID, token: token, db: db
     )

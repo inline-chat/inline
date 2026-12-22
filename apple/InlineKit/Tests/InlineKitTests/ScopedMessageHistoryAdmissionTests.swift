@@ -299,6 +299,51 @@ struct ScopedMessageHistoryAdmissionTests {
     }
   }
 
+  @Test("a page read before a reaction was taken back does not bring it back")
+  func removedReactionStaysAway() throws {
+    let queue = try makeDatabase()
+    try queue.write { db in
+      var reacted = message(20)
+      reacted.reactions.reactions = [.with {
+        $0.emoji = "👍"; $0.userID = 1; $0.messageID = 20; $0.chatID = 7; $0.date = 1
+      }]
+      _ = try Message.save(db, protocolMessage: reacted, materializeMissingReferences: true)
+      #expect(try Reaction.fetchCount(db) == 1)
+      var recheck = GetMessagesTransaction(peer: .thread(id: 7), messageIds: [20])
+      recheck.context.admissionToken = try HistoryPageAdmissionToken.capture(db, chatId: 7)
+      try DeleteReactionTransaction(emoji: "👍", messageId: 20, peerId: .thread(id: 7), chatId: 7)
+        .applyOptimisticRemoval(in: db, userId: 1)
+      let answer = InlineProtocol.GetMessagesResult.with {
+        $0.messages = [reacted]
+        $0.seq = 0
+      }
+      #expect(throws: HistoryPageAdmissionError.self) {
+        try GetMessagesTransaction.apply(answer, context: recheck.context, db: db)
+      }
+      #expect(try Reaction.fetchCount(db) == 0)
+    }
+  }
+
+  @Test("a message that comes back is the chat's last one again")
+  func returnedMessageIsLast() throws {
+    let queue = try makeDatabase()
+    try queue.write { db in
+      for id: Int64 in [20, 21] {
+        _ = try Message.save(db, protocolMessage: message(id), materializeMissingReferences: true)
+      }
+      try Chat.updateLastMsgId(db, chatId: 7, lastMsgId: 20, date: Date(timeIntervalSince1970: 1))
+      try Message.filter(Column("messageId") == 21).deleteAll(db)
+      var recheck = GetMessagesTransaction(peer: .thread(id: 7), messageIds: [21])
+      recheck.context.admissionToken = try HistoryPageAdmissionToken.capture(db, chatId: 7)
+      let answer = InlineProtocol.GetMessagesResult.with {
+        $0.messages = [message(21)]
+        $0.seq = 0
+      }
+      try GetMessagesTransaction.apply(answer, context: recheck.context, db: db)
+      #expect(try Chat.fetchOne(db, id: 7)?.lastMsgId == 21)
+    }
+  }
+
   @Test("uncached deletes fence previously dispatched pages")
   func uncachedDeletionFence() throws {
     let queue = try makeDatabase()

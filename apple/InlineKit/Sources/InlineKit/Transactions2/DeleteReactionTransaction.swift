@@ -60,19 +60,23 @@ public struct DeleteReactionTransaction: Transaction2 {
     log.debug("Optimistic delete reaction \(messageId) \(peerId) \(chatId)")
     do {
       let currentUserId = Auth.shared.getCurrentUserId()
-      try await AppDatabase.shared.dbWriter.write { db in
-        _ = try Reaction
-          .filter(Column("messageId") == messageId)
-          .filter(Column("chatId") == chatId)
-          .filter(Column("emoji") == emoji)
-          .filter(Column("userId") == currentUserId)
-          .deleteAll(db)
-      }
+      try await AppDatabase.shared.dbWriter.write { db in try applyOptimisticRemoval(in: db, userId: currentUserId) }
 
       publishMessageUpdate()
     } catch {
       log.error("Failed to delete reaction \(error)")
     }
+  }
+
+  func applyOptimisticRemoval(in db: Database, userId: Int64?) throws {
+    _ = try Reaction
+      .filter(Column("messageId") == messageId)
+      .filter(Column("chatId") == chatId)
+      .filter(Column("emoji") == emoji)
+      .filter(Column("userId") == userId)
+      .deleteAll(db)
+    // A page read before this still has it.
+    try HistoryPageAdmissionToken.advanceRevision(db, chatId: chatId)
   }
 
   /// Reading the message puts the reaction back if the server still has it.
