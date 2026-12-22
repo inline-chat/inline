@@ -64,6 +64,10 @@ optional_env:
     description: "Allow any sender to trigger the bot"
     prompt: "Allow all users? (true/false)"
     password: false
+  - name: INLINE_ALLOW_BOTS
+    description: "Let other bots reach this one: none, mentions, or all"
+    prompt: "Allow other bots? (none/mentions/all)"
+    password: false
   - name: INLINE_DM_POLICY
     description: "DM policy: open, allowlist, or disabled"
     prompt: "Inline DM policy"

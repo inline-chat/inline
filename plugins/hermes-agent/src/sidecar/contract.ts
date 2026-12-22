@@ -80,19 +80,20 @@ export function normalizeError(
     }
   }
   const message = redact(error)
+  const sdk = sdkError(error)
   // The SDK reports a dispatched mutation whose result was lost by code, not text.
   // Its message can still say "timeout" or "closed", which must not read as retry-safe.
-  if (errorCode(error) === "commit-outcome-unknown") {
+  if (sdk?.code === "commit-outcome-unknown") {
     return { status: 504, errorKind: "unknown", message, outcomeUnknown: true }
   }
   // A request the server refused as malformed carries its reason, such as a widget rule.
-  if (isBadRequestCode(error)) {
+  if (isBadRequest(sdk)) {
     return { status: 400, errorKind: "bad_format", message }
   }
   const lower = message.toLowerCase()
-  if (isRateLimitCode(error) || (lower.includes("rate") && lower.includes("limit"))) {
+  if (isRateLimit(sdk) || (lower.includes("rate") && lower.includes("limit"))) {
     // Hermes waits the server's FLOOD_WAIT-style hint instead of its own backoff.
-    const retryAfterSeconds = (error as { retryAfterSeconds?: unknown } | null)?.retryAfterSeconds
+    const retryAfterSeconds = sdk?.retryAfterSeconds
     return typeof retryAfterSeconds === "number" && retryAfterSeconds > 0
       ? { status: 429, errorKind: "rate_limited", message, retryAfterSeconds }
       : { status: 429, errorKind: "rate_limited", message }
@@ -109,22 +110,24 @@ export function normalizeError(
   return { status: 500, errorKind: "unknown", message }
 }
 
-function errorCode(error: unknown): unknown {
-  return typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined
+type CodedError = { code: unknown; rpcCode?: unknown; retryAfterSeconds?: unknown }
+
+/** The error that says what went wrong. sendMessage wraps it in a plain Error, as its `cause`. */
+export function sdkError(error: unknown): CodedError | undefined {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    if ("code" in current) return current as unknown as CodedError
+  }
+  return undefined
 }
 
 // RpcError_Code.BAD_REQUEST (1) or the HTTP-style 400 the server sends alongside it.
-function isBadRequestCode(error: unknown): boolean {
-  if (errorCode(error) !== "rpc-error") return false
-  const rpcCode = (error as { rpcCode?: unknown }).rpcCode
-  return rpcCode === 1 || rpcCode === 400
+function isBadRequest(error: CodedError | undefined): boolean {
+  return error?.code === "rpc-error" && (error.rpcCode === 1 || error.rpcCode === 400)
 }
 
 // Same check as the SDK's own recovery: RpcError_Code.RATE_LIMIT (3) or HTTP-style 429.
-function isRateLimitCode(error: unknown): boolean {
-  if (errorCode(error) !== "rpc-error") return false
-  const rpcCode = (error as { rpcCode?: unknown }).rpcCode
-  return rpcCode === 3 || rpcCode === 429
+function isRateLimit(error: CodedError | undefined): boolean {
+  return error?.code === "rpc-error" && (error.rpcCode === 3 || error.rpcCode === 429)
 }
 
 function statusForErrorKind(errorKind: ErrorKind): number {

@@ -6,6 +6,7 @@ production Inline realtime SDK is TypeScript.
 """
 from __future__ import annotations
 
+import array
 import asyncio
 import base64
 import concurrent.futures
@@ -18,6 +19,7 @@ import json
 import logging
 import math
 import mimetypes
+import operator
 import os
 import queue
 import re
@@ -28,6 +30,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -52,10 +55,12 @@ from gateway.platforms.base import (
     MessageType,
     SendResult,
     cache_audio_from_url,
+    cache_document_from_bytes_async,
     cache_image_from_url,
+    cache_media_bytes_async,
     safe_url_for_log,
 )
-from gateway.platforms.helpers import strip_markdown
+from gateway.platforms.helpers import MessageDeduplicator, strip_markdown
 
 from .message_actions import (
     build_inline_agent_action_input,
@@ -77,12 +82,17 @@ _ACTION_EDIT_RETRY_DELAY_SECONDS = 0.5
 _DEFAULT_SIDECAR_BIND = "127.0.0.1"
 _MAX_MESSAGE_LENGTH = 4000
 _APPROVAL_CHOICES = frozenset({"once", "session", "always", "deny"})
+_CLARIFY_MAX_BUTTONS = 10
 _MODEL_PAGE_SIZE = 8
 _CHOICE_PICKER_MAX_CHOICES = 16
 _CHOICE_PICKER_TTL_SECONDS = 2 * 60
 _UPDATE_PROMPT_TTL_SECONDS = 5 * 60
 _DEDUP_MAX_SIZE = 5000
 _DEDUP_WINDOW_SECONDS = 48 * 3600
+# How long an album's first item waits for the others, and how many message ids after it can hold
+# them (Inline allows 10 items; other messages may land between items sent one by one).
+_ALBUM_SETTLE_SECONDS = 1.0
+_ALBUM_ID_SPAN = 20
 _CHAT_INFO_CACHE_SECONDS = 10 * 60
 _CHAT_INFO_CACHE_MAX_SIZE = 512
 _CHAT_ACCESS_LOOKUP_TIMEOUT_SECONDS = 2.0
@@ -124,12 +134,16 @@ _JOIN_MENTION_LOOKBACK_SECONDS = 60
 _JOIN_HISTORY_PAGE_LIMIT = 100
 _CONTEXT_MESSAGE_TEXT_LIMIT = 360
 _OBSERVED_CONTEXT_CACHE_MAX_SIZE = 512
-_STATE_DIR = Path.home() / ".hermes" / "inline"
-_MEDIA_CACHE_DIR = _STATE_DIR / "media-cache"
 _SIDECAR_DIR = Path(__file__).parent / "sidecar"
 _SIDECAR_ENTRY = _SIDECAR_DIR / "index.mjs"
 _DEFAULT_MEDIA_MAX_MB = 25
 _DEFAULT_UPLOAD_MAX_MB = 300
+# What Inline accepts as a voice message; anything else goes out as a file.
+_VOICE_MIME_TYPES = {".ogg": "audio/ogg", ".oga": "audio/ogg", ".m4a": "audio/mp4"}
+_VOICE_MAX_BYTES = 20_000_000
+_VOICE_SAMPLE_RATE = 8_000
+_VOICE_WINDOW_SAMPLES = _VOICE_SAMPLE_RATE * 40 // 1_000
+_VOICE_WAVEFORM_BYTES = 96
 _MAX_INLINE_ID = 9_223_372_036_854_775_807
 _MIN_NODE_MAJOR = 20
 _DEFAULT_CONNECT_TIMEOUT_MS = 20_000
@@ -239,6 +253,10 @@ _INLINE_DISPLAY_DEFAULTS = {
 }
 
 
+class InlineMediaTooLarge(ValueError):
+    """An attachment over the configured download limit."""
+
+
 class InlineInboundDeferred(RuntimeError):
     """Pre-effect dependency unavailable; keep the SDK delivery unacknowledged."""
 
@@ -298,6 +316,26 @@ def _display_registration_fields() -> Dict[str, Any]:
     except Exception:
         logger.debug("[inline] Hermes display registration fields are unavailable", exc_info=True)
     return {}
+
+
+def _host_registers(field: str) -> bool:
+    """Whether this host's PlatformEntry has ``field``; an unknown one would fail registration."""
+    try:
+        from gateway.platform_registry import PlatformEntry
+    except ImportError:
+        return False
+    return field in getattr(PlatformEntry, "__dataclass_fields__", {})
+
+
+def _optional_registration_fields() -> Dict[str, Any]:
+    """Registration fields newer hosts added."""
+    fields = {
+        "opus_voice": True,
+        "allow_bots_env": "INLINE_ALLOW_BOTS",
+        "dashboard_label": "Inline",
+        "dashboard_description": "Chat with Hermes in Inline direct messages, groups and threads.",
+    }
+    return {name: value for name, value in fields.items() if _host_registers(name)}
 
 
 def _install_inline_display_defaults() -> None:
@@ -448,6 +486,20 @@ def _normalize_policy(raw: Any, default: str) -> str:
         return policy
     logger.warning("[inline] unknown access policy %r; using %s", policy, default)
     return default
+
+
+def _normalize_allow_bots(raw: Any) -> str:
+    """Hermes' INLINE_ALLOW_BOTS modes; the host reads the same setting for its own check."""
+    mode = str(raw or "none").strip().lower()
+    if mode == "none":
+        return mode
+    if mode not in {"mentions", "all"}:
+        logger.warning("[inline] unknown allow_bots %r; use none, mentions or all", mode)
+        return "none"
+    if not _host_registers("allow_bots_env"):
+        logger.warning("[inline] this Hermes version cannot admit bots with allow_bots; list their ids in allow_from instead")
+        return "none"
+    return mode
 
 
 def _target_from_chat_id(chat_id: str) -> Dict[str, str]:
@@ -635,17 +687,6 @@ def _extension_for_media(mime: str, file_name: Optional[str], default: str) -> s
     if guessed and re.fullmatch(r"\.[A-Za-z0-9]{1,12}", guessed):
         return guessed.lower()
     return default
-
-
-def _safe_media_file_name(*, url: str, mime: str, file_name: Optional[str]) -> str:
-    candidate = Path(file_name or "").name if file_name else ""
-    if not candidate:
-        parsed = urlparse(url)
-        candidate = Path(parsed.path or "").name
-    ext = _extension_for_media(mime, candidate or None, ".bin")
-    stem = Path(candidate or "attachment").stem or "attachment"
-    stem = re.sub(r"[^A-Za-z0-9._ -]", "_", stem).strip(" ._-") or "attachment"
-    return f"inline_{secrets.token_hex(8)}_{stem[:80]}{ext}"
 
 
 def _normalize_inline_command_name(raw: str) -> str:
@@ -920,7 +961,7 @@ def _token_value(raw: Any) -> str:
     text = str(raw).strip()
     match = _ENV_REF_PATTERN.match(text)
     if match:
-        return os.getenv(match.group(1), "").strip()
+        return (inline_env(match.group(1)) or "").strip()
     return text
 
 
@@ -963,9 +1004,27 @@ def _node_major(version: str) -> Optional[int]:
         return None
 
 
+_USABLE_NODE_BINS: set[tuple[str, int]] = set()
+
+
 def _node_version_error(node_bin: Optional[str]) -> Optional[str]:
+    """Why ``node_bin`` cannot run the sidecar. Hermes asks from status screens too, so a good
+    one is remembered until the executable changes."""
     if not node_bin:
         return "Node.js executable was not found"
+    try:
+        key = (node_bin, os.stat(shutil.which(node_bin) or node_bin).st_mtime_ns)
+    except OSError:
+        return _read_node_version_error(node_bin)
+    if key in _USABLE_NODE_BINS:
+        return None
+    error = _read_node_version_error(node_bin)
+    if error is None:
+        _USABLE_NODE_BINS.add(key)
+    return error
+
+
+def _read_node_version_error(node_bin: str) -> Optional[str]:
     try:
         result = subprocess.run(
             [node_bin, "--version"],
@@ -1054,6 +1113,7 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> Optional[dict]:
         "dm_policy",
         "allow_from",
         "allowed_users",
+        "allow_bots",
         "media_max_mb",
         "upload_max_mb",
         "text_chunk_limit",
@@ -1082,6 +1142,77 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> Optional[dict]:
     return extra
 
 
+def _run_media_tool(name: str, args: List[str], *, timeout: float) -> Optional[bytes]:
+    """ffmpeg/ffprobe output, or None when the tool is missing or cannot read the file."""
+    # A gateway started as a service often has a PATH without the Homebrew folders.
+    path = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
+    binary = shutil.which(name, path=path)
+    if not binary:
+        return None
+    try:
+        result = subprocess.run(
+            [binary, "-v", "error", *args],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _measure_voice(path: str) -> Optional[Dict[str, Any]]:
+    """Duration and waveform of a voice message, which Inline requires, or None if unmeasurable."""
+    pcm = _run_media_tool(
+        "ffmpeg",
+        ["-i", path, "-map", "0:a:0", "-ac", "1", "-ar", str(_VOICE_SAMPLE_RATE), "-f", "s16le", "pipe:1"],
+        timeout=30,
+    )
+    if not pcm or len(pcm) < 2:
+        return None
+    samples = array.array("h", pcm[:len(pcm) - len(pcm) % 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    # Same scale as Inline's recorder: average power per 40 ms, quiet parts lifted, loudest per bar.
+    levels: List[int] = []
+    for start in range(0, len(samples), _VOICE_WINDOW_SAMPLES):
+        window = samples[start:start + _VOICE_WINDOW_SAMPLES]
+        power = math.sqrt(sum(map(operator.mul, window, window)) / len(window)) / 32_768
+        levels.append(0 if power <= 0.001 else min(255, round(255 * power ** 0.55)))
+    if len(levels) > _VOICE_WAVEFORM_BYTES:
+        count = len(levels)
+        levels = [
+            max(levels[count * bar // _VOICE_WAVEFORM_BYTES:count * (bar + 1) // _VOICE_WAVEFORM_BYTES])
+            for bar in range(_VOICE_WAVEFORM_BYTES)
+        ]
+    return {
+        "duration": max(1, round(len(samples) / _VOICE_SAMPLE_RATE)),
+        "waveform": base64.b64encode(bytes(levels)).decode("ascii"),
+    }
+
+
+def _measure_video(path: str) -> Dict[str, Any]:
+    """Width, height and duration of a video; empty when ffprobe cannot tell."""
+    raw = _run_media_tool("ffprobe", [
+        "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,duration:stream_side_data=rotation:format=duration",
+        "-of", "json", path,
+    ], timeout=5)
+    try:
+        data = json.loads(raw or b"{}")
+        stream = data["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+        duration = float(stream.get("duration") or data["format"]["duration"])
+        # Phones store portrait video as landscape plus a rotation.
+        rotation = next((int(item["rotation"]) for item in stream.get("side_data_list") or [] if "rotation" in item), 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
+    if width <= 0 or height <= 0 or not math.isfinite(duration) or duration <= 0:
+        return {}
+    if rotation % 180:
+        width, height = height, width
+    return {"width": width, "height": height, "duration": math.ceil(duration)}
+
+
 async def _inbound_records(response: Any) -> AsyncIterator[bytes]:
     # HTTPX aiter_lines treats U+0085, U+2028 and U+2029 in JSON strings as
     # newlines. The sidecar's NDJSON delimiter is a literal LF byte.
@@ -1096,6 +1227,11 @@ async def _inbound_records(response: Any) -> AsyncIterator[bytes]:
         partial.extend(lines[-1])
     if partial:
         raise ValueError("Incomplete Inline inbound record")
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    """Collect a stopped child on a thread of its own, so it does not linger as a zombie."""
+    threading.Thread(target=proc.wait, name="inline-child-reaper", daemon=True).start()
 
 
 async def _wait_for_exit(proc: subprocess.Popen, timeout: float) -> bool:
@@ -1719,9 +1855,13 @@ class InlineAdapter(BasePlatformAdapter):
     # Command preview on an approval card; Hermes sends a longer command whole before the card.
     _EA_CMD_BUDGET = 2000
 
-    def __init__(self, config: PlatformConfig, *, use_ephemeral_sidecar_port: bool = False):
+    def __init__(self, config: PlatformConfig, *, send_only: bool = False):
         super().__init__(config, Platform("inline"))
         extra = config.extra or {}
+        # A one-shot sender next to (or without) the gateway: its own sidecar on a free port and a
+        # throwaway state file, no bot lock, nothing received, no gateway status written.
+        self._send_only = send_only
+        self._send_only_state: Optional[tempfile.TemporaryDirectory] = None
 
         if _truthy(inline_env("INLINE_EXPERIMENTAL_AGENT_ACTIVITY")):
             logger.warning("[inline] INLINE_EXPERIMENTAL_AGENT_ACTIVITY is ignored; progress follows the bot's Output setting (Detailed or Friendly)")
@@ -1729,12 +1869,12 @@ class InlineAdapter(BasePlatformAdapter):
         self._base_url = inline_env("INLINE_BASE_URL") or extra.get("base_url") or "https://api.inline.chat"
         self._sidecar_bind = _normalize_sidecar_bind(extra.get("sidecar_bind") or inline_env("INLINE_SIDECAR_BIND"))
         sidecar_port = extra.get("sidecar_port") if "sidecar_port" in extra else inline_env("INLINE_SIDECAR_PORT")
-        self._autostart_sidecar = _truthy(inline_env("INLINE_SIDECAR_AUTOSTART"), True)
+        self._autostart_sidecar = send_only or _truthy(inline_env("INLINE_SIDECAR_AUTOSTART"), True)
         # A gateway can run several profiles in one process, so a sidecar this
         # adapter starts itself takes a free port unless one is configured.
         self._sidecar_port = (
             _available_loopback_port(self._sidecar_bind)
-            if use_ephemeral_sidecar_port or (self._autostart_sidecar and not str(sidecar_port or "").strip())
+            if send_only or (self._autostart_sidecar and not str(sidecar_port or "").strip())
             else _normalize_sidecar_port(sidecar_port)
         )
         self._connect_timeout_ms = _normalize_positive_float(
@@ -1743,7 +1883,8 @@ class InlineAdapter(BasePlatformAdapter):
             "INLINE_CONNECT_TIMEOUT_MS",
         )
         self._sidecar_token = inline_env("INLINE_SIDECAR_TOKEN") or secrets.token_hex(16)
-        _configure_tool_sidecar(bind=self._sidecar_bind, port=self._sidecar_port, token=self._sidecar_token)
+        if not send_only:
+            _configure_tool_sidecar(bind=self._sidecar_bind, port=self._sidecar_port, token=self._sidecar_token)
         self._node_bin = _find_node_bin() or "node"
         self._parse_markdown = _truthy(extra.get("parse_markdown") if "parse_markdown" in extra else inline_env("INLINE_PARSE_MARKDOWN"), True)
         cron_mention_prefix = extra.get("cron_mention_prefix") if "cron_mention_prefix" in extra else inline_env("INLINE_CRON_MENTION_PREFIX")
@@ -1896,6 +2037,9 @@ class InlineAdapter(BasePlatformAdapter):
             else extra.get("allow_all_users") if "allow_all_users" in extra else inline_env("INLINE_ALLOW_ALL_USERS")
         )
         self._allow_all = _truthy(allow_all_raw, False)
+        self._allow_bots = _normalize_allow_bots(
+            extra.get("allow_bots") if "allow_bots" in extra else inline_env("INLINE_ALLOW_BOTS")
+        )
         self._allow_from = self._parse_id_set(
             extra.get("allow_from")
             if "allow_from" in extra
@@ -1935,12 +2079,14 @@ class InlineAdapter(BasePlatformAdapter):
         self._http_client: Optional[httpx.AsyncClient] = None
         self._me_id: Optional[str] = None
         self._me_username: Optional[str] = None
-        self._seen_messages: Dict[str, float] = {}
-        self._seen_message_instances: Dict[str, float] = {}
+        # Hermes copies these to the adapter that replaces this one after a reconnect.
+        self._seen_messages = MessageDeduplicator(max_size=_DEDUP_MAX_SIZE, ttl_seconds=_DEDUP_WINDOW_SECONDS)
+        self._seen_message_instances = MessageDeduplicator(max_size=_DEDUP_MAX_SIZE, ttl_seconds=_DEDUP_WINDOW_SECONDS)
         self._clarify_choices: "OrderedDict[str, List[str]]" = OrderedDict()
         self._clarify_sessions: "OrderedDict[str, str]" = OrderedDict()
+        # The posted question of each open clarify: where it is and what it says.
+        self._clarify_cards: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._approval_sessions: "OrderedDict[str, str]" = OrderedDict()
-        self._partial_sends: "OrderedDict[tuple, bool]" = OrderedDict()
         self._approval_request_ids: "OrderedDict[str, str]" = OrderedDict()
         self._approval_commands: "OrderedDict[str, str]" = OrderedDict()
         self._slash_sessions: "OrderedDict[str, str]" = OrderedDict()
@@ -1972,6 +2118,8 @@ class InlineAdapter(BasePlatformAdapter):
         self._activity_events: "OrderedDict[int, tuple[Any, _ActivityTurn]]" = OrderedDict()
         self._activity_home = str(hermes_home())
         self._activity_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if send_only:
+            return
         try:
             from . import tools as _inline_tools
             _inline_tools.configure_settings(self)
@@ -2180,6 +2328,19 @@ class InlineAdapter(BasePlatformAdapter):
             return
         with contextlib.suppress(Exception):
             process.terminate()
+        _reap(process)
+
+    @staticmethod
+    def _dashboard_profile_query() -> str:
+        """Hermes runs one dashboard per computer for every profile; the page picks the profile."""
+        try:
+            from hermes_cli.profiles import get_active_profile_name
+
+            name = get_active_profile_name()
+        except Exception:
+            return ""
+        # "custom" is Hermes' word for a home outside its profiles, not a profile to open.
+        return "" if not name or name == "custom" else f"?profile={quote(str(name), safe='')}"
 
     async def _dashboard_response_ui(self) -> Dict[str, Any]:
         """What Inline shows the person who pressed Open Dashboard: the dashboard to open, or why
@@ -2207,7 +2368,7 @@ class InlineAdapter(BasePlatformAdapter):
                 await asyncio.sleep(0.25)
         # On loopback the dashboard signs the browser in itself; the URL carries no credential.
         return {"kind": {"oneofKind": "openUrl", "openUrl": {
-            "url": f"http://127.0.0.1:{_DASHBOARD_PORT}/",
+            "url": f"http://127.0.0.1:{_DASHBOARD_PORT}/{self._dashboard_profile_query()}",
             "sensitive": False,
             "hostLabel": host,
             "unreachableText": _DASHBOARD_LOOPBACK_ONLY_TEXT,
@@ -2803,8 +2964,7 @@ class InlineAdapter(BasePlatformAdapter):
                 source=source,
                 raw_message=event,
             ))
-            if result and re.search(r"(?:error|confirm|failed|could not)", str(result), re.IGNORECASE):
-                raise RuntimeError(str(result))
+            logger.info("[inline] AGENT_SETTINGS_TRACE phase=model_command answer=%s", _inline_context_text(result, 200))
             return
         if item_id == "reasoning" and value_body.get("oneofKind") == "stringValue":
             if context.get("can_set_reasoning") is False:
@@ -2821,6 +2981,20 @@ class InlineAdapter(BasePlatformAdapter):
             apply_reasoning_selection(context["session_key"], "inline", selected)
             return
         raise ValueError("setting unavailable")
+
+    @staticmethod
+    def _model_kept(event: Dict[str, Any], before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+        """Whether a requested model change did not happen. Hermes answers /model in the user's
+        language, so the model itself is the only reliable sign."""
+        item_id = event.get("itemId")
+        if item_id == "model":
+            key, wanted = "current_model", ((event.get("value") or {}).get("value") or {}).get("stringValue")
+        elif item_id == "model-default":
+            key, wanted = "default_model", before.get("current_model")
+        else:
+            return False
+        # Hermes may store an alias under another name, so any change counts as the change.
+        return bool(after.get(key)) and after.get(key) != wanted and after.get(key) == before.get(key)
 
     async def _handle_bot_settings_item(self, event: Dict[str, Any]) -> None:
         lock_key = self._chat_key(event.get("chatId")) or "unknown"
@@ -2879,6 +3053,8 @@ class InlineAdapter(BasePlatformAdapter):
             else:
                 await self._apply_bot_setting(event, context)
                 next_context = await self._bot_settings_context(event, model_catalog=context)
+                if self._model_kept(event, context, next_context):
+                    raise RuntimeError("Hermes kept the previous model")
                 response = {"result": {"oneofKind": "document", "document": self._bot_settings_document(next_context)}}
         except ValueError as exc:
             response = self._bot_settings_problem(_INLINE_BOT_SETTINGS_INVALID_VALUE, str(exc).capitalize())
@@ -3149,18 +3325,18 @@ class InlineAdapter(BasePlatformAdapter):
         if not self._token:
             self._set_fatal_error("MISSING_TOKEN", "Inline token is required in INLINE_TOKEN, INLINE_BOT_TOKEN, or Hermes Inline config", retryable=False)
             return False
+        node_error = await asyncio.to_thread(_node_version_error, self._node_bin)
+        if node_error:
+            self._set_fatal_error("NODE_UNSUPPORTED", node_error, retryable=False)
+            return False
         # One gateway per bot, the native way: Hermes' machine-wide lock names the profile
         # already using this bot, across gateways and multiplexed profiles.
         if not self._acquire_bot_lock():
             return False
-        # Re-register under the profile scope the gateway connects this adapter in.
-        _configure_tool_sidecar(bind=self._sidecar_bind, port=self._sidecar_port, token=self._sidecar_token)
+        if not self._send_only:
+            # Re-register under the profile scope the gateway connects this adapter in.
+            _configure_tool_sidecar(bind=self._sidecar_bind, port=self._sidecar_port, token=self._sidecar_token)
         self._activity_home = str(hermes_home())
-        node_error = _node_version_error(self._node_bin)
-        if node_error:
-            self._set_fatal_error("NODE_UNSUPPORTED", node_error, retryable=False)
-            self._release_bot_lock()
-            return False
         from . import tools as _inline_tools
 
         # Outlive the sidecar's own RPC timeout so its outcomeUnknown answer arrives instead of a
@@ -3182,6 +3358,9 @@ class InlineAdapter(BasePlatformAdapter):
                 self._set_fatal_error("SIDECAR_FAILED", f"failed to start Inline sidecar: {exc}",
                                       retryable=not (isinstance(exc, InlineSidecarExited) and exc.auth_failed))
                 return False
+        if self._send_only:
+            self._mark_connected()
+            return True
         self._inbound_running = True
         self._inbound_failure_reported = False
         self._inbound_task = asyncio.get_event_loop().create_task(self._inbound_loop())
@@ -3196,7 +3375,14 @@ class InlineAdapter(BasePlatformAdapter):
         self._schedule_bot_command_sync()
         return True
 
+    def _write_runtime_status_safe(self, context: str, **kwargs: Any) -> None:
+        # Hermes' status shows the gateway's connection, which a one-shot send says nothing about.
+        if not self._send_only:
+            super()._write_runtime_status_safe(context, **kwargs)
+
     def _acquire_bot_lock(self) -> bool:
+        if self._send_only:
+            return True
         acquire = getattr(self, "_acquire_platform_lock", None)
         if acquire is None:
             return True
@@ -3204,6 +3390,8 @@ class InlineAdapter(BasePlatformAdapter):
         return bool(acquire("inline-bot", identity, "Inline bot"))
 
     def _release_bot_lock(self) -> None:
+        if self._send_only:
+            return
         release = getattr(self, "_release_platform_lock", None)
         if release is not None:
             release()
@@ -3251,7 +3439,10 @@ class InlineAdapter(BasePlatformAdapter):
     async def _start_sidecar(self) -> None:
         if not _SIDECAR_ENTRY.exists():
             raise RuntimeError(f"Inline sidecar not found at {_SIDECAR_ENTRY}; run inline-hermes install again")
-        if not self._state_path_configured:
+        if self._send_only:
+            self._send_only_state = tempfile.TemporaryDirectory(prefix="inline-send-", ignore_cleanup_errors=True)
+            self._state_path = Path(self._send_only_state.name) / "sdk-state.json"
+        elif not self._state_path_configured:
             self._adopt_legacy_state()
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         env = _with_hermes_node_path(os.environ.copy())
@@ -3262,6 +3453,7 @@ class InlineAdapter(BasePlatformAdapter):
         env["INLINE_SIDECAR_TOKEN"] = self._sidecar_token
         env["INLINE_STATE_PATH"] = str(self._state_path)
         env["INLINE_UPLOAD_MAX_MB"] = f"{self._upload_max_mb:g}"
+        env["INLINE_SIDECAR_SEND_ONLY"] = "1" if self._send_only else "0"
         env["INLINE_SIDECAR_WATCH_STDIN"] = "0" if env.get("INLINE_SIDECAR_TEST_MOCK") == "1" else "1"
 
         self._sidecar_proc = subprocess.Popen(
@@ -3367,11 +3559,15 @@ class InlineAdapter(BasePlatformAdapter):
                     proc.terminate()
                 if not await _wait_for_exit(proc, 2.0):
                     proc.kill()
+                    _reap(proc)
         finally:
             self._sidecar_proc = None
             if self._sidecar_supervisor_task is not None:
                 self._sidecar_supervisor_task.cancel()
                 self._sidecar_supervisor_task = None
+            if self._send_only_state is not None:
+                self._send_only_state.cleanup()
+                self._send_only_state = None
 
     def _schedule_bot_command_sync(self) -> None:
         if self._command_sync_task is not None and not self._command_sync_task.done():
@@ -3414,7 +3610,7 @@ class InlineAdapter(BasePlatformAdapter):
         if self._http_client is None:
             return {"state": "failed", "count": 0}
         try:
-            commands, hidden_count = _inline_menu_commands(max_commands=self._command_limit)
+            commands, hidden_count = await asyncio.to_thread(_inline_menu_commands, max_commands=self._command_limit)
             if not commands:
                 logger.warning("[inline] bot command sync skipped: no valid Hermes commands resolved")
                 return {"state": "failed", "count": 0}
@@ -3434,7 +3630,7 @@ class InlineAdapter(BasePlatformAdapter):
         if self._http_client is None:
             return {"state": "failed", "count": 0}
         try:
-            skills = _inline_skill_catalog()
+            skills = await asyncio.to_thread(_inline_skill_catalog)
             await self._call_bot_api("setMySkills", {"skills": skills})
             logger.info("[inline] bot skills synced (%d skill%s)", len(skills), "" if len(skills) == 1 else "s")
             return {"state": "synced", "count": len(skills)}
@@ -3745,20 +3941,8 @@ class InlineAdapter(BasePlatformAdapter):
                 int(_PROCESS_STARTED_AT - date))
         return True
 
-    def _is_duplicate(self, key: str) -> bool:
-        now = time.time()
-        old = self._seen_messages.get(key)
-        if old is not None and now - old < _DEDUP_WINDOW_SECONDS:
-            return True
-        if key in self._seen_messages:
-            del self._seen_messages[key]
-        self._seen_messages[key] = now
-        if len(self._seen_messages) > _DEDUP_MAX_SIZE:
-            for stale in list(self._seen_messages.keys())[: len(self._seen_messages) - _DEDUP_MAX_SIZE]:
-                del self._seen_messages[stale]
-        return False
-
-    def _is_duplicate_message_instance(self, chat_id: str, msg: Dict[str, Any], event: Dict[str, Any]) -> bool:
+    @staticmethod
+    def _message_instance_key(chat_id: str, msg: Dict[str, Any], event: Dict[str, Any]) -> str:
         message_date = str(msg.get("date") or event.get("date") or "").strip()
         content = json.dumps({
             "fromId": msg.get("fromId"),
@@ -3767,20 +3951,23 @@ class InlineAdapter(BasePlatformAdapter):
             "media": msg.get("media"),
         }, sort_keys=True, default=str, separators=(",", ":"))
         fingerprint = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-        key = f"{chat_id}:{str(msg.get('id') or '')}:{message_date}:{fingerprint}"
-        now = time.time()
-        old = self._seen_message_instances.get(key)
-        if old is not None and now - old < _DEDUP_WINDOW_SECONDS:
-            return True
-        if key in self._seen_message_instances:
-            del self._seen_message_instances[key]
-        self._seen_message_instances[key] = now
-        if len(self._seen_message_instances) > _DEDUP_MAX_SIZE:
-            for stale in list(self._seen_message_instances.keys())[: len(self._seen_message_instances) - _DEDUP_MAX_SIZE]:
-                del self._seen_message_instances[stale]
-        return False
+        return f"{chat_id}:{str(msg.get('id') or '')}:{message_date}:{fingerprint}"
 
     async def _dispatch_message(self, event: Dict[str, Any], *, edit: bool = False) -> None:
+        claims: List[tuple[MessageDeduplicator, str]] = []
+        try:
+            await self._prepare_and_dispatch_message(event, claims, edit=edit)
+        except BaseException:
+            # Hermes never got this message. Inline delivers it again, and the adapter that
+            # replaces this one inherits these caches, so it must not look already handled.
+            for seen, key in claims:
+                seen.discard(key)
+            raise
+
+    async def _prepare_and_dispatch_message(
+        self, event: Dict[str, Any], claims: List[tuple[MessageDeduplicator, str]], *, edit: bool,
+    ) -> None:
+        """``claims`` holds what this call marked as seen until the message is handed to Hermes."""
         agent_action = event.get("_inlineAgentAction") if isinstance(event.get("_inlineAgentAction"), dict) else None
         msg = event.get("message")
         if not isinstance(msg, dict):
@@ -3812,6 +3999,14 @@ class InlineAdapter(BasePlatformAdapter):
             return
         sender_profile = _inline_sender_profile(event, msg)
         sender_name, sender_first_name, sender_username = _inline_sender_identity(sender_profile)
+
+        album_key = "" if edit or agent_action else self._album_key(chat_id, msg)
+        if album_key and self._seen_messages.contains(f"{album_key}:{msg_id}"):
+            return
+        album = await self._album_rest(chat_id, msg) if album_key else []
+        media_messages = [msg, *album]
+        if album:
+            msg = self._album_message(media_messages)
 
         raw_message_text = str(msg.get("message") or "")
         text = raw_message_text.strip()
@@ -3857,7 +4052,7 @@ class InlineAdapter(BasePlatformAdapter):
                 # with the turn that opened it. Anyone else in the thread keeps group rules.
                 if from_id and from_id == await self._dm_peer_of(info_parent_chat_id):
                     chat_type = "dm"
-        if not self._allowed(chat_type, from_id):
+        if not self._allowed(chat_type, from_id, is_bot=sender_profile.get("bot") is True):
             return
         if chat_type == "group" and not self._chat_allowed(chat_id, thread_id, parent_chat_id):
             return
@@ -3890,15 +4085,24 @@ class InlineAdapter(BasePlatformAdapter):
         )
         if actor_authorized is None:
             raise InlineInboundDeferred("host authorization unavailable")
-        if self._is_duplicate(dedup_key):
+        if self._seen_messages.is_duplicate(dedup_key):
             return
-        if not edit and self._is_duplicate_message_instance(chat_id, msg, event):
-            return
+        claims.append((self._seen_messages, dedup_key))
+        if not edit:
+            instance_key = self._message_instance_key(chat_id, event["message"], event)
+            if self._seen_message_instances.is_duplicate(instance_key):
+                return
+            claims.append((self._seen_message_instances, instance_key))
+        for item in media_messages if album_key else ():
+            item_key = f"{album_key}:{item.get('id')}"
+            self._seen_messages.is_duplicate(item_key)
+            claims.append((self._seen_messages, item_key))
         reply_to_is_own = False
         reply_to_someone_else = False
         reply_to_text = None
         reply_to_author = None
         reply_to_id = str(msg.get("replyToMsgId") or "") or None
+        reply: Optional[Dict[str, Any]] = None
         if reply_to_id:
             reply = await self._fetch_message(chat_id, reply_to_id)
             if reply:
@@ -3926,6 +4130,7 @@ class InlineAdapter(BasePlatformAdapter):
                 thread_id=thread_id, parent_chat_id=parent_chat_id, message_id=msg_id,
                 is_bot=sender_profile.get("bot") is True,
             )
+            claims.clear()
             await self.handle_message(MessageEvent(
                 text=text or "[Inline message with no text]", message_type=MessageType.TEXT,
                 source=source, raw_message=event,
@@ -3934,7 +4139,12 @@ class InlineAdapter(BasePlatformAdapter):
                 allow_gateway_control=not bool(agent_action),
             ))
             return
-        media_text, media_urls, media_types, message_type = await self._normalize_media(msg)
+        media_text, media_urls, media_types, message_type = await self._normalize_media(media_messages[0])
+        for item in album:
+            item_text, item_urls, item_types, _ = await self._normalize_media(item)
+            media_text = f"{media_text}\n{item_text}".strip()
+            media_urls += item_urls
+            media_types += item_types
         if media_text:
             text = f"{text}\n{media_text}".strip() if text else media_text
         if not text and not media_urls:
@@ -4011,6 +4221,17 @@ class InlineAdapter(BasePlatformAdapter):
                 parent_chat_id = chat_id
                 parent_message_id = msg_id
 
+        reply_media_text = ""
+        if reply:
+            reply_media_text, reply_urls, reply_types, reply_type = await self._normalize_media(reply)
+            media_urls += reply_urls
+            media_types += reply_types
+            # A replied-to voice note is something to talk about, not this message's own speech.
+            if reply_urls and message_type == MessageType.TEXT and reply_type != MessageType.VOICE:
+                message_type = reply_type
+            for path in reply_urls:
+                reply_media_text += f"\nsaved at: {path}"
+
         channel_prompt, auto_skill = self._resolve_thread_bindings(chat_id, thread_id, parent_chat_id)
         # Per-message details (the triggering message, a mentioned Agent's instructions, which
         # context blocks are present) go in channel_context, the text Hermes puts in front of
@@ -4070,6 +4291,7 @@ class InlineAdapter(BasePlatformAdapter):
             msg_id=msg_id,
             agent_block=agent_block,
             entity_text=entity_text,
+            reply_media_text=reply_media_text,
             chat_id=chat_id,
             chat_title=self._chat_title_from_info(chat_info),
             thread_id=thread_id,
@@ -4118,6 +4340,8 @@ class InlineAdapter(BasePlatformAdapter):
             # An edit re-sends its message id with new text. Without a revision Hermes' native
             # admission sees a conflicting duplicate and refuses it (Hermes 0.23.2+).
             optional_fields["edit_revision"] = _inline_edit_revision(event, msg, text)
+        # From here Hermes may have the message, so a failure must not make it look new again.
+        claims.clear()
         await self.handle_message(MessageEvent(
             **optional_fields,
             text=text,
@@ -4138,6 +4362,54 @@ class InlineAdapter(BasePlatformAdapter):
             timestamp=self._timestamp(event.get("date") or msg.get("date")),
             allow_gateway_control=not bool(agent_action),
         ))
+
+    @staticmethod
+    def _grouped_id(msg: Dict[str, Any]) -> str:
+        raw = msg.get("raw") if isinstance(msg.get("raw"), dict) else {}
+        grouped_id = str(msg.get("groupedId") or raw.get("groupedId") or "")
+        return "" if grouped_id == "0" else grouped_id
+
+    def _album_key(self, chat_id: str, msg: Dict[str, Any]) -> str:
+        grouped_id = self._grouped_id(msg)
+        return f"album:{chat_id}:{msg.get('fromId')}:{grouped_id}" if grouped_id else ""
+
+    async def _album_rest(self, chat_id: str, msg: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The album items after ``msg``. They are read from the chat because Inline delivers a
+        chat's next message only once this one is acknowledged. An item that is not there yet, or
+        a failed read, just arrives as its own message."""
+        first_id = _to_int(msg.get("id"))
+        if first_id is None:
+            return []
+        await asyncio.sleep(_ALBUM_SETTLE_SECONDS)
+        try:
+            data = await self._sidecar_call("/messages", {
+                "target": _target_from_chat_id(chat_id),
+                "messageIds": [str(first_id + offset) for offset in range(1, _ALBUM_ID_SPAN)],
+            })
+        except Exception as exc:
+            logger.warning("[inline] could not read the rest of an album: %s", exc)
+            return []
+        album_key = self._album_key(chat_id, msg)
+        return [
+            item for item in (data.get("result") or {}).get("messages") or []
+            if isinstance(item, dict) and self._album_key(chat_id, item) == album_key
+            and not self._seen_messages.contains(f"{album_key}:{item.get('id')}")
+        ]
+
+    def _album_message(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """The album as one message: the first item, with the album's caption and mentions."""
+        first = items[0]
+        captioned = [item for item in items if str(item.get("message") or "").strip()]
+        caption = next((item for item in captioned if self._message_entity_mentions_me(item)), None) or (captioned or [first])[0]
+        others = [str(item["message"]).strip() for item in captioned if item is not caption]
+        return {
+            **first,
+            "message": "\n".join([str(caption.get("message") or ""), *others]).rstrip() if others else caption.get("message"),
+            # Offsets still fit: the caption these belong to comes first.
+            "entities": {"entities": self._message_entities(caption)},
+            "mentioned": any(bool(item.get("mentioned")) for item in items),
+            "replyToMsgId": next((item["replyToMsgId"] for item in items if item.get("replyToMsgId")), None),
+        }
 
     async def _dispatch_agent_action(self, event: Dict[str, Any]) -> None:
         interaction_id = str(event.get("interactionId") or "")
@@ -4357,7 +4629,7 @@ class InlineAdapter(BasePlatformAdapter):
         chat_type, thread_id, parent_chat_id, session_chat_id, chat_name = scope
         if chat_type == "group" and not self._chat_allowed(chat_id, thread_id, parent_chat_id):
             return
-        if self._is_duplicate(key):
+        if self._seen_messages.is_duplicate(key):
             return
         target_text = str((target or {}).get("message") or "") or None
 
@@ -4416,7 +4688,7 @@ class InlineAdapter(BasePlatformAdapter):
         if not self._chat_allowed(chat_id, thread_id, parent_chat_id):
             return
         key = f"{kind}:{chat_id}:{user_id}:{event.get('seq') or ''}:{text}"
-        if self._is_duplicate(key):
+        if self._seen_messages.is_duplicate(key):
             return
         source = self.build_source(
             chat_id=session_chat_id,
@@ -4457,12 +4729,18 @@ class InlineAdapter(BasePlatformAdapter):
         file_name = str(details.get("file_name") or "").strip() or None
         media_urls: List[str] = []
         media_types: List[str] = []
+        summary = self._format_media_summary(kind, details)
         if url:
-            cached = await self._cache_inline_media_url(url, kind=kind, mime=mime, file_name=file_name)
-            if cached:
-                media_urls.append(cached)
+            try:
+                media_urls.append(await self._cache_inline_media_url(url, kind=kind, mime=mime, file_name=file_name))
                 media_types.append(mime)
-        return self._format_media_summary(kind, details), media_urls, media_types, self._message_type_for_media(kind)
+            except InlineMediaTooLarge:
+                summary = f"{summary[:-1]}; not downloaded: larger than the {_format_bytes(self._media_max_bytes)} limit]"
+            except Exception as exc:
+                # Never pass an unvalidated URL on to Hermes for another fetch.
+                logger.warning("[inline] failed to cache %s attachment (%s)", kind, type(exc).__name__)
+                summary = f"{summary[:-1]}; could not be downloaded]"
+        return summary, media_urls, media_types, self._message_type_for_media(kind)
 
     @staticmethod
     def _media_oneof(container: Any) -> Optional[Dict[str, Any]]:
@@ -4589,54 +4867,37 @@ class InlineAdapter(BasePlatformAdapter):
         suffix = ": " + ", ".join(parts) if parts else ""
         return f"[Inline {label} attachment{suffix}]"
 
-    async def _cache_inline_media_url(self, url: str, *, kind: str, mime: str, file_name: Optional[str]) -> Optional[str]:
+    async def _cache_inline_media_url(self, url: str, *, kind: str, mime: str, file_name: Optional[str]) -> str:
         if not url.startswith(("http://", "https://")):
             return url
-        try:
-            if kind == "photo":
-                return await cache_image_from_url(url, ext=_extension_for_media(mime, file_name, ".jpg"))
-            if kind == "voice":
-                return await cache_audio_from_url(url, ext=_extension_for_media(mime, file_name, ".ogg"))
-            return await self._download_inline_media_url(url, mime=mime, file_name=file_name)
-        except Exception as exc:
-            logger.warning("[inline] failed to cache %s attachment (%s)", kind, type(exc).__name__)
-            # Never pass an unvalidated URL on to Hermes for another fetch.
-            return None
+        if kind == "photo":
+            return await cache_image_from_url(url, ext=_extension_for_media(mime, file_name, ".jpg"))
+        if kind == "voice":
+            return await cache_audio_from_url(url, ext=_extension_for_media(mime, file_name, ".ogg"))
+        return await self._download_inline_media_url(url, mime=mime, file_name=file_name)
 
     async def _download_inline_media_url(self, url: str, *, mime: str, file_name: Optional[str]) -> str:
         # A missing host safety helper must stop the download, never bypass it.
         from tools.url_safety import is_safe_url
         if not is_safe_url(url):
             raise ValueError(f"blocked unsafe media URL: {safe_url_for_log(url)}")
-        _MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        name = _safe_media_file_name(url=url, mime=mime, file_name=file_name)
-        path = _MEDIA_CACHE_DIR / name
-        tmp = _MEDIA_CACHE_DIR / f".{name}.{secrets.token_hex(4)}.tmp"
-        size = 0
+        data = bytearray()
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
             async with client.stream("GET", url, headers={"Accept": f"{mime},*/*;q=0.8"}) as response:
                 response.raise_for_status()
-                declared = response.headers.get("content-length")
-                declared_size = _to_int(declared)
+                declared_size = _to_int(response.headers.get("content-length"))
                 if declared_size is not None and declared_size > self._media_max_bytes:
-                    raise ValueError(f"media exceeds limit ({declared_size} > {self._media_max_bytes})")
-                try:
-                    with tmp.open("wb") as handle:
-                        async for chunk in response.aiter_bytes():
-                            if not chunk:
-                                continue
-                            size += len(chunk)
-                            if size > self._media_max_bytes:
-                                raise ValueError(f"media exceeds limit ({size} > {self._media_max_bytes})")
-                            handle.write(chunk)
-                except Exception:
-                    try:
-                        tmp.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                    raise
-        tmp.replace(path)
-        return str(path)
+                    raise InlineMediaTooLarge(f"media exceeds limit ({declared_size} > {self._media_max_bytes})")
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > self._media_max_bytes:
+                        raise InlineMediaTooLarge(f"media exceeds limit ({len(data)} > {self._media_max_bytes})")
+        # Hermes' own cache: it prunes these folders and makes them visible inside sandboxes.
+        name = file_name or f"attachment{_extension_for_media(mime, Path(urlparse(url).path).name, '.bin')}"
+        name = _cache_file_name(name)
+        cached = await cache_media_bytes_async(bytes(data), filename=name, mime_type=mime)
+        # Hermes refuses images it cannot decode (SVG, HEIC); the agent can still open the file.
+        return cached.path if cached else await cache_document_from_bytes_async(bytes(data), name)
 
     @staticmethod
     def _message_type_for_media(kind: str) -> MessageType:
@@ -4698,7 +4959,9 @@ class InlineAdapter(BasePlatformAdapter):
         length = _to_int(entity.get("length"))
         if offset is None or length is None or offset < 0 or length <= 0:
             return ""
-        return _limit_inline_text(text[offset: offset + length])
+        # Offsets count UTF-16 units, where an emoji takes two.
+        units = text.encode("utf-16-le", errors="surrogatepass")[offset * 2:(offset + length) * 2]
+        return _limit_inline_text(units.decode("utf-16-le", errors="ignore"))
 
     @staticmethod
     def _entity_kind(entity: Dict[str, Any]) -> str:
@@ -5114,6 +5377,7 @@ class InlineAdapter(BasePlatformAdapter):
         msg_id: str,
         agent_block: Optional[str],
         entity_text: Optional[str],
+        reply_media_text: str,
         chat_id: str,
         chat_title: Optional[str],
         thread_id: Optional[str],
@@ -5164,6 +5428,8 @@ class InlineAdapter(BasePlatformAdapter):
             sections.append("[Inline recent history]\n" + "\n".join(line for line in lines if line))
         if entity_text:
             sections.append(f"[Inline message entities]\n{entity_text}")
+        if reply_media_text:
+            sections.append(f"[Inline replied-to attachment]\n{reply_media_text}")
         return "\n\n".join(section for section in sections if section.strip()) or None
 
     def _inline_message_context_line(self, message: Dict[str, Any]) -> str:
@@ -5446,22 +5712,14 @@ class InlineAdapter(BasePlatformAdapter):
             candidates.add(str(parent_chat_id).replace("inline:", "").replace("chat:", "").replace("thread:", "").strip())
         return {candidate for candidate in candidates if candidate}
 
-    def _allowed(self, chat_type: str, from_id: str) -> bool:
-        if chat_type == "dm":
-            if self._dm_policy == "disabled":
-                return False
-            if self._allow_all:
-                return True
-            if self._dm_policy == "allowlist":
-                return self._id_allowed(self._allow_from, from_id)
-            return True
-        if self._group_policy == "disabled":
+    def _allowed(self, chat_type: str, from_id: str, *, is_bot: bool = False) -> bool:
+        policy = self._dm_policy if chat_type == "dm" else self._group_policy
+        if policy == "disabled":
             return False
-        if self._allow_all:
+        # An admitted bot still has to address this one; _dispatch_message checks that.
+        if self._allow_all or policy != "allowlist" or (is_bot and self._allow_bots != "none"):
             return True
-        if self._group_policy == "allowlist":
-            return self._id_allowed(self._group_allow_from, from_id)
-        return True
+        return self._id_allowed(self._allow_from if chat_type == "dm" else self._group_allow_from, from_id)
 
     async def _fetch_message(self, chat_id: str, message_id: str, *, required: bool = False) -> Optional[Dict[str, Any]]:
         try:
@@ -5586,7 +5844,7 @@ class InlineAdapter(BasePlatformAdapter):
     ) -> Optional[bool]:
         # The host may trust an adapter's allowlist policy on the assumption that
         # intake already checked it. Always enforce our restrictions before asking.
-        if not actor_id or chat_type not in {"dm", "group"} or not self._allowed(chat_type, actor_id):
+        if not actor_id or chat_type not in {"dm", "group"} or not self._allowed(chat_type, actor_id, is_bot=is_bot):
             return False
         if chat_type == "group" and not self._chat_allowed(chat_id or "", thread_id, parent_chat_id):
             return False
@@ -5631,7 +5889,7 @@ class InlineAdapter(BasePlatformAdapter):
         _, clarify_id, choice = parts
         session_key = self._clarify_sessions.get(clarify_id)
         if not session_key:
-            await self._finish_action(event, "Prompt expired", "Clarification expired.")
+            await self._finish_clarify(event, clarify_id, "Prompt expired", "Clarification expired.")
             return True
         refusal = self._host_refusal("clarify_refusal", clarify_id, str(event.get("actorUserId") or "").strip())
         if refusal:
@@ -5643,11 +5901,10 @@ class InlineAdapter(BasePlatformAdapter):
                 from tools.clarify_gateway import mark_awaiting_text
                 marked = mark_awaiting_text(clarify_id)
                 if not marked:
-                    self._clarify_sessions.pop(clarify_id, None)
-                    self._clarify_choices.pop(clarify_id, None)
-                    await self._finish_action(event, "Prompt expired", "Clarification expired.")
+                    await self._finish_clarify(event, clarify_id, "Prompt expired", "Clarification expired.")
                     return True
-                await self._finish_action(event, "Type your answer", "Type your answer:")
+                # Still open: the typed answer or a timeout finishes the card later.
+                await self._finish_action(event, "Type your answer", self._clarify_text(clarify_id, "Type your answer:"))
                 return True
             except Exception as exc:
                 self._report_error("action.clarify_other", exc)
@@ -5660,18 +5917,52 @@ class InlineAdapter(BasePlatformAdapter):
             from tools.clarify_gateway import resolve_gateway_clarify
             resolved = resolve_gateway_clarify(clarify_id, response)
             if resolved:
-                self._clarify_sessions.pop(clarify_id, None)
-                self._clarify_choices.pop(clarify_id, None)
-                await self._finish_action(event, "Answer recorded", "Answer recorded.")
+                await self._finish_clarify(event, clarify_id, "Answer recorded", f"Answer: {response}")
             else:
-                self._clarify_sessions.pop(clarify_id, None)
-                self._clarify_choices.pop(clarify_id, None)
-                await self._finish_action(event, "Prompt expired", "Clarification expired.")
+                await self._finish_clarify(event, clarify_id, "Prompt expired", "Clarification expired.")
             return True
         except Exception as exc:
             self._report_error("action.clarify", exc)
             logger.exception("[inline] clarify action failed")
             return True
+
+    def _clarify_text(self, clarify_id: str, outcome: str) -> str:
+        """The card with what became of it; the question stays readable."""
+        question = str((self._clarify_cards.get(clarify_id) or {}).get("text") or "")
+        return f"{question}\n\n{outcome}" if question else outcome
+
+    def _forget_clarify(self, clarify_id: str) -> Optional[Dict[str, Any]]:
+        self._clarify_sessions.pop(clarify_id, None)
+        self._clarify_choices.pop(clarify_id, None)
+        return self._clarify_cards.pop(clarify_id, None)
+
+    async def _finish_clarify(self, event: Dict[str, Any], clarify_id: str, toast: str, outcome: str) -> None:
+        text = self._clarify_text(clarify_id, outcome)
+        self._forget_clarify(clarify_id)
+        await self._finish_action(event, toast, text)
+
+    async def retire_clarify_card(self, clarify_id: str, notice: str) -> None:
+        """Hermes calls this when a question ends without a tap: typed answer, cancel or timeout."""
+        text = self._clarify_text(clarify_id, str(notice or "").strip())
+        # Forgotten before the first await, so a second call for the same question does nothing.
+        card = self._forget_clarify(clarify_id)
+        if not card:
+            return
+        await self._send_sidecar("/edit", {
+            "target": card["target"],
+            "messageId": card["message_id"],
+            "text": text,
+            "parseMarkdown": self._parse_markdown,
+            "actions": {"rows": []},
+        })
+
+    @staticmethod
+    def _clarify_takes_several(clarify_id: str) -> bool:
+        try:
+            from tools.clarify_gateway import get_pending
+            return bool(getattr(get_pending(clarify_id), "multi_select", False))
+        except Exception:
+            return False  # hosts before the public accessor
 
     async def _handle_approval_action(self, event: Dict[str, Any]) -> bool:
         action_id = str(event.get("actionId") or "")
@@ -6323,7 +6614,6 @@ class InlineAdapter(BasePlatformAdapter):
         actions: Optional[Dict[str, Any]] = None,
         quiet: bool = False,
     ) -> SendResult:
-        requested = content
         content = self._with_cron_mention(content, metadata)
         metadata = self._with_turn_thread(chat_id, reply_to, metadata)
         target = self._target_for(chat_id, metadata)
@@ -6348,18 +6638,16 @@ class InlineAdapter(BasePlatformAdapter):
                 continuation_ids: List[str] = []
                 raw_responses: List[Any] = [first_result.raw_response]
                 previous_id = agent_action_target
-                for chunk in chunks[1:]:
+                rest_body = {"target": target, "parseMarkdown": self._parse_markdown, **send_options}
+                for index, chunk in enumerate(chunks[1:], 1):
                     continuation = await self._send_sidecar("/send", {
-                        "target": target,
-                        "text": chunk,
-                        "parseMarkdown": self._parse_markdown,
-                        "replyToMsgId": previous_id,
-                        **send_options,
+                        **rest_body, "text": chunk, "replyToMsgId": previous_id,
                     })
                     raw_responses.append(continuation.raw_response)
                     if not continuation.success:
                         return self._partial_send_failure(
-                            chat_id, requested, continuation, previous_id, continuation_ids, len(chunks), raw_responses,
+                            continuation, previous_id, continuation_ids, len(chunks), raw_responses,
+                            self._undelivered(continuation, chunks[index:], rest_body, chained=True),
                         )
                     if continuation.message_id:
                         previous_id = str(continuation.message_id)
@@ -6397,8 +6685,11 @@ class InlineAdapter(BasePlatformAdapter):
                 if not message_ids:
                     return last_result
                 return self._partial_send_failure(
-                    chat_id, requested, last_result, message_ids[-1], message_ids[:-1], len(chunks),
+                    last_result, message_ids[-1], message_ids[:-1], len(chunks),
                     [*raw_responses, getattr(last_result, "raw_response", None)],
+                    self._undelivered(last_result, chunks[index:], {
+                        "target": target, "parseMarkdown": self._parse_markdown, **send_options,
+                    }),
                 )
             if not marked_visible:
                 self._mark_reply_thread_visible(target)
@@ -6511,14 +6802,9 @@ class InlineAdapter(BasePlatformAdapter):
         continuation_ids: List[str] = []
         raw_responses: List[Any] = [first_result.raw_response]
         prev_id = str(message_id)
-        for chunk in chunks[1:]:
-            body = {
-                "target": target,
-                "text": chunk,
-                "parseMarkdown": self._parse_markdown,
-                "replyToMsgId": prev_id,
-            }
-            result = await self._send_sidecar("/send", body)
+        rest_body = {"target": target, "parseMarkdown": self._parse_markdown}
+        for index, chunk in enumerate(chunks[1:], 1):
+            result = await self._send_sidecar("/send", {**rest_body, "text": chunk, "replyToMsgId": prev_id})
             raw_responses.append(result.raw_response)
             if not result.success:
                 return _send_result(
@@ -6527,6 +6813,7 @@ class InlineAdapter(BasePlatformAdapter):
                     error=result.error or "overflow continuation failed",
                     retryable=True,
                     raw_response={
+                        **self._undelivered(result, chunks[index:], rest_body, chained=True),
                         "partial_overflow": True,
                         "delivered_chunks": 1 + len(continuation_ids),
                         "total_chunks": len(chunks),
@@ -6877,6 +7164,19 @@ class InlineAdapter(BasePlatformAdapter):
             actual = _format_bytes(size)
             return _send_result(success=False, error=f"attachment exceeds Inline upload cap ({actual} > {limit})", error_kind="too_long")
         mime_type, _ = mimetypes.guess_type(safe_path)
+        measured: Optional[Dict[str, Any]] = {}
+        if kind == "voice":
+            voice_mime = _VOICE_MIME_TYPES.get(path_obj.suffix.lower())
+            measured = None
+            if voice_mime and size <= _VOICE_MAX_BYTES:
+                measured = await asyncio.to_thread(_measure_voice, safe_path)
+            if measured is None:
+                # Inline would refuse it as a voice message; as a file it still arrives.
+                kind, file_name = "document", file_name or path_obj.name
+            else:
+                mime_type = voice_mime
+        elif kind == "video":
+            measured = await asyncio.to_thread(_measure_video, safe_path)
         target = self._target_for(chat_id, metadata)
         reply_to = await self._reply_to_for_target(reply_to, target, request_chat_id=chat_id)
         body = {
@@ -6887,6 +7187,7 @@ class InlineAdapter(BasePlatformAdapter):
             "parseMarkdown": self._parse_markdown,
             "fileName": file_name,
             "mimeType": mime_type,
+            **(measured or {}),
         }
         if reply_to:
             body["replyToMsgId"] = reply_to
@@ -6915,21 +7216,33 @@ class InlineAdapter(BasePlatformAdapter):
                 return await self.send(chat_id, f"Clarify: {question}", metadata=metadata)
             finally:
                 _ACTIVITY_LOCAL_SEND.reset(token)
-        clean_choices = [str(c).strip() for c in choices if str(c).strip()][:10]
+        clean_choices = [str(c).strip() for c in choices if str(c).strip()]
         self._remember(self._clarify_sessions, clarify_id, session_key)
         self._remember(self._clarify_choices, clarify_id, clean_choices)
         lines = [f"Clarify: {question}", "", *[f"{i + 1}. {c}" for i, c in enumerate(clean_choices)]]
+        text = "\n".join(lines)
         actions = [
             self._action(f"cl:{clarify_id}:{i}", str(i + 1))
-            for i in range(len(clean_choices))
+            for i in range(min(len(clean_choices), _CLARIFY_MAX_BUTTONS))
         ]
         actions.append(self._action(f"cl:{clarify_id}:other", "Other"))
-        return await self._send_sidecar("/send", {
-            "target": self._target_for(chat_id, metadata),
-            "text": "\n".join(lines),
+        hint = ""
+        if self._clarify_takes_several(clarify_id):
+            hint = "Tap one, or reply with several numbers, like 1, 2."
+        elif len(clean_choices) > _CLARIFY_MAX_BUTTONS:
+            hint = "Tap a number, or reply with one."
+        target = self._target_for(chat_id, metadata)
+        result = await self._send_sidecar("/send", {
+            "target": target,
+            "text": f"{text}\n\n{hint}" if hint else text,
             "parseMarkdown": self._parse_markdown,
             "actions": {"rows": self._action_rows(actions)},
         })
+        if result.success and result.message_id and clarify_id in self._clarify_sessions:
+            self._remember(self._clarify_cards, clarify_id, {
+                "target": target, "message_id": str(result.message_id), "text": text,
+            })
+        return result
 
     async def _send_exec_approval_prompt(self, prompt: Any) -> SendResult:
         """Draw Hermes' exec-approval prompt as an Inline button card.
@@ -7307,22 +7620,80 @@ class InlineAdapter(BasePlatformAdapter):
             return list(base(content, max_length, len_fn=len_fn))
         return list(base(content, max_length))
 
+    @staticmethod
+    def _undelivered(failed: SendResult, chunks: List[str], body: Dict[str, Any], *, chained: bool = False) -> Dict[str, Any]:
+        """What ``_resume_partial_send`` needs to send the rest, only when sending the failed part
+        again cannot post it twice. ``chained``: each part replies to the one before it."""
+        raw = getattr(failed, "raw_response", None)
+        # A rate-limited part was refused, so it is not in the chat either.
+        resendable = getattr(failed, "retryable", False) or getattr(failed, "error_kind", None) == "rate_limited"
+        if not resendable or (isinstance(raw, dict) and raw.get("outcomeUnknown") is True):
+            return {}
+        return {"undelivered_chunks": list(chunks), "undelivered_body": body, "undelivered_chained": chained}
+
+    async def _resume_partial_send(
+        self, chat_id: str, result: SendResult, *, reply_to: Optional[str], metadata: Any,
+    ) -> Optional[SendResult]:
+        """Hermes asks for the rest of a split message whose first parts are already in the chat."""
+        raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+        chunks = list(raw.get("undelivered_chunks") or [])
+        if not chunks:
+            return None
+        delivered = [*(raw.get("continuation_message_ids") or ())]
+        if result.message_id and result.message_id not in delivered:
+            delivered.append(str(result.message_id))
+        body, chained = raw["undelivered_body"], bool(raw.get("undelivered_chained"))
+        responses = list(raw.get("responses") or [])
+        for index, chunk in enumerate(chunks):
+            sent = await self._send_sidecar("/send", {
+                **body, "text": chunk, **({"replyToMsgId": delivered[-1]} if chained and delivered else {}),
+            })
+            responses.append(sent.raw_response)
+            if not sent.success:
+                return _send_result(
+                    success=False,
+                    message_id=delivered[-1] if delivered else None,
+                    error=sent.error or "continuation failed",
+                    error_kind=getattr(sent, "error_kind", None),
+                    retryable=bool(getattr(sent, "retryable", False)),
+                    retry_after=getattr(sent, "retry_after", None),
+                    raw_response={
+                        **{key: value for key, value in raw.items() if not key.startswith("undelivered_")},
+                        **self._undelivered(sent, chunks[index:], body, chained=chained),
+                        "delivered_chunks": int(raw.get("delivered_chunks") or 0) + index,
+                        "last_message_id": delivered[-1] if delivered else None,
+                        "continuation_message_ids": tuple(delivered[:-1]),
+                        "responses": responses,
+                    },
+                    continuation_message_ids=tuple(delivered[:-1]),
+                )
+            if sent.message_id:
+                delivered.append(str(sent.message_id))
+        return _send_result(
+            success=True,
+            message_id=delivered[-1] if delivered else None,
+            raw_response={"chunks": responses},
+            continuation_message_ids=tuple(delivered[:-1]),
+        )
+
+    @staticmethod
     def _partial_send_failure(
-        self, chat_id: str, requested: str, failed: SendResult, last_delivered_id: str,
+        failed: SendResult, last_delivered_id: str,
         delivered_continuations: List[str], total_chunks: int, raw_responses: List[Any],
+        undelivered: Dict[str, Any],
     ) -> SendResult:
         """A later chunk failed after earlier ones were delivered. ``partial_overflow`` tells Hermes
-        (0.22.7+) not to resend the visible head as plain text; older hosts are stopped in
-        ``_send_plain_fallback``. Either way the reply is not posted twice."""
-        if getattr(BasePlatformAdapter, "_is_partial_delivery", None) is None:
-            self._remember(self._partial_sends, (self._chat_key(chat_id), requested), True, limit=64)
+        (0.21.4+) to send only the rest; ``_send_retry_is_final`` stops 0.21.3 from resending it all.
+        Either way the reply is not posted twice."""
         return _send_result(
             success=False,
             message_id=last_delivered_id,
             error=failed.error or "continuation failed",
             error_kind=getattr(failed, "error_kind", None),
             retryable=bool(getattr(failed, "retryable", False)),
+            retry_after=getattr(failed, "retry_after", None),
             raw_response={
+                **undelivered,
                 "partial_overflow": True,
                 "delivered_chunks": 1 + len(delivered_continuations),
                 "total_chunks": total_chunks,
@@ -7334,10 +7705,6 @@ class InlineAdapter(BasePlatformAdapter):
         )
 
     async def _send_plain_fallback(self, chat_id: str, content: str, *, reply_to: Optional[str], metadata: Any) -> SendResult:
-        if self._partial_sends.pop((self._chat_key(chat_id), content), None):
-            # Part of this reply is already in the chat: resending it would post that part twice.
-            logger.warning("[inline] send failed after partial delivery; not resending it as plain text")
-            return _send_result(success=False, error="send failed after partial delivery", error_kind="bad_format")
         # A widget the server rejected would fail the fallback too; keep the prose and say so.
         if getattr(self, "_parse_markdown", True) and has_widget_markup(content):
             content = without_widgets(content)
@@ -7383,7 +7750,12 @@ class InlineAdapter(BasePlatformAdapter):
         # fallback would post the message twice; Hermes treats timeouts the same way.
         # Commentary folded into a progress message is shown already: never resend it.
         raw = getattr(result, "raw_response", None)
-        return isinstance(raw, dict) and (raw.get("outcomeUnknown") is True or "inlineActivity" in raw)
+        if not isinstance(raw, dict):
+            return False
+        if raw.get("partial_overflow") and getattr(BasePlatformAdapter, "_is_partial_delivery", None) is None:
+            # Hermes 0.21.3 can only resend the whole reply, whose first parts are in the chat.
+            return True
+        return raw.get("outcomeUnknown") is True or "inlineActivity" in raw
 
     async def _send_sidecar(self, path: str, body: Dict[str, Any]) -> SendResult:
         try:
@@ -7475,6 +7847,15 @@ def _inline_edit_revision(event: Dict[str, Any], msg: Dict[str, Any], text: str)
     return f"{stamp}.{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
 
 
+def _cache_file_name(name: str) -> str:
+    """Hermes adds a prefix to the name but never shortens it, and disks refuse names over 255 bytes."""
+    if len(name.encode("utf-8", "ignore")) <= 200:
+        return name
+    path = Path(name)
+    stem = path.stem.encode("utf-8", "ignore")[:160].decode("utf-8", "ignore")
+    return stem + path.suffix.encode("utf-8", "ignore")[:40].decode("utf-8", "ignore")
+
+
 def _send_result(**kwargs: Any) -> SendResult:
     fields = getattr(SendResult, "__dataclass_fields__", {})
     for optional in ("error_kind", "retry_after"):
@@ -7487,12 +7868,11 @@ async def _standalone_send(pconfig: PlatformConfig, chat_id: str, message: str, 
     token = _config_token(pconfig)
     if not token:
         return {"error": "Inline token is required in INLINE_TOKEN, INLINE_BOT_TOKEN, or Hermes Inline config"}
-    # The supervised gateway may already own the configured sidecar port. A
-    # one-shot sender launches its own sidecar, so isolate it on a free port.
-    adapter = InlineAdapter(pconfig, use_ephemeral_sidecar_port=True)
+    # The gateway may be running with this bot, so the sender must not share anything with it.
+    adapter = InlineAdapter(pconfig, send_only=True)
     ok = await adapter.connect()
     if not ok:
-        return {"error": "failed to connect Inline adapter"}
+        return {"error": getattr(adapter, "fatal_error_message", None) or "failed to connect Inline adapter"}
     try:
         metadata = {"thread_id": str(thread_id)} if thread_id else None
         message_ids: List[str] = []
@@ -7727,6 +8107,7 @@ def register(ctx) -> None:
         platform_hint=_tools.INLINE_PLATFORM_GUIDANCE,
         **_target_registration_hooks(),
         **display_fields,
+        **_optional_registration_fields(),
     )
     register_command = getattr(ctx, "register_command", None)
     if callable(register_command):

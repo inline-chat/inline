@@ -67,6 +67,56 @@ describe("sidecar runtime", () => {
     expect(logs()).toContain("INLINE_SIDECAR_PORT must be an integer from 1 to 65535")
   })
 
+  it("sends without receiving when started as a one-shot sender", async () => {
+    const dir = await tempDir()
+    const outdir = path.join(dir, "bundle")
+    buildSidecarBundle(outdir)
+    const voicePath = path.join(dir, "voice.ogg")
+    await writeFile(voicePath, "fake voice")
+
+    const callsFor = async (sendOnly: string) => {
+      const port = await getOpenPort()
+      const auth = { "x-hermes-sidecar-token": "runtime-token" }
+      const sidecar = spawn(process.execPath, [path.join(outdir, "index.mjs")], {
+        cwd: dir,
+        env: {
+          ...process.env,
+          INLINE_TOKEN: "fake-inline-token",
+          INLINE_BASE_URL: "http://127.0.0.1/mock-inline",
+          INLINE_SIDECAR_TOKEN: "runtime-token",
+          INLINE_SIDECAR_PORT: String(port),
+          INLINE_SIDECAR_BIND: "127.0.0.1",
+          INLINE_SIDECAR_SEND_ONLY: sendOnly,
+          INLINE_STATE_PATH: path.join(dir, "state.json"),
+          INLINE_SIDECAR_TEST_MOCK: "1",
+          INLINE_SIDECAR_TEST_ALLOW_MOCK: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+      const logs = collectOutput(sidecar)
+      try {
+        await waitForHttp(port, sidecar, logs)
+        await expectOk(post(port, "/send-attachment", {
+          target: { chatId: "123" }, path: voicePath, kind: "voice", mimeType: "audio/ogg",
+          duration: 3, waveform: Buffer.from([0, 128, 255]).toString("base64"),
+        }, auth))
+        const health = await post(port, "/healthz", {}, auth)
+        return (resultOf(health.body).diagnostics as { calls: Array<{ method: string; params: Record<string, unknown> }> }).calls
+      } finally {
+        await post(port, "/shutdown", {}, auth).catch(() => undefined)
+        sidecar.kill("SIGTERM")
+      }
+    }
+
+    const oneShot = await callsFor("1")
+    expect(oneShot.map((call) => call.method)).not.toContain("consumeEvents")
+    expect(oneShot.map((call) => call.method)).not.toContain("setMyBotCapabilities")
+    expect(oneShot.find((call) => call.method === "uploadFile")?.params)
+      .toMatchObject({ type: "voice", duration: 3, waveform: [0, 128, 255] })
+    const gateway = await callsFor("0")
+    expect(gateway.map((call) => call.method)).toContain("consumeEvents")
+  })
+
   it("requires the sidecar token for health checks", async () => {
     const dir = await tempDir()
     const outdir = path.join(dir, "bundle")
@@ -647,6 +697,76 @@ describe("sidecar runtime", () => {
       await post(port, "/shutdown", {}, auth).catch(() => undefined)
       sidecar.kill("SIGTERM")
       await waitForExit(sidecar, 2_000)
+    }
+  })
+
+  it("does not make a request that timed out happen twice", async () => {
+    const dir = await tempDir()
+    const outdir = path.join(dir, "bundle")
+    buildSidecarBundle(outdir)
+    // The mock SDK records the first send, then loses its result.
+    const entry = path.join(outdir, "index.mjs")
+    const bundle = readFileSync(entry, "utf8")
+    const recordSend = 'this.record("sendMessage", params);'
+    expect(bundle.split(recordSend)).toHaveLength(2)
+    writeFileSync(entry, bundle.replace(recordSend, `${recordSend}
+      if (this.calls.filter((call) => call.method === "sendMessage").length === 1) {
+        throw new Error("sendMessage: request failed (timeout)", { cause: Object.assign(new Error("timeout"), { code: "timeout" }) });
+      }`))
+    // A Bot API that takes a request and never answers, with the wait for it cut short.
+    const botApi = http.createServer(() => {})
+    await new Promise<void>((resolve) => botApi.listen(0, "127.0.0.1", resolve))
+    const botApiPort = (botApi.address() as net.AddressInfo).port
+    const shortTimeout = "const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = () => timeout(50)"
+    const port = await getOpenPort()
+    const token = "runtime-token"
+    const sidecar = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(shortTimeout)}`, entry], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        INLINE_TOKEN: "fake-inline-token",
+        INLINE_BASE_URL: `http://127.0.0.1:${botApiPort}`,
+        INLINE_SIDECAR_TOKEN: token,
+        INLINE_SIDECAR_PORT: String(port),
+        INLINE_SIDECAR_BIND: "127.0.0.1",
+        INLINE_STATE_PATH: path.join(dir, "state.json"),
+        INLINE_SIDECAR_TEST_MOCK: "1",
+        INLINE_SIDECAR_TEST_ALLOW_MOCK: "1",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    const logs = collectOutput(sidecar)
+    const auth = { "x-hermes-sidecar-token": token }
+    try {
+      await waitForConnected(port, token, sidecar, logs)
+
+      const lost = await post(port, "/send", { target: { chatId: "123" }, text: "hello", parseMarkdown: true }, auth)
+      expect(lost.body).toMatchObject({ ok: false, errorKind: "transient" })
+      // Resuming a split answer sends the same fields in another order.
+      await expectOk(post(port, "/send", { parseMarkdown: true, text: "hello", target: { chatId: "123" } }, auth))
+      await expectOk(post(port, "/send", { target: { chatId: "123" }, text: "hello", parseMarkdown: true }, auth))
+      const health = await post(port, "/healthz", {}, auth)
+      const { calls } = resultOf(health.body).diagnostics as { calls: Array<{ method: string; params?: { randomId?: string } }> }
+      const ids = calls.filter((call) => call.method === "sendMessage").map((call) => call.params?.randomId)
+      expect(ids).toHaveLength(3)
+      expect(ids[0]).toBeTruthy()
+      expect(ids[1]).toBe(ids[0])
+      expect(ids[2]).not.toBe(ids[0])
+
+      const created = await post(port, "/create-agent", { name: "Concierge" }, auth)
+      expect(created.body).toEqual({
+        ok: false,
+        errorKind: "unknown",
+        error: "Inline didn't answer in time; the action may still have gone through. Check before retrying.",
+      })
+      const listed = await post(port, "/list-agents", {}, auth)
+      expect(listed.body).toMatchObject({ ok: false, errorKind: "transient" })
+    } finally {
+      await post(port, "/shutdown", {}, auth).catch(() => undefined)
+      sidecar.kill("SIGTERM")
+      await waitForExit(sidecar, 2_000)
+      botApi.closeAllConnections()
+      botApi.close()
     }
   })
 
