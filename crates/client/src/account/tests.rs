@@ -28,6 +28,8 @@ enum Manner {
     Answer,
     /// Takes the call and says nothing.
     Silent,
+    /// Neither answers nor pongs: the other side is gone without a word.
+    Dead,
 }
 
 #[derive(Default)]
@@ -94,6 +96,7 @@ impl Host {
         while let Some(request) = peer.next().await {
             let mut world = self.world();
             match request {
+                LinkRequest::Ping if world.manner == Manner::Dead => {}
                 LinkRequest::Ping => {
                     let _ = peer.events.send(LinkEvent::Pong);
                 }
@@ -498,12 +501,16 @@ async fn an_account_nobody_holds_ends() {
 async fn a_check_finds_a_dead_link() {
     let lab = Lab::new().await;
     lab.account.wait_for(|status| status.online).await.unwrap();
-    // The other side is gone without a word.
-    let (dead, _peer) = LinkPeer::pair();
-    drop(dead);
     lab.account.check();
     lab.rest().await;
     assert_eq!(lab.host.world().opens, 1, "a live link stays");
+
+    lab.host.world().manner = Manner::Dead;
+    lab.account.check();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    lab.host.world().manner = Manner::Answer;
+    lab.account.wait_for(|status| status.online).await.unwrap();
+    assert_eq!(lab.host.world().opens, 2, "a dead one is replaced");
 }
 
 // ---- sync -----------------------------------------------------------------
