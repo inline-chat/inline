@@ -8,6 +8,7 @@ import {
   activationReason,
   agentMentionTargetForChat,
   encodeBotActions,
+  encodeBotMedia,
   foreignBotActivationAllowed,
   hasConsumableAgentContent,
   hasResolvedBoundAgent,
@@ -198,4 +199,15 @@ describe("Bot action projection", () => {
       rows: [{ actions: [{ actionId: "draft", text: "Draft", action: { oneofKind: "compose", compose: { text: "Summarize" } }, style: 1, requiredGrant: 0 }] }],
     })).toEqual([[{ action_id: "draft", text: "Draft", style: "primary", type: "compose", compose_text: "Summarize" }]])
   })
+})
+
+test("received documents keep their file name", () => {
+  const document = (fileName: string | null) => ({
+    document: { fileName, file: { fileUniqueId: "IND_doc", mimeType: "text/csv" }, photo: null },
+  } as unknown as DbFullMessage)
+  expect(encodeBotMedia(document("q3-forecast.csv"))).toMatchObject({
+    type: "document",
+    file: { file_id: "IND_doc", mime_type: "text/csv", file_name: "q3-forecast.csv" },
+  })
+  expect(encodeBotMedia(document(null))).toMatchObject({ file: { file_name: undefined } })
 })
