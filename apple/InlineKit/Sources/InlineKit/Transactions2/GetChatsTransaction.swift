@@ -398,6 +398,7 @@ public struct GetChatsTransaction: Transaction2 {
           ) {
             case let .seeded(state):
               seededStates[pending.bucketKey] = state
+              countOrderedChatIDs.insert(pending.chat.id)
               continue
             case .cursorRejected:
               // Cursor admission owns the whole cold snapshot savepoint.

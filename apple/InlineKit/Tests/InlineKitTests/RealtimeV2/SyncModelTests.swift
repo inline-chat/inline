@@ -19,7 +19,7 @@ import Testing
 /// | `cursor.caught-up` | Every stored cursor equals the server's sequence: nothing skipped, nothing ahead. |
 /// | `messages.set`, `messages.text` | Each chat holds exactly the server's messages, with their current text. |
 /// | `chat.title`, `chat.lastMsgId` | Chat metadata equals the server's. |
-/// | `dialog.readMaxId`, `dialog.unread` | Read state equals the server's. A deletion's effect on the count may lag. |
+/// | `dialog.readMaxId`, `dialog.unread` | Read state equals the server's. |
 /// | `sync.settles` | The engine goes idle after healing, and no push blocks on a reply. |
 ///
 /// The first three are checked after each delivery step, settle and restart; the rest after healing.
@@ -30,10 +30,9 @@ import Testing
 /// - `SYNC_MODEL_SEED=<n>` runs one seed; `SYNC_MODEL_REPEAT=<n>` runs each seed that many times.
 /// - `SYNC_MODEL_SEEDS=<count>` explores that many new seeds; `SYNC_MODEL_STEPS=<n>` sets the length.
 ///
-/// `dialog.unread` still fails for the causes in `UnreadDrift` that are not fixed. Random schedules record
-/// it as a known issue and only fail when it is far more common than those causes make it; the scenarios
-/// check each cause exactly. Fixing one makes its scenario fail for passing: add it to `isFixed`, and drop
-/// both `withKnownIssue` calls after the last.
+/// When the client can't tell a chat's unread count from its own rows it asks the server (`UnreadState`).
+/// `UnreadChecks` stands in for `ReadStateSync` there. The scenarios in `UnreadDrift` check that it does not
+/// need to in the everyday cases.
 ///
 /// Not covered: spaces and members, reactions, sends, `TOO_LONG` and account repairs, fresh sign-in, the
 /// hints a distributed server sends while connected, and a sidecar count read after its chat sequence.
@@ -41,8 +40,6 @@ import Testing
 struct SyncModelTests {
   private static let defaultSeeds: [UInt64] = Array(1 ... 16)
   private static let defaultSteps = 80
-  /// About 1 schedule in 8 ends with a wrong count today. Before never-read chats were fixed it was over half.
-  private static let highestUnreadFailureShare = 0.4
 
   private static var seeds: [UInt64] {
     if let seed = setting("SYNC_MODEL_SEED") { return [UInt64(seed)] }
@@ -60,24 +57,20 @@ struct SyncModelTests {
     var failuresByRule: [String: Int] = [:]
     var activity: [String: Int] = [:]
     var total = 0
-    for seed in Self.seeds {
+    let seeds = Self.seeds
+    for seed in seeds {
       for _ in 0 ..< runs {
         let outcome = try await SyncModelRunner(seed: seed, steps: steps).run()
         total += 1
         activity.merge(outcome.activity, uniquingKeysWith: +)
         guard !outcome.divergences.isEmpty else { continue }
         for rule in Set(outcome.divergences.map(\.rule)) { failuresByRule[rule, default: 0] += 1 }
-        if outcome.divergences.allSatisfy({ $0.rule == "dialog.unread" }) {
-          withKnownIssue("unread drift, see UnreadDrift") { Issue.record("\(outcome.report)") }
-        } else {
-          Issue.record("\(outcome.report)")
-        }
+        Issue.record("\(outcome.report)")
       }
     }
-    #expect(activity["catch-up pages", default: 0] > 0 && activity["live commits", default: 0] > 0)
-    if total >= Self.defaultSeeds.count {
-      let share = Double(failuresByRule["dialog.unread", default: 0]) / Double(total)
-      #expect(share <= Self.highestUnreadFailureShare, "unread counts went wrong in \(failuresByRule) of \(total) runs")
+    // One seed being replayed may well go without live updates; the whole set may not.
+    if seeds.count > 1 {
+      #expect(activity["catch-up pages", default: 0] > 0 && activity["live commits", default: 0] > 0)
     }
     print("SYNC_MODEL runs=\(total) steps=\(steps) failures=\(Self.list(failuresByRule)) \(Self.list(activity))")
   }
@@ -88,17 +81,14 @@ struct SyncModelTests {
     "[" + counts.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", ") + "]"
   }
 
-  /// Each case is one way the unread count goes wrong and stays wrong while nothing else happens.
+  /// Each case is one way the unread count went wrong and stayed wrong while nothing else happened.
   @Test("unread count after catch-up", arguments: UnreadDrift.allCases)
   fileprivate func unreadCountAfterCatchUp(_ drift: UnreadDrift) async throws {
     // A gap wait that never ends mid-scenario: an early fetch can correct the count by luck.
     let runner = try SyncModelRunner(seed: 0, steps: 0, pageLimit: 100, liveGapGraceMilliseconds: 10_000)
     let counts = try await runner.run(drift)
-    withKnownIssue("\(drift)") {
-      #expect(counts.client == counts.server)
-    } when: {
-      !drift.isFixed
-    }
+    #expect(counts.client == counts.server)
+    #expect(counts.checks == 0, "the client has every message, so it can count them itself")
   }
 
   /// The test can see a broken engine: every third catch-up page commits its cursor without its rows.
@@ -121,20 +111,16 @@ private func setting(_ name: String) -> Int? {
 
 /// Ways `dialog.unread` has gone wrong. In each, everything else about the chat is right.
 private enum UnreadDrift: CaseIterable {
-  /// The server omits `readMaxID` for a chat that was never read, and `applyDialogSidecarCounts` refused
-  /// a count without one.
+  /// The server omits `readMaxID` for a chat that was never read, and a count without one was refused.
   case neverReadChat
   /// A message lands after discovery and before the page is built. The page then ends behind the chat's
-  /// sequence, so its count is refused, and messages from catch-up do not count themselves.
+  /// sequence, so its count is refused, and messages from catch-up did not count themselves.
   case messageDuringCatchUp
   /// Another device reads during catch-up. The pushed count already includes a message this client has
-  /// only buffered, which then counts itself again. A distributed server follows the read with a user
-  /// bucket hint, whose page usually corrects the count; this model does not send it.
+  /// only buffered, which then counted itself again.
   case readDuringCatchUp
-  /// A live delete removes the message but never lowers the unread count it raised.
+  /// A live delete removed the message but never lowered the unread count it raised.
   case deletedUnreadMessage
-
-  var isFixed: Bool { self == .neverReadChat }
 }
 
 private struct SyncDivergence: Sendable {
@@ -195,6 +181,7 @@ private actor SyncModelRunner {
   private let database: AppDatabase
   private let storage: GRDBSyncStorage
   private let apply: ObservedApply
+  private let checks: UnreadChecks
   private let config: SyncConfig
   private var sync: Sync
   private var sessionID: UInt64 = 0
@@ -218,10 +205,17 @@ private actor SyncModelRunner {
     self.database = database
     let storage = GRDBSyncStorage(db: database)
     self.storage = storage
+    let randomPageLimit = rng.int(1 ... 4)
+    let server = SyncServerModel(selfID: Self.selfID, now: 1_700_000_000, pageLimit: pageLimit ?? randomPageLimit)
+    self.server = server
+    let checks = UnreadChecks(database: database, server: server)
+    self.checks = checks
     let engine = UpdatesEngine(
       database: database,
       authenticatedUserID: { Self.selfID },
-      applyDeferredEffects: { _ in },
+      applyDeferredEffects: { effects in
+        for case let .checkUnreadCount(peer) in effects { await checks.request(peer) }
+      },
       enqueueCatchUpReloads: { _ in }
     )
     let apply = ObservedApply(
@@ -234,9 +228,6 @@ private actor SyncModelRunner {
       prefetchesCatchUpPages: true
     )
     self.config = config
-    let randomPageLimit = rng.int(1 ... 4)
-    let server = SyncServerModel(selfID: Self.selfID, now: 1_700_000_000, pageLimit: pageLimit ?? randomPageLimit)
-    self.server = server
     sync = Sync(applyUpdates: apply, syncStorage: storage, client: server, config: config)
     self.rng = rng
   }
@@ -247,6 +238,7 @@ private actor SyncModelRunner {
     try await stoppingAfter { try await self.playSchedule() }
     activity["catch-up pages"] = await apply.catchUpPages
     activity["live commits"] = await apply.liveCommits
+    activity["unread checks"] = await checks.requested
     return SyncModelOutcome(
       seed: seed, steps: steps, divergences: divergences, trace: trace, activity: activity
     )
@@ -273,9 +265,11 @@ private actor SyncModelRunner {
   private func stoppingAfter<T: Sendable>(_ body: () async throws -> T) async throws -> T {
     do {
       let value = try await body()
+      await checks.stop()
       await stop()
       return value
     } catch {
+      await checks.stop()
       await stop()
       throw error
     }
@@ -291,18 +285,23 @@ private actor SyncModelRunner {
 
   // MARK: - Scenarios
 
-  /// Plays one unread scenario and returns both counts once nothing is left in flight.
-  func run(_ drift: UnreadDrift) async throws -> (client: Int, server: Int) {
+  /// Plays one unread scenario and returns both counts once nothing is left in flight, and how often the
+  /// client asked the server for its count.
+  func run(_ drift: UnreadDrift) async throws -> (client: Int, server: Int, checks: Int) {
     try await stoppingAfter { try await self.play(drift) }
   }
 
-  private func play(_ drift: UnreadDrift) async throws -> (client: Int, server: Int) {
+  private func play(_ drift: UnreadDrift) async throws -> (client: Int, server: Int, checks: Int) {
     let chatID = Self.chatIDs[0]
     let otherID = Self.otherIDs[0]
     try await seedWorld(messages: 1 ... 1)
     if drift != .neverReadChat { _ = await server.readOnOtherDevice(chatID: chatID, maxID: 1) }
     await reconnect()
+    // Reading a never-read chat for the first time is that scenario. For the others it is only the start,
+    // where the seeded count can differ from the messages that arrive.
+    var checksBefore = await checks.requested
     try await settle(chatsOnly: true)
+    if drift != .neverReadChat { checksBefore = await checks.requested }
 
     if drift == .deletedUnreadMessage {
       let unread = await server.post(chatID: chatID, fromID: otherID, text: text())
@@ -324,7 +323,7 @@ private actor SyncModelRunner {
     try #require(divergences.isEmpty)
     let client = try await readReplica().unreadCounts[chatID, default: 0]
     let expected = await server.state().chats[chatID]!.unreadCount(selfID: Self.selfID)
-    return (client, expected)
+    return await (client, expected, checks.requested - checksBefore)
   }
 
   private func serve(_ call: String) async throws {
@@ -530,7 +529,8 @@ private actor SyncModelRunner {
         continue
       }
       let stats = await sync.getStats()
-      let isIdle = await server.isQuiet && stats.activeBucketFetches == 0 && !stats.isStateFetchInFlight &&
+      let checksAreIdle = await checks.isIdle
+      let isIdle = await server.isQuiet && checksAreIdle && stats.activeBucketFetches == 0 && !stats.isStateFetchInFlight &&
         !stats.hasPendingStateFetch && stats.discoveryRoundsPending == 0 && stats.queuedDiscoveryTargets == 0
       if isIdle {
         // Idle and behind gets a moment, then fails `cursor.caught-up`.
@@ -619,7 +619,7 @@ private actor SyncModelRunner {
         fail("dialog.readMaxId", "chat \(chatID): client \(readMaxID), server \(chat.readMaxID)")
       }
       let unread = chat.unreadCount(selfID: Self.selfID)
-      if !state.unknowableUnread.contains(chatID), replica.unreadCounts[chatID, default: 0] != unread {
+      if replica.unreadCounts[chatID, default: 0] != unread {
         fail(
           "dialog.unread",
           "chat \(chatID): client \(replica.unreadCounts[chatID, default: 0]), server \(unread), " +
@@ -725,5 +725,70 @@ private actor ObservedApply: ApplyUpdates {
     return await inner.apply(
       updates: kept, source: source, sidecars: sidecars, bucketCommit: bucketCommit, mutationToken: mutationToken
     )
+  }
+}
+
+/// Asks the server for the unread counts the client can't tell, as `ReadStateSync` does: again until an
+/// answer was taken at the point the client is at. It tries sooner than the app, and does not give up.
+private actor UnreadChecks {
+  private let database: AppDatabase
+  private let server: SyncServerModel
+  private var waiting = Set<InlineKit.Peer>()
+  private var running: [InlineKit.Peer: Task<Void, Never>] = [:]
+  private(set) var requested = 0
+
+  init(database: AppDatabase, server: SyncServerModel) {
+    self.database = database
+    self.server = server
+  }
+
+  var isIdle: Bool { running.isEmpty }
+
+  func request(_ peer: InlineKit.Peer) {
+    requested += 1
+    waiting.insert(peer)
+    guard running[peer] == nil else { return }
+    running[peer] = Task { await self.run(peer) }
+  }
+
+  func stop() async {
+    let tasks = Array(running.values)
+    for task in tasks { task.cancel() }
+    for task in tasks { await task.value }
+  }
+
+  private func run(_ peer: InlineKit.Peer) async {
+    // A question that comes up while one is answered needs an answer of its own.
+    var delay = 1
+    while waiting.remove(peer) != nil, !Task.isCancelled {
+      if await ask(peer) {
+        delay = 1
+      } else {
+        // The answer is about a point this client isn't at. After a lost push it doesn't know, and only the
+        // next connection tells it. Asking all the time until then would never let `drain` see quiet.
+        waiting.insert(peer)
+        try? await Task.sleep(for: .milliseconds(delay))
+        delay = min(delay * 2, 64)
+      }
+    }
+    running[peer] = nil
+  }
+
+  private func ask(_ peer: InlineKit.Peer) async -> Bool {
+    do {
+      let admission = try await database.dbWriter.write { db in
+        try GetChatTransaction.captureAdmission(db, peer: peer)
+      }
+      let input = InlineProtocol.GetChatInput.with { $0.peerID = peer.toInputPeer() }
+      guard case let .getChat(response)? = try await server.callRpc(
+        method: .getChat, input: .getChat(input), timeout: nil
+      ) else { return false }
+      return try await database.dbWriter.write { db in
+        try GetChatTransaction.apply(response, context: .init(peer: peer, admissionToken: admission), db: db)
+        return try InlineKit.Dialog.hasServerCount(db, peerId: peer, from: response)
+      }
+    } catch {
+      return false
+    }
   }
 }

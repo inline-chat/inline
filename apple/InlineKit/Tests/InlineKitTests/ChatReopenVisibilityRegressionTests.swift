@@ -166,7 +166,7 @@ private final class ReopenFixture {
         }
       }
       try update.apply(db, publishChanges: false, suppressNotifications: true,
-                       materializeMissingReferences: true, incrementUnreadCount: false)
+                       materializeMissingReferences: true, counting: .none)
       let row = try FullMessage.queryRequest(currentUserId: 1)
         .filter(Column("chatId") == 1 && Column("messageId") == messageID).fetchOne(db)
       return try #require(row)

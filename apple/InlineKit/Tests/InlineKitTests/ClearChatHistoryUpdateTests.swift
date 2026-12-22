@@ -36,7 +36,7 @@ struct ClearChatHistoryUpdateTests {
       update.beforeDate = Int64(cutoffDate.timeIntervalSince1970)
       update.deleteReplyThreads = false
 
-      let reloadPeers = try update.apply(db, publishChanges: false)
+      let reloadPeers = try update.apply(db, publishChanges: false).reloadPeers
 
       #expect(reloadPeers == [.thread(id: 101)])
       #expect(try messageIds(db, chatId: 101) == [2])
@@ -69,7 +69,7 @@ struct ClearChatHistoryUpdateTests {
       update.spaceID = 10
       update.deleteReplyThreads = true
 
-      let reloadPeers = try update.apply(db, publishChanges: false)
+      let reloadPeers = try update.apply(db, publishChanges: false).reloadPeers
 
       #expect(Set(reloadPeers) == Set([.thread(id: 201), .thread(id: 202), .thread(id: 203)]))
       #expect(try Chat.fetchOne(db, id: 202) == nil)
@@ -115,7 +115,7 @@ struct ClearChatHistoryUpdateTests {
       update.deleteReplyThreads = false
       update.orphanedChatIds = [602]
 
-      let reloadPeers = try update.apply(db, publishChanges: false)
+      let reloadPeers = try update.apply(db, publishChanges: false).reloadPeers
 
       let retained = try #require(try Chat.fetchOne(db, id: 602))
       #expect(retained.parentChatId == 601)
@@ -160,7 +160,7 @@ struct ClearChatHistoryUpdateTests {
       update.spaceID = 40
       update.deleteReplyThreads = true
 
-      let reloadPeers = try update.apply(db, publishChanges: false)
+      let reloadPeers = try update.apply(db, publishChanges: false).reloadPeers
 
       let retained = try #require(try Chat.fetchOne(db, id: 502))
       #expect(retained.parentChatId == nil)
@@ -187,7 +187,7 @@ struct ClearChatHistoryUpdateTests {
       update.deleteReplyThreads = true
       update.deletedChatIds = [702]
 
-      let reloadPeers = try update.apply(db, publishChanges: false)
+      let reloadPeers = try update.apply(db, publishChanges: false).reloadPeers
 
       #expect(try Chat.fetchOne(db, id: 702) == nil)
       #expect(Set(reloadPeers) == Set([.thread(id: 701), .thread(id: 702)]))
@@ -211,7 +211,7 @@ struct ClearChatHistoryUpdateTests {
       update.deleteReplyThreads = false
       update.detachedChatIds = [902]
 
-      let reloadPeers = try update.apply(db, publishChanges: false)
+      let reloadPeers = try update.apply(db, publishChanges: false).reloadPeers
 
       let retained = try #require(try Chat.fetchOne(db, id: 902))
       #expect(retained.parentChatId == nil)

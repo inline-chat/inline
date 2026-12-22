@@ -154,7 +154,7 @@ public struct GetChatTransaction: Transaction2 {
     try Self.clearMissingOptionalReferences(in: &chat, db: db)
     try chat.saveWithValidLastMsg(db)
     try Acknowledgement.save(db, cursors: response.chat.acknowledgements.cursors, chatId: chat.id, publishChanges: true)
-    _ = try response.dialog.saveFull(db)
+    _ = try response.dialog.saveFull(db, unreadCountIsOrdered: true)
     try PinnedMessage.replaceAll(db, chatId: chat.id, messageIds: response.pinnedMessageIds)
 
     // Metadata reads confer no message-range authority. In particular, a
