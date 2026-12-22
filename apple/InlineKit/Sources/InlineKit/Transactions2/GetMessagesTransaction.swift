@@ -10,6 +10,7 @@ public struct GetMessagesTransaction: Transaction2 {
   public var method: InlineProtocol.Method = .getMessages
   public var context: Context
   public var type: TransactionKindType = .query()
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
 
   public struct Context: Sendable, Codable {
     public var peer: Peer
@@ -114,6 +115,25 @@ public struct GetMessagesTransaction: Transaction2 {
 }
 
 // MARK: - Helper
+
+extension GetMessagesTransaction {
+  /// Saved until it is done, which other reads are not.
+  var asRecheck: Self {
+    var transaction = self
+    transaction.type = .mutation()
+    return transaction
+  }
+
+  /// Shows messages as the server has them, after a change to them failed or may not have run:
+  /// this device shows that change already. Not lost when the app is killed.
+  static func recheck(_ messageIds: [Int64], in peer: Peer) async {
+    let ids = messageIds.filter { $0 > 0 }
+    for start in stride(from: 0, to: ids.count, by: 100) {
+      let page = Array(ids[start...].prefix(100))
+      await Api.realtime.sendQueued(GetMessagesTransaction(peer: peer, messageIds: page).asRecheck)
+    }
+  }
+}
 
 public extension Transaction2 where Self == GetMessagesTransaction {
   static func getMessages(peer: Peer, messageIds: [Int64]) -> GetMessagesTransaction {

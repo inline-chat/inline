@@ -74,6 +74,11 @@ public struct DeleteMessageTransaction: Transaction2 {
       return
     }
     log.error("Failed to delete message", error: error)
+    await GetMessagesTransaction.recheck(messageIds, in: peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetMessagesTransaction.recheck(messageIds, in: peerId)
   }
 
   public func apply(_ result: RpcResult.OneOf_Result?) async throws(

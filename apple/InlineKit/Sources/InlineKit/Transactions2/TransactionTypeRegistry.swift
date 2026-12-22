@@ -20,6 +20,7 @@ public enum TransactionTypeRegistry {
       case is CreateSubthreadTransaction: "create_subthread"
       case is ReserveChatIdsTransaction: "reserve_chat_ids"
       case is GetChatTransaction: "get_chat"
+      case is GetMessagesTransaction: "get_messages"
       case is GetThreadReferencesTransaction: "get_thread_references"
       case is GetThreadSubthreadsTransaction: "get_thread_subthreads"
       case is GetCommonChatsTransaction: "get_common_chats"
@@ -101,6 +102,7 @@ public enum TransactionTypeRegistry {
       case "create_subthread": return try decoder.decode(CreateSubthreadTransaction.self, from: data)
       case "reserve_chat_ids": return try decoder.decode(ReserveChatIdsTransaction.self, from: data)
       case "get_chat": return try decoder.decode(GetChatTransaction.self, from: data)
+      case "get_messages": return try decoder.decode(GetMessagesTransaction.self, from: data).asRecheck
       case "get_thread_references": return try decoder.decode(GetThreadReferencesTransaction.self, from: data)
       case "get_thread_subthreads": return try decoder.decode(GetThreadSubthreadsTransaction.self, from: data)
       case "get_common_chats": return try decoder.decode(GetCommonChatsTransaction.self, from: data)

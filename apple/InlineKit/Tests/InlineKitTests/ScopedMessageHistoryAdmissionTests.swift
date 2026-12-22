@@ -274,6 +274,31 @@ struct ScopedMessageHistoryAdmissionTests {
     }
   }
 
+  @Test("an edit that never arrived gives way to what the server has")
+  func recheckUndoesALostEdit() throws {
+    let queue = try makeDatabase()
+    try queue.write { db in
+      let original = try Message.save(db, protocolMessage: message(20), materializeMissingReferences: true)
+      try EditMessageTransaction(messageId: 20, text: "lost", chatId: 7, peerId: .thread(id: 7))
+        .applyOptimisticEdit(in: db)
+      #expect(try Message.fetchOne(db, key: ["chatId": 7, "messageId": 20])?.text == "lost")
+
+      let saved = try JSONEncoder().encode(GetMessagesTransaction(peer: .thread(id: 7), messageIds: [20]).asRecheck)
+      let restored = try TransactionTypeRegistry.decodeTransaction(type: "get_messages", data: saved)
+      if case .query = restored.type { Issue.record("it would not be saved again") }
+      var recheck = try #require(restored as? GetMessagesTransaction)
+      recheck.context.admissionToken = try HistoryPageAdmissionToken.capture(db, chatId: 7)
+      let answer = InlineProtocol.GetMessagesResult.with {
+        $0.messages = [message(20)]
+        $0.seq = 0
+      }
+      try GetMessagesTransaction.apply(answer, context: recheck.context, db: db)
+      let shown = try #require(try Message.fetchOne(db, key: ["chatId": 7, "messageId": 20]))
+      #expect(shown.text == original.text)
+      #expect(shown.editDate == original.editDate)
+    }
+  }
+
   @Test("uncached deletes fence previously dispatched pages")
   func uncachedDeletionFence() throws {
     let queue = try makeDatabase()

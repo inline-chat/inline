@@ -75,26 +75,14 @@ public struct DeleteReactionTransaction: Transaction2 {
     }
   }
 
-  /// Puts the removed reaction back. Its original date is gone, so it returns
-  /// dated now; the next update or sync restores the server's copy.
+  /// Reading the message puts the reaction back if the server still has it.
   public func failed(error: TransactionError2) async {
     log.error("Failed to delete reaction", error: error)
-    guard let userId = Auth.getCurrentUserId() else { return }
-    do {
-      try await AppDatabase.shared.dbWriter.write { db in
-        let reaction = Reaction(
-          messageId: messageId,
-          userId: userId,
-          emoji: emoji,
-          date: Date.now,
-          chatId: chatId
-        )
-        _ = try Reaction.save(db, reaction: reaction)
-      }
-      publishMessageUpdate()
-    } catch {
-      log.error("Failed to roll back reaction removal", error: error)
-    }
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
   }
 
   private func publishMessageUpdate() {

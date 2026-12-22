@@ -198,7 +198,9 @@ extension AccountSession {
       await record.transaction.failed(error: .timeout)
       SendTelemetry.record(record, .failed, error: .timeout)
     }
-    removeRecord(record.id)
+    // What this started may not be saved when the app quits: the next launch
+    // comes here again.
+    if ending != .terminating { removeRecord(record.id) }
   }
 
   // MARK: - Holding work back
@@ -358,6 +360,7 @@ extension AccountSession {
     guard let record = work[item]?.record else { return }
     let transaction = record.transaction
     var failure: (any Error)?
+    var goesAgain = false
     do {
       if let bucket = transaction.historyReadBucket {
         try await admitHistory(result, from: bucket, keys: transaction.historyReadExecutionKeys)
@@ -370,6 +373,10 @@ extension AccountSession {
       let unavailable = error as? HistoryUnavailableReason
       failure = unavailable == nil ? error : TransactionExecutionError.historyUnavailable
       switch TransactionCompletionFailure(failure!, historyUnavailable: unavailable ?? .admission) {
+      case _ where readsAgain(record, after: failure!):
+        goesAgain = true
+        // Whatever got in the way has some time to pass.
+        if !hasEnded { try? await Task.sleep(for: .seconds(min(60, 1 << min(record.rpcErrorRetryCount, 6)))) }
       case .superseded:
         await transaction.cancelled()
         SendTelemetry.record(record, .canceled)
@@ -382,6 +389,10 @@ extension AccountSession {
     work[item]?.caller = nil
     if hasEnded { work[item] = nil }
     handle(.applied(item))
+    if goesAgain {
+      if !hasEnded { submit(record, caller: caller) }
+      return
+    }
     if let failure { caller?.resume(throwing: failure) } else { caller?.resume(returning: result) }
     // It may have handed updates to sync, which stores them in their turn. The
     // record goes only then: a crash before this settles the work again.
@@ -391,6 +402,16 @@ extension AccountSession {
     let isCutShort = failure == nil && ending == .terminating
     if isCutShort, transaction.method == .sendMessage, transaction.replay == .safe { return }
     removeRecord(record.id)
+  }
+
+  /// Whether saved work that reads history asks once more: the history changed
+  /// meanwhile, sync was late, or the app is quitting. Nobody waits for it, so
+  /// nobody else would ask.
+  private func readsAgain(_ record: TransactionWrapper, after failure: any Error) -> Bool {
+    guard record.transaction.isSaved, record.transaction.historyReadBucket != nil else { return false }
+    if ending == .terminating { return true }
+    if failure is CancellationError || failure as? TransactionExecutionError == .invalid { return false }
+    return record.rpcErrorRetryCount < 20
   }
 
   func settled(_ item: ItemID, _ settlement: Settlement) {
@@ -429,7 +450,9 @@ extension AccountSession {
         error = entry.verdict ?? CancellationError()
       }
     }
-    removeRecord(record.id)
+    // As in `expire`.
+    let isCutShort = ending == .terminating && settlement == .unknown
+    if !isCutShort { removeRecord(record.id) }
     entry.caller?.resume(throwing: error)
     reconsiderHeldWork()
   }

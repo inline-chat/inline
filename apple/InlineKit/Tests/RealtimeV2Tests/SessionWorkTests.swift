@@ -357,6 +357,74 @@ struct SessionWorkTests {
     }
   }
 
+  @Test("a saved read whose history changed meanwhile reads again")
+  func staleSavedReadGoesAgain() async throws {
+    let (gate, chat, persistence) = (Gate(), BucketKey.chat(peer: .with { $0.chat.chatID = 10 }), TestPersistence())
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)]), persistence: persistence) { call in
+      guard call.method == .getChatHistory else { return .result(.deleteMessages(.init())) }
+      await gate.pass()
+      return .result(.getChatHistory(.with { $0.seq = 0 }))
+    }
+    try await TestRealtime.run(test) { test in
+      var read = TestTransaction("read", replays: true)
+      read.method = .getChatHistory
+      read.historyReadBucket = chat
+      await test.realtime.sendQueued(read)
+      #expect(await eventually { await gate.arrivals == 1 })
+      var delete = TestTransaction("delete")
+      delete.method = .deleteMessages
+      delete.executionKey = .init(namespace: "chat-mutation", value: "thread:10")
+      delete.gate = Gate()
+      await test.realtime.sendQueued(delete)
+      #expect(await eventually { await delete.gate!.arrivals == 1 })
+      await gate.open()
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(await read.log.events == ["optimistic"])
+      #expect(await persistence.saved.values.contains { $0.transaction.method == .getChatHistory })
+      await delete.gate!.open()
+      #expect(await eventually { await read.log.events == ["optimistic", "applied"] })
+      #expect(await eventually { await persistence.saved.isEmpty })
+    }
+  }
+
+  @Test("a saved read that waits for sync is still there after quitting")
+  func quitsWhileReading() async throws {
+    let (chat, persistence) = (BucketKey.chat(peer: .with { $0.chat.chatID = 10 }), TestPersistence())
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)]), persistence: persistence) { call in
+      call.method == .getChatHistory ? .result(.getChatHistory(.with { $0.seq = 5 })) : nil
+    }
+    try await TestRealtime.run(test) { test in
+      var read = TestTransaction("read", replays: true)
+      read.method = .getChatHistory
+      read.historyReadBucket = chat
+      await test.realtime.sendQueued(read)
+      #expect(await eventually { await test.server.count(of: .getChatHistory) == 1 })
+      try await Task.sleep(for: .milliseconds(100))
+      await test.realtime.prepareForTermination()
+      #expect(await read.log.events == ["optimistic"])
+      #expect(await persistence.saved.count == 1)
+    }
+  }
+
+  @Test("work that may have run is settled again when the app quits in the middle of it")
+  func quitsWhileSettling() async throws {
+    let gate = Gate()
+    var transaction = TestTransaction("maybe", lane: 1)
+    transaction.unknownGate = gate
+    let maybe = TransactionWrapper(
+      id: .generate(), date: Date(timeIntervalSinceNow: -30), transaction: transaction, dispatchPhase: .mayHaveExecuted
+    )
+    let persistence = TestPersistence([maybe])
+    try await TestRealtime.run(TestRealtime(persistence: persistence)) { test in
+      #expect(await eventually { await gate.arrivals == 1 })
+      let quit = Task { await test.realtime.prepareForTermination() }
+      try await Task.sleep(for: .milliseconds(50))
+      await gate.open()
+      await quit.value
+      #expect(await persistence.saved.count == 1)
+    }
+  }
+
   @Test("a page of history is not read while a delete is on its way")
   func historyWaitsForDelete() async throws {
     let (gate, chat) = (Gate(), BucketKey.chat(peer: .with { $0.chat.chatID = 10 }))

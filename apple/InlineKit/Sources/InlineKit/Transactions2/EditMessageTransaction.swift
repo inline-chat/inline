@@ -135,7 +135,14 @@ public struct EditMessageTransaction: Transaction2 {
     await Api.realtime.applyUpdates(response.updates)
   }
 
-  public func failed(error: TransactionError2) async {}
+  public func failed(error: TransactionError2) async {
+    log.error("Failed to edit message", error: error)
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetMessagesTransaction.recheck([messageId], in: peerId)
+  }
 }
 
 // Helper
