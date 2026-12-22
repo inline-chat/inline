@@ -330,7 +330,8 @@ impl<A> Outbox<A> {
         let Some(entry) = self.items.get_mut(&id) else {
             return;
         };
-        let once = entry.item.replay == Replay::Once;
+        let replay = entry.item.replay;
+        let once = replay == Replay::Once;
         match outcome {
             Outcome::Answered(answer) => match verdict(&answer) {
                 Verdict::Accepted => {
@@ -338,7 +339,9 @@ impl<A> Outbox<A> {
                     self.queue.push_back(Output::Apply(id, answer));
                 }
                 Verdict::Rejected => self.settle(id, Settlement::Rejected(answer)),
-                Verdict::Failed if once => self.settle(id, Settlement::Rejected(answer)),
+                Verdict::Failed if once || replay == Replay::IfLost => {
+                    self.settle(id, Settlement::Rejected(answer));
+                }
                 Verdict::Failed => self.retry(id, None, Settlement::Rejected(answer), now, rng),
                 Verdict::SlowDown { retry_after } => {
                     self.retry(id, retry_after, Settlement::Rejected(answer), now, rng);
@@ -690,6 +693,37 @@ mod tests {
         finish(&mut outbox, safe, Outcome::Answered("500"), Verdict::Failed);
         assert_eq!(outbox.poll_output(), None);
         assert!(outbox.contains(safe));
+    }
+
+    #[test]
+    fn work_that_goes_again_if_lost_does_not_hold_its_lane_after_a_server_failure() {
+        let mut outbox = queue();
+        let react = outbox.submit(
+            Item {
+                replay: Replay::IfLost,
+                ..send("a")
+            },
+            true,
+        );
+        let next = outbox.submit(send("a"), true);
+        assert_eq!(start(&mut outbox, at(0)), [react]);
+        finish(&mut outbox, react, Outcome::Unknown, Verdict::Accepted);
+        assert_eq!(
+            start(&mut outbox, at(60_000)),
+            [react],
+            "its answer was lost"
+        );
+        finish(
+            &mut outbox,
+            react,
+            Outcome::Answered("500"),
+            Verdict::Failed,
+        );
+        assert_eq!(
+            outbox.poll_output(),
+            Some(Output::Settled(react, Settlement::Rejected("500")))
+        );
+        assert_eq!(start(&mut outbox, at(60_000)), [next]);
     }
 
     #[test]

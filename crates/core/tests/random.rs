@@ -280,7 +280,7 @@ impl World {
     }
 
     fn replay(&mut self) -> Replay {
-        [Replay::Read, Replay::Safe, Replay::Once][self.pick(3) as usize]
+        [Replay::Read, Replay::Safe, Replay::IfLost, Replay::Once][self.pick(4) as usize]
     }
 
     fn updates(&mut self) -> Vec<proto::Update> {

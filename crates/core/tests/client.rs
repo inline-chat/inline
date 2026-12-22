@@ -753,6 +753,44 @@ fn work_that_may_have_left_before_a_crash_is_not_repeated_blindly() {
 }
 
 #[test]
+fn work_that_repeats_only_when_lost_ends_with_a_server_failure() {
+    let mut s = Script::online(24);
+    s.take();
+    let lost = Item {
+        replay: Replay::IfLost,
+        maybe_sent: true,
+        ..in_lane("a")
+    };
+    let lost = s.submit(lost);
+    let next = s.submit(in_lane("a"));
+    let calls = s.prepare();
+    assert_eq!(calls.len(), 1, "one at a time in a lane");
+    s.input(Input::Closed(Attempt(1), Close::Error));
+    s.input(Input::Released {
+        call: calls[0],
+        transmitted: true,
+    });
+    s.wait(3_000);
+    s.connect(2, false);
+    s.quiet();
+    assert_eq!(s.prepare(), [calls[0]], "its answer was lost");
+    s.input(Input::Answered(
+        calls[0],
+        Err(error(500, proto::rpc_error::Code::InternalError, 0)),
+    ));
+    assert_eq!(s.prepare().len(), 1, "the next one does not wait");
+    assert!(s.out.iter().any(
+        |o| matches!(o, Output::Settled(item, Settlement::Rejected(Err(_))) if *item == lost)
+    ));
+    assert!(
+        !s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(item, _) if *item == next))
+    );
+    s.finish("repeated-if-lost");
+}
+
+#[test]
 fn a_busy_server_is_given_time() {
     let mut s = Script::online(17);
     s.take();

@@ -31,6 +31,9 @@ pub enum Replay {
     /// The application deduplicates it (a random ID, a set operation): send it
     /// again.
     Safe,
+    /// A second time finds nothing left to change (a delete, a reaction): send
+    /// it again only when its answer is lost. A server failure ends it.
+    IfLost,
     /// It may run only once: never send it again as a new request.
     Once,
 }

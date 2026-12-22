@@ -212,6 +212,7 @@ fn replay_name(replay: Replay) -> &'static str {
     match replay {
         Replay::Read => "Read",
         Replay::Safe => "Safe",
+        Replay::IfLost => "IfLost",
         Replay::Once => "Once",
     }
 }

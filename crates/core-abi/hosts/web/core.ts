@@ -32,7 +32,7 @@ export type Step =
   | ["Released", call: number, transmitted: boolean]
   | ["Updates", Bytes[]]
   | ["Stored", op: string, StoreResult]
-  | ["Call", request: Bytes, "Direct", "Read" | "Safe" | "Once", timeout: number | null]
+  | ["Call", request: Bytes, "Direct", "Read" | "Safe" | "IfLost" | "Once", timeout: number | null]
 
 export type Write =
   | ["Apply", Bucket, "Live" | "Fetched", expected: Cursor, through: Cursor, Bytes[], sidecars: Bytes | null]

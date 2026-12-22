@@ -53,7 +53,7 @@ export class Account {
   }
 
   /** Asks the server. `replay` says whether asking twice is harmless. */
-  call(request: RpcCall, replay: "Read" | "Safe" | "Once" = "Read", timeout: number | null = null) {
+  call(request: RpcCall, replay: "Read" | "Safe" | "IfLost" | "Once" = "Read", timeout: number | null = null) {
     return new Promise<RpcResult["result"]>((resolve, reject) => {
       if (this.isStopped) return reject(new Error("stopped"))
       const { id, out } = this.core.step(now(), ["Call", base64(RpcCall.toBinary(request)), "Direct", replay, timeout])

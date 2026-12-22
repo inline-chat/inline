@@ -340,6 +340,7 @@ fn decode_replay(value: &Value) -> Decoded<Replay> {
     match value.as_str() {
         Some("Read") => Ok(Replay::Read),
         Some("Safe") => Ok(Replay::Safe),
+        Some("IfLost") => Ok(Replay::IfLost),
         Some("Once") => Ok(Replay::Once),
         _ => Err(wrong("a replay rule", value)),
     }
