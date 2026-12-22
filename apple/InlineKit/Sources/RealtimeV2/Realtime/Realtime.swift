@@ -59,6 +59,7 @@ public actor RealtimeV2 {
   private let grid = Broadcast<GridEvent>()
   private var reportedInvalidation: AuthInvalidationReceipt?
   private var hasReportedMissingToken = false
+  private var isRestoreFailureReported = false
 
   private var tasks: [Task<Void, Never>] = []
 
@@ -201,13 +202,19 @@ public actor RealtimeV2 {
       restored = try await restoredState()
     } catch {
       // Starting without the saved positions would sync the account from nothing.
-      log.error("Could not read where sync was, and will retry", error: error)
+      if isRestoreFailureReported {
+        log.warning("Still cannot read where sync was")
+      } else {
+        isRestoreFailureReported = true
+        log.error("Could not read where sync was, and will retry", error: error)
+      }
       Task { [weak self] in
         try? await Task.sleep(for: .seconds(1))
         await self?.serveAccount()
       }
       return
     }
+    isRestoreFailureReported = false
     // Any change meanwhile asks for this again.
     guard servedAccount == account else { return }
     generation += 1
@@ -222,6 +229,9 @@ public actor RealtimeV2 {
     // The system decides how long the app may stay connected in the background,
     // which comes as `DeviceEvent.retained`.
     config.backgroundGrace = 0
+    // People look at the screen while they wait: notice sooner that an idle link
+    // is dead.
+    config.link.idlePing = 5000
     let facts: [ClientCore.Input] = [.foreground(isForeground), .network(hasNetwork), .signedIn(auth.isLoggedIn())]
       + Array(repeating: .hold(true), count: needs.count)
     return AccountSession(owner: owner, config: config, restored: restored, facts: facts, dependencies: .init(
@@ -281,7 +291,7 @@ public actor RealtimeV2 {
 
   // MARK: - The device
 
-  private func deviceChanged(_ event: DeviceEvent) async {
+  func deviceChanged(_ event: DeviceEvent) async {
     switch event {
     case let .foreground(value):
       isForeground = value
@@ -289,6 +299,9 @@ public actor RealtimeV2 {
     case let .retained(value):
       await need(.shortAbsence, value)
     case .activated:
+      // Whatever was missed on the way here, the app is in use now.
+      isForeground = true
+      await session?.handle(.foreground(true))
       await session?.connectNow()
     case .willSleep:
       // Closed now, the server knows at once that this device is away.

@@ -318,15 +318,32 @@ extension AccountSession {
     }
     let record = entry.record.dispatching(transaction)
     work[item]!.record = record
-    while await !save(record) {
+    var isSaved = await save(record)
+    while !isSaved {
       // It must not go out without a record that it may have.
       try? await Task.sleep(for: .seconds(1))
       guard !hasEnded, work[item] != nil else { return }
+      isSaved = await save(record, isRetry: true)
     }
     handle(.prepared(item, .with {
       $0.method = transaction.method
       if let input = transaction.input { $0.input = input }
     }))
+  }
+
+  /// It did not run, and goes again later. Its record says so meanwhile: the next
+  /// launch gives up on work that may have run and must not run twice.
+  func takeBack(_ item: ItemID) {
+    guard let record = work[item]?.record.withDispatchPhase(.queued) else { return }
+    work[item]!.record = record
+    guard record.transaction.isSaved, let persistence = dependencies.persistence else { return }
+    records.add { [log, owner] in
+      do {
+        try await persistence.saveTransaction(record, for: owner)
+      } catch {
+        log.error("Could not save that a transaction did not run", error: error)
+      }
+    }
   }
 
   func apply(_ item: ItemID, _ result: RpcResult) {
@@ -439,6 +456,7 @@ extension AccountSession {
         withCore { $0.directChat(chatID: page.chat.id, userID: userID, now: $1) }
       }
     }
+    await noticeRemoval(of: read)
     switch await wait({ $0.reach(read, seq: seq, timeout: 20000, now: $1) }) {
     case .reached: break
     case .expired: throw HistoryUnavailableReason.snapshotTimeout
@@ -448,10 +466,22 @@ extension AccountSession {
     guard canReadHistory(keys) else { throw TransactionExecutionError.staleHistory }
   }
 
+  /// A chat that was removed and came back starts from nothing in the store. The
+  /// core learns of it here, before something relies on where it thinks it is.
+  private func noticeRemoval(of bucket: RealtimeCore.BucketKey) async {
+    // Read first: the store may move on before this goes on.
+    let known = core.cursor(bucket)
+    let stored = await writes.run { [storage = dependencies.syncStorage] in
+      try? await storage.getBucketState(for: BucketKey(bucket))
+    }
+    guard let stored, stored.seq < known.seq else { return }
+    withCore { $0.moved(bucket, to: Cursor(stored), now: $1) }
+  }
+
   // MARK: - Cancelling
 
-  /// The caller of this work stopped waiting. Unsent work is cancelled; sent
-  /// work goes on by itself, but nobody needs the page of history it reads.
+  /// The caller of this work stopped waiting. Work that waits is cancelled; work
+  /// on its way goes on by itself, but nobody needs the page of history it reads.
   private func cancel(_ id: TransactionId) {
     if let index = submissions.firstIndex(where: { $0.id == id }), let placed = submissions[index].placed {
       submissions.remove(at: index)
@@ -465,7 +495,7 @@ extension AccountSession {
     caller?.resume(throwing: CancellationError())
   }
 
-  /// Cancels matching work that was not sent yet.
+  /// Cancels matching work that waits. What is on its way goes on.
   func cancelWork(where matches: @Sendable (TransactionWrapper) -> Bool) {
     for placed in submissions.compactMap(\.placed) where matches(placed.record) {
       cancel(placed.record.id)
@@ -507,14 +537,19 @@ extension AccountSession {
 
   // MARK: - Records
 
-  private func save(_ record: TransactionWrapper) async -> Bool {
+  private func save(_ record: TransactionWrapper, isRetry: Bool = false) async -> Bool {
     guard record.transaction.isSaved, let persistence = dependencies.persistence else { return true }
     return await records.run { [log, owner] in
       do {
         try await persistence.saveTransaction(record, for: owner)
         return true
       } catch {
-        log.error("Could not save a transaction", error: error)
+        // Told once, not every second.
+        if isRetry {
+          log.warning("Still cannot save a transaction")
+        } else {
+          log.error("Could not save a transaction", error: error)
+        }
         return false
       }
     } ?? false

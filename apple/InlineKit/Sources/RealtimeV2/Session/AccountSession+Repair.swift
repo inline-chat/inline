@@ -21,12 +21,13 @@ extension AccountSession {
       switch bucket {
       case let .chat(peer): result = try await repairChat(peer, target, "\(reason)", token)
       case let .space(id): result = try await repairSpace(id, target, "\(reason)", token)
-      case .user: result = try await repairAccount(target, reason, token)
+      case .user: result = try await repairAccount(target, expected: expected, reason, token)
       }
     } catch let TransactionError.rpcError(error) where error.meansNoAccess {
       return .failed(permanent: true)
     } catch {
-      log.warning("Could not rebuild a bucket, and will retry: \(error)")
+      let cause = (error as? TransactionError)?.privacySafeErrorCategory ?? "\(type(of: error))"
+      syncHealth.snapshotFailed(bucket, cause)
       return .failed(permanent: false)
     }
     let milliseconds = started.duration(to: .now).milliseconds
@@ -114,12 +115,25 @@ extension AccountSession {
   /// replayed on top, so nothing falls between them.
   private func repairAccount(
     _ target: Cursor,
+    expected: Cursor,
     _ reason: RepairReason,
     _ token: AuthAccountMutationToken
   ) async throws -> StoreResult {
-    let isStart = reason == .bootstrap || reason == .serverRewound
+    let isStart = reason == .bootstrap
     let replacesCatalog = isStart || reason == .tooLong
-    let checkpoint = isStart ? BucketState(target) : try await capturePosition(atLeast: target)
+    // What is stored may be ahead of the server here. The store then keeps what
+    // is newer, and takes the rest.
+    let isAudit = isStart || reason == .serverRewound
+    var checkpoint = if isStart, target.seq > expected.seq {
+      BucketState(target)
+    } else {
+      try await capturePosition(atLeast: isAudit ? Cursor() : target)
+    }
+    // What happened to the account since its position is fetched after this, not
+    // skipped: only that says which chats it lost.
+    if reason == .serverRewound {
+      checkpoint = BucketState(date: checkpoint.date, seq: min(checkpoint.seq, expected.seq))
+    }
 
     let removalRevision = try await dependencies.syncStorage.getRemovalRevision()
     async let fetchedMe = fetch(.getMe, .getMe(.init()))
@@ -162,12 +176,12 @@ extension AccountSession {
       settings: settings,
       checkpointState: checkpoint,
       replayThroughState: replayThrough,
-      targetState: BucketState(target),
+      targetState: checkpoint.seq < target.seq ? checkpoint : BucketState(target),
       mutationToken: token,
       bootstrapCatalogPersistence: catalog,
       catalogHistoryAdmission: admission,
       replacesActiveCatalog: replacesCatalog,
-      requiresProjectionAudit: isStart,
+      requiresProjectionAudit: isAudit,
       reason: "\(reason)"
     )
     let outcome = await writes.run { [applyUpdates = dependencies.applyUpdates] in
@@ -177,11 +191,11 @@ extension AccountSession {
     case let .applied(state, seeded, _, retired):
       retire(retired)
       install(seeded)
-      return .committed(Cursor(state), probe: replacesCatalog)
+      return .committed(Cursor(state), probe: replacesCatalog || isAudit)
     case let .pending(finalization, seeded):
       retire(finalization.retiredBucketKeys)
       install(seeded)
-      return await finalize(finalization, probe: replacesCatalog)
+      return await finalize(finalization, probe: replacesCatalog || isAudit)
     case let .superseded(current, _):
       return .conflict(current: Cursor(current))
     case nil:

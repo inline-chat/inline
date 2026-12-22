@@ -223,6 +223,45 @@ struct SessionWorkTests {
     }
   }
 
+  @Test("work whose answer got lost can be cancelled while it waits to go again")
+  func cancelsBetweenTries() async throws {
+    let test = TestRealtime(.v3) { call in call.method == .sendMessage ? .nothing : nil }
+    try await TestRealtime.run(test) { test in
+      let transaction = TestTransaction("one", replays: true)
+      await test.realtime.sendQueued(transaction)
+      #expect(await eventually { await test.server.count(of: .sendMessage) == 1 })
+      await test.server.setReachable(false)
+      await test.server.drop()
+      #expect(await test.isOffline())
+      await test.realtime.cancelTransaction { _ in true }
+      #expect(await eventually { await transaction.log.events == ["optimistic", "cancelled"] })
+      await test.server.setReachable(true)
+      // It may be trying in vain already: that try ends here.
+      await test.device(.network(false))
+      await test.device(.network(true))
+      #expect(await test.isOnline())
+      _ = try await test.realtime.callRpcDirect(method: .getMe, input: .getMe(.init()))
+      #expect(await test.server.count(of: .sendMessage) == 1)
+    }
+  }
+
+  @Test("work the server did not run is saved as such, and goes again")
+  func neverRan() async throws {
+    let (attempts, persistence) = (Gate(), TestPersistence())
+    let test = TestRealtime(.v3, persistence: persistence) { call in
+      guard call.method == .sendMessage else { return nil }
+      await attempts.open()
+      await attempts.pass()
+      return await attempts.arrivals == 1 ? .rejected : .result(nil)
+    }
+    try await TestRealtime.run(test) { test in
+      let transaction = TestTransaction("one")
+      try await test.realtime.send(transaction)
+      #expect(await transaction.log.events == ["optimistic", "applied"])
+      #expect(await eventually { await persistence.log == ["saved", "sent", "saved", "sent", "deleted"] })
+    }
+  }
+
   private func name(_ record: TransactionWrapper) -> String? {
     (record.transaction as? TestTransaction)?.context.name
   }

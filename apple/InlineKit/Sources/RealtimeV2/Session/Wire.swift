@@ -21,8 +21,22 @@ struct Wire {
     }
   }
 
+  /// A request of sync: for a bucket's updates, or for which buckets have any.
+  struct SyncRead {
+    var bucket: RealtimeCore.BucketKey?
+
+    init?(_ request: RpcCall) {
+      switch request.input {
+      case .getUpdatesState: break
+      case let .getUpdates(input): bucket = RealtimeCore.BucketKey(input.bucket)
+      default: return nil
+      }
+    }
+  }
+
   private struct Held {
     var message: UInt64
+    var syncRead: SyncRead?
     /// Its bytes were given to the transport.
     var transmitted = false
   }
@@ -87,7 +101,7 @@ struct Wire {
 
   mutating func send(_ call: CallID, _ request: RpcCall) -> Outgoing {
     let message = wrap(.rpcCall(request))
-    held[call] = Held(message: message.id)
+    held[call] = Held(message: message.id, syncRead: SyncRead(request))
     calls[message.id] = call
     return Outgoing(message: message, call: call)
   }
@@ -114,6 +128,10 @@ struct Wire {
 
   func call(for message: UInt64) -> CallID? {
     calls[message]
+  }
+
+  func syncRead(_ message: UInt64) -> SyncRead? {
+    calls[message].flatMap { held[$0]?.syncRead }
   }
 
   // MARK: - Pings

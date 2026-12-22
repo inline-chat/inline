@@ -84,6 +84,10 @@ public struct OutboxConfig: Sendable {
   public var retryMax: Millis = 30000
 
   public init() {}
+
+  func backoff(_ failures: Int) -> Millis {
+    RealtimeCore.backoff(retryBase, failures: failures, limit: retryMax)
+  }
 }
 
 /// How the server's answer to an item is to be taken.
@@ -109,8 +113,8 @@ public enum Settlement: Equatable, Sendable {
   /// It waited too long (blocked, or ephemeral), or was ephemeral and there was
   /// no connection. Its bytes never left.
   case expired
-  /// It was cancelled, or replaced by a newer ephemeral item. Its bytes never
-  /// left.
+  /// It was cancelled while it waited, or replaced by a newer ephemeral item.
+  /// Work that may be sent again can have run in an earlier try.
   case cancelled
   /// The host could not prepare its request.
   case unprepared
@@ -133,7 +137,9 @@ public enum Settlement: Equatable, Sendable {
 ///   that bytes may have left.
 /// - An item that may run only once and lost its answer settles as unknown; it
 ///   is never sent as a new request.
-/// - Only unsent work can be cancelled.
+/// - An item that did not run (it never left, or the server refused it) is
+///   prepared again before its next try.
+/// - Only work that waits can be cancelled.
 struct Outbox {
   enum Output: Equatable {
     /// Build this item's request, make "may have run" durable if the item is
@@ -141,6 +147,10 @@ struct Outbox {
     case prepare(ItemID)
     /// Apply this item's result and answer with ``applied(_:)``.
     case apply(ItemID, Answer)
+    /// This item, which may run only once, did not run: the server refused it,
+    /// or it never left. It goes again later, after another ``prepare(_:)``.
+    /// Until then its record should say so, or a restart gives up on it.
+    case unsent(ItemID)
     /// The item ended. Forget its record.
     case settled(ItemID, Settlement)
   }
@@ -166,8 +176,8 @@ struct Outbox {
     var item: OutboxItem
     var state: State
     var retries = 0
-    /// Bytes may have left at least once.
-    var sent: Bool
+    /// How often in a row the server refused to run it.
+    var refusals = 0
 
     /// When this unsent entry goes stale.
     var expiry: Millis? {
@@ -213,7 +223,7 @@ struct Outbox {
         }
       }
     }
-    items[id] = Entry(item: item, state: item.blocked == nil ? .queued : .blocked, sent: item.maybeSent)
+    items[id] = Entry(item: item, state: item.blocked == nil ? .queued : .blocked)
     order.append(id)
     return id
   }
@@ -226,17 +236,17 @@ struct Outbox {
     if let lane { items[id]!.item.lane = lane }
   }
 
-  /// Cancels unsent work. Returns whether it was cancelled; sent work goes on
-  /// and settles as usual.
-  mutating func cancel(_ id: ItemID) -> Bool {
-    guard let entry = items[id], !entry.sent else { return false }
-    switch entry.state {
-    case .blocked, .queued, .preparing, .retryAt:
-      settle(id, .cancelled)
-      return true
-    case .onWire, .applying:
-      return false
+  /// Cancels work that waits. Returns whether it was cancelled; work that is on
+  /// its way goes on and settles as usual. `left` says whether a connection has
+  /// its call: one that waits for the next connection has not left.
+  mutating func cancel(_ id: ItemID, left: Bool) -> Bool {
+    let waits = switch items[id]?.state {
+    case .blocked, .queued, .preparing, .retryAt: true
+    case .onWire: !left
+    case .applying, nil: false
     }
+    if waits { settle(id, .cancelled) }
+    return waits
   }
 
   /// The answer to ``Output/prepare(_:)``. Returns whether the item still wants
@@ -254,11 +264,6 @@ struct Outbox {
   /// The item's replay class, for the call that carries it.
   func replay(_ id: ItemID) -> Replay? {
     items[id]?.item.replay
-  }
-
-  /// The item's bytes were handed to the socket.
-  mutating func sent(_ id: ItemID) {
-    items[id]?.sent = true
   }
 
   /// The item's call ended.
@@ -285,14 +290,21 @@ struct Outbox {
         retry(id, hint: nil, giveUp: .rejected(answer), now: now, random: &random)
       case let .slowDown(retryAfter):
         retry(id, hint: retryAfter, giveUp: .rejected(answer), now: now, random: &random)
+        unsent(id)
       }
     case .unknown where once:
       settle(id, .unknown)
     case .unknown:
       retry(id, hint: nil, giveUp: .unknown, now: now, random: &random)
-    // The server never ran it: try again later, whatever its class.
+    // It never ran, so it may go again however often that takes.
     case .refused, .full:
-      items[id]!.state = .retryAt(now + config.retryMax)
+      items[id]!.refusals += 1
+      let delay = random.jitter(config.backoff(items[id]!.refusals), permille: 200)
+      items[id]!.state = .retryAt(now + delay)
+      unsent(id)
+    case .unsent:
+      items[id]!.state = .queued
+      unsent(id)
     case let .expired(sent), let .cancelled(sent):
       settle(id, sent && once ? .unknown : .expired)
     }
@@ -381,11 +393,12 @@ struct Outbox {
     if retries > config.maxRetries {
       return settle(id, giveUp)
     }
-    let delay = hint ?? random.jitter(
-      backoff(config.retryBase, failures: retries, limit: config.retryMax),
-      permille: 200
-    )
+    let delay = hint ?? random.jitter(config.backoff(retries), permille: 200)
     items[id]!.state = .retryAt(now + delay)
+  }
+
+  private mutating func unsent(_ id: ItemID) {
+    if replay(id) == .once { queue.append(.unsent(id)) }
   }
 
   private mutating func settle(_ id: ItemID, _ settlement: Settlement) {

@@ -1069,8 +1069,8 @@ public actor NegotiatingRealtimeTransport: Transport {
   /// How long a V3 start may take before an upgraded session falls back to V2 for the cooldown.
   /// 3 s threw away nearly finished V3 handshakes on slow mobile networks (TCP, TLS, key
   /// verification, and init are four round trips), then pinned the session to V2 for 5 minutes.
-  /// It must stay well under `ConnectionPolicy.connectTimeout` (10 s): that timeout is cancelled by
-  /// the same `.connected` event, so the V2 fallback needs time left to connect inside it.
+  /// It must stay well under `LinkConfig.connectTimeout` (10 s), which counts from the same start:
+  /// the V2 fallback needs time left to connect inside it.
   static let defaultFallbackDeadline: Duration = .seconds(6)
 
   public init(

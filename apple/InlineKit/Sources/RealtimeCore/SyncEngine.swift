@@ -77,10 +77,10 @@ public enum StoreResult: Equatable, Sendable {
 }
 
 /// Problems sync recovers from by retrying.
-public enum SyncProblem: String, Sendable {
+public enum SyncProblem: Hashable, Sendable {
   case requestFailed
-  /// The server sent something inconsistent.
-  case malformed
+  /// The server sent something inconsistent: what, in words for a log.
+  case malformed(String)
   /// The final page stayed behind a hinted target.
   case behindTarget
   case storeFailed
@@ -90,6 +90,19 @@ public enum SyncProblem: String, Sendable {
   case liveConflict
   /// The bucket was retired: access lost or its repair cannot succeed.
   case retired
+
+  /// Without the details.
+  public var name: String {
+    switch self {
+    case .requestFailed: "requestFailed"
+    case .malformed: "malformed"
+    case .behindTarget: "behindTarget"
+    case .storeFailed: "storeFailed"
+    case .storeRefused: "storeRefused"
+    case .liveConflict: "liveConflict"
+    case .retired: "retired"
+    }
+  }
 }
 
 public struct SyncConfig: Sendable {
@@ -128,8 +141,9 @@ public struct SyncConfig: Sendable {
   /// Failures in a row after which a bucket (or discovery) stops counting as
   /// catching up and retries more slowly.
   public var stalledAfter = 5
-  /// Longest retry delay once stalled.
-  public var stalledRetryMax: Millis = 300_000
+  /// Longest retry delay once stalled. Somebody who waits for the bucket shortens
+  /// it.
+  public var stalledRetryMax: Millis = 30000
   /// Retry delay when the server says to slow down without a hint.
   public var rateLimitedDelay: Millis = 60000
   public var bootstrap = Bootstrap.replay
@@ -354,6 +368,12 @@ struct SyncEngine {
     var failures = 0
 
     var wantsFetch: Bool { target > cursor.seq || latestWanted > latestServed }
+
+    /// Whether it may start something. Until the account's first snapshot is here,
+    /// that is only what somebody waits for, the snapshot included.
+    func mayStart(_ key: BucketKey, bootstrapping: Bool) -> Bool {
+      work.isIdle && (!bootstrapping || repair != nil || urgent && key != .user)
+    }
     var hasGap: Bool { buffer.first.map { $0 > cursor.seq + 1 } ?? false }
     var hasRun: Bool { buffer.first == cursor.seq + 1 }
 
@@ -411,6 +431,9 @@ struct SyncEngine {
     /// The server asked for that wait: nothing shortens it.
     var limited = false
     var failures = 0
+    /// How often, since the last round that got everything, the server promised an
+    /// update and did not show it.
+    var brokenPromises = 0
     /// The server's date is behind our checkpoint: this round may move it back,
     /// once the account is rebuilt.
     var rewound = false
@@ -486,7 +509,11 @@ struct SyncEngine {
     case let .catchUp(key, through):
       let key = directChats.canonical(key)
       hint(key, through)
-      touch(key) { $0.urgent = true }
+      touch(key) { [stalledAfter = config.stalledAfter] bucket in
+        bucket.urgent = true
+        // Somebody waits now, and trouble that lasted may be over.
+        if bucket.failures >= stalledAfter, !bucket.limited { bucket.retryAt = nil }
+      }
     case let .moved(key, cursor): moved(key, cursor)
     case let .directChat(chatID, userID): pair(chatID: chatID, userID: userID)
     case let .response(id, response): answered(id, response)
@@ -525,17 +552,13 @@ struct SyncEngine {
     // was its backoff.
     if !discovery.limited { discovery.retryAt = nil }
     discovery.failures = 0
+    discovery.brokenPromises = 0
     for key in active where buckets[key]?.limited == false {
       buckets[key]!.retryAt = nil
       buckets[key]!.failures = 0
       buckets[key]!.writeFailures = 0
     }
-    if discovery.isOpen {
-      discovery.phase = .idle
-      discovery.targets.removeAll()
-      // A late answer to the old round's request is ignored.
-      forgetOwners { if case .discovery = $0 { true } else { false } }
-    }
+    if discovery.isOpen { closeRound() }
     if seedPending { seed() } else { discover() }
   }
 
@@ -824,7 +847,7 @@ struct SyncEngine {
       }
     case .updatesState:
       buckets[key]?.work = .idle
-      bucketFailed(key, .malformed)
+      bucketFailed(key, .malformed("unexpected response kind"))
     }
   }
 
@@ -832,8 +855,11 @@ struct SyncEngine {
     guard case .fetching(id) = buckets[key]?.work else { return }
     buckets[key]!.work = .idle
     let start = buckets[key]!.cursor
-    guard let page = try? UpdatePage(from: start.seq, response) else {
-      return bucketFailed(key, .malformed)
+    let page: UpdatePage
+    do {
+      page = try UpdatePage(from: start.seq, response)
+    } catch let malformed {
+      return bucketFailed(key, .malformed("\(malformed.reason)"))
     }
     switch page {
     case let .repair(through, date, reason):
@@ -913,17 +939,21 @@ struct SyncEngine {
         return
       }
       buckets[key]!.pass = nil
-      // Give up on this hint and the live copies past it; a later hint or
-      // discovery brings them back.
-      if buckets[key]!.target <= end { buckets[key]!.target = buckets[key]!.cursor.seq }
       buckets[key]!.buffer.removeAll()
       buckets[key]!.gapSince = nil
-      abandonRound(for: key)
+      // Before the first snapshot, the server lists nothing as changed, so whoever
+      // waits is served by asking on.
+      if !(bootstrapping && buckets[key]!.urgent) {
+        // Give up on this hint and the live copies past it; another look brings
+        // them back.
+        if buckets[key]!.target <= end { buckets[key]!.target = buckets[key]!.cursor.seq }
+        lookAgain(for: key)
+      }
       return bucketFailed(key, .behindTarget)
     }
     if !progressed {
       buckets[key]!.pass = nil
-      return bucketFailed(key, .malformed)
+      return bucketFailed(key, .malformed("non-final page made no progress"))
     }
     buckets[key]!.pass = pass
   }
@@ -937,7 +967,8 @@ struct SyncEngine {
     buckets[key]!.failures = 0
     buckets[key]!.retryAt = nil
     buckets[key]!.limited = false
-    buckets[key]!.urgent = false
+    // Someone may have asked for more than this pass was for.
+    buckets[key]!.urgent = buckets[key]!.urgent && buckets[key]!.wantsFetch
   }
 
   // MARK: - Writes
@@ -1038,7 +1069,7 @@ struct SyncEngine {
     case let .conflict(current):
       buckets[key]!.cursor = current
       buckets[key]!.buffer.remove(through: current.seq)
-      if bootstrapping, let repair = buckets[key]!.repair {
+      if bootstrapping, key == .user, let repair = buckets[key]!.repair {
         // Another writer's cursor does not mean that the whole account is here:
         // its snapshot is still needed.
         buckets[key]!.repair!.target.seq = max(repair.target.seq, current.seq)
@@ -1051,7 +1082,7 @@ struct SyncEngine {
       buckets[key]!.latestWanted += 1
 
     case let .failed(permanent):
-      if permanent, repairing, !bootstrapping {
+      if permanent, repairing, !(bootstrapping && key == .user) {
         // No snapshot can be imported: stop until a hint returns.
         if key == .user { discovery.rewound = false }
         return retire(key)
@@ -1121,18 +1152,30 @@ struct SyncEngine {
     queue.append(.problem(key, .retired))
   }
 
-  /// A round whose target cannot be met must not wait forever: it closes without
-  /// a checkpoint and runs again later. After a few of those the next connection
-  /// or hint decides; the old checkpoint still finds it.
-  private mutating func abandonRound(for key: BucketKey) {
-    guard discovery.isOpen, discovery.targets[key] != nil else { return }
+  /// The server promised an update of this bucket and does not show it. A round
+  /// that waits for it must not wait forever: it closes without a checkpoint.
+  /// Another look follows soon. After a few of those the next connection or hint
+  /// decides; the old checkpoint still finds it.
+  private mutating func lookAgain(for key: BucketKey) {
+    if discovery.isOpen, discovery.targets[key] != nil { closeRound() }
+    // One look serves every bucket, and counts once.
+    let isFirst = !discovery.again
+    if isFirst { discovery.brokenPromises += 1 }
+    let broken = max(discovery.brokenPromises, 1)
+    guard broken < config.stalledAfter else { return }
+    discovery.again = true
+    // A round that waits for other buckets ends first.
+    if discovery.phase == .idle, !discovery.limited, isFirst || discovery.retryAt == nil {
+      discovery.retryAt = now + retryDelay(broken, .transient)
+    }
+  }
+
+  /// Ends the open round without a checkpoint. A late answer to its request is
+  /// ignored.
+  private mutating func closeRound() {
     discovery.phase = .idle
     discovery.targets.removeAll()
-    discovery.failures += 1
-    if discovery.failures < config.stalledAfter {
-      discovery.again = true
-      discovery.retryAt = now + retryDelay(discovery.failures, .transient)
-    }
+    forgetOwners { if case .discovery = $0 { true } else { false } }
   }
 
   private mutating func bucketFailed(
@@ -1235,8 +1278,7 @@ struct SyncEngine {
   /// Issues the bucket's next piece of work, if any. Returns whether it issued
   /// something that used capacity.
   private mutating func step(_ key: BucketKey, hasCapacity: Bool) -> Bool {
-    guard buckets[key] != nil, buckets[key]!.work.isIdle, !bootstrapping || buckets[key]!.repair != nil
-    else { return false }
+    guard buckets[key]?.mayStart(key, bootstrapping: bootstrapping) == true else { return false }
 
     // A gap left behind by finished work starts its grace period now.
     if buckets[key]!.pass == nil, buckets[key]!.hasGap, buckets[key]!.gapSince == nil {
@@ -1325,6 +1367,7 @@ struct SyncEngine {
       }
     }
     guard satisfied else { return }
+    discovery.brokenPromises = 0
     let date = candidate - config.checkpointSafetyGap
     if date <= lastSyncDate, !discovery.rewound {
       discovery.phase = .idle
@@ -1339,8 +1382,7 @@ struct SyncEngine {
     var next: Millis?
     // Each deadline matches a condition `step` acts on when it passes.
     for key in active {
-      guard let bucket = buckets[key], bucket.work.isIdle, !bootstrapping || bucket.repair != nil
-      else { continue }
+      guard let bucket = buckets[key], bucket.mayStart(key, bootstrapping: bootstrapping) else { continue }
       if let at = bucket.writeRetryAt, bucket.repair == nil, bucket.hasRun {
         next = earliest(next, at)
       }

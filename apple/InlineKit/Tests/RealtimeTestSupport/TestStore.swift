@@ -17,6 +17,14 @@ public actor TestStore: ApplyUpdates, SyncStorage {
   /// What each stored page said it knew of removals.
   public private(set) var expectedRevisions: [Int64?] = []
   private var gate: Gate?
+  private var isReadable = true
+  /// How often it could not say where sync was.
+  public private(set) var refusedReads = 0
+  /// What the account's snapshot says of chats and spaces that are behind it.
+  private var catchUpTargets: [BucketKey: Int64] = [:]
+  private var failedFinalizations = 0
+  /// How each try to finish a repair of the account said its targets were reached.
+  public private(set) var finalizations: [[BucketKey: UserRepairTargetResolution]] = []
 
   public init(lastSyncDate: Int64 = 0, cursors: [BucketKey: BucketState] = [:]) {
     state = SyncState(lastSyncDate: lastSyncDate)
@@ -32,6 +40,19 @@ public actor TestStore: ApplyUpdates, SyncStorage {
 
   /// Fails the next reads of what was removed.
   public func failRevisions(_ times: Int) { failedRevisions = times }
+
+  /// While it is not readable, it cannot say where sync was.
+  public func setReadable(_ value: Bool) { isReadable = value }
+
+  /// Makes repairs of the account wait until these buckets got there; 0 is for
+  /// one whose position the snapshot does not know.
+  public func setCatchUpTargets(_ targets: [BucketKey: Int64]) { catchUpTargets = targets }
+
+  /// The bucket is no longer here, and starts from nothing if it comes back.
+  public func remove(_ bucket: BucketKey) { cursors[bucket] = nil }
+
+  /// Fails the next times a repair of the account is finished.
+  public func failFinalizations(_ times: Int) { failedFinalizations = times }
 
   struct Unreadable: Error {}
 
@@ -104,9 +125,54 @@ public actor TestStore: ApplyUpdates, SyncStorage {
       failedRepairs -= 1
       return nil
     }
+    // Like the app's store, it keeps a position that is ahead, and then only looks
+    // at the chats if it is told to.
+    let stored = getBucketState(for: .user)
+    let isAhead = stored.seq >= snapshot.checkpointState.seq
+    if isAhead, !snapshot.requiresProjectionAudit {
+      return .superseded(currentState: stored, replayThroughState: snapshot.replayThroughState)
+    }
+    let proposed = isAhead ? stored : snapshot.checkpointState
+    guard catchUpTargets.isEmpty else {
+      repairs.append("user, pending")
+      return .pending(
+        finalization: UserRepairFinalization(
+          expectedUserState: stored,
+          expectedUserStateExists: cursors[.user] != nil,
+          proposedUserState: proposed,
+          replayThroughState: snapshot.replayThroughState,
+          catchUpTargets: catchUpTargets,
+          mutationToken: snapshot.mutationToken
+        ),
+        seededStates: [:]
+      )
+    }
     repairs.append("user")
-    cursors[.user] = snapshot.checkpointState
-    return .applied(state: snapshot.checkpointState, seededStates: [:], replayThroughState: nil, retiredBucketKeys: [])
+    cursors[.user] = proposed
+    return .applied(state: proposed, seededStates: [:], replayThroughState: nil, retiredBucketKeys: [])
+  }
+
+  public func finalizeUserRepair(
+    _ finalization: UserRepairFinalization,
+    resolvedTargets: [BucketKey: UserRepairTargetResolution]
+  ) -> BucketState? {
+    finalizations.append(resolvedTargets)
+    // The app's store refuses anything else.
+    guard Set(resolvedTargets.keys) == Set(finalization.catchUpTargets.keys),
+          finalization.catchUpTargets.allSatisfy({ key, seq in
+            guard let resolved = resolvedTargets[key], getBucketState(for: key).seq >= resolved.state.seq
+            else { return false }
+            return seq == 0 ? resolved.authoritative : resolved.state.seq >= seq
+          }),
+          getBucketState(for: .user) == finalization.expectedUserState
+    else { return nil }
+    if failedFinalizations > 0 {
+      failedFinalizations -= 1
+      return nil
+    }
+    repairs.append("user")
+    cursors[.user] = finalization.proposedUserState
+    return finalization.proposedUserState
   }
 
   public func persistUserBootstrapProjection(
@@ -126,7 +192,13 @@ public actor TestStore: ApplyUpdates, SyncStorage {
 
   // MARK: - SyncStorage
 
-  public func getState() -> SyncState { state }
+  public func getState() throws -> SyncState {
+    guard isReadable else {
+      refusedReads += 1
+      throw Unreadable()
+    }
+    return state
+  }
 
   public func setState(_ state: SyncState) -> Bool {
     self.state = state

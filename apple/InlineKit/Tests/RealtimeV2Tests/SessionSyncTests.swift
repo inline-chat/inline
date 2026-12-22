@@ -144,6 +144,69 @@ struct SessionSyncTests {
     }
   }
 
+  /// The account's snapshot, as the server gives it.
+  private static let account: TestServer.Handler = { call in
+    switch call.method {
+    case .getChats: .result(.getChats(.init()))
+    case .getMe: .result(.getMe(.with { $0.user.id = 1 }))
+    case .getUserSettings: .result(.getUserSettings(.init()))
+    default: nil
+    }
+  }
+
+  @Test("an account that starts over, with a position ahead of the server's, still starts")
+  func startsAheadOfServer() async throws {
+    let store = TestStore(cursors: [.user: .at(75), chat: .at(1)])
+    await store.setCatchUpTargets([chat: 3])
+    let settings = Array(repeating: Update.OneOf_Update.updateUserSettings(.init()), count: 50)
+    let history = messages(3).merging([.user: settings]) { $1 }
+    try await TestRealtime.run(TestRealtime(.v3, store: store, history: history, handler: Self.account)) { test in
+      // The snapshot waits for a chat, which nothing else would fetch yet.
+      #expect(await eventually { await store.cursors[chat]?.seq == 3 })
+      #expect(await eventually { await store.repairs == ["user, pending", "user"] })
+      #expect(await eventually { await store.state.lastSyncDate > 0 })
+      // A position never goes back.
+      #expect(await store.cursors[.user]?.seq == 75)
+      #expect(await test.server.count(of: .getChats) == 1)
+    }
+  }
+
+  @Test("a server whose date went back gets the account and its chats checked")
+  func serverRewound() async throws {
+    let store = TestStore(lastSyncDate: 1_900_000_000, cursors: [.user: .at(1), chat: .at(1)])
+    await store.setCatchUpTargets([chat: 3])
+    let settings = Array(repeating: Update.OneOf_Update.updateUserSettings(.init()), count: 2)
+    let history = messages(3).merging([.user: settings]) { $1 }
+    try await TestRealtime.run(TestRealtime(.v3, store: store, history: history, handler: Self.account)) { _ in
+      #expect(await eventually { await store.cursors[chat]?.seq == 3 })
+      #expect(await eventually { await store.repairs == ["user, pending", "user"] })
+      // It goes on from the server's date, less what may still be on its way.
+      #expect(await eventually { await (1_800_000_000 ... 1_800_000_100).contains(store.state.lastSyncDate) })
+      // What the account missed itself is fetched, not skipped: a chat may be gone.
+      #expect(await store.cursors[.user]?.seq == 2)
+      #expect(await store.applied.count == 3)
+    }
+  }
+
+  @Test("a chat that was removed and came back is fetched from its start when it is read")
+  func returnedChat() async throws {
+    let test = TestRealtime(.v3, store: .synced([chat: .at(2)]), history: messages(3)) { call in
+      call.method == .getChatHistory ? .result(.getChatHistory(.with { $0.seq = 3 })) : nil
+    }
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.store.cursors[chat]?.seq == 3 })
+      await test.store.remove(chat)
+      var read = TestTransaction("read")
+      read.method = .getChatHistory
+      read.type = .query(QueryConfig())
+      read.historyReadBucket = chat
+      try await test.realtime.send(read)
+      #expect(await read.log.events == ["optimistic", "applied"])
+      #expect(await test.store.cursors[chat]?.seq == 3)
+      #expect(await test.store.appliedMessages() == [3, 1, 2, 3])
+    }
+  }
+
   @Test("updates that come with a result are stored when the wait for them ends")
   func applyAndWait() async throws {
     try await TestRealtime.run(TestRealtime(store: .synced([chat: .at(0)]))) { test in

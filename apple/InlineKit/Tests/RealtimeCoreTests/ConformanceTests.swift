@@ -342,6 +342,7 @@ extension JSON: ExpressibleByStringLiteral, ExpressibleByArrayLiteral {
     case .unknown: self = ["Unknown"]
     case let .expired(sent): self = ["Expired", .bool(sent)]
     case .refused: self = ["Refused"]
+    case .unsent: self = ["Unsent"]
     case .full: self = ["Full"]
     case let .cancelled(sent): self = ["Cancelled", .bool(sent)]
     }
@@ -384,10 +385,11 @@ extension JSON: ExpressibleByStringLiteral, ExpressibleByArrayLiteral {
     case let .store(id, write): self = ["Store", id.json, JSON(write)]
     case let .prepare(item): self = ["Prepare", JSON(item.value)]
     case let .apply(item, result): self = ["Apply", JSON(item.value), .wire(result)]
+    case let .unsent(item): self = ["Unsent", JSON(item.value)]
     case let .settled(item, settlement): self = ["Settled", JSON(item.value), JSON(settlement)]
     case let .reached(wait, end): self = ["Reached", JSON(wait.value), .capitalized(end)]
     case let .status(status): self = ["Status", .capitalized(status.link), .bool(status.isCatchingUp)]
-    case let .problem(key, problem): self = ["Problem", key?.json ?? .null, .capitalized(problem)]
+    case let .problem(key, problem): self = ["Problem", key?.json ?? .null, .capitalized(problem.name)]
     case let .timeout(deadline): self = ["Timeout", JSON(deadline)]
     }
   }

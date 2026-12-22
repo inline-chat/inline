@@ -43,8 +43,11 @@ public enum CallOutcome: Equatable, Sendable {
   case unknown
   /// Its deadline passed. `sent` says whether its bytes ever left.
   case expired(sent: Bool)
-  /// The server kept refusing it before running it.
+  /// The server refused it before running it: a few times, or once for queued
+  /// work, which has its own way of trying again.
   case refused
+  /// Queued work only: its link closed before its bytes left.
+  case unsent
   /// Too many calls are waiting.
   case full
   /// Its caller gave up.
@@ -111,6 +114,9 @@ struct CallLedger {
   var waitingCount: Int { waiting.reduce(0) { $0 + $1.count } }
   /// Calls on the wire.
   var onWireCount: Int { onWire.reduce(0, +) }
+  /// Whether a session has the call.
+  func isOnWire(_ id: CallID) -> Bool { calls[id]?.onWire ?? false }
+
   /// The calls a session has.
   var onWireIDs: Set<CallID> { Set(calls.lazy.filter(\.value.onWire).map(\.key)) }
 
@@ -169,12 +175,13 @@ struct CallLedger {
   }
 
   /// The server refused the call before running it (busy, draining). It is safe
-  /// to send again whatever its class.
+  /// to send again whatever its class. Queued work goes back to its queue: what
+  /// is on record about it has to change first.
   mutating func refused(_ id: CallID, now: Millis, random: inout CoreRandom) {
     guard calls[id] != nil else { return }
     calls[id]!.refusals += 1
     let refusals = calls[id]!.refusals
-    if refusals > config.maxRefusals {
+    if calls[id]!.kind == .outbox || refusals > config.maxRefusals {
       remove(id)
       finished.append((id, .refused))
       return
@@ -194,9 +201,22 @@ struct CallLedger {
     if transmitted, calls[id]!.replay == .once || (isLinked && calls[id]!.stuck) {
       remove(id)
       finished.append((id, .unknown))
+    } else if !calls[id]!.transmitted, calls[id]!.kind == .outbox {
+      remove(id)
+      finished.append((id, .unsent))
     } else {
       if transmitted, isLinked { calls[id]!.stuck = true }
       waitAgain(id)
+    }
+  }
+
+  /// Ends queued work that no session has and whose bytes never left. Without a
+  /// link its queue keeps it, not this ledger.
+  mutating func takeBack() {
+    let idle = calls.filter { $0.value.kind == .outbox && !$0.value.onWire && !$0.value.transmitted }
+    for id in idle.keys.sorted() {
+      remove(id)
+      finished.append((id, .unsent))
     }
   }
 

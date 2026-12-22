@@ -217,7 +217,8 @@ public actor TestServer: Transport {
         $0.resultType = .tooLong
       }
     }
-    var end = min(log.count, start + max(1, Int(input.limit)))
+    // Never less than what was asked for, even if this server has less.
+    var end = max(start, min(log.count, start + max(1, Int(input.limit))))
     if input.seqEnd > 0 { end = min(end, max(start, Int(input.seqEnd))) }
     let slice = start < end ? Array(log[start ..< end]) : []
     return .with {

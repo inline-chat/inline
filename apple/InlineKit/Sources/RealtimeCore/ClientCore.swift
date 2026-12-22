@@ -169,6 +169,10 @@ public struct ClientCore {
     case prepare(ItemID)
     /// Apply this item's result and answer with ``Input/applied(_:)``.
     case apply(ItemID, RpcResult)
+    /// This item, which may run only once, did not run. It goes again later,
+    /// after another ``prepare(_:)``. Take "may have run" back from its record,
+    /// or a restart gives up on it.
+    case unsent(ItemID)
     /// The item ended. Forget its record.
     case settled(ItemID, Settlement)
     /// A wait ended.
@@ -327,10 +331,16 @@ public struct ClientCore {
     settle()
   }
 
-  /// Cancels an item whose bytes never left. Returns whether it was.
+  /// Cancels an item that waits. Returns whether it was cancelled: one that is on
+  /// its way goes on.
   public mutating func cancelItem(_ item: ItemID, now: Millis) -> Bool {
     advance(now)
-    let cancelled = outbox.cancel(item)
+    let call = itemCalls[item]
+    let cancelled = outbox.cancel(item, left: call.map(calls.isOnWire) ?? false)
+    if cancelled, let call {
+      itemCalls[item] = nil
+      abandon(call)
+    }
     settle()
     return cancelled
   }
@@ -487,6 +497,7 @@ public struct ClientCore {
     for item in outbox.offline() {
       if let call = itemCalls.removeValue(forKey: item) { abandon(call) }
     }
+    calls.takeBack()
   }
 
   private mutating func abandon(_ call: CallID) {
@@ -532,6 +543,8 @@ public struct ClientCore {
     guard let replay = outbox.replay(item), outbox.prepared(item, ok: request != nil), let request
     else { return }
     itemCalls[item] = start(.outbox(item), request, CallOptions(kind: .outbox, replay: replay))
+    // The link was lost while the item was prepared.
+    if ready == nil { calls.takeBack() }
   }
 
   // MARK: - Sync
@@ -687,6 +700,7 @@ public struct ClientCore {
       case let .apply(item, .result(result)): queue.append(.apply(item, result))
       // `Verdict` accepts only results.
       case let .apply(item, answer): queue.append(.settled(item, .rejected(answer)))
+      case let .unsent(item): queue.append(.unsent(item))
       case let .settled(item, settlement): queue.append(.settled(item, settlement))
       }
     }
@@ -700,7 +714,6 @@ public struct ClientCore {
       progressed = true
       queue.append(.send(call, request))
       unacked.insert(call)
-      if case let .outbox(item) = owners[call] { outbox.sent(item) }
     }
     return progressed
   }

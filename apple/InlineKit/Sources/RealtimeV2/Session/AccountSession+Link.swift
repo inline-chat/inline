@@ -1,6 +1,7 @@
 import Auth
 import Foundation
 import InlineProtocol
+import Logger
 import RealtimeCore
 
 /// The transport, driven one command at a time and read as it comes.
@@ -8,8 +9,31 @@ extension AccountSession {
   // MARK: - What the core asks for
 
   func openLink(_ attempt: Attempt) {
-    health.opening(at: now)
-    links.add { [weak self] in await self?.start(attempt) }
+    if let stuck = health.opening(at: now) { report(stuck) }
+    addLinkJob { await $0.start(attempt) }
+  }
+
+  /// One start or stop of the transport at a time.
+  private func addLinkJob(_ job: @escaping @Sendable (AccountSession) async -> Void) {
+    pendingLinkJobs += 1
+    links.add { [weak self] in
+      guard let self else { return }
+      await job(self)
+      await finishedLinkJob()
+    }
+  }
+
+  private func finishedLinkJob() {
+    pendingLinkJobs -= 1
+  }
+
+  private func report(_ stuck: LinkHealth.Stuck) {
+    log.error(
+      "Cannot connect for \(stuck.milliseconds / 1000) s attempts=\(stuck.attempts) last_end=\(stuck.reason) " +
+        "cause=\(stuck.cause) protocol=\(RealtimeTelemetryContext.protocolName ?? "none") " +
+        "pending_link_jobs=\(pendingLinkJobs) queued=\(work.count + submissions.count)",
+      error: SessionTrouble(privacySafeErrorCategory: "realtime:stuck:\(stuck.reason)")
+    )
   }
 
   private func start(_ attempt: Attempt) {
@@ -34,7 +58,7 @@ extension AccountSession {
   }
 
   private func stopTransport() {
-    links.add { [weak self] in await self?.stop() }
+    addLinkJob { await $0.stop() }
   }
 
   func stop() async {
@@ -100,18 +124,18 @@ extension AccountSession {
       let untouched = if case TransportError.notConnected = error { true } else { false }
       if untouched, let call = wire.take(message.message.id) {
         // First the link, so the call is not given to it again.
-        lost(attempt, .error)
+        lost(attempt, .error, cause: "\(error)")
         handle(.released(call, transmitted: false))
       } else {
-        lost(attempt, .error)
+        lost(attempt, .error, cause: "\(error)")
       }
     }
   }
 
   /// The link ended by itself.
-  private func lost(_ attempt: Attempt, _ close: LinkClose) {
+  private func lost(_ attempt: Attempt, _ close: LinkClose, cause: String?) {
     guard wire.attempt == attempt else { return }
-    health.closed(close, at: now)
+    health.closed(close, cause: cause, at: now)
     // The transport may not have noticed, and the next attempt starts from
     // nothing.
     stopTransport()
@@ -139,8 +163,8 @@ extension AccountSession {
       } else {
         await introduce(attempt)
       }
-    case .disconnected:
-      lost(attempt, .error)
+    case let .disconnected(cause):
+      lost(attempt, .error, cause: cause)
     case let .message(message):
       handle(.heard(attempt))
       await receive(message, attempt)
@@ -175,8 +199,12 @@ extension AccountSession {
     case .connectionOpen:
       opened(attempt, acknowledges: false)
     case let .rpcResult(result):
+      if let read = wire.syncRead(result.reqMsgID) { syncHealth.fetched(read.bucket) }
       if let call = wire.take(result.reqMsgID) { handle(.answered(call, .result(result))) }
     case let .rpcError(error):
+      if let read = wire.syncRead(error.reqMsgID) {
+        syncHealth.refused(read.bucket, TransactionError.rpcError(error).privacySafeErrorCategory)
+      }
       if let call = wire.take(error.reqMsgID) { handle(.answered(call, .error(error))) }
     case let .ack(ack):
       if let call = wire.call(for: ack.msgID) { handle(.acked(call)) }
@@ -202,11 +230,9 @@ extension AccountSession {
   }
 
   private func opened(_ attempt: Attempt, acknowledges: Bool) {
-    guard ownsCredentials else { return lost(attempt, .error) }
+    guard ownsCredentials else { return lost(attempt, .error, cause: "account_changed") }
     wire.opened(acknowledges: acknowledges)
     health.opened(at: now)
-    reported.removeAll()
-    fetchFailures.removeAll()
     // No server promises to run a chat's requests in the order they arrive yet.
     handle(.ready(attempt, ordered: false))
     handle(.heard(attempt))
@@ -226,7 +252,7 @@ extension AccountSession {
           let receipt = try? auth.makeInvalidationReceipt(), auth.isCurrent(receipt)
     else {
       await dependencies.received(.unauthorized)
-      return lost(attempt, .error)
+      return lost(attempt, .error, cause: "no_token")
     }
     invalidationReceipt = receipt
     handle(.progress(attempt))
@@ -252,6 +278,6 @@ extension AccountSession {
       // Not knowing a token is no proof that the session was revoked.
       await dependencies.received(.unauthorized)
     }
-    lost(attempt, .error)
+    lost(attempt, .error, cause: "refused_\(reason)")
   }
 }

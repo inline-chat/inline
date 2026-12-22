@@ -12,11 +12,16 @@ extension AccountSession {
       // It fetches first. Only its writes take their turn.
       run { session in
         let result = await session.repair(bucket, expected: expected, target: target, reason: reason)
-        await session.stored(id, result)
+        await session.repaired(id, bucket, result)
       }
     } else {
       writes.add { [weak self] in await self?.perform(id, write) }
     }
+  }
+
+  private func repaired(_ id: OperationID, _ bucket: RealtimeCore.BucketKey, _ result: StoreResult) {
+    if case .committed = result { syncHealth.stored(bucket) }
+    stored(id, result)
   }
 
   private func stored(_ id: OperationID, _ result: StoreResult) {
@@ -96,9 +101,7 @@ extension AccountSession {
     )
     if result.succeeded {
       stats.bucketUpdatesApplied += Int64(result.appliedCount)
-      let bucket = RealtimeCore.BucketKey(commit.key)
-      reported = reported.filter { $0.bucket != bucket }
-      fetchFailures[bucket] = nil
+      if let bucket = RealtimeCore.BucketKey(commit.key) { syncHealth.stored(bucket) }
       return .committed(Cursor(result.committedBucketState ?? commit.state), probe: false)
     }
     switch result.failure {
@@ -110,34 +113,14 @@ extension AccountSession {
   }
 
   func note(_ problem: SyncProblem, _ bucket: RealtimeCore.BucketKey?) {
-    let place = bucket.map { "\(BucketKey($0).kind)" } ?? "account"
-    switch problem {
-    case .requestFailed:
-      stats.bucketFetchFailures += 1
-      let failures = fetchFailures[bucket, default: 0] + 1
-      fetchFailures[bucket] = failures
-      if failures == Self.reportedFetchFailures {
-        log.error("Sync cannot fetch updates, and keeps trying bucket=\(place)")
-      } else {
-        log.warning("Sync could not fetch updates, and will retry bucket=\(place)")
-      }
-    case .retired, .behindTarget:
-      log.info("Sync: \(problem.rawValue) bucket=\(place)")
-    case .malformed, .storeFailed, .storeRefused, .liveConflict:
-      if reported.insert(Trouble(bucket: bucket, problem: problem)).inserted {
-        log.error("Sync: \(problem.rawValue) bucket=\(place)")
-      } else {
-        log.warning("Sync: \(problem.rawValue) again bucket=\(place)")
-      }
+    if problem == .requestFailed { stats.bucketFetchFailures += 1 }
+    let report = syncHealth.note(problem, bucket)
+    switch report.level {
+    case .info: log.info(report.message)
+    case .warning: log.warning(report.message)
+    case .error:
+      log.error(report.message, error: SessionTrouble(privacySafeErrorCategory: report.category))
     }
-  }
-
-  /// Failures in a row that are no longer just a bad moment.
-  private static let reportedFetchFailures = 5
-
-  struct Trouble: Hashable {
-    var bucket: RealtimeCore.BucketKey?
-    var problem: SyncProblem
   }
 }
 

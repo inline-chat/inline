@@ -3,19 +3,61 @@ import RealtimeCore
 import Synchronization
 
 /// Reports each recovered connection once: how long it was down, how long and
-/// how often it took to come back, and why it went.
+/// how often it took to come back, and why it went. Reports once, too, when the
+/// client has been trying for long and does not get through.
 struct LinkHealth {
+  /// A connection that does not come about.
+  struct Stuck: Equatable {
+    var milliseconds: Millis
+    var attempts: Int
+    /// How the attempt before this one ended.
+    var reason: String
+    var cause: String
+  }
+
+  /// Trying for this long is no longer just a bad moment.
+  private static let stuckAfter: Millis = 60000
+  /// Attempts follow each other faster. A longer pause means that the process or
+  /// the machine was asleep.
+  private static let asleepAfter: Millis = 90000
+
   private var isOpen = false
   private var drop: (reason: String, at: Millis)?
   /// The attempts since the last time there was no reason not to be connected.
   private var attempts = 0
   private var firstAttempt: Millis = 0
+  private var latestAttempt: Millis = 0
+  private var latestEnd = (reason: "none", cause: "none")
+  private var isStuckReported = false
   /// When the connection opened, until it is known what was missed.
   private var behindSince: Millis?
 
-  mutating func opening(at now: Millis) {
+  /// An attempt begins. Returns what to report if there were too many.
+  mutating func opening(at now: Millis) -> Stuck? {
+    if attempts > 0, now - latestAttempt > Self.asleepAfter { startOver() }
     if attempts == 0 { firstAttempt = now }
+    latestAttempt = now
     attempts += 1
+    guard !isStuckReported, now - firstAttempt >= Self.stuckAfter else { return nil }
+    isStuckReported = true
+    return Stuck(
+      milliseconds: now - firstAttempt,
+      attempts: attempts,
+      reason: latestEnd.reason,
+      cause: latestEnd.cause
+    )
+  }
+
+  /// There is a reason not to be connected. That is not time spent reconnecting.
+  mutating func paused(isWanted: Bool) {
+    startOver()
+    if !isWanted { drop = nil }
+  }
+
+  private mutating func startOver() {
+    attempts = 0
+    isStuckReported = false
+    latestEnd = ("none", "none")
   }
 
   mutating func opened(at now: Millis) {
@@ -32,30 +74,36 @@ struct LinkHealth {
     }
     breadcrumb("open")
     drop = nil
-    attempts = 0
+    startOver()
     behindSince = now
   }
 
-  /// Once per connection: how long until the client had what it missed.
-  mutating func caughtUp(at now: Millis) {
+  /// Once per connection: how long until the client had what it missed, or
+  /// stopped waiting for what it cannot get.
+  mutating func caughtUp(at now: Millis, hasEverything: @autoclosure () -> Bool) {
     guard isOpen, let since = behindSince else { return }
     behindSince = nil
-    PerformanceTrace.healthEvent("sync.catchup", data: ["duration_ms": Int(now - since), "success": true])
+    PerformanceTrace.healthEvent(
+      "sync.catchup",
+      data: ["duration_ms": Int(now - since), "success": hasEverything()]
+    )
   }
 
   mutating func closed(_ reason: CloseReason, at now: Millis) {
-    closed(Self.name(reason), isWanted: reason != .notWanted, hasNetwork: reason != .networkLost, at: now)
+    closed(Self.name(reason), cause: "none", isWanted: reason != .notWanted, at: now)
   }
 
-  mutating func closed(_ close: LinkClose, at now: Millis) {
-    closed(Self.name(close), isWanted: true, hasNetwork: true, at: now)
+  /// `cause` is what the transport says about it.
+  mutating func closed(_ close: LinkClose, cause: String?, at now: Millis) {
+    closed(Self.name(close), cause: cause ?? "none", isWanted: true, at: now)
   }
 
-  private mutating func closed(_ reason: String, isWanted: Bool, hasNetwork: Bool, at now: Millis) {
-    if isOpen, isWanted { drop = (reason, now) }
-    // Being signed out, in the background or without a network is not time spent
-    // reconnecting.
-    if isOpen || !isWanted || !hasNetwork { attempts = 0 }
+  private mutating func closed(_ reason: String, cause: String, isWanted: Bool, at now: Millis) {
+    if isOpen {
+      if isWanted { drop = (reason, now) }
+      startOver()
+    }
+    latestEnd = (reason, cause)
     isOpen = false
     breadcrumb(isWanted ? "backoff" : "stopped", reason)
   }

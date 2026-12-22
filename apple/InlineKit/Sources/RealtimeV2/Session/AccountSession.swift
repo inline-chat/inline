@@ -17,6 +17,7 @@ import RealtimeCore
 /// - `AccountSession+Work.swift`: queued transactions.
 /// - `AccountSession+Store.swift`: what sync writes.
 /// - `AccountSession+Repair.swift`: the snapshots that rebuild a bucket.
+/// - `LinkHealth.swift`, `SyncHealth.swift`: what is told about trouble.
 actor AccountSession {
   struct Dependencies: Sendable {
     var transport: any Transport
@@ -63,6 +64,8 @@ actor AccountSession {
   var wire = Wire()
   var health = LinkHealth()
   let links = SerialQueue()
+  /// Starts and stops of the transport that have not returned.
+  var pendingLinkJobs = 0
   var starting: Task<Void, Never>?
   let outgoing = SerialQueue()
   var invalidationReceipt: AuthInvalidationReceipt?
@@ -87,10 +90,7 @@ actor AccountSession {
   let writes = SerialQueue()
   var removalRevisions: [RealtimeCore.BucketKey: Int64] = [:]
   var stats = SyncStats()
-  /// Trouble already reported since the connection opened: it is told once, not
-  /// with every retry.
-  var reported: Set<Trouble> = []
-  var fetchFailures: [RealtimeCore.BucketKey?: Int] = [:]
+  var syncHealth = SyncHealth()
 
   // What was started and has not finished, for an orderly end.
   private var running = 0
@@ -194,10 +194,17 @@ actor AccountSession {
     case let .store(id, write): store(id, write)
     case let .prepare(item): prepare(item)
     case let .apply(item, result): apply(item, result)
+    case let .unsent(item): takeBack(item)
     case let .settled(item, settlement): settled(item, settlement)
     case let .reached(wait, end): waiters.removeValue(forKey: wait)?.resume(returning: end)
     case let .status(status):
-      if status.link == .online, !status.isCatchingUp { health.caughtUp(at: now) }
+      switch status.link {
+      case .online where !status.isCatchingUp:
+        health.caughtUp(at: now, hasEverything: !syncHealth.isStuck && !core.positions.contains(where: \.needsFetch))
+      case .idle: health.paused(isWanted: false)
+      case .waitingForNetwork: health.paused(isWanted: true)
+      default: break
+      }
       dependencies.statusChanged(status)
     case let .problem(bucket, problem): note(problem, bucket)
     case .timeout: break
@@ -309,7 +316,7 @@ actor AccountSession {
       if sent, !reads { throw RealtimeDirectRpcError.commitOutcomeUnknown }
       // Without a connection it waited for one, and the server is not slow.
       throw core.status.link == .online ? RealtimeDirectRpcError.timeout : .notConnected
-    case .full, .refused:
+    case .full, .refused, .unsent: // Only queued work ends as unsent.
       throw RealtimeDirectRpcError.capacityExceeded
     case let .cancelled(sent):
       if sent, !reads { throw RealtimeDirectRpcError.commitOutcomeUnknown }
