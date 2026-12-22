@@ -117,6 +117,7 @@ struct SessionSyncTests {
 
   @Test("an update is only given up on for its content", arguments: [
     ("reducer_failed:newMessage:foreign_key", true), ("sidecars:missing_entity", true),
+    ("reducer_failed:messageAttachment:invalid_data", true),
     ("reducer_failed:newMessage:database_busy", false), ("reducer_failed:newMessage:other", false),
     ("sidecars:database_corrupt", false), ("cursor_regression", false),
   ])

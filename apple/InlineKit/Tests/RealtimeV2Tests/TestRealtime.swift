@@ -106,6 +106,8 @@ struct TestTransaction: Transaction {
   var log = Log()
   /// Holds its result before it is stored.
   var gate: Gate?
+  /// Stores its result by other means.
+  var store: (@Sendable () async -> Void)?
 
   enum CodingKeys: String, CodingKey { case context }
 
@@ -130,6 +132,7 @@ struct TestTransaction: Transaction {
     await gate?.pass()
     // As a database would.
     if Task.isCancelled { throw .invalid }
+    await store?()
     await log.add("applied")
   }
   func failed(error: TransactionError) async { await log.add("failed") }

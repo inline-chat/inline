@@ -306,7 +306,9 @@ actor AccountSession {
     case .unknown:
       throw RealtimeDirectRpcError.commitOutcomeUnknown
     case let .expired(sent):
-      throw sent && !reads ? RealtimeDirectRpcError.commitOutcomeUnknown : .timeout
+      if sent, !reads { throw RealtimeDirectRpcError.commitOutcomeUnknown }
+      // Without a connection it waited for one, and the server is not slow.
+      throw core.status.link == .online ? RealtimeDirectRpcError.timeout : .notConnected
     case .full, .refused:
       throw RealtimeDirectRpcError.capacityExceeded
     case let .cancelled(sent):

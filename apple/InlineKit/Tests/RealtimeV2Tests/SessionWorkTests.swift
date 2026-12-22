@@ -128,6 +128,50 @@ struct SessionWorkTests {
     }
   }
 
+  @Test("updates a result hands to sync are stored before its record goes")
+  func storesUpdatesFirst() async throws {
+    let (persistence, gate) = (TestPersistence(), Gate())
+    let test = TestRealtime(.v3, persistence: persistence)
+    var transaction = TestTransaction("one")
+    transaction.store = { await test.realtime.applyUpdates([sentUpdate]) }
+    try await TestRealtime.run(test) { [transaction] test in
+      await test.store.hold(at: gate)
+      await test.realtime.sendQueued(transaction)
+      #expect(await eventually { await transaction.log.events == ["optimistic", "applied"] })
+      #expect(await eventually { await gate.arrivals == 1 })
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(await persistence.saved.count == 1)
+      await gate.open()
+      #expect(await eventually { await persistence.saved.isEmpty })
+      #expect(await test.store.applied == [sentUpdate])
+    }
+  }
+
+  @Test("updates too late for the store come again in the next launch")
+  func quitsBeforeStoringUpdates() async throws {
+    let (persistence, gate) = (TestPersistence(), Gate())
+    let test = TestRealtime(.v3, persistence: persistence)
+    var transaction = TestTransaction("one", replays: true)
+    transaction.gate = gate
+    transaction.store = { await test.realtime.applyUpdates([sentUpdate]) }
+    try await TestRealtime.run(test) { [transaction] test in
+      await test.realtime.sendQueued(transaction)
+      #expect(await eventually { await gate.arrivals == 1 })
+      let quit = Task { await test.realtime.prepareForTermination() }
+      try await Task.sleep(for: .milliseconds(100))
+      await gate.open()
+      await quit.value
+      #expect(await test.store.applied.isEmpty)
+      #expect(await persistence.saved.count == 1)
+    }
+    try await TestRealtime.run(TestRealtime(.v3, persistence: persistence)) { test in
+      #expect(await eventually { await sent(test.server) == ["one"] })
+      #expect(await eventually { await persistence.saved.isEmpty })
+    }
+  }
+
+  private let sentUpdate = Update.with { $0.updateMessageID = .with { $0.messageID = 5; $0.randomID = 7 } }
+
   @Test("what cannot be saved is refused, not shown as sent")
   func refusesUnsaved() async throws {
     let persistence = TestPersistence()

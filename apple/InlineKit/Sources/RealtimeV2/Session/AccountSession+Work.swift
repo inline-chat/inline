@@ -345,6 +345,8 @@ extension AccountSession {
         if let verdict = work[item]?.verdict { throw verdict }
       }
       try await transaction.apply(result)
+      // It may have handed updates to sync, which stores them in their turn.
+      await writes.drain()
       SendTelemetry.record(record, .sent)
       satisfiedBlockers.formUnion(transaction.satisfiedBlockersOnSuccess)
     } catch {
@@ -360,7 +362,9 @@ extension AccountSession {
       }
     }
     // Only now: a crash before this finds the record and settles the work again.
-    removeRecord(record.id)
+    // So does the next launch when this one ends here, as updates that came too
+    // late for the store are lost.
+    if failure != nil || ending != .terminating || transaction.replay == .once { removeRecord(record.id) }
     let caller = work[item]?.caller
     work[item]?.caller = nil
     if hasEnded { work[item] = nil }

@@ -150,6 +150,19 @@ struct SessionLinkTests {
     }
   }
 
+  @Test("a call that never got a connection says so, not that the server is slow", arguments: [true, false])
+  func neverConnected(reads: Bool) async throws {
+    try await TestRealtime.run(TestRealtime(.v3, isReachable: false), online: false) { test in
+      await #expect {
+        _ = try await test.realtime.callRpcDirect(
+          method: reads ? .getMe : .sendMessage,
+          input: reads ? .getMe(.init()) : .sendMessage(.init()),
+          timeout: .milliseconds(100)
+        )
+      } throws: { if case .notConnected? = $0 as? RealtimeDirectRpcError { true } else { false } }
+    }
+  }
+
   @Test("another route replaces the connection")
   func routeChange() async throws {
     try await TestRealtime.run(TestRealtime(.v3)) { test in

@@ -2154,7 +2154,8 @@ private func durableUpdateFailureCause(_ error: Error) -> DurableUpdateFailureCa
   if error is RealtimeUpdateApplyError || error is AcknowledgementPersistenceError {
     return .missingEntity
   }
-  guard let databaseError = error as? DatabaseError else { return .other }
+  // What a reducer throws itself is about what the update says.
+  guard let databaseError = error as? DatabaseError else { return error is CancellationError ? .other : .invalidData }
   switch databaseError.extendedResultCode {
     case .SQLITE_CONSTRAINT_FOREIGNKEY:
       return .foreignKey
@@ -3669,7 +3670,8 @@ extension InlineProtocol.UpdateDialogTranslation {
     guard let peer = validatedPeer(peerID),
           var dialog = try Dialog.get(peerId: peer).fetchOne(db)
     else {
-      throw TransactionExecutionError.invalid
+      Log.shared.warning("Could not find the dialog to update its translation")
+      return
     }
     dialog.translationEnabled = enabled
     dialog.translationLegacyImportPending = false
