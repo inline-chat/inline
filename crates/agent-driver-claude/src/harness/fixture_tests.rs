@@ -7,7 +7,7 @@ use std::path::Path;
 use inline_agent_bridge::harness::{Event, Input, InteractionId, InteractionResponse, Op, UserId};
 use serde_json::{Value, json};
 
-use super::delivery::{OpPlan, input_messages, op_plan};
+use super::delivery::{OpPlan, op_plan, outgoing};
 use super::mapper::{ClaudeMapper, RequestMapped};
 use crate::control::InterruptReceipt;
 use crate::wire::CliMessage;
@@ -80,13 +80,20 @@ fn claude_fixtures_match_the_mapper() {
 
         for delivery in entries(&fixture, "deliveries") {
             let input: Input = serde_json::from_value(delivery["input"].clone()).expect("input");
-            let (note, message) = input_messages(session_id, &input);
-            let mut native: Vec<Value> = note
+            let sent = outgoing(session_id, &input, true);
+            assert_eq!(
+                sent.prompt_note.as_deref(),
+                delivery["prompt_note"].as_str(),
+                "{name}: prompt note of `{}`",
+                delivery["name"]
+            );
+            let mut native: Vec<Value> = sent
+                .before
                 .into_iter()
-                .chain([message])
+                .chain([sent.message])
                 .map(|message| message.to_value())
                 .collect();
-            // Notes get a fresh uuid each send.
+            // Context gets a fresh uuid each send.
             if native.len() == 2 {
                 native[0]["uuid"] = Value::String("<note>".into());
             }

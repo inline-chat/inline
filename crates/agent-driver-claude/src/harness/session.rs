@@ -32,8 +32,9 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::delivery::{OpPlan, input_messages, op_plan};
+use super::delivery::{OpPlan, Outgoing, op_plan, outgoing};
 use super::mapper::{ClaudeMapper, RequestMapped};
+use super::prompt_notes::{self, PromptNotes};
 use super::{CORE_FLOOR, setup_reason};
 use crate::agents::{
     LiveSession, holder, is_desktop_app, is_idle, list_live_sessions, stop_process,
@@ -42,7 +43,7 @@ use crate::client::{
     CancelSignal, ClaudeClient, ClientConfig, ClientEvent, ConnectError, ControlError,
     ControlHandler, IncomingCall,
 };
-use crate::control::{InitializeRequest, InitializeResponse, ModelInfo};
+use crate::control::{IncomingRequest, InitializeRequest, InitializeResponse, ModelInfo};
 use crate::input::{Priority, UserMessage};
 use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer};
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
@@ -947,6 +948,7 @@ impl HarnessDriver for ClaudeHarness {
                 // Claude Code's own next-prompt guess (same model, warm
                 // cache), shown as the gray placeholder of Inline's composer.
                 prompt_suggestions: true,
+                hooks: Some(prompt_notes::hooks()),
                 ..InitializeRequest::default()
             };
             let servers = self.config.session_servers(&key.session);
@@ -1268,6 +1270,7 @@ struct SessionInner {
     mapper: Mutex<ClaudeMapper>,
     tracker: Mutex<RunStateTracker>,
     replies: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
+    prompt_notes: Mutex<PromptNotes>,
     initialize: Option<InitializeResponse>,
     capabilities: Mutex<Vec<String>>,
     store: Option<SessionStore>,
@@ -1451,6 +1454,12 @@ impl SessionInner {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    fn prompt_notes(&self) -> std::sync::MutexGuard<'_, PromptNotes> {
+        self.prompt_notes
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     fn capabilities(&self) -> Vec<String> {
         self.capabilities
             .lock()
@@ -1477,6 +1486,9 @@ impl ControlHandler for SessionHandler {
             let Some(inner) = inner else {
                 return Err("session is not ready".into());
             };
+            if let IncomingRequest::HookCallback(hook) = &call.request {
+                return Ok(inner.prompt_notes().answer(&hook.input));
+            }
             let mapped = inner.mapper().request(&call.request_id, &call.raw);
             match mapped {
                 RequestMapped::Interaction(events) => {
@@ -1556,6 +1568,7 @@ impl ClaudeSession {
             ),
             tracker: Mutex::new(RunStateTracker::new(RunState::Idle)),
             replies: Mutex::new(HashMap::new()),
+            prompt_notes: Mutex::new(PromptNotes::default()),
             initialize: Some(init),
             capabilities: Mutex::new(Vec::new()),
             store: SessionStore::resolve(&options.env),
@@ -1702,6 +1715,9 @@ fn pump_event(inner: &SessionInner, event: ClientEvent) {
                 {
                     let _ = waiter.send(lifecycle.state.clone());
                 }
+                inner
+                    .prompt_notes()
+                    .lifecycle(&lifecycle.command_uuid, &lifecycle.state);
             }
             let events = inner.mapper().message(&message);
             inner.emit_all(events);
@@ -1812,7 +1828,12 @@ impl Session for ClaudeSession {
                 }
                 _ => {}
             }
-            let (note, mut message) = input_messages(&self.inner.session_id, &input);
+            let prompt_hook = self.inner.prompt_notes().available();
+            let Outgoing {
+                before,
+                prompt_note,
+                mut message,
+            } = outgoing(&self.inner.session_id, &input, prompt_hook);
             // Typing while Claude works: a person's steer cuts the model at
             // once, as Codex does, and otherwise clears the way once written.
             let person_steer =
@@ -1839,10 +1860,10 @@ impl Session for ClaudeSession {
                 }
             }
             let wait_on_tools = person_steer && message.priority == Some(Priority::Next);
-            // Inline's note goes first, so Claude folds it into this input.
-            if let Some(note) = &note {
-                self.inner.mapper().sent_note(&note.uuid);
-                if let Err(error) = self.write(note).await {
+            // This goes first, so Claude folds it into this input.
+            if let Some(before) = &before {
+                self.inner.mapper().sent_note(&before.uuid);
+                if let Err(error) = self.write(before).await {
                     self.inner.mapper().forget_sent(&input.id);
                     return Err(error);
                 }
@@ -1853,7 +1874,14 @@ impl Session for ClaudeSession {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .insert(input.id.as_str().to_string(), ack);
+            // Claude asks for it as soon as it reads the message.
+            if let Some(note) = prompt_note {
+                self.inner
+                    .prompt_notes()
+                    .wait(input.id.as_str(), &input.content.text, note);
+            }
             if let Err(error) = self.write(&message).await {
+                self.inner.prompt_notes().forget(input.id.as_str());
                 self.inner
                     .acks
                     .lock()
