@@ -79,6 +79,9 @@ fn perform(core: &mut Core, now: Instant, step: Step) -> Option<u64> {
 fn encode_config(config: &Config) -> Value {
     let mut out = serde_json::Map::new();
     let default = Config::default();
+    if !config.sync.enabled {
+        out.insert("syncs".into(), json!(false));
+    }
     if config.sync.bootstrap != default.sync.bootstrap {
         out.insert("bootstrap".into(), json!("Snapshot"));
     }
@@ -90,6 +93,9 @@ fn encode_config(config: &Config) -> Value {
 
 fn decode_config(value: &Value) -> Config {
     let mut config = Config::default();
+    if value["syncs"] == false {
+        config.sync.enabled = false;
+    }
     if value["bootstrap"] == "Snapshot" {
         config.sync.bootstrap = Bootstrap::Snapshot;
     }

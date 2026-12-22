@@ -38,6 +38,9 @@ use std::time::Duration;
 /// Tunables. The defaults match production.
 #[derive(Clone, Debug)]
 pub struct SyncConfig {
+    /// Whether to follow the account's updates at all. A short-lived process
+    /// that only makes calls does not.
+    pub enabled: bool,
     /// Updates per `getUpdates` page.
     pub page_limit: i32,
     /// Bucket fetches and repairs in flight at once.
@@ -82,6 +85,7 @@ pub enum Bootstrap {
 impl Default for SyncConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             page_limit: 100,
             max_concurrent_fetches: 4,
             checkpoint_safety_gap_seconds: 15,
@@ -611,6 +615,9 @@ impl Sync {
     /// Feeds one input at `now`. Drain [`Sync::poll_output`] afterwards.
     pub fn handle_input(&mut self, now: Instant, input: Input) {
         self.now = self.now.max(now);
+        if !self.config.enabled {
+            return;
+        }
         match input {
             Input::Connected => {
                 self.online = true;

@@ -996,6 +996,22 @@ fn a_new_sign_in_can_start_at_the_present() {
 }
 
 #[test]
+fn a_process_that_only_makes_calls_does_not_sync() {
+    let mut config = Config::default();
+    config.sync.enabled = false;
+    let mut s = Script::with(config, Restored::default(), 26);
+    s.input(Input::SignedIn(true));
+    s.connect(1, false);
+    s.input(Input::Heard(Attempt(1)));
+    s.input(Input::Updates(vec![update_for(CHAT, 1, 1)]));
+    assert!(s.sent_sync().is_none());
+    s.take();
+    let call = CallId(s.step(Step::Call(get_me(), read(None))));
+    assert_eq!(s.sends(), [call]);
+    s.finish("calls-without-sync");
+}
+
+#[test]
 fn a_missed_page_is_fetched_and_live_updates_continue_after_it() {
     let mut s = Script::online(25);
     s.take();

@@ -23,7 +23,8 @@ any language conforms when replaying every script gives the same outputs.
 ```
 
 - Times are milliseconds on a clock that starts anywhere; dates are Unix seconds.
-- `config` holds only what differs from the defaults.
+- `config` holds only what differs from the defaults. `"syncs": false` is a client
+  that only makes calls.
 - `seed` seeds SplitMix64. The core splits it for its parts: link first, then sync.
 - `do` is an input or a call by name with its arguments in order; `id` is the
   number it returned.
