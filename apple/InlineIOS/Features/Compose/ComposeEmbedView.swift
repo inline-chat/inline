@@ -18,23 +18,26 @@ class ComposeEmbedView: UIView {
   private var messageChatId: Int64
   private var messageId: Int64
   private var mode: ComposeEmbedViewContent.Mode
+  let forwardCount: Int
 
   lazy var content: ComposeEmbedViewContent = {
     let view = ComposeEmbedViewContent(
       peerId: peerId,
       messageChatId: messageChatId,
       messageId: messageId,
-      mode: mode
+      mode: mode,
+      forwardCount: forwardCount
     )
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
   }()
 
-  init(peerId: Peer, messageChatId: Int64, messageId: Int64, mode: ComposeEmbedViewContent.Mode) {
+  init(peerId: Peer, messageChatId: Int64, messageId: Int64, mode: ComposeEmbedViewContent.Mode, forwardCount: Int) {
     self.peerId = peerId
     self.messageChatId = messageChatId
     self.messageId = messageId
     self.mode = mode
+    self.forwardCount = forwardCount
 
     super.init(frame: .zero)
 

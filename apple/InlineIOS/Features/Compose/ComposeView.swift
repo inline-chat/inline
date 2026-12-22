@@ -1920,6 +1920,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         messageId: previewMessageId,
         messageChatId: forwardContext.sourceChatId,
         mode: .forward,
+        forwardCount: forwardContext.messageIds.count,
         animated: animated
       )
       focusForEmbed()
@@ -1972,9 +1973,11 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     messageId: Int64,
     messageChatId: Int64,
     mode: ComposeEmbedViewContent.Mode,
+    forwardCount: Int = 1,
     animated: Bool
   ) {
     let needsNewView = embedView == nil ||
+      embedView?.forwardCount != forwardCount ||
       currentEmbedMessageId != messageId ||
       currentEmbedMode != mode ||
       currentEmbedMessageChatId != messageChatId
@@ -1984,7 +1987,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         peerId: peerId,
         messageChatId: messageChatId,
         messageId: messageId,
-        mode: mode
+        mode: mode,
+        forwardCount: forwardCount
       )
       newEmbedView.translatesAutoresizingMaskIntoConstraints = false
       UIView.performWithoutAnimation {
