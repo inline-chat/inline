@@ -167,7 +167,7 @@ test("cards preserve Markdown text, tables, images and clickable links", () => {
       { type: "text", content: "==highlight== <u>underline</u>" },
       { type: "table", headers: ["Task", "Status"], rows: [["A|B", "done"]], align: ["left", "right"] },
       { type: "image", url: "https://example.com/image.png", alt: "Photo" },
-      { type: "actions", children: [{ type: "link-button", label: "View", url: "https://example.com" }] },
+      { type: "link", label: "View", url: "https://example.com" },
     ],
   })
   expect(rendered.parse_markdown).toBe(true)

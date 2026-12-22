@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { Chat, emoji, RateLimitError, Card, CardText, Actions, Button, LinkButton } from "chat"
+import { Chat, emoji, RateLimitError, Card, CardText, Actions, Button, LinkButton, Select, SelectOption } from "chat"
 import { createMemoryState } from "@chat-adapter/state-memory"
 import type { BotMessage } from "@inline-chat/bot-api-types"
 import { markdownFixture } from "../test-fixtures/markdown.js"
@@ -18,6 +18,8 @@ function message(chatId = 10, messageId = 1): BotMessage {
     entities: [],
   }
 }
+const apiError = (code: number, parameters?: { retry_after: number }) =>
+  Response.json({ ok: false, error_code: code, description: "failed", parameters }, { status: code })
 const chats: Chat[] = []
 afterEach(async () => {
   await Promise.all(chats.splice(0).map((chat) => chat.shutdown()))
@@ -39,6 +41,7 @@ async function setup(override?: (method: string, body: Record<string, unknown>) 
           : Object.fromEntries(url.searchParams.entries())
       calls.push({ method, body, headers: new Headers(init?.headers) })
       const custom = override?.(method, body)
+      if (custom instanceof Response) return custom
       const output =
         custom ??
         (method === "getMe"
@@ -161,7 +164,177 @@ describe("Inline adapter", () => {
     expect(page.nextCursor).toBe("2")
     await adapter.fetchMessages("inline:chat:10", { limit: 2, cursor: page.nextCursor })
     expect(calls.at(-1)?.body.offset_message_id).toBe("2")
-    await expect(adapter.fetchMessages("inline:chat:10", { direction: "forward" })).rejects.toThrow("backward")
+  })
+
+  test("pages forward from the oldest message across gaps left by deleted messages", async () => {
+    // Like the server: the newest `limit` messages before the offset, newest first.
+    const ids = [1, 2, 9, 10, 11]
+    const { adapter, chat } = await setup((method, body) =>
+      method === "getChatHistory"
+        ? {
+            messages: ids
+              .filter((messageId) => messageId < Number(body.offset_message_id ?? Infinity))
+              .slice(-Number(body.limit))
+              .reverse()
+              .map((messageId) => ({
+                ...message(10, messageId),
+                from: { ...user, id: messageId === 1 ? 22 : 21 },
+              })),
+          }
+        : undefined,
+    )
+    const pages: string[][] = []
+    let cursor: string | undefined
+    do {
+      const page = await adapter.fetchMessages("inline:chat:10", { direction: "forward", limit: 2, cursor })
+      pages.push(page.messages.map((item) => item.id.split(":").at(-1)!))
+      cursor = page.nextCursor
+    } while (cursor)
+    expect(pages).toEqual([["1", "2"], ["9", "10"], ["11"]])
+
+    const thread = chat.thread("inline:chat:10")
+    const all: string[] = []
+    for await (const item of thread.allMessages) all.push(item.id.split(":").at(-1)!)
+    expect(all).toEqual(["1", "2", "9", "10", "11"])
+    expect((await thread.getParticipants()).map((author) => author.userId)).toEqual(["22", "21"])
+  })
+
+  test("keeps paging when a page is longer than the limit to complete an album", async () => {
+    const { adapter } = await setup((method) =>
+      method === "getChatHistory" ? { messages: [message(10, 7), message(10, 6), message(10, 5)] } : undefined,
+    )
+    expect((await adapter.fetchMessages("inline:chat:10", { limit: 2 })).nextCursor).toBe("5")
+  })
+
+  test("recovers from a failed profile lookup at startup on the next webhook", async () => {
+    let failures = 2
+    const { chat, webhook } = await setup((method) =>
+      method === "getMe" && failures-- > 0 ? apiError(503) : undefined,
+    )
+    const handled: string[] = []
+    chat.onNewMention(async (_thread, item) => {
+      handled.push(item.id)
+    })
+    const mention = {
+      ...message(),
+      text: "@helper hi",
+      entities: [{ type: "text_mention", offset: 0, length: 7, user: { id: 99, is_bot: true } }],
+    }
+    // Still down: the webhook fails, so Inline delivers the update again.
+    await expect(webhook({ update_id: 1, message: mention })).rejects.toThrow("503")
+    expect((await webhook({ update_id: 1, message: mention })).status).toBe(200)
+    await webhook({ update_id: 2, message: { ...message(10, 2), from: { id: 99, is_bot: true } } })
+    expect(handled).toEqual(["inline:chat:10:1"])
+  })
+
+  test("retries failed edits but never sends", async () => {
+    const failures = [apiError(502), apiError(429, { retry_after: 0 })]
+    const { adapter, calls } = await setup((method) => {
+      if (method === "sendMessage") return apiError(502)
+      return method === "editMessageText" ? failures.shift() : undefined
+    })
+    const started = Date.now()
+    await adapter.editMessage("inline:chat:10", "inline:chat:10:1", "final")
+    // The default 0.5 s wait, then the server's own retry_after of 0 instead of the default 1.5 s.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(450)
+    expect(Date.now() - started).toBeLessThan(1_950)
+    expect(calls.filter((call) => call.method === "editMessageText").map((call) => call.body.text)).toEqual([
+      "final",
+      "final",
+      "final",
+    ])
+    await expect(adapter.postMessage("inline:chat:10", "hi")).rejects.toThrow("502")
+    expect(calls.filter((call) => call.method === "sendMessage")).toHaveLength(1)
+  })
+
+  test("does not retry an edit the server refused", async () => {
+    const { adapter, calls } = await setup((method) => (method === "editMessageText" ? apiError(400) : undefined))
+    await expect(adapter.editMessage("inline:chat:10", "inline:chat:10:1", "x")).rejects.toThrow("400")
+    expect(calls.filter((call) => call.method === "editMessageText")).toHaveLength(1)
+  })
+
+  test("handles a button press whose acknowledgement fails", async () => {
+    const { chat, webhook } = await setup((method) =>
+      method === "answerMessageAction" ? apiError(500) : undefined,
+    )
+    const pressed: string[] = []
+    chat.onAction("approve", async (event) => {
+      pressed.push(event.actionId)
+    })
+    const response = await webhook({
+      update_id: 1,
+      message_action: {
+        interaction_id: 7,
+        chat: message().chat,
+        message_id: 1,
+        actor: user,
+        date: 1_800_000_000,
+        action: { action_id: "approve" },
+      },
+    })
+    expect(response.status).toBe(200)
+    expect(pressed).toEqual(["approve"])
+  })
+
+  test("sends link buttons and button colours, and keeps links as text when buttons do not fit", async () => {
+    const { adapter, calls } = await setup()
+    const link = (label: string) => LinkButton({ label, url: "https://example.com/pr" })
+    await adapter.postMessage(
+      "inline:chat:10",
+      Card({
+        title: "Review",
+        children: [
+          Actions([
+            Button({ id: "approve", label: "Approve", style: "primary" }),
+            Button({ id: "reject", label: "Reject", style: "danger" }),
+            link("View PR"),
+          ]),
+        ],
+      }),
+    )
+    expect(calls.at(-1)?.body).toMatchObject({
+      text: "Review",
+      actions: [
+        [
+          { type: "callback", action_id: "approve", text: "Approve", style: "primary" },
+          { type: "callback", action_id: "reject", text: "Reject", style: "destructive" },
+          { type: "open_url", action_id: "inline-link-1", text: "View PR", url: "https://example.com/pr" },
+        ],
+      ],
+    })
+    await adapter.postMessage(
+      "inline:chat:10",
+      Card({ title: "Reviews", children: Array.from({ length: 9 }, () => Actions([link("View PR")])) }),
+    )
+    expect(calls.at(-1)?.body.actions).toEqual([])
+    expect(String(calls.at(-1)?.body.text).match(/\[View PR\]/g)).toHaveLength(9)
+  })
+
+  test("posts a card without the parts Inline cannot show", async () => {
+    const { adapter, calls } = await setup()
+    await adapter.postMessage(
+      "inline:chat:10",
+      Card({
+        title: "Report",
+        children: [
+          CardText("All green"),
+          Actions([
+            Select({ id: "env", label: "Environment", options: [SelectOption({ label: "Prod", value: "prod" })] }),
+            Button({ id: "done", label: "Deployed", disabled: true }),
+            Button({ id: "again", label: "Run again" }),
+          ]),
+          {
+            type: "chart",
+            title: "Builds",
+            chart: { type: "pie", segments: [{ label: "Passed", value: 4 }] },
+          },
+          { type: "future-element" } as never,
+        ],
+      }),
+    )
+    const body = calls.at(-1)!.body
+    expect(body.text).toMatch(/^Report\n\nAll green\n\nEnvironment\n\nDeployed\n\n```\nBuilds\n[^]*Passed[^]*\n```$/)
+    expect(body.actions).toEqual([[{ type: "callback", action_id: "again", text: "Run again" }]])
   })
 
   test("renders real callback buttons, acknowledges and deduplicates actions", async () => {
@@ -203,6 +376,37 @@ describe("Inline adapter", () => {
     expect(calls.at(-1)?.body.parse_markdown).toBe(true)
   })
 
+  test("lets buttons on one card share an ID, as Chat SDK does", async () => {
+    const { adapter, chat, calls, webhook } = await setup()
+    const report = (value: string) => Button({ id: "report", label: value, value })
+    await adapter.postMessage(
+      "inline:chat:10",
+      Card({ title: "Report", children: [Actions([report("bug"), report("feature")]), Actions([report("other")])] }),
+    )
+    const rows = calls.at(-1)?.body.actions as { action_id: string; callback_data: string }[][]
+    const buttons = rows.flat()
+    expect(buttons[0]?.action_id).toBe("report")
+    expect(new Set(buttons.map((button) => button.action_id)).size).toBe(3)
+    const pressed: unknown[] = []
+    chat.onAction("report", async (event) => {
+      pressed.push(event.value)
+    })
+    for (const [index, { action_id, callback_data }] of buttons.entries()) {
+      await webhook({
+        update_id: index + 1,
+        message_action: {
+          interaction_id: index + 1,
+          chat: message().chat,
+          message_id: 1,
+          actor: user,
+          date: 1_800_000_000,
+          action: { action_id, callback_data },
+        },
+      })
+    }
+    expect(pressed).toEqual(["bug", "feature", "other"])
+  })
+
   test("normalizes reaction deltas and deduplicates event retries", async () => {
     const { chat, webhook, adapter, calls } = await setup()
     const events: string[] = []
@@ -227,16 +431,53 @@ describe("Inline adapter", () => {
     expect(calls.at(-1)?.body.emoji).toBe("👍")
   })
 
-  test("rejects multiple files and media edits before uploading anything", async () => {
-    const { adapter, calls } = await setup()
-    const files = [
-      { filename: "one.txt", data: Buffer.from("one") },
-      { filename: "two.txt", data: Buffer.from("two") },
-    ]
-    const before = calls.length
-    await expect(adapter.postMessage("inline:chat:10", { markdown: "Files", files })).rejects.toThrow("one file per message")
-    await expect(adapter.editMessage("inline:chat:10", "inline:chat:10:1", { markdown: "File", files: files.slice(0, 1) })).rejects.toThrow("replacing message attachments")
-    expect(calls).toHaveLength(before)
+  test("sends images as photos and further files as follow-up messages", async () => {
+    const { adapter, calls } = await setup((method, body) =>
+      method === "uploadFile"
+        ? body.type === "photo" && (body.file as File).name === "huge.png"
+          ? apiError(400)
+          : { file: { file_id: `${body.type}:${(body.file as File).name}` } }
+        : undefined,
+    )
+    await adapter.postMessage("inline:chat:10", {
+      markdown: "Two charts",
+      files: [
+        { filename: "a.png", data: Buffer.from("a") },
+        { filename: "huge.png", data: Buffer.from("b") },
+      ],
+      attachments: [
+        { type: "image", mimeType: "image/jpeg", data: Buffer.from("c") },
+        { type: "file", name: "linked.pdf", url: "https://example.com/linked.pdf" },
+      ],
+    })
+    expect(calls.filter((call) => call.method === "uploadFile").map((call) => (call.body.file as File).type)).toEqual([
+      "image/png",
+      "image/png",
+      "image/png",
+      "image/jpeg",
+    ])
+    expect(calls.filter((call) => call.method === "sendMessage").map((call) => call.body)).toEqual([
+      {
+        chat_id: "10",
+        text: "Two charts",
+        parse_markdown: true,
+        media: { type: "photo", file_id: "photo:a.png" },
+      },
+      { chat_id: "10", media: { type: "document", file_id: "document:huge.png" } },
+      { chat_id: "10", media: { type: "photo", file_id: "photo:attachment.jpeg" } },
+    ])
+  })
+
+  test("returns the posted message when a follow-up file fails, but still reports a failed first send", async () => {
+    let allowed = 1
+    const { adapter, calls } = await setup((method) =>
+      method === "sendMessage" && allowed-- <= 0 ? apiError(429) : undefined,
+    )
+    const files = ["a.txt", "b.txt", "c.txt"].map((filename) => ({ filename, data: Buffer.from(filename) }))
+    const sent = await adapter.postMessage("inline:chat:10", { markdown: "Reports", files })
+    expect(sent.id).toBe("inline:chat:10:1")
+    expect(calls.filter((call) => call.method === "sendMessage")).toHaveLength(2)
+    await expect(adapter.postMessage("inline:chat:10", { markdown: "Reports", files })).rejects.toThrow(RateLimitError)
   })
 
   test("uploads one file before sending and exposes refreshable inbound attachments", async () => {
@@ -340,6 +581,18 @@ describe("Inline adapter", () => {
       media: { type: "document", file: { file_id: "doc" } },
     })
     expect(parsed.attachments[0]?.fetchMetadata).toEqual({ fileId: "doc" })
+  })
+
+  test("locates files in replied-to DM messages by their legacy chat id", async () => {
+    const { adapter } = await setup()
+    const { chat: _chat, ...withoutChat } = message()
+    const parsed = adapter.parseMessage({
+      ...withoutChat,
+      peer_id: { user_id: 5 },
+      chat_id: 50,
+      media: { type: "document", file: { file_id: "doc" } },
+    })
+    expect(parsed.attachments[0]?.fetchMetadata).toEqual({ fileId: "doc", chatId: "50", messageId: "1" })
   })
 
   test("slash commands dispatch once in groups and DMs, with working channel replies", async () => {

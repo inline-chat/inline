@@ -7,6 +7,7 @@ import type {
   BotUpdate,
   BotTargetInput,
   BotFile,
+  SendMessageParams,
 } from "@inline-chat/bot-api-types"
 import {
   Message,
@@ -28,7 +29,7 @@ import {
 import { messageToFormatted } from "./markdown.js"
 export { messageToMarkdown } from "./markdown.js"
 import { isInlineUpdate } from "./updates.js"
-import { renderContent } from "./content.js"
+import { cardActionId, outboundFiles, renderContent, type OutboundFile } from "./content.js"
 
 export interface InlineAdapterConfig {
   token: string
@@ -37,6 +38,8 @@ export interface InlineAdapterConfig {
   baseUrl?: string
   fetch?: typeof fetch
 }
+
+type OutboundMedia = NonNullable<SendMessageParams["media"]>
 
 export type InlineThreadId = { kind: "chat" | "user"; id: string }
 
@@ -56,6 +59,18 @@ function result<T>(response: BotApiEnvelope<T>): T {
     )
   }
   throw new InlineApiError(response.error_code, response.description)
+}
+
+/** Waits before the second and third attempt at an edit. */
+const editRetryDelaysMs = [500, 1500]
+
+/** How long to wait before repeating a failed edit, or undefined when repeating cannot help. */
+function editRetryDelayMs(error: unknown, attempt: number): number | undefined {
+  const delay = editRetryDelaysMs[attempt]
+  if (delay === undefined) return undefined
+  if (error instanceof RateLimitError) return error.retryAfterMs ?? delay
+  if (error instanceof InlineApiError && error.code < 500) return undefined
+  return delay
 }
 
 function id(value: string): string {
@@ -91,10 +106,20 @@ export class InlineAdapter implements Adapter<InlineThreadId, BotMessage> {
   }
 
   async initialize(chat: ChatInstance): Promise<void> {
+    this.chat = chat
+    // Chat SDK never retries a failed initialize, so one failed request here would break the bot
+    // until a restart. The next webhook looks the identity up again.
+    try {
+      await this.identify(chat)
+    } catch (error) {
+      chat.getLogger(this.name).warn("Could not load the bot profile; retrying on the next webhook", error)
+    }
+  }
+
+  private async identify(chat: ChatInstance): Promise<void> {
     const { user } = result(await this.client.getMe())
     this.botUserId = String(user.id)
     this.userName = user.username ?? chat.getUserName()
-    this.chat = chat
   }
 
   encodeThreadId(thread: InlineThreadId): string {
@@ -179,7 +204,7 @@ export class InlineAdapter implements Adapter<InlineThreadId, BotMessage> {
   private messageAttachments(raw: BotMessage): Attachment[] {
     const attachments: Attachment[] = []
     // getFile authorizes a received file through the message that carries it.
-    const chatId = raw.chat?.chat_id ?? raw.peer_id.chat_id
+    const chatId = raw.chat?.chat_id ?? raw.peer_id.chat_id ?? raw.chat_id
     const location = chatId !== undefined ? { chatId: String(chatId), messageId: String(raw.message_id) } : {}
     const append = (file: BotFile, kind: string) => attachments.push(this.attachment(
       file, kind === "photo" ? "image" : kind === "voice" ? "audio" : kind === "video" ? "video" : "file", location,
@@ -223,41 +248,47 @@ export class InlineAdapter implements Adapter<InlineThreadId, BotMessage> {
     }
   }
 
-  private async content(message: AdapterPostableMessage) {
-    const content = renderContent(message)
-    const files = typeof message === "string" || !("files" in message) ? [] : message.files ?? []
-    if (files.length > 1) throw new NotImplementedError("Inline adapter 0.1 supports one file per message")
-    if (files.length === 0) return { ...content, media: undefined }
-    const media = []
-    for (const upload of files) {
-      const blob = upload.data instanceof Blob ? upload.data : new Blob(
-        [new Uint8Array(upload.data instanceof ArrayBuffer ? upload.data : Uint8Array.from(upload.data).buffer)],
-        { type: upload.mimeType },
-      )
-      const type = "document" as const
-      const { file } = result(await this.client.uploadFile({ type, file: blob, file_name: upload.filename }))
-      media.push({ type, file_id: file.file_id })
+  private async upload(file: OutboundFile): Promise<OutboundMedia> {
+    if (file.data.type === "image/jpeg" || file.data.type === "image/png") {
+      const photo = await this.client.uploadFile({ type: "photo", file: file.data, file_name: file.name })
+      if (photo.ok) return { type: "photo", file_id: photo.result.file.file_id }
+      // Images over the photo size or dimension limits still go out as files.
     }
-    return { ...content, media: media[0]! }
+    const document = result(await this.client.uploadFile({ type: "document", file: file.data, file_name: file.name }))
+    return { type: "document", file_id: document.file.file_id }
+  }
+
+  private async send(threadId: string, message: AdapterPostableMessage, replyId?: string) {
+    const target = this.target(threadId)
+    const content = renderContent(message)
+    // Upload everything first, so a failed upload does not leave half a post behind.
+    const media: OutboundMedia[] = []
+    for (const file of outboundFiles(message)) media.push(await this.upload(file))
+    const { message: raw } = result(
+      await this.client.sendMessage({
+        ...target,
+        ...content,
+        ...(media[0] ? { media: media[0] } : {}),
+        ...(replyId ? { reply_to_message_id: replyId } : {}),
+      }),
+    )
+    // Inline messages carry one file each. The first message is already posted, so failing here
+    // would lose its ID and make a caller that retries post it twice.
+    let sent = 1
+    try {
+      for (; sent < media.length; sent++) result(await this.client.sendMessage({ ...target, media: media[sent]! }))
+    } catch (error) {
+      this.chat?.getLogger(this.name).warn(`Could not send ${media.length - sent} of ${media.length} files`, error)
+    }
+    return { id: this.messageId(threadId, raw.message_id), threadId, raw }
   }
 
   async postMessage(threadId: string, message: AdapterPostableMessage) {
-    const { message: raw } = result(
-      await this.client.sendMessage({ ...this.target(threadId), ...(await this.content(message)) }),
-    )
-    return { id: this.messageId(threadId, raw.message_id), threadId, raw }
+    return this.send(threadId, message)
   }
 
   async reply(threadId: string, messageId: string, message: AdapterPostableMessage) {
-    const replyId = this.nativeMessageId(threadId, messageId)
-    const { message: raw } = result(
-      await this.client.sendMessage({
-        ...this.target(threadId),
-        ...(await this.content(message)),
-        reply_to_message_id: replyId,
-      }),
-    )
-    return { id: this.messageId(threadId, raw.message_id), threadId, raw }
+    return this.send(threadId, message, this.nativeMessageId(threadId, messageId))
   }
 
   async postChannelMessage(channelId: string, message: AdapterPostableMessage) {
@@ -268,10 +299,20 @@ export class InlineAdapter implements Adapter<InlineThreadId, BotMessage> {
     if (typeof message !== "string" && "files" in message && message.files?.length) {
       throw new NotImplementedError("Inline adapter 0.1 does not support replacing message attachments")
     }
-    const content = await this.content(message)
+    const content = renderContent(message)
     const target = { ...this.target(threadId), message_id: this.nativeMessageId(threadId, messageId) }
-    const { message: raw } = result(await this.client.editMessageText({ ...target, actions: [], ...content }))
-    return { id: this.messageId(threadId, raw.message_id), threadId, raw }
+    // A streamed answer ends with an edit; losing it would leave the text cut off for good.
+    // Repeating the same text is safe, unlike repeating a send.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const { message: raw } = result(await this.client.editMessageText({ ...target, actions: [], ...content }))
+        return { id: this.messageId(threadId, raw.message_id), threadId, raw }
+      } catch (error) {
+        const delay = editRetryDelayMs(error, attempt)
+        if (delay === undefined) throw error
+        await new Promise((resolve) => setTimeout(resolve, delay))
+      }
+    }
   }
 
   async deleteMessage(threadId: string, messageId: string): Promise<void> {
@@ -322,22 +363,48 @@ export class InlineAdapter implements Adapter<InlineThreadId, BotMessage> {
   }
 
   async fetchMessages(threadId: string, options: FetchOptions = {}) {
-    if (options.direction === "forward")
-      throw new NotImplementedError("Inline Bot API supports backward history pagination only")
     const limit = options.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Inline history limit must be 1–100")
+    if (options.direction === "forward") return this.fetchForward(threadId, limit, options.cursor)
+    const sorted = await this.history(threadId, limit, options.cursor ? id(options.cursor) : undefined)
+    return {
+      messages: sorted.map((message) => this.parseMessage(message)),
+      // A page can exceed the limit, because Inline never splits an album.
+      ...(sorted.length >= limit ? { nextCursor: String(sorted[0]!.message_id) } : {}),
+    }
+  }
+
+  /** The newest `limit` messages before a message ID, oldest first. */
+  private async history(threadId: string, limit: number, before?: string): Promise<BotMessage[]> {
     const { messages } = result(
       await this.client.getChatHistory({
         ...this.target(threadId),
         limit,
-        ...(options.cursor ? { offset_message_id: id(options.cursor) } : {}),
+        ...(before ? { offset_message_id: before } : {}),
       }),
     )
-    const sorted = [...messages].sort((a, b) => a.message_id - b.message_id)
-    return {
-      messages: sorted.map((message) => this.parseMessage(message)),
-      ...(messages.length === limit && sorted[0] ? { nextCursor: String(sorted[0].message_id) } : {}),
+    return [...messages].sort((a, b) => a.message_id - b.message_id)
+  }
+
+  /**
+   * Inline only pages backward. Message IDs count up from 1 in each chat, so the page before
+   * `after + limit + 1` holds every message in the next `limit` IDs.
+   */
+  private async fetchForward(threadId: string, limit: number, cursor?: string) {
+    const newest = (await this.history(threadId, 1)).at(-1)?.message_id ?? 0
+    for (let after = cursor ? Number(id(cursor)) : 0; after < newest; after += limit) {
+      const page = (await this.history(threadId, limit, String(after + limit + 1))).filter(
+        (message) => message.message_id > after,
+      )
+      const last = page.at(-1)?.message_id
+      // Deleted messages leave gaps, so an empty page is not the end.
+      if (last === undefined) continue
+      return {
+        messages: page.map((message) => this.parseMessage(message)),
+        ...(last < newest ? { nextCursor: String(last) } : {}),
+      }
     }
+    return { messages: [] }
   }
 
   async fetchChannelMessages(channelId: string, options?: FetchOptions) {
@@ -375,6 +442,9 @@ export class InlineAdapter implements Adapter<InlineThreadId, BotMessage> {
     } catch {
       return new Response("Invalid JSON", { status: 400 })
     }
+    // Without its own ID the bot cannot tell its messages or mentions apart. A failure here
+    // answers the webhook with an error, so Inline delivers the update again.
+    if (!this.botUserId) await this.identify(this.chat)
     const work = this.dispatch(update)
     if (options?.waitUntil) options.waitUntil(work)
     else await work
@@ -440,14 +510,19 @@ export class InlineAdapter implements Adapter<InlineThreadId, BotMessage> {
     try {
       if ("message_action" in update) {
         const action = update.message_action
-        result(await this.client.answerMessageAction({ interaction_id: action.interaction_id }))
+        // The acknowledgement only clears the button's progress; the press still has to be handled.
+        try {
+          result(await this.client.answerMessageAction({ interaction_id: action.interaction_id }))
+        } catch (error) {
+          chat.getLogger(this.name).warn("Could not acknowledge a button press", error)
+        }
         await chat.processAction(
           {
             adapter: this,
             threadId,
             messageId,
             user: this.author(event.actor),
-            actionId: action.action.action_id,
+            actionId: cardActionId(action.action.action_id),
             value: action.action.callback_data ?? action.action.callback_data_base64,
             raw: update,
           },
