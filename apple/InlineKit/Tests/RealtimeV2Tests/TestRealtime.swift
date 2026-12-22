@@ -101,6 +101,9 @@ struct TestTransaction: Transaction {
   var reconnectReplayPolicy: TransactionReconnectPolicy?
   var blockers: [TransactionBlocker] = []
   var historyReadBucket: BucketKey?
+  var historyReadChatID: Int64?
+  /// The chat it finds out it reads when it is prepared.
+  var chatWhenPrepared: Int64?
   /// Where it goes when what it waits for failed.
   var redirect: (@Sendable () async throws -> (any Transaction)?)?
   var log = Log()
@@ -126,6 +129,14 @@ struct TestTransaction: Transaction {
   }
 
   func redirectedAfterFailedDependency() async throws -> (any Transaction)? { try await redirect?() }
+
+  func preparingForDispatch() async throws(TransactionExecutionError) -> any Transaction {
+    guard let chatWhenPrepared else { return self }
+    await log.add("prepared")
+    var prepared = self
+    prepared.historyReadChatID = chatWhenPrepared
+    return prepared
+  }
 
   func optimistic() async { await log.add("optimistic") }
   func apply(_: RpcResult.OneOf_Result?) async throws(TransactionExecutionError) {

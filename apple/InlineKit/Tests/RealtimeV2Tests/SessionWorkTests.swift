@@ -327,6 +327,36 @@ struct SessionWorkTests {
     }
   }
 
+  @Test("a read of a direct chat waits quietly for a change to that chat")
+  func directChatReadWaits() async throws {
+    let (gate, chat) = (Gate(), BucketKey.chat(peer: .with { $0.user.userID = 5 }))
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)])) { call in
+      switch call.method {
+      case .sendMessage:
+        await gate.pass()
+        return .result(nil)
+      case .getChatHistory: return .result(.getChatHistory(.with { $0.seq = 0 }))
+      default: return nil
+      }
+    }
+    try await TestRealtime.run(test) { test in
+      var send = TestTransaction("send")
+      send.executionKey = .init(namespace: "chat-mutation", value: "thread:10")
+      await test.realtime.sendQueued(send)
+      #expect(await eventually { await gate.arrivals == 1 })
+      var read = TestTransaction("read")
+      read.method = .getChatHistory
+      read.type = .query(QueryConfig())
+      read.historyReadBucket = chat
+      read.chatWhenPrepared = 10
+      await test.realtime.sendQueued(read)
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(await read.log.events == ["optimistic", "prepared"])
+      await gate.open()
+      #expect(await eventually { await read.log.events == ["optimistic", "prepared", "prepared", "applied"] })
+    }
+  }
+
   @Test("a page of history is not read while a delete is on its way")
   func historyWaitsForDelete() async throws {
     let (gate, chat) = (Gate(), BucketKey.chat(peer: .with { $0.chat.chatID = 10 }))

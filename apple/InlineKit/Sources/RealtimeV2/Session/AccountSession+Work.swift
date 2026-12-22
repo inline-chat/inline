@@ -312,7 +312,9 @@ extension AccountSession {
     }
     guard work[item] != nil else { return }
     if transaction.historyReadBucket != nil, !canReadHistory(transaction.historyReadExecutionKeys) {
-      // A change got in while it waited in line: back to waiting for that.
+      // A change got in while it waited in line: back to waiting for that. A read
+      // of a direct chat knows only by now which changes are to that chat.
+      work[item]!.record = entry.record.with(transaction)
       work[item]!.hold = .history
       return handle(.prepared(item, nil))
     }
