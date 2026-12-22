@@ -52,7 +52,7 @@ actor AppDataUpdater {
           let snapshots = try await Self.fetchHomeSnapshots()
           let data = try Self.makeShareExtensionData(from: snapshots)
           try Task.checkCancellation()
-          let shareWrite = try BridgeManager.shared.saveSharedData(chats: data.chats, users: data.users)
+          let shareWrite = try BridgeManager.shared.saveSharedData(data)
           Self.log.info("Share-extension data for \(data.chats.count) chats: \(shareWrite)")
 
           try Task.checkCancellation()
@@ -488,7 +488,7 @@ actor AppDataUpdater {
       ))
     }
 
-    return ShareExtensionData(chats: chats, users: users)
+    return ShareExtensionData(chats: chats, users: users, uploadsBeforeSend: EarlyUploadSettings.isEnabled)
   }
 
   private static func intentAvatarLocalPath(for user: User) -> String? {

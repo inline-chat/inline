@@ -144,16 +144,7 @@ final class BridgeManager: Sendable {
   /// Snapshots in the app group, stamped with the signed-in account from the notification fence.
   let store: SharedSnapshotStore? = SharedSnapshotStore.appGroup(userProfile: ProjectConfig.userProfile)
 
-  var intentAvatarDirectoryName: String {
-    if let profile = ProjectConfig.userProfile {
-      return "IntentAvatars_\(profile)"
-    }
-    #if DEBUG
-    return "IntentAvatars_dev"
-    #else
-    return "IntentAvatars"
-    #endif
-  }
+  let intentAvatarDirectoryName = SharedSnapshotStore.avatarDirectoryName(userProfile: ProjectConfig.userProfile)
 
   private var legacyShareDataFileName: String {
     if let profile = ProjectConfig.userProfile {
@@ -172,12 +163,12 @@ final class BridgeManager: Sendable {
 
   // Save data from main app to be shared with extension
   @discardableResult
-  func saveSharedData(chats: [SharedChat], users: [SharedUser]) throws -> SharedSnapshotWrite {
+  func saveSharedData(_ data: ShareExtensionData) throws -> SharedSnapshotWrite {
     guard let store else {
       throw SharedDataBridgeError.containerUnavailable
     }
 
-    let result = try store.write(ShareExtensionData(chats: chats, users: users))
+    let result = try store.write(data)
     if let legacySharedDataURL, FileManager.default.fileExists(atPath: legacySharedDataURL.path) {
       try? FileManager.default.removeItem(at: legacySharedDataURL)
     }
