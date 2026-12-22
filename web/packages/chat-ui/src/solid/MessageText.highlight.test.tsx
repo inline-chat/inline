@@ -4,6 +4,7 @@ import type { JSX } from "@solidjs/web"
 import { createSignal, flush } from "solid-js"
 import { afterEach, describe, expect, it } from "vitest"
 import { buildTextDocument } from "../text/build"
+import { highlightTextDocument } from "../text/highlight"
 import type { EntityInput, HighlightRange } from "../text/types"
 import { MessageText, type MessageTextClassNames } from "./MessageText"
 
@@ -24,7 +25,7 @@ const doc = buildTextDocument(text, [e("url", 4, 19), e("pre", 39, 8), e("bold",
 const finds = (root: HTMLElement): string[] =>
   Array.from(root.querySelectorAll('mark[data-kind="find"]'), (node) => node.textContent ?? "")
 
-describe("MessageText highlightRanges", () => {
+describe("MessageText with highlighted ranges", () => {
   const ranges: HighlightRange[] = [
     [12, 19], // inside the link
     [24, 32], // across the line break: "now\nnext"
@@ -33,7 +34,7 @@ describe("MessageText highlightRanges", () => {
   ]
 
   it("marks matches in the default variant", () => {
-    const root = rendered(() => <MessageText document={doc} highlightRanges={ranges} classNames={{ find: "f" }} />)
+    const root = rendered(() => <MessageText document={highlightTextDocument(doc, ranges)} classNames={{ find: "f" }} />)
     expect(finds(root)).toEqual(["example", "now\nnext", "test", "d**", " wo"])
     const inLink = root.querySelector('a[data-kind="link"] mark[data-kind="find"]')
     expect(inLink?.textContent).toBe("example")
@@ -46,7 +47,7 @@ describe("MessageText highlightRanges", () => {
   })
 
   it("marks matches in the inline variant, with line breaks as br", () => {
-    const root = rendered(() => <MessageText document={doc} highlightRanges={ranges} inline />)
+    const root = rendered(() => <MessageText document={highlightTextDocument(doc, ranges)} inline />)
     expect(finds(root)).toEqual(["example", "nownext", "test", "d**", " wo"])
     const acrossLines = root.querySelectorAll('mark[data-kind="find"]')[1]
     expect(acrossLines?.querySelectorAll("br")).toHaveLength(1)
@@ -56,8 +57,8 @@ describe("MessageText highlightRanges", () => {
 
   it("renders the same markup as before without ranges", () => {
     const plain = rendered(() => <MessageText document={doc} />).innerHTML
-    expect(rendered(() => <MessageText document={doc} highlightRanges={[]} />).innerHTML).toBe(plain)
-    expect(rendered(() => <MessageText document={doc} highlightRanges={[[-1, 2], [5, 999]]} />).innerHTML).toBe(plain)
+    expect(rendered(() => <MessageText document={highlightTextDocument(doc, [])} />).innerHTML).toBe(plain)
+    expect(rendered(() => <MessageText document={highlightTextDocument(doc, [[-1, 2], [5, 999]])} />).innerHTML).toBe(plain)
     expect(plain).not.toContain("find")
   })
 })
@@ -82,7 +83,7 @@ describe("MessageText highlight updates", () => {
       enumerable: true,
     })
     const [ranges, setRanges] = createSignal<HighlightRange[]>([[0, 5]])
-    mounted = mount(() => <MessageText document={paragraphs} classNames={classNames} highlightRanges={ranges()} />)
+    mounted = mount(() => <MessageText document={highlightTextDocument(paragraphs, ranges())} classNames={classNames} />)
     const host = mounted.container
     const render = (next: HighlightRange[]) => {
       setRanges(next)

@@ -376,6 +376,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       onReactionClick: (rowId, reaction) => shell.messageActions.toggleReaction(rowId, reaction.emoji),
       actions: rowActions.controller,
       highlightRangesFor: (rowId) => find.highlights.rangesFor(rowId),
+      highlightText: () => find.chunk.get()?.highlightTextDocument,
       // Reaction chips: "thumbs up, 3, including you" once the emoji table is here; "You" in tooltips.
       emojiEngine: shell.emojiEngine,
       viewerId: session.userId,

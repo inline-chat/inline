@@ -29,7 +29,7 @@ From `@inline/chat-ui`:
 | `userDisplayName`, `userShortName`, `userAvatarSeed`, `userInitials`, `avatarPaletteIndex` | Names, initials and avatar color for a user row |
 | Types | `TextDocument`, `BlockNode`, `InlineNode`, `TextRun`, `Mark`, `SafeLink`, `AppLink`, `EntityInput`, ... |
 
-From `@inline/chat-ui/solid`: `MessageText` with props `document`, `classNames`, `inline`, `highlightRanges`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte).
+From `@inline/chat-ui/solid`: `MessageText` with props `document`, `classNames`, `inline`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte).
 
 ## The render model
 
@@ -58,6 +58,7 @@ Entity rules (Mac parity unless noted):
 - Dropped: unknown type, non-integer or negative offset, non-positive length, a range past the text, or an edge that splits a surrogate pair.
 - Edges inside another grapheme cluster (combining mark, ZWJ sequence, flag, CR LF) widen to the cluster. (The Mac styles the partial cluster; in the DOM that detaches the mark, so the web widens.)
 - Containers (link, mention, thread reference, bot command, inline math) never overlap or nest. Sorted by start, then longest, then input order; one that overlaps an accepted one is dropped and its text stays. Inline math goes first. Marks overlap freely, inside and outside containers.
+- A URL in the text that no entity covers is a link too (`detect-links.ts`, as on the Mac): anything with a scheme `safeLink` allows, and bare domains on a known ending. Never inside code, math or another container.
 - `textUrl` to `inline://user/<id>` is a mention and to `inline://chat/<id>` or `inline://thread?...` a thread reference. A URL entity whose text is a phone number is a phone link.
 - A `blockquote` that does not own whole lines, is blank or touches a `pre` stays plain text. Overlapping quotes: earliest, then shortest.
 - `pre` language must match `[A-Za-z0-9_+#.-]{1,32}` or is dropped.
@@ -85,7 +86,7 @@ The view renders web links with `target="_blank" rel="noopener noreferrer"`, mai
 
 ## Find highlights (`text/highlight.ts`)
 
-`MessageText`'s `highlightRanges` (and `highlightTextDocument(doc, ranges)`, `applyHighlights`, `BlockTreeOptions.highlightRanges`) mark find-in-chat matches. Ranges are UTF-16 `[start, end)` into the message's original text, as `{ start, end }` or `[start, end]`.
+`highlightTextDocument(doc, ranges)` (and `applyHighlights`, `BlockTreeOptions.highlightRanges`) mark find-in-chat matches; `MessageText` draws the result. Ranges are UTF-16 `[start, end)` into the message's original text, as `{ start, end }` or `[start, end]`.
 
 - Normalized like entities: dropped unless two safe integers with `0 <= start < end <= text.length` and no edge splitting a surrogate pair; edges inside a grapheme cluster widen to it; overlaps merge; at most 1000.
 - Applied to the built document's leaves: text runs, at the top level and inside links, mentions, thread references and bot commands, split at range edges together with entity runs. The pieces inside a range get the `find` mark, which renders outermost as `<mark data-kind="find">` (class key `find`), distinct from the `highlight` entity (`<mark data-mark="highlight">`). Ranges may cross entity edges, line breaks and paragraphs.

@@ -1,7 +1,8 @@
 import type { MessageRow, ServiceContent } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { forwardHeaderModel, repliesSummaryModel, sameVia, viaModel } from "./headers"
+import { forwardHeaderModel, sameVia, viaModel } from "./headers"
+import { repliesSummaryModel } from "./replies"
 import { isTranscriptSpeech, serviceFallbackText, serviceRowModel } from "./service"
 
 const row = (service: ServiceContent, extra: Partial<MessageRow> = {}) => ({

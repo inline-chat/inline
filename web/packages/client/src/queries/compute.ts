@@ -4,7 +4,6 @@
  * and the dependencies that decide whether a later change can affect it.
  */
 import {
-  localMedia,
   rowKeyOf,
   type ChatMediaFilter,
   type ComposeActivity,
@@ -17,6 +16,7 @@ import {
   type TxId,
   type WindowResource,
 } from "@inline/core-protocol"
+import { localMedia } from "@inline/core-protocol/media-sends"
 import { messageId, type ChatID, type MessageID, type UserID } from "@inline/ids"
 import type { DbResidentChange } from "../database"
 import { compareMessagesByWindow } from "../database/message-window"

@@ -58,7 +58,8 @@ export {
   type PositionResult,
   type Side,
 } from "./foundations/position"
-export { findTypeaheadMatch, normalizeText, Typeahead, type TypeaheadItem } from "./foundations/typeahead"
+export { normalizeText } from "./foundations/normalize-text"
+export { findTypeaheadMatch, Typeahead, type TypeaheadItem } from "./foundations/typeahead"
 
 // Controllers
 export { type AvatarStyle, avatarPalette, avatarPaletteIndex, avatarSeed, avatarStyle, initials } from "./avatar/avatar"

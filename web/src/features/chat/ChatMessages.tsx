@@ -101,6 +101,7 @@ export type RenderItemOptions = {
   readonly actions?: MessageActionsController
   /** Find in chat: the active match's ranges per row (`FindHighlights.rangesFor`). */
   readonly highlightRangesFor?: MessageRowContext["highlightRangesFor"]
+  readonly highlightText?: MessageRowContext["highlightText"]
   /** The emoji table once loaded: reaction chips are named by it ("thumbs up, 3, including you"). */
   readonly emojiEngine?: MessageRowContext["emojiEngine"]
   /** The viewer, so a chip's tooltip says "You". */
@@ -174,6 +175,7 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
     },
     ...(options.actions ? { actions: options.actions } : {}),
     ...(options.highlightRangesFor ? { highlightRangesFor: options.highlightRangesFor } : {}),
+    ...(options.highlightText ? { highlightText: options.highlightText } : {}),
     ...(options.emojiEngine ? { emojiEngine: options.emojiEngine } : {}),
     ...(options.viewerId !== undefined ? { viewerId: options.viewerId } : {}),
     ...(chatContent

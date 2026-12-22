@@ -28,7 +28,6 @@
 import { formatFileSize } from "@inline/chat-ui"
 import type { SendOutcome, SendRequest } from "@inline/composer"
 import {
-  albumGroupIds,
   ATTACHMENT_PREVIEW_MAX_BYTES,
   ATTACHMENT_THUMBNAIL_MAX_BYTES,
   type AttachmentId,
@@ -36,15 +35,13 @@ import {
   type Entity,
   type Intent,
   type IntentResult,
-  mediaSendIntents,
   type MessageRow,
-  newAttachmentId,
   newClientKey,
-  optimisticMediaRow,
   type QueryDescriptor,
   type ResourceValue,
   type TxId,
 } from "@inline/core-protocol"
+import { albumGroupIds, mediaSendIntents, newAttachmentId, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import type { ChatID, UserID } from "@inline/ids"
 import {
   batch,

@@ -1,5 +1,6 @@
 import type { QueryDescriptor } from "@inline/core-protocol"
-import { isAttachmentId, type MediaRef } from "@inline/core-protocol"
+import type { MediaRef } from "@inline/core-protocol"
+import { isAttachmentId } from "@inline/core-protocol/media-sends"
 import { parseInlineId } from "@inline/ids"
 import { CHAT_MEDIA_FILTERS } from "./chat-media"
 

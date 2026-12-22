@@ -1,5 +1,6 @@
 export * from "./files"
 export * from "./layout"
+export * from "./rich-layout"
 export * from "./model"
 export * from "./stripped"
 export * from "./variants"

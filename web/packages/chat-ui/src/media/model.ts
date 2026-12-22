@@ -6,7 +6,7 @@
 
 import type { MediaContent, MessageRow, PhotoInfo, VideoInfo } from "@inline/core-protocol"
 import { documentRowModel, formatDuration, voiceRowModel, type DocumentRowModel, type FormatLocale, type VoiceRowModel } from "./files"
-import { albumLayout, mediaDimensions, singleMediaBox, type AlbumLayout, type Box, type TimelineStyle } from "./layout"
+import { singleMediaBox, type Box, type TimelineStyle } from "./layout"
 import { strippedJpeg } from "./stripped"
 
 export type VisualMediaModel = {
@@ -107,16 +107,4 @@ export const mediaModel = (
     case "nudge":
       return { kind: "nudge", key }
   }
-}
-
-/**
- * The strip for grouped media messages (consecutive rows with one
- * `groupedId`), by the album rules. The Mac app has no grouped-message
- * mosaic; the web reuses its rich album strip. Undefined for fewer than 2 or
- * more than 10 visual items: render the rows on their own.
- */
-export const groupedMediaLayout = (rows: readonly Pick<MessageRow, "media">[]): AlbumLayout | undefined => {
-  if (rows.length < 2) return undefined
-  if (!rows.every((row) => row.media?.kind === "photo" || row.media?.kind === "video")) return undefined
-  return albumLayout(rows.map((row) => mediaDimensions(row.media)))
 }

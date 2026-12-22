@@ -21,7 +21,8 @@ import type {
 import type { UserID } from "@inline/ids"
 import type { ButtonModel } from "../attachments/buttons"
 import type { Direction } from "../direction"
-import type { AlbumLayout, Box } from "../media/layout"
+import type { Box } from "../media/layout"
+import type { AlbumLayout } from "../media/rich-layout"
 import type { FindSpan, TextDocument } from "../text/types"
 
 /**

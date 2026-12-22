@@ -18,7 +18,7 @@
 
 import { attach } from "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
-import { personPhoto } from "@inline/chat-ui"
+import { highlightTextDocument, personPhoto } from "@inline/chat-ui"
 import type { MessageRow } from "@inline/core-protocol"
 import type { TimelineItem } from "@inline/timeline"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -176,6 +176,7 @@ const contextFor = (isDM: boolean): MessageRowContext => {
       actions: lab.actions,
       content,
       highlightRangesFor,
+      highlightText: () => highlightTextDocument,
       emojiEngine: lab.emoji.engine,
       viewerId: VIEWER_ID,
     }

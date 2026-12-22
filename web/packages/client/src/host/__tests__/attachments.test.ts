@@ -1,13 +1,6 @@
 import { Method, UploadKind, type ClientMessage } from "@inline-chat/protocol/core"
-import {
-  mediaSendIntents,
-  newClientKey,
-  optimisticMediaRow,
-  rowKey,
-  sentMessageRowId,
-  type AttachmentId,
-  type MessageRow,
-} from "@inline/core-protocol"
+import { newClientKey, rowKey, sentMessageRowId, type AttachmentId, type MessageRow } from "@inline/core-protocol"
+import { mediaSendIntents, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import { chatId as makeChatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { PART_SIZE, type MediaCore } from "../../media"

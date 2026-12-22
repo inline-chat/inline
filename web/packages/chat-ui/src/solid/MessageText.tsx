@@ -14,10 +14,11 @@
  * quote as a `span` of its paragraphs, display math as `code`. The default
  * output is unchanged.
  *
- * `highlightRanges` marks find-in-chat matches (UTF-16 `[start, end)` into the
- * document's text) as `<mark data-kind="find">`, inside links and mentions,
- * across marks and lines, and inside code blocks. Unchanged ranges keep node
- * identity; changing them updates only the paragraphs they touch.
+ * Find-in-chat matches are in the document: pass it through
+ * `highlightTextDocument(document, ranges)` first (apart, so its code can load
+ * with find). They draw as `<mark data-kind="find">`, inside links and
+ * mentions, across marks and lines, and inside code blocks. Unchanged ranges
+ * keep node identity; changing them updates only the paragraphs they touch.
  *
  * Lists are keyed by node key and read each node through an accessor, so a
  * node replaced under the same key (streaming, highlights) updates its
@@ -27,12 +28,10 @@
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import type { AppLink, MailLink, PhoneLink, WebLink } from "../links"
-import { highlightTextDocument } from "../text/highlight"
 import type {
   BlockNode,
   BotCommandNode,
   CodeBlockNode,
-  HighlightRange,
   InlineNode,
   LinkNode,
   Mark,
@@ -94,8 +93,6 @@ export type MessageTextProps = MessageTextHandlers & {
   readonly classNames?: MessageTextClassNames
   /** Phrasing content only (`span`, `br`, `code`), for `summary`, `label`, table cells. Default false. */
   readonly inline?: boolean
-  /** Find-in-chat matches: UTF-16 `[start, end)` ranges into `document.text`. Malformed ranges are ignored. */
-  readonly highlightRanges?: readonly HighlightRange[]
 }
 
 /**
@@ -465,23 +462,19 @@ export function MessageText(props: MessageTextProps) {
       return props.onExternalLink
     },
   }
-  const doc = createMemo(() => {
-    const ranges = props.highlightRanges
-    return ranges && ranges.length > 0 ? highlightTextDocument(props.document, ranges) : props.document
-  })
   return (
     <Show
       when={props.inline}
       fallback={
-        <div class={ctx.classNames.root} data-kind="messageText" dir={doc().dir ?? "auto"}>
-          <For each={doc().blocks} keyed={(block) => block.key}>
+        <div class={ctx.classNames.root} data-kind="messageText" dir={props.document.dir ?? "auto"}>
+          <For each={props.document.blocks} keyed={(block) => block.key}>
             {(block) => <Block node={block()} ctx={ctx} />}
           </For>
         </div>
       }
     >
-      <span class={ctx.classNames.root} data-kind="messageText" dir={doc().dir ?? "auto"}>
-        <For each={doc().blocks} keyed={(block) => block.key}>
+      <span class={ctx.classNames.root} data-kind="messageText" dir={props.document.dir ?? "auto"}>
+        <For each={props.document.blocks} keyed={(block) => block.key}>
           {(block, index) => (
             <>
               <Show when={index() > 0}>

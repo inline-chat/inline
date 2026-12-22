@@ -13,6 +13,7 @@ import * as stylex from "@stylexjs/stylex"
 import type { MessageRow, MessageRowId, ReactionSummary } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
+import type { TextDocument } from "@inline/chat-ui"
 import { type MessageTextClassNames, type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
 import { Avatar, sx } from "@inline/ui/solid"
 import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
@@ -25,7 +26,7 @@ import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
 import type { MessageActionsController } from "./actions"
 import type { ContentRenderOptions, MessageRowContentSource } from "./content-slots"
-import type { FindRanges } from "./find"
+import type { FindRanges, HighlightText } from "./find"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
 import type { MessageTimes, ReplyPresentation, SenderPresentation } from "./presentation"
@@ -86,6 +87,8 @@ export type MessageRowContext = {
    * undefined and do not update when the active match moves.
    */
   readonly highlightRangesFor?: (rowId: MessageRowId) => ReadSignal<FindRanges | undefined> | undefined
+  /** Marks those ranges in the text: chat-ui's `highlightTextDocument`, which loads with find. */
+  readonly highlightText?: () => HighlightText | undefined
   /**
    * Emoji names for the reaction chips' accessible names ("thumbs up, 3,
    * including you"): the emoji feature's `services.loader.engine`. Until it
@@ -152,6 +155,10 @@ export function MessageRowView(props: MessageRowViewProps) {
     return actions ? actions.isActive(props.message.id).get() : false
   }
   const findRanges = () => props.context.highlightRangesFor?.(props.message.id)?.get()
+  const marked = (document: TextDocument): TextDocument => {
+    const ranges = findRanges()
+    return ranges ? (props.context.highlightText?.()?.(document, ranges) ?? document) : document
+  }
 
   // Interned: the same object while the row's content shape is the same.
   const plan = createMemo(() => props.context.content?.plan(props.message) ?? null)
@@ -265,8 +272,7 @@ export function MessageRowView(props: MessageRowViewProps) {
                 // avatar, name, bubble, time and reactions follow the interface.
                 <div dir={layout().textDir} {...sx(styles.text, emojiStyles[layout().emoji])}>
                   <MessageText
-                    document={content().document}
-                    highlightRanges={findRanges()}
+                    document={marked(content().document)}
                     classNames={bubble() === "outgoing" ? outgoingTextClasses : textClasses}
                     onMention={props.context.handlers.onMention}
                     onThreadRef={props.context.handlers.onThreadRef}

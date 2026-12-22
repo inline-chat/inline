@@ -8,22 +8,22 @@
  * failed). Every byte is made in the page.
  */
 
-import {
-  type AttachmentInfo,
-  type Command,
-  type CoreEndpoint,
-  type CoreMessageListener,
-  type Intent,
-  type IntentResult,
-  type MediaRef,
-  type MediaResource,
-  type MessageRow,
-  optimisticMediaRow,
-  type ResourceChange,
-  type SubId,
-  type TxId,
-  type UploadProgress,
+import type {
+  AttachmentInfo,
+  Command,
+  CoreEndpoint,
+  CoreMessageListener,
+  Intent,
+  IntentResult,
+  MediaRef,
+  MediaResource,
+  MessageRow,
+  ResourceChange,
+  SubId,
+  TxId,
+  UploadProgress,
 } from "@inline/core-protocol"
+import { optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import type { ChatID, MessageID, PhotoID, FileID, UserID } from "@inline/ids"
 import { batch, signal } from "@inline/reactive"
 

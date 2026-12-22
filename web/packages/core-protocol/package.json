@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./media-sends": {
+      "types": "./src/media-sends.ts",
+      "default": "./src/media-sends.ts"
     }
   },
   "scripts": {

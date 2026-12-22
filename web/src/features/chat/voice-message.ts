@@ -10,15 +10,8 @@
  * Framework-free; the composer view draws it (`ComposerView.tsx`).
  */
 
-import {
-  mediaSendIntents,
-  newAttachmentId,
-  newClientKey,
-  optimisticMediaRow,
-  type AttachmentInfo,
-  type IntentResult,
-  type MessageRow,
-} from "@inline/core-protocol"
+import { newClientKey, type AttachmentInfo, type IntentResult, type MessageRow } from "@inline/core-protocol"
+import { mediaSendIntents, newAttachmentId, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { MAX_VOICE_MS, pageVoiceEnv, VoiceRecorder, type VoiceRecorderEnv, type VoiceRecording } from "@inline/platform"
 import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"

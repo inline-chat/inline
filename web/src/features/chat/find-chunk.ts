@@ -6,6 +6,8 @@
  * in the shell, so Mod+F is bound from the first frame.
  */
 
+/** Marks the active match in a message's text (`MessageRowContext.highlightText`). */
+export { highlightTextDocument } from "@inline/chat-ui"
 export { FindBar } from "../find/FindBar"
 export { FindInChatModel } from "../find/find-model"
 /** The device's index, and the server's search in the chat (`searchServerMessages`), merged by message ID in the model. */

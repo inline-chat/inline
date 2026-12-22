@@ -26,7 +26,6 @@ import { MessageSendMode, type InputMedia, type UploadComplete } from "@inline-c
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES,
   ATTACHMENT_THUMBNAIL_MAX_BYTES,
-  isAttachmentId,
   isClientKey,
   rowKey,
   sentMessageRowId,
@@ -37,6 +36,7 @@ import {
   type RowKey,
   type TxId,
 } from "@inline/core-protocol"
+import { isAttachmentId } from "@inline/core-protocol/media-sends"
 import { messageId as makeMessageId, type ChatID, type MessageID, type UserID } from "@inline/ids"
 import type { Log } from "@inline/log"
 import type { AuthStore } from "../auth"

@@ -5,15 +5,9 @@
  */
 
 import { type Clock, systemClock, Timer } from "./clock"
+import { normalizeText } from "./normalize-text"
 
 export type TypeaheadItem = { readonly id: string; readonly text: string; readonly disabled?: boolean }
-
-export const normalizeText = (text: string): string =>
-  text
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .trim()
-    .toLocaleLowerCase()
 
 /**
  * The item matching `search`, searching from the item after `current` and

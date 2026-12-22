@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import type { MessageRow, ReactionSummary } from "@inline/core-protocol"
+import { highlightTextDocument } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
@@ -92,7 +93,7 @@ describe("MessageRowSignalView", () => {
   it("marks find ranges from the row's signal and drops them again", () => {
     const row = signal<MessageRow | undefined>(message("Hello world"))
     const ranges = signal<FindRanges | undefined>(undefined)
-    const context: MessageRowContext = { times, isDM: true, handlers: {}, highlightRangesFor: () => ranges }
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, highlightRangesFor: () => ranges, highlightText: () => highlightTextDocument }
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
     const element = rowElement()
     expect(mounted.container.querySelector("mark")).toBeNull()
@@ -115,7 +116,7 @@ describe("MessageRowSignalView", () => {
     )
     const row = signal<MessageRow | undefined>(message("Hello"))
     const ranges = signal<FindRanges | undefined>(undefined)
-    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => ranges }
+    const context: MessageRowContext = { times, isDM: true, handlers: {}, content, highlightRangesFor: () => ranges, highlightText: () => highlightTextDocument }
     mounted = mount(() => <MessageRowSignalView row={row} firstInGroup lastInGroup context={context} />)
     expect(mounted.container.querySelector("[data-slot=above]")).not.toBeNull()
     expect(mounted.container.querySelector("[data-slot=below]")).not.toBeNull()
