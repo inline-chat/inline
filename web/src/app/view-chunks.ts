@@ -77,6 +77,8 @@ export const afterFirstPaint = [
   "chatInfo",
   "settings",
   "accountPanes",
+  "attachments",
+  "attachmentStrip",
 ] as const satisfies readonly ChunkName[]
 
 /** The after-paint names `boot.ts` queues itself (before any shell exists). */

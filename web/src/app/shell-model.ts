@@ -312,6 +312,8 @@ export class ShellModel {
           client: options.session.client,
           userId: options.session.userId,
           ...(options.attachmentStrip ? { loadStripView: options.attachmentStrip } : {}),
+          onLoadFailed: () =>
+            this.toasts.show({ title: "Couldn't attach", description: "Check your connection, then try again.", tone: "error", duration: 4000 }),
         })
       : undefined
     this.mediaViewer = options.mediaViewerChunk ? new MediaViewerHost(options.mediaViewerChunk, options.keyboard) : undefined

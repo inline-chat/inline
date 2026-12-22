@@ -99,6 +99,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         chatInfo: () => views.chatInfo.load(),
         settings: () => views.settings.load(),
         accountPanes: () => views.accountPanes.load(),
+        attachments: () => views.attachments.load(),
         ...(shell.emoji ? { emoji: shell.emoji } : {}),
       }),
     })

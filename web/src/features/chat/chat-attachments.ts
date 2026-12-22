@@ -15,7 +15,8 @@
  *   before and after the chunk: empty until a file arrives, then the
  *   drafts' object for the chat. It is what `ComposerView` gets, so the
  *   Attach button is there in the first frame and nothing moves when the
- *   model arrives.
+ *   model arrives. Send waits for files handed over while the model loads
+ *   (paste a picture, press Enter): the message goes with them, never ahead.
  * - `attachmentOptions(lazy, options)` is `withAttachments` for a lazy model:
  *   paste and drop add files, Send is enabled with attachments and no text,
  *   attachments go as `sendMedia`, and the attachment reasons have words.
@@ -23,7 +24,7 @@
 
 import type { MessageRow } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
-import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import { batch, computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { AttachmentDrafts, AttachmentsClient, ComposerAttachments, PendingAttachment, UploadActivity } from "../composer/attachments"
 import type { ComposerModelOptions } from "../composer/model"
 import { DropTarget } from "../composer/drop-target"
@@ -52,6 +53,8 @@ export type SessionAttachmentsOptions = {
    * the two load side by side rather than one after the other.
    */
   readonly loadStripView?: () => unknown
+  /** The model couldn't be loaded (offline before the first visit's cache), so these files were not attached: say so. */
+  readonly onLoadFailed?: (files: readonly Blob[]) => void
 }
 
 export class SessionAttachments {
@@ -91,6 +94,11 @@ export class SessionAttachments {
   /** Whether files wait in some chat's strip, or for the model to load: a reload would drop them. */
   get unsaved(): boolean {
     return this.#loading !== undefined || (this.#drafts.peek()?.waiting ?? false)
+  }
+
+  /** Files that could not be attached because the model did not load. */
+  loadFailed(files: readonly Blob[]): void {
+    if (!this.#disposed) this.#options.onLoadFailed?.(files)
   }
 
   /** Words for an attachment reason, once the model is there (it is whenever one can occur). */
@@ -165,6 +173,9 @@ export class LazyAttachments implements ComposerAttachments {
   readonly inner: ReadSignal<ComposerAttachments | undefined>
   readonly #session: SessionAttachments
   readonly #inner = signal<ComposerAttachments | undefined>(undefined)
+  /** The last files handed over while the model loads: true once they are in the strip. */
+  #arrival: Promise<boolean> | undefined
+  readonly #arriving = signal(false)
 
   constructor(chatId: ChatID, session: SessionAttachments) {
     this.chatId = chatId
@@ -174,7 +185,7 @@ export class LazyAttachments implements ComposerAttachments {
     const drafts = session.drafts.peek()
     if (drafts) this.#inner.set(drafts.forChat(chatId))
     this.items = computed(() => this.#inner.get()?.items.get() ?? noItems)
-    this.hasAttachments = computed(() => this.#inner.get()?.hasAttachments.get() ?? false)
+    this.hasAttachments = computed(() => this.#arriving.get() || (this.#inner.get()?.hasAttachments.get() ?? false))
     this.notice = computed(() => this.#inner.get()?.notice.get() ?? null)
     this.activity = computed(() => this.#inner.get()?.activity?.get() ?? null)
   }
@@ -186,12 +197,24 @@ export class LazyAttachments implements ComposerAttachments {
       inner.add(files)
       return
     }
-    void this.#session.load().then((drafts) => {
-      if (!drafts) return
-      const attachments = this.#inner.peek() ?? drafts.forChat(this.chatId)
-      this.#inner.set(attachments)
-      attachments.add(files)
+    const arrival: Promise<boolean> = this.#session.load().then((drafts) => {
+      batch(() => {
+        if (drafts) {
+          const attachments = this.#inner.peek() ?? drafts.forChat(this.chatId)
+          this.#inner.set(attachments)
+          attachments.add(files)
+        }
+        if (this.#arrival === arrival) {
+          this.#arrival = undefined
+          this.#arriving.set(false)
+        }
+      })
+      if (!drafts) this.#session.loadFailed(files)
+      // None of them taken (too large, empty): the strip's notice says why, and the message stays.
+      return (this.#inner.peek()?.items.peek().length ?? 0) > 0
     })
+    this.#arrival = arrival
+    this.#arriving.set(true)
   }
 
   remove(id: Parameters<ComposerAttachments["remove"]>[0]): void {
@@ -214,11 +237,17 @@ export class LazyAttachments implements ComposerAttachments {
 
   wrapSend(textSend: Parameters<ComposerAttachments["wrapSend"]>[0]): ReturnType<ComposerAttachments["wrapSend"]> {
     let wrapped: { inner: ComposerAttachments; send: ReturnType<ComposerAttachments["wrapSend"]> } | undefined
-    return (request) => {
+    const send: ReturnType<ComposerAttachments["wrapSend"]> = (request) => {
       const inner = this.#inner.peek()
       if (!inner) return Promise.resolve(textSend(request))
       if (wrapped?.inner !== inner) wrapped = { inner, send: inner.wrapSend(textSend) }
       return wrapped.send(request)
+    }
+    return (request) => {
+      // An edit takes no files; a text without any waits for nothing.
+      const arrival = request.kind === "send" ? this.#arrival : undefined
+      if (!arrival) return send(request)
+      return arrival.then((arrived) => (arrived ? send(request) : { status: "rejected", reason: "attachmentFailed" }))
     }
   }
 
