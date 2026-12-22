@@ -420,6 +420,34 @@ fn an_idle_link_pings_and_a_pong_keeps_it() {
 }
 
 #[test]
+fn a_large_message_may_take_as_long_as_the_line_needs() {
+    let mut s = Script::online(5);
+    s.take();
+    let call = CallId(s.step(Step::Call(get_me(), read(None))));
+    // Its bytes leave slowly: neither its answer nor a pong can be here yet.
+    for _ in 0..40 {
+        s.wait(1_000);
+        s.input(Input::Progress(Attempt(1)));
+    }
+    assert_eq!(s.status(), link::Status::Online);
+    s.take();
+    s.input(Input::Acked(call));
+    assert!(matches!(s.take()[..], [Output::Ping(Attempt(1))]));
+    s.wait(5_000);
+    s.input(Input::Progress(Attempt(1)));
+    s.wait(11_999);
+    assert_eq!(s.status(), link::Status::Online);
+    // Nothing leaves any more, and nothing comes.
+    s.wait(1);
+    assert!(
+        s.take()
+            .iter()
+            .any(|o| matches!(o, Output::Close(Attempt(1), Why::Unresponsive)))
+    );
+    s.finish("slow-line");
+}
+
+#[test]
 fn the_background_keeps_the_link_for_its_grace_and_for_held_work() {
     let mut s = Script::online(6);
     s.take();

@@ -37,3 +37,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 inline-session = { path = "../session", features = ["os-rng", "testing"] }
+tokio = { workspace = true, features = ["test-util"] }

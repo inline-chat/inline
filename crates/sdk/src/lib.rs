@@ -40,6 +40,7 @@ pub mod native_upload;
 pub mod realtime;
 pub mod realtime_link;
 pub mod realtime_v3;
+mod socket;
 pub mod tls;
 
 pub use api::{

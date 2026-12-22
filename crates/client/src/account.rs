@@ -832,6 +832,7 @@ impl<H: AccountHost> Driver<H> {
         let attempt = *attempt;
         match event {
             Some(LinkEvent::Heard) => self.input(Input::Heard(attempt)),
+            Some(LinkEvent::Progress) => self.input(Input::Progress(attempt)),
             Some(LinkEvent::Pong) => self.input(Input::Pong(attempt)),
             Some(LinkEvent::Updates(updates)) => self.input(Input::Updates(updates)),
             Some(LinkEvent::Bot(event)) => {

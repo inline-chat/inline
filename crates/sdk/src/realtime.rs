@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -214,9 +213,7 @@ impl From<tokio_tungstenite::tungstenite::Error> for RealtimeError {
 
 /// Stateful realtime connection for issuing Inline RPC calls.
 pub struct RealtimeClient {
-    ws: tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
+    ws: crate::socket::Socket,
     ids: MessageIds,
     rpc_timeout: Option<Duration>,
     heartbeat_interval: Option<Duration>,
@@ -758,8 +755,12 @@ impl RealtimeClientBuilder {
         );
 
         crate::tls::ensure_crypto_provider();
-        let (ws, _) =
-            with_optional_timeout("connect", self.connect_timeout, connect_async(request)).await?;
+        let ws = with_optional_timeout(
+            "connect",
+            self.connect_timeout,
+            crate::socket::connect(request),
+        )
+        .await?;
         log::debug!(target: "inline_sdk::realtime", "websocket connected");
         let mut client = RealtimeClient {
             ws,
@@ -821,8 +822,10 @@ impl RealtimeClient {
     }
 
     fn link(self, acknowledges: bool) -> RealtimeLink {
+        let meter = crate::socket::meter(&self.ws);
         RealtimeLink::start(
             self.ws,
+            meter,
             Protocol::V2(Box::new(V2::new(self.ids, acknowledges))),
         )
     }
@@ -1168,7 +1171,7 @@ async fn run_realtime_session(
         tokio::select! {
             biased;
             event = link.next() => match event {
-                Some(LinkEvent::Heard) => {
+                Some(LinkEvent::Heard | LinkEvent::Progress) => {
                     if let (Some(at), Some(heartbeat)) = (&mut dead_at, heartbeat) {
                         *at = Instant::now() + heartbeat.timeout;
                     }

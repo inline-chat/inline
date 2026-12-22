@@ -359,8 +359,7 @@ impl Core {
             }
             Input::Released { call, transmitted } => {
                 self.unacked.remove(&call);
-                self.calls
-                    .released(call, transmitted, self.ready.is_some());
+                self.calls.released(call, transmitted, self.ready.is_some());
             }
             Input::Updates(updates) => self.sync(sync::Input::Live(updates)),
             Input::Stored(op, result) => self.stored(op, result),

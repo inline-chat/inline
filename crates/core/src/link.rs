@@ -98,9 +98,9 @@ pub enum Input {
     RouteChanged,
     /// The device woke from sleep.
     Wake,
-    /// The attempt made progress while opening (TCP connected, TLS done, a
-    /// key-exchange round): the connect timeout counts from here, so a slow
-    /// link that is getting somewhere is not abandoned.
+    /// The attempt is getting somewhere on a slow line: a step of opening was
+    /// made (TCP connected, TLS done, a key-exchange round), or a large message
+    /// is still leaving. What is waited for counts from here.
     Progress(Attempt),
     /// The attempt can carry requests.
     Ready(Attempt),
@@ -277,16 +277,18 @@ impl Link {
                 }
                 _ => self.start_over(),
             },
-            Input::Progress(attempt) => {
-                if let Phase::Opening {
+            Input::Progress(attempt) => match &mut self.phase {
+                Phase::Opening {
                     attempt: current,
                     since,
-                } = &mut self.phase
-                    && *current == attempt
-                {
-                    *since = self.now;
+                } if *current == attempt => *since = now,
+                Phase::Open(open) if open.attempt == attempt => {
+                    if let Some(since) = &mut open.awaiting_since {
+                        *since = now;
+                    }
                 }
-            }
+                _ => {}
+            },
             Input::Ready(attempt) => {
                 if let Phase::Opening {
                     attempt: current, ..
@@ -576,6 +578,22 @@ mod tests {
             drain(&mut link).0[0],
             Output::Close(attempt, Why::ConnectTimeout)
         );
+    }
+
+    #[test]
+    fn a_message_still_leaving_is_not_overdue_and_one_that_stands_still_is() {
+        let (mut link, attempt) = opening(1);
+        link.handle_input(at(10), Input::Ready(attempt));
+        link.handle_input(at(1_000), Input::Awaiting(attempt, true));
+        for second in 2..60 {
+            link.handle_input(at(second * 1_000), Input::Progress(attempt));
+        }
+        assert_eq!(link.ready_attempt(), Some(attempt));
+        link.handle_input(at(70_900), Input::Timeout);
+        assert_eq!(link.ready_attempt(), Some(attempt));
+        link.handle_input(at(71_000), Input::Timeout);
+        let out = drain(&mut link).0;
+        assert!(out.contains(&Output::Close(attempt, Why::Unresponsive)));
     }
 
     #[test]

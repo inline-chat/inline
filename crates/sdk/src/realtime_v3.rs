@@ -380,8 +380,7 @@ fn authenticated_application_result_failure(
     }
 }
 
-type WebSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type WebSocket = crate::socket::Socket;
 
 /// Server time minus this host's wall clock, learned from authenticated server messages and
 /// shared by every connection in the process, like MTProto's global time difference.
@@ -474,9 +473,9 @@ impl InlineProtocolV3Connection {
             return Err(InlineProtocolV3Error::InvalidKey);
         }
         crate::tls::ensure_crypto_provider();
-        let (socket, _) = tokio::time::timeout(
+        let socket = tokio::time::timeout(
             options.request_timeout,
-            tokio_tungstenite::connect_async(&options.url),
+            crate::socket::connect(options.url.as_str()),
         )
         .await
         .map_err(|_| InlineProtocolV3Error::Timeout)??;
@@ -617,8 +616,10 @@ impl InlineProtocolV3Connection {
     /// it does not matter if some were dropped here.
     pub fn into_link(self) -> crate::realtime_link::RealtimeLink {
         use crate::realtime_link::{Protocol, RealtimeLink, V3};
+        let meter = crate::socket::meter(&self.socket);
         RealtimeLink::start(
             self.socket,
+            meter,
             Protocol::V3(Box::new(V3::new(
                 self.session,
                 self.clock,

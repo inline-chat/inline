@@ -32,10 +32,13 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::realtime::MessageIds;
 use crate::realtime_v3::{HostClock, close_reason_is_revocation, record_server_time};
+use crate::socket::Meter;
 
 /// How long a link that was asked to close may take to send its last
 /// acknowledgements.
 const FAREWELL: Duration = Duration::from_secs(2);
+/// How often a message that takes long to leave shows its progress.
+const PROGRESS: Duration = Duration::from_secs(1);
 /// WebSocket close code for an authorization the server does not accept.
 const UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
 
@@ -47,6 +50,9 @@ pub type LinkAnswer = Result<proto::RpcResult, proto::RpcError>;
 pub enum LinkEvent {
     /// Valid data arrived, whatever it was: the link is alive.
     Heard,
+    /// A large message is still leaving on a slow line: the server cannot have
+    /// answered yet, nor seen a ping sent after it.
+    Progress,
     /// A ping was answered.
     Pong,
     /// The server has this call; its answer comes later.
@@ -158,13 +164,13 @@ pub struct RealtimeLink {
 
 impl RealtimeLink {
     /// Takes over an authenticated socket.
-    pub(crate) fn start<S>(socket: WebSocketStream<S>, protocol: Protocol) -> Self
+    pub(crate) fn start<S>(socket: WebSocketStream<S>, meter: Meter, protocol: Protocol) -> Self
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(socket, protocol, command_rx, event_tx));
+        tokio::spawn(run(socket, meter, protocol, command_rx, event_tx));
         Self {
             handle: LinkHandle(command_tx),
             events: event_rx,
@@ -250,6 +256,7 @@ struct Gate {
 
 async fn run<S>(
     socket: WebSocketStream<S>,
+    meter: Meter,
     mut protocol: Protocol,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<LinkEvent>,
@@ -259,7 +266,13 @@ async fn run<S>(
     let (sink, mut stream) = socket.split();
     let gate = Arc::new(Mutex::new(Gate::default()));
     let (frames, frame_rx) = mpsc::unbounded_channel();
-    let mut writer = tokio::spawn(write_frames(sink, frame_rx, gate.clone()));
+    let mut writer = tokio::spawn(write_frames(
+        sink,
+        frame_rx,
+        gate.clone(),
+        meter,
+        events.downgrade(),
+    ));
     // Every call not ended yet, with the first frame that carried it.
     let mut open = BTreeMap::<u64, Option<u64>>::new();
     let mut last_frame = 0;
@@ -380,9 +393,19 @@ async fn write_frames<S>(
     mut sink: SplitSink<WebSocketStream<S>, WsMessage>,
     mut frames: mpsc::UnboundedReceiver<Frame>,
     gate: Arc<Mutex<Gate>>,
+    meter: Meter,
+    events: mpsc::WeakUnboundedSender<LinkEvent>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let progress = || {
+        let gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if !gate.closed
+            && let Some(events) = events.upgrade()
+        {
+            let _ = events.send(LinkEvent::Progress);
+        }
+    };
     while let Some(frame) = frames.recv().await {
         {
             let mut gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
@@ -391,9 +414,28 @@ async fn write_frames<S>(
             }
             gate.started = frame.index;
         }
-        if let Err(error) = sink.send(WsMessage::Binary(frame.bytes.into())).await {
+        let mut write = sink.send(WsMessage::Binary(frame.bytes.into()));
+        let mut written = meter.written();
+        let mut is_slow = false;
+        let result = loop {
+            tokio::select! {
+                result = &mut write => break result,
+                () = tokio::time::sleep(PROGRESS) => {
+                    is_slow = true;
+                    let now = meter.written();
+                    if now != written {
+                        written = now;
+                        progress();
+                    }
+                }
+            }
+        };
+        if let Err(error) = result {
             log::debug!(target: "inline_sdk::realtime", "realtime link write failed: {error}");
             return;
+        }
+        if is_slow {
+            progress();
         }
     }
     let _ = sink.close().await;
@@ -856,6 +898,8 @@ mod tests {
     use tokio_tungstenite::tungstenite::protocol::Role;
     use tokio_tungstenite::tungstenite::protocol::frame::{CloseFrame, coding::CloseCode};
 
+    use crate::socket::Metered;
+
     type Socket = WebSocketStream<DuplexStream>;
 
     /// Both ends of a socket that holds `buffer` unread bytes.
@@ -870,7 +914,50 @@ mod tests {
     async fn v2(buffer: usize) -> (RealtimeLink, Socket) {
         let (client, server) = sockets(buffer).await;
         let protocol = Protocol::V2(Box::new(V2::new(MessageIds::default(), true)));
-        (RealtimeLink::start(client, protocol), server)
+        (
+            RealtimeLink::start(client, Meter::default(), protocol),
+            server,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_message_shows_that_it_is_still_leaving_and_a_stuck_one_does_not() {
+        use tokio::io::AsyncReadExt as _;
+        let (client, mut line) = tokio::io::duplex(1_000);
+        let client = Metered::new(client);
+        let meter = client.meter();
+        let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let protocol = Protocol::V2(Box::new(V2::new(MessageIds::default(), true)));
+        let mut link = RealtimeLink::start(client, meter, protocol);
+        link.handle().send(
+            1,
+            proto::RpcCall {
+                method: proto::Method::SaveUploadPart as i32,
+                input: Some(proto::rpc_call::Input::SaveUploadPart(
+                    proto::SaveUploadPartInput {
+                        data: vec![0; 20_000],
+                        ..Default::default()
+                    },
+                )),
+            },
+        );
+        let started = tokio::time::Instant::now();
+        // A thousand bytes a second get through, ten times.
+        let mut buffer = vec![0; 1_000];
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            line.read_exact(&mut buffer).await.unwrap();
+        }
+        let mut seen = 0;
+        while let Ok(event) = tokio::time::timeout(Duration::from_secs(30), link.next()).await {
+            assert!(matches!(event, Some(LinkEvent::Progress)), "{event:?}");
+            seen += 1;
+        }
+        assert!((9..=11).contains(&seen), "{seen}");
+        assert!(started.elapsed() >= Duration::from_secs(40));
+        // The rest leaves at once, and that counts too.
+        tokio::spawn(async move { while line.read(&mut buffer).await.is_ok_and(|n| n > 0) {} });
+        assert!(matches!(link.next().await, Some(LinkEvent::Progress)));
     }
 
     fn get_me() -> proto::RpcCall {
@@ -1066,7 +1153,11 @@ mod tests {
             Box::new(OsRng),
         )
         .unwrap();
-        let link = RealtimeLink::start(client, Protocol::V3(Box::new(V3::new(session, clock, []))));
+        let link = RealtimeLink::start(
+            client,
+            Meter::default(),
+            Protocol::V3(Box::new(V3::new(session, clock, []))),
+        );
         (link, server, FakeServer::new(authorization(), None))
     }
 
