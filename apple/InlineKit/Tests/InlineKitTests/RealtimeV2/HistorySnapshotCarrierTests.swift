@@ -316,15 +316,6 @@ private actor HistoryCarrierStorage: SyncStorage {
   private var buckets = [historyCarrierBucket: BucketState(date: 1, seq: 5)]
   private(set) var chatCommits: [Int64] = []
 
-  func canonicalPeer(forChatID chatID: Int64) async -> InlineProtocol.Peer? {
-    guard case let .chat(peer) = historyCarrierBucket,
-          case let .chat(chat) = peer.type,
-          chat.chatID == chatID,
-          buckets[historyCarrierBucket] != nil
-    else { return nil }
-    return peer
-  }
-
   func getState() async -> SyncState {
     state
   }
@@ -351,18 +342,6 @@ private actor HistoryCarrierStorage: SyncStorage {
       chatCommits.append(committed.seq)
     }
     return committed
-  }
-
-  func removeBucketState(for key: BucketKey) async -> Bool {
-    buckets.removeValue(forKey: key)
-    return true
-  }
-
-  func setBucketStates(states: [BucketKey: BucketState]) async -> Bool {
-    for (key, state) in states {
-      _ = await advanceBucketState(for: key, state: state)
-    }
-    return true
   }
 
   func clearSyncState() async -> Bool {

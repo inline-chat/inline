@@ -534,10 +534,6 @@ private struct GridAuthorityNoUpdates: ApplyUpdates {
 }
 
 private struct GridAuthoritySyncStorage: SyncStorage {
-  func canonicalPeer(forChatID _: Int64) async throws -> Peer? {
-    nil
-  }
-
   func getState() async throws -> SyncState {
     .init(lastSyncDate: 0)
   }
@@ -551,18 +547,6 @@ private struct GridAuthoritySyncStorage: SyncStorage {
   }
 
   func setBucketState(for _: BucketKey, state _: BucketState) async -> Bool {
-    true
-  }
-
-  func advanceBucketState(for _: BucketKey, state: BucketState) async -> BucketState? {
-    state
-  }
-
-  func removeBucketState(for _: BucketKey) async -> Bool {
-    true
-  }
-
-  func setBucketStates(states _: [BucketKey: BucketState]) async -> Bool {
     true
   }
 

@@ -60,6 +60,21 @@ struct SessionLinkTests {
     }
   }
 
+  @Test("a change whose answer nobody waits for any more may have run", arguments: [true, false])
+  func abandonedMutation(timesOut: Bool) async throws {
+    let test = TestRealtime(.v3) { $0.method == .deleteChat ? .nothing : nil }
+    try await TestRealtime.run(test) { test in
+      let call = Task {
+        try await test.realtime.callRpcDirect(
+          method: .deleteChat, input: .deleteChat(.init()), timeout: timesOut ? .milliseconds(100) : nil
+        )
+      }
+      #expect(await eventually { await test.server.count(of: .deleteChat) == 1 })
+      if !timesOut { call.cancel() }
+      await #expect { _ = try await call.value } throws: { isUnknown($0) }
+    }
+  }
+
   @Test("a call the server did not take goes again under a new ID")
   func rejectedCallGoesAgain() async throws {
     let attempts = Gate()

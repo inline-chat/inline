@@ -282,7 +282,11 @@ actor AccountSession {
     }
     let reads = method.isReadOnly
     let options = CallOptions(kind: .direct, replay: reads ? .read : .once, timeout: timeout?.milliseconds)
-    switch await call(request, options) {
+    let outcome = await call(request, options)
+    // An answer already includes the updates the server sent before it. They go
+    // into the database first, or they would undo what the caller stores.
+    if case .answered = outcome, !InlineProtocolTransferMethods.methods.contains(method) { await writes.drain() }
+    switch outcome {
     case let .answered(.result(result)):
       return result.result
     case let .answered(.error(error)):

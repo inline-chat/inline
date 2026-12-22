@@ -327,6 +327,8 @@ extension AccountSession {
   }
 
   private func finish(_ item: ItemID, _ result: RpcResult.OneOf_Result?) async {
+    // The updates the server sent before this result go first.
+    await writes.drain()
     guard let record = work[item]?.record else { return }
     let transaction = record.transaction
     var failure: (any Error)?

@@ -108,7 +108,7 @@ struct SessionSyncTests {
     }
   }
 
-  @Test("a slow store holds back neither a pong nor a call")
+  @Test("a slow store holds back results, which must not be overtaken, but no file")
   func slowStore() async throws {
     let gate = Gate()
     let test = TestRealtime(.v3, store: .synced([chat: .at(0)]))
@@ -116,9 +116,14 @@ struct SessionSyncTests {
     try await TestRealtime.run(test) { test in
       await write(test.server, 1, push: true)
       #expect(await eventually { await gate.arrivals == 1 })
-      _ = try await test.realtime.callRpcDirect(method: .getMe, input: .getMe(.init()), timeout: .seconds(1))
+      let call = Task {
+        _ = try await test.realtime.callRpcDirect(method: .getMe, input: .getMe(.init()))
+        return await test.store.appliedMessages()
+      }
+      _ = try await test.realtime.callRpcDirect(method: .getFilePart, input: .getFilePart(.init()), timeout: .seconds(1))
       await gate.open()
-      #expect(await eventually { await test.store.cursors[chat]?.seq == 1 })
+      let stored = try await call.value
+      #expect(stored == [1])
     }
   }
 }

@@ -350,13 +350,9 @@ private actor HistoryTestApplyUpdates: ApplyUpdates {
 }
 
 private actor HistoryTestSyncStorage: SyncStorage {
-  func canonicalPeer(forChatID chatID: Int64) -> InlineProtocol.Peer? { .with { $0.chat.chatID = chatID } }
   func getState() -> SyncState { .init(lastSyncDate: 0) }
   func setState(_ state: SyncState) -> Bool { true }
   func getBucketState(for key: BucketKey) -> BucketState { .init(date: 0, seq: 0) }
   func setBucketState(for key: BucketKey, state: BucketState) -> Bool { true }
-  func advanceBucketState(for key: BucketKey, state: BucketState) -> BucketState? { state }
-  func removeBucketState(for key: BucketKey) -> Bool { true }
-  func setBucketStates(states: [BucketKey: BucketState]) -> Bool { true }
   func clearSyncState() -> Bool { true }
 }

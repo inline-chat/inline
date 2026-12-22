@@ -29,6 +29,11 @@ final class SerialQueue: Sendable {
     }
   }
 
+  /// Returns once the jobs added so far are done.
+  func drain() async {
+    _ = await run { true }
+  }
+
   /// Takes no more jobs, and returns once those it has are done.
   func finish() async {
     jobs.finish()
