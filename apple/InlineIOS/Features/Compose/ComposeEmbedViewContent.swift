@@ -19,6 +19,8 @@ class ComposeEmbedViewContent: UIView, UIGestureRecognizerDelegate {
   }
 
   var mode: Mode = .reply
+  /// How many messages a forward holds; the preview shows the first.
+  let forwardCount: Int
   var peerId: Peer
   private var messageChatId: Int64
   private var messageId: Int64
@@ -28,6 +30,7 @@ class ComposeEmbedViewContent: UIView, UIGestureRecognizerDelegate {
     let view = EmbedMessageView()
     view.translatesAutoresizingMaskIntoConstraints = false
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    view.forwardCount = forwardCount
     return view
   }()
 
@@ -41,8 +44,9 @@ class ComposeEmbedViewContent: UIView, UIGestureRecognizerDelegate {
     return button
   }()
 
-  init(peerId: Peer, messageChatId: Int64, messageId: Int64, mode: Mode) {
+  init(peerId: Peer, messageChatId: Int64, messageId: Int64, mode: Mode, forwardCount: Int) {
     self.mode = mode
+    self.forwardCount = forwardCount
     self.peerId = peerId
     self.messageChatId = messageChatId
     self.messageId = messageId
