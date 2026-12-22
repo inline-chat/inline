@@ -4,6 +4,7 @@ Each file is one run of the client core (`crates/core`, `Core`): what was done t
 it, step by step, and exactly what it asked for in return. An implementation in
 any language conforms when replaying every script gives the same outputs.
 `crates/core` and `apple/InlineKit/Sources/RealtimeCore` both do, in their tests.
+`crates/core-abi` runs the Rust one from other languages, with these same steps.
 
 - Files named for a behavior come from `crates/core/tests/client.rs`. After a
   deliberate change: `UPDATE_TRACES=1 cargo test -p inline-core --test client`.

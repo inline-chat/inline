@@ -16,6 +16,16 @@ It is only logic. The host keeps the socket, the clock, the database and the UI:
 The steps and outputs are described in `conformance/realtime/README.md`. Protocol
 messages are protobuf bytes in base64, so a host uses the protocol package it has.
 
+The host also does this, which the core cannot see:
+
+- An answer to a change carries the updates it caused, and the server does not push
+  those to the session that made it. Give them back as `Updates`.
+- A new store starts from a snapshot: open with `"config": {"bootstrap": "Snapshot"}`
+  and do what `Repair` says.
+- When a connection ends, say `Closed` first, then `Released` for each call it had.
+
+How to call it:
+
 - One core is one account for one run. Close it at sign-out.
 - Use a core from one thread at a time.
 - A step that makes no sense answers `{"error": "…"}` and changed nothing.
@@ -28,11 +38,12 @@ messages are protobuf bytes in base64, so a host uses the protocol package it ha
 
 | Host | How it runs the core |
 | --- | --- |
-| `hosts/web` | WebAssembly, in browsers, Bun and Node |
+| `hosts/web` | WebAssembly, in browsers and Bun: `core.ts`, and `account.ts` for a whole connection |
 | `hosts/swift` | the static library and `include/inline_core.h` |
 
 `./check.sh` builds the core for each platform, replays every script in both hosts,
-and compares their speed.
+and compares their speed. `hosts/web/live.sh` runs three web accounts against a local
+server, through cut connections and restarts.
 
 An Android or desktop host that wants the whole client, with its database and
 network, uses `crates/ffi` instead. That runs the same core.

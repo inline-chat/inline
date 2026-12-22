@@ -33,3 +33,7 @@ serde_json = { workspace = true, optional = true }
 [dev-dependencies]
 inline-core = { path = ".", features = ["testing"] }
 prost = { workspace = true }
+
+[[example]]
+name = "steps"
+required-features = ["json"]
