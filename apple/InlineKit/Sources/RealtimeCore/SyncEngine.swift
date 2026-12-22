@@ -102,6 +102,9 @@ public struct SyncConfig: Sendable {
     case snapshot
   }
 
+  /// Whether to follow the account's updates at all. A short-lived process that
+  /// only makes calls does not.
+  public var isEnabled = true
   /// Updates per `getUpdates` page.
   public var pageLimit: Int32 = 100
   /// Bucket fetches and repairs in flight at once.
@@ -445,6 +448,7 @@ struct SyncEngine {
 
   mutating func handle(_ input: Input, now time: Millis) {
     now = max(now, time)
+    guard config.isEnabled else { return }
     switch input {
     case .connected: connected()
     case .disconnected: disconnected()

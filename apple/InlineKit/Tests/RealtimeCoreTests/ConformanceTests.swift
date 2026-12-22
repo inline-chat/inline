@@ -145,6 +145,7 @@ extension CoreConfig {
   init(_ json: JSON) {
     self.init()
     if json["bootstrap"].string == "Snapshot" { sync.bootstrap = .snapshot }
+    if json["syncs"] == .bool(false) { sync.isEnabled = false }
     if let limit = json["pageLimit"].optionalInt { sync.pageLimit = Int32(limit) }
   }
 }
