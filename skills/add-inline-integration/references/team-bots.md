@@ -48,4 +48,4 @@ Slack and Inline user IDs are unrelated. If the bot needs to know two accounts a
 
 ## Rendering
 
-Convert the content, not the Block Kit JSON: headers to headings, sections to paragraphs, fields to a table or list, buttons to `actions`, link buttons to Markdown links. `<url|label>` becomes `[label](url)`, and `<@U…>` becomes `[Name](inline://user/<id>)` when the Inline user ID is known.
+Convert the content, not the Block Kit JSON: headers to headings, sections to paragraphs, fields to a table or list, buttons to `actions`, link buttons to `open_url` actions. `<url|label>` becomes `[label](url)`, and `<@U…>` becomes `[Name](inline://user/<id>)` when the Inline user ID is known.
