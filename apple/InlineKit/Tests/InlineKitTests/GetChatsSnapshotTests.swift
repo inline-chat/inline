@@ -951,6 +951,32 @@ struct GetChatsSnapshotTests {
     }
   }
 
+  @Test("catalog replacement tells an open chat that its history may have a gap")
+  @MainActor
+  func catalogReplacementPublishesLostCoverage() async throws {
+    let chatID: Int64 = 918_273
+    let peer = Peer.thread(id: chatID)
+    var told = false
+    let subscription = MessagesPublisher.shared.publisher.sink { update in
+      if case .historyCoverageChanged(peer) = update { told = true }
+    }
+    defer { subscription.cancel() }
+
+    let queue = try makeInMemoryDB()
+    try await queue.write { (db: Database) throws in
+      _ = try User.save(db, user: makeUser(id: 1))
+      var result = InlineProtocol.GetChatsResult()
+      result.chats = [makeChat(id: chatID, seq: 5)]
+      result.dialogs = [makeDialog(chatID: chatID)]
+      _ = try GetChatsTransaction.applySnapshot(
+        result, userProjectionAdmission: .alreadyValidated, replacesActiveCatalog: true, in: db
+      )
+    }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while !told, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(told)
+  }
+
   @Test("catalog replacement takes the server unread count only at the local chat cursor and read max")
   func catalogReplacementAppliesOrderedUnreadCount() throws {
     let queue = try makeInMemoryDB()
