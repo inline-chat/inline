@@ -48,7 +48,7 @@ export async function openRecipientDialogs(
   const { chat } = input
   await announceOpenChats(chat, followed, steps)
 
-  const openUserIds = (await steps.retry("find who to open the chat for", () => userIdsToOpenFor(input))) ?? []
+  const openUserIds = await userIdsToOpenFor(input, steps)
   await steps.retryForEach("open the chat", openUserIds, async (userIds, isRepeat) => {
     const { dialogs, changedDialogs } = await openDialogs(chat, isRepeat ? await withoutReaders(input, userIds) : userIds)
     // An earlier attempt may have stored part of this without announcing it.
@@ -171,19 +171,27 @@ async function userIdsToFollow(input: DialogDelivery): Promise<number[]> {
   return candidateUserIds.filter((userId) => !unfollowedUserIds.has(userId))
 }
 
-/** Everyone in a DM; in a thread, the people mentioned, replied to or following it. */
-async function userIdsToOpenFor(input: DialogDelivery): Promise<number[]> {
+/**
+ * Everyone in a DM; in a thread, the people mentioned, replied to or following it. A lookup that keeps
+ * failing leaves out only the people it was for.
+ */
+async function userIdsToOpenFor(input: DialogDelivery, steps: DeliverySteps): Promise<number[]> {
   const { chat, audience } = input
   const recipientUserIds = audience.userIds.filter((userId) => userId !== input.senderUserId)
   if (audience.type === "dmUsers") return recipientUserIds
 
+  const { replyToMessageId } = input
   const [repliedToUserId, followingUserIds] = await Promise.all([
-    input.replyToMessageId === undefined
+    replyToMessageId === undefined
       ? undefined
-      : MessageModel.getSenderIdForMessage({ chatId: chat.id, messageId: input.replyToMessageId }),
-    getFollowingDialogUserIds({ chatId: chat.id, userIds: recipientUserIds }),
+      : steps.retry("find who the message replies to", () =>
+          MessageModel.getSenderIdForMessage({ chatId: chat.id, messageId: replyToMessageId }),
+        ),
+    steps.retry("find who follows the thread already", () =>
+      getFollowingDialogUserIds({ chatId: chat.id, userIds: recipientUserIds }),
+    ),
   ])
-  const following = new Set(followingUserIds)
+  const following = new Set(followingUserIds ?? [])
   return recipientUserIds.filter(
     (userId) => userId === repliedToUserId || input.mentionedUserIds.has(userId) || following.has(userId),
   )
