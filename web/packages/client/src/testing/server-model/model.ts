@@ -8,6 +8,7 @@ import {
   Update,
   type GetUpdatesInput,
   type GetUpdatesResult,
+  type Peer,
   type RpcCall,
   type RpcResult,
   type SyncSkippedSequence,
@@ -48,7 +49,11 @@ import {
  *   with `updateMessageId` only, as the server does;
  * - `readMessages` journals a user-bucket `updateReadMaxId` with the unread
  *   count at that moment and answers without a sequence;
- * - reactions are realtime only (the server does not journal them).
+ * - reactions are realtime only (the server does not journal them);
+ * - a message to a closed chat opens it: a user-bucket `chatOpen` with the
+ *   chat and the dialog as they are at that moment, the message counted, goes
+ *   out before the message, and a replay brings that same copy (the page's
+ *   sidecars have the current one).
  *
  * The model is the oracle: `chatState()` is the authoritative chat.
  */
@@ -107,8 +112,13 @@ export type AuthoritativeChat = {
     randomId?: bigint
   }>
   lastMsgId?: bigint
+  /** The date of `lastMsgId`. */
+  lastDate?: bigint
+  pins: bigint[]
+  title: string
   readMaxId: bigint
   unreadCount: number
+  open?: boolean
   seq: number
 }
 
@@ -135,13 +145,6 @@ export class ServerModel {
   private readonly buckets = new Map<BucketId, Bucket>()
   private readonly sessions = new Map<number, SessionSink>()
   private readonly sentByRandomId = new Map<bigint, ModelMessage>()
-  private readonly unreadStaleChats = new Set<bigint>()
-  /** Chats served a page whose dialog sidecar counted records past the page. */
-  readonly sidecarsAheadOfPage = new Set<bigint>()
-  /** Chats for which a user-bucket page replayed an outdated read state. */
-  readonly staleReadsServed = new Set<bigint>()
-  /** Every read state the user bucket journaled, per chat, oldest first. */
-  readonly readHistory = new Map<bigint, Array<{ readMaxId: bigint; unreadCount: number }>>()
   /**
    * Every membership event each space bucket journaled, in sequence order:
    * the member ID of an add, or `undefined` for a removal.
@@ -179,12 +182,13 @@ export class ServerModel {
     return space
   }
 
-  /** A thread chat the model's user belongs to, with its dialog. */
+  /** A thread chat the model's user belongs to, with its dialog. Made a day ago unless said otherwise. */
   addChat(options: {
     id: bigint
     title?: string
     spaceId?: bigint
     participants?: bigint[]
+    createdAt?: bigint
   }) {
     const participants = Array.from(
       new Set([this.selfUserId, ...(options.participants ?? [])]),
@@ -192,6 +196,7 @@ export class ServerModel {
     const chat: ModelChat = {
       id: options.id,
       title: options.title ?? `Chat ${options.id}`,
+      createdAt: options.createdAt ?? BigInt(this.now() - 86_400),
       ...(options.spaceId != null ? { spaceId: options.spaceId } : {}),
       participants,
       nextMessageId: 1n,
@@ -200,6 +205,18 @@ export class ServerModel {
     this.chats.set(chat.id, chat)
     this.dialogs.set(chat.id, { chatId: chat.id, readMaxId: 0n })
     this.bucket(`chat:${chat.id}`)
+    return chat
+  }
+
+  /** Someone starts a chat with the account. It is not in the sidebar until its first message. */
+  startChat(options: { id: bigint; title?: string; spaceId?: bigint; participants?: bigint[] }) {
+    const chat = this.addChat(options)
+    this.requireDialog(chat.id).open = false
+    const live = this.journalChat(chat.id, (seq, date) =>
+      // A replay encodes the chat as it is then.
+      Update.create({ seq, date: BigInt(date), update: { oneofKind: "newChat", newChat: { chat: this.encodeChat(chat) } } }),
+    )
+    this.broadcast({ updates: [live], kind: "durable" })
     return chat
   }
 
@@ -254,6 +271,7 @@ export class ServerModel {
     replyToMsgId?: bigint
     media?: ModelMessage["media"]
     hasLink?: boolean
+    quiet?: boolean
   }): ModelMessage {
     const chat = this.requireChat(options.chatId)
     const date = BigInt(this.now())
@@ -267,13 +285,37 @@ export class ServerModel {
       reactions: [],
       ...(options.media ? { media: options.media } : {}),
       ...(options.hasLink ? { hasLink: true } : {}),
+      ...(options.quiet ? { quiet: true } : {}),
     }
     chat.messages.set(message.id, message)
     const live = this.journalChat(chat.id, (seq, journalDate) =>
       this.newMessageUpdate(chat.id, message.id, seq, journalDate),
     )
+    if (options.fromId !== this.selfUserId) this.setOpen(chat.id, true)
     this.broadcast({ updates: [live], kind: "durable" })
     return message
+  }
+
+  /** The account closes or opens a chat in the sidebar of another device; false when it is so already. */
+  setOpen(chatId: bigint, open: boolean) {
+    const dialog = this.requireDialog(chatId)
+    if (dialog.open === undefined || dialog.open === open) return false
+    dialog.open = open
+    const chat = this.encodeChat(this.requireChat(chatId))
+    const snapshot = encodeDialog(this.requireChat(chatId), dialog, this.unreadCount(chatId))
+    const live = this.journal("user", (seq, date) =>
+      Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatOpen", chatOpen: { chat, dialog: snapshot } } }),
+    )
+    this.broadcast({ updates: [live], kind: "durable" })
+    return true
+  }
+
+  renameChat(chatId: bigint, title: string) {
+    this.requireChat(chatId).title = title
+    const live = this.journalChat(chatId, (seq, date) =>
+      Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatInfo", chatInfo: { chatId, title } } }),
+    )
+    this.broadcast({ updates: [live], kind: "durable" })
   }
 
   editMessage(chatId: bigint, messageId: bigint, text: string) {
@@ -289,17 +331,13 @@ export class ServerModel {
 
   deleteMessages(chatId: bigint, messageIds: bigint[]) {
     const chat = this.requireChat(chatId)
-    const dialog = this.requireDialog(chatId)
     for (const id of messageIds) {
       const message = chat.messages.get(id)
-      // The server does not tell the client its unread count dropped.
-      if (message && message.fromId !== this.selfUserId && id > dialog.readMaxId) {
-        this.unreadStaleChats.add(chatId)
-      }
       // The server deletes the row, random ID included: a send still being retried makes a new message.
       if (message?.randomId != null) this.sentByRandomId.delete(message.randomId)
       chat.messages.delete(id)
     }
+    if (chat.pins) chat.pins = chat.pins.filter((id) => chat.messages.has(id))
     const ids = messageIds.slice()
     const live = this.journalChat(chatId, (seq, date) =>
       Update.create({
@@ -308,6 +346,35 @@ export class ServerModel {
         update: {
           oneofKind: "deleteMessages",
           deleteMessages: { messageIds: ids, peerId: chatPeer(chatId) },
+        },
+      }),
+    )
+    this.broadcast({ updates: [live], kind: "durable" })
+  }
+
+  /** Somebody clears the chat for everyone, or its history from before a date, as auto-delete does: one update for all of it. */
+  clearHistory(chatId: bigint, beforeDate?: bigint) {
+    const chat = this.requireChat(chatId)
+    for (const { id, date, randomId } of [...chat.messages.values()]) {
+      if (beforeDate != null && date >= beforeDate) continue
+      if (randomId != null) this.sentByRandomId.delete(randomId)
+      chat.messages.delete(id)
+    }
+    if (chat.pins) chat.pins = chat.pins.filter((id) => chat.messages.has(id))
+    const live = this.journalChat(chatId, (seq, date) =>
+      Update.create({
+        seq,
+        date: BigInt(date),
+        update: {
+          oneofKind: "clearChatHistory",
+          clearChatHistory: {
+            target: { oneofKind: "peerId", peerId: chatPeer(chatId) },
+            ...(beforeDate != null ? { beforeDate } : {}),
+            deleteReplyThreads: false,
+            deletedChatIds: [],
+            orphanedChatIds: [],
+            detachedChatIds: [],
+          },
         },
       }),
     )
@@ -337,6 +404,22 @@ export class ServerModel {
         }),
       ],
     })
+  }
+
+  /** Pins a message for everyone, or unpins it. The record keeps the whole list as it was then. */
+  setPinned(chatId: bigint, messageId: bigint, pinned: boolean) {
+    const chat = this.requireChat(chatId)
+    this.requireMessage(chatId, messageId)
+    chat.pins = [...(pinned ? [messageId] : []), ...(chat.pins ?? []).filter((id) => id !== messageId)]
+    const messageIds = chat.pins.slice()
+    const live = this.journalChat(chatId, (seq, date) =>
+      Update.create({
+        seq,
+        date: BigInt(date),
+        update: { oneofKind: "pinnedMessages", pinnedMessages: { peerId: chatPeer(chatId), messageIds } },
+      }),
+    )
+    this.broadcast({ updates: [live], kind: "durable" })
   }
 
   removeReaction(chatId: bigint, messageId: bigint, userId: bigint, emoji: string) {
@@ -541,27 +624,9 @@ export class ServerModel {
     const dialog = this.requireDialog(chatId)
     let count = 0
     for (const message of chat.messages.values()) {
-      if (message.fromId !== this.selfUserId && message.id > dialog.readMaxId) count += 1
+      if (message.fromId !== this.selfUserId && !message.quiet && message.id > dialog.readMaxId) count += 1
     }
     return count
-  }
-
-  /** An answer was lost on its way: the client knows these counts no better than before it. */
-  answerLost(staleBefore: ReadonlySet<bigint>) {
-    for (const chatId of staleBefore) this.unreadStaleChats.add(chatId)
-  }
-
-  get staleUnread(): ReadonlySet<bigint> {
-    return new Set(this.unreadStaleChats)
-  }
-
-  /**
-   * True when the unread count changed in a way the server never tells the
-   * client (a deleted unread message), and nothing authoritative about it
-   * has been served since.
-   */
-  isUnreadStale(chatId: bigint) {
-    return this.unreadStaleChats.has(chatId)
   }
 
   chatState(chatId: bigint): AuthoritativeChat {
@@ -578,12 +643,16 @@ export class ServerModel {
         ...(message.randomId != null ? { randomId: message.randomId } : {}),
       }))
     const latest = latestMessage(chat)
+    const { readMaxId, open } = this.requireDialog(chatId)
     return {
       chatId,
       messages,
-      ...(latest ? { lastMsgId: latest.id } : {}),
-      readMaxId: this.requireDialog(chatId).readMaxId,
+      ...(latest ? { lastMsgId: latest.id, lastDate: latest.date } : {}),
+      title: chat.title,
+      pins: (chat.pins ?? []).slice(),
+      readMaxId,
       unreadCount: this.unreadCount(chatId),
+      ...(open != null ? { open } : {}),
       seq: this.bucketSeq(`chat:${chatId}`),
     }
   }
@@ -647,14 +716,13 @@ export class ServerModel {
         const chatId = inputPeerChatId(input.getChat.peerId)
         const chat = chatId == null ? undefined : this.chats.get(chatId)
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
-        this.unreadStaleChats.delete(chat.id)
         return {
           result: {
             oneofKind: "getChat",
             getChat: {
               chat: this.encodeChat(chat),
               dialog: encodeDialog(chat, this.requireDialog(chat.id), this.unreadCount(chat.id)),
-              pinnedMessageIds: [],
+              pinnedMessageIds: (chat.pins ?? []).slice(),
               messages: [],
             },
           },
@@ -986,7 +1054,6 @@ export class ServerModel {
         skippedSequences.push({ seq: BigInt(entry.seq), reason: built })
       } else {
         updates.push(built)
-        this.noteStaleRead(built)
       }
     }
     const last = entries[entries.length - 1]
@@ -1004,12 +1071,6 @@ export class ServerModel {
     }
     const sidecars = updates.length > 0 ? this.sidecars(bucketId, updates) : undefined
     if (sidecars) result.sidecars = sidecars
-    if (sidecars && bucketId.startsWith("chat:") && pageSeq < bucket.seq) {
-      // The dialog sidecar counts unread messages journaled after this
-      // page's end. A client that also counts their live pushes counts
-      // them twice (KB-2).
-      this.sidecarsAheadOfPage.add(BigInt(bucketId.slice("chat:".length)))
-    }
     return { result: { oneofKind: "getUpdates", getUpdates: result } }
   }
 
@@ -1049,11 +1110,13 @@ export class ServerModel {
         }
       }
     } else if (bucketId === "user") {
-      for (const update of updates) {
-        if (update.update.oneofKind === "updateReadMaxId") {
-          const chatId = update.update.updateReadMaxId.peerId?.type
-          if (chatId?.oneofKind === "chat") chatIds.add(chatId.chat.chatId)
-        }
+      const add = (peer: Peer | undefined) => {
+        if (peer?.type.oneofKind === "chat") chatIds.add(peer.type.chat.chatId)
+      }
+      for (const { update } of updates) {
+        if (update.oneofKind === "updateReadMaxId") add(update.updateReadMaxId.peerId)
+        if (update.oneofKind === "dialogNotificationSettings") add(update.dialogNotificationSettings.peerId)
+        if (update.oneofKind === "chatOpen") add(update.chatOpen.dialog?.peer)
       }
     } else {
       return undefined
@@ -1061,7 +1124,6 @@ export class ServerModel {
     const chats = Array.from(chatIds)
       .map((id) => this.chats.get(id))
       .filter((chat): chat is ModelChat => chat != null)
-    for (const chat of chats) this.unreadStaleChats.delete(chat.id)
     return {
       users: Array.from(userIds)
         .map((id) => this.users.get(id))
@@ -1144,36 +1206,12 @@ export class ServerModel {
 
   // ---- Internals ------------------------------------------------------------
 
-  /**
-   * The user bucket replays the read state journaled at read time, as the
-   * server does. Note the chats where that replay no longer matches the
-   * current state: a client that applies it unguarded diverges (KB-1).
-   */
-  private noteStaleRead(update: Update) {
-    if (update.update.oneofKind !== "updateReadMaxId") return
-    const peer = update.update.updateReadMaxId.peerId?.type
-    if (peer?.oneofKind !== "chat") return
-    const chatId = peer.chat.chatId
-    const dialog = this.dialogs.get(chatId)
-    if (!dialog) return
-    if (
-      update.update.updateReadMaxId.readMaxId !== dialog.readMaxId ||
-      update.update.updateReadMaxId.unreadCount !== this.unreadCount(chatId)
-    ) {
-      this.staleReadsServed.add(chatId)
-    }
-  }
-
   /** Advance the read boundary; returns the unsequenced live update, if any. */
   private applyRead(chatId: bigint, maxId: bigint): Update | undefined {
     const dialog = this.requireDialog(chatId)
     if (maxId <= dialog.readMaxId) return undefined
     dialog.readMaxId = maxId
     const unreadCount = this.unreadCount(chatId)
-    this.unreadStaleChats.delete(chatId)
-    const history = this.readHistory.get(chatId) ?? []
-    history.push({ readMaxId: maxId, unreadCount })
-    this.readHistory.set(chatId, history)
     const update = (seq?: number, date?: number) =>
       Update.create({
         ...(seq != null ? { seq, date: BigInt(date ?? 0) } : {}),
@@ -1280,7 +1318,7 @@ export class ServerModel {
     return chat
   }
 
-  private requireDialog(chatId: bigint) {
+  requireDialog(chatId: bigint) {
     const dialog = this.dialogs.get(chatId)
     if (!dialog) throw new Error(`No dialog for chat ${chatId} in the server model`)
     return dialog

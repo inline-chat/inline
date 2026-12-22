@@ -1042,9 +1042,6 @@ export class DemoWorld {
     const model = this.model
     if (!model) return
     model.rpcLog.length = 0
-    model.readHistory.clear()
-    model.sidecarsAheadOfPage.clear()
-    model.staleReadsServed.clear()
     for (const bucketId of model.bucketIds()) {
       const seq = model.bucketSeq(bucketId)
       if (seq > JOURNAL_KEEP) model.pruneJournal(bucketId, seq - JOURNAL_KEEP)

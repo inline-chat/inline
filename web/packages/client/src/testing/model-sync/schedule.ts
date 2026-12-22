@@ -17,11 +17,13 @@ import { compareReplica, type Divergence } from "./compare"
  *
  * One schedule is a list of steps drawn from a seeded generator: server-side
  * events (messages from other users, edits, deletes, reactions, reads on the
- * account's other device, space and no-op records), local intents (send,
- * mark read), and faults (duplicated frames, reordered frames, a connection
- * lost mid-stream, a lost RPC result, refused reconnects, time passing).
- * After the last step the harness heals and the replica is compared with
- * the model.
+ * account's other device, chats closed there, renamed, cleared and started, pins,
+ * space and no-op records), local intents (send, mark read), and faults (duplicated
+ * frames, reordered frames, a connection lost mid-stream, a lost RPC result,
+ * refused reconnects, changes the server no longer has when the client is back,
+ * time passing). After the last step the replica is
+ * compared with the model twice: as the pushes left it, and again after a
+ * reconnect, whose catch-up may put right what a push got wrong.
  *
  * Faults follow what a real connection can do. A single socket never drops
  * one frame and delivers the next, so a loss always takes the connection
@@ -39,6 +41,11 @@ export type StepKind =
   | "notificationMode"
   | "rawRecord"
   | "irrelevant"
+  | "openState"
+  | "rename"
+  | "pin"
+  | "clearHistory"
+  | "startChat"
   | "send"
   | "markRead"
   | "duplicate"
@@ -46,6 +53,7 @@ export type StepKind =
   | "connectionLoss"
   | "lostResult"
   | "refuse"
+  | "prunedAway"
   | "advance"
 
 export type PlantedBug =
@@ -73,6 +81,11 @@ export const defaultWeights: Record<StepKind, number> = {
   notificationMode: 1,
   rawRecord: 1,
   irrelevant: 1,
+  openState: 3,
+  rename: 1,
+  pin: 1.5,
+  clearHistory: 1,
+  startChat: 1,
   send: 6,
   markRead: 3,
   duplicate: 2,
@@ -80,6 +93,7 @@ export const defaultWeights: Record<StepKind, number> = {
   connectionLoss: 2,
   lostResult: 1,
   refuse: 1,
+  prunedAway: 1,
   advance: 4,
 }
 
@@ -162,6 +176,7 @@ export const runSchedule = async (
   const random = new SeededRandom(seed)
   const trace: string[] = []
   const unverifiableReactions = new Set<string>()
+  let userPruned = false
   const plantBug = config.plantBug
   const harness = CoreHarness.create({
     sideBySide: config.sideBySide ?? false,
@@ -183,6 +198,7 @@ export const runSchedule = async (
         participants: others,
         ...(id % 2n === 0n ? { spaceId } : {}),
       })
+      model.requireDialog(id).open = true
       for (let index = 0; index < random.int(0, 3); index += 1) {
         model.postMessage({ chatId: id, fromId: random.pick(others), text: textFor(random) })
       }
@@ -218,8 +234,9 @@ export const runSchedule = async (
       switch (kind) {
         case "post": {
           const fromId = random.bool(0.1) ? self : random.pick(others)
-          const message = model.postMessage({ chatId, fromId, text: textFor(random) })
-          return `post chat=${chatId} id=${message.id} from=${fromId}`
+          const quiet = random.bool(0.15)
+          const message = model.postMessage({ chatId, fromId, text: textFor(random), quiet })
+          return `post chat=${chatId} id=${message.id} from=${fromId}${quiet ? " quiet" : ""}`
         }
         case "edit": {
           const target = liveMessages(chatId)
@@ -289,6 +306,41 @@ export const runSchedule = async (
         case "rawRecord":
           model.addRawRecord()
           return "rawRecord user"
+        case "openState": {
+          const open = !model.dialogs.get(chatId)!.open
+          model.setOpen(chatId, open)
+          return `${open ? "open" : "close"} chat=${chatId}`
+        }
+        case "rename": {
+          const title = Array.from(textFor(random)).slice(0, 40).join("")
+          model.renameChat(chatId, title)
+          return `rename chat=${chatId} ${JSON.stringify(title)}`
+        }
+        case "pin": {
+          const target = liveMessages(chatId)
+          if (target.length === 0) return undefined
+          const { id } = random.pick(target)
+          const pinned = !model.chats.get(chatId)!.pins?.includes(id)
+          model.setPinned(chatId, id, pinned)
+          return `${pinned ? "pin" : "unpin"} chat=${chatId} id=${id}`
+        }
+        case "clearHistory": {
+          const target = liveMessages(chatId)
+          if (target.length === 0 || random.bool()) {
+            model.clearHistory(chatId)
+            return `clearHistory chat=${chatId}`
+          }
+          const before = random.pick(target).date + BigInt(random.int(0, 1))
+          model.clearHistory(chatId, before)
+          return `clearHistory chat=${chatId} before=${before}`
+        }
+        case "startChat": {
+          const id = BigInt(chatIds.length + 10)
+          model.startChat({ id, participants: others })
+          chatIds.push(id)
+          const message = model.postMessage({ chatId: id, fromId: random.pick(others), text: textFor(random) })
+          return `startChat chat=${id} id=${message.id}`
+        }
         case "irrelevant": {
           const bucket = random.bool() ? "user" : (`space:${spaceId}` as const)
           model.addIrrelevantRecord(bucket)
@@ -311,8 +363,7 @@ export const runSchedule = async (
           .catch(() => undefined)
         return `send chat=${chatId} ${JSON.stringify(text.slice(0, 24))}`
       }
-      const chat = db.get(db.ref(DbObjectKind.Chat, makeChatId(chatId)))
-      const lastMsgId = chat?.lastMsgId
+      const lastMsgId = db.get(db.ref(DbObjectKind.Chat, makeChatId(chatId)))?.lastMsgId
       if (lastMsgId == null || BigInt(lastMsgId) <= 0n) return undefined
       void client
         .execute(
@@ -324,13 +375,18 @@ export const runSchedule = async (
 
     const serverKinds: StepKind[] = [
       "post", "edit", "delete", "react", "unreact", "otherDeviceRead", "spaceMember",
-      "notificationMode", "rawRecord", "irrelevant",
+      "notificationMode", "rawRecord", "irrelevant", "openState", "rename", "pin", "clearHistory", "startChat",
     ]
 
     for (let step = 0; step < config.steps; step += 1) {
       const kind = random.weighted(config.weights)
       let line: string | undefined
-      if (serverKinds.includes(kind)) {
+      if (kind === "clearHistory") {
+        // Dates are in whole seconds: a clear gets one of its own.
+        await harness.clock.advance(1_000)
+        line = serverEvent(kind)
+        await harness.clock.advance(1_000)
+      } else if (serverKinds.includes(kind)) {
         line = serverEvent(kind)
       } else if (kind === "send" || kind === "markRead") {
         line = localIntent(kind)
@@ -348,7 +404,7 @@ export const runSchedule = async (
         const { transport } = process()
         transport.hold()
         const events = Array.from({ length: random.int(2, 4) }, () =>
-          serverEvent(random.pick(["post", "edit", "delete", "react"] as const)),
+          serverEvent(random.pick(["post", "edit", "delete", "react", "openState"] as const)),
         )
         const held = transport.held()
         const order = random.shuffle(held.map((_, index) => index))
@@ -386,6 +442,22 @@ export const runSchedule = async (
         transport.connectPolicy = "accept"
         line = "refuse two reconnects"
         reconnects += 1
+      } else if (kind === "prunedAway") {
+        const { transport } = process()
+        transport.connectPolicy = "refuse"
+        await transport.disconnect("schedule")
+        const events = Array.from({ length: random.int(1, 5) }, () =>
+          serverEvent(random.pick(["post", "edit", "delete", "react", "otherDeviceRead", "openState", "rename", "pin"] as const)),
+        )
+        const sent = random.bool() ? localIntent(random.pick(["send", "markRead"] as const)) : undefined
+        for (const id of chatIds) if (random.bool()) model.pruneJournal(`chat:${id}`, model.bucketSeq(`chat:${id}`))
+        if (random.bool(0.3)) {
+          model.pruneJournal("user", model.bucketSeq("user"))
+          userPruned = true
+        }
+        transport.connectPolicy = "accept"
+        line = `away, and pruned; ${[...events, sent].filter(Boolean).join("; ")}`
+        reconnects += 1
       } else if (kind === "advance") {
         const ms = random.int(100, 20_000)
         await harness.clock.advance(ms)
@@ -399,13 +471,21 @@ export const runSchedule = async (
     }
 
     setInterceptor(undefined)
+    const compare = async () => {
+      const { transport, endpoint } = process()
+      markLostReactions(transport.lost.map((frame) => frame.message))
+      markLostReactions(endpoint.dropped.map((frame) => frame.message))
+      return compareReplica(model, await harness.snapshot(), { unverifiableReactions, userPruned })
+    }
+    // What is wrong here stays wrong on screen until something else brings the chat again.
+    await harness.heal({ reconnect: false })
+    const live = await compare()
     await harness.heal()
-    const { transport, endpoint } = process()
-    markLostReactions(transport.lost.map((frame) => frame.message))
-    markLostReactions(endpoint.dropped.map((frame) => frame.message))
-
-    const replica = await harness.snapshot()
-    const divergences = compareReplica(model, replica, { unverifiableReactions })
+    const divergences = [
+      ...live.map((divergence) => ({ ...divergence, property: `before a reconnect, ${divergence.property}` })),
+      ...(await compare()),
+    ]
+    const { transport } = process()
     return {
       seed,
       config,

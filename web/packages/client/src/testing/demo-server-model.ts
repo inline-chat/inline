@@ -210,7 +210,6 @@ export class DemoServerModel extends ServerModel {
   private readonly unreadMemo = new Map<bigint, { readMaxId: bigint; version: number; count: number }>()
   private readonly versions = new Map<bigint, number>()
   private readonly dialogState = new Map<bigint, DemoDialogOverrides>()
-  private readonly pins = new Map<bigint, bigint[]>()
   private readonly infos = new Map<bigint, DemoChatInfo>()
   private readonly added = new Map<bigint, Map<bigint, number>>()
   private readonly removed = new Map<bigint, Set<bigint>>()
@@ -261,6 +260,7 @@ export class DemoServerModel extends ServerModel {
       title: plan.title,
       ...(plan.spaceId != null ? { spaceId: plan.spaceId } : {}),
       participants: plan.participants,
+      createdAt: this.account.messageAt(plan, 1n)?.date ?? BigInt(plan.lastDate),
     })
     chat.messages = new DemoLazyMessages(
       plan.count,
@@ -288,7 +288,7 @@ export class DemoServerModel extends ServerModel {
 
   /** Pinned messages of a chat, latest first. */
   pinnedMessageIds(chatId: bigint): bigint[] {
-    return (this.pins.get(chatId) ?? []).slice()
+    return (this.chats.get(chatId)?.pins ?? []).slice()
   }
 
   /** A space's members now (the account included). */
@@ -369,7 +369,6 @@ export class DemoServerModel extends ServerModel {
   override deleteMessages(chatId: bigint, messageIds: bigint[]) {
     super.deleteMessages(chatId, messageIds)
     for (const id of messageIds) this.modified.get(chatId)?.delete(id)
-    this.pins.set(chatId, (this.pins.get(chatId) ?? []).filter((id) => !messageIds.includes(id)))
     this.changed(chatId)
   }
 
@@ -431,11 +430,11 @@ export class DemoServerModel extends ServerModel {
   }
 
   /** Someone pins or unpins a message: a chat-bucket `pinnedMessages`. */
-  setPinned(chatId: bigint, messageId: bigint, pinned: boolean, exceptSession?: number): Update | undefined {
-    const current = this.pins.get(chatId) ?? []
+  override setPinned(chatId: bigint, messageId: bigint, pinned: boolean, exceptSession?: number): Update | undefined {
+    const current = this.pinnedMessageIds(chatId)
     const next = pinned ? [messageId, ...current.filter((id) => id !== messageId)] : current.filter((id) => id !== messageId)
     if (next.length === current.length && next.every((id, index) => id === current[index])) return undefined
-    this.pins.set(chatId, next)
+    this.chats.get(chatId)!.pins = next
     const ids = next.slice()
     const live = this.internals.journal(`chat:${chatId}`, (seq, date) =>
       Update.create({
@@ -732,7 +731,8 @@ export class DemoServerModel extends ServerModel {
       peerId: peerUserId != null ? userPeer(peerUserId) : chatPeer(chat.id),
       ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
       ...(plan?.isPublic != null ? { isPublic: plan.isPublic } : {}),
-      ...(latest ? { lastMsgId: latest.id, date: latest.date } : {}),
+      ...(latest ? { lastMsgId: latest.id } : {}),
+      date: chat.createdAt,
       // The server encodes a chat with its bucket's current sequence (`encodeChat.ts`).
       seq: this.bucketSeq(`chat:${chat.id}`),
     }
@@ -852,7 +852,7 @@ export class DemoServerModel extends ServerModel {
             getChat: {
               chat: this.encodeDemoChat(chat),
               dialog: this.encodeDemoDialog(chat),
-              pinnedMessageIds: (this.pins.get(chat.id) ?? []).slice(),
+              pinnedMessageIds: this.pinnedMessageIds(chat.id),
               messages: [],
               ...(peerUserId != null ? { user: this.encodeDemoUser(peerUserId) } : {}),
             },
@@ -915,9 +915,7 @@ export class DemoServerModel extends ServerModel {
           }),
         )
         this.push([live], "durable", sessionId)
-        if (ids.some((id) => (this.pins.get(chat.id) ?? []).includes(id))) {
-          this.pins.set(chat.id, (this.pins.get(chat.id) ?? []).filter((id) => !ids.includes(id)))
-        }
+        if (chat.pins) chat.pins = chat.pins.filter((id) => !ids.includes(id))
         this.changed(chat.id)
         return { result: { oneofKind: "deleteMessages", deleteMessages: { updates: [live] } } }
       }
@@ -1579,7 +1577,6 @@ export class DemoServerModel extends ServerModel {
       const modified = this.modified.get(chatId)
       const count = BigInt(plan.count)
       const dialog = this.dialogState.get(chatId)
-      const pins = this.pins.get(chatId)
       const info = this.infos.get(chatId)
       const added = this.added.get(chatId)
       const removed = this.removed.get(chatId)
@@ -1615,7 +1612,7 @@ export class DemoServerModel extends ServerModel {
           }),
         deleted: messages.deletedSeeded().map((id) => id.toString()),
         ...(dialog ? { dialog } : {}),
-        ...(pins && pins.length > 0 ? { pins: pins.map(String) } : {}),
+        ...(chat.pins && chat.pins.length > 0 ? { pins: chat.pins.map(String) } : {}),
         ...(info ? { info } : {}),
         ...(added && added.size > 0
           ? { added: Array.from(added, ([userId, date]) => [userId.toString(), date] as [string, number]) }
@@ -1716,7 +1713,7 @@ export class DemoServerModel extends ServerModel {
           else dialog.notificationMode = mode as DialogNotificationSettings_Mode
         }
       }
-      if (saved.pins) this.pins.set(chatId, saved.pins.map((id) => BigInt(id)))
+      if (saved.pins) chat.pins = saved.pins.map((id) => BigInt(id))
       if (saved.info) this.infos.set(chatId, saved.info)
       if (saved.added) this.added.set(chatId, new Map(saved.added.map(([userId, date]) => [BigInt(userId), date])))
       if (saved.removed) this.removed.set(chatId, new Set(saved.removed.map((id) => BigInt(id))))

@@ -1,12 +1,13 @@
-import type {
-  Chat,
-  Dialog,
-  DialogNotificationSettings_Mode,
-  InputPeer,
-  Message,
-  MessageMedia,
-  Peer,
-  User,
+import {
+  MessageSendMode,
+  type Chat,
+  type Dialog,
+  type DialogNotificationSettings_Mode,
+  type InputPeer,
+  type Message,
+  type MessageMedia,
+  type Peer,
+  type User,
 } from "@inline-chat/protocol/core"
 
 /** Wire shapes the server model produces, kept in one place. */
@@ -51,20 +52,28 @@ export type ModelMessage = {
   media?: MessageMedia
   /** The text holds a link (`FILTER_LINKS`). */
   hasLink?: boolean
+  /** Sent without a badge (`countsAsUnread: false`: a bot's silent message, a thread's backlink). */
+  quiet?: boolean
 }
 
 export type ModelChat = {
   id: bigint
   title: string
+  /** When the chat was made, which is the date the server sends for it (`Chat.date`), not its last message's. */
+  createdAt: bigint
   spaceId?: bigint
   participants: bigint[]
   nextMessageId: bigint
   messages: Map<bigint, ModelMessage>
+  /** Pinned messages, the newest pin first. A deleted message's pin goes with it, and no update says so. */
+  pins?: bigint[]
 }
 
 export type ModelDialog = {
   chatId: bigint
   readMaxId: bigint
+  /** In the account's sidebar. A message from somebody else opens a closed one. Absent: the model does not say. */
+  open?: boolean
   /** Per-chat notification mode; absent follows the global settings. */
   notificationMode?: DialogNotificationSettings_Mode
 }
@@ -89,6 +98,7 @@ export const encodeMessage = (message: ModelMessage, selfUserId: bigint): Messag
   ...(message.replyToMsgId != null ? { replyToMsgId: message.replyToMsgId } : {}),
   ...(message.media ? { media: message.media } : {}),
   ...(message.hasLink ? { hasLink: true } : {}),
+  ...(message.quiet ? { countsAsUnread: false, sendMode: MessageSendMode.MODE_SILENT } : {}),
   ...(message.reactions.length > 0
     ? {
         reactions: {
@@ -119,7 +129,8 @@ export const encodeChat = (chat: ModelChat): Chat => {
     title: chat.title,
     peerId: chatPeer(chat.id),
     ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
-    ...(latest ? { lastMsgId: latest.id, date: latest.date } : {}),
+    ...(latest ? { lastMsgId: latest.id } : {}),
+    date: chat.createdAt,
   }
 }
 
@@ -134,6 +145,7 @@ export const encodeDialog = (
   readMaxId: dialog.readMaxId,
   unreadCount,
   unreadMark: false,
+  ...(dialog.open != null ? { open: dialog.open } : {}),
   ...(dialog.notificationMode != null
     ? { notificationSettings: { mode: dialog.notificationMode } }
     : {}),

@@ -22,12 +22,16 @@ import type { ServerModel } from "../server-model"
  * | `optimistic.no-duplicates` | Each message the model's user sent appears exactly once, under its server ID. |
  * | `outbox.empty` | No pending or failed intent remains. |
  * | `dialog.readMaxId` | The dialog's read boundary equals the model's. |
- * | `dialog.unread` | The dialog's unread count equals the model's, unless the model changed it in a way the server never reports (deleting an unread message) and nothing authoritative was served since. |
+ * | `dialog.unread` | The dialog's unread count equals the model's. |
+ * | `dialog.open` | The dialog is in the sidebar when it is in the model's. |
  * | `chat.lastMsgId` | The chat's last message is the model's newest live message. |
+ * | `chat.date` | The chat's date is that message's, which lists order by. The server sends the day the chat was made. |
+ * | `chat.title` | The chat's title equals the model's. |
+ * | `chat.pins` | The chat's pinned messages are the model's. One whose message never reached this device can be left when older history went: the chat's view asks for it and finds out. |
  * | `cursor.not-ahead` | No bucket cursor is beyond the model's sequence for that bucket. |
  * | `members.set` | Per space, the replica's members (user and membership generation) are exactly those the space bucket's events build through the replica's space cursor. |
  * | `dialog.notificationMode` | The dialog's notification mode equals the model's (the user bucket is caught up after healing). |
- * | `deferred.retained` | Every user-bucket record at or below the replica's user cursor that the client has no model for (`agentSettings`) is stored for replay (invariant 7). |
+ * | `deferred.retained` | Every user-bucket record at or below the replica's user cursor that the client has no model for (`agentSettings`) is stored for replay (invariant 7). Not after the user bucket was pruned: its snapshot has no such records. |
  * | `resident.durable` | Every message in memory has the same text in SQLite (invariant 1). |
  * | `durable.flushed` | Every accepted write reached SQLite. |
  */
@@ -43,6 +47,8 @@ export type Divergence = {
 export type CompareContext = {
   /** `${chatId}:${messageId}` of messages whose reaction state is unverifiable. */
   unverifiableReactions: ReadonlySet<string>
+  /** The server dropped user-bucket records the client may not have had. */
+  userPruned?: boolean
 }
 
 const isServerId = (message: Message) => {
@@ -159,7 +165,24 @@ export const compareReplica = (
       })
     }
 
+    // The row's date is its last message's: the chat's place in a list by activity.
+    if (state.lastDate != null && BigInt(chatRow?.date ?? 0) !== state.lastDate) {
+      add({ property: "chat.date", chatId, detail: `replica ${chatRow?.date ?? "none"} model ${state.lastDate}` })
+    }
+
+    if (chatRow && chatRow.title !== state.title) {
+      add({ property: "chat.title", chatId, detail: `replica ${JSON.stringify(chatRow.title)} model ${JSON.stringify(state.title)}` })
+    }
+
+    const pins = (chatRow?.pinnedMessageIds ?? []).filter((id) => state.pins.includes(BigInt(id)) || rowsById.has(BigInt(id))).join(",")
+    if (pins !== state.pins.join(",")) {
+      add({ property: "chat.pins", chatId, detail: `replica [${pins}] model [${state.pins.join(",")}]` })
+    }
+
     const dialog = replica.dialogs.find((candidate) => candidate.chatId === chatId)
+    if (state.open != null && (dialog?.open ?? false) !== state.open) {
+      add({ property: "dialog.open", chatId, detail: `replica ${dialog ? dialog.open : "no dialog"} model ${state.open}` })
+    }
     const replicaRead = dialog?.readMaxId == null ? 0n : BigInt(dialog.readMaxId)
     const replicaUnread = dialog?.unreadCount ?? 0
     if (replicaRead !== state.readMaxId) {
@@ -185,7 +208,7 @@ export const compareReplica = (
         detail: `replica ${dialog?.notificationMode ?? "global"} model ${expectedMode ?? "global"}`,
       })
     }
-    if (!model.isUnreadStale(chat.id) && replicaUnread !== state.unreadCount) {
+    if (replicaUnread !== state.unreadCount) {
       add({
         property: "dialog.unread",
         chatId,
@@ -221,7 +244,7 @@ export const compareReplica = (
         })
       }
     }
-    if (bucketId === "user") {
+    if (bucketId === "user" && !context.userPruned) {
       const expected = model
         .journalKinds(bucketId)
         .filter((entry) => entry.kind === "agentSettings" && entry.seq <= cursor)

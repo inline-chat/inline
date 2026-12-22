@@ -60,16 +60,18 @@ A fake server end for `Transport`. Every frame crosses a real protobuf encode an
 - pages of at most 100 records; every advanced sequence is an update or a skipped sequence (`IRRELEVANT_TO_BUCKET`);
 - `TOO_LONG` past `replayLimit` (10,000) or across a pruned journal (`pruneJournal`, `setBucketHead`);
 - chat pages re-read the current message (a deleted one replays as `chatSkipPts`) and carry sidecars: the chat and the dialog with its current unread count;
+- a chat is encoded with its bucket's sequence and, as its date, the day it was made (not its last message's);
+- a message to a closed chat opens it: a user-bucket `chatOpen`, pushed before the message, with a frozen copy of the chat and its dialog that has the message counted;
 - discovery pushes `chatHasNewUpdates` / `spaceHasNewUpdates` for buckets changed at or after the date, before its result;
 - `sendMessage` is idempotent by random ID; a retry answers with `updateMessageId` only;
 - `readMessages` journals a user-bucket `updateReadMaxId` with the count at that moment and answers without a sequence; the sending session gets no push of its own send;
 - reactions are realtime only, as on the server.
 
-Events: `postMessage`, `editMessage`, `deleteMessages`, `addReaction`, `removeReaction`, `readOnOtherDevice`, `addSpaceMember`, `removeSpaceMember` (space bucket, with membership generations), `setNotificationMode` (user bucket `dialogNotificationSettings`), `addRawRecord` (a user-bucket `agentSettings` the client keeps raw), `addIrrelevantRecord`. Oracle additions: `spaceMembersThrough(spaceId, seq)`, `spaceMemberUserIds`. Bulk load: `importMessage`, `setReadMaxId`, `setBucketHead`. Oracle: `chatState(chatId)`, `unreadCount`, `bucketSeq`, `journalKinds`, `messagesWithRandomId`, `rpcLog`. RPCs answered: `getMe`, `getUpdatesState`, `getUpdates`, `sendMessage`, `readMessages`, `getChat`, `getChatHistory` (latest), `getChats`, `reserveChatIds`; anything else is `BAD_REQUEST`.
+Events: `postMessage` (`quiet` for one that does not count as unread), `editMessage`, `deleteMessages`, `clearHistory` (all of it, or from before a date), `setPinned`, `addReaction`, `removeReaction`, `readOnOtherDevice`, `startChat`, `setOpen`, `renameChat`, `addSpaceMember`, `removeSpaceMember` (space bucket, with membership generations), `setNotificationMode` (user bucket `dialogNotificationSettings`), `addRawRecord` (a user-bucket `agentSettings` the client keeps raw), `addIrrelevantRecord`. Oracle additions: `spaceMembersThrough(spaceId, seq)`, `spaceMemberUserIds`. Bulk load: `importMessage`, `setReadMaxId`, `setBucketHead`. Oracle: `chatState(chatId)`, `unreadCount`, `bucketSeq`, `journalKinds`, `messagesWithRandomId`, `rpcLog`. RPCs answered: `getMe`, `getUpdatesState`, `getUpdates`, `sendMessage`, `readMessages`, `getChat`, `getChatHistory` (latest), `getChats`, `reserveChatIds`; anything else is `BAD_REQUEST`.
 
 `ModelServerEndpoint(model, transport)` opens a model session on `connectionInit`, acks and answers RPCs, and forwards live pushes. Its `interceptor` decides each outgoing frame's fate (`deliver`, `drop`, `duplicate`, `deliver-then-disconnect`, `drop-and-disconnect`); `beforeRpc` runs when a request reaches the server, before it is answered.
 
-Not modeled yet: direct messages (user peers), spaces' chats and member lists beyond one record kind, attachments, pins, chat creation, permission loss, multiple accounts.
+Not modeled yet: direct messages (user peers), spaces' chats and member lists beyond one record kind, attachments, permission loss, multiple accounts.
 
 ## Core harness
 
@@ -93,9 +95,9 @@ Also: `intercept(fn)`, `settle()`, `settleUntil(promise)`, `crash()` (no clean s
 
 ## Model-based sync test
 
-`model-sync.test.ts` runs fixed seeds (a schedule of 40 steps each, about 20 ms per seed). Each seed runs twice: with the calls answered in the order they were made, and `sideBySide`, where the server answers the calls that are here at the same time last first (the real one starts each call as it arrives, so either order can happen). A step is a server event, a local intent (send, mark read) or a fault (duplicated frames, a reordered burst, a connection lost with its in-flight frames, a lost RPC result, refused reconnects, time passing). Faults follow what a socket can do: a lost frame takes its connection with it; reordering stays inside one instant.
+`model-sync.test.ts` runs fixed seeds (a schedule of 40 steps each, about 20 ms per seed). Each seed runs twice: with the calls answered in the order they were made, and `sideBySide`, where the server answers the calls that are here at the same time last first (the real one starts each call as it arrives, so either order can happen). A step is a server event, a local intent (send, mark read) or a fault (duplicated frames, a reordered burst, a connection lost with its in-flight frames, a lost RPC result, refused reconnects, being away while the server drops its journal of what happened, time passing). Faults follow what a socket can do: a lost frame takes its connection with it; reordering stays inside one instant.
 
-After healing, `compareReplica` checks the properties listed at the top of `model-sync/compare.ts`: the message set and text per chat, reactions, no stuck or duplicated optimistic row, an empty outbox, read boundary, unread count, notification mode, last message, cursors never ahead, space members through the space cursor, unknown records retained, memory matching SQLite.
+`compareReplica` checks the replica twice: as the pushes left it, and after a reconnect, whose catch-up can hide what a push got wrong. It checks the properties listed at the top of `model-sync/compare.ts`: the message set and text per chat, reactions, no stuck or duplicated optimistic row, an empty outbox, read boundary, unread count, notification mode, open state, title, last message and its date, cursors never ahead, space members through the space cursor, unknown records retained, memory matching SQLite.
 
 - `MODEL_SYNC_SEED=<n>` replays one seed; the failure report prints this line, the schedule, the divergences and the last core log events.
 - `MODEL_SYNC_SEEDS=<count>` explores new seeds; `MODEL_SYNC_STEPS=<n>` changes the length.

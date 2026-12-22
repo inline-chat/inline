@@ -170,8 +170,6 @@ export class ModelServerEndpoint {
           method: message.body.rpcCall.method,
           input: message.body.rpcCall.input,
         })
-        const staleUnread = this.model.staleUnread
-        const lost = this.transport.lost.length
         const outcome: RpcOutcome = this.model.handleRpc(
           session.id,
           message.body.rpcCall.method,
@@ -198,7 +196,6 @@ export class ModelServerEndpoint {
                   },
                 }),
         })
-        if (this.transport.lost.length > lost) this.model.answerLost(staleUnread)
         return
       }
       default:
