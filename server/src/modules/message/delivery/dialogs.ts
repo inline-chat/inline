@@ -112,6 +112,8 @@ export type ThreadFollowing = {
    * aside. While bots can't be told from people, everyone who doesn't follow yet.
    */
   mustFollowFirst: () => Promise<number[]>
+  /** Another round for whoever still waits, once everyone else has the message. */
+  finishLate: () => Promise<void>
 }
 
 /** Follows the thread for the people and bots this message brings into it. */
@@ -119,20 +121,26 @@ export function followThread(input: DialogDelivery, steps: DeliverySteps): Threa
   // Anyone may turn out to follow, until that is looked up.
   const waiting = new Set(input.audience.userIds)
   const waitingRecipientIds = () => Array.from(waiting).filter((userId) => userId !== input.senderUserId)
+  const finished = storeFollows(input, steps, waiting)
   return {
-    finished: storeFollows(input, steps, waiting),
+    finished,
     mustFollowFirst: async () => {
       const botIds = await steps.retry("find the bots still to follow", () => getBotUserIds(waitingRecipientIds()))
       // Too early, a bot never answers. Too late, a person only has the message a little later.
       return botIds ? Array.from(botIds) : waitingRecipientIds()
     },
+    finishLate: async () => {
+      await finished
+      if (waiting.size > 0) await announceOpenChats(input.chat, await storeFollows(input, steps, waiting), steps)
+    },
   }
 }
 
-/** `waiting` holds those whose follow isn't stored yet. */
+/** `waiting` holds those whose follow isn't stored yet: everyone, as long as nobody knows who follows. */
 async function storeFollows(input: DialogDelivery, steps: DeliverySteps, waiting: Set<number>): Promise<DbDialog[]> {
   const { chat, senderUserId } = input
-  const followUserIds = (await steps.retry("find who follows the thread", () => userIdsToFollow(input))) ?? []
+  const followUserIds = await steps.retry("find who follows the thread", () => userIdsToFollow(input))
+  if (!followUserIds) return []
   waiting.clear()
   followUserIds.forEach((userId) => waiting.add(userId))
   const followed: DbDialog[] = []

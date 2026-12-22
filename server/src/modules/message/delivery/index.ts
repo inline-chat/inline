@@ -209,7 +209,7 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
     startTheRest()
   } else {
     steps.background("deliver the message to those who follow late", async () => {
-      await following.finished
+      await following.finishLate()
       await pushMessage(lateUserIds)
       startTheRest()
       await pushAttachments(lateUserIds)
