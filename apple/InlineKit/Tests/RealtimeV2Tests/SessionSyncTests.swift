@@ -2,6 +2,7 @@ import Foundation
 import InlineProtocol
 import RealtimeTestSupport
 @testable import RealtimeV2
+import Synchronization
 import Testing
 
 @Suite("Sync in a session")
@@ -177,14 +178,23 @@ struct SessionSyncTests {
     await store.setCatchUpTargets([chat: 3])
     let settings = Array(repeating: Update.OneOf_Update.updateUserSettings(.init()), count: 2)
     let history = messages(3).merging([.user: settings]) { $1 }
-    try await TestRealtime.run(TestRealtime(.v3, store: store, history: history, handler: Self.account)) { _ in
+    // The account's own updates do not come before it is checked.
+    let isRefused = Mutex(false)
+    let test = TestRealtime(.v3, store: store, history: history) { call in
+      if case .user = call.getUpdates.bucket.type, isRefused.withLock({ was in defer { was = true }; return !was }) {
+        return .error(.with { $0.errorCode = .internalError })
+      }
+      return await Self.account(call)
+    }
+    try await TestRealtime.run(test) { _ in
       #expect(await eventually { await store.cursors[chat]?.seq == 3 })
       #expect(await eventually { await store.repairs == ["user, pending", "user"] })
       // It goes on from the server's date, less what may still be on its way.
       #expect(await eventually { await (1_800_000_000 ... 1_800_000_100).contains(store.state.lastSyncDate) })
       // What the account missed itself is fetched, not skipped: a chat may be gone.
-      #expect(await store.cursors[.user]?.seq == 2)
-      #expect(await store.applied.count == 3)
+      #expect(await eventually { await store.cursors[.user]?.seq == 2 })
+      let account = await store.applied.filter { $0.update == settings[0] }
+      #expect(account.map(\.seq) == [2])
     }
   }
 
