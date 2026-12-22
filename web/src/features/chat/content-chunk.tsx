@@ -46,4 +46,7 @@ export function ServiceRowView(props: { message: MessageRow; env: ContentEnv }):
   return <ServiceRow message={props.message} env={props.env} />
 }
 
+/** Your chat with a person: what a mention opens, so nothing needs it before the content is here. */
+export { openPerson } from "../../app/open-person"
+
 export type ContentChunk = typeof import("./content-chunk")

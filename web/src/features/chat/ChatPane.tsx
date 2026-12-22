@@ -86,6 +86,7 @@ export function ChatPane(props: ChatPaneProps) {
   const services = props.services
   const shell = props.shell
   const paneId = untrack(() => props.paneId)
+  const openPerson = (userId: UserID) => void services.views.content.load().then((chunk) => chunk?.openPerson(shell.session, userId))
   const pane = createModel(() => {
     const { metrics } = services.runtime
     const model = new ChatPaneModel({
@@ -120,6 +121,7 @@ export function ChatPane(props: ChatPaneProps) {
       userId: session.userId,
       currentChatId: () => pane.current.peek()?.chatId,
       open: (destination, intent) => void session.workspace.open(destination, intent ? { intent } : {}),
+      openPerson,
       threadsInSidePane: () => services.preferences.replyThreadsInSidePane.peek(),
       parseAppLink: services.parseAppLink,
       openExternal: services.openExternal,
@@ -161,12 +163,12 @@ export function ChatPane(props: ChatPaneProps) {
   // Keyed by the chat: a switch disposes every per-chat model with the old view and builds the new chat's.
   return (
     <Show when={pane.current.get()} keyed fallback={<TitleStrip leading={props.leading} />}>
-      {(chat) => <ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} chat={chat} content={content} />}
+      {(chat) => <ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} chat={chat} content={content} openPerson={openPerson} />}
     </Show>
   )
 }
 
-function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent }) {
+function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent; openPerson: (userId: UserID) => void }) {
   // One view per chat (keyed above) in one pane: these are fixed for its life.
   const chat = props.chat
   const services = props.services
@@ -371,6 +373,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent 
       isDM: isDM(),
       parseAppLink: services.parseAppLink,
       openDestination: (destination) => session.workspace.open(destination),
+      openPerson: (userId) => props.openPerson(userId),
       content,
       onReplyClick: (_rowId, messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true }),
       onReactionClick: (rowId, reaction) => shell.messageActions.toggleReaction(rowId, reaction.emoji),

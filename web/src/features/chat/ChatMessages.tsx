@@ -19,7 +19,7 @@ import { attach } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import { signal, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
-import type { MessageID } from "@inline/ids"
+import type { MessageID, UserID } from "@inline/ids"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -91,6 +91,8 @@ export type RenderItemOptions = {
   /** An in-app link in a message: where it goes, or undefined to let the browser follow it. */
   readonly parseAppLink: (href: string) => Destination | undefined
   readonly openDestination: (destination: Destination) => void
+  /** Open the viewer's chat with a person. */
+  readonly openPerson: (userId: UserID) => void
   /** The pane's message content (media, blocks, buttons, service rows). Without it rows draw text only. */
   readonly content?: ChatContent
   /** The reply line was activated: go to the replied message. */
@@ -162,8 +164,10 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
       onMention: (target, event) => {
         if (target.kind !== "user") return
         event.preventDefault()
-        options.openDestination({ kind: "user", userId: target.userId })
+        options.openPerson(target.userId)
       },
+      // A sender's name or avatar opens who they are.
+      onSenderClick: (userId) => options.openDestination({ kind: "user", userId }),
       onThreadRef: (target, event) => {
         if (target.kind !== "chat") return
         event.preventDefault()

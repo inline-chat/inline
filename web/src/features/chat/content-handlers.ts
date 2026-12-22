@@ -135,7 +135,7 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
     onMention: (target, event) => {
       if (target.kind !== "user") return
       event.preventDefault()
-      options.open({ kind: "user", userId: target.userId })
+      options.openPerson(target.userId)
     },
     onThreadRef: (target, event) => {
       if (target.kind !== "chat") return

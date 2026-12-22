@@ -64,6 +64,8 @@ export type ChatContentOptions = {
   /** The chat the pane shows now (handlers act on it). */
   readonly currentChatId: () => ChatID | undefined
   readonly open: (destination: Destination, intent?: OpenIntent) => void
+  /** Open the viewer's chat with a person. */
+  readonly openPerson: (userId: UserID) => void
   /** Whether reply threads open beside the chat (`preferences.replyThreadsInSidePane`). */
   readonly threadsInSidePane: () => boolean
   readonly parseAppLink: (href: string) => Destination | undefined

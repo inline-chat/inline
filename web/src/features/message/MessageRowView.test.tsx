@@ -5,6 +5,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
 import { slottedContent, type ContentPlan } from "./content-slots"
 import type { FindRanges } from "./find"
 import { type MessageRowContext, MessageRowSignalView } from "./MessageRowView"
@@ -79,6 +80,24 @@ describe("MessageRowSignalView", () => {
     update(() => row.set(message("Hello", { reactions: [reaction("👍", 3, true)] })))
     expect(mounted.container.querySelector("[role=group][aria-label=Reactions] button")).toBe(chip)
     expect(chip?.textContent).toBe("👍3")
+  })
+
+  it("opens the sender from their name, a button, and from their avatar", () => {
+    const sender = { userId: "2" as UserID, name: "Dena", fullName: "Dena Lee", seed: "2", color: "#c00" }
+    const opened: string[] = []
+    const view = (handlers: MessageRowContext["handlers"]) =>
+      mount(() => (
+        <MessageRowSignalView row={signal<MessageRow | undefined>(message("Hello"))} firstInGroup lastInGroup sender={sender} context={{ times, isDM: false, handlers }} />
+      ))
+    mounted = view({ onSenderClick: (id) => opened.push(id) })
+    const name = () => [...mounted!.container.querySelectorAll("button")].find((button) => button.textContent === "Dena")
+    name()?.click()
+    mounted.container.querySelector<HTMLElement>(`[${PIN_ATTRIBUTE}] *`)?.click()
+    expect(opened).toEqual(["2", "2"])
+    // Nowhere to go: the name is only a name.
+    mounted.unmount()
+    mounted = view({})
+    expect(name()?.disabled).toBe(true)
   })
 
   it("an equal row changes nothing in the DOM", () => {

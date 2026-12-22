@@ -50,7 +50,7 @@ import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
 import { Mutation, Query } from "../realtime/transactions/transaction"
 import { applyUpdates } from "../realtime/updates"
 import { purgeSpace, putUserGroup } from "../realtime/updates/membership"
-import { dialogForChat, inputPeerForChat } from "./peers"
+import { dialogForChat, directChatWith, inputPeerForChat } from "./peers"
 
 export type AccountActionIntent = Extract<
   Intent,
@@ -429,6 +429,13 @@ export const runAccountAction = async (
 ): Promise<void> => {
   if (!valid(intent)) {
     report({ tx, status: "rejected", reason: "invalid" })
+    return
+  }
+  // A chat with this person that the device has opens at once, connected or not: only a new one asks the server.
+  const known = intent.kind === "openDirectChat" ? directChatWith(account.db, intent.userId) : undefined
+  if (known !== undefined) {
+    keepOpen(account, known)
+    report({ tx, status: "confirmed", created: { chatId: known } })
     return
   }
   if (account.realtime.connectionState !== "connected") {

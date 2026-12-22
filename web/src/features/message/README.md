@@ -130,6 +130,7 @@ None of the following can be checked in Node; the lab is the place:
 - Render counts (lab "Render counts"): a reaction, a flash or a streaming update renders exactly one row; hovering renders the rows entering and leaving hover; toggling the theme or direction renders none.
 - The flash plays once per highlight, restarts on a second jump to the same row, and under reduced motion shows a tint that disappears without fading.
 - Keyboard: Tab into a message's link shows its quick actions; Tab reaches them; the context menu key and Shift+F10 open the menu with the first item highlighted; Escape returns focus.
+- Sender: a click on the name (a button) or the avatar opens their profile; a click on a mention opens your chat with them.
 - Secondary click on a link shows the browser's menu; elsewhere on a message, ours.
 - Text selection across several rows selects message text only (names, times, reactions and the capsule are not selectable).
 - Forced colors (Windows high contrast) and `prefers-contrast: more`: bubbles get outlines, the outgoing bubble darkens, the time gets stronger.

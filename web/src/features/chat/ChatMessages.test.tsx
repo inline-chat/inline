@@ -62,6 +62,7 @@ const renderItem = (extra: { content?: ChatContent } = {}) =>
     isDM: true,
     parseAppLink: () => undefined,
     openDestination: () => {},
+    openPerson: () => {},
   })
 
 describe("createRenderItem", () => {
@@ -110,6 +111,7 @@ describe("createRenderItem", () => {
         isDM: true,
         parseAppLink: () => undefined,
         openDestination: () => {},
+        openPerson: () => {},
       })
       const date = Date.parse("2026-12-03T12:00:00Z") / 1000
       mounted = mount(() => render(() => ({ kind: "day", key: "d:2026-12-03", dayKey: "2026-12-03", date })))

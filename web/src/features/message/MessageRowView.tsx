@@ -45,7 +45,7 @@ export type MessageRowHandlers = MessageTextHandlers & {
   readonly onReplyClick?: (rowId: MessageRowId, messageId: MessageID) => void
   /** A reaction chip was activated. `reaction.mine` says whether this removes or adds. */
   readonly onReactionClick?: (rowId: MessageRowId, reaction: ReactionSummary) => void
-  /** The sender's name was clicked. */
+  /** The sender's name or avatar was clicked. */
   readonly onSenderClick?: (userId: UserID) => void
 }
 
@@ -229,7 +229,12 @@ export function MessageRowView(props: MessageRowViewProps) {
           <Show when={layout().showAvatar ? props.sender : undefined}>
             {(sender) => (
               // The timeline keeps it in sight while the rest of its group is (`timeline/sticky.ts`).
-              <div {...{ [PIN_ATTRIBUTE]: "" }} {...stylex.attrs(styles.avatarPin)}>
+              // Its click is the name's, which the keyboard and a screen reader reach.
+              <div
+                {...{ [PIN_ATTRIBUTE]: "" }}
+                onClick={() => props.context.handlers.onSenderClick?.(sender().userId)}
+                {...sx(styles.avatarPin, !!props.context.handlers.onSenderClick && styles.clickable)}
+              >
                 <Avatar name={sender().fullName} seed={sender().seed} src={sender().photoUrl} transparent={sender().photoTransparent} size="regular" />
               </div>
             )}
@@ -341,13 +346,15 @@ export function MessageRowSignalView(
 
 function SenderName(props: { sender: SenderPresentation; onClick: ((userId: UserID) => void) | undefined }) {
   return (
-    <span
-      {...sx(styles.name, dynamic.nameColor(props.sender.color), !!props.onClick && styles.nameClickable)}
+    <button
+      type="button"
+      disabled={!props.onClick}
       onClick={() => props.onClick?.(props.sender.userId)}
+      {...sx(styles.name, dynamic.nameColor(props.sender.color))}
     >
       {/* The name keeps its own glyph order; its place follows the interface. */}
       <bdi>{props.sender.name}</bdi>
-    </span>
+    </button>
   )
 }
 
@@ -558,17 +565,26 @@ const styles = stylex.create({
     display: "block",
     maxInlineSize: "100%",
     blockSize: "16px",
+    paddingBlock: 0,
     paddingInlineStart: "5px",
+    paddingInlineEnd: 0,
     boxSizing: "border-box",
+    borderStyle: "none",
+    borderRadius: "3px",
+    backgroundColor: "transparent",
+    fontFamily: "inherit",
     fontSize: font.sizeCallout,
     fontWeight: font.weightSemibold,
     lineHeight: "16px",
+    textAlign: "start",
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",
     userSelect: "none",
+    cursor: { default: "pointer", ":disabled": "default" },
+    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
   },
-  nameClickable: { cursor: "pointer" },
+  clickable: { cursor: "pointer" },
   bubble: {
     position: "relative",
     // Holds the tail's negative z-index: above the bubble's background, under its content.

@@ -71,6 +71,7 @@ const setup = (extra: Partial<ChatContentOptions> = {}, sources?: PaneMediaSourc
     userId: "1" as UserID,
     currentChatId: () => "5" as ChatID,
     open: (destination) => void calls.push(`open:${JSON.stringify(destination)}`),
+    openPerson: (userId) => void calls.push(`person:${userId}`),
     threadsInSidePane: () => false,
     parseAppLink: () => undefined,
     openExternal: (url) => void calls.push(`external:${url}`),
@@ -208,6 +209,15 @@ describe("downloads", () => {
     // A row still sending has no file on the server yet: nothing is asked.
     h.onDownload?.({ rowId: "5:r9" as MessageRowId, media: doc("b.pdf") })
     expect(subscribed.filter((entry) => entry !== "unsubscribe")).toHaveLength(2)
+  })
+})
+
+describe("people in rich text", () => {
+  it("a mention opens the viewer's chat with the person, as in plain text", () => {
+    const s = setup()
+    let prevented = 0
+    handlers(s).onMention?.({ kind: "user", userId: "7" as UserID }, { preventDefault: () => prevented++ } as never)
+    expect([s.calls, prevented]).toEqual([["person:7"], 1])
   })
 })
 
