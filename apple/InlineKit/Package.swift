@@ -384,10 +384,23 @@ let package = Package(
       swiftSettings: swiftSettings
     ),
 
+    .target(
+      name: "RealtimeTestSupport",
+      dependencies: [
+        "RealtimeV2",
+        "InlineProtocol",
+        .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
+      ],
+      path: "Tests/RealtimeTestSupport",
+      swiftSettings: swiftSettings
+    ),
+
     .testTarget(
       name: "RealtimeV2Tests",
       dependencies: [
         "RealtimeV2",
+        "RealtimeCore",
+        "RealtimeTestSupport",
         "InlineProtocol",
         .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
       ],

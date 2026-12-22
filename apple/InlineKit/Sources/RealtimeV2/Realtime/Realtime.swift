@@ -166,6 +166,8 @@ public actor RealtimeV2 {
     if let expected {
       guard (try? auth.validateAccountMutation(expected)) != nil else { return nil }
     }
+    // The first send may be faster than the start.
+    await start()
     guard let account = servedAccount else { return nil }
     if session?.owner.accountID != account { await serveAccount() }
     guard let session, session.owner.accountID == servedAccount,
@@ -241,6 +243,8 @@ public actor RealtimeV2 {
   private func endSession(_ ending: AccountSession.Ending) async {
     guard let session else { return }
     self.session = nil
+    // Its media stopped with it, whether or not anyone says so.
+    needs.remove(.media)
     show(.connecting)
     await session.end(ending)
   }

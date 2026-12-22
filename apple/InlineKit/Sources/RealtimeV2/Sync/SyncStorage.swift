@@ -9,7 +9,7 @@ public struct SyncState: Sendable {
   }
 }
 
-public struct BucketState: Sendable {
+public struct BucketState: Equatable, Sendable {
   public let date: Int64
   public let seq: Int64
 

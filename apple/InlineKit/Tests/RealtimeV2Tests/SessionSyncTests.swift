@@ -1,0 +1,124 @@
+import Foundation
+import InlineProtocol
+import RealtimeTestSupport
+@testable import RealtimeV2
+import Testing
+
+@Suite("Sync in a session")
+struct SessionSyncTests {
+  private let chat = BucketKey.chat(10)
+
+  private func write(_ server: TestServer, _ count: Int, push: Bool = false) async {
+    let from = await server.updates[chat]?.count ?? 0
+    for id in from + 1 ... from + count {
+      await server.write(chat, .message(Int64(id), in: 10), push: push)
+    }
+  }
+
+  @Test("catches up from where the store is")
+  func catchesUp() async throws {
+    let test = TestRealtime(store: .synced([chat: .at(2)]))
+    await write(test.server, 5)
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.store.cursors[chat]?.seq == 5 })
+      #expect(await test.store.appliedMessages() == [3, 4, 5])
+      #expect(await eventually { await test.store.state.lastSyncDate > 1_799_999_000 })
+    }
+  }
+
+  @Test("applies what is pushed, and asks for what was missed")
+  func fillsGap() async throws {
+    let test = TestRealtime(.v3, store: .synced([chat: .at(1)]))
+    await write(test.server, 1)
+    try await TestRealtime.run(test) { test in
+      await write(test.server, 1, push: true)
+      #expect(await eventually { await test.store.appliedMessages() == [2] })
+      await write(test.server, 2)
+      await write(test.server, 1, push: true)
+      #expect(await eventually { await test.store.cursors[chat]?.seq == 5 })
+      #expect(await test.store.appliedMessages() == [2, 3, 4, 5])
+    }
+  }
+
+  @Test("a write that fails moves nothing, and is tried again")
+  func failedWrite() async throws {
+    let test = TestRealtime(store: .synced([chat: .at(0)]))
+    await test.store.fail(with: .rejected(category: "sync_apply:reducer_failed:database_busy"))
+    await write(test.server, 3)
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.store.cursors[chat]?.seq == 3 })
+      #expect(await test.store.appliedMessages() == [1, 2, 3])
+      #expect(await test.store.repairs.isEmpty)
+    }
+  }
+
+  @Test("too far behind, a chat is rebuilt from a snapshot")
+  func rebuildsChat() async throws {
+    let test = TestRealtime(store: .synced([chat: .at(1)])) { call in
+      guard case let .getChat(input) = call.input else { return nil }
+      return .result(.getChat(.with {
+        $0.chat = .with { $0.id = input.peerID.chat.chatID; $0.peerID.chat.chatID = 10; $0.seq = 9 }
+        $0.dialog = .with { $0.peer.chat.chatID = 10; $0.chatID = 10 }
+      }))
+    }
+    await test.server.setReplayLimit(3)
+    await write(test.server, 9)
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.store.repairs == ["chat"] })
+      #expect(await eventually { await test.store.cursors[chat]?.seq == 9 })
+    }
+  }
+
+  @Test("an account that never synced starts from a snapshot of itself")
+  func bootstraps() async throws {
+    let test = TestRealtime(.v3, store: TestStore()) { call in
+      switch call.method {
+      case .getChats: .result(.getChats(.init()))
+      case .getMe: .result(.getMe(.with { $0.user.id = 1 }))
+      case .getUserSettings: .result(.getUserSettings(.init()))
+      default: nil
+      }
+    }
+    await test.server.write(.user, .updateUserSettings(.init()), push: false)
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.store.repairs == ["user"] })
+      #expect(await eventually { await test.store.cursors[.user]?.seq == 1 })
+      #expect(await eventually { await test.store.state.lastSyncDate > 0 })
+      #expect(await test.server.count(of: .getChats) == 1)
+    }
+  }
+
+  @Test("updates that come with a result are stored when the wait for them ends")
+  func applyAndWait() async throws {
+    try await TestRealtime.run(TestRealtime(store: .synced([chat: .at(0)]))) { test in
+      let update = await test.server.write(chat, .message(1, in: 10), push: false)
+      await test.realtime.applyUpdatesAndWait([update])
+      #expect(await test.store.appliedMessages() == [1])
+      #expect(await test.store.cursors[chat]?.seq == 1)
+    }
+  }
+
+  @Test("signing out forgets where sync was")
+  func signOutForgets() async throws {
+    try await TestRealtime.run(TestRealtime(store: .synced([chat: .at(4)]))) { test in
+      await test.realtime.loggedOut()
+      #expect(await test.store.cursors.isEmpty)
+      #expect(await test.realtime.session == nil)
+      #expect(await eventually { await !test.server.isConnected })
+    }
+  }
+
+  @Test("a slow store holds back neither a pong nor a call")
+  func slowStore() async throws {
+    let gate = Gate()
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)]))
+    await test.store.hold(at: gate)
+    try await TestRealtime.run(test) { test in
+      await write(test.server, 1, push: true)
+      #expect(await eventually { await gate.arrivals == 1 })
+      _ = try await test.realtime.callRpcDirect(method: .getMe, input: .getMe(.init()), timeout: .seconds(1))
+      await gate.open()
+      #expect(await eventually { await test.store.cursors[chat]?.seq == 1 })
+    }
+  }
+}
