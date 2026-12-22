@@ -255,8 +255,18 @@ impl<R, A> Calls<R, A> {
         };
         call.refusals += 1;
         if call.class == Class::Outbox || call.refusals > self.config.max_refusals {
+            // An earlier try may have run.
+            let unclear =
+                call.class != Class::Outbox && call.transmitted && call.replay != Replay::Read;
             self.remove(id);
-            self.finished.push_back((id, Outcome::Refused));
+            self.finished.push_back((
+                id,
+                if unclear {
+                    Outcome::Unknown
+                } else {
+                    Outcome::Refused
+                },
+            ));
             return;
         }
         let doubled = self

@@ -579,6 +579,49 @@ fn a_refused_call_is_sent_again_later() {
 }
 
 #[test]
+fn a_change_that_may_have_run_is_not_called_refused() {
+    let mut s = Script::online(25);
+    s.take();
+    let mut call = |replay| {
+        CallId(s.step(Step::Call(
+            get_me(),
+            CallOptions {
+                replay,
+                ..read(None)
+            },
+        )))
+    };
+    let (change, page) = (call(Replay::IfLost), call(Replay::Read));
+    assert_eq!(s.sends(), [change, page]);
+    s.input(Input::Closed(Attempt(1), Close::Error));
+    for call in [change, page] {
+        s.input(Input::Released {
+            call,
+            transmitted: true,
+        });
+    }
+    s.wait(3_000);
+    s.connect(2, false);
+    s.quiet();
+    for _ in 0..5 {
+        for call in s.sends() {
+            s.input(Input::Refused(call));
+        }
+        s.input(Input::Heard(Attempt(2)));
+        s.wait(9_000);
+        s.input(Input::Heard(Attempt(2)));
+    }
+    let ended = |call: CallId, end: fn(&Outcome<_>) -> bool| {
+        let is_it =
+            |o: &Output| matches!(o, Output::Finished(id, outcome) if *id == call && end(outcome));
+        s.out.iter().any(is_it)
+    };
+    assert!(ended(change, |end| matches!(end, Outcome::Unknown)));
+    assert!(ended(page, |end| matches!(end, Outcome::Refused)));
+    s.finish("lost-then-refused");
+}
+
+#[test]
 fn a_call_the_server_never_answers_does_not_hang() {
     let mut s = Script::online(12);
     s.take();
