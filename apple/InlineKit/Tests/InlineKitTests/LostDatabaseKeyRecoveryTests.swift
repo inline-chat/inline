@@ -30,7 +30,8 @@ struct LostDatabaseKeyRecoveryTests {
       isLoginProvenAbsent: true,
       isAccountTransitionPending: false,
       isAppActive: true,
-      isProtectedDataAvailable: true
+      isProtectedDataAvailable: true,
+      isSameDeviceModel: false
     )
     change(&evidence)
     return evidence
@@ -52,6 +53,8 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(
       Recovery.blocker(Self.evidence { $0.isProtectedDataAvailable = false }) == .protectedDataUnavailable
     )
+    #expect(Recovery.blocker(Self.evidence { $0.isSameDeviceModel = true }) == .sameDeviceModel)
+    #expect(Recovery.blocker(Self.evidence { $0.isSameDeviceModel = true })?.isTransient == false)
   }
 
   @Test("leaves the file alone for any failure other than a missing key and a rejected passphrase")

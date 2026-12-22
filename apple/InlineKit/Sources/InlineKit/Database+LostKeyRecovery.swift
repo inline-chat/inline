@@ -27,6 +27,9 @@ enum LostDatabaseKeyRecovery {
     var isAccountTransitionPending: Bool
     var isAppActive: Bool
     var isProtectedDataAvailable: Bool
+    /// The last database opened here was on this same model of iPhone. A restore onto a new phone changes the
+    /// model, so on the same one an empty keychain more likely means this build reads it wrong.
+    var isSameDeviceModel: Bool
   }
 
   enum Blocker: String, Equatable {
@@ -36,12 +39,13 @@ enum LostDatabaseKeyRecovery {
     case accountTransition = "account_transition"
     case appInactive = "app_inactive"
     case protectedDataUnavailable = "protected_data_unavailable"
+    case sameDeviceModel = "same_device_model"
 
     /// Passes by itself within the same launch, so it is not worth reporting.
     var isTransient: Bool {
       switch self {
         case .accountTransition, .appInactive, .protectedDataUnavailable: true
-        case .differentFailure, .keyNotProvenAbsent, .loginNotProvenAbsent: false
+        case .differentFailure, .keyNotProvenAbsent, .loginNotProvenAbsent, .sameDeviceModel: false
       }
     }
   }
@@ -71,6 +75,8 @@ enum LostDatabaseKeyRecovery {
     guard !evidence.isAccountTransitionPending else { return .accountTransition }
     guard evidence.isAppActive else { return .appInactive }
     guard evidence.isProtectedDataAvailable else { return .protectedDataUnavailable }
+    // Last, so it is reported only when everything else says the key is gone.
+    guard !evidence.isSameDeviceModel else { return .sameDeviceModel }
     return nil
   }
 
@@ -196,7 +202,9 @@ extension LostDatabaseKeyRecovery {
       isLoginProvenAbsent: Auth.isStoredLoginProvenAbsent(),
       isAccountTransitionPending: Auth.shared.getHasPendingAccountTransition(),
       isAppActive: app.isActive,
-      isProtectedDataAvailable: app.isProtectedDataAvailable
+      isProtectedDataAvailable: app.isProtectedDataAvailable,
+      // Nothing saved yet means a backup from before the model was saved, so it counts as another phone.
+      isSameDeviceModel: DatabaseDeviceModel.saved().map { $0 == DatabaseDeviceModel.current() } ?? false
     ))
     if let blocker {
       log.info("Lost database key recovery waits: \(blocker.rawValue)")
