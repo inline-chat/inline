@@ -47,6 +47,28 @@ struct InlineNotificationAvatarTests {
     await expectStopped(url)
   }
 
+  @Test func usesTheExportedPhotoOnlyWhenItIsTheOneNamed() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("avatars-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    // The app writes "INPab_cd-..." with "-" for "_".
+    for name in ["user-7-v2-INPab-cdefghijklmnopqrstu.jpg", "user-7-fallback-Sam.png", "user-70-v2-INPzzzzzzzzzzzzzzzzzzzzz.jpg"] {
+      try Data([1]).write(to: directory.appendingPathComponent(name))
+    }
+    func exported(_ user: String, _ url: String) throws -> InlineNotificationAvatar.Exported? {
+      try InlineNotificationAvatar.exported(userID: user, photoURL: #require(URL(string: url)), in: directory)
+    }
+
+    let direct = try exported("7", "https://cdn.invalid/files/INPab_cdefghijklmnopqrstu/x.jpg?X-Amz-Signature=1")
+    #expect(direct?.isCurrent == true)
+    #expect(direct?.url.lastPathComponent == "user-7-v2-INPab-cdefghijklmnopqrstu.jpg")
+    #expect(try exported("7", "https://api.invalid/file?id=INPab_cdefghijklmnopqrstu&exp=1&sig=2")?.isCurrent == true)
+    // Changed since the export: only good enough when the download fails.
+    #expect(try exported("7", "https://cdn.invalid/files/INPnewnewnewnewnewnewnew/x.jpg")?.isCurrent == false)
+    // Drawn initials and other people's photos never stand in.
+    #expect(try exported("8", "https://cdn.invalid/files/INPab_cdefghijklmnopqrstu/x.jpg") == nil)
+  }
+
   private func expectStopped(_ url: URL) async {
     for _ in 0..<100 {
       if AvatarProtocol.events.contains("stopped", url: url) { break }
