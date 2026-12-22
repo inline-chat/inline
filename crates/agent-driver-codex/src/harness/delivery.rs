@@ -42,19 +42,41 @@ fn insert_permissions(params: &mut Map<String, Value>, mode: &str) {
     }
 }
 
+/// Stops a thread's running turn.
+pub(crate) fn interrupt(thread: &str, turn: &TurnId) -> Request {
+    Request {
+        method: "turn/interrupt",
+        params: json!({"threadId": thread, "turnId": turn.as_str()}),
+    }
+}
+
+/// The settings Codex would use in a folder, the project's included.
+pub(crate) fn config_request(folder: &std::path::Path) -> Request {
+    Request {
+        method: "config/read",
+        params: json!({"includeLayers": false, "cwd": folder}),
+    }
+}
+
 /// The request that starts, resumes or forks a thread. `dynamic_tools` are
 /// Inline's tools, offered to a new thread.
-/// Codex's per-thread config key for how long an unsubscribed, idle thread
-/// stays loaded.
-const THREAD_UNLOAD_DELAY_SECS: &str = "thread_unload_delay_secs";
-
 pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Request {
-    let mut config = crate::driver::inline_thread_config();
-    // Inline keeps the thread warm itself while idle (`IdleRelease::codex`),
-    // so the app-server unloads it as soon as Inline unsubscribes. A release
-    // then frees Codex's writer lock in seconds instead of after Codex's own
-    // unload delay. Codex resolves this per thread when it loads.
-    config.insert(THREAD_UNLOAD_DELAY_SECS.to_owned(), json!(0));
+    let mut config = Map::from_iter([
+        // Lets Codex ask the person questions outside plan mode.
+        (
+            "features.default_mode_request_user_input".to_owned(),
+            json!(true),
+        ),
+        // The feature above is marked under development; its warning would
+        // otherwise open every session.
+        ("suppress_unstable_features_warning".to_owned(), json!(true)),
+        // Inline keeps the thread warm itself while idle
+        // (`IdleRelease::codex`), so the app-server unloads it as soon as
+        // Inline unsubscribes. A release then frees Codex's writer lock in
+        // seconds instead of after Codex's own unload delay. Codex resolves
+        // this per thread when it loads.
+        ("thread_unload_delay_secs".to_owned(), json!(0)),
+    ]);
     // `thread/start` and `thread/resume` take no effort of their own.
     if let Some(effort) = &spec.settings.effort {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));
@@ -308,10 +330,7 @@ pub(crate) fn op_request(
         Op::Interrupt { .. } => {
             let turn =
                 active_turn.ok_or_else(|| OpError::Rejected("no turn is running".to_owned()))?;
-            Request {
-                method: "turn/interrupt",
-                params: json!({"threadId": thread, "turnId": turn.as_str()}),
-            }
+            interrupt(thread, turn)
         }
         Op::Queue { action } => match action {
             QueueOp::Start => thread_only("thread/queue/start"),
@@ -446,10 +465,7 @@ pub(crate) fn op_request(
                 let turn = turns
                     .child
                     .ok_or_else(|| OpError::Rejected("the sub-agent is not running".to_owned()))?;
-                Request {
-                    method: "turn/interrupt",
-                    params: json!({"threadId": child.id.as_str(), "turnId": turn.as_str()}),
-                }
+                interrupt(child.id.as_str(), turn)
             }
             ChildKind::Unknown => {
                 return Err(OpError::Unavailable(
@@ -943,6 +959,7 @@ mod tests {
         let session = ProviderSessionId::new("thread-1").expect("id");
         let turn = TurnId::new("turn-1").expect("id");
         let mut requests = vec![
+            config_request(std::path::Path::new("/tmp/project")),
             open_request(&spec(OpenMode::Start), Some(json!([]))),
             open_request(
                 &spec(OpenMode::Resume {

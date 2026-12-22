@@ -21,7 +21,7 @@ use inline_agent_driver_acp::{
 #[cfg(test)]
 use inline_agent_driver_codex::CodexVersionPolicy;
 use inline_agent_driver_codex::{
-    CodexAppServerTransport, CodexLaunchConfig, CodexRuntimeDiscoveryConfig, discover_codex_turn_runtime,
+    CodexLaunchConfig, CodexRuntimeDiscoveryConfig, discover_codex_turn_runtime,
     discover_codex_turn_runtime_in_paths, is_compatible_codex_version, parse_codex_version,
     should_scrub_codex_environment_name,
 };
@@ -283,7 +283,6 @@ pub(super) async fn prepare_setup_provider(
         .map_err(|error| {
             format!("{error}; install or update Codex/ChatGPT or Inline, sign in there, then retry")
         })?;
-        debug_assert!(runtime.capabilities().existing_turn_driver);
         return probe_configured_provider_async(provider_id, runtime.executable()).await;
     }
     if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
@@ -1146,15 +1145,7 @@ impl ProviderLaunch {
         };
         match installation.provider_id.as_str() {
             "codex" => {
-                // Codex continuity deliberately uses one private provider
-                // epoch as the exclusive session writer. Its ambiguous-send
-                // safety and `/close` handoff both depend on shutdown ending
-                // that epoch. SharedLocal remains dark until simultaneous
-                // observation/control can reconcile all external traffic.
-                let mut config = CodexLaunchConfig {
-                    transport: CodexAppServerTransport::PrivateStdio,
-                    ..CodexLaunchConfig::default()
-                };
+                let mut config = CodexLaunchConfig::default();
                 if installation.executable.as_os_str().is_empty() {
                     config.executable = super::resolve_executable(&config.executable)
                         .map_err(|error| error.to_string())?;
@@ -1636,7 +1627,6 @@ mod tests {
             panic!("expected Codex launch");
         };
         assert_eq!(config.executable, PathBuf::from("/opt/codex"));
-        assert_eq!(config.transport, CodexAppServerTransport::PrivateStdio);
         assert_eq!(config.version_policy, CodexVersionPolicy::Compatible);
         assert_eq!(
             config.process_host.expect("process host").lock_file,

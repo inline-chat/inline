@@ -33,11 +33,7 @@ enum CompactionMode {
     WithinTurn,
 }
 
-async fn serve_response(
-    stream: TcpStream,
-    requests: Requests,
-    mode: CompactionMode,
-) {
+async fn serve_response(stream: TcpStream, requests: Requests, mode: CompactionMode) {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     if reader.read_line(&mut line).await.unwrap() == 0 {
@@ -148,17 +144,18 @@ fn model_texts(request: &Value) -> Vec<(&str, &str)> {
 
 fn has_untrusted_conversation(request: &Value) -> bool {
     // Codex's legacy native context uses an external user fragment. Newer
-    // runtimes use a named agent tool output, with no model-issued call ID.
+    // runtimes use a named agent tool output, with no model-issued call ID, and
+    // drop the dot from the name.
     // Both are source data, separate from developer guidance and visible input.
     model_texts(request).into_iter().any(|(role, text)| {
         role == "user"
-            && text.starts_with("<external_inline_conversation>")
-            && text.ends_with("</external_inline_conversation>")
+            && text.starts_with("<external_inline.conversation>")
+            && text.ends_with("</external_inline.conversation>")
             && text.contains(QUOTED_MARKER)
     }) || request["input"].as_array().unwrap().iter().any(|item| {
         item["type"] == "function_call_output"
             && item["namespace"] == "agent"
-            && item["name"] == "inline_conversation"
+            && item["name"] == "inlineconversation"
             && item.get("call_id").is_none_or(Value::is_null)
             && item["output"]
                 .as_str()
@@ -169,10 +166,10 @@ fn has_untrusted_conversation(request: &Value) -> bool {
 #[test]
 fn quoted_context_requires_a_native_untrusted_representation() {
     let legacy = json!({"input": [{"role":"user", "content":[{"type":"input_text",
-        "text":format!("<external_inline_conversation>{QUOTED_MARKER}</external_inline_conversation>")}]}]});
+        "text":format!("<external_inline.conversation>{QUOTED_MARKER}</external_inline.conversation>")}]}]});
     assert!(has_untrusted_conversation(&legacy));
     let current = json!({"input":[{"type":"function_call_output", "namespace":"agent",
-        "name":"inline_conversation", "output":QUOTED_MARKER}]});
+        "name":"inlineconversation", "output":QUOTED_MARKER}]});
     assert!(has_untrusted_conversation(&current));
     for mut invalid in [legacy.clone(), current.clone()] {
         if invalid["input"][0]["role"] == "user" {

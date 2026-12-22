@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use inline_agent_bridge::harness::{
-    AvailabilityMatrix, Catalog, CatalogFolder, CatalogMode, CatalogScope, ChildRef, CompatTier,
-    DEFAULT_HUB_CAPACITY, Delivery, EffectiveSettings, Event, EventHub, EventStream,
+    AvailabilityMatrix, Catalog, CatalogFolder, CatalogMode, CatalogScope, ChildKind, ChildRef,
+    CompatTier, DEFAULT_HUB_CAPACITY, Delivery, EffectiveSettings, Event, EventHub, EventStream,
     ExecutableInfo, ExecutableSource, HarnessDriver, HarnessFuture, Input, InputDisposition,
     InputReceipt, LiveWork, ModeId, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
     QueueEntryId, QueueOp, QueuedInput, ReleaseOutcome, Released, RunState, RuntimeHealth,
@@ -17,8 +17,9 @@ use inline_agent_bridge::harness::{
     SetupReason, UnavailableMcpServer,
 };
 use inline_agent_bridge::{
-    DriverError, DriverFuture, DriverModelOption, DriverSettingOption, HostToolConfiguration,
-    ProviderId, ProviderSessionId, SessionPageCursor, TurnId,
+    DriverError, DriverFuture, DriverModelOption, DriverSettingOption, HostToolCall,
+    HostToolConfiguration, HostToolResult, ProviderId, ProviderSessionId, SessionPageCursor,
+    TurnId,
 };
 use semver::Version;
 use serde_json::{Value, json};
@@ -105,6 +106,22 @@ impl Connection {
         .unwrap_or_else(|_| Err(PeerError::Timeout(request.method.to_owned())))
     }
 
+    /// The person's own `developer_instructions`, from their Codex settings
+    /// and the folder's. A Codex that can't say still opens the thread.
+    async fn own_instructions(&self, folder: &std::path::Path) -> Option<String> {
+        match self.request(super::delivery::config_request(folder)).await {
+            Ok(config) => text(config.pointer("/config/developer_instructions"))
+                .filter(|own| !own.trim().is_empty()),
+            Err(error) => {
+                log::warn!(
+                    target: "inline_agent_driver_codex::harness",
+                    "phase=own_instructions_unread error={error}"
+                );
+                None
+            }
+        }
+    }
+
     fn remove_session(&self, inner: &SessionInner) {
         let mut sessions = self.sessions.lock().expect("session map poisoned");
         if sessions
@@ -147,7 +164,15 @@ impl CodexHarness {
 
     async fn open_once(&self, spec: &OpenSpec) -> Result<Arc<dyn Session>, OpenError> {
         let connection = self.connection().await?;
-        let Request { method, params } = super::delivery::open_request(spec, self.dynamic_tools());
+        let Request { method, mut params } =
+            super::delivery::open_request(spec, self.dynamic_tools());
+        // Codex takes the thread's instructions instead of the person's own
+        // `developer_instructions`, so both go in one.
+        if let Some(guide) = &spec.instructions
+            && let Some(own) = connection.own_instructions(&spec.folder).await
+        {
+            params["developerInstructions"] = json!(format!("{own}\n\n{guide}"));
+        }
         // A resume can run input persisted in the native queue and ask for
         // approval right away, so the session listens before it loads, and
         // the queue it may run is published first.
@@ -289,16 +314,21 @@ impl CodexHarness {
             return Err(OpenError::NeedsSetup(reason));
         }
 
-        let StdioProcess { peer, control, .. } =
-            spawn_stdio_process(&self.config.launch, vec!["app-server".into()])
-                .await
-                .map_err(|error| OpenError::Driver(DriverError::Unavailable(error.to_string())))?;
+        let StdioProcess {
+            peer,
+            control,
+            errors,
+        } = spawn_stdio_process(&self.config.launch, vec!["app-server".into()])
+            .await
+            .map_err(|error| OpenError::Driver(DriverError::Unavailable(error.to_string())))?;
         let incoming = peer.take_incoming().map_err(driver_error)?;
         let initialize = peer
             .request_with_timeout(
                 "initialize",
-                serde_json::to_value(crate::InitializeParams::inline(&self.config.bridge_version))
-                    .expect("initialize params"),
+                serde_json::to_value(crate::protocol::InitializeParams::inline(
+                    &self.config.bridge_version,
+                ))
+                .expect("initialize params"),
                 REQUEST_TIMEOUT,
             )
             .await;
@@ -306,6 +336,13 @@ impl CodexHarness {
             Ok(value) => value,
             Err(error) => {
                 let _ = control.shutdown().await;
+                // It stopped instead of answering, and usually says why: a
+                // Codex from npm can't start where `node` isn't found.
+                if matches!(error, PeerError::Closed)
+                    && let Some(reason) = errors.last().await
+                {
+                    return Err(OpenError::Driver(DriverError::ProcessExited(reason)));
+                }
                 return Err(driver_error(error));
             }
         };
@@ -1258,7 +1295,7 @@ async fn dispatch(
                     {
                         continue;
                     }
-                    let mapped = {
+                    let (mapped, turn_runs) = {
                         let mut mapper = session.mapper.lock().expect("mapper poisoned");
                         let mapped = mapper.notification(&method, &params);
                         if mapped
@@ -1270,7 +1307,7 @@ async fn dispatch(
                                 .turn_sequence
                                 .store(wire_sequence, Ordering::Release);
                         }
-                        mapped
+                        (mapped, mapper.active_turn().is_some())
                     };
                     let follow = super::suggestion::turn_to_follow(&mapped.events);
                     session.emit_all(mapped.events);
@@ -1285,8 +1322,14 @@ async fn dispatch(
                         });
                     }
                     // Background terminals can outlive the turn that started
-                    // them; list them so live work and release see them.
-                    if method == "turn/completed"
+                    // them; list them so live work and release see them. A
+                    // command that ends between turns was one of them.
+                    let terminals_changed = method == "turn/completed"
+                        || (method == "item/completed"
+                            && !turn_runs
+                            && params.pointer("/item/type").and_then(Value::as_str)
+                                == Some("commandExecution"));
+                    if terminals_changed
                         && params.get("threadId").and_then(Value::as_str)
                             == Some(session.thread.as_str())
                     {
@@ -1328,13 +1371,9 @@ async fn dispatch(
                             tokio::spawn(async move {
                                 let result = match configuration {
                                     Some(configuration) => {
-                                        crate::driver::execute_host_tool_call(
-                                            configuration,
-                                            &params,
-                                        )
-                                        .await
+                                        call_host_tool(configuration, &params).await
                                     }
-                                    None => inline_agent_bridge::HostToolResult::failure(
+                                    None => HostToolResult::failure(
                                         "Inline tools are unavailable for this session.",
                                     ),
                                 };
@@ -1585,7 +1624,7 @@ impl Session for CodexSession {
                 )
             };
             if let Op::StopChild { child: stopped } = &op
-                && stopped.kind == inline_agent_bridge::harness::ChildKind::Subagent
+                && stopped.kind == ChildKind::Subagent
                 && child.is_none()
             {
                 // It finished on its own.
@@ -1605,8 +1644,31 @@ impl Session for CodexSession {
                 model.as_deref(),
                 effort.as_deref(),
                 &op,
-            )?;
-            let response = self.connection.request(request).await.map_err(op_error)?;
+            );
+            let response = match request {
+                Ok(request) => self.connection.request(request).await.map_err(op_error),
+                Err(error) => Err(error),
+            };
+            // After the parent, which can start more until it ends, and even
+            // when it had already ended.
+            if matches!(op, Op::Interrupt { .. }) {
+                self.interrupt_sub_agents().await;
+            }
+            if let Op::StopChild { child } = &op {
+                match child.kind {
+                    ChildKind::Subagent if finished_before_interrupt(&response) => {
+                        return Ok(OpOutcome::Accepted {
+                            native: Value::Null,
+                        });
+                    }
+                    ChildKind::BackgroundTask if response.is_ok() => {
+                        let session = self.inner.clone();
+                        tokio::spawn(async move { session.refresh_terminals().await });
+                    }
+                    _ => {}
+                }
+            }
+            let response = response?;
             // `deleted: false`: the entry ran or was taken before the delete.
             if let Op::Queue {
                 action: QueueOp::Remove { .. },
@@ -1705,6 +1767,32 @@ impl Session for CodexSession {
 }
 
 impl CodexSession {
+    /// Codex runs a sub-agent as a thread of its own, which goes on when only
+    /// its parent is interrupted.
+    async fn interrupt_sub_agents(&self) {
+        let requests: Vec<_> = {
+            let mapper = self.inner.mapper.lock().expect("mapper poisoned");
+            mapper
+                .running_children()
+                .iter()
+                .filter_map(|child| {
+                    let turn = mapper.child_turn(child)?;
+                    Some(super::delivery::interrupt(child.id.as_str(), turn))
+                })
+                .collect()
+        };
+        futures_util::future::join_all(requests.into_iter().map(|request| async move {
+            if let Err(error) = self.connection.request(request).await {
+                // Usually it finished on its own just now.
+                log::info!(
+                    target: "inline_agent_driver_codex::harness",
+                    "phase=sub_agent_not_stopped error={error}"
+                );
+            }
+        }))
+        .await;
+    }
+
     /// A refused delivery. Codex's answer to a steer is newer than the
     /// notifications still being mapped, so the running turn follows it, and
     /// the bridge retries: a new turn when none runs, a steer into the one
@@ -1842,6 +1930,61 @@ fn text(value: Option<&Value>) -> Option<String> {
 
 fn driver_error(error: PeerError) -> OpenError {
     OpenError::Driver(peer_to_driver(error))
+}
+
+/// Runs one of Inline's tools for the agent.
+async fn call_host_tool(configuration: HostToolConfiguration, params: &Value) -> HostToolResult {
+    let Some(call_id) = params.get("callId").and_then(Value::as_str) else {
+        return HostToolResult::failure("Inline tool call is missing callId.");
+    };
+    let Some(session_id) = params.get("threadId").and_then(Value::as_str) else {
+        return HostToolResult::failure("Inline tool call is missing threadId.");
+    };
+    let Some(turn_id) = params.get("turnId").and_then(Value::as_str) else {
+        return HostToolResult::failure("Inline tool call is missing turnId.");
+    };
+    let Some(tool_name) = params.get("tool").and_then(Value::as_str) else {
+        return HostToolResult::failure("Inline tool call is missing tool.");
+    };
+    if !configuration
+        .specs
+        .iter()
+        .any(|tool| tool.name == tool_name)
+    {
+        return HostToolResult::failure("Unknown Inline tool.");
+    }
+    let Ok(session_id) = ProviderSessionId::new(session_id) else {
+        return HostToolResult::failure("Inline tool call has an invalid threadId.");
+    };
+    let Ok(turn_id) = TurnId::new(turn_id) else {
+        return HostToolResult::failure("Inline tool call has an invalid turnId.");
+    };
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let encoded_len = serde_json::to_vec(&arguments).map_or(usize::MAX, |value| value.len());
+    if !arguments.is_object() || encoded_len > 32 * 1024 {
+        return HostToolResult::failure("Inline tool arguments are invalid or too large.");
+    }
+    let result = tokio::time::timeout(
+        Duration::from_secs(20),
+        configuration.handler.call(HostToolCall {
+            call_id: call_id.to_string(),
+            session_id,
+            turn_id,
+            tool_name: tool_name.to_string(),
+            arguments,
+        }),
+    )
+    .await;
+    match result {
+        Ok(mut result) => {
+            result.content = result.content.chars().take(16_000).collect();
+            result
+        }
+        Err(_) => HostToolResult::failure("Inline tool call timed out."),
+    }
 }
 
 /// Codex's refusal for a thread id it does not have.
@@ -1982,6 +2125,11 @@ fn send_error(error: PeerError) -> SendError {
         }
         other => SendError::Driver(peer_to_driver(other)),
     }
+}
+
+/// Codex refused an interrupt because the turn had just ended.
+fn finished_before_interrupt(response: &Result<Value, OpError>) -> bool {
+    matches!(response, Err(OpError::Rejected(message)) if message == "no active turn to interrupt")
 }
 
 fn op_error(error: PeerError) -> OpError {
@@ -2365,6 +2513,31 @@ done
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_codex_that_cannot_start_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let harness = fake_app_server(dir.path(), ":");
+        let executable = harness.config.launch.executable.clone();
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\necho 'env: node: No such file or directory' >&2\nexit 127\n",
+        )
+        .expect("write fake codex");
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+            .expect("make fake codex executable");
+        let Err(error) = harness.open(start_spec(dir.path())).await else {
+            panic!("a Codex that exits must not open a session");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("env: node: No such file or directory"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_stray_stdout_line_mid_turn_is_skipped() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let harness = fake_app_server(
@@ -2381,7 +2554,9 @@ done
     /// A scripted app-server with a schema (so the native queue and modes
     /// are available) and a thread whose effort is `high`. `turn/steer`
     /// refuses: during a review for input "review-steer", otherwise with
-    /// "no active turn to steer". `after` runs once a turn starts.
+    /// "no active turn to steer". `after` runs once a turn starts; it may
+    /// redefine `interrupted`, which answers `turn/interrupt`, and touch
+    /// `$0.terminal`, the one background terminal, which `terminate` removes.
     #[cfg(unix)]
     fn steering_app_server(dir: &std::path::Path, after: &str) -> CodexHarness {
         use std::os::unix::fs::PermissionsExt;
@@ -2391,6 +2566,7 @@ done
             "turn/start",
             "turn/steer",
             "turn/interrupt",
+            "thread/backgroundTerminals/terminate",
             "thread/queue/add",
             "thread/inject_items",
             "thread/settings/update",
@@ -2408,6 +2584,7 @@ if [ "$1" = "app-server" ] && [ "$2" = "generate-json-schema" ]; then
   exit 0
 fi
 [ "$1" = "app-server" ] && [ -z "$2" ] || exit 1
+interrupted() { printf '{"id":%s,"result":{}}\n' "$id"; }
 while IFS= read -r line; do
   case "$line" in *'"id":'*) printf '%s\n' "$line" >> "$0.requests" ;; esac
   id=$(printf '%s\n' "$line" | grep -o '"id":[0-9]*' | head -n 1 | cut -d: -f2)
@@ -2417,10 +2594,20 @@ while IFS= read -r line; do
       printf '{"id":%s,"result":{}}\n' "$id" ;;
     *'"method":"thread/start"'*)
       printf '{"id":%s,"result":{"thread":{"id":"thr-1","turns":[]},"model":"gpt-5","reasoningEffort":"high"}}\n' "$id" ;;
+    *'"method":"config/read"'*)
+      printf '{"id":%s,"result":{"config":{"developer_instructions":"Prefer British spelling."}}}\n' "$id" ;;
     *'"method":"turn/start"'*)
       printf '{"id":%s,"result":{"turn":{"id":"turn-1","status":"inProgress"}}}\n' "$id"
       printf '{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"inProgress"}}}\n'
       AFTER ;;
+    *'"method":"turn/interrupt"'*) interrupted ;;
+    *'"method":"thread/backgroundTerminals/list"'*)
+      terminal=''
+      [ -f "$0.terminal" ] && terminal='{"processId":"7","command":"bun dev"}'
+      printf '{"id":%s,"result":{"data":[%s],"nextCursor":null}}\n' "$id" "$terminal" ;;
+    *'"method":"thread/backgroundTerminals/terminate"'*)
+      rm -f "$0.terminal"
+      printf '{"id":%s,"result":{"terminated":true}}\n' "$id" ;;
     *'"method":"turn/steer"'*'review-steer'*)
       printf '{"id":%s,"error":{"code":-32600,"message":"cannot steer a review turn","data":{"message":"cannot steer a review turn","codexErrorInfo":{"activeTurnNotSteerable":{"turnKind":"review"}},"additionalDetails":null}}}\n' "$id" ;;
     *'"method":"turn/steer"'*)
@@ -2489,6 +2676,180 @@ done
         panic!(
             "`{needle}` never reached the app-server:\n{}",
             std::fs::read_to_string(&path).unwrap_or_default()
+        );
+    }
+
+    /// Waits for the session to have `count` children at work.
+    #[cfg(unix)]
+    async fn children_reach(session: &Arc<dyn Session>, count: usize) {
+        for _ in 0..500 {
+            if session.live_work().children.len() == count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "expected {count} children at work: {:?}",
+            session.live_work().children
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_also_stops_the_sub_agents_that_run() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let harness = steering_app_server(
+            dir.path(),
+            r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"child-1","turn":{"id":"child-turn","status":"inProgress","rootTurnId":"turn-1"}}}'
+      printf '%s\n' '{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"subAgentActivity","id":"call-1","kind":"started","agentThreadId":"child-1","agentPath":"/root/child"}}}'"#,
+        );
+        let session = harness.open(start_spec(dir.path())).await.expect("open");
+        session
+            .send(owner_input("in-1", "hello", Delivery::Turn))
+            .await
+            .expect("send");
+        children_reach(&session, 1).await;
+        session
+            .control(Op::Interrupt {
+                cancel_queued: false,
+            })
+            .await
+            .expect("stop");
+        let log = logged(dir.path(), "child-turn").await;
+        let stopped: Vec<(String, String)> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|request| request["method"] == "turn/interrupt")
+            .map(|request| {
+                let field = |name: &str| request["params"][name].as_str().unwrap().to_owned();
+                (field("threadId"), field("turnId"))
+            })
+            .collect();
+        assert_eq!(
+            stopped,
+            [
+                ("thr-1".to_owned(), "turn-1".to_owned()),
+                ("child-1".to_owned(), "child-turn".to_owned())
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_reaches_a_sub_agent_that_starts_as_the_parent_ends() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let harness = steering_app_server(
+            dir.path(),
+            r#"interrupted() {
+        case "$line" in *child-1*) printf '{"id":%s,"result":{}}\n' "$id"; return ;; esac
+        printf '%s\n' '{"method":"turn/started","params":{"threadId":"child-1","turn":{"id":"child-turn","status":"inProgress","rootTurnId":"turn-1"}}}'
+        sleep 0.2
+        printf '{"id":%s,"error":{"code":-32600,"message":"no active turn to interrupt"}}\n' "$id"
+      }"#,
+        );
+        let session = harness.open(start_spec(dir.path())).await.expect("open");
+        session
+            .send(owner_input("in-1", "hello", Delivery::Turn))
+            .await
+            .expect("send");
+        let stopped = session
+            .control(Op::Interrupt {
+                cancel_queued: false,
+            })
+            .await;
+        assert!(matches!(stopped, Err(OpError::Rejected(_))), "{stopped:?}");
+        logged(dir.path(), "child-turn").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sub_agent_that_just_finished_counts_as_stopped() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let harness = steering_app_server(
+            dir.path(),
+            r#"interrupted() {
+        case "$line" in
+          *child-1*) refusal='no active turn to interrupt' ;;
+          *) refusal='expected active turn id t2 but found t3' ;;
+        esac
+        printf '{"id":%s,"error":{"code":-32600,"message":"%s"}}\n' "$id" "$refusal"
+      }
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"child-1","turn":{"id":"t1","rootTurnId":"turn-1"}}}'
+      printf '%s\n' '{"method":"turn/started","params":{"threadId":"child-2","turn":{"id":"t2","rootTurnId":"turn-1"}}}'"#,
+        );
+        let session = harness.open(start_spec(dir.path())).await.expect("open");
+        session
+            .send(owner_input("in-1", "hello", Delivery::Turn))
+            .await
+            .expect("send");
+        children_reach(&session, 2).await;
+        let mut children = session.live_work().children.into_iter();
+        let mut stop = || Op::StopChild {
+            child: children.next().expect("a sub-agent"),
+        };
+        let finished = session.control(stop()).await;
+        assert!(
+            matches!(finished, Ok(OpOutcome::Accepted { .. })),
+            "{finished:?}"
+        );
+        // This one works on its next turn.
+        let working = session.control(stop()).await;
+        assert!(matches!(working, Err(OpError::Rejected(_))), "{working:?}");
+    }
+
+    /// Otherwise the thread is never let go while nothing runs in it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_terminal_that_ended_is_no_longer_live_work() {
+        let ended = r#"printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"completed"}}}'"#;
+        let exits = r#"(while [ -f "$0.terminal" ]; do sleep 0.05; done
+        printf '%s\n' '{"method":"item/completed","params":{"threadId":"thr-1","turnId":"turn-1","item":{"type":"commandExecution","id":"call-1","status":"completed"}}}') &"#;
+        for (stopped, after) in [
+            (true, format!("touch \"$0.terminal\"\n{ended}")),
+            (false, format!("touch \"$0.terminal\"\n{ended}\n{exits}")),
+        ] {
+            let dir = tempfile::tempdir().expect("temporary directory");
+            let harness = steering_app_server(dir.path(), &after);
+            let session = harness.open(start_spec(dir.path())).await.expect("open");
+            session
+                .send(owner_input("in-1", "hello", Delivery::Turn))
+                .await
+                .expect("send");
+            children_reach(&session, 1).await;
+            if stopped {
+                let child = session.live_work().children.remove(0);
+                session
+                    .control(Op::StopChild { child })
+                    .await
+                    .expect("stop the terminal");
+            } else {
+                std::fs::remove_file(dir.path().join("codex.terminal")).expect("terminal exits");
+            }
+            children_reach(&session, 0).await;
+        }
+    }
+
+    /// Codex takes a thread's `developerInstructions` instead of the ones in
+    /// the person's settings, so Inline's guide must carry both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_guide_keeps_the_persons_own_instructions() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let harness = steering_app_server(dir.path(), "");
+        let spec = OpenSpec {
+            instructions: Some("You are in an Inline chat.".to_owned()),
+            ..start_spec(dir.path())
+        };
+        let _session = harness.open(spec).await.expect("open");
+        let log = logged(dir.path(), "thread/start").await;
+        let start: Value = log
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .find(|request: &Value| request["method"] == "thread/start")
+            .expect("thread/start");
+        assert_eq!(
+            start["params"]["developerInstructions"],
+            "Prefer British spelling.\n\nYou are in an Inline chat."
         );
     }
 

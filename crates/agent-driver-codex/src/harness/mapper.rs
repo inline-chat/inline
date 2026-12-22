@@ -337,9 +337,29 @@ impl CodexMapper {
         }
     }
 
+    /// Makes a sub-agent's thread this session's.
+    fn add_sub_agent(&mut self, thread: String) {
+        if let Ok(id) = inline_agent_bridge::harness::ChildId::new(thread.clone()) {
+            self.children.entry(thread).or_insert(ChildRef {
+                id,
+                kind: ChildKind::Subagent,
+            });
+        }
+    }
+
     /// Maps one notification.
     pub(crate) fn notification(&mut self, method: &str, params: &Value) -> Mapped {
         let mut mapped = Mapped::default();
+        // A sub-agent's first turn can start before the spawn item that names
+        // its thread arrives; the turn names the one its work came from.
+        if method == "turn/started"
+            && let Some(active) = &self.active_turn
+            && params.pointer("/turn/rootTurnId").and_then(Value::as_str) == Some(active.as_str())
+            && let Some(thread) = string(params.get("threadId"))
+            && thread != self.thread
+        {
+            self.add_sub_agent(thread);
+        }
         if !self.owns_thread(params.get("threadId").and_then(Value::as_str)) {
             return mapped;
         }
@@ -533,16 +553,8 @@ impl CodexMapper {
                     string(params.pointer("/thread/parentThreadId")),
                 ) && thread != self.thread
                     && self.owns_thread(Some(&parent_thread))
-                    && !self.children.contains_key(&thread)
-                    && let Ok(id) = inline_agent_bridge::harness::ChildId::new(thread.clone())
                 {
-                    self.children.insert(
-                        thread,
-                        ChildRef {
-                            id,
-                            kind: ChildKind::Subagent,
-                        },
-                    );
+                    self.add_sub_agent(thread);
                 }
                 events.push(notice(NoticeLevel::Info, method, params));
             }
@@ -690,6 +702,14 @@ impl CodexMapper {
                 }
                 events.push(event);
             }
+            // Codex ends the turn right after, and that says the limit is
+            // reached and when it resets.
+            "error"
+                if parent.is_none()
+                    && params
+                        .pointer("/error/codexErrorInfo")
+                        .and_then(Value::as_str)
+                        == Some("usageLimitExceeded") => {}
             "error" => {
                 let mut event = notice(NoticeLevel::Error, method, params);
                 if let Event::Notice(notice) = &mut event {
@@ -699,10 +719,12 @@ impl CodexMapper {
             }
             // In Auto, Codex's reviewer ends a turn after repeated denials.
             // Each denial shows on its own row; this is the only word on why
-            // the turn stopped, and Codex gives it no code of its own.
+            // the turn stopped, and Codex gives it no code of its own. A
+            // sub-agent's turn is not the chat's.
             "guardianWarning"
-                if string(params.get("message"))
-                    .is_some_and(|message| message.contains("interrupting the turn")) =>
+                if parent.is_none()
+                    && string(params.get("message"))
+                        .is_some_and(|message| message.contains("interrupting the turn")) =>
             {
                 let mut event = notice(NoticeLevel::Warning, TURN_STOPPED_NOTICE, params);
                 if let Event::Notice(notice) = &mut event {
@@ -3060,6 +3082,26 @@ mod tests {
                 }
             }
         )));
+        // Codex reports the error first; the limit is told once.
+        let error = |thread: &str| {
+            json!({"threadId": thread, "turnId": "turn-1", "willRetry": false,
+                "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}})
+        };
+        assert!(
+            mapper
+                .notification("error", &error("thread-1"))
+                .events
+                .is_empty()
+        );
+        // A sub-agent's turn tells the chat nothing, so its error still does.
+        mapper.notification(
+            "thread/started",
+            &json!({"thread": {"id": "child-1", "parentThreadId": "thread-1"}}),
+        );
+        assert!(matches!(
+            mapper.notification("error", &error("child-1")).events.as_slice(),
+            [Event::Notice(notice)] if notice.level == NoticeLevel::Error
+        ));
         // Any other failure is just a failure, a busy moment included.
         for info in ["internalServerError", "rateLimitExceeded"] {
             let mapped = mapper.notification(
@@ -3123,9 +3165,49 @@ mod tests {
     }
 
     #[test]
+    fn a_sub_agent_that_starts_before_its_spawn_item_is_running() {
+        let mut mapper = CodexMapper::new("thread-1");
+        let started = |thread: &str, turn: &str, root: &str| json!({"threadId": thread, "turn": {"id": turn, "rootTurnId": root}});
+        mapper.notification("turn/started", &started("thread-1", "turn-1", "turn-1"));
+        // Another chat's sub-agent on the same app-server is not this one's.
+        assert_eq!(
+            mapper.notification("turn/started", &started("stranger", "t9", "turn-9")),
+            Mapped::default()
+        );
+        mapper.notification("turn/started", &started("child-1", "t1", "turn-1"));
+        mapper.notification(
+            "item/completed",
+            &json!({"threadId": "thread-1", "turnId": "turn-1", "item": {
+                "type": "subAgentActivity", "id": "call-1", "kind": "started",
+                "agentThreadId": "child-1", "agentPath": "/root/child"}}),
+        );
+        let running = mapper.running_children();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].id.as_str(), "child-1");
+        assert_eq!(
+            mapper.child_turn(&running[0]).map(TurnId::as_str),
+            Some("t1")
+        );
+        assert_eq!(mapper.active_turn().map(TurnId::as_str), Some("turn-1"));
+    }
+
+    #[test]
     fn a_turn_the_reviewer_ends_says_why() {
         let mut mapper = CodexMapper::new("thread-1");
         let warning = |message: &str| json!({"threadId": "thread-1", "message": message});
+        // The reviewer ended a sub-agent's turn; the chat's goes on.
+        mapper.notification(
+            "thread/started",
+            &json!({"thread": {"id": "child-1", "parentThreadId": "thread-1"}}),
+        );
+        let mapped = mapper.notification(
+            "guardianWarning",
+            &json!({"threadId": "child-1", "message": "Automatic approval review rejected 3 requests; interrupting the turn."}),
+        );
+        assert!(matches!(
+            mapped.events.as_slice(),
+            [Event::Notice(notice)] if notice.code != TURN_STOPPED_NOTICE
+        ));
         let mapped = mapper.notification(
             "guardianWarning",
             &warning("Automatic approval review rejected 3 requests; interrupting the turn."),

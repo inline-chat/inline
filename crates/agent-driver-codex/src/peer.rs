@@ -243,12 +243,14 @@ where
         self.closed.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
     pub(crate) fn abort(&self) {
         close_peer(&self.closed, &self.pending, &self.close_tx, || {
             PeerError::Closed
         });
     }
 
+    #[cfg(test)]
     pub async fn request(&self, method: &str, params: Value) -> PeerResult<Value> {
         self.request_with_timeout(method, params, DEFAULT_REQUEST_TIMEOUT)
             .await
@@ -517,19 +519,21 @@ async fn read_loop<R>(
         let frame = match frame {
             Frame::Whole(frame) => frame,
             // One chat's long history must not end every chat on this
-            // connection: only the request that asked for it fails.
+            // connection: only the request that asked for it fails, if it
+            // still waits.
             Frame::TooLarge { start, bytes } => {
-                if let Some(waiting) = response_id(&start).and_then(|id| {
-                    pending
-                        .lock()
-                        .expect("Codex pending map poisoned")
-                        .remove(&id)
-                }) {
+                if let Some(id) = response_id(&start) {
                     log::warn!(
                         target: "inline_agent_driver_codex::rpc",
                         "phase=provider_frame_skipped reason=too_large bytes={bytes}"
                     );
-                    let _ = waiting.send(Err(PeerError::ReplyTooLarge(bytes).into()));
+                    let waiting = pending
+                        .lock()
+                        .expect("Codex pending map poisoned")
+                        .remove(&id);
+                    if let Some(waiting) = waiting {
+                        let _ = waiting.send(Err(PeerError::ReplyTooLarge(bytes).into()));
+                    }
                     continue;
                 }
                 close_peer(&closed, &pending, &close_tx, || {
@@ -982,6 +986,18 @@ mod tests {
         assert_eq!(response_id(b"{\"id\":7,\"result\":\"\xe2\x82"), Some(7));
     }
 
+    async fn write_oversized_reply(writer: &mut (impl AsyncWrite + Unpin), id: u64) {
+        writer
+            .write_all(format!(r#"{{"id":{id},"result":""#).as_bytes())
+            .await
+            .unwrap();
+        let chunk = vec![b'x'; 1024 * 1024];
+        for _ in 0..=MAX_INCOMING_FRAME_BYTES / chunk.len() {
+            writer.write_all(&chunk).await.unwrap();
+        }
+        writer.write_all(b"\"}\n").await.unwrap();
+    }
+
     #[tokio::test]
     async fn an_oversized_reply_fails_only_its_own_request() {
         let (client, server) = tokio::io::duplex(1024 * 1024);
@@ -991,12 +1007,7 @@ mod tests {
             let (reader, mut writer) = tokio::io::split(server);
             let mut lines = BufReader::new(reader).lines();
             lines.next_line().await.unwrap().expect("resume request");
-            writer.write_all(br#"{"id":1,"result":""#).await.unwrap();
-            let chunk = vec![b'x'; 1024 * 1024];
-            for _ in 0..=MAX_INCOMING_FRAME_BYTES / chunk.len() {
-                writer.write_all(&chunk).await.unwrap();
-            }
-            writer.write_all(b"\"}\n").await.unwrap();
+            write_oversized_reply(&mut writer, 1).await;
             lines.next_line().await.unwrap().expect("next request");
             writer
                 .write_all(b"{\"id\":2,\"result\":{\"ok\":true}}\n")
@@ -1015,6 +1026,34 @@ mod tests {
         );
         let _server = server_task.await.unwrap();
         assert!(!peer.is_closed());
+    }
+
+    #[tokio::test]
+    async fn an_oversized_reply_nobody_waits_for_is_skipped() {
+        let (client, server) = tokio::io::duplex(1024 * 1024);
+        let (client_reader, client_writer) = tokio::io::split(client);
+        let peer = CodexPeer::new(client_reader, client_writer, 1);
+        let (mut server_reader, mut server_writer) = tokio::io::split(server);
+        assert!(matches!(
+            peer.request_with_timeout("thread/read", json!({}), Duration::from_millis(50))
+                .await,
+            Err(PeerError::Timeout(_))
+        ));
+        let server_task = tokio::spawn(async move {
+            write_oversized_reply(&mut server_writer, 1).await;
+            server_writer
+                .write_all(b"{\"id\":2,\"result\":{\"ok\":true}}\n")
+                .await
+                .unwrap();
+            // Keeps the connection open, and takes what the client writes.
+            let _ = tokio::io::copy(&mut server_reader, &mut tokio::io::sink()).await;
+        });
+        assert_eq!(
+            peer.request("model/list", json!({})).await.unwrap(),
+            json!({"ok": true})
+        );
+        assert!(!peer.is_closed());
+        server_task.abort();
     }
 
     #[tokio::test]
