@@ -20,7 +20,7 @@ use std::{
 
 use futures_util::future::BoxFuture;
 use inline_core::sync::{
-    self as core, BucketKey, ChatPeer, Cursor, Restored, StoreOp, StoreResult,
+    self as core, BucketKey, ChatPeer, Cursor, Origin, Restored, StoreOp, StoreResult,
 };
 use inline_sdk::proto;
 use prost::Message as _;
@@ -165,7 +165,39 @@ pub(crate) struct SyncBucketRepair {
 
 // ---- claims ---------------------------------------------------------------
 
-type Events = Arc<std::sync::Mutex<Vec<ClientEvent>>>;
+/// Where the events of a caller's own updates go: `None` once it has left.
+#[derive(Debug)]
+struct Sink(std::sync::Mutex<Option<Vec<ClientEvent>>>);
+
+type Events = Arc<Sink>;
+
+impl Default for Sink {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(Some(Vec::new())))
+    }
+}
+
+impl Sink {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Vec<ClientEvent>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands events to the caller, or back if it has left.
+    fn give(&self, events: Vec<ClientEvent>) -> Vec<ClientEvent> {
+        match &mut *self.lock() {
+            Some(kept) => {
+                kept.extend(events);
+                Vec::new()
+            }
+            None => events,
+        }
+    }
+
+    /// The caller leaves with what is here.
+    fn close(&self) -> Vec<ClientEvent> {
+        self.lock().take().unwrap_or_default()
+    }
+}
 
 /// How an update that came with a change's own result is treated when sync
 /// gets to it.
@@ -254,11 +286,11 @@ pub(crate) struct EventClaim {
 }
 
 impl EventClaim {
-    /// The events so far.
+    /// The events so far. Those of an update being stored right now are
+    /// announced to everybody.
     pub(crate) fn events(self) -> Vec<ClientEvent> {
-        // Removed first: an event is either here or announced.
         self.forget();
-        std::mem::take(&mut *self.events.lock().unwrap_or_else(PoisonError::into_inner))
+        self.events.close()
     }
 
     fn forget(&self) {
@@ -272,6 +304,7 @@ impl EventClaim {
 impl Drop for EventClaim {
     fn drop(&mut self) {
         self.forget();
+        self.events.close();
     }
 }
 
@@ -291,7 +324,8 @@ pub(crate) struct SyncStore<H> {
     host: H,
     claims: Arc<Claims>,
     writes: SyncWrites,
-    /// Nothing is announced: the account is taking in its first state.
+    /// What catching up brings is not announced: the account is taking in its
+    /// first state. What arrives live meanwhile is new, and is.
     quiet: AtomicBool,
 }
 
@@ -362,6 +396,7 @@ impl<H: SyncHost> SyncStore<H> {
             };
             match applied {
                 Ok(events) => {
+                    let events = self.unless_quiet(events);
                     self.commit(batch.key, batch.committed_state, events)
                         .await?;
                 }
@@ -407,14 +442,14 @@ impl<H: SyncHost> SyncStore<H> {
         match write {
             StoreOp::Apply {
                 bucket,
+                origin,
                 expected,
                 through,
                 updates,
                 sidecars,
-                ..
             } => {
                 self.learn_direct_chats(&updates).await?;
-                self.apply(bucket, expected, through, updates, sidecars)
+                self.apply(bucket, origin, expected, through, updates, sidecars)
                     .await
             }
             StoreOp::ApplyDirect { updates } => {
@@ -481,6 +516,7 @@ impl<H: SyncHost> SyncStore<H> {
     async fn apply(
         &self,
         bucket: BucketKey,
+        origin: Origin,
         expected: Cursor,
         through: Cursor,
         updates: Vec<proto::Update>,
@@ -519,15 +555,22 @@ impl<H: SyncHost> SyncStore<H> {
             .await;
         match applied {
             Ok((events, claimed)) => {
+                let events = match origin {
+                    Origin::Live => events,
+                    Origin::Fetched => self.unless_quiet(events),
+                };
                 let committed = self.commit(key, sync_state(through), events).await;
                 open_step.disarm();
                 committed?;
-                for (sink, events) in claimed {
-                    sink.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend(events);
-                }
                 self.claims.passed(bucket, through.seq);
+                let left = claimed
+                    .into_iter()
+                    .flat_map(|(sink, events)| sink.give(events))
+                    .collect();
+                if let Err(error) = self.append(left).await {
+                    // The updates are stored; there is nothing to do again.
+                    log::warn!("events of a stored change were lost: {}", error.message);
+                }
                 Ok(StoreResult::Committed {
                     cursor: through,
                     probe: false,
@@ -599,7 +642,8 @@ impl<H: SyncHost> SyncStore<H> {
             log::warn!("bucket repair checkpoint did not cover its target");
             return Ok(StoreResult::Failed { permanent: false });
         }
-        self.commit(key, state, repair.events).await?;
+        let events = self.unless_quiet(repair.events);
+        self.commit(key, state, events).await?;
         self.claims.passed(bucket, state.seq);
         drop((repair.held, barrier));
         Ok(StoreResult::Committed {
@@ -615,7 +659,6 @@ impl<H: SyncHost> SyncStore<H> {
         state: SyncBucketState,
         events: Vec<ClientEvent>,
     ) -> BackendResult<()> {
-        let events = self.audible(events);
         let deliveries = self
             .store
             .commit_pending_sync_batch_with_events(key, state, events)
@@ -628,7 +671,6 @@ impl<H: SyncHost> SyncStore<H> {
     }
 
     async fn append(&self, events: Vec<ClientEvent>) -> BackendResult<()> {
-        let events = self.audible(events);
         if events.is_empty() {
             return Ok(());
         }
@@ -641,7 +683,7 @@ impl<H: SyncHost> SyncStore<H> {
         Ok(())
     }
 
-    fn audible(&self, events: Vec<ClientEvent>) -> Vec<ClientEvent> {
+    fn unless_quiet(&self, events: Vec<ClientEvent>) -> Vec<ClientEvent> {
         if self.quiet.load(Ordering::Acquire) {
             Vec::new()
         } else {
@@ -937,6 +979,38 @@ fn invalid_pending_payload(message: &'static str) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_stored_after_their_caller_left_go_to_everybody() {
+        let claims = Arc::new(Claims::default());
+        let update = proto::Update {
+            seq: Some(1),
+            update: Some(proto::update::Update::NewMessage(proto::UpdateNewMessage {
+                message: Some(proto::Message {
+                    peer_id: Some(proto::Peer {
+                        r#type: Some(proto::peer::Type::Chat(proto::PeerChat { chat_id: 7 })),
+                    }),
+                    ..Default::default()
+                }),
+            })),
+            ..Default::default()
+        };
+        let event = || ClientEvent::MessageDeleted {
+            chat_id: InlineId::new(7),
+            message_id: InlineId::new(1),
+        };
+        let claim = claims.announce(std::slice::from_ref(&update));
+        // Sync is storing the update when its caller stops waiting.
+        let Some(Claim::Announced(sink)) = claims.get(&update) else {
+            panic!("claimed");
+        };
+        assert!(sink.give(vec![event()]).is_empty());
+        assert_eq!(claim.events(), [event()]);
+        assert_eq!(sink.give(vec![event()]), [event()]);
+        assert!(claims.get(&update).is_none());
+        drop(claims.announce(std::slice::from_ref(&update)));
+        assert!(claims.get(&update).is_none());
+    }
 
     #[test]
     fn form_text_is_redacted_from_the_journal() {

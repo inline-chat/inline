@@ -783,6 +783,26 @@ async fn a_quiet_start_takes_history_in_without_a_word() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_arrives_live_during_a_quiet_start_is_news() {
+    let host = Host::default();
+    host.world().state_fails = true;
+    let start = Start {
+        quiet: true,
+        ..Default::default()
+    };
+    let lab = Lab::with(host, start, 0).await;
+    lab.account.wait_for(|status| status.online).await.unwrap();
+    let update = lab.host.write(CHAT);
+    lab.host.push(vec![update]);
+    lab.rest().await;
+    assert!(!lab.account.status().borrow().settled);
+    assert_eq!(lab.host.world().committed, announced(&[1]));
+    lab.host.world().state_fails = false;
+    lab.account.wait_for(|status| status.settled).await.unwrap();
+    assert_eq!(lab.host.world().committed, announced(&[1]), "once");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_discovery_is_retried() {
     let host = Host::default();
     host.world().state_fails = true;

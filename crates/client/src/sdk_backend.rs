@@ -85,6 +85,11 @@ const CLIENT_EVENT_DELIVERY_PAGE_BYTES: usize = 8 * 1024 * 1024;
 /// Events the store does not keep (typing, bot requests) that may wait for the
 /// host. Past this the oldest go: they are stale by then.
 const FLEETING_EVENT_LIMIT: usize = 4_096;
+/// Durable events the host may have at once without acknowledging them. Below
+/// the room of its queue ([`crate::DEFAULT_LOSSLESS_EVENT_QUEUE_CAPACITY`]):
+/// a full queue would hold up the runner, and with it the calls the host makes
+/// while it handles an event.
+const UNACKNOWLEDGED_EVENT_LIMIT: usize = 2_048;
 
 /// Error returned when building an [`SdkBackend`].
 #[derive(Debug, thiserror::Error)]
@@ -956,6 +961,17 @@ impl SdkBackend {
 
     async fn connect_with_auth(
         &self,
+        request: ConnectRequest,
+    ) -> BackendResult<ClientStatusSnapshot> {
+        let result = self.switch_account(request).await;
+        if result.is_err() {
+            self.outage_reported.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    async fn switch_account(
+        &self,
         mut request: ConnectRequest,
     ) -> BackendResult<ClientStatusSnapshot> {
         let generation = self.account_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1068,7 +1084,7 @@ impl SdkBackend {
         ))
     }
 
-    /// Waits for the first catch-up and drops what it brought.
+    /// Waits for the first catch-up.
     async fn finish_quiet_start(&self, account: &Account) -> BackendResult<()> {
         let settled = account
             .wait_for(|status| status.settled || status.stalled)
@@ -1082,18 +1098,6 @@ impl SdkBackend {
                 BackendError::new(ClientErrorCategory::Network, "initial sync did not finish")
             }));
         }
-        let pending = self
-            .store
-            .pending_client_events()
-            .await
-            .map_err(store_error_to_backend)?;
-        for delivery_id in pending.iter().filter_map(|delivery| delivery.delivery_id) {
-            self.store
-                .acknowledge_client_event(delivery_id)
-                .await
-                .map_err(store_error_to_backend)?;
-        }
-        *lock(&self.deliveries) = Deliveries::default();
         Ok(())
     }
 
@@ -1331,15 +1335,15 @@ impl SdkBackend {
                 let account = self.account()?;
                 let failures = account.status().borrow().failures;
                 account.check();
-                account
+                let waited = account
                     .wait_for(|status| status.online || status.failures > failures)
-                    .await?;
-                let status = account.status();
-                let status = status.borrow();
+                    .await;
+                if let Err(error) = waited {
+                    return Err(self.report_outage(Some(&error)));
+                }
+                let status = account.status().borrow().clone();
                 if !status.online {
-                    // The host knows now.
-                    self.outage_reported.store(true, Ordering::Release);
-                    return Err(outage_error(status.failure.as_ref()));
+                    return Err(self.report_outage(status.failure.as_ref()));
                 }
             }
         }
@@ -1353,7 +1357,14 @@ impl SdkBackend {
     async fn claim_events(&self) -> BackendResult<Vec<ClientEventDelivery>> {
         let _lease = self.account_write_lease(self.source_generation()).await?;
         loop {
-            let after = lock(&self.deliveries).claimed_through;
+            let after = {
+                let deliveries = lock(&self.deliveries);
+                if deliveries.in_flight.len() >= UNACKNOWLEDGED_EVENT_LIMIT {
+                    // The next acknowledgement asks again.
+                    return Ok(Vec::new());
+                }
+                deliveries.claimed_through
+            };
             let page = self
                 .store
                 .pending_client_events_after(
@@ -1413,6 +1424,22 @@ impl SdkBackend {
         self.client_event_notify.notify_one();
     }
 
+    /// What to tell the host about a connection that is gone. It hears once,
+    /// and then that it is back.
+    fn report_outage(&self, failure: Option<&BackendError>) -> BackendError {
+        use ClientErrorCategory as C;
+        self.outage_reported.store(true, Ordering::Release);
+        let error = outage_error(failure);
+        if matches!(
+            error.category,
+            C::AuthRequired | C::AuthExpired | C::ProtocolMismatch
+        ) {
+            // No use in trying again before somebody asks.
+            self.stop_account();
+        }
+        error
+    }
+
     /// Waits for the next events. A lost connection is reported once, as an
     /// error; an empty batch says it is back.
     async fn receive_next_event_deliveries(&self) -> BackendResult<Vec<ClientEventDelivery>> {
@@ -1450,8 +1477,7 @@ impl SdkBackend {
                     return Ok(events);
                 }
                 if !online && failure.is_some() {
-                    self.outage_reported.store(true, Ordering::Release);
-                    return Err(outage_error(failure.as_ref()));
+                    return Err(self.report_outage(failure.as_ref()));
                 }
             }
             tokio::select! {
@@ -1464,7 +1490,7 @@ impl SdkBackend {
 }
 
 /// Why there is no connection, as something the host waits out unless waiting
-/// cannot help.
+/// cannot help: the server will not have this account, or this client.
 fn outage_error(failure: Option<&BackendError>) -> BackendError {
     use ClientErrorCategory as C;
     let Some(failure) = failure else {
@@ -1473,7 +1499,13 @@ fn outage_error(failure: Option<&BackendError>) -> BackendError {
     let mut failure = failure.clone();
     if !matches!(
         failure.category,
-        C::InvalidInput | C::Unsupported | C::Timeout | C::RateLimited
+        C::InvalidInput
+            | C::Unsupported
+            | C::Timeout
+            | C::RateLimited
+            | C::AuthRequired
+            | C::AuthExpired
+            | C::ProtocolMismatch
     ) {
         failure.category = C::Network;
     }
@@ -8889,44 +8921,101 @@ mod tests {
 
     #[tokio::test]
     async fn an_outage_is_reported_once_and_so_is_its_end() {
+        // The first attempt fails, the second one holds.
+        let (backend, server) = signed_in_backend(vec![First::HangUp]).await;
+        let error = backend.receive_event_deliveries().await.unwrap_err();
+        assert_eq!(error.category, ClientErrorCategory::Network);
+        assert_is_back(&backend).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_connect_that_failed_is_an_outage_too() {
+        let (backend, server) = signed_in_backend(vec![First::HangUp]).await;
+        let session = connect_session();
+        let request = ConnectRequest::new(session.auth)
+            .with_account_namespace(session.account_namespace.unwrap());
+        let error = backend.connect(request).await.unwrap_err();
+        assert_eq!(error.category, ClientErrorCategory::Network);
+        // The stored account goes on by itself.
+        assert_is_back(&backend).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_account_the_server_refuses_is_not_tried_again_until_asked() {
+        let (backend, server) = signed_in_backend(vec![First::Refuse]).await;
+        let error = backend.receive_event_deliveries().await.unwrap_err();
+        assert_eq!(error.category, ClientErrorCategory::AuthRequired);
+        assert!(lock(&backend.account).is_none());
+        assert_eq!(
+            backend.resume_session().await.unwrap().status,
+            crate::ClientStatus::Connected
+        );
+        server.abort();
+    }
+
+    /// How a test server treats a connection before those it serves.
+    enum First {
+        HangUp,
+        Refuse,
+    }
+
+    /// A backend with a stored session, and a server that is there after `first`.
+    async fn signed_in_backend(first: Vec<First>) -> (SdkBackend, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            // The first attempt fails, the second one holds.
-            drop(listener.accept().await.unwrap());
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(stream).await.unwrap();
-            let init = read_test_client_message(&mut ws).await;
-            assert!(matches!(
-                init.body,
-                Some(proto::client_message::Body::ConnectionInit(_))
-            ));
-            send_test_server_message(
-                &mut ws,
-                proto::ServerProtocolMessage {
-                    id: 1,
-                    body: Some(proto::server_protocol_message::Body::ConnectionOpen(
-                        proto::ConnectionOpen::default(),
-                    )),
-                },
-            )
-            .await;
+            let mut first = first.into_iter();
             loop {
-                let message = read_any_client_message(&mut ws).await;
-                answer_routine_message(&mut ws, &message).await;
+                let (stream, _) = listener.accept().await.unwrap();
+                let first = first.next();
+                if matches!(first, Some(First::HangUp)) {
+                    continue;
+                }
+                let mut ws = accept_async(stream).await.unwrap();
+                let init = read_test_client_message(&mut ws).await;
+                assert!(matches!(
+                    init.body,
+                    Some(proto::client_message::Body::ConnectionInit(_))
+                ));
+                let body = if first.is_some() {
+                    proto::server_protocol_message::Body::ConnectionError(proto::ConnectionError {
+                        reason: proto::connection_error::Reason::Unauthorized as i32,
+                    })
+                } else {
+                    proto::server_protocol_message::Body::ConnectionOpen(
+                        proto::ConnectionOpen::default(),
+                    )
+                };
+                let refuses = first.is_some();
+                let message = proto::ServerProtocolMessage {
+                    id: 1,
+                    body: Some(body),
+                };
+                send_test_server_message(&mut ws, message).await;
+                if refuses {
+                    linger(ws);
+                    continue;
+                }
+                loop {
+                    let message = read_any_client_message(&mut ws).await;
+                    answer_routine_message(&mut ws, &message).await;
+                }
             }
         });
-
         let store = InMemoryStore::new();
         store.save_session(connect_session()).await.unwrap();
         let backend = SdkBackend::builder()
             .store(store)
             .realtime_url(format!("ws://{addr}/realtime"))
+            .enable_realtime_handshake()
             .build()
             .unwrap();
+        (backend, server)
+    }
 
-        let error = backend.receive_event_deliveries().await.unwrap_err();
-        assert_eq!(error.category, ClientErrorCategory::Network);
+    async fn assert_is_back(backend: &SdkBackend) {
         let deliveries = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             backend.receive_event_deliveries(),
@@ -8935,7 +9024,40 @@ mod tests {
         .expect("the connection came back")
         .unwrap();
         assert!(deliveries.is_empty());
-        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_host_has_a_limited_number_of_unacknowledged_events() {
+        let store = InMemoryStore::new();
+        let backend = SdkBackend::builder().store(store.clone()).build().unwrap();
+        let events = (1..=6_000).map(|id| ClientEvent::MessageDeleted {
+            chat_id: InlineId::new(7),
+            message_id: InlineId::new(id),
+        });
+        store.append_client_events(events.collect()).await.unwrap();
+        let mut taken = Vec::new();
+        loop {
+            let page = backend.claim_events().await.unwrap();
+            if page.is_empty() {
+                break;
+            }
+            taken.extend(page);
+        }
+        assert!(taken.len() >= UNACKNOWLEDGED_EVENT_LIMIT);
+        assert!(taken.len() < crate::DEFAULT_LOSSLESS_EVENT_QUEUE_CAPACITY);
+        // Each page acknowledged makes room for the next, in order.
+        let mut last = 0;
+        while !taken.is_empty() {
+            for delivery in std::mem::take(&mut taken) {
+                let delivery_id = delivery.delivery_id.unwrap();
+                assert!(delivery_id > last);
+                last = delivery_id;
+                store.acknowledge_client_event(delivery_id).await.unwrap();
+                backend.finished_delivery(delivery_id, true);
+            }
+            taken = backend.claim_events().await.unwrap();
+        }
+        assert!(store.pending_client_events().await.unwrap().is_empty());
     }
 
     #[tokio::test]
