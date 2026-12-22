@@ -75,6 +75,15 @@ public struct DeleteMemberTransaction: Transaction2 {
 
     await Api.realtime.applyUpdates(response.updates)
   }
+
+  public func failed(error: TransactionError2) async {
+    log.error("DeleteMember transaction failed", error: error)
+    await GetSpaceMembersTransaction.recheck(spaceId: context.spaceId)
+  }
+
+  public func commitOutcomeUnknown() async {
+    await GetSpaceMembersTransaction.recheck(spaceId: context.spaceId)
+  }
 }
 
 // MARK: - Helper

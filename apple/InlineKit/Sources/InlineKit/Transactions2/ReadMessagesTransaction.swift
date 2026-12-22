@@ -107,6 +107,12 @@ public struct ReadMessagesTransaction: Transaction2 {
   // Neither outcome rolls back, so the intent must stop owning its fields.
   public func commitOutcomeUnknown() async {
     await DialogMutationRollbackTracker.shared.complete(intentID: context.intentId, peer: context.peerId, kind: .read)
+    await recheck()
+  }
+
+  /// Only reading a whole chat shows before the server has it.
+  private func recheck() async {
+    if context.maxId == nil { await GetChatTransaction.recheck(context.peerId) }
   }
 
   public func cancelled() async {
@@ -119,7 +125,7 @@ public struct ReadMessagesTransaction: Transaction2 {
       intentID: context.intentId,
       peer: context.peerId,
       kind: .read
-    ) else { return }
+    ) else { return await recheck() }
 
     do {
       try await AppDatabase.shared.dbWriter.write { db in
@@ -135,6 +141,8 @@ public struct ReadMessagesTransaction: Transaction2 {
     } catch {
       log.error("Failed to roll back read state", error: error)
     }
+    // The chat may have been read here before this began.
+    await recheck()
   }
 }
 

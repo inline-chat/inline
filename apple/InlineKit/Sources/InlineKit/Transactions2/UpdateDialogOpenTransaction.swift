@@ -154,6 +154,7 @@ public struct UpdateDialogOpenTransaction: Transaction2 {
   // Neither outcome rolls back, so the intent must stop owning its fields.
   public func commitOutcomeUnknown() async {
     await DialogMutationRollbackTracker.shared.complete(intentID: context.intentId, peer: context.peerId, kind: .open)
+    await GetChatTransaction.recheck(context.peerId)
   }
 
   public func cancelled() async {
@@ -166,7 +167,10 @@ public struct UpdateDialogOpenTransaction: Transaction2 {
       intentID: context.intentId,
       peer: context.peerId,
       kind: .open
-    ) else { return }
+    ) else {
+      // Made before the app was last started.
+      return await GetChatTransaction.recheck(context.peerId)
+    }
 
     do {
       try await AppDatabase.shared.dbWriter.write { db in
