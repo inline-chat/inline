@@ -48,6 +48,9 @@ public struct AddReactionTransaction: Transaction2 {
     .chatMutation(chatID: context.chatId)
   }
 
+  /// The server keeps one reaction per person and emoji; a second one changes nothing.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
+
   // Methods
 
   public func optimistic() async {

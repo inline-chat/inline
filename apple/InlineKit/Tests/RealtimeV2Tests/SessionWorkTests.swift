@@ -78,18 +78,22 @@ struct SessionWorkTests {
     }
   }
 
-  @Test("the last launch's work goes first; what may have run is not sent again")
+  @Test("the last launch's work goes first; what may have run goes again only if that is safe")
   func restores() async throws {
     let old = TransactionWrapper(id: .generate(), date: Date(timeIntervalSinceNow: -20), transaction: TestTransaction("old", lane: 1))
     let maybe = TransactionWrapper(
       id: .generate(), date: Date(timeIntervalSinceNow: -30),
       transaction: TestTransaction("maybe", lane: 1), dispatchPhase: .mayHaveExecuted
     )
-    let persistence = TestPersistence([old, maybe])
+    let safe = TransactionWrapper(
+      id: .generate(), date: Date(timeIntervalSinceNow: -40),
+      transaction: TestTransaction("safe", lane: 1, replays: true), dispatchPhase: .mayHaveExecuted
+    )
+    let persistence = TestPersistence([old, maybe, safe])
     let test = TestRealtime(persistence: persistence)
     await test.realtime.sendQueued(TestTransaction("new", lane: 1))
     try await TestRealtime.run(test) { test in
-      #expect(await eventually { await sent(test.server) == ["old", "new"] })
+      #expect(await eventually { await sent(test.server) == ["safe", "old", "new"] })
       #expect(await (maybe.transaction as? TestTransaction)?.log.events == ["unknown"])
       #expect(await eventually { await persistence.saved.isEmpty })
     }

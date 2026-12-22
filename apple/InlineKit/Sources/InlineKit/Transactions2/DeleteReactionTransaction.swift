@@ -52,6 +52,9 @@ public struct DeleteReactionTransaction: Transaction2 {
     .chatMutation(chatID: context.chatId)
   }
 
+  /// Removing what is already gone changes nothing.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
+
   // Methods
   public func optimistic() async {
     log.debug("Optimistic delete reaction \(messageId) \(peerId) \(chatId)")
