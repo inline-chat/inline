@@ -18,6 +18,8 @@ export { createCoreMediaSources } from "../media/sources"
 export { contentHandlers, contentNames } from "./content-handlers"
 /** Moving between messages with the keyboard, and saying new ones to a screen reader. */
 export { attachMessageReader } from "./message-reader"
+/** The unread mentions and reactions above jump-to-latest. */
+export { ActivityButtons } from "./ActivityButtons"
 
 /** One content slot of a message row. `highlightRanges`: find matches in a rich-block message's text. */
 export function ContentSlotView(props: { message: MessageRow; slot: ContentSlot; env: ContentEnv; highlightRanges?: FindRanges }) {
