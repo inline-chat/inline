@@ -93,7 +93,7 @@ Also: `intercept(fn)`, `settle()`, `settleUntil(promise)`, `crash()` (no clean s
 
 ## Model-based sync test
 
-`model-sync.test.ts` runs fixed seeds (a schedule of 40 steps each, about 20 ms per seed). A step is a server event, a local intent (send, mark read) or a fault (duplicated frames, a reordered burst, a connection lost with its in-flight frames, a lost RPC result, refused reconnects, time passing). Faults follow what a socket can do: a lost frame takes its connection with it; reordering stays inside one instant.
+`model-sync.test.ts` runs fixed seeds (a schedule of 40 steps each, about 20 ms per seed). Each seed runs twice: with the calls answered in the order they were made, and `sideBySide`, where the server answers the calls that are here at the same time last first (the real one starts each call as it arrives, so either order can happen). A step is a server event, a local intent (send, mark read) or a fault (duplicated frames, a reordered burst, a connection lost with its in-flight frames, a lost RPC result, refused reconnects, time passing). Faults follow what a socket can do: a lost frame takes its connection with it; reordering stays inside one instant.
 
 After healing, `compareReplica` checks the properties listed at the top of `model-sync/compare.ts`: the message set and text per chat, reactions, no stuck or duplicated optimistic row, an empty outbox, read boundary, unread count, notification mode, last message, cursors never ahead, space members through the space cursor, unknown records retained, memory matching SQLite.
 

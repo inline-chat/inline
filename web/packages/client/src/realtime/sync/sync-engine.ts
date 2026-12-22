@@ -605,7 +605,9 @@ export class SyncEngine {
       const requestedLatest = work.fetchLatest
       const targetSeq = work.targetSeq
       const startSeq = state.seq
-      state = await this.fetchBucket(work.key, state, targetSeq)
+      // The latest may be past what was heard of so far (an update pushed before the connection was lost):
+      // an end here would stop short of it, and nothing says there is more.
+      state = await this.fetchBucket(work.key, state, requestedLatest ? undefined : targetSeq)
       if (requestedLatest) work.fetchLatest = false
       if (work.targetSeq != null && work.targetSeq <= state.seq) {
         work.targetSeq = undefined

@@ -58,6 +58,8 @@ export type ScheduleConfig = {
   otherUsers: number
   weights: Record<StepKind, number>
   plantBug?: PlantedBug
+  /** The server answers the calls that are here at the same time last first, as one that runs them side by side may. */
+  sideBySide?: boolean
 }
 
 export const defaultWeights: Record<StepKind, number> = {
@@ -161,11 +163,10 @@ export const runSchedule = async (
   const trace: string[] = []
   const unverifiableReactions = new Set<string>()
   const plantBug = config.plantBug
-  const harness = CoreHarness.create(
-    plantBug
-      ? { wrapSyncStorage: (storage: SyncStorage) => plantedStorage(plantBug, storage) }
-      : {},
-  )
+  const harness = CoreHarness.create({
+    sideBySide: config.sideBySide ?? false,
+    ...(plantBug ? { wrapSyncStorage: (storage: SyncStorage) => plantedStorage(plantBug, storage) } : {}),
+  })
   const { model } = harness
   const self = model.selfUserId
   const others = Array.from({ length: config.otherUsers }, (_, index) => BigInt(index + 2))
@@ -427,7 +428,7 @@ export const runSchedule = async (
 /** A failure report with the seed and a one-line replay recipe. */
 export const formatReport = (result: ScheduleResult, testFile = "src/testing/model-sync.test.ts") =>
   [
-    `Model-based sync diverged for seed ${result.seed}.`,
+    `Model-based sync diverged for seed ${result.seed}${result.config.sideBySide ? ", calls answered side by side" : ""}.`,
     `Replay: MODEL_SYNC_SEED=${result.seed} MODEL_SYNC_STEPS=${result.config.steps} bunx vitest run ${testFile}`,
     "",
     "Divergences:",

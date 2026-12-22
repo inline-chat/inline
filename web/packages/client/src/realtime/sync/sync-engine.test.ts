@@ -369,6 +369,39 @@ describe("SyncEngine", () => {
     await context.engine.stop()
   })
 
+  it("reads all that is new after a reconnect, not just up to a change it had heard of", async () => {
+    const context = createEngine()
+    const user: SyncBucketKey = { kind: "user" }
+    await context.storage.setBucketState(user, { seq: 1, date: 1_001 })
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+
+    // Change 4 is pushed before 2 and 3 are here, and the connection drops while they are read.
+    const answer = context.client.userUpdates
+    const ends: bigint[] = []
+    let drop = (_error: Error) => {}
+    context.client.userUpdates = (input) => {
+      ends.push(input.getUpdates.seqEnd)
+      return new Promise((_resolve, reject) => void (drop = reject))
+    }
+    await context.engine.processPush([
+      Update.create({ seq: 4, date: 1_004n, update: { oneofKind: "updateReadMaxId", updateReadMaxId: { peerId: chatPeer, readMaxId: 9n, unreadCount: 0 } } }),
+    ])
+    await vi.waitFor(() => expect(ends).toEqual([4n]))
+    context.engine.connectionInterrupted()
+    drop(new Error("disconnected"))
+    await context.engine.idle()
+
+    context.client.userUpdates = (input) => {
+      ends.push(input.getUpdates.seqEnd)
+      return answer(input)
+    }
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+    expect(ends[1]).toBe(0n)
+    await context.engine.stop()
+  })
+
   it("holds the global sync date while a discovery round that found updates converges", async () => {
     const client = new FakeSyncClient()
     // The first discovery finds updates; the confirmation after work goes idle finds none.
