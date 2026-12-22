@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test"
-import type { InputPeer, Update } from "@inline-chat/protocol/core"
+import { MessageEntity_Type, type InputPeer, type Update } from "@inline-chat/protocol/core"
 import { and, eq } from "drizzle-orm"
 import { setupTestDatabase, teardownTestDatabase, testUtils } from "../setup"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
@@ -8,9 +8,11 @@ import type { FunctionContext } from "@in/server/functions/_types"
 import { db } from "@in/server/db"
 import { chats, dialogs, files, messages, photos, photoSizes, urlPreview, users } from "@in/server/db/schema"
 import type { DbChat, DbUser } from "@in/server/db/schema"
+import { MessageModel } from "@in/server/db/models/messages"
 import { UsersModel } from "@in/server/db/models/users"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
+import * as dialogFollow from "@in/server/modules/dialogFollow"
 import * as subthreads from "@in/server/modules/subthreads"
 import * as threadAutoFollow from "@in/server/modules/threadAutoFollow"
 import * as threadTitles from "@in/server/modules/threadTitles"
@@ -203,6 +205,51 @@ describe("a committed send", () => {
 
     expect((await dialogOf(busy))?.open).toBe(true)
     expect((await dialogOf(archiver))?.archived).toBe(false)
+  }, 30_000)
+
+  test("a lookup that keeps failing keeps a thread closed only for the people it was for", async () => {
+    spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+    const failures = [
+      { fails: "repliedTo", lookup: () => spyOn(MessageModel, "getSenderIdForMessage") },
+      { fails: "follower", lookup: () => spyOn(dialogFollow, "getFollowingDialogUserIds") },
+    ] as const
+    for (const { fails, lookup } of failures) {
+      const { chat, sender, other: repliedTo } = await thread()
+      const mentioned = (await testUtils.createUser(email("mentioned")))!
+      const follower = (await testUtils.createUser(email("follower")))!
+      for (const user of [mentioned, follower]) await testUtils.addParticipant(chat.id, user.id)
+      const peerId: InputPeer = { type: { oneofKind: "chat", chat: { chatId: BigInt(chat.id) } } }
+      await sendMessage({ peerId, message: "a question" }, testUtils.functionContext({ userId: repliedTo.id, sessionId: 1 }))
+      await applicationBackgroundWork.waitForIdle()
+      const [question] = await db.select().from(messages).where(eq(messages.chatId, chat.id))
+      // Closed and out of sight for all three, and only one of them follows the thread.
+      await db.delete(dialogs).where(eq(dialogs.chatId, chat.id))
+      await db.insert(dialogs).values([
+        { chatId: chat.id, userId: repliedTo.id, open: false, followMode: "unfollowed" },
+        { chatId: chat.id, userId: mentioned.id, open: false, followMode: "unfollowed" },
+        { chatId: chat.id, userId: follower.id, open: false, followMode: "following" },
+      ])
+      const { received } = recordPushes()
+      const failing = lookup().mockRejectedValue(new Error("connection lost"))
+
+      const entity = { oneofKind: "mention", mention: { userId: BigInt(mentioned.id) } } as const
+      await sendMessage(
+        {
+          peerId,
+          message: "@them an answer",
+          replyToMessageId: BigInt(question!.messageId),
+          entities: { entities: [{ type: MessageEntity_Type.MENTION, offset: 0n, length: 5n, entity }] },
+        },
+        testUtils.functionContext({ userId: sender.id, sessionId: 1 }),
+      )
+      await applicationBackgroundWork.waitForIdle()
+      failing.mockRestore()
+
+      const opened = Object.entries({ repliedTo, mentioned, follower }).filter(([, user]) => received(user.id, "chatOpen"))
+      expect(opened.map(([name]) => name)).toEqual(["repliedTo", "mentioned", "follower"].filter((name) => name !== fails))
+      const open = await db.select().from(dialogs).where(and(eq(dialogs.chatId, chat.id), eq(dialogs.open, true)))
+      expect(open.map((dialog) => dialog.userId)).toEqual(expect.arrayContaining(opened.map(([, user]) => user.id)))
+    }
   }, 30_000)
 
   test("leaves a chat closed for a recipient who read the message before the opening could be repeated", async () => {
