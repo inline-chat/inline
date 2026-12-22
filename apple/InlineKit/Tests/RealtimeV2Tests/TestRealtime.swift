@@ -18,12 +18,16 @@ struct TestRealtime {
     store: TestStore = .synced(),
     persistence: (any TransactionPersistenceHandler)? = nil,
     blockerResolver: (any TransactionBlockerResolver)? = nil,
+    history: [BucketKey: [Update.OneOf_Update]] = [:],
+    replayLimit: Int = 1000,
     isReachable: Bool = true,
     handler: @escaping TestServer.Handler = { _ in nil }
   ) {
     self.auth = auth
     self.store = store
-    server = TestServer(carrier, isReachable: isReachable, handler: handler)
+    server = TestServer(
+      carrier, history: history, replayLimit: replayLimit, isReachable: isReachable, handler: handler
+    )
     realtime = RealtimeV2(
       transport: server, auth: auth.handle, applyUpdates: store, syncStorage: store,
       persistenceHandler: persistence, blockerResolver: blockerResolver

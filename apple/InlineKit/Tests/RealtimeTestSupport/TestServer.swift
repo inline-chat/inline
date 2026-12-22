@@ -36,7 +36,7 @@ public actor TestServer: Transport {
   public var isReachable: Bool
   private var handler: Handler
   public private(set) var updates: [BucketKey: [Update]] = [:]
-  public var replayLimit = 1000
+  private let replayLimit: Int
 
   // What it saw.
   public private(set) var starts = 0
@@ -51,8 +51,20 @@ public actor TestServer: Transport {
   private var delivery: Task<Void, Never>?
   private var messageID: UInt64 = 0
 
-  public init(_ carrier: Carrier = .v2, isReachable: Bool = true, handler: @escaping Handler = { _ in nil }) {
+  /// What `history` holds is there before anyone can connect. What a test
+  /// writes later may come after a client asked what is new.
+  public init(
+    _ carrier: Carrier = .v2,
+    history: [BucketKey: [Update.OneOf_Update]] = [:],
+    replayLimit: Int = 1000,
+    isReachable: Bool = true,
+    handler: @escaping Handler = { _ in nil }
+  ) {
     self.carrier = carrier
+    updates = history.mapValues { bodies in
+      bodies.enumerated().map { Self.update($1, seq: $0 + 1) }
+    }
+    self.replayLimit = replayLimit
     self.isReachable = isReachable
     self.handler = handler
     let (stream, continuation) = AsyncStream.makeStream(of: TransportEvent.self)
@@ -69,7 +81,6 @@ public actor TestServer: Transport {
 
   public func answer(_ handler: @escaping Handler) { self.handler = handler }
   public func setReachable(_ value: Bool) { isReachable = value }
-  public func setReplayLimit(_ value: Int) { replayLimit = value }
   public func methods() -> [InlineProtocol.Method] { calls.map(\.method) }
   public func count(of method: InlineProtocol.Method) -> Int { calls.count { $0.method == method } }
 
@@ -153,14 +164,18 @@ public actor TestServer: Transport {
 
   // MARK: - Sync
 
-  /// Adds an update to a bucket, and sends it if anyone is connected.
-  @discardableResult
-  public func write(_ bucket: BucketKey, _ body: Update.OneOf_Update, date: Int64 = 1_800_000_000, push: Bool = true) -> Update {
-    let update = Update.with {
-      $0.seq = Int32(updates[bucket, default: []].count + 1)
-      $0.date = date
+  private static func update(_ body: Update.OneOf_Update, seq: Int) -> Update {
+    .with {
+      $0.seq = Int32(seq)
+      $0.date = 1_800_000_000
       $0.update = body
     }
+  }
+
+  /// Adds an update to a bucket, and sends it if anyone is connected.
+  @discardableResult
+  public func write(_ bucket: BucketKey, _ body: Update.OneOf_Update, push: Bool = true) -> Update {
+    let update = Self.update(body, seq: updates[bucket, default: []].count + 1)
     updates[bucket, default: []].append(update)
     if push { self.push([update]) }
     return update

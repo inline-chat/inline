@@ -8,6 +8,10 @@ import Testing
 struct SessionSyncTests {
   private let chat = BucketKey.chat(10)
 
+  private func messages(_ count: Int64) -> [BucketKey: [Update.OneOf_Update]] {
+    [chat: (1 ... count).map { .message($0, in: 10) }]
+  }
+
   private func write(_ server: TestServer, _ count: Int, push: Bool = false) async {
     let from = await server.updates[chat]?.count ?? 0
     for id in from + 1 ... from + count {
@@ -17,8 +21,7 @@ struct SessionSyncTests {
 
   @Test("catches up from where the store is")
   func catchesUp() async throws {
-    let test = TestRealtime(store: .synced([chat: .at(2)]))
-    await write(test.server, 5)
+    let test = TestRealtime(store: .synced([chat: .at(2)]), history: messages(5))
     try await TestRealtime.run(test) { test in
       #expect(await eventually { await test.store.cursors[chat]?.seq == 5 })
       #expect(await test.store.appliedMessages() == [3, 4, 5])
@@ -28,8 +31,7 @@ struct SessionSyncTests {
 
   @Test("applies what is pushed, and asks for what was missed")
   func fillsGap() async throws {
-    let test = TestRealtime(.v3, store: .synced([chat: .at(1)]))
-    await write(test.server, 1)
+    let test = TestRealtime(.v3, store: .synced([chat: .at(1)]), history: messages(1))
     try await TestRealtime.run(test) { test in
       await write(test.server, 1, push: true)
       #expect(await eventually { await test.store.appliedMessages() == [2] })
@@ -42,9 +44,9 @@ struct SessionSyncTests {
 
   @Test("a write that fails moves nothing, and is tried again")
   func failedWrite() async throws {
-    let test = TestRealtime(store: .synced([chat: .at(0)]))
-    await test.store.fail(with: .rejected(category: "sync_apply:reducer_failed:database_busy"))
-    await write(test.server, 3)
+    let store = TestStore.synced([chat: .at(0)])
+    await store.fail(with: .rejected(category: "sync_apply:reducer_failed:database_busy"))
+    let test = TestRealtime(store: store, history: messages(3))
     try await TestRealtime.run(test) { test in
       #expect(await eventually { await test.store.cursors[chat]?.seq == 3 })
       #expect(await test.store.appliedMessages() == [1, 2, 3])
@@ -54,15 +56,13 @@ struct SessionSyncTests {
 
   @Test("too far behind, a chat is rebuilt from a snapshot")
   func rebuildsChat() async throws {
-    let test = TestRealtime(store: .synced([chat: .at(1)])) { call in
+    let test = TestRealtime(store: .synced([chat: .at(1)]), history: messages(9), replayLimit: 3) { call in
       guard case let .getChat(input) = call.input else { return nil }
       return .result(.getChat(.with {
         $0.chat = .with { $0.id = input.peerID.chat.chatID; $0.peerID.chat.chatID = 10; $0.seq = 9 }
         $0.dialog = .with { $0.peer.chat.chatID = 10; $0.chatID = 10 }
       }))
     }
-    await test.server.setReplayLimit(3)
-    await write(test.server, 9)
     try await TestRealtime.run(test) { test in
       #expect(await eventually { await test.store.repairs == ["chat"] })
       #expect(await eventually { await test.store.cursors[chat]?.seq == 9 })
@@ -71,7 +71,8 @@ struct SessionSyncTests {
 
   @Test("an account that never synced starts from a snapshot of itself")
   func bootstraps() async throws {
-    let test = TestRealtime(.v3, store: TestStore()) { call in
+    let settings: [BucketKey: [Update.OneOf_Update]] = [.user: [.updateUserSettings(.init())]]
+    let test = TestRealtime(.v3, store: TestStore(), history: settings) { call in
       switch call.method {
       case .getChats: .result(.getChats(.init()))
       case .getMe: .result(.getMe(.with { $0.user.id = 1 }))
@@ -79,7 +80,6 @@ struct SessionSyncTests {
       default: nil
       }
     }
-    await test.server.write(.user, .updateUserSettings(.init()), push: false)
     try await TestRealtime.run(test) { test in
       #expect(await eventually { await test.store.repairs == ["user"] })
       #expect(await eventually { await test.store.cursors[.user]?.seq == 1 })
