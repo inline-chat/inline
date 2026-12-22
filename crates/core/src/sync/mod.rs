@@ -1641,9 +1641,17 @@ impl Sync {
             key if self.buckets.get(key).is_some_and(|bucket| bucket.urgent) => 1,
             _ => 2,
         });
+        let mut free = self
+            .config
+            .max_concurrent_fetches
+            .max(1)
+            .saturating_sub(self.in_flight());
         for key in order {
-            if self.step(key) && key != BucketKey::User {
-                self.rotation = Some(key);
+            if self.step(key, free > 0) {
+                free = free.saturating_sub(1);
+                if key != BucketKey::User {
+                    self.rotation = Some(key);
+                }
             }
         }
 
@@ -1655,10 +1663,9 @@ impl Sync {
 
     /// Issues the bucket's next piece of work, if any. Returns whether it
     /// issued something that used capacity.
-    fn step(&mut self, key: BucketKey) -> bool {
+    fn step(&mut self, key: BucketKey, capacity_free: bool) -> bool {
         let now = self.now;
         let grace = self.config.gap_grace;
-        let capacity_free = self.in_flight() < self.config.max_concurrent_fetches.max(1);
         let online = self.online;
         let Some(bucket) = self.buckets.get_mut(&key) else {
             return false;
