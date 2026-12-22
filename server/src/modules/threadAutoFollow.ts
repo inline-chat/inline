@@ -107,7 +107,7 @@ export function getAddressedUserIds(text: string | undefined, entities: MessageE
   return addressed
 }
 
-async function getBotUserIds(userIds: Iterable<number>): Promise<Set<number>> {
+export async function getBotUserIds(userIds: Iterable<number>): Promise<Set<number>> {
   const ids = Array.from(new Set(userIds))
   if (ids.length === 0) {
     return new Set()
