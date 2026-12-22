@@ -112,7 +112,7 @@ export type ThreadFollowing = {
    * aside. While bots can't be told from people, everyone who doesn't follow yet.
    */
   mustFollowFirst: () => Promise<number[]>
-  /** Another round for whoever still waits, once everyone else has the message. */
+  /** Another round for whoever's follow isn't stored yet, bot or not. Does nothing when all are. */
   finishLate: () => Promise<void>
 }
 

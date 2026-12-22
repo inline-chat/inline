@@ -207,6 +207,8 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
   notifyRecipients(audience, delivery)
   if (lateUserIds.length === 0) {
     startTheRest()
+    // People have the message already, but a follow that failed so far is still theirs.
+    steps.background("follow the thread late", () => following.finishLate())
   } else {
     steps.background("deliver the message to those who follow late", async () => {
       await following.finishLate()
