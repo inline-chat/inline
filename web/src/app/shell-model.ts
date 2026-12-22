@@ -254,7 +254,11 @@ export class ShellModel {
       ...(options.messageLayers ? { layers: options.messageLayers } : {}),
       // The emoji picker's code and data start loading with the first Add Reaction (if not warmed yet).
       onOpenPicker: () => void this.emoji?.use().catch(() => undefined),
-      open: (destination) => void this.session.workspace.open(destination),
+      open: (destination, intent) => void this.session.workspace.open(destination, intent ? { intent } : {}),
+      renameThread: (chatId) => {
+        this.renaming.set(chatId)
+        this.session.workspace.open({ kind: "chatInfo", chatId })
+      },
       ...(doc
         ? {
             isTextSelected: () => {
@@ -332,8 +336,10 @@ export class ShellModel {
         : []),
       // The narrow layout follows the focused destination: a chat shows the chat, nothing shows the list.
       options.session.workspace.subscribe(() => {
-        const empty = options.session.workspace.focusedDestination.peek().kind === "empty"
-        this.narrowShowsList.set(empty)
+        const destination = options.session.workspace.focusedDestination.peek()
+        this.narrowShowsList.set(destination.kind === "empty")
+        // Gone before the title field came: opening that chat info later is not a rename.
+        if (destination.kind !== "chatInfo" || destination.chatId !== this.renaming.peek()) this.renaming.set(undefined)
       }),
       // Opening what the pane already shows changes nothing, but on a phone the list may cover it.
       options.session.workspace.onOpened((opened) => {
@@ -376,10 +382,16 @@ export class ShellModel {
     this.leavePage()
   }
 
-  /** A field with text keeps Escape (it may clear or cancel), except on a page that keeps its form; a search field always does. */
+  /**
+   * A field with text typed in it keeps Escape (it may clear or cancel), except on a page that keeps its form;
+   * a search field always does.
+   */
   #escapeLeavesField(field: unknown): boolean {
     if (isEmptyField(field)) return true
-    if ((field as { type?: unknown } | null)?.type === "search") return false
+    const { type, value, defaultValue } = (field ?? {}) as { type?: unknown; value?: unknown; defaultValue?: unknown }
+    if (type === "search") return false
+    // The text it came with, such as a thread's title: nothing would be lost.
+    if (typeof value === "string" && value === defaultValue) return true
     return keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind)
   }
 
@@ -568,6 +580,8 @@ export class ShellModel {
   readonly narrow = signal(false)
   /** In the narrow layout: the list shows (else the chat). */
   readonly narrowShowsList = signal(true)
+  /** The thread being renamed: its title field, in chat info, takes focus and clears this. */
+  readonly renaming = signal<ChatID | undefined>(undefined)
 
   toggleSidebar(): void {
     if (this.narrow.peek()) {

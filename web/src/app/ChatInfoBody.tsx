@@ -13,6 +13,7 @@
  */
 
 import type { ChatID } from "@inline/ids"
+import { effect, untracked } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
 import { ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
@@ -73,6 +74,15 @@ export function ChatInfoBody(props: {
     )
     return made
   })
+  // Rename Thread goes to the Settings tab: the title field is there, and takes focus once it is shown.
+  createModel(() => {
+    const { chatId, shell } = props
+    return {
+      dispose: effect(() => {
+        if (shell.renaming.get() === chatId) untracked(() => model.tabsController.select("settings"))
+      }),
+    }
+  })
   const session = () => props.shell.session
   const chat = () => session().client.store.row("chat", props.chatId).get() as ChatRow | undefined
   // A memo: the slot changes only when the chat becomes or stops being a thread, not on every chat row change.
@@ -85,7 +95,13 @@ export function ChatInfoBody(props: {
       model={model}
       settingsExtra={
         <Show when={isThread()}>
-          <ThreadSettings session={session()} chatId={props.chatId} title={chat()?.title ?? ""} emoji={chat()?.emoji} />
+          <ThreadSettings
+            session={session()}
+            chatId={props.chatId}
+            title={chat()?.title ?? ""}
+            emoji={chat()?.emoji}
+            renaming={props.shell.renaming}
+          />
         </Show>
       }
     />

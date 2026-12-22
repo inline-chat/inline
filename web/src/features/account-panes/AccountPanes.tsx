@@ -16,7 +16,7 @@ import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
-import { computed, type ReadSignal } from "@inline/reactive"
+import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
 import { Avatar, Button, IconButton, LazyMenuContent, sx, TextField } from "@inline/ui/solid"
@@ -721,7 +721,10 @@ export function DeviceSessions(props: Common) {
 // ---------------------------------------------------------------------------
 // Thread settings (chat info): rename, emoji, delete
 
-export function ThreadSettings(props: Common & { chatId: ChatID; title: string; emoji?: string | undefined }) {
+/** `renaming`: the thread Rename Thread was picked for. Its title field takes focus, its text selected. */
+export function ThreadSettings(
+  props: Common & { chatId: ChatID; title: string; emoji?: string | undefined; renaming: Signal<ChatID | undefined> },
+) {
   const form = createModel(() => new ActionForm(props.session))
   const remove = createModel(() => new ActionForm(props.session))
   const busy = () => form.busy.get()
@@ -735,6 +738,17 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
     if (!title) return form.fail("Give the thread a title.")
     const emoji = value(element, "emoji").trim()
     await form.run({ kind: "updateChatInfo", chatId: props.chatId, title, emoji }, "rename the thread")
+  }
+  const titleField = (input: HTMLInputElement) => {
+    const { chatId, renaming } = props
+    return effect(() => {
+      if (renaming.get() !== chatId) return
+      untracked(() => {
+        renaming.set(undefined)
+        input.focus()
+        input.select()
+      })
+    })
   }
   const destroy = async () => {
     if (!confirming()) {
@@ -760,6 +774,7 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
         <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
           <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
           <TextField
+            ref={attach(titleField)}
             label="Title"
             name="title"
             defaultValue={props.title}

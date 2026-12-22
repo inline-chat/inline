@@ -97,8 +97,10 @@ export type MessageActionsOptions = {
   readonly layers?: MessageLayersFactory
   /** The picker was asked for (the app starts loading the emoji picker then, if it has not yet). */
   readonly onOpenPicker?: () => void
-  /** Go somewhere (Reply in Thread). Without it the action is left out. */
-  readonly open?: (destination: Destination) => void
+  /** Go somewhere (Reply in Thread, Open in New Tab). Without it the actions are left out. */
+  readonly open?: ActionHooks["open"]
+  /** Show where a thread's title is edited (Rename Thread). Without it the action is left out. */
+  readonly renameThread?: ActionHooks["renameThread"]
 }
 
 export type MessageLayerCallbacks = { pickerClosed(): void; confirmClosed(): void; forwardClosed?(): void; anchor(): Rect | null }
@@ -449,6 +451,7 @@ export class MessageActions {
         for (const member of this.#expand(target)) selection?.begin(member.rowId)
       },
       ...(options.open ? { open: options.open } : {}),
+      ...(options.renameThread ? { renameThread: options.renameThread } : {}),
       // Every delete of a sent message asks first (`SessionActions.delete` calls this; a sending one is cancelled at once).
       confirmDelete: (target, proceed) => {
         // An album's bubble deletes the whole album, after one question.

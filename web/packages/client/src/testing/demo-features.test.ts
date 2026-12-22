@@ -475,6 +475,18 @@ describe("demo dialog actions", () => {
     expect(pinned.updates[0]?.update).toMatchObject({ oneofKind: "pinnedMessages", pinnedMessages: { messageIds: [latest] } })
     expect(rpc({ oneofKind: "getChat", getChat: GetChatInput.create({ peerId: chatInputPeer(chat.id) }) }, "getChat").pinnedMessageIds).toEqual([latest])
   })
+
+  it("renames a thread for everyone in it, and not a direct message", () => {
+    const { account, pushes, rpc, error } = setup()
+    const change = (chatId: bigint, info: { title?: string; emoji?: string }) => ({ oneofKind: "updateChatInfo" as const, updateChatInfo: { chatId, ...info } })
+    const thread = account.chats.find((plan) => plan.peerUserId == null)!
+    expect(rpc(change(thread.id, { title: "Launch plan", emoji: "🚀" }), "updateChatInfo").chat).toMatchObject({ title: "Launch plan", emoji: "🚀" })
+    expect(pushedUpdates(pushes).at(-1)?.update).toEqual({ oneofKind: "chatInfo", chatInfo: { chatId: thread.id, title: "Launch plan", emoji: "🚀" } })
+    // An empty emoji takes it away; the title stays.
+    const chat = rpc(change(thread.id, { emoji: "" }), "updateChatInfo").chat
+    expect([chat?.title, chat?.emoji]).toEqual(["Launch plan", undefined])
+    expect(error(change(account.chats.find((plan) => plan.peerUserId != null)!.id, { title: "x" })).code).toBe(RpcError_Code.CHAT_ID_INVALID)
+  })
 })
 
 describe("demo search", () => {
@@ -567,7 +579,7 @@ describe("demo bot actions", () => {
 })
 
 describe("demo persistence", () => {
-  it("keeps dialog changes, pins, participants, sent media, reactions and settings across a restart", () => {
+  it("keeps dialog changes, pins, titles, participants, sent media, reactions and settings across a restart", () => {
     const first = setup()
     const { account, server, rpc } = first
     const chat = account.chats.find((plan) => plan.isPublic === false && plan.count > 3)!
@@ -576,6 +588,7 @@ describe("demo persistence", () => {
     rpc({ oneofKind: "updateDialogOrder", updateDialogOrder: { peerId, pinned: true } }, "updateDialogOrder")
     const latest = server.lazy(chat.id)!.latest()!.id
     rpc({ oneofKind: "pinMessage", pinMessage: { peerId, messageId: latest, unpin: false } }, "pinMessage")
+    rpc({ oneofKind: "updateChatInfo", updateChatInfo: { chatId: chat.id, title: "Launch plan" } }, "updateChatInfo")
     rpc({ oneofKind: "addReaction", addReaction: { peerId, messageId: latest, emoji: "🎯" } }, "addReaction")
     const inside = new Set(server.participantsOf(chat.id).map((entry) => entry.userId))
     const outsider = server.spaceMembersOf(chat.spaceId).find((id) => !inside.has(id))!
@@ -597,6 +610,7 @@ describe("demo persistence", () => {
     const dialog = second.rpc({ oneofKind: "getChat", getChat: GetChatInput.create({ peerId }) }, "getChat")
     expect(dialog.dialog).toMatchObject({ archived: true, pinned: true })
     expect(dialog.pinnedMessageIds).toEqual([latest])
+    expect(dialog.chat?.title).toBe("Launch plan")
     expect(second.server.participantsOf(chat.id).map((entry) => entry.userId)).toContain(outsider)
     const page = history(second.rpc, chat.id, 3)
     expect(page.find((message) => message.id === sent.id)?.media?.media.oneofKind).toBe("photo")

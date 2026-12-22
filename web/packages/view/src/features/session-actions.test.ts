@@ -285,6 +285,29 @@ describe("sidebar row actions", () => {
     expect(s.calls.at(-1)).toEqual({ hook: "copyLink", value: { kind: "chat", chatId: cid(5) } })
   })
 
+  it("offers Open in New Tab with the open hook, and Rename Thread with its own, for a thread only", async () => {
+    const s = await setup()
+    const opened: unknown[] = []
+    s.session.attachActions({
+      open: (...args) => void opened.push(args),
+      renameThread: (chatId) => void opened.push(["rename", chatId]),
+    })
+    const thread = item(s, {})
+    await s.flush()
+    const actions = s.session.actions.sidebarActionsFor(thread.peek()!)
+    expect(ids(actions).slice(-3)).toEqual(["link", "newTab", "rename"])
+    for (const action of actions.slice(-2)) if (action.kind === undefined || action.kind === "action") action.run()
+    expect(opened).toEqual([
+      [{ kind: "chat", chatId: cid(5) }, "newTab"],
+      ["rename", cid(5)],
+    ])
+
+    // A direct message has no name of its own.
+    const direct = item(s, { peerUserId: uid(9) })
+    await s.flush()
+    expect(ids(s.session.actions.sidebarActionsFor(direct.peek()!)).slice(-2)).toEqual(["link", "newTab"])
+  })
+
   it("offers the dialog's notification modes (the current one checked) and Follow or Unfollow for a thread, never for a direct message", async () => {
     const s = await setup()
     const thread = item(s, { notificationMode: "mentions", followMode: "following" })

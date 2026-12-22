@@ -9,6 +9,7 @@ import { AccountSession } from "@inline/view/features"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { testHarness, type TestHarness } from "../features/chat-info/testing"
 import * as accountPanes from "./account-panes-chunk"
+import { ChatInfoBody } from "./ChatInfoBody"
 import { bindWindowKeyboard } from "./focus"
 import { PaneArea } from "./PaneArea"
 import type { ShellHooks } from "./runtime"
@@ -127,6 +128,21 @@ describe("Escape on a page", () => {
     expect(shown()).toEqual({ kind: "settings" })
     search.value = ""
     escape(search)
+    expect(shown()).toEqual(chat("5"))
+  })
+
+  it("works from a field whose text was not changed", () => {
+    show()
+    open(chat("5"))
+    open({ kind: "settings" })
+    const name = document.createElement("input")
+    name.defaultValue = "Sam"
+    find("section").append(name)
+    name.value = "Sammy"
+    expect(escape(name).defaultPrevented).toBe(false)
+    expect(shown()).toEqual({ kind: "settings" })
+    name.value = "Sam"
+    escape(name)
     expect(shown()).toEqual(chat("5"))
   })
 
@@ -442,5 +458,47 @@ describe("focus after leaving a page", () => {
   })
   it("is never the composer on a phone", async () => {
     expect(await leaveTo(true)).toEqual([])
+  })
+})
+
+describe("Rename Thread", () => {
+  const info = { views: { chatInfo: loaded({ ChatInfoBody }) } } as unknown as AppServices
+  const title = () => find<HTMLInputElement>('input[name="title"]')
+  const tab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent
+  /** Then the core answers what chat info asked it for. */
+  const rename = async () => {
+    update(() => session.actions.renameThread(chatId("5")))
+    await h.flush()
+    update(() => {})
+  }
+
+  beforeEach(() => {
+    h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops" })
+  })
+
+  it("opens chat info at its settings with the title selected, also when chat info is already there", async () => {
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+    open(chat("5"))
+    await rename()
+    expect(shown()).toEqual({ kind: "chatInfo", chatId: chatId("5") })
+    expect(tab()).toBe("Settings")
+    expect(document.activeElement).toBe(title())
+    expect([title().value, title().selectionStart, title().selectionEnd]).toEqual(["Ops", 0, 3])
+
+    update(() => find<HTMLElement>('[role="tab"]').click())
+    expect(tab()).toBe("Participants")
+    await rename()
+    expect(tab()).toBe("Settings")
+    expect(document.activeElement).toBe(title())
+  })
+
+  it("does not take focus when chat info opens for something else later", async () => {
+    // Chat info's code has not arrived yet: the rename is still waiting for its field when the user leaves.
+    await rename()
+    open(chat("6"))
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+    open({ kind: "chatInfo", chatId: chatId("5") })
+    expect(tab()).toBe("Participants")
+    expect(shell.renaming.peek()).toBeUndefined()
   })
 })
