@@ -185,8 +185,10 @@ struct CallLedger {
     calls[id]!.refusals += 1
     let refusals = calls[id]!.refusals
     if calls[id]!.kind == .outbox || refusals > config.maxRefusals {
+      // An earlier try may have run.
+      let isUnclear = calls[id]!.kind != .outbox && calls[id]!.transmitted && calls[id]!.replay != .read
       remove(id)
-      finished.append((id, .refused))
+      finished.append((id, isUnclear ? .unknown : .refused))
       return
     }
     let delay = backoff(config.refusalDelay, failures: refusals, limit: config.refusalDelayMax)
