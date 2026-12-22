@@ -38,6 +38,17 @@ export const MIN_CORRECTION_PX = 0.5
 export const OFFSET_ROUNDING_TOLERANCE_PX = 1
 
 // ---------------------------------------------------------------------------
+// Keyboard
+
+/**
+ * Space kept between a message the arrow keys moved to and the edge it came
+ * in from: its focus ring shows whole, and the newest message lands at the
+ * exact bottom (it is more than the content's bottom padding). Web-only: the
+ * Mac list has no keyboard movement between messages.
+ */
+export const KEYBOARD_ROW_MARGIN_PX = 12
+
+// ---------------------------------------------------------------------------
 // Scrolling state
 
 /**

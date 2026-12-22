@@ -14,7 +14,7 @@ Not in this package yet: the view, message rendering, text selection across rows
 | --- | --- |
 | `timelineItems(input, previous?)` | Pure: ordered `MessageRow`s, viewer, time zone, unread boundary → items (messages with `firstInGroup`/`lastInGroup`, day separators, the unread line) and `unreadLineAbove` to pass back so the line stays fixed for the visit. Reuses unchanged item objects from `previous`. |
 | `resolveUnreadLine`, `canGroup`, `dayKeyOf`, `messageItemKey`, `daySeparatorKey`, `UNREAD_LINE_KEY` | The rules behind it. |
-| `createTimelineController(options)` | The controller. Signals: `mode`, `items`, `range`, `rendered`, `latestButton` (`{ visible, count }`), `hidden`, `spinner`, `highlight`. Methods: `attach(host)`, `detach()`, `open({ target, items, window })`, `setItems(items, window)`, `setReadState`, `jumpToMessage`, `jumpToLatest`, `userSent`, `connectionLost`, `leave`, `dispose`, `debug`. Callbacks: `request(range)` (forward as `ensure`), `markRead(decision)` (forward as a `markRead` intent), `savePlace(place \| null)`. |
+| `createTimelineController(options)` | The controller. Signals: `mode`, `items`, `range`, `rendered`, `latestButton` (`{ visible, count }`), `hidden`, `spinner`, `highlight`. Methods: `attach(host)`, `detach()`, `open({ target, items, window })`, `setItems(items, window)`, `setReadState`, `jumpToMessage`, `jumpToLatest`, `showRow`, `userSent`, `connectionLost`, `leave`, `dispose`, `debug`. Callbacks: `request(range)` (forward as `ensure`), `markRead(decision)` (forward as a `markRead` intent), `savePlace(place \| null)`. |
 | `createDomHost(container, options)` | The host over a real scroll container. |
 | `TimelineHost`, `HostEvent`, `Clock`, `FrameSource` | The host contract. |
 | `decideRead`, `jumpToLatestCount`, `planEdges`, `planTrim`, `planJump`, `planLanding`, `landingOffset`, `heldOffset`, `centeredOffset`, `withinFollowZone`, `initialWindowSize` | The pure decisions, for the overlay and other packages' tests. |
@@ -55,7 +55,7 @@ The correction is applied as one write. Working from heights rather than from th
 
 **Follow rules.** Pinned only at the exact bottom (1 px). Within the 44 px follow zone a reader coming back down reattaches; one upward input detaches at once, from the input event, before its scroll. A new message follows only when the list is in the zone, the user is not scrolling, no jump runs and nothing is held. Rows arriving below a reader never move, detach or reattach them; the mode changes only on user movement, explicit navigation, or a scroll the controller did not cause (find in page, focus, the browser clamping a shorter list).
 
-**The user wins.** Any wheel, touch, key or scrollbar input cancels an animation and a pending jump and releases a hold in the same event. Scroll events alone are never taken as intent; the scroll event of the controller's own write is ignored by comparing with the offset it read back after writing.
+**The user wins.** Any wheel, touch, key or scrollbar input cancels an animation and a pending jump and releases a hold in the same event. Scroll events alone are never taken as intent; the scroll event of the controller's own write is ignored by comparing with the offset it read back after writing. `showRow(key, travel)` is the keyboard's move to a message (`rowInViewOffset`): user input like the others, a write of the least scroll that shows the row, and then a user move, so anchors, following and reading go on from where it lands.
 
 **Window.** The core holds the loaded window; the controller renders a range of it. The first range is `viewport / 24 + 30` rows. After user movement within one viewport of an edge, it first widens the range over loaded rows, then asks the core for `older`/`newer` (once until that edge changes). When scrolling goes idle and more than 300 rows are rendered, it trims to 200 around the viewport (the newest 200 when pinned); the structural compensation keeps the reader still.
 
@@ -88,6 +88,7 @@ All in `src/constants.ts`, each with its source comment.
 | `FAR_JUMP_VIEWPORTS` | 2 | Mac `scrollToMessage` |
 | `FAR_JUMP_PHASE1_MS`, `FAR_JUMP_PHASE2_MS`, `NEAR_JUMP_MS` | 300, 400, 400 | Mac `scrollToMessage` (easeIn, easeOut, easeInEaseOut) |
 | `GROUP_MAX_GAP_SECONDS` | 300 | Mac `canGroup` |
+| `KEYBOARD_ROW_MARGIN_PX` | 12 | Web only: room beside a row the keyboard moved to |
 
 ## Host contract
 

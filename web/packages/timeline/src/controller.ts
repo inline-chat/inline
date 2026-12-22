@@ -35,6 +35,7 @@ import {
   planJump,
   planLanding,
   planTrim,
+  rowInViewOffset,
   withinFollowZone,
   type JumpPhase,
   type Range,
@@ -134,6 +135,8 @@ export interface TimelineController {
   setReadState(state: ReadState): void
   jumpToMessage(messageId: MessageID, options?: { highlight?: boolean }): void
   jumpToLatest(): void
+  /** The arrow keys moved to a rendered row: bring it into view, at once. `travel` is the way they went. */
+  showRow(key: ItemKey, travel: "up" | "down"): void
   /** The user sent a message from this chat's composer. */
   userSent(): void
   /** The connection to the server was lost. */
@@ -1633,6 +1636,29 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     send(() => options.request?.("latest"))
   }
 
+  /** The user's own movement, as a scroll key's is: it ends a jump and a hold, loads what is near and saves the place. */
+  const showRow = (key: ItemKey, travel: "up" | "down") => {
+    if (disposed || hidden.peek() || !host.rowRect(key)) return
+    onInput({ kind: "input", source: "key" })
+    const rect = host.rowRect(key)
+    if (!rect) return
+    const g = geometry()
+    const insets = host.insets()
+    const to = rowInViewOffset({
+      offset: g.offset,
+      rowTop: rect.top,
+      rowBottom: rect.bottom,
+      viewportHeight: g.viewportHeight,
+      contentHeight: g.contentHeight,
+      insetTop: insets.top,
+      insetBottom: insets.bottom,
+      travel,
+    })
+    if (Math.abs(to - g.offset) < MIN_CORRECTION_PX) return
+    host.setScrollOffset(to)
+    acceptMove(host.scrollOffset(), true)
+  }
+
   const controller: TimelineController = {
     mode,
     items: itemsSignal,
@@ -1653,6 +1679,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }),
     jumpToMessage: guard(jumpToMessage),
     jumpToLatest: guard(jumpToLatest),
+    showRow: guard(showRow),
     userSent: guard(() => {
       if (unreadFetch) {
         fallbackToLatest()

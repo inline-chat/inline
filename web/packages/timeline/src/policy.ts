@@ -16,6 +16,7 @@ import {
   INITIAL_ROWS_BASE,
   INITIAL_ROWS_FALLBACK,
   INITIAL_ROWS_PX_PER_ROW,
+  KEYBOARD_ROW_MARGIN_PX,
   LOAD_MORE_VIEWPORTS,
   MIN_CORRECTION_PX,
   NEAR_JUMP_MS,
@@ -195,6 +196,36 @@ export const centeredOffset = (input: {
   if (input.rowBottom - input.rowTop > visible) return clamp(input.offset + input.rowTop - input.insetTop, 0, max)
   const middle = input.offset + (input.rowTop + input.rowBottom) / 2
   return clamp(middle - input.insetTop - visible / 2, 0, max)
+}
+
+/**
+ * The offset that shows a row the arrow keys moved to, scrolling as little as
+ * possible. A row taller than the viewport shows the end it was reached from:
+ * its last lines coming up from below, its first coming down from above.
+ */
+export const rowInViewOffset = (input: {
+  offset: number
+  rowTop: number
+  rowBottom: number
+  viewportHeight: number
+  contentHeight: number
+  insetTop: number
+  insetBottom: number
+  travel: "up" | "down"
+}): number => {
+  const top = input.insetTop + KEYBOARD_ROW_MARGIN_PX
+  const bottom = input.viewportHeight - input.insetBottom - KEYBOARD_ROW_MARGIN_PX
+  const aboveTop = input.rowTop - top
+  const belowBottom = input.rowBottom - bottom
+  const by =
+    input.rowBottom - input.rowTop > bottom - top
+      ? input.travel === "up"
+        ? belowBottom
+        : aboveTop
+      : aboveTop < 0
+        ? aboveTop
+        : Math.max(0, belowBottom)
+  return clamp(input.offset + by, 0, maxOffset(input.viewportHeight, input.contentHeight))
 }
 
 // ---------------------------------------------------------------------------

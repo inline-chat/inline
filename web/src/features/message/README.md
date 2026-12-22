@@ -17,7 +17,6 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 | `reply` | `ReplyPresentation?` | From `presentReply(...)` when `replyToMessageId` is set. Without it the line says "Original message". |
 | `highlight` | `number?` | Flash the row once. Pass a new number per flash (the timeline's `highlight.seq` when its `key` is this row); undefined for none. |
 | `itemKey` | `string?` | Written as `data-timeline-key`. |
-| `tabIndex` | `number?` | For the list's roving tab stop. Rows are not focusable by default. |
 
 `MessageRowSignalView` takes `row: ReadSignal<MessageRow \| undefined>` instead of `message` and reads it in its JSX, so a change to one message updates that row in place and a list change touches none. It renders nothing while the row is missing.
 
@@ -129,7 +128,7 @@ None of the following can be checked in Node; the lab is the place:
 - No layout shift: hovering a row, the capsule appearing, a state glyph changing, a reaction toggling only changes the row it belongs to.
 - Render counts (lab "Render counts"): a reaction, a flash or a streaming update renders exactly one row; hovering renders the rows entering and leaving hover; toggling the theme or direction renders none.
 - The flash plays once per highlight, restarts on a second jump to the same row, and under reduced motion shows a tint that disappears without fading.
-- Keyboard: Tab into a message's link shows its quick actions; Tab reaches them; the context menu key and Shift+F10 open the menu with the first item highlighted; Escape returns focus.
+- Keyboard: from the list Up and Down go message by message and the one with focus has a ring and is read out (sender, text, time, state, reactions); Enter opens its menu with the first item highlighted and Escape returns to it; Down on the newest message goes to the composer. Tab into a message's name, link or chips shows its quick actions; Tab reaches them; the context menu key and Shift+F10 open the menu too.
 - Sender: a click on the name (a button) or the avatar opens their profile; a click on a mention opens your chat with them.
 - Secondary click on a link shows the browser's menu; elsewhere on a message, ours.
 - Text selection across several rows selects message text only (names, times, reactions and the capsule are not selectable).

@@ -16,7 +16,7 @@
 import { receivedMessageRowId, rowKey, type ChatRow, type MessageRow, type UserRow } from "@inline/core-protocol"
 import { personPhoto, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
-import { browserClock, computed, effect, signal, untracked, type ReadSignal, type ViewStore } from "@inline/reactive"
+import { browserClock, computed, effect, signal, untracked, type Dispose, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
@@ -332,7 +332,28 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
     const detachToasts = shell.toasts.container.attach(element)
     const detachSelection = selection.attach(element)
     const detachActivity = activity.watch(element)
+    // Keys that move between messages, and new ones said to a screen reader: with the content chunk.
+    let detachReader: Dispose | undefined
+    const stopReader = effect(() => {
+      const chunk = content.chunk.get()
+      untracked(() => {
+        detachReader ??= chunk?.attachMessageReader(element, scroller, {
+          surface,
+          chat: chat.model,
+          store: session.client.store,
+          timeZone: services.timeZone,
+          clock: services.timelineClock,
+          actions: rowActions.controller,
+          selection,
+          translation,
+          emojiEngine: shell.emojiEngine,
+          focusComposer: () => composer.model.focus(),
+        })
+      })
+    })
     return () => {
+      stopReader()
+      detachReader?.()
       detachActivity()
       detachSelection()
       detachScroller()
@@ -521,7 +542,6 @@ function ActivityButton(props: { activity: ChatActivity; kind: ActivityKind }) {
             )
           }
           size="large"
-          tabindex={-1}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => void props.activity.next(props.kind)}
           onContextMenu={(event) => {

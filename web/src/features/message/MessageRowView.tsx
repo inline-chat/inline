@@ -126,12 +126,6 @@ export type MessageRowViewProps = {
   readonly highlight?: number
   /** The timeline item key, written as `data-timeline-key`. */
   readonly itemKey?: string
-  /**
-   * Set by the list's keyboard navigation (0 on the row holding the roving
-   * tab stop, -1 on the others). Rows are not focusable by default, so a
-   * click never focuses (or scrolls to) a row.
-   */
-  readonly tabIndex?: number
 }
 
 const noOptions: ContentRenderOptions = {}
@@ -221,7 +215,7 @@ export function MessageRowView(props: MessageRowViewProps) {
       data-timeline-key={props.itemKey}
       dir={layout().rowDir}
       data-state={props.message.state}
-      tabindex={props.tabIndex}
+      role="article"
       {...sx(styles.row, props.firstInGroup && styles.rowFirst, flash())}
     >
       <Show when={layout().reserveAvatar}>
@@ -334,7 +328,6 @@ export function MessageRowSignalView(
           reply={props.reply}
           highlight={props.highlight}
           itemKey={props.itemKey}
-          tabIndex={props.tabIndex}
         />
       )}
     </Show>

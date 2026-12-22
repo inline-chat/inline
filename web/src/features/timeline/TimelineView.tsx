@@ -249,9 +249,12 @@ function LatestButton(props: { surface: TimelineSurface }) {
         label={latestButtonLabel(state().count)}
         icon={<ChevronDownIcon size={15} />}
         size="large"
-        tabindex={-1}
         onMouseDown={keepFocus}
-        onClick={() => props.surface.controller.jumpToLatest()}
+        onClick={(event) => {
+          // Reached by keyboard: it hides on the way down, so the list takes the focus it has.
+          if (event.currentTarget.matches(":focus")) props.surface.focus()
+          props.surface.controller.jumpToLatest()
+        }}
         style={styles.latestButton}
       />
       <Show when={state().count > 0}>

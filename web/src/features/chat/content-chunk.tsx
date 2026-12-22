@@ -16,6 +16,8 @@ export { createContentEnv }
 export { createCoreMediaSources } from "../media/sources"
 /** What the content calls in the pane, and how it names people. */
 export { contentHandlers, contentNames } from "./content-handlers"
+/** Moving between messages with the keyboard, and saying new ones to a screen reader. */
+export { attachMessageReader } from "./message-reader"
 
 /** One content slot of a message row. `highlightRanges`: find matches in a rich-block message's text. */
 export function ContentSlotView(props: { message: MessageRow; slot: ContentSlot; env: ContentEnv; highlightRanges?: FindRanges }) {
