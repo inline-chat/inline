@@ -26,6 +26,7 @@
 
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal, type Signal } from "@inline/reactive"
 import { directionOf } from "@inline/ui"
+import { isComposingEvent } from "@inline/view"
 import type { EmojiEngine, EmojiInfo, UsageScores } from "./engine"
 import {
   columnsFor,
@@ -85,6 +86,7 @@ export type KeyInput = {
   readonly altKey?: boolean
   readonly shiftKey?: boolean
   readonly isComposing?: boolean
+  readonly keyCode?: number
 }
 
 export type EmojiPickerOptions = {
@@ -388,7 +390,7 @@ export class EmojiPickerController {
    * Returns true when the picker used it; the caller then prevents the default.
    */
   handleKey(input: KeyInput, from: "search" | "grid"): boolean {
-    if (input.isComposing) return false
+    if (isComposingEvent(input)) return false
     if (this.#toneMenuOpen.peek() && this.handleToneKey(input)) return true
     const highlight = this.#highlight.peek()
     const hasModifier = input.ctrlKey || input.metaKey || input.altKey
@@ -526,7 +528,7 @@ export class EmojiPickerController {
       // handled; the stack then leaves it alone.
       const view = element.ownerDocument.defaultView
       const onEscapeFirst = (event: KeyboardEvent) => {
-        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return
+        if (event.key !== "Escape" || isComposingEvent(event) || event.defaultPrevented) return
         const root = element.closest("[data-emoji-picker]") ?? element.parentElement
         if (!(event.target instanceof Node) || !root?.contains(event.target)) return
         if (this.#toneMenuOpen.peek()) {

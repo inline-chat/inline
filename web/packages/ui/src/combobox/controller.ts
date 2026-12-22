@@ -12,7 +12,7 @@
 import { batch, computed, effect, type ReadSignal, type Signal, signal, untracked } from "@inline/reactive"
 import { type Clock, systemClock, Timer } from "../foundations/clock"
 import { type DismissLayer, pushDismissLayer } from "../foundations/dismiss"
-import { type Dispose, disposeAll, listen, setAttr, setBoolAttr } from "../foundations/dom"
+import { type Dispose, disposeAll, isComposingKey, listen, setAttr, setBoolAttr } from "../foundations/dom"
 import { hideLayer, LAYER_ATTRIBUTE, showLayer, trackLayer } from "../foundations/layer"
 import type { PlatformKind } from "../foundations/platform"
 import { normalizeText } from "../foundations/normalize-text"
@@ -226,7 +226,7 @@ export class ComboboxController {
         }),
         listen(input, "input", () => this.setQuery(input.value)),
         listen(input, "keydown", (event: KeyboardEvent) => {
-          if (event.isComposing) return
+          if (isComposingKey(event)) return
           if (this.handleKeyDown(event)) event.preventDefault()
         }),
         listen(input, "focus", () => {

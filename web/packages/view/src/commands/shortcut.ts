@@ -238,8 +238,12 @@ export const eventCombo = (event: KeyEventLike): KeyCombo | undefined => {
   return { key, ctrl: event.ctrlKey, meta: event.metaKey, alt: event.altKey, shift: event.shiftKey }
 }
 
-/** True while an input method is composing; no shortcut may fire then. */
-export const isComposingEvent = (event: KeyEventLike): boolean =>
+/**
+ * A key an input method is using; nothing else may act on it. Safari sends
+ * the key that ends a word (Enter, Escape) after `compositionend`, when
+ * `isComposing` is false again; its `keyCode` is still 229.
+ */
+export const isComposingEvent = (event: Pick<KeyEventLike, "key" | "isComposing" | "keyCode">): boolean =>
   event.isComposing === true || event.key === "Process" || event.keyCode === 229
 
 // MARK: - Display

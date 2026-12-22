@@ -239,9 +239,7 @@ export const hasMod = (event: Pick<PaletteKeyInput, "metaKey" | "ctrlKey">, os: 
  * Escape is the dialog's (the dismiss stack closes the topmost layer).
  */
 export const paletteKeyAction = (event: PaletteKeyInput, os: OS, fieldEmpty: boolean): PaletteKeyAction | undefined => {
-  if (isComposingEvent({ key: event.key, ctrlKey: !!event.ctrlKey, metaKey: !!event.metaKey, altKey: !!event.altKey, shiftKey: !!event.shiftKey, ...(event.isComposing !== undefined ? { isComposing: event.isComposing } : {}), ...(event.keyCode !== undefined ? { keyCode: event.keyCode } : {}) })) {
-    return undefined
-  }
+  if (isComposingEvent(event)) return undefined
   const mod = hasMod(event, os)
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey
   switch (event.key) {

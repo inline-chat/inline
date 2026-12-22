@@ -139,6 +139,7 @@ describe("Escape with files above the editor", () => {
     const t = setup()
     t.attachFiles("a")
     t.escape({ isComposing: true })
+    t.escape({ keyCode: 229 })
     expect(t.ids()).toEqual(["a"])
     t.model.composer.insertText("@a")
     t.escape()

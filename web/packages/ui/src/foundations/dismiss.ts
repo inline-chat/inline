@@ -19,7 +19,7 @@
  * API's own light dismiss is not used, so there is exactly one owner.
  */
 
-import { contains, type Dispose, isNode, listen } from "./dom"
+import { contains, type Dispose, isComposingKey, isNode, listen } from "./dom"
 
 export type DismissReason = "escape" | "outside-press" | "focus-outside"
 
@@ -81,7 +81,7 @@ const install = (doc: Document, stack: Stack): Dispose => {
     }
   }
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return
+    if (event.key !== "Escape" || isComposingKey(event) || event.defaultPrevented) return
     for (let index = stack.layers.length - 1; index >= 0; index--) {
       const layer = stack.layers[index]!
       if (layer.disposed || layer.options.escape === false) continue

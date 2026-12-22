@@ -32,6 +32,7 @@
 
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal, type Signal } from "@inline/reactive"
 import { ContextMenuController, directionOf, PopoverController, type MenuEntry, type Rect } from "@inline/ui"
+import { isComposingEvent } from "@inline/view"
 import type { EmojiInfo } from "./engine"
 import { focusable, type FrameScheduler, nextFrame, openWhenAnchored } from "./frame"
 import { EmojiPickerController, type KeyInput } from "./picker"
@@ -330,7 +331,7 @@ export class ReactionPickerController {
 
   /** Keys in the quick row. Returns true when used. */
   handleQuickKey(input: KeyInput): boolean {
-    if (input.isComposing || this.#mode.peek() !== "quick") return false
+    if (isComposingEvent(input) || this.#mode.peek() !== "quick") return false
     const items = this.quick.peek()
     const last = items.length // the expand button
     const index = this.#focusIndex.peek()

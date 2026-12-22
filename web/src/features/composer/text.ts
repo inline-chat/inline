@@ -7,6 +7,7 @@
 
 import type { Platform, SendKey } from "@inline/composer"
 import type { IntentRejection } from "@inline/core-protocol"
+import { isComposingEvent } from "@inline/view"
 
 /** The shortcut for `aria-keyshortcuts` on the send button. */
 export const sendShortcut = (sendKey: SendKey, platform: Platform): string =>
@@ -44,6 +45,7 @@ export type KeyFacts = {
   metaKey: boolean
   altKey: boolean
   isComposing?: boolean
+  keyCode?: number
   defaultPrevented?: boolean
 }
 
@@ -74,7 +76,7 @@ export const typesCharacter = (event: KeyFacts): boolean => {
  */
 export const shouldFocusForKey = (event: KeyFacts, context: { targetIsEditable: boolean; composerFocused: boolean }): boolean => {
   if (context.targetIsEditable || context.composerFocused) return false
-  if (event.defaultPrevented || event.isComposing) return false
+  if (event.defaultPrevented || isComposingEvent(event)) return false
   return typesCharacter(event)
 }
 
@@ -82,7 +84,7 @@ export const shouldFocusForKey = (event: KeyFacts, context: { targetIsEditable: 
 export const isPlainEscape = (event: KeyFacts & { shiftKey: boolean }): boolean =>
   event.key === "Escape" &&
   !event.defaultPrevented &&
-  !event.isComposing &&
+  !isComposingEvent(event) &&
   !event.ctrlKey &&
   !event.metaKey &&
   !event.altKey &&

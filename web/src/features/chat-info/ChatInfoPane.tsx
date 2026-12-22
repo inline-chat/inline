@@ -14,6 +14,7 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { avatarPhoto } from "@inline/chat-ui"
 import type { RowKey } from "@inline/core-protocol"
+import { isComposingEvent } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
@@ -170,7 +171,7 @@ export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean
         value={query()}
         onInput={(event) => picker().setQuery(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (picker().handleKey(event.key)) event.preventDefault()
+          if (!isComposingEvent(event) && picker().handleKey(event.key)) event.preventDefault()
         }}
         {...stylex.attrs(styles.search, styles.focusRing)}
       />

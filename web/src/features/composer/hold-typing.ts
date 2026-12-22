@@ -12,6 +12,7 @@
  * pointer cancels: the reader moved on, so the late field must not open.
  */
 
+import { isComposingEvent } from "@inline/view"
 import { typesCharacter } from "./text"
 
 export type HeldTyping = {
@@ -37,7 +38,7 @@ export const holdTyping = (view: Pick<Window, "addEventListener" | "removeEventL
     onCancel()
   }
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return
+    if (event.defaultPrevented || isComposingEvent(event)) return
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey
     if (typesCharacter(event) || (plain && event.key === " ")) typed.push(event.key)
     else if (plain && event.key === "Backspace") typed.pop()
