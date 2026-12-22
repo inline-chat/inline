@@ -345,8 +345,6 @@ extension AccountSession {
         if let verdict = work[item]?.verdict { throw verdict }
       }
       try await transaction.apply(result)
-      // It may have handed updates to sync, which stores them in their turn.
-      await writes.drain()
       SendTelemetry.record(record, .sent)
       satisfiedBlockers.formUnion(transaction.satisfiedBlockersOnSuccess)
     } catch {
@@ -361,15 +359,19 @@ extension AccountSession {
         SendTelemetry.record(record, .failed, error: reported)
       }
     }
-    // Only now: a crash before this finds the record and settles the work again.
-    // So does the next launch when this one ends here, as updates that came too
-    // late for the store are lost.
-    if failure != nil || ending != .terminating || transaction.replay == .once { removeRecord(record.id) }
     let caller = work[item]?.caller
     work[item]?.caller = nil
     if hasEnded { work[item] = nil }
     handle(.applied(item))
     if let failure { caller?.resume(throwing: failure) } else { caller?.resume(returning: result) }
+    // It may have handed updates to sync, which stores them in their turn. The
+    // record goes only then: a crash before this settles the work again.
+    await writes.drain()
+    // When the process ends first, those updates are lost. Sync brings them
+    // again, except for the ID of a message that was sent.
+    let isCutShort = failure == nil && ending == .terminating
+    if isCutShort, transaction.method == .sendMessage, transaction.replay == .safe { return }
+    removeRecord(record.id)
   }
 
   func settled(_ item: ItemID, _ settlement: Settlement) {

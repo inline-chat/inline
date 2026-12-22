@@ -411,7 +411,8 @@ struct SyncEngine {
     /// The server asked for that wait: nothing shortens it.
     var limited = false
     var failures = 0
-    /// The server's date is behind our checkpoint: this round may move it back.
+    /// The server's date is behind our checkpoint: this round may move it back,
+    /// once the account is rebuilt.
     var rewound = false
 
     var isOpen: Bool { phase.tag == 1 || phase.tag == 2 }
@@ -1044,6 +1045,7 @@ struct SyncEngine {
         buckets[key]!.repair!.target.date = max(repair.target.date, current.date)
         return storeFailed(key)
       }
+      if repairing, key == .user { discovery.rewound = false }
       buckets[key]!.pass = nil
       buckets[key]!.repair = nil
       buckets[key]!.latestWanted += 1
@@ -1051,6 +1053,7 @@ struct SyncEngine {
     case let .failed(permanent):
       if permanent, repairing, !bootstrapping {
         // No snapshot can be imported: stop until a hint returns.
+        if key == .user { discovery.rewound = false }
         return retire(key)
       }
       guard permanent, let through else { return storeFailed(key) }
