@@ -4,6 +4,7 @@ import {
   GetUpdatesResult_ResultType,
   Method,
   RpcError_Code,
+  Space,
   SyncSkippedSequence_Reason,
   Update,
   type GetUpdatesInput,
@@ -50,6 +51,10 @@ import {
  * - `readMessages` journals a user-bucket `updateReadMaxId` with the unread
  *   count at that moment and answers without a sequence;
  * - reactions are realtime only (the server does not journal them);
+ * - a chat the account was removed from answers nothing, and no list, hint
+ *   or push has it; the user bucket says `userRemovedFromChat`, and
+ *   `userAddedToChat` once it is back. A replay leaves out records that would
+ *   bring back a chat the account cannot reach now;
  * - a message to a closed chat opens it: a user-bucket `chatOpen` with the
  *   chat and the dialog as they are at that moment, the message counted, goes
  *   out before the message, and a replay brings that same copy (the page's
@@ -141,6 +146,8 @@ export class ServerModel {
 
   /** Every RPC the model answered, for assertions. */
   readonly rpcLog: Array<{ session: number; method: Method; ok: boolean }> = []
+  /** Random IDs of messages refused because the account cannot reach the chat. */
+  readonly refusedSends = new Set<bigint>()
 
   private readonly buckets = new Map<BucketId, Bucket>()
   private readonly sessions = new Map<number, SessionSink>()
@@ -154,6 +161,8 @@ export class ServerModel {
     Array<{ seq: number; userId: bigint; memberId?: bigint }>
   >()
   private readonly memberIds = new Map<string, bigint>()
+  /** Chats the account was removed from. */
+  private readonly lost = new Set<bigint>()
   private nextSessionId = 1
   private nextSpaceMemberId = 1n
   private nextReservedChatId = 900_000n
@@ -291,8 +300,8 @@ export class ServerModel {
     const live = this.journalChat(chat.id, (seq, journalDate) =>
       this.newMessageUpdate(chat.id, message.id, seq, journalDate),
     )
-    if (options.fromId !== this.selfUserId) this.setOpen(chat.id, true)
-    this.broadcast({ updates: [live], kind: "durable" })
+    if (options.fromId !== this.selfUserId && this.hasAccess(chat.id)) this.setOpen(chat.id, true)
+    this.publish(chat.id, { updates: [live], kind: "durable" })
     return message
   }
 
@@ -303,7 +312,7 @@ export class ServerModel {
     dialog.open = open
     const chat = this.encodeChat(this.requireChat(chatId))
     const snapshot = encodeDialog(this.requireChat(chatId), dialog, this.unreadCount(chatId))
-    const live = this.journal("user", (seq, date) =>
+    const live = this.journalAccess(chatId, (seq, date) =>
       Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatOpen", chatOpen: { chat, dialog: snapshot } } }),
     )
     this.broadcast({ updates: [live], kind: "durable" })
@@ -315,7 +324,7 @@ export class ServerModel {
     const live = this.journalChat(chatId, (seq, date) =>
       Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatInfo", chatInfo: { chatId, title } } }),
     )
-    this.broadcast({ updates: [live], kind: "durable" })
+    this.publish(chatId, { updates: [live], kind: "durable" })
   }
 
   editMessage(chatId: bigint, messageId: bigint, text: string) {
@@ -326,7 +335,7 @@ export class ServerModel {
     const live = this.journalChat(chatId, (seq, date) =>
       this.messageUpdate("editMessage", chatId, messageId, seq, date),
     )
-    this.broadcast({ updates: [live], kind: "durable" })
+    this.publish(chatId, { updates: [live], kind: "durable" })
   }
 
   deleteMessages(chatId: bigint, messageIds: bigint[]) {
@@ -349,7 +358,7 @@ export class ServerModel {
         },
       }),
     )
-    this.broadcast({ updates: [live], kind: "durable" })
+    this.publish(chatId, { updates: [live], kind: "durable" })
   }
 
   /** Somebody clears the chat for everyone, or its history from before a date, as auto-delete does: one update for all of it. */
@@ -378,7 +387,7 @@ export class ServerModel {
         },
       }),
     )
-    this.broadcast({ updates: [live], kind: "durable" })
+    this.publish(chatId, { updates: [live], kind: "durable" })
   }
 
   addReaction(chatId: bigint, messageId: bigint, userId: bigint, emoji: string) {
@@ -390,7 +399,7 @@ export class ServerModel {
       ),
       { userId, emoji, date },
     ]
-    this.broadcast({
+    this.publish(chatId, {
       kind: "reaction",
       reactionTargets: [{ chatId, messageId }],
       updates: [
@@ -419,7 +428,7 @@ export class ServerModel {
         update: { oneofKind: "pinnedMessages", pinnedMessages: { peerId: chatPeer(chatId), messageIds } },
       }),
     )
-    this.broadcast({ updates: [live], kind: "durable" })
+    this.publish(chatId, { updates: [live], kind: "durable" })
   }
 
   removeReaction(chatId: bigint, messageId: bigint, userId: bigint, emoji: string) {
@@ -427,7 +436,7 @@ export class ServerModel {
     message.reactions = message.reactions.filter(
       (reaction) => reaction.userId !== userId || reaction.emoji !== emoji,
     )
-    this.broadcast({
+    this.publish(chatId, {
       kind: "reaction",
       reactionTargets: [{ chatId, messageId }],
       updates: [
@@ -439,6 +448,53 @@ export class ServerModel {
         }),
       ],
     })
+  }
+
+  /** Whether the account can reach the chat. */
+  hasAccess(chatId: bigint) {
+    return this.chats.has(chatId) && !this.lost.has(chatId)
+  }
+
+  /** Somebody removes the account from a chat. Its dialog stays on the server, as it was. */
+  removeSelf(chatId: bigint) {
+    const chat = this.requireChat(chatId)
+    chat.participants = chat.participants.filter((id) => id !== this.selfUserId)
+    const removed = this.journalChat(chatId, (seq, date) =>
+      Update.create({
+        seq,
+        date: BigInt(date),
+        update: { oneofKind: "participantDelete", participantDelete: { chatId, userId: this.selfUserId } },
+      }),
+    )
+    const live = this.journal("user", (seq, date) =>
+      Update.create({ seq, date: BigInt(date), update: { oneofKind: "userRemovedFromChat", userRemovedFromChat: { chatId } } }),
+    )
+    this.lost.add(chatId)
+    this.broadcast({ updates: [live], kind: "durable" })
+    this.broadcast({ updates: [removed], kind: "durable" })
+  }
+
+  /** Somebody adds the account back. */
+  addSelf(chatId: bigint) {
+    const chat = this.requireChat(chatId)
+    chat.participants.push(this.selfUserId)
+    this.lost.delete(chatId)
+    this.journalChat(chatId, (seq, date) =>
+      Update.create({
+        seq,
+        date: BigInt(date),
+        update: { oneofKind: "participantAdd", participantAdd: { chatId, participant: { userId: this.selfUserId, date: BigInt(date) } } },
+      }),
+    )
+    const live = this.journalAccess(chatId, (seq, date) =>
+      Update.create({
+        seq,
+        date: BigInt(date),
+        update: { oneofKind: "userAddedToChat", userAddedToChat: { chatId, participant: { userId: this.selfUserId, date: BigInt(date) } } },
+      }),
+    )
+    this.broadcast({ updates: [this.chatHint(chatId)], kind: "hint" })
+    this.broadcast({ updates: [live], kind: "durable" })
   }
 
   /** The account's other device reads a chat up to `maxId`. */
@@ -688,20 +744,19 @@ export class ServerModel {
       case "getUpdates":
         return this.getUpdates(input.getUpdates)
       case "sendMessage": {
-        const chatId = inputPeerChatId(input.sendMessage.peerId)
-        if (chatId == null || !this.chats.has(chatId)) {
+        const chat = this.reachable(inputPeerChatId(input.sendMessage.peerId))
+        if (!chat) {
+          if (input.sendMessage.randomId != null) this.refusedSends.add(input.sendMessage.randomId)
           return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         }
-        return this.sendMessage(sessionId, chatId, input.sendMessage)
+        return this.sendMessage(sessionId, chat.id, input.sendMessage)
       }
       case "readMessages": {
-        const chatId = inputPeerChatId(input.readMessages.peerId)
-        if (chatId == null || !this.chats.has(chatId)) {
-          return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
-        }
+        const chat = this.reachable(inputPeerChatId(input.readMessages.peerId))
+        if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         const maxId = input.readMessages.maxId
         const live =
-          maxId == null ? undefined : this.applyRead(chatId, maxId)
+          maxId == null ? undefined : this.applyRead(chat.id, maxId)
         if (live) {
           this.broadcast({ updates: [live], kind: "read" }, sessionId)
         }
@@ -714,7 +769,7 @@ export class ServerModel {
       }
       case "getChat": {
         const chatId = inputPeerChatId(input.getChat.peerId)
-        const chat = chatId == null ? undefined : this.chats.get(chatId)
+        const chat = this.reachable(chatId)
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         return {
           result: {
@@ -730,7 +785,7 @@ export class ServerModel {
       }
       case "getMessages": {
         const chatId = inputPeerChatId(input.getMessages.peerId)
-        const chat = chatId == null ? undefined : this.chats.get(chatId)
+        const chat = this.reachable(chatId)
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         // In the order asked for; one that is gone is left out (`messages.getMessages.ts`).
         const messages = Array.from(new Set(input.getMessages.messageIds)).flatMap((id) => {
@@ -747,7 +802,7 @@ export class ServerModel {
 
       case "getChatHistory": {
         const chatId = inputPeerChatId(input.getChatHistory.peerId)
-        const chat = chatId == null ? undefined : this.chats.get(chatId)
+        const chat = this.reachable(chatId)
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
         // Newest first, as `messages.getChatHistory.ts` answers every mode.
         const history = input.getChatHistory
@@ -820,7 +875,7 @@ export class ServerModel {
         }
       }
       case "getChats": {
-        const chats = Array.from(this.chats.values())
+        const chats = Array.from(this.chats.values()).filter((chat) => this.hasAccess(chat.id))
         return {
           result: {
             oneofKind: "getChats",
@@ -829,7 +884,7 @@ export class ServerModel {
                 encodeDialog(chat, this.requireDialog(chat.id), this.unreadCount(chat.id)),
               ),
               chats: chats.map((chat) => this.encodeChat(chat)),
-              spaces: [],
+              spaces: Array.from(this.spaces.values(), ({ id, name }) => Space.create({ id, name, date: 1n, seq: this.bucketSeq(`space:${id}`) })),
               users: Array.from(this.users.values()).map(encodeUser),
               messages: chats.flatMap((chat) => {
                 const latest = latestMessage(chat)
@@ -841,7 +896,7 @@ export class ServerModel {
         }
       }
       case "getChatParticipants": {
-        const chat = this.chats.get(input.getChatParticipants.chatId)
+        const chat = this.reachable(input.getChatParticipants.chatId)
         if (!chat) return rpcError(RpcError_Code.BAD_REQUEST, "chat not found")
         return {
           result: {
@@ -887,7 +942,7 @@ export class ServerModel {
    * Not journaled: the model's chat buckets carry messages only.
    */
   private addChatParticipant(input: { chatId: bigint; userId?: bigint; groupId?: bigint }): RpcOutcome {
-    const chat = this.chats.get(input.chatId)
+    const chat = this.reachable(input.chatId)
     if (!chat) return rpcError(RpcError_Code.BAD_REQUEST, "chat not found")
     if (input.userId == null) return rpcError(RpcError_Code.BAD_REQUEST, "the model adds users only")
     const user = this.users.get(input.userId)
@@ -906,7 +961,7 @@ export class ServerModel {
 
   /** `REMOVE_CHAT_PARTICIPANT`: refused for someone who is not a participant, as the server does. */
   private removeChatParticipant(input: { chatId: bigint; userId?: bigint; groupId?: bigint }): RpcOutcome {
-    const chat = this.chats.get(input.chatId)
+    const chat = this.reachable(input.chatId)
     if (!chat) return rpcError(RpcError_Code.BAD_REQUEST, "chat not found")
     if (input.userId == null || !chat.participants.includes(input.userId)) {
       return rpcError(RpcError_Code.BAD_REQUEST, "User is not a participant of this chat")
@@ -929,7 +984,7 @@ export class ServerModel {
     countOnly?: boolean
   }): RpcOutcome {
     const chatId = inputPeerChatId(input.peerId)
-    const chat = chatId == null ? undefined : this.chats.get(chatId)
+    const chat = this.reachable(chatId)
     if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
     const queries = input.queries.map((query) => query.toLowerCase().split(/\s+/).filter(Boolean)).filter((words) => words.length > 0)
     const kind = (message: ModelMessage) => message.media?.media.oneofKind
@@ -980,19 +1035,8 @@ export class ServerModel {
     const hints: Update[] = []
     for (const chat of this.chats.values()) {
       const bucket = this.bucket(`chat:${chat.id}`)
-      if (bucket.seq === 0 || bucket.date < since) continue
-      hints.push(
-        Update.create({
-          update: {
-            oneofKind: "chatHasNewUpdates",
-            chatHasNewUpdates: {
-              chatId: chat.id,
-              updateSeq: bucket.seq,
-              peerId: chatPeer(chat.id),
-            },
-          },
-        }),
-      )
+      if (bucket.seq === 0 || bucket.date < since || !this.hasAccess(chat.id)) continue
+      hints.push(this.chatHint(chat.id))
     }
     for (const space of this.spaces.values()) {
       const bucket = this.bucket(`space:${space.id}`)
@@ -1117,12 +1161,13 @@ export class ServerModel {
         if (update.oneofKind === "updateReadMaxId") add(update.updateReadMaxId.peerId)
         if (update.oneofKind === "dialogNotificationSettings") add(update.dialogNotificationSettings.peerId)
         if (update.oneofKind === "chatOpen") add(update.chatOpen.dialog?.peer)
+        if (update.oneofKind === "userAddedToChat") chatIds.add(update.userAddedToChat.chatId)
       }
     } else {
       return undefined
     }
     const chats = Array.from(chatIds)
-      .map((id) => this.chats.get(id))
+      .map((id) => this.reachable(id))
       .filter((chat): chat is ModelChat => chat != null)
     return {
       users: Array.from(userIds)
@@ -1279,6 +1324,29 @@ export class ServerModel {
     return build(seq, date)
   }
 
+  /** A user-bucket record that brings a chat. A replay leaves it out while the account cannot reach the chat. */
+  private journalAccess(chatId: bigint, build: (seq: number, date: number) => Update): Update {
+    const live = this.journal("user", build)
+    const entry = this.bucket("user").entries.at(-1)!
+    const served = entry.build
+    entry.build = () => (this.hasAccess(chatId) ? served() : SyncSkippedSequence_Reason.IRRELEVANT_TO_BUCKET)
+    return live
+  }
+
+  private chatHint(chatId: bigint) {
+    return Update.create({
+      update: {
+        oneofKind: "chatHasNewUpdates",
+        chatHasNewUpdates: { chatId, updateSeq: this.bucketSeq(`chat:${chatId}`), peerId: chatPeer(chatId) },
+      },
+    })
+  }
+
+  /** Push a chat's update to the account's sessions, if the account is in the chat. */
+  private publish(chatId: bigint, push: ModelPush) {
+    if (this.hasAccess(chatId)) this.broadcast(push)
+  }
+
   protected broadcast(push: ModelPush, exceptSession?: number) {
     for (const [id, sink] of this.sessions) {
       if (id !== exceptSession) sink(push)
@@ -1293,8 +1361,8 @@ export class ServerModel {
       return this.spaces.has(type.space.spaceId) ? `space:${type.space.spaceId}` : undefined
     }
     if (type.oneofKind === "chat") {
-      const chatId = inputPeerChatId(type.chat.peerId)
-      return chatId != null && this.chats.has(chatId) ? `chat:${chatId}` : undefined
+      const chat = this.reachable(inputPeerChatId(type.chat.peerId))
+      return chat && `chat:${chat.id}`
     }
     return undefined
   }
@@ -1310,6 +1378,11 @@ export class ServerModel {
 
   private self() {
     return this.users.get(this.selfUserId)!
+  }
+
+  /** The chat, if the account may ask about it. */
+  private reachable(chatId: bigint | undefined) {
+    return chatId == null || !this.hasAccess(chatId) ? undefined : this.chats.get(chatId)
   }
 
   private requireChat(chatId: bigint) {

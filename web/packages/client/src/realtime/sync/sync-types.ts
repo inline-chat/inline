@@ -27,6 +27,19 @@ export const syncBucketId = (key: SyncBucketKey) => {
   return `chat:${peerIdentity(key.peer)}`
 }
 
+/**
+ * The bucket's chat or space was purged for access loss while this page or
+ * repair was in flight. Its result is dropped, and the bucket is asked for
+ * once more: the server's answer says whether the account can reach it now
+ * (core.md, "Sync").
+ */
+export class SyncBucketAccessLost extends Error {
+  constructor(readonly bucketId: string) {
+    super(`access to ${bucketId} was lost`)
+    this.name = "SyncBucketAccessLost"
+  }
+}
+
 export const protocolInputPeer = (peer: Peer): InputPeer | undefined => {
   if (peer.type.oneofKind === "user") {
     return {

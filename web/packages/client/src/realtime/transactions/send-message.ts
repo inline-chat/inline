@@ -109,6 +109,12 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
     applySentUpdates(db, result.sendMessage.updates)
   }
 
+  /** Whether its message is still in the chat. */
+  isStored(db: Db) {
+    const messageId = this.context.temporaryMessageId
+    return messageId != null && db.get(db.ref(DbObjectKind.Message, messageKey(this.context.chatId, messageId))) != null
+  }
+
   failed(_error: unknown, db: Db, _auth: AuthStore) {
     const messageId = this.context.temporaryMessageId
     if (messageId == null) return

@@ -3,8 +3,8 @@ import type { Db } from "../../database"
 
 /**
  * Per-account context the update layer needs beyond the store: who the
- * account is (a removal of this user is an access loss) and which chats and
- * spaces lost access since a page was fetched (the fence).
+ * account is (a removal of this user is an access loss) and when chats and
+ * spaces lost access (the fence).
  *
  * Kept beside the `Db` rather than inside it so `Db`'s signature is stable.
  * The realtime client binds the account; tests bind it directly.
@@ -41,7 +41,7 @@ export const accountUserId = (db: Db): UserID | undefined =>
 /**
  * Record that a bucket's chat or space was purged for access loss. A page or
  * repair for it that is still in flight must not write it back (core.md,
- * "Sync"). The mark holds until the chat or space is stored again.
+ * "Sync"); one asked for later may: the server answers only who has access.
  */
 export const markBucketPurged = (db: Db, bucketId: string) => {
   const found = context(db)
@@ -49,10 +49,8 @@ export const markBucketPurged = (db: Db, bucketId: string) => {
   found.purged.set(bucketId, found.revision)
 }
 
-export const isBucketPurged = (db: Db, bucketId: string) =>
-  context(db).purged.has(bucketId)
+/** The purges so far: what is asked for now carries it to `wasPurgedSince`. */
+export const purgeRevision = (db: Db): number => context(db).revision
 
-/** The bucket's chat or space is local again: its pages may apply. */
-export const clearBucketPurged = (db: Db, bucketId: string) => {
-  context(db).purged.delete(bucketId)
-}
+export const wasPurgedSince = (db: Db, bucketId: string, revision: number) =>
+  (context(db).purged.get(bucketId) ?? 0) > revision

@@ -310,12 +310,14 @@ const assertNeverUpdate = (value: never): never => {
 }
 
 /**
- * What an update needs to know about the rest of its page: for each chat, the
+ * What an update needs to know about where it came from and the rest of its
+ * page: `fetched`, when the server answered with it; for each chat, the
  * index of the page's last update that grants the account access again. A
  * removal followed by a grant in the same page must not purge the chat
  * (InlineKit's `currentUserRegainsAccess`).
  */
 type PageContext = {
+  fetched: boolean
   index: number
   lastGrant: Map<string, number>
 }
@@ -354,6 +356,13 @@ const pageContext = (db: Db, updates: readonly Update[]) => {
 
 const regainsAccess = (page: PageContext | undefined, chatId: bigint) =>
   page != null && (page.lastGrant.get(String(chatId)) ?? -1) > page.index
+
+/**
+ * Whether a removal in a chat's own history can have taken the account's
+ * access. Not one the server answered with: it answers only who can reach the
+ * chat, so the account was added back since, maybe on a later page.
+ */
+const canLoseAccess = (page: PageContext | undefined, chatId: bigint) => page?.fetched !== true && !regainsAccess(page, chatId)
 
 const applyUpdate = (
   db: Db,
@@ -628,7 +637,7 @@ const applyUpdate = (
       deleteParticipant(db, exactChatId, makeUserId(userId))
       if (
         String(userId) === accountUserId(db) &&
-        !regainsAccess(page, chatId)
+        canLoseAccess(page, chatId)
       ) {
         purgeThreadIfAccessLost(db, exactChatId)
       }
@@ -649,7 +658,7 @@ const applyUpdate = (
       // Only a grant this replica held can be the one the account lost.
       if (
         deleteParticipantGroup(db, exactChatId, inlineId(groupId)) &&
-        !regainsAccess(page, chatId)
+        canLoseAccess(page, chatId)
       ) {
         purgeThreadIfAccessLost(db, exactChatId)
       }
@@ -667,7 +676,7 @@ const applyUpdate = (
 
     case "userRemovedFromChat": {
       const { chatId } = update.update.userRemovedFromChat
-      if (chatId > 0n) purgeChat(db, makeChatId(chatId))
+      if (chatId > 0n && !regainsAccess(page, chatId)) purgeChat(db, makeChatId(chatId))
       return "applied"
     }
 
@@ -1150,6 +1159,7 @@ export const applyUpdates = (
       const updateType = update.update.oneofKind ?? "undefined"
       try {
         const disposition = applyUpdate(db, update, source, {
+          fetched: source === "syncCatchup",
           index,
           lastGrant,
         })

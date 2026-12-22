@@ -87,7 +87,7 @@ describe("model-sync coverage properties", () => {
     async (seed) => {
       const result = await runSchedule(seed, {
         ...defaultConfig,
-        weights: { ...defaultWeights, spaceMember: 8, notificationMode: 6, rawRecord: 3 },
+        weights: { ...defaultWeights, spaceMember: 8, notificationMode: 8, rawRecord: 3 },
       })
       if (result.divergences.length > 0) throw new Error(formatReport(result))
       expect(result.trace.some((line) => line.includes("spaceMember"))).toBe(true)

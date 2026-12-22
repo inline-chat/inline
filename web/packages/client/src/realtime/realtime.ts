@@ -1438,7 +1438,10 @@ export class RealtimeClient {
     this.db.delete(this.db.ref(DbObjectKind.PendingTransaction, id))
   }
 
-  /** A refused message stays in the outbox, to be sent again from there (`message-resend.ts`). Nothing else is. */
+  /**
+   * A refused message stays in the outbox, to be sent again from there
+   * (`message-resend.ts`), as long as it is in its chat. Nothing else does.
+   */
   private keepRefusedMessage(
     id: string,
     transaction: Transaction,
@@ -1447,7 +1450,7 @@ export class RealtimeClient {
     const ref = this.db.ref(DbObjectKind.PendingTransaction, id)
     const record = this.db.get(ref)
     if (!record) return
-    if (transaction instanceof SendMessageTransaction) this.db.replace({ ...record, status: "failed" })
+    if (transaction instanceof SendMessageTransaction && transaction.isStored(this.db)) this.db.replace({ ...record, status: "failed" })
     else this.db.delete(ref)
   }
 

@@ -284,13 +284,21 @@ export const spaceBucketId = (spaceId: SpaceID) =>
 
 /**
  * Access to a chat is gone: purge it and what hangs off it in the caller's
- * write (InlineKit `deleteLocalChatData`). Messages, coverage, dialogs, grant
- * edges, the chat and its bucket cursor go; drafts stay. A page or repair
- * still in flight for the chat is fenced (`markBucketPurged`).
+ * write (InlineKit `deleteLocalChatData`). Messages and what the outbox holds
+ * of them, coverage, dialogs, grant edges, the chat and its bucket cursor go;
+ * drafts stay. A page or repair still in flight for the chat is fenced
+ * (`markBucketPurged`).
  */
 export const purgeChat = (db: Db, chatId: ChatID) => {
   db.batch(() => {
     db.clearMessagesForChat(chatId)
+    for (const send of db.queryCollection(
+      DbQueryPlanType.Objects,
+      DbObjectKind.PendingTransaction,
+      (record) => record.type === "send_message" && (record.context as { chatId?: ChatID } | undefined)?.chatId === chatId,
+    )) {
+      db.delete(db.ref(DbObjectKind.PendingTransaction, send.id))
+    }
     for (const dialog of db.queryCollection(
       DbQueryPlanType.Objects,
       DbObjectKind.Dialog,

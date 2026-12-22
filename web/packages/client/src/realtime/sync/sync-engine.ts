@@ -5,6 +5,7 @@ import {
   GetUpdatesResult_ResultType,
   Method,
   SyncSkippedSequence_Reason,
+  RpcError_Code,
   type GetUpdatesResult,
   type RpcCall,
   type RpcResult,
@@ -14,6 +15,7 @@ import { Log } from "@inline/log"
 import { chatId, messageId, spaceId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind, messageKey } from "../../database/models"
+import { DbQueryPlanType } from "../../database/types"
 import { chatIdForPeer } from "../transactions/dialog-for-peer"
 import { getChats } from "../transactions/get-chats"
 import { getMe } from "../transactions/get-me"
@@ -33,11 +35,9 @@ import {
   deferredMessageKeysFromUpdates,
   protocolMessageKey,
 } from "../updates/deferred-message-updates"
-import {
-  clearBucketPurged,
-  isBucketPurged,
-} from "../updates/account-context"
-import { reconcileSpaceMember } from "../updates/membership"
+import { ProtocolClientError } from "../client/protocol-client"
+import { purgeRevision, wasPurgedSince } from "../updates/account-context"
+import { purgeChat, purgeSpace, reconcileSpaceMember } from "../updates/membership"
 import { applySpaceSettings } from "../updates/settings"
 import { replayProjectedDeferredUpdates } from "../updates/deferred-replay"
 import { countUnread } from "../updates/unread-count"
@@ -47,6 +47,7 @@ import type { SyncStorage } from "./sync-storage"
 import {
   protocolInputPeer,
   protocolUpdateBucket,
+  SyncBucketAccessLost,
   syncBucketId,
   type SyncBucketCursor,
   type SyncBucketKey,
@@ -109,6 +110,9 @@ type BucketWork = {
   key: SyncBucketKey
   targetSeq?: number
   fetchLatest: boolean
+  /** Times it was asked for, and how many when the latest fetch began. */
+  asked: number
+  askedAtFetch: number
   buffered: Map<number, Update>
   task?: Promise<void>
   retryTimer?: ReturnType<typeof setTimeout>
@@ -134,16 +138,11 @@ const REPAIR_PAGES = 4
 const rpcTimeoutMs = 15_000
 
 class InvalidSyncEnvelope extends Error {}
-/**
- * The bucket's chat or space was purged for access loss while this page or
- * repair was in flight. Its result is dropped and the bucket's work ends;
- * it is not an error to retry (core.md, "Sync").
- */
-export class SyncBucketAccessLost extends Error {
-  constructor(readonly bucketId: string) {
-    super(`access to ${bucketId} was lost`)
-    this.name = "SyncBucketAccessLost"
-  }
+/** The server's answer about a chat or space the account cannot reach. */
+const isRefused = (error: unknown) => {
+  if (!(error instanceof ProtocolClientError)) return false
+  const { errorCode } = error
+  return errorCode === RpcError_Code.PEER_ID_INVALID || errorCode === RpcError_Code.CHAT_ID_INVALID || errorCode === RpcError_Code.SPACE_ID_INVALID
 }
 
 /** A repair that failed this time and may succeed on retry. */
@@ -370,35 +369,13 @@ export class SyncEngine {
     return this.deferredReplay
   }
 
-  /**
-   * True when the bucket's chat or space was purged for access loss and has
-   * not been stored again since. A stored row lifts the fence.
-   */
-  private isFenced(key: SyncBucketKey) {
-    if (key.kind === "user") return false
-    const id = syncBucketId(key)
-    if (!isBucketPurged(this.db, id)) return false
-    const present =
-      key.kind === "space"
-        ? this.db.get(this.db.ref(DbObjectKind.Space, key.spaceId)) != null
-        : key.peer.type.oneofKind === "chat" &&
-          this.db.get(
-            this.db.ref(DbObjectKind.Chat, chatId(key.peer.type.chat.chatId)),
-          ) != null
-    if (present) {
-      clearBucketPurged(this.db, id)
-      return false
-    }
-    return true
-  }
-
-  /** Wrap a page or repair recipe so a fenced bucket applies nothing. */
-  private fencedApply(key: SyncBucketKey, apply: () => void) {
+  /** Wrap a page or repair so it applies nothing if the bucket's chat or space was purged after `since`, when it was asked for. */
+  private fencedApply(key: SyncBucketKey, since: number, apply: () => void) {
     const state = { fenced: false }
     return {
       state,
       apply: () => {
-        if (this.isFenced(key)) {
+        if (wasPurgedSince(this.db, syncBucketId(key), since)) {
           state.fenced = true
           throw new SyncBucketAccessLost(syncBucketId(key))
         }
@@ -448,6 +425,11 @@ export class SyncEngine {
       }
 
       const seq = update.seq ?? 0
+      if (seq > 0 && update.update.oneofKind === "userAddedToChat") {
+        // The chat itself is in the page's sidecars, not in the update (InlineKit fetches it too).
+        this.requestBucket({ kind: "user" }, seq, false)
+        continue
+      }
       const keys = seq > 0 ? updateBucketKeys(update) : []
       if (keys.length > 1) {
         // The sequence belongs to one of several buckets and the payload does
@@ -530,6 +512,7 @@ export class SyncEngine {
     fetchLatest: boolean,
   ) {
     const work = this.getWork(key)
+    work.asked += 1
     if (targetSeq != null && targetSeq > 0) {
       work.targetSeq = Math.max(work.targetSeq ?? 0, targetSeq)
     }
@@ -544,6 +527,8 @@ export class SyncEngine {
       work = {
         key,
         fetchLatest: false,
+        asked: 0,
+        askedAtFetch: 0,
         buffered: new Map(),
         retryAttempt: 0,
       }
@@ -571,11 +556,20 @@ export class SyncEngine {
       },
       (error: unknown) => {
         if (error instanceof SyncBucketAccessLost) {
-          // Purged for access loss: drop the work, never retry it.
+          work.buffered.clear()
+          work.fetchLatest = true
+          this.log.debug("sync.bucket.fenced", { bucketKind: work.key.kind })
+          return
+        }
+        if (isRefused(error)) {
+          // No access: nothing to retry, and what is stored stays until an update removes it (InlineKit's
+          // `resolveInaccessibleBucket`). Asked for again meanwhile, the account may have been added back.
+          work.retryAttempt = 0
+          this.log.debug("sync.bucket.refused", { bucketKind: work.key.kind })
+          if (work.asked > work.askedAtFetch) return
           work.buffered.clear()
           work.targetSeq = undefined
           work.fetchLatest = false
-          this.log.debug("sync.bucket.fenced", { bucketKind: work.key.kind })
           return
         }
         if (!this.connected || this.stopped) return
@@ -600,9 +594,9 @@ export class SyncEngine {
   }
 
   private async runWork(work: BucketWork) {
-    let state = await this.storage.getBucketState(work.key)
-
     while (this.connected && !this.stopped) {
+      const since = purgeRevision(this.db)
+      let state = await this.storage.getBucketState(work.key)
       this.discardBufferedThrough(work, state.seq)
       const contiguous = this.takeContiguousUpdates(work, state.seq)
       if (contiguous.length > 0) {
@@ -614,7 +608,9 @@ export class SyncEngine {
           contiguous.at(-1)!.seq!,
           maxUpdateDate(contiguous),
           "realtime",
+          since,
         )
+        if (work.targetSeq != null && work.targetSeq <= state.seq) work.targetSeq = undefined
         continue
       }
 
@@ -626,9 +622,10 @@ export class SyncEngine {
       const requestedLatest = work.fetchLatest
       const targetSeq = work.targetSeq
       const startSeq = state.seq
+      work.askedAtFetch = work.asked
       // The latest may be past what was heard of so far (an update pushed before the connection was lost):
       // an end here would stop short of it, and nothing says there is more.
-      state = await this.fetchBucket(work.key, state, requestedLatest ? undefined : targetSeq)
+      state = await this.fetchBucket(work.key, requestedLatest ? undefined : targetSeq)
       if (requestedLatest) work.fetchLatest = false
       if (work.targetSeq != null && work.targetSeq <= state.seq) {
         work.targetSeq = undefined
@@ -650,13 +647,13 @@ export class SyncEngine {
 
   private async fetchBucket(
     key: SyncBucketKey,
-    initialState: SyncBucketCursor,
     targetSeq?: number,
   ) {
-    let state = initialState
     let sliceEnd = targetSeq
 
     while (this.connected && !this.stopped) {
+      const since = purgeRevision(this.db)
+      let state = await this.storage.getBucketState(key)
       const input: RpcCall["input"] = {
         oneofKind: "getUpdates",
         getUpdates: {
@@ -734,6 +731,7 @@ export class SyncEngine {
         endSeq,
         Number(payload.date),
         "syncCatchup",
+        since,
       )
 
       if (targetSeq != null && state.seq >= targetSeq) return state
@@ -820,6 +818,7 @@ export class SyncEngine {
     seq: number,
     date: number,
     source: "realtime" | "syncCatchup",
+    since: number,
   ): Promise<SyncBucketCursor> {
     const next = {
       seq,
@@ -829,7 +828,7 @@ export class SyncEngine {
       deferredMessageKeysFromUpdates(updates),
     )
     await hydrateDeletedMessages(this.db, updates)
-    const fence = this.fencedApply(key, () => {
+    const fence = this.fencedApply(key, since, () => {
       this.db.batch(() => {
         applyUpdateSidecars(this.db, sidecars)
         this.certifyNewMessages(key, updates)
@@ -849,6 +848,7 @@ export class SyncEngine {
       if (fence.state.fenced) throw new SyncBucketAccessLost(syncBucketId(key))
       throw new Error("Could not persist sync cursor")
     }
+    if (key.kind === "user") this.readRegainedChats(updates)
     await this.updateLastSyncDate(next.date)
     this.log.debug("sync.bucket.committed", {
       bucketKind: key.kind,
@@ -858,6 +858,18 @@ export class SyncEngine {
       nextSeq: next.seq,
     })
     return next
+  }
+
+  /**
+   * The account was added to these chats. The hint naming one is best effort,
+   * and what it brought may have gone again with an earlier removal.
+   */
+  private readRegainedChats(updates: readonly Update[]) {
+    for (const { update } of updates) {
+      if (update.oneofKind !== "userAddedToChat") continue
+      const { chatId: id } = update.userAddedToChat
+      this.requestBucket({ kind: "chat", peer: { type: { oneofKind: "chat", chat: { chatId: id } } } }, undefined, true)
+    }
   }
 
   /** A chat's page continues where its cursor was, so the new messages in it follow the last one stored with none missing. */
@@ -893,10 +905,11 @@ export class SyncEngine {
    * engine builds it: a checkpoint of the user sequence taken first, then
    * the chat list and the current user. The cursor moves to the checkpoint,
    * so updates that land while the snapshot is fetched are replayed after
-   * it (replay is idempotent).
+   * it (replay is idempotent). The list is complete: a space or chat that was
+   * here before and is not in it was lost during the gap (InlineKit's
+   * `rebuildActiveCatalog` takes it off the lists).
    *
-   * Not repaired yet: user settings (no model on the web) and removal of
-   * chats that left the list during the gap (no access-loss purge yet).
+   * Not repaired yet: user settings (no model on the web).
    */
   private async repairUserBucket(
     targetSeq: number,
@@ -928,6 +941,7 @@ export class SyncEngine {
       )
     }
 
+    const listed = this.listedCatalog()
     const [chatsResult, meResult] = await Promise.all([
       this.limiter.run(() =>
         this.client.callRpc(
@@ -955,7 +969,7 @@ export class SyncEngine {
     await this.db.hydrateDeferredUpdatesForMessageKeys(
       chatsResult.getChats.messages.map(protocolMessageKey),
     )
-    await this.commitRepair(key, next, () => {
+    await this.commitRepair(key, next, purgeRevision(this.db), () => {
       getChats().apply(chatsResult, this.db)
       getMe().apply(meResult, this.db)
       // A catalog proves no history interval, and the user bucket's gap may
@@ -963,7 +977,11 @@ export class SyncEngine {
       // (InlineKit's root repair does the same).
       for (const chat of chatsResult.getChats.chats) {
         this.db.resetHistoryCoverage(chatId(chat.id))
+        listed.chats.delete(chatId(chat.id))
       }
+      for (const space of chatsResult.getChats.spaces) listed.spaces.delete(spaceId(space.id))
+      for (const id of listed.spaces) purgeSpace(this.db, id)
+      for (const id of listed.chats) purgeChat(this.db, id)
     })
     this.log.debug("sync.bucket.repaired", {
       bucketKind: key.kind,
@@ -971,6 +989,21 @@ export class SyncEngine {
       nextSeq: next.seq,
     })
     return next
+  }
+
+  /**
+   * What is stored of the kind the server's chat list names: the account's
+   * spaces, and the chats it has a dialog with. Not reply threads (the list
+   * has only some), nor a chat the server has yet to make.
+   */
+  private listedCatalog() {
+    const spaces = new Set(this.db.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Space, () => true).map((space) => space.id))
+    const chats = new Set<ChatID>()
+    for (const { chatId: id } of this.db.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Dialog, () => true)) {
+      const chat = this.db.get(this.db.ref(DbObjectKind.Chat, id))
+      if (chat && chat.parentChatId == null && chat.createState == null) chats.add(id)
+    }
+    return { spaces, chats }
   }
 
   /**
@@ -984,6 +1017,7 @@ export class SyncEngine {
     targetSeq: number,
     targetDate: number,
   ): Promise<SyncBucketCursor> {
+    const since = purgeRevision(this.db)
     const result = await this.limiter.run(() =>
       this.client.callRpc(
         Method.GET_SPACE,
@@ -1005,7 +1039,7 @@ export class SyncEngine {
     }
     const next = { seq: targetSeq, date: targetDate }
     const { membership, settings } = result.getSpace
-    await this.commitRepair(key, next, () => {
+    await this.commitRepair(key, next, since, () => {
       upsertSpace(this.db, space)
       // The account's own membership and the settings come with the
       // snapshot; the roster does not, so it is marked incomplete (InlineKit
@@ -1032,9 +1066,10 @@ export class SyncEngine {
   private async commitRepair(
     key: SyncBucketKey,
     next: SyncBucketCursor,
+    since: number,
     apply: () => void,
   ) {
-    const fence = this.fencedApply(key, () => this.db.batch(apply))
+    const fence = this.fencedApply(key, since, () => this.db.batch(apply))
     const applyInBatch = fence.apply
     const committed = this.storage.commitBucketState
       ? await this.storage.commitBucketState(key, next, applyInBatch)
@@ -1057,6 +1092,7 @@ export class SyncEngine {
   ): Promise<SyncBucketCursor> {
     const peerId = protocolInputPeer(key.peer)
     if (!peerId) throw new SnapshotRepairRequired("invalid chat peer")
+    const since = purgeRevision(this.db)
     // What is here now and not in the snapshot is gone. What comes from here on (the answer to a send) stays.
     const storedId = chatIdForPeer(this.db, peerId)
     const knownBefore = storedId && this.db.newestKnownMessage(storedId)
@@ -1183,7 +1219,7 @@ export class SyncEngine {
         }
       })
     }
-    const fence = this.fencedApply(key, applyRepair)
+    const fence = this.fencedApply(key, since, applyRepair)
     const committed = this.storage.commitBucketState
       ? await this.storage.commitBucketState(
           key,

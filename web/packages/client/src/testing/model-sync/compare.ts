@@ -18,13 +18,14 @@ import type { ServerModel } from "../server-model"
  * | `messages.set` | Per chat, the replica's server-ID message rows are exactly the model's live messages. |
  * | `messages.text` | Each message's text equals the model's text after every edit. |
  * | `messages.reactions` | Each message's reactions (user, emoji) equal the model's, for messages whose every reaction push reached the client in order (reactions are realtime only on the server; a lost push is unrecoverable by design). |
- * | `optimistic.none-stuck` | No row has a temporary (non-positive) ID or a sending/failed status. |
+ * | `optimistic.none-stuck` | No row has a temporary (non-positive) ID or a sending/failed status, but a message the server refused while the account was out of the chat, in a chat it is back in: that one can be sent again. |
  * | `optimistic.no-duplicates` | Each message the model's user sent appears exactly once, under its server ID. |
- * | `outbox.empty` | No pending or failed intent remains. |
+ * | `outbox.empty` | No pending or failed intent remains, but those of such messages. |
+ * | `access.purged` | Of a chat the account was removed from, the replica holds nothing: no chat, dialog, message or cursor. The other chat properties are for chats it can reach. Not when the user bucket was pruned and the chat came without its dialog: no list has it, so nothing says it is gone. |
  * | `dialog.readMaxId` | The dialog's read boundary equals the model's. |
  * | `dialog.unread` | The dialog's unread count equals the model's. |
  * | `dialog.open` | The dialog is in the sidebar when it is in the model's. |
- * | `chat.lastMsgId` | The chat's last message is the model's newest live message. |
+ * | `chat.lastMsgId` | The chat's last message is the model's newest live message (or such a refused one). |
  * | `chat.date` | The chat's date is that message's, which lists order by. The server sends the day the chat was made. |
  * | `chat.title` | The chat's title equals the model's. |
  * | `chat.pins` | The chat's pinned messages are the model's. One whose message never reached this device can be left when older history went: the chat's view asks for it and finds out. |
@@ -73,7 +74,22 @@ export const compareReplica = (
     add({ property: "durable.flushed", detail: String(replica.flushError) })
   }
 
+  /** The account lost the chat and could not be told. */
+  const untold = (chatId: string) =>
+    context.userPruned === true &&
+    replica.chats.some((chat) => chat.id === chatId) &&
+    !replica.dialogs.some((dialog) => dialog.chatId === chatId)
+  /** Refused while the account was out of the chat, and there to be sent again now that it is back. */
+  const refused = replica.messages.filter(
+    (message) =>
+      message.status === MessageSendingStatus.Failed &&
+      message.randomId != null &&
+      model.refusedSends.has(message.randomId) &&
+      (model.hasAccess(BigInt(message.chatId)) || untold(message.chatId)),
+  )
+
   for (const message of replica.messages) {
+    if (refused.includes(message)) continue
     const id = BigInt(message.messageId)
     if (id <= 0n || message.status === MessageSendingStatus.Sending || message.status === MessageSendingStatus.Failed) {
       add({
@@ -84,17 +100,34 @@ export const compareReplica = (
     }
   }
 
-  if (replica.pendingTransactions.length > 0) {
+  const kept = new Set(refused.map((message) => message.randomId))
+  const left = replica.pendingTransactions.filter(
+    (record) =>
+      !(record.type === "send_message" && record.status === "failed" && kept.delete((record.context as { randomId?: bigint }).randomId)),
+  )
+  if (left.length > 0 || kept.size > 0) {
     add({
       property: "outbox.empty",
-      detail: replica.pendingTransactions
+      detail: left
         .map((record) => `${record.type}:${record.status}`)
+        .concat(Array.from(kept, (randomId) => `refused message ${randomId} cannot be sent again`))
         .join(", "),
     })
   }
 
   for (const chat of model.chats.values()) {
     const chatId = String(chat.id)
+    if (!model.hasAccess(chat.id)) {
+      if (untold(chatId)) continue
+      const left = {
+        chats: replica.chats.filter((row) => row.id === chatId).length,
+        dialogs: replica.dialogs.filter((row) => row.chatId === chatId).length,
+        messages: replica.messages.filter((row) => row.chatId === chatId).length,
+        cursors: replica.buckets.filter((row) => row.id === syncBucketId(bucketKeyFor(`chat:${chat.id}`))).length,
+      }
+      if (Object.values(left).some((count) => count > 0)) add({ property: "access.purged", chatId, detail: JSON.stringify(left) })
+      continue
+    }
     const state = model.chatState(chat.id)
     const rows = replica.messages.filter(
       (message) => message.chatId === chatId && isServerId(message),
@@ -157,7 +190,8 @@ export const compareReplica = (
 
     const chatRow = replica.chats.find((candidate) => candidate.id === chatId)
     const replicaLast = chatRow?.lastMsgId == null ? undefined : BigInt(chatRow.lastMsgId)
-    if (replicaLast !== state.lastMsgId) {
+    const lastRefused = refused.some((message) => message.chatId === chatId && message.messageId === chatRow?.lastMsgId)
+    if (replicaLast !== state.lastMsgId && !lastRefused) {
       add({
         property: "chat.lastMsgId",
         chatId,
@@ -166,7 +200,7 @@ export const compareReplica = (
     }
 
     // The row's date is its last message's: the chat's place in a list by activity.
-    if (state.lastDate != null && BigInt(chatRow?.date ?? 0) !== state.lastDate) {
+    if (state.lastDate != null && BigInt(chatRow?.date ?? 0) !== state.lastDate && !lastRefused) {
       add({ property: "chat.date", chatId, detail: `replica ${chatRow?.date ?? "none"} model ${state.lastDate}` })
     }
 

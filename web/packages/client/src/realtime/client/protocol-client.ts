@@ -1,5 +1,5 @@
 import { ClientMessage, ConnectionInit, ServerProtocolMessage } from "@inline-chat/protocol/core"
-import type { Method, RpcCall, RpcError, RpcResult } from "@inline-chat/protocol/core"
+import type { Method, RpcCall, RpcError, RpcError_Code, RpcResult } from "@inline-chat/protocol/core"
 import { Log, type LogLevel } from "@inline/log"
 import { AsyncChannel } from "../../utils/async-channel"
 import { PingPongService } from "./ping-pong"
@@ -341,6 +341,7 @@ export class ProtocolClient {
     const error = new ProtocolClientError("rpc-error", {
       code: rpcError.code,
       message: rpcError.message,
+      errorCode: rpcError.errorCode,
     })
     const continuation = this.getAndRemoveRpcContinuation(msgId)
     continuation?.reject(error)
@@ -372,16 +373,20 @@ export class ProtocolClient {
   }
 }
 
-class ProtocolClientError extends Error {
+export class ProtocolClientError extends Error {
+  /** For `rpc-error`: the server's `RpcError.Code`. */
+  readonly errorCode?: RpcError_Code
+
   constructor(
     code:
       | "not-connected"
       | "rpc-error"
       | "stopped"
       | "timeout",
-    details?: { code?: number; message?: string },
+    details?: { code?: number; message?: string; errorCode?: RpcError_Code },
   ) {
     super(details?.message ?? code)
     this.name = `ProtocolClientError:${code}`
+    this.errorCode = details?.errorCode
   }
 }

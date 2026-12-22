@@ -18,7 +18,8 @@ import { compareReplica, type Divergence } from "./compare"
  * One schedule is a list of steps drawn from a seeded generator: server-side
  * events (messages from other users, edits, deletes, reactions, reads on the
  * account's other device, chats closed there, renamed, cleared and started, pins,
- * space and no-op records), local intents (send, mark read), and faults (duplicated
+ * the account removed from a chat and added back, space and no-op records),
+ * local intents (send, mark read), and faults (duplicated
  * frames, reordered frames, a connection lost mid-stream, a lost RPC result,
  * refused reconnects, changes the server no longer has when the client is back,
  * time passing). After the last step the replica is
@@ -46,6 +47,7 @@ export type StepKind =
   | "pin"
   | "clearHistory"
   | "startChat"
+  | "access"
   | "send"
   | "markRead"
   | "duplicate"
@@ -86,6 +88,7 @@ export const defaultWeights: Record<StepKind, number> = {
   pin: 1.5,
   clearHistory: 1,
   startChat: 1,
+  access: 1.5,
   send: 6,
   markRead: 3,
   duplicate: 2,
@@ -231,9 +234,14 @@ export const runSchedule = async (
 
     const serverEvent = (kind: StepKind): string | undefined => {
       const chatId = random.pick(chatIds)
+      const reached = model.hasAccess(chatId)
       switch (kind) {
+        case "access":
+          if (reached) model.removeSelf(chatId)
+          else model.addSelf(chatId)
+          return `${reached ? "removed from" : "added back to"} chat=${chatId}`
         case "post": {
-          const fromId = random.bool(0.1) ? self : random.pick(others)
+          const fromId = reached && random.bool(0.1) ? self : random.pick(others)
           const quiet = random.bool(0.15)
           const message = model.postMessage({ chatId, fromId, text: textFor(random), quiet })
           return `post chat=${chatId} id=${message.id} from=${fromId}${quiet ? " quiet" : ""}`
@@ -260,10 +268,10 @@ export const runSchedule = async (
           // Reactions are realtime only: with no live session the change is
           // never pushed, and no replay will carry it until the message is
           // served again.
-          if (process().endpoint.sessionId == null || process().transport.state !== "connected") {
+          if (!reached || process().endpoint.sessionId == null || process().transport.state !== "connected") {
             unverifiableReactions.add(`${chatId}:${message.id}`)
           }
-          const userId = random.pick([self, ...others])
+          const userId = random.pick(reached ? [self, ...others] : others)
           if (kind === "react") {
             const emoji = random.pick(emojis)
             model.addReaction(chatId, message.id, userId, emoji)
@@ -275,6 +283,7 @@ export const runSchedule = async (
           return `unreact chat=${chatId} id=${message.id} user=${existing.userId}`
         }
         case "otherDeviceRead": {
+          if (!reached) return undefined
           const target = liveMessages(chatId)
           const latest = target.reduce((max, message) => (message.id > max ? message.id : max), 0n)
           if (latest === 0n) return undefined
@@ -294,6 +303,7 @@ export const runSchedule = async (
           return `spaceMember space=${spaceId} user=${userId}`
         }
         case "notificationMode": {
+          if (!reached) return undefined
           const mode = random.pick([
             undefined,
             DialogNotificationSettings_Mode.ALL,
@@ -307,6 +317,7 @@ export const runSchedule = async (
           model.addRawRecord()
           return "rawRecord user"
         case "openState": {
+          if (!reached) return undefined
           const open = !model.dialogs.get(chatId)!.open
           model.setOpen(chatId, open)
           return `${open ? "open" : "close"} chat=${chatId}`
@@ -354,6 +365,7 @@ export const runSchedule = async (
     const localIntent = (kind: "send" | "markRead"): string | undefined => {
       const chatId = random.pick(chatIds)
       const { client, db } = process()
+      if (!db.get(db.ref(DbObjectKind.Chat, makeChatId(chatId)))) return undefined
       if (kind === "send") {
         const text = textFor(random)
         void client
@@ -375,7 +387,7 @@ export const runSchedule = async (
 
     const serverKinds: StepKind[] = [
       "post", "edit", "delete", "react", "unreact", "otherDeviceRead", "spaceMember",
-      "notificationMode", "rawRecord", "irrelevant", "openState", "rename", "pin", "clearHistory", "startChat",
+      "notificationMode", "rawRecord", "irrelevant", "openState", "rename", "pin", "clearHistory", "startChat", "access",
     ]
 
     for (let step = 0; step < config.steps; step += 1) {
@@ -404,7 +416,7 @@ export const runSchedule = async (
         const { transport } = process()
         transport.hold()
         const events = Array.from({ length: random.int(2, 4) }, () =>
-          serverEvent(random.pick(["post", "edit", "delete", "react", "openState"] as const)),
+          serverEvent(random.pick(["post", "edit", "delete", "react", "openState", "access"] as const)),
         )
         const held = transport.held()
         const order = random.shuffle(held.map((_, index) => index))
@@ -447,7 +459,7 @@ export const runSchedule = async (
         transport.connectPolicy = "refuse"
         await transport.disconnect("schedule")
         const events = Array.from({ length: random.int(1, 5) }, () =>
-          serverEvent(random.pick(["post", "edit", "delete", "react", "otherDeviceRead", "openState", "rename", "pin"] as const)),
+          serverEvent(random.pick(["post", "edit", "delete", "react", "otherDeviceRead", "openState", "rename", "pin", "access"] as const)),
         )
         const sent = random.bool() ? localIntent(random.pick(["send", "markRead"] as const)) : undefined
         for (const id of chatIds) if (random.bool()) model.pruneJournal(`chat:${id}`, model.bucketSeq(`chat:${id}`))
