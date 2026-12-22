@@ -108,6 +108,7 @@ pub(crate) struct PeersArgs {
         long = "chat-id",
         short = 'c',
         value_name = "CHAT_ID",
+        value_parser = crate::validation::chat_id_arg,
         value_delimiter = ',',
         help = "Chat id (repeat or comma-separate for several)"
     )]
@@ -130,6 +131,7 @@ pub(crate) struct PeersOrAllArgs {
         long = "chat-id",
         short = 'c',
         value_name = "CHAT_ID",
+        value_parser = crate::validation::chat_id_arg,
         value_delimiter = ',',
         help = "Chat id (repeat or comma-separate for several)"
     )]
@@ -224,10 +226,10 @@ pub(crate) struct PlacementArgs {
     #[arg(long, help = "Move to the bottom of the section")]
     bottom: bool,
 
-    #[arg(long, value_name = "CHAT_ID", help = "Place right before this chat")]
+    #[arg(long, value_parser = crate::validation::chat_id_arg, value_name = "CHAT_ID", help = "Place right before this chat")]
     before: Option<i64>,
 
-    #[arg(long, value_name = "CHAT_ID", help = "Place right after this chat")]
+    #[arg(long, value_parser = crate::validation::chat_id_arg, value_name = "CHAT_ID", help = "Place right after this chat")]
     after: Option<i64>,
 
     #[arg(
@@ -294,6 +296,7 @@ pub(crate) struct FolderCreateArgs {
         long = "chat-id",
         short = 'c',
         value_name = "CHAT_ID",
+        value_parser = crate::validation::chat_id_arg,
         value_delimiter = ',',
         help = "Chat to put in the folder (repeat or comma-separate)"
     )]
@@ -635,7 +638,7 @@ impl Sidebar {
         current_user: Option<&proto::User>,
     ) -> Result<Self, Error> {
         let folders = payload.folders.clone();
-        let list = build_chat_list(payload, current_user, None, None, None)?;
+        let list = build_chat_list(payload, current_user, None, None)?;
         let dialogs: Vec<SidebarChat> = list.items.iter().filter_map(sidebar_chat).collect();
         let active_dialog_ids: Vec<i64> = list
             .items

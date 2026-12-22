@@ -178,6 +178,7 @@ fn command_failure_is_reportable(error: &JsonCliError) -> bool {
         code,
         "invalid_args"
             | "not_authenticated"
+            | "sign_in_required"
             | "setup_cancelled"
             | "confirmation_required"
             | "websocket_error"
@@ -226,6 +227,10 @@ fn command_failure_kind(error: &JsonCliError) -> Option<&'static str> {
 }
 
 fn command_failure_text(error: &JsonCliError) -> String {
+    // These name the person's own bot or files.
+    if matches!(error.code.as_str(), "bot_not_shared" | "partly_sent") {
+        return String::new();
+    }
     let mut text = error.message.clone();
     if let Some(status) = error.status {
         text.push_str(&format!(" Status: {status}."));
@@ -1180,8 +1185,22 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_that_names_a_bot_or_files_is_reported_by_code_alone() {
+        let failed = std::io::Error::other("Peer ID is invalid");
+        for error in [
+            crate::errors::CliError::bot_not_shared("Acme Payroll", 42, &failed),
+            crate::errors::CliError::partly_sent(&["a.pdf"], "Layoffs.pdf", &[], &failed),
+        ] {
+            let error = crate::diagnostics::error_payload(&error);
+            assert!(command_failure_is_reportable(&error));
+            assert_eq!(command_failure_text(&error), "");
+        }
+    }
+
+    #[test]
     fn user_environment_failures_are_not_reported() {
         for code in [
+            "sign_in_required",
             "websocket_error",
             "realtime_connection_closed",
             "realtime_timeout",

@@ -5,6 +5,7 @@ use std::{fs, io};
 
 use crate::errors::CliError;
 use crate::output::format_bytes;
+use crate::validation::file_label;
 use inline_protocol::proto;
 use inline_sdk::NativeUploadInput;
 use inline_sdk::api::{UploadFileInput, UploadFileResult, UploadFileType, UploadVideoMetadata};
@@ -91,7 +92,7 @@ pub(crate) fn prepare_attachments(
     let mut prepared = Vec::with_capacity(paths.len());
     for path in paths {
         let metadata = fs::metadata(path).map_err(|_| {
-            CliError::invalid_args(format!("Attachment not found: {}", path.display()))
+            CliError::invalid_args(format!("Attachment not found: {}", file_label(path)))
         })?;
         if metadata.is_dir() {
             prepared.push(prepare_directory_attachment(path, data_dir, quiet)?);
@@ -105,7 +106,7 @@ pub(crate) fn prepare_attachments(
         } else {
             return Err(CliError::invalid_args(format!(
                 "Attachment is not a file or folder: {}",
-                path.display()
+                file_label(path)
             ))
             .into());
         }
@@ -282,15 +283,15 @@ pub(crate) fn prepare_photo_upload(
     path: &Path,
 ) -> Result<PreparedAttachment, Box<dyn std::error::Error>> {
     let metadata = fs::metadata(path)
-        .map_err(|_| CliError::invalid_args(format!("File not found: {}", path.display())))?;
+        .map_err(|_| CliError::invalid_args(format!("File not found: {}", file_label(path))))?;
     if !metadata.is_file() {
-        return Err(CliError::invalid_args(format!("Not a file: {}", path.display())).into());
+        return Err(CliError::invalid_args(format!("Not a file: {}", file_label(path))).into());
     }
     let attachment = prepare_file_attachment(path, metadata.len(), false, true)?;
     if !matches!(attachment.file_type, UploadFileType::Photo) {
         return Err(CliError::invalid_args(format!(
             "Not an image file: {} (use a .jpg, .png, .webp or .gif file)",
-            path.display()
+            file_label(path)
         ))
         .into());
     }
@@ -361,7 +362,9 @@ fn ensure_attachment_size(
         if !quiet {
             eprintln!("Attachment {} is {} (limit 500MB).", label, size_label);
         }
-        return Err(CliError::invalid_args("Attachment exceeds 500MB limit").into());
+        return Err(
+            CliError::invalid_args(format!("Attachment is over the 500MB limit: {label}")).into(),
+        );
     }
     Ok(())
 }
@@ -710,6 +713,9 @@ mod tests {
         let cli_err = err.downcast_ref::<CliError>().unwrap();
 
         assert_eq!(cli_err.code, "invalid_args");
-        assert!(cli_err.message.contains("Attachment exceeds"));
+        assert_eq!(
+            cli_err.message,
+            "Attachment is over the 500MB limit: big.bin"
+        );
     }
 }

@@ -22,7 +22,7 @@ const STDERR_CAPTURE_LIMIT: usize = 64 * 1024;
 const STDERR_READ_BUFFER_SIZE: usize = 8 * 1024;
 const STDERR_LINE_TRUNCATION_MARKER: &str = "… [stderr line truncated]";
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(1);
-const ACP_STDOUT_FRAME_LIMIT: usize = 1024 * 1024;
+const ACP_STDOUT_FRAME_LIMIT: usize = 64 * 1024 * 1024;
 const ACP_STDOUT_READ_CHUNK: usize = 8 * 1024;
 
 fn bounded_stdout_lines<R>(reader: R) -> impl futures::Stream<Item = std::io::Result<String>> + Send
@@ -34,12 +34,16 @@ where
     futures::stream::try_unfold(
         (reader, Vec::<u8>::new(), false),
         |(mut reader, mut pending, mut eof)| async move {
+            // Bytes already searched: a large frame arrives in thousands of
+            // chunks, and searching it from the start each time is quadratic.
+            let mut searched = 0;
             loop {
-                if let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
+                if let Some(offset) = pending[searched..].iter().position(|byte| *byte == b'\n') {
+                    let newline = searched + offset;
                     if newline > ACP_STDOUT_FRAME_LIMIT {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
-                            "ACP stdout frame exceeds the 1 MiB limit",
+                            "ACP stdout frame exceeds the 64 MiB limit",
                         ));
                     }
                     let mut line = pending.drain(..=newline).collect::<Vec<_>>();
@@ -55,6 +59,7 @@ where
                     })?;
                     return Ok(Some((line, (reader, pending, eof))));
                 }
+                searched = pending.len();
                 if eof {
                     if pending.is_empty() {
                         return Ok(None);
@@ -62,7 +67,7 @@ where
                     if pending.len() > ACP_STDOUT_FRAME_LIMIT {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
-                            "ACP stdout frame exceeds the 1 MiB limit",
+                            "ACP stdout frame exceeds the 64 MiB limit",
                         ));
                     }
                     let line = String::from_utf8(std::mem::take(&mut pending)).map_err(|_| {
@@ -81,10 +86,10 @@ where
                     continue;
                 }
                 pending.extend_from_slice(&chunk[..read]);
-                if !pending.contains(&b'\n') && pending.len() > ACP_STDOUT_FRAME_LIMIT {
+                if pending.len() > ACP_STDOUT_FRAME_LIMIT && !pending[searched..].contains(&b'\n') {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
-                        "ACP stdout frame exceeds the 1 MiB limit",
+                        "ACP stdout frame exceeds the 64 MiB limit",
                     ));
                 }
             }
@@ -973,6 +978,19 @@ mod tests {
             .expect("oversized frame result")
             .expect_err("oversized frame must fail");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn a_frame_with_a_large_image_is_read_whole() {
+        use futures::StreamExt;
+
+        let mut input = vec![b'x'; 24 * 1024 * 1024];
+        input.extend_from_slice(b"\nnext\n");
+        let lines = bounded_stdout_lines(futures::io::Cursor::new(input))
+            .map(|line| line.expect("frame under the limit").len())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(lines, [24 * 1024 * 1024, 4]);
     }
 
     #[tokio::test]

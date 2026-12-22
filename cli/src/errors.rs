@@ -334,9 +334,72 @@ impl CliError {
     pub(crate) fn not_found_user_id(user_id: i64) -> Self {
         Self {
             code: "not_found",
-            message: format!("Not found: user id {user_id} does not exist in your chat list"),
+            message: format!("Not found: no user with id {user_id} that you can see"),
             hint: Some("Run `inline users list` to see available user IDs.".to_string()),
             examples: vec!["inline users list".to_string()],
+        }
+    }
+
+    pub(crate) fn not_found_message(message_id: i64) -> Self {
+        Self {
+            code: "invalid_args",
+            message: format!("Message {message_id} was not found in that chat."),
+            hint: Some("Message ids are per chat; check --chat-id or --user-id.".to_string()),
+            examples: Vec::new(),
+        }
+    }
+
+    /// The bot exists; only its access is missing. Creating it again would fail
+    /// on a taken username.
+    pub(crate) fn bot_not_shared(
+        name: &str,
+        bot_user_id: i64,
+        error: &(dyn std::error::Error + 'static),
+    ) -> Self {
+        Self {
+            code: "bot_not_shared",
+            message: format!(
+                "Created bot {name} (id {bot_user_id}), but sharing it failed: {}",
+                json_cli_error_from_error(error).message
+            ),
+            hint: Some(format!(
+                "The bot is ready and private. Share it with `inline bots access grant --bot-user-id {bot_user_id}`."
+            )),
+            examples: Vec::new(),
+        }
+    }
+
+    /// Some of several files were sent before one failed. Sending them all
+    /// again would post the first ones twice, and so would sending the failed
+    /// one again when only the server's answer was lost.
+    pub(crate) fn partly_sent(
+        sent: &[&str],
+        failed: &str,
+        not_tried: &[&str],
+        error: &(dyn std::error::Error + 'static),
+    ) -> Self {
+        let error = json_cli_error_from_error(error);
+        let sent = sent.join(", ");
+        let (message, hint) = if error.code == "commit_outcome_unknown" {
+            let mut message = format!("Sent {sent}. {failed} may or may not have been sent.");
+            let mut hint = format!("Check the chat for {failed} before sending it again.");
+            if !not_tried.is_empty() {
+                message.push_str(&format!(" Not sent: {}.", not_tried.join(", ")));
+                hint.push_str(" Then send only the files that are missing.");
+            }
+            (message, hint)
+        } else {
+            let not_sent = [&[failed], not_tried].concat().join(", ");
+            (
+                format!("Sent {sent}. Not sent: {not_sent}. {}", error.message),
+                "Send only the files that are missing.".to_string(),
+            )
+        };
+        Self {
+            code: "partly_sent",
+            message,
+            hint: Some(hint),
+            examples: Vec::new(),
         }
     }
 
@@ -350,6 +413,26 @@ impl CliError {
                     .to_string(),
             ),
             examples,
+        }
+    }
+
+    pub(crate) fn search_needs_sign_in(uses_env_token: bool) -> Self {
+        let (message, hint) = if uses_env_token {
+            (
+                "Search across chats doesn't work with INLINE_TOKEN.",
+                "Unset it and run `inline login --browser`, or search one chat with --chat-id or --user-id.",
+            )
+        } else {
+            (
+                "Search across chats needs a browser sign-in.",
+                "Run `inline login --browser`, or search one chat with --chat-id or --user-id.",
+            )
+        };
+        Self {
+            code: "sign_in_required",
+            message: message.to_string(),
+            hint: Some(hint.to_string()),
+            examples: vec!["inline search \"release checklist\" --chat-id 123".to_string()],
         }
     }
 
@@ -655,6 +738,16 @@ fn json_cli_error_from_http_error(error: &reqwest::Error) -> JsonCliError {
 }
 
 fn json_cli_error_from_io_error(error: &std::io::Error) -> JsonCliError {
+    use std::io::ErrorKind;
+    // Our own message, not the system's: it already says what is wrong, and
+    // the disk has nothing to do with it.
+    if error.get_ref().is_some() {
+        match error.kind() {
+            ErrorKind::InvalidInput => return JsonCliError::invalid_args(error.to_string()),
+            ErrorKind::NotFound => return JsonCliError::new("not_found", error.to_string()),
+            _ => {}
+        }
+    }
     let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
     let mut payload = JsonCliError::new(
         if timed_out { "timeout" } else { "io_error" },
@@ -737,6 +830,17 @@ fn json_cli_error_from_api_error(error: &ApiError) -> JsonCliError {
     }
 }
 
+/// What to try next, for server errors that name a wrong or missing chat.
+fn rpc_error_hint(api_error: &str) -> Option<String> {
+    let hint = match api_error {
+        "PEER_ID_INVALID" | "CHAT_ID_INVALID" => {
+            "Check the id. `inline chats list` and `inline users list` show the ones you can use."
+        }
+        _ => return None,
+    };
+    Some(hint.to_string())
+}
+
 fn json_cli_error_from_v3_error(error: &InlineProtocolV3Error) -> JsonCliError {
     use InlineProtocolV3Error as V3;
     if let V3::Rpc {
@@ -751,6 +855,7 @@ fn json_cli_error_from_v3_error(error: &InlineProtocolV3Error) -> JsonCliError {
         payload.api_error = inline_protocol::proto::rpc_error::Code::try_from(*error_code)
             .ok()
             .map(|code| code.as_str_name().to_string());
+        payload.hint = payload.api_error.as_deref().and_then(rpc_error_hint);
         return payload;
     }
     let (code, hint) = match error {
@@ -825,6 +930,7 @@ fn json_cli_error_from_realtime_error(error: &RealtimeError) -> JsonCliError {
                 payload.status = Some(*code as u16);
             }
             payload.api_error = Some(error_name.clone());
+            payload.hint = rpc_error_hint(error_name);
             payload.api_error_code = Some(*error_code);
             if !message.trim().is_empty() {
                 payload.body = Some(message.clone());
@@ -916,6 +1022,46 @@ mod tests {
         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
             Some(&self.source)
         }
+    }
+
+    #[test]
+    fn a_partly_sent_album_says_which_file_is_in_doubt() {
+        let lost = inline_sdk::RealtimeError::CommitOutcomeUnknown;
+        let error = CliError::partly_sent(&["a.png"], "b.png", &["c.png"], &lost);
+        assert_eq!(
+            error.message,
+            "Sent a.png. b.png may or may not have been sent. Not sent: c.png."
+        );
+        assert_eq!(
+            error.hint.as_deref(),
+            Some(
+                "Check the chat for b.png before sending it again. Then send only the files that are missing."
+            )
+        );
+        let error = CliError::partly_sent(&["a.png"], "b.png", &[], &lost);
+        assert_eq!(
+            error.message,
+            "Sent a.png. b.png may or may not have been sent."
+        );
+
+        let refused = CliError::invalid_args("Too large.");
+        let error = CliError::partly_sent(&["a.png"], "b.png", &["c.png"], &refused);
+        assert_eq!(
+            error.message,
+            "Sent a.png. Not sent: b.png, c.png. Too large."
+        );
+    }
+
+    #[test]
+    fn our_own_messages_are_not_reported_as_disk_errors() {
+        use std::io::{Error, ErrorKind};
+        let ours = json_cli_error_from_error(&Error::new(ErrorKind::InvalidInput, "no such agent"));
+        assert_eq!(ours.code, "invalid_args");
+        assert_eq!(ours.message, "no such agent");
+        let missing = json_cli_error_from_error(&Error::new(ErrorKind::NotFound, "no such bot"));
+        assert_eq!(missing.code, "not_found");
+        let system = json_cli_error_from_error(&Error::from_raw_os_error(2));
+        assert_eq!(system.code, "io_error");
     }
 
     #[test]

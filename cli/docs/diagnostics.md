@@ -89,8 +89,11 @@ Implemented in `src/telemetry.rs`.
 - Bridge `error!` log lines are forwarded too, grouped by log target
   (`report_bridge_log_error`).
 - Not reported (`command_failure_is_reportable`): `invalid_args`,
-  `not_authenticated`, `setup_cancelled`, `confirmation_required`, websocket
-  and realtime connection errors, network errors without an HTTP status, and
-  disk-full errors. Bridge log forwarding also skips transient network errors.
+  `not_authenticated`, `sign_in_required`, `setup_cancelled`,
+  `confirmation_required`, websocket and realtime connection errors, network
+  errors without an HTTP status, and disk-full errors. Bridge log forwarding
+  also skips transient network errors.
+- Reported by code alone, without the failure text: `bot_not_shared` and
+  `partly_sent`, which name a bot or files.
 - Tests use local fixture endpoints and synthetic data; never use real
   credentials as fixtures.

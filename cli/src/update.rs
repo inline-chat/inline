@@ -256,6 +256,57 @@ pub fn status(config: &Config) -> Result<Status, UpdateError> {
     })
 }
 
+/// `inline update status` for a person to read.
+pub fn status_lines(status: &Status, now: i64) -> Vec<String> {
+    let state = &status.state;
+    let ago = |at: i64| match now.saturating_sub(at) {
+        ..60 => "just now".to_string(),
+        seconds @ 60..3_600 => format!("{} min ago", seconds / 60),
+        seconds @ 3_600..172_800 => format!("{} h ago", seconds / 3_600),
+        seconds => format!("{} days ago", seconds / 86_400),
+    };
+    let mut lines = vec![format!(
+        "Inline CLI {} ({} channel{})",
+        status.current_version,
+        state.channel.as_str(),
+        if state.follows_app {
+            ", same as the Mac app"
+        } else {
+            ""
+        }
+    )];
+    if let Some(latest) = &state.latest
+        && newer(&latest.version, status.current_version).unwrap_or(false)
+    {
+        lines.push(format!("Available: {}. Run: inline update", latest.version));
+    }
+    lines.push(format!(
+        "Automatic updates: {}",
+        match (state.auto_update, status.automatic_updates_available) {
+            (false, _) => "off",
+            (true, true) => "on",
+            (true, false) => "not available for this build",
+        }
+    ));
+    if let Some(at) = state.last_success {
+        lines.push(format!("Last checked: {}", ago(at)));
+    }
+    if let Some(failure) = &state.failure {
+        lines.push(match failure.as_str() {
+            "network" => "Last problem: couldn't reach the update server".to_string(),
+            code => format!("Last problem: the last update failed ({code})"),
+        });
+    }
+    for bridge in &status.bridges {
+        lines.push(match &bridge.version {
+            Some(version) if bridge.phase == "committed" => format!("Bridge: {version}"),
+            Some(version) => format!("Bridge: {version} ({})", bridge.phase.replace('_', " ")),
+            None => "Bridge: hasn't taken an update yet".to_string(),
+        });
+    }
+    lines
+}
+
 fn check_due(state: &store::State, now: i64, interval: i64) -> bool {
     if let Some(retry) = state.retry_at {
         return now >= retry;
@@ -1130,6 +1181,50 @@ pub async fn finish_update_check(handle: Option<JoinHandle<()>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_status_reads_as_text() {
+        let mut status = Status {
+            state: store::State {
+                last_success: Some(1_000),
+                failure: Some("network".into()),
+                ..Default::default()
+            },
+            current_version: "1.2.3",
+            target: "fixture",
+            automatic_updates_available: true,
+            installation_method: "managed",
+            bridges: Vec::new(),
+        };
+        status.state.channel = UpdateChannel::Stable;
+        status.state.auto_update = true;
+        status.state.follows_app = false;
+        assert_eq!(
+            status_lines(&status, 1_000 + 7_200),
+            [
+                "Inline CLI 1.2.3 (stable channel)",
+                "Automatic updates: on",
+                "Last checked: 2 h ago",
+                "Last problem: couldn't reach the update server",
+            ]
+        );
+
+        status.state.failure = Some("checksum".into());
+        let bridge = |phase: &str| crate::bridge::BridgeUpdateStatus {
+            version: Some("1.2.2".into()),
+            candidate_version: None,
+            phase: phase.into(),
+        };
+        status.bridges = vec![bridge("committed"), bridge("waiting_for_idle")];
+        assert_eq!(
+            status_lines(&status, 1_000)[3..],
+            [
+                "Last problem: the last update failed (checksum)",
+                "Bridge: 1.2.2",
+                "Bridge: 1.2.2 (waiting for idle)",
+            ]
+        );
+    }
+
     #[test]
     fn updater_activation_honors_opt_out_and_preserves_unowned_or_replaced_launchers() {
         let root = tempfile::tempdir().unwrap();

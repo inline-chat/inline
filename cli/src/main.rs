@@ -17,6 +17,7 @@ mod doctor;
 mod downloads;
 mod errors;
 mod forward_output;
+mod global_search;
 mod identity;
 mod intro;
 mod listen;
@@ -67,11 +68,11 @@ use crate::auth_flow::{
     build_auth_logout_output, handle_login, print_auth_logout, print_auth_user,
 };
 use crate::chat_output::{
-    ChatListScope, ChatPageSource, apply_chat_list_filter, apply_chat_list_limits,
+    ChatListScope, ChatPageOutput, ChatPageSource, apply_chat_list_filter, apply_chat_list_limits,
     apply_chat_list_scope, build_chat_list, chat_display_name, fetch_chat_pages, paged_chat_list,
 };
 use crate::config::Config;
-use crate::doctor::{build_doctor_output, print_doctor};
+use crate::doctor::{build_doctor_output, check_connection, print_doctor};
 use crate::downloads::{
     download_message_media, resolve_batch_download_path, resolve_download_path,
 };
@@ -104,7 +105,7 @@ use crate::output::{
 use crate::peer::{PeerKey, input_peer_from_args, peer_key_from_peer};
 use crate::state::LocalDb;
 use crate::validation::{
-    normalize_search_queries, normalize_translation_language, parse_time_filters,
+    chat_id_arg, normalize_search_queries, normalize_translation_language, parse_time_filters,
     validate_attachment_inputs, validate_message_id_arg, validate_message_ids_arg,
     validate_message_limit, validate_optional_message_id_arg, validate_optional_positive_id_arg,
     validate_output_dir_path_arg, validate_output_file_path_arg, validate_positive_id_arg,
@@ -358,7 +359,7 @@ async fn regenerate_inline_protocol_temporary(
         }
         return Err(error.into());
     }
-    auth_store.store_inline_protocol_authorizations(permanent, &regenerated.authorization())?;
+    auth_store.refresh_inline_protocol_temporary(permanent, &regenerated.authorization())?;
     Ok(regenerated)
 }
 
@@ -489,11 +490,13 @@ struct Cli {
 }
 
 const SEARCH_HELP: &str = "Examples:
+  inline search \"release checklist\"
   inline search \"release checklist\" -c 123
   inline search -c 123 -q bug -q regression --offset-id 500 -L 50
   inline search -u 42 --filter documents --ids
 
-Words within one query are ANDed; repeated queries are ORed.
+Without --chat-id or --user-id, searches every chat you can see. Time, sender and space filters cover all results; --cursor continues.
+In one chat, words within one query are ANDed; repeated queries are ORed.
 Media filters run before the server limit. Time and sender filters apply to the fetched page; JSON page.nextOffsetId continues it.
 Use -- before a positional query beginning with a hyphen.";
 
@@ -1036,7 +1039,10 @@ enum BridgeCommand {
         #[command(subcommand)]
         command: BridgeWorkspaceCommand,
     },
-    #[command(about = "Manage the strict user-ID allowlist for agent requests")]
+    #[command(
+        about = "Show or change who can use the agents this machine runs",
+        long_about = "Show or change who can use the agents this machine runs. These are the agents' bots, so this is the same access list as `inline bots access` and the apps."
+    )]
     Operators {
         #[command(subcommand)]
         command: BridgeOperatorsCommand,
@@ -1058,7 +1064,9 @@ enum BridgeCommand {
 
 #[derive(Subcommand)]
 enum UpdateAction {
+    #[command(about = "Show the installed version, update channel and last update")]
     Status,
+    #[command(about = "Turn automatic updates on or off, or change the update channel")]
     Config {
         #[arg(long, value_parser = ["on", "off"])]
         auto: Option<String>,
@@ -1098,19 +1106,19 @@ enum BridgeWorkspaceCommand {
 
 #[derive(Subcommand)]
 enum BridgeOperatorsCommand {
-    #[command(about = "Show the global or provider-specific operator allowlist")]
+    #[command(about = "Show who can use each agent")]
     List {
         #[arg(long, value_name = "PROVIDER")]
         provider: Option<String>,
     },
-    #[command(about = "Allow one Inline user ID to send agent requests")]
+    #[command(about = "Let one person use every agent here, or one agent")]
     Add {
         #[arg(value_name = "USER_ID", value_parser = clap::value_parser!(i64).range(1..))]
         user_id: i64,
         #[arg(long, value_name = "PROVIDER")]
         provider: Option<String>,
     },
-    #[command(about = "Remove one Inline user ID from the agent allowlist")]
+    #[command(about = "Stop one person from using every agent here, or one agent")]
     Remove {
         #[arg(value_name = "USER_ID", value_parser = clap::value_parser!(i64).range(1..))]
         user_id: i64,
@@ -1157,7 +1165,7 @@ struct BridgeDevCodexArgs {
 struct BridgeDevSettingsArgs {
     #[arg(long)]
     bot_user_id: i64,
-    #[arg(long)]
+    #[arg(long, value_parser = chat_id_arg)]
     chat_id: i64,
     #[arg(long, requires = "revision")]
     item: Option<String>,
@@ -1454,7 +1462,7 @@ struct ChatsListArgs {
 
 #[derive(Args)]
 struct ChatsGetArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -1468,19 +1476,19 @@ struct ChatsGetArgs {
 
 #[derive(Args)]
 struct ChatsChatIdArgs {
-    #[arg(long, short = 'c', help = "Reply thread chat id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Reply thread chat id")]
     chat_id: i64,
 }
 
 #[derive(Args)]
 struct ChatsParticipantsArgs {
-    #[arg(long, short = 'c', help = "Chat id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id")]
     chat_id: i64,
 }
 
 #[derive(Args)]
 struct ChatsParticipantArgs {
-    #[arg(long, short = 'c', help = "Chat id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id")]
     chat_id: i64,
 
     #[arg(long, help = "User id")]
@@ -1521,7 +1529,7 @@ struct ChatsCreateArgs {
 
 #[derive(Args)]
 struct ChatsCreateSubthreadArgs {
-    #[arg(long, help = "Parent chat id")]
+    #[arg(long, value_parser = chat_id_arg, help = "Parent chat id")]
     parent_chat_id: i64,
 
     #[arg(long, help = "Parent message id (creates or reuses its reply thread)")]
@@ -1554,7 +1562,7 @@ struct ChatsCreateDmArgs {
 
 #[derive(Args)]
 struct ChatsMoveArgs {
-    #[arg(long, help = "Private thread id")]
+    #[arg(long, value_parser = chat_id_arg, help = "Private thread id")]
     chat_id: i64,
 
     #[arg(
@@ -1608,7 +1616,7 @@ impl ChatsMoveArgs {
 #[derive(Args)]
 #[command(group(clap::ArgGroup::new("visibility").required(true).args(["public", "private"])))]
 struct ChatsUpdateVisibilityArgs {
-    #[arg(long, help = "Chat id (space thread)")]
+    #[arg(long, value_parser = chat_id_arg, help = "Chat id (space thread)")]
     chat_id: i64,
 
     #[arg(long, help = "Make the chat public", conflicts_with_all = ["private", "participants"])]
@@ -1629,7 +1637,7 @@ struct ChatsUpdateVisibilityArgs {
 
 #[derive(Args)]
 struct ChatsRenameArgs {
-    #[arg(long, help = "Chat id (space thread)")]
+    #[arg(long, value_parser = chat_id_arg, help = "Chat id (space thread)")]
     chat_id: i64,
 
     #[arg(long, help = "New chat/thread title")]
@@ -1641,7 +1649,7 @@ struct ChatsRenameArgs {
 
 #[derive(Args)]
 struct ChatsMarkUnreadArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -1655,7 +1663,7 @@ struct ChatsMarkUnreadArgs {
 
 #[derive(Args)]
 struct ChatsMarkReadArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -1672,7 +1680,7 @@ struct ChatsMarkReadArgs {
 
 #[derive(Args)]
 struct ChatsDeleteArgs {
-    #[arg(long, help = "Chat id (space thread)")]
+    #[arg(long, value_parser = chat_id_arg, help = "Chat id (space thread)")]
     chat_id: i64,
 
     #[arg(long, short = 'y', help = "Skip confirmation prompt")]
@@ -1822,7 +1830,7 @@ struct BotsSettingsArgs {
     )]
     output_mode: Option<bots::BotOutputMode>,
 
-    #[arg(long, help = "Thread to show or change the output mode for")]
+    #[arg(long, value_parser = chat_id_arg, help = "Thread to show or change the output mode for")]
     chat_id: Option<i64>,
 }
 
@@ -1898,7 +1906,7 @@ pub(crate) struct BotsAccessSubjectArgs {
 
 #[derive(Args)]
 struct TypingArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -1928,7 +1936,7 @@ cap, threadsSkipped. --thread lists one parent message's thread.
 "#
     )]
     List(MessagesListArgs),
-    #[command(about = "Search messages in a chat or DM", after_help = SEARCH_HELP)]
+    #[command(about = "Search messages in every chat, or in one", after_help = SEARCH_HELP)]
     Search(MessagesSearchArgs),
     #[command(
         about = "Fetch one or more messages by id",
@@ -2014,7 +2022,7 @@ Batch behavior:
 
 #[derive(Args)]
 struct MessagesListArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2102,7 +2110,7 @@ const DEFAULT_THREAD_REPLY_LIMIT: i32 = 10;
 
 #[derive(Args)]
 struct MessagesSearchArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2128,7 +2136,21 @@ struct MessagesSearchArgs {
     )]
     search_text: Option<String>,
 
-    #[arg(long, help = "Offset message id for search pagination")]
+    #[arg(
+        long,
+        conflicts_with_all = ["chat_id", "user_id"],
+        help = "Search across chats in this space only"
+    )]
+    space_id: Option<i64>,
+
+    #[arg(
+        long,
+        conflicts_with_all = ["chat_id", "user_id"],
+        help = "Continue a search across chats from its nextCursor"
+    )]
+    cursor: Option<String>,
+
+    #[arg(long, help = "Offset message id for search pagination in one chat")]
     offset_id: Option<i64>,
 
     #[arg(
@@ -2148,30 +2170,30 @@ struct MessagesSearchArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Filter this fetched page since time (e.g., yesterday, 2h ago)"
+        help = "Only messages since TIME (e.g., yesterday, 2h ago)"
     )]
     since: Option<String>,
 
     #[arg(
         long,
         value_name = "TIME",
-        help = "Filter this fetched page until time (e.g., today, 1d ago)"
+        help = "Only messages until TIME (e.g., today, 1d ago)"
     )]
     until: Option<String>,
 
     #[arg(
         long,
-        help = "Only this author user ID within the fetched page (not the DM target)"
+        help = "Only messages from this author user ID (not the DM target)"
     )]
     sender_id: Option<i64>,
 
-    #[arg(long, conflicts_with_all = ["json", "translate"], help = "Print only message ids (one per line; skips name lookups)")]
+    #[arg(long, conflicts_with_all = ["json", "translate"], help = "Print only ids, one result per line (chat id and message id when searching across chats)")]
     ids: bool,
 
     #[arg(
         long,
         value_enum,
-        help = "Search by media type (query text is optional with a filter)"
+        help = "Search by media type (query text is optional in one chat)"
     )]
     filter: Option<MessageSearchFilter>,
 }
@@ -2247,7 +2269,7 @@ connections are retried until the timeout.
 
 #[derive(Args)]
 struct MessagesWaitArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2311,7 +2333,7 @@ struct MessagesWaitArgs {
 
 #[derive(Args)]
 struct MessagesGetArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2341,7 +2363,7 @@ struct MessagesGetArgs {
 
 #[derive(Args)]
 struct MessagesPinArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2415,7 +2437,7 @@ own agent signature or footer; Inline adds it.
 
 #[derive(Args)]
 struct MessagesSendArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2576,7 +2598,7 @@ fn message_via_label(via: &Option<proto::InputMessageVia>) -> Option<String> {
 
 #[derive(Args)]
 struct MessagesForwardArgs {
-    #[arg(long, help = "Source chat id", conflicts_with = "from_user_id")]
+    #[arg(long, value_parser = chat_id_arg, help = "Source chat id", conflicts_with = "from_user_id")]
     from_chat_id: Option<i64>,
 
     #[arg(
@@ -2595,7 +2617,7 @@ struct MessagesForwardArgs {
     )]
     message_ids: Vec<String>,
 
-    #[arg(long, help = "Destination chat id", conflicts_with = "to_user_id")]
+    #[arg(long, value_parser = chat_id_arg, help = "Destination chat id", conflicts_with = "to_user_id")]
     to_chat_id: Option<i64>,
 
     #[arg(
@@ -2618,7 +2640,7 @@ struct MessagesForwardArgs {
 
 #[derive(Args)]
 struct MessagesExportArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2687,21 +2709,21 @@ struct MessagesExportArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Filter messages since time (e.g., yesterday, 2h ago, 2024-01-15)"
+        help = "Only messages since this time; reads back to it unless --limit is given (e.g., yesterday, 2h, 2024-01-15)"
     )]
     since: Option<String>,
 
     #[arg(
         long,
         value_name = "TIME",
-        help = "Filter messages until time (e.g., today, 1d ago, 2024-01-20)"
+        help = "Only messages until this time (e.g., today, 1d, 2024-01-20)"
     )]
     until: Option<String>,
 }
 
 #[derive(Args)]
 struct MessagesTranscriptArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2765,14 +2787,14 @@ struct MessagesTranscriptArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Filter messages since time (e.g., yesterday, 2h ago, 2024-01-15)"
+        help = "Only messages since this time; reads back to it unless --limit is given (e.g., yesterday, 2h, 2024-01-15)"
     )]
     since: Option<String>,
 
     #[arg(
         long,
         value_name = "TIME",
-        help = "Filter messages until time (e.g., today, 1d ago, 2024-01-20)"
+        help = "Only messages until this time (e.g., today, 1d, 2024-01-20)"
     )]
     until: Option<String>,
 }
@@ -2786,7 +2808,11 @@ impl From<MessagesTranscriptArgs> for MessagesExportArgs {
             offset_id: args.offset_id,
             from_msg_id: args.from_msg_id,
             message_ids: args.message_ids,
-            format: Some(MessageExportFormat::Markdown),
+            // A transcript file is always Markdown; printed, --json asks for JSON.
+            format: args
+                .output
+                .is_some()
+                .then_some(MessageExportFormat::Markdown),
             output: args.output,
             download_media: args.download_media,
             media_dir: args.media_dir,
@@ -2805,7 +2831,7 @@ struct MessagesDownloadArgs {
     )]
     native: bool,
 
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2864,7 +2890,7 @@ struct MessagesDownloadArgs {
 
 #[derive(Args)]
 struct MessagesDeleteArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2890,7 +2916,7 @@ struct MessagesDeleteArgs {
 
 #[derive(Args)]
 struct MessagesEditArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -2933,7 +2959,7 @@ struct MessagesEditArgs {
 
 #[derive(Args)]
 struct MessagesReactionArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -3109,7 +3135,7 @@ impl DialogNotificationModeArg {
 
 #[derive(Args)]
 struct NotificationsSetChatArgs {
-    #[arg(long, short = 'c', help = "Chat id", conflicts_with = "user_id")]
+    #[arg(long, short = 'c', value_parser = chat_id_arg, help = "Chat id", conflicts_with = "user_id")]
     chat_id: Option<i64>,
 
     #[arg(
@@ -3219,7 +3245,7 @@ enum TasksCommand {
 
 #[derive(Args)]
 struct TasksCreateLinearArgs {
-    #[arg(long, help = "Chat id containing the message")]
+    #[arg(long, value_parser = chat_id_arg, help = "Chat id containing the message")]
     chat_id: i64,
 
     #[arg(long, help = "Message id to create the task from")]
@@ -3231,7 +3257,7 @@ struct TasksCreateLinearArgs {
 
 #[derive(Args)]
 struct TasksCreateNotionArgs {
-    #[arg(long, help = "Chat id containing the message")]
+    #[arg(long, value_parser = chat_id_arg, help = "Chat id containing the message")]
     chat_id: i64,
 
     #[arg(long, help = "Message id to create the task from")]
@@ -3625,6 +3651,21 @@ fn install_broken_pipe_handler() {
     }));
 }
 
+fn print_update_status(
+    status: &update::Status,
+    json: bool,
+    json_format: output::JsonFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if json {
+        return Ok(output::print_json(status, json_format)?);
+    }
+    for line in update::status_lines(status, current_epoch_seconds() as i64) {
+        println!("{}", output::terminal_text(&line));
+    }
+    update::print_launchers_needing_administrator(&status.state);
+    Ok(())
+}
+
 fn is_interactive_terminal() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
@@ -3647,7 +3688,9 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
     {
         if let Some(action) = command {
             match action {
-                UpdateAction::Status => output::print_json(&update::status(&config)?, json_format)?,
+                UpdateAction::Status => {
+                    print_update_status(&update::status(&config)?, cli.json, json_format)?
+                }
                 UpdateAction::Config {
                     auto,
                     channel,
@@ -3665,7 +3708,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         app_channel.is_some(),
                         *register,
                     )?;
-                    output::print_json(&update::status(&config)?, json_format)?;
+                    print_update_status(&update::status(&config)?, cli.json, json_format)?;
                 }
             }
         } else {
@@ -3977,38 +4020,23 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         bridge::workspace_list(&config, provider.as_deref(), cli.json, json_format).map_err(crate::errors::widen)?;
                     }
                 },
-                BridgeCommand::Operators { command } => match command {
-                    BridgeOperatorsCommand::List { provider } => {
-                        bridge::operators_list(
-                            &config,
-                            provider.as_deref(),
-                            cli.json,
-                            json_format,
-                        ).map_err(crate::errors::widen)?;
-                    }
-                    BridgeOperatorsCommand::Add { user_id, provider } => {
-                        bridge::operators_mutate(
-                            &config,
-                            provider.as_deref(),
-                            user_id,
-                            bridge::OperatorMutation::Add,
-                            cli.json,
-                            json_format,
-                        )
-                        .await.map_err(crate::errors::widen)?;
-                    }
-                    BridgeOperatorsCommand::Remove { user_id, provider } => {
-                        bridge::operators_mutate(
-                            &config,
-                            provider.as_deref(),
-                            user_id,
-                            bridge::OperatorMutation::Remove,
-                            cli.json,
-                            json_format,
-                        )
-                        .await.map_err(crate::errors::widen)?;
-                    }
-                },
+                BridgeCommand::Operators { command } => {
+                    let (provider, change) = match command {
+                        BridgeOperatorsCommand::List { provider } => (provider, None),
+                        BridgeOperatorsCommand::Add { user_id, provider } => {
+                            (provider, Some((user_id, true)))
+                        }
+                        BridgeOperatorsCommand::Remove { user_id, provider } => {
+                            (provider, Some((user_id, false)))
+                        }
+                    };
+                    let bots = bridge::agent_bot_user_ids(&config, provider.as_deref())
+                        .map_err(crate::errors::widen)?;
+                    Box::pin(bots::handle_bridge_operators(
+                        bots, change, &config, &auth_store, cli.json, json_format,
+                    ))
+                    .await?;
+                }
                 BridgeCommand::Supervise(args) => {
                     bridge::supervise_service(args.config).await.map_err(crate::errors::widen)?;
                 }
@@ -4157,7 +4185,13 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
             },
             Command::Update { .. } => unreachable!("updates dispatch before authentication"),
             Command::Doctor => {
-                let output = build_doctor_output(&config, &auth_store, &local_db);
+                let mut output = build_doctor_output(&config, &auth_store, &local_db);
+                if output.signed_in() {
+                    output.connection = Some(
+                        check_connection(connect_authenticated_realtime(&config, &auth_store))
+                            .await,
+                    );
+                }
                 if cli.json {
                     output::print_json(&output, json_format)?;
                 } else {
@@ -4243,6 +4277,9 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         return Err(CliError::invalid_args("Bot username cannot be empty").into());
                     }
 
+                    // A mistyped share id fails before the bot exists.
+                    args.sharing.grants(0)?;
+
                     let mut realtime =
                         connect_authenticated_realtime(&config, &auth_store).await?;
                     let input = proto::CreateBotInput {
@@ -4252,19 +4289,16 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     };
                     let payload = realtime.call(input).await?;
                     // A new bot is private. Share it in the same step when asked.
-                    if let Some(bot) = payload.bot.as_ref() {
-                        for grant in args.sharing.grants(bot.id)? {
-                            realtime.call(grant).await?;
-                        }
-                        if args.open {
-                            realtime
-                                .call(proto::UpdateAgentSettingsInput {
-                                    bot_user_id: bot.id,
-                                    default_output_mode: None,
-                                    open_to_everyone: Some(true),
-                                })
-                                .await?;
-                        }
+                    if let Some(bot) = payload.bot.as_ref()
+                        && let Err(error) =
+                            share_new_bot(&mut realtime, bot.id, &args.sharing, args.open).await
+                    {
+                        return Err(CliError::bot_not_shared(
+                            &user_display_name(bot),
+                            bot.id,
+                            error.as_ref(),
+                        )
+                        .into());
                     }
                     if cli.json {
                         output::print_json(&payload, json_format)?;
@@ -4356,7 +4390,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         args.limit,
                         args.offset,
                     );
-                    let payload = match paged {
+                    let (payload, pages_left) = match paged {
                         Some(paged) => {
                             fetch_chat_pages(
                                 &paged,
@@ -4367,21 +4401,29 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             .await?
                         }
                         None => {
-                            realtime
+                            let payload = realtime
                                 .call(proto::GetChatsInput {
                                     include_subthreads: Some(args.include_subthreads),
                                     ..Default::default()
                                 })
-                                .await?
+                                .await?;
+                            (payload, false)
                         }
                     };
-                    let payload = apply_chat_list_scope(payload, &args.scope);
+                    let payload = apply_chat_list_filter(
+                        apply_chat_list_scope(payload, &args.scope),
+                        args.filter.as_deref(),
+                    );
+                    let next_offset = args
+                        .limit
+                        .map(|limit| limit.saturating_add(args.offset.unwrap_or(0)))
+                        .filter(|end| pages_left || payload.chats.len() > *end);
 
                     if cli.json {
-                        let payload = apply_chat_list_filter(payload, args.filter.as_deref());
                         if args.limit.is_some() || args.offset.is_some() {
+                            let has_more = next_offset.is_some();
                             let payload = apply_chat_list_limits(payload, args.limit, args.offset);
-                            output::print_json(&payload, json_format)?;
+                            output::print_json(&ChatPageOutput { payload, has_more }, json_format)?;
                         } else {
                             output::print_json(&payload, json_format)?;
                         }
@@ -4392,7 +4434,6 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             current_user.as_ref(),
                             args.limit,
                             args.offset,
-                            args.filter.as_deref(),
                         )?;
                         if args.ids {
                             for item in &output.items {
@@ -4411,6 +4452,12 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             }
                         } else {
                             output::print_chat_list(&output, false, json_format)?;
+                            if let Some(offset) = next_offset {
+                                println!(
+                                    "{}",
+                                    output::style_dim(&format!("More chats: --offset {offset}"))
+                                );
+                            }
                         }
                     }
                 }
@@ -4810,6 +4857,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
 
                     if cli.json {
                         filter_users_payload(&mut payload, args.filter.as_deref());
+                        drop_photo_thumbnails(&mut payload.users);
                         output::print_json(&payload, json_format)?;
                     } else {
                         let mut output = build_user_list(&payload);
@@ -4839,28 +4887,29 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     let mut realtime =
                         connect_authenticated_realtime(&config, &auth_store).await?;
                     let payload = realtime.call(proto::GetChatsInput::default()).await?;
-
-                    if cli.json {
-                        if let Some(user) = payload.users.iter().find(|user| user.id == user_id) {
-                            output::print_json(user, json_format)?;
-                        } else {
-                            return Err(CliError::not_found_user_id(user_id).into());
-                        }
-                    } else {
-                        let output = build_user_list(&payload);
-                        if let Some(user) = output
+                    let mut user = payload.users.into_iter().find(|user| user.id == user_id);
+                    if user.is_none() {
+                        // Someone you share a chat with but have no conversation of your own with.
+                        user = realtime
+                            .call(proto::GetUsersInput {
+                                user_ids: vec![user_id],
+                            })
+                            .await?
                             .users
                             .into_iter()
-                            .find(|user| user.user.id == user_id)
-                        {
-                            output::print_users(
-                                &UserListOutput { users: vec![user] },
-                                false,
-                                json_format,
-                            )?;
-                        } else {
-                            return Err(CliError::not_found_user_id(user_id).into());
-                        }
+                            .next();
+                    }
+                    let user = user.ok_or_else(|| CliError::not_found_user_id(user_id))?;
+                    if cli.json {
+                        output::print_json(&user, json_format)?;
+                    } else {
+                        output::print_users(
+                            &UserListOutput {
+                                users: vec![output::user_summary(&user)],
+                            },
+                            false,
+                            json_format,
+                        )?;
                     }
                 }
             },
@@ -4893,19 +4942,25 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     };
                     let peer_summary = peer_summary_from_input(&peer);
 
-                    let input = proto::GetChatHistoryInput {
-                        peer_id: Some(peer.clone()),
+                    let mut payload = page_history_result(
                         offset_id,
                         limit,
-                        ..Default::default()
-                    };
-
-                    let mut payload = realtime.call(input).await?;
-                    let mut page = MessagePage::new(&payload.messages, since_ts.is_some() || until_ts.is_some() || args.sender_id.is_some() || args.has_media || args.empty_text || args.forwarded);
+                        async |offset_id, limit| {
+                            fetch_history_page(&mut realtime, &peer, offset_id, limit).await
+                        },
+                    )
+                    .await?;
+                    let mut page = MessagePage::new(&payload.messages, since_ts.is_some() || until_ts.is_some() || args.sender_id.is_some() || args.has_media || args.empty_text || args.forwarded)
+                        .ends_when_shorter_than(limit.map_or(DEFAULT_HISTORY_COUNT, |limit| limit as usize));
+                    if since_ts.is_some_and(|since| payload.messages.iter().any(|message| message.date < since)) {
+                        // Everything older was sent before the start time too.
+                        page.next_offset_id = None;
+                    }
 
                     filter_messages_by_time(&mut payload.messages, since_ts, until_ts);
                     filter_messages_by_list_options(&mut payload.messages, &args);
                     page.returned_count = payload.messages.len();
+                    let next_offset_id = page.next_offset_id;
 
                     let (thread_replies, threads_skipped) = if args.include_threads {
                         fetch_thread_replies(&mut realtime, &payload.messages, args.thread_limit)
@@ -4998,6 +5053,12 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                 output::style_dim(&threads_skipped_line(threads_skipped))
                             );
                         }
+                        if let Some(offset_id) = next_offset_id {
+                            println!(
+                                "{}",
+                                output::style_dim(&format!("Older messages: --offset-id {offset_id}"))
+                            );
+                        }
                     }
                 }
                 MessagesCommand::Wait(args) => {
@@ -5020,9 +5081,10 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     let (messages, missing_message_ids) =
                         fetch_messages_by_ids(&mut realtime, &peer, &message_ids).await?;
                     if message_ids.len() == 1 {
-                        let message = messages.into_iter().next().ok_or_else(|| {
-                            CliError::invalid_args("Message not found for that peer.")
-                        })?;
+                        let message = messages
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| CliError::not_found_message(message_ids[0]))?;
                         if cli.json {
                             if let Some(language) = translation_language.as_deref() {
                                 let message_ids = [message.id];
@@ -5084,12 +5146,16 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         } else {
                             Vec::new()
                         };
+                        let none_found = messages.is_empty();
                         let output = MessagesGetBatchOutput {
                             messages,
                             missing_message_ids,
                             translations,
                         };
                         output::print_json(&output, json_format)?;
+                        if none_found {
+                            return Err(ReportedExit(1).into());
+                        }
                     } else {
                         let translations_by_id =
                             if let Some(language) = translation_language.as_deref() {
@@ -5132,6 +5198,9 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                                     .collect::<Vec<_>>()
                                     .join(",")
                             );
+                        }
+                        if messages.is_empty() {
+                            return Err(ReportedExit(1).into());
                         }
                     }
                 }
@@ -5192,6 +5261,7 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             reply_to,
                             mention_entities,
                             via,
+                            None,
                         )
                         .await?;
                         let signed = via_label.map(|label| format!(" ({label})")).unwrap_or_default();
@@ -5203,7 +5273,6 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             println!("Message sent (updates: {}){signed}.", payload.updates.len());
                         }
                     } else {
-                        let peer_summary = peer_summary_from_input(&peer);
                         let output = send_messages_with_attachments(
                             &mut realtime,
                             &peer,
@@ -5213,7 +5282,6 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             mention_entities,
                             via,
                             attachments,
-                            peer_summary,
                             cli.json,
                         )
                         .await?;
@@ -5405,9 +5473,10 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         fetch_messages_by_ids(&mut realtime, &peer, &message_ids).await?
                     };
                     if !history_window_download && message_ids.len() == 1 {
-                        let message = messages.into_iter().next().ok_or_else(|| {
-                            CliError::invalid_args("Message not found for that peer.")
-                        })?;
+                        let message = messages
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| CliError::not_found_message(message_ids[0]))?;
                         let output_path = resolve_download_path(&message, args.output, args.dir)?;
                         let bytes = if args.native {
                             native_download::download_message_document(&mut realtime, &message, &output_path).await?
@@ -5439,6 +5508,13 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             output::print_json(&output, json_format)?;
                         } else {
                             print_download_batch_summary(&output, &dir);
+                        }
+                        // A range can name deleted messages; a file that failed, or
+                        // nothing found at all, is a failure.
+                        let none_found =
+                            messages.is_empty() && !output.missing_message_ids.is_empty();
+                        if !output.errors.is_empty() || none_found {
+                            return Err(ReportedExit(1).into());
                         }
                     }
                 }
@@ -6295,6 +6371,12 @@ async fn handle_messages_wait(
     Ok(())
 }
 
+/// How many matches the server returns at most in one chat: 50 unless asked for
+/// more, and never over 1,000.
+fn search_page_size(limit: Option<i32>) -> usize {
+    limit.map_or(50, |limit| limit.min(1_000) as usize)
+}
+
 async fn handle_messages_search(
     args: MessagesSearchArgs,
     config: &Config,
@@ -6303,6 +6385,16 @@ async fn handle_messages_search(
     json: bool,
     json_format: output::JsonFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if args.chat_id.is_none() && args.user_id.is_none() {
+        return Box::pin(global_search::run(
+            args,
+            config,
+            auth_store,
+            json,
+            json_format,
+        ))
+        .await;
+    }
     let input = args.input()?;
     validate_optional_positive_id_arg("--sender-id", args.sender_id)?;
     validate_table_only_list_flags(json, args.ids, false)?;
@@ -6315,13 +6407,15 @@ async fn handle_messages_search(
         .transpose()?;
     let peer = input.peer_id.clone().ok_or_else(CliError::missing_peer)?;
     let peer_summary = peer_summary_from_input(&peer);
+    let limit = input.limit;
     let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
 
     let mut payload = realtime.call(input).await?;
     let mut page = MessagePage::new(
         &payload.messages,
         since_ts.is_some() || until_ts.is_some() || args.sender_id.is_some(),
-    );
+    )
+    .ends_when_shorter_than(search_page_size(limit));
     filter_messages_by_time(&mut payload.messages, since_ts, until_ts);
     if let Some(sender_id) = args.sender_id {
         payload
@@ -6437,6 +6531,7 @@ async fn send_message(
     reply_to_msg_id: Option<i64>,
     entities: Option<proto::MessageEntities>,
     via: Option<proto::InputMessageVia>,
+    grouped_id: Option<i64>,
 ) -> Result<proto::SendMessageResult, Box<dyn std::error::Error>> {
     let mut rng = OsRng;
     let random_id: i64 = rng.next_u64() as i64;
@@ -6458,6 +6553,7 @@ async fn send_message(
         initial_agent_context: None,
         source_chat_id: None,
         via,
+        grouped_id,
         ..Default::default()
     };
 
@@ -6485,6 +6581,32 @@ fn edit_message_input(
     }
 }
 
+/// The most items one album holds, as in the apps.
+const ALBUM_MAX: usize = 10;
+
+/// Album ids for attachments sent together, as the apps give them: each run of
+/// photos, videos and files, at most ten, shares one id when it has two or more.
+fn album_ids(media: &[proto::InputMedia], mut new_id: impl FnMut() -> i64) -> Vec<Option<i64>> {
+    use proto::input_media::Media;
+    let fits = |media: &proto::InputMedia| {
+        matches!(
+            media.media,
+            Some(Media::Photo(_) | Media::Video(_) | Media::Document(_))
+        )
+    };
+    let mut ids = Vec::with_capacity(media.len());
+    for run in media.chunk_by(|left, right| fits(left) == fits(right)) {
+        for album in run.chunks(ALBUM_MAX) {
+            let id = (album.len() > 1 && fits(&album[0])).then(&mut new_id);
+            ids.extend(std::iter::repeat_n(id, album.len()));
+        }
+    }
+    ids
+}
+
+/// Sends the attachments as the apps do: together as an album, with the text
+/// and the reply on the first one. Every file is uploaded before anything is
+/// sent, so a file that can't be uploaded sends nothing.
 #[allow(clippy::too_many_arguments)]
 async fn send_messages_with_attachments(
     realtime: &mut AuthenticatedRealtime,
@@ -6495,11 +6617,10 @@ async fn send_messages_with_attachments(
     mention_entities: Option<proto::MessageEntities>,
     via: Option<proto::InputMessageVia>,
     attachments: Vec<PreparedAttachment>,
-    peer_summary: Option<PeerSummary>,
     json: bool,
 ) -> Result<proto::SendMessageResult, Box<dyn std::error::Error>> {
     let total = attachments.len();
-    let mut updates = Vec::new();
+    let mut media = Vec::with_capacity(total);
     for (idx, attachment) in attachments.iter().enumerate() {
         let progress = format!(
             "Uploading ({}/{}) {}...",
@@ -6513,19 +6634,44 @@ async fn send_messages_with_attachments(
 
         let input = attachment.to_native_upload_input();
         let upload = realtime.upload(input).await?;
+        media.push(input_media_from_native_upload(&upload)?);
+    }
 
-        let media = input_media_from_native_upload(&upload)?;
+    let ids = album_ids(&media, || (OsRng.next_u64() >> 1).max(1) as i64);
+    let mut updates = Vec::new();
+    for (idx, ((attachment, media), grouped_id)) in
+        attachments.iter().zip(media).zip(ids).enumerate()
+    {
+        let first = idx == 0;
         let send = send_message(
             realtime,
             peer,
-            caption.clone(),
+            caption.clone().filter(|_| first),
             Some(media),
-            caption.is_some() && parse_markdown,
-            reply_to_msg_id,
-            mention_entities.clone(),
+            first && caption.is_some() && parse_markdown,
+            reply_to_msg_id.filter(|_| first),
+            mention_entities.clone().filter(|_| first),
             via.clone(),
+            grouped_id,
         )
-        .await?;
+        .await;
+        let send = match send {
+            Ok(send) => send,
+            Err(error) if first => return Err(error),
+            Err(error) => {
+                let names: Vec<&str> = attachments
+                    .iter()
+                    .map(|file| file.display_name.as_str())
+                    .collect();
+                return Err(CliError::partly_sent(
+                    &names[..idx],
+                    names[idx],
+                    &names[idx + 1..],
+                    error.as_ref(),
+                )
+                .into());
+            }
+        };
         let updates_len = send.updates.len();
         updates.extend(send.updates);
         if !json {
@@ -6537,7 +6683,6 @@ async fn send_messages_with_attachments(
         }
     }
 
-    let _ = (peer_summary, caption);
     Ok(proto::SendMessageResult {
         updates,
         ..Default::default()
@@ -6569,7 +6714,11 @@ async fn handle_messages_export(
     } else {
         requested_output_path.as_deref()
     };
-    let format = infer_export_format(args.format, format_inference_path, default_format);
+    let format = if json && args.format.is_none() && requested_output_path.is_none() {
+        MessageExportFormat::Json
+    } else {
+        infer_export_format(args.format, format_inference_path, default_format)
+    };
     let output_path =
         resolve_export_output_path(requested_output_path, output_bundle_dir.as_deref(), format);
     if let Some(output_path) = output_path.as_ref() {
@@ -6588,7 +6737,18 @@ async fn handle_messages_export(
     let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
 
     let mut messages = if args.message_ids.is_empty() {
-        fetch_history_messages(&mut realtime, &peer, history_offset_id, limit).await?
+        page_history_between(
+            history_offset_id,
+            limit,
+            since_ts,
+            until_ts,
+            async |offset_id, limit| {
+                Ok(fetch_history_page(&mut realtime, &peer, offset_id, limit)
+                    .await?
+                    .messages)
+            },
+        )
+        .await?
     } else {
         let message_ids = parse_message_id_selectors("--message-id", &args.message_ids)?;
         let (messages, missing_message_ids) =
@@ -6608,13 +6768,21 @@ async fn handle_messages_export(
     };
     filter_messages_by_time(&mut messages, since_ts, until_ts);
 
-    let (users_by_id, chats_by_id, spaces_by_id) = fetch_export_indexes(&mut realtime).await?;
+    let (mut users_by_id, chats_by_id, spaces_by_id) = fetch_export_indexes(&mut realtime).await?;
     let mut warnings = Vec::new();
     let (related_messages_by_id, forward_messages_by_key) =
         fetch_export_related_messages(&peer, &messages, &mut warnings, async |peer, ids| {
             fetch_messages_by_ids(&mut realtime, peer, ids).await
         })
         .await;
+    fetch_missing_senders(
+        &mut realtime,
+        &mut users_by_id,
+        related_messages_by_id
+            .values()
+            .chain(forward_messages_by_key.values()),
+    )
+    .await;
 
     let export_peer = export_peer_from_input_peer(&peer, &users_by_id, &chats_by_id);
     let message_count = messages.len();
@@ -6693,6 +6861,9 @@ async fn handle_messages_export(
             );
             print_download_errors(&media_download_summary.errors);
         }
+    }
+    if !media_download_summary.errors.is_empty() {
+        return Err(ReportedExit(1).into());
     }
     Ok(())
 }
@@ -6781,6 +6952,28 @@ fn print_download_errors(errors: &[DownloadErrorOutput]) {
     }
 }
 
+/// Gives a bot that was just created the access its flags asked for.
+async fn share_new_bot(
+    realtime: &mut AuthenticatedRealtime,
+    bot_user_id: i64,
+    sharing: &bot_sharing::BotSharingArgs,
+    open: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for grant in sharing.grants(bot_user_id)? {
+        realtime.call(grant).await?;
+    }
+    if open {
+        realtime
+            .call(proto::UpdateAgentSettingsInput {
+                bot_user_id,
+                default_output_mode: None,
+                open_to_everyone: Some(true),
+            })
+            .await?;
+    }
+    Ok(())
+}
+
 async fn fetch_export_indexes(
     realtime: &mut AuthenticatedRealtime,
 ) -> Result<
@@ -6808,6 +7001,31 @@ async fn fetch_export_indexes(
         .map(|space| (space.id, space))
         .collect();
     Ok((users, chats, spaces))
+}
+
+/// Adds people who wrote in the export but have no chat with the reader. A
+/// failed lookup leaves them as "user N".
+async fn fetch_missing_senders(
+    realtime: &mut impl RealtimeRpc,
+    users_by_id: &mut HashMap<i64, proto::User>,
+    messages: impl IntoIterator<Item = &proto::Message>,
+) {
+    let missing: BTreeSet<i64> = messages
+        .into_iter()
+        .map(|message| message.from_id)
+        .filter(|id| *id > 0 && !users_by_id.contains_key(id))
+        .collect();
+    for chunk in missing.into_iter().collect::<Vec<_>>().chunks(50) {
+        let Ok(result) = realtime
+            .rpc(proto::GetUsersInput {
+                user_ids: chunk.to_vec(),
+            })
+            .await
+        else {
+            return;
+        };
+        users_by_id.extend(result.users.into_iter().map(|user| (user.id, user)));
+    }
 }
 
 type RelatedMessages = (
@@ -7164,14 +7382,24 @@ async fn connect_authenticated_realtime(
     config: &Config,
     auth_store: &AuthStore,
 ) -> Result<AuthenticatedRealtime, Box<dyn std::error::Error>> {
+    Ok(connect_and_identify(config, auth_store).await?.0)
+}
+
+/// Connects, and returns the signed-in user when checking the saved session
+/// already fetched it.
+async fn connect_and_identify(
+    config: &Config,
+    auth_store: &AuthStore,
+) -> Result<(AuthenticatedRealtime, Option<proto::User>), Box<dyn std::error::Error>> {
     if auth::env_token_present() {
         let token = require_token(auth_store)?;
-        return Ok(AuthenticatedRealtime::V2 {
+        let realtime = AuthenticatedRealtime::V2 {
             connection: connect_realtime(&config.realtime_url, &token).await?,
             authority_owner: None,
             url: config.realtime_url.clone(),
             token,
-        });
+        };
+        return Ok((realtime, None));
     }
 
     if let Some((permanent, temporary)) = auth_store.load_inline_protocol_authorizations()? {
@@ -7181,13 +7409,14 @@ async fn connect_authenticated_realtime(
         if !auth::temporary_authorization_needs_regeneration(&temporary, now_seconds) {
             match identity::reconnect_inline_protocol(&url, temporary).await {
                 Ok(mut cached) => match cached.call(proto::GetMeInput {}).await {
-                    Ok(_) if !cached.temporary_key_rotation_due() => {
+                    Ok(me) if !cached.temporary_key_rotation_due() => {
                         let _ = auth_store.store_inline_protocol_server_time_offset_if_moved();
-                        return Ok(AuthenticatedRealtime::V3 {
+                        let realtime = AuthenticatedRealtime::V3 {
                             connection: cached,
                             auth_store: auth_store.clone(),
                             url,
-                        });
+                        };
+                        return Ok((realtime, me.user));
                     }
                     Ok(_) => {
                         // GetMe refreshed the authenticated server clock; refresh
@@ -7216,20 +7445,22 @@ async fn connect_authenticated_realtime(
 
         let regenerated =
             regenerate_inline_protocol_temporary(&url, &permanent, auth_store).await?;
-        return Ok(AuthenticatedRealtime::V3 {
+        let realtime = AuthenticatedRealtime::V3 {
             connection: regenerated,
             auth_store: auth_store.clone(),
             url,
-        });
+        };
+        return Ok((realtime, None));
     }
 
     let token = require_token(auth_store)?;
-    Ok(AuthenticatedRealtime::V2 {
+    let realtime = AuthenticatedRealtime::V2 {
         connection: connect_realtime(&config.realtime_url, &token).await?,
         authority_owner: Some(auth_store.clone()),
         url: config.realtime_url.clone(),
         token,
-    })
+    };
+    Ok((realtime, None))
 }
 
 #[derive(Serialize)]
@@ -7473,7 +7704,10 @@ async fn fetch_authenticated_me(
     config: &Config,
     auth_store: &AuthStore,
 ) -> Result<proto::User, Box<dyn std::error::Error>> {
-    let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
+    let (mut realtime, me) = connect_and_identify(config, auth_store).await?;
+    if let Some(me) = me {
+        return Ok(me);
+    }
     let payload = realtime.call(proto::GetMeInput {}).await?;
     payload
         .user
@@ -7833,6 +8067,16 @@ fn filter_users_payload(payload: &mut proto::GetChatsResult, filter: Option<&str
         .retain(|user| proto_user_matches_filter(user, &needle));
 }
 
+/// The blurred preview bytes are most of a user list's size and no use to a reader.
+fn drop_photo_thumbnails(users: &mut [proto::User]) {
+    for photo in users
+        .iter_mut()
+        .filter_map(|user| user.profile_photo.as_mut())
+    {
+        photo.stripped_thumb = None;
+    }
+}
+
 fn filter_bots_payload(payload: &mut proto::ListBotsResult, filter: Option<&str>) {
     let Some(needle) = normalized_filter(filter) else {
         return;
@@ -7909,9 +8153,35 @@ async fn fetch_history_messages(
     limit: Option<i32>,
 ) -> Result<Vec<proto::Message>, Box<dyn std::error::Error>> {
     page_history(offset_id, limit, async |offset_id, limit| {
-        fetch_history_page(realtime, peer, offset_id, limit).await
+        Ok(fetch_history_page(realtime, peer, offset_id, limit)
+            .await?
+            .messages)
     })
     .await
+}
+
+/// All pages in one result. Its `seq` and acknowledgements are the first page's.
+async fn page_history_result(
+    offset_id: Option<i64>,
+    limit: Option<i32>,
+    mut fetch_page: impl AsyncFnMut(
+        Option<i64>,
+        Option<i32>,
+    )
+        -> Result<proto::GetChatHistoryResult, Box<dyn std::error::Error>>,
+) -> Result<proto::GetChatHistoryResult, Box<dyn std::error::Error>> {
+    let mut first_page = None;
+    let messages = page_history(offset_id, limit, async |offset_id, limit| {
+        let mut page = fetch_page(offset_id, limit).await?;
+        let messages = std::mem::take(&mut page.messages);
+        first_page.get_or_insert(page);
+        Ok(messages)
+    })
+    .await?;
+    Ok(proto::GetChatHistoryResult {
+        messages,
+        ..first_page.unwrap_or_default()
+    })
 }
 
 async fn page_history(
@@ -7945,20 +8215,75 @@ async fn page_history(
     Ok(messages)
 }
 
+/// What a history read returns when nobody says how many.
+const DEFAULT_HISTORY_COUNT: usize = 60;
+
+/// Messages sent from `since_ts` to `until_ts`, newest first. `limit` counts
+/// messages in that range, and a start time without a limit reads all of it.
+async fn page_history_between(
+    offset_id: Option<i64>,
+    limit: Option<i32>,
+    since_ts: Option<i64>,
+    until_ts: Option<i64>,
+    mut fetch_page: impl AsyncFnMut(
+        Option<i64>,
+        Option<i32>,
+    ) -> Result<Vec<proto::Message>, Box<dyn std::error::Error>>,
+) -> Result<Vec<proto::Message>, Box<dyn std::error::Error>> {
+    if since_ts.is_none() && until_ts.is_none() {
+        return page_history(offset_id, limit, fetch_page).await;
+    }
+    let wanted = match limit.and_then(|limit| usize::try_from(limit).ok()) {
+        Some(limit) => limit,
+        None if since_ts.is_some() => usize::MAX,
+        None => DEFAULT_HISTORY_COUNT,
+    };
+    let mut messages: Vec<proto::Message> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut offset_id = offset_id;
+    while messages.len() < wanted {
+        let page_limit = match until_ts {
+            // Newer messages than asked for are read past, not returned.
+            Some(_) => HISTORY_PAGE_LIMIT as usize,
+            None => (wanted - messages.len()).min(HISTORY_PAGE_LIMIT as usize),
+        };
+        let mut page = fetch_page(offset_id, Some(page_limit as i32)).await?;
+        let full = page.len() >= page_limit;
+        let Some((oldest, oldest_date)) = page
+            .iter()
+            .min_by_key(|message| message.id)
+            .map(|message| (message.id, message.date))
+        else {
+            break;
+        };
+        page.retain(|message| seen.insert(message.id));
+        filter_messages_by_time(&mut page, since_ts, until_ts);
+        messages.append(&mut page);
+        if !full
+            || offset_id == Some(oldest)
+            || since_ts.is_some_and(|since_ts| oldest_date < since_ts)
+        {
+            break;
+        }
+        offset_id = Some(oldest);
+    }
+    messages.truncate(wanted);
+    Ok(messages)
+}
+
 async fn fetch_history_page(
     realtime: &mut AuthenticatedRealtime,
     peer: &proto::InputPeer,
     offset_id: Option<i64>,
     limit: Option<i32>,
-) -> Result<Vec<proto::Message>, Box<dyn std::error::Error>> {
+) -> Result<proto::GetChatHistoryResult, Box<dyn std::error::Error>> {
     let input = proto::GetChatHistoryInput {
         peer_id: Some(peer.clone()),
         offset_id,
         limit,
         ..Default::default()
     };
-    let payload = realtime.call(input).await?;
-    Ok(payload.messages)
+    realtime.call(input).await
 }
 
 async fn fetch_messages_by_ids(
@@ -9210,6 +9535,116 @@ mod cli_parsing_tests {
         assert_eq!(messages.len(), 1100);
         assert_eq!(messages.first().map(|m| m.id), Some(1200));
         assert_eq!(messages.last().map(|m| m.id), Some(101));
+    }
+
+    #[tokio::test]
+    async fn long_history_keeps_what_the_server_said_with_the_first_page() {
+        let mut seq = 7;
+        let result = page_history_result(None, Some(1100), async |offset_id, limit| {
+            seq += 1;
+            Ok(proto::GetChatHistoryResult {
+                messages: (1..offset_id.unwrap_or(1201))
+                    .rev()
+                    .take(limit.unwrap() as usize)
+                    .map(|id| proto::Message {
+                        id,
+                        ..Default::default()
+                    })
+                    .collect(),
+                acknowledgements: Some(Default::default()),
+                seq: Some(seq),
+            })
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(result.messages.len(), 1100);
+        assert_eq!(result.seq, Some(8));
+        assert!(result.acknowledgements.is_some());
+    }
+
+    #[test]
+    fn a_search_page_is_never_larger_than_the_server_returns() {
+        // A larger limit still gets 1,000, which must not read as the last page.
+        assert_eq!(search_page_size(None), 50);
+        assert_eq!(search_page_size(Some(20)), 20);
+        assert_eq!(search_page_size(Some(2_000)), 1_000);
+    }
+
+    /// Reads a chat with ids 1..=1200, each sent at the second of its id.
+    async fn read_between(
+        limit: Option<i32>,
+        since: Option<i64>,
+        until: Option<i64>,
+    ) -> (Vec<i64>, usize) {
+        let mut requests = 0;
+        let messages = page_history_between(None, limit, since, until, async |offset_id, limit| {
+            requests += 1;
+            Ok((1..offset_id.unwrap_or(1201))
+                .rev()
+                .take(limit.unwrap() as usize)
+                .map(|id| proto::Message {
+                    id,
+                    date: id,
+                    ..Default::default()
+                })
+                .collect())
+        })
+        .await
+        .unwrap();
+        (
+            messages.iter().map(|message| message.id).collect(),
+            requests,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_start_time_reads_everything_since_then() {
+        let (ids, requests) = read_between(None, Some(401), None).await;
+        assert_eq!(ids, (401..=1200).rev().collect::<Vec<_>>());
+        assert_eq!(requests, 2);
+
+        // A limit caps it, and nothing past the limit is fetched.
+        let (ids, requests) = read_between(Some(3), Some(401), None).await;
+        assert_eq!(ids, [1200, 1199, 1198]);
+        assert_eq!(requests, 1);
+    }
+
+    #[tokio::test]
+    async fn an_end_time_finds_older_messages_past_the_first_page() {
+        let (ids, _) = read_between(Some(2), None, Some(100)).await;
+        assert_eq!(ids, [100, 99]);
+        let (ids, _) = read_between(None, None, Some(100)).await;
+        assert_eq!(ids.len(), DEFAULT_HISTORY_COUNT);
+        let (ids, _) = read_between(None, Some(98), Some(100)).await;
+        assert_eq!(ids, [100, 99, 98]);
+    }
+
+    #[test]
+    fn attachments_go_out_as_albums_of_at_most_ten() {
+        use proto::input_media::Media;
+        let photo = || proto::InputMedia {
+            media: Some(Media::Photo(proto::InputMediaPhoto { photo_id: 1 })),
+        };
+        let voice = || proto::InputMedia {
+            media: Some(Media::Voice(proto::InputMediaVoice { voice_id: 1 })),
+        };
+        let ids = |media: &[proto::InputMedia]| {
+            let mut next = 0;
+            album_ids(media, || {
+                next += 1;
+                next
+            })
+        };
+        assert_eq!(ids(&[photo()]), [None]);
+        assert_eq!(
+            ids(&[photo(), photo(), voice(), photo()]),
+            [Some(1), Some(1), None, None]
+        );
+        let many = vec![photo(); 12];
+        let mut expected = vec![Some(1); 10];
+        expected.extend([Some(2), Some(2)]);
+        assert_eq!(ids(&many), expected);
     }
 
     #[tokio::test]

@@ -13,6 +13,22 @@ fn canonical_owner_dm_repair_replaces_only_the_matching_provider_identity() {
 }
 
 #[test]
+fn setup_shares_the_bot_with_the_allowed_people_but_not_its_owner() {
+    let sharing = crate::bot_sharing::BotSharingArgs {
+        share_users: vec![7],
+        ..Default::default()
+    };
+    let shared = sharing_with_operators(sharing, vec![42, 123], 42);
+    let people: Vec<i64> = shared
+        .grants(84)
+        .unwrap()
+        .iter()
+        .map(|grant| grant.user_id)
+        .collect();
+    assert_eq!(people, [7, 123]);
+}
+
+#[test]
 fn debug_settings_output_redacts_picker_capabilities_recursively() {
     let secret = "capability-that-must-never-be-printed";
     let mut value = serde_json::json!({

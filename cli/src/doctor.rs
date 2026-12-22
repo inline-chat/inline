@@ -1,8 +1,10 @@
 use serde::Serialize;
 use std::env;
+use std::time::{Duration, Instant};
 
 use crate::auth::AuthStore;
 use crate::config::Config;
+use crate::errors::json_cli_error_from_error;
 use crate::identity as client_info;
 use crate::output;
 use crate::state::LocalDb;
@@ -17,6 +19,9 @@ pub(crate) struct DoctorOutput {
     config: DoctorConfig,
     paths: DoctorPaths,
     auth: DoctorAuth,
+    /// Whether the saved sign-in still works; absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) connection: Option<DoctorConnection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bridge: Vec<crate::bridge::BridgeRecoverySummary>,
 }
@@ -76,6 +81,53 @@ struct DoctorAuth {
     token_error: Option<String>,
     current_user: Option<proto::User>,
     state_error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DoctorConnection {
+    ok: bool,
+    duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+const CONNECTION_CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Signs in with the saved credentials, as every other command starts.
+pub(crate) async fn check_connection<T>(
+    connect: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
+) -> DoctorConnection {
+    let started = Instant::now();
+    let failure = match tokio::time::timeout(CONNECTION_CHECK_TIMEOUT, connect).await {
+        Ok(Ok(_)) => None,
+        Ok(Err(error)) => {
+            let error = json_cli_error_from_error(error.as_ref());
+            Some((error.code, error.message))
+        }
+        Err(_) => Some((
+            "timeout".to_string(),
+            format!(
+                "The server didn't answer within {} seconds.",
+                CONNECTION_CHECK_TIMEOUT.as_secs()
+            ),
+        )),
+    };
+    let (error_code, error) = failure.unzip();
+    DoctorConnection {
+        ok: error.is_none(),
+        duration_ms: started.elapsed().as_millis() as u64,
+        error_code,
+        error,
+    }
+}
+
+impl DoctorOutput {
+    pub(crate) fn signed_in(&self) -> bool {
+        self.auth.authority.is_some()
+    }
 }
 
 pub(crate) fn build_doctor_output(
@@ -172,6 +224,7 @@ pub(crate) fn build_doctor_output(
             current_user,
             state_error,
         },
+        connection: None,
         bridge: crate::bridge::recovery_summaries(config),
     }
 }
@@ -306,6 +359,16 @@ pub(crate) fn print_doctor(output: &DoctorOutput) {
     }
     if let Some(error) = &output.auth.state_error {
         println!("  state error: {}", error);
+    }
+
+    if let Some(connection) = &output.connection {
+        println!(
+            "  server: {}",
+            match (&connection.error, &connection.error_code) {
+                (Some(error), Some(code)) => format!("{error} ({code})"),
+                _ => format!("signed in ({} ms)", connection.duration_ms),
+            }
+        );
     }
 
     if !output.bridge.is_empty() {
