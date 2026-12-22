@@ -19,6 +19,7 @@ import {
 import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import type { ServerUpdate } from "@in/server/protocol/server"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { isLinkedSubthread } from "@in/server/modules/subthreads"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
@@ -74,7 +75,7 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
   const nextDbBinary = nextBinary ? Buffer.from(nextBinary) : null
   const peer = encodePeerFromInputPeer({ inputPeer: input.peerId, currentUserId: context.currentUserId })
 
-  const didUpdate = await db.transaction(async (tx) => {
+  const stored = await db.transaction(async (tx) => {
     // User-bucket sequence allocation updates the user row. Acquire it before
     // the dialog row, matching read/unread and dialog-order mutations so two
     // mixed operations cannot form dialogs->users / users->dialogs deadlocks.
@@ -98,7 +99,7 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
 
     if (!existing) {
       if (!nextDbBinary) {
-        return false
+        return undefined
       }
 
       const peerUserId =
@@ -118,7 +119,7 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
         ...(isLinkedSubthread(chat) ? { chatListHidden: true } : {}),
       })
     } else if (bytesEqual(existing.notificationSettings, nextDbBinary)) {
-      return false
+      return undefined
     } else {
       await tx
         .update(dialogs)
@@ -136,15 +137,13 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
       },
     }
 
-    await UserBucketUpdates.enqueue(
+    return UserBucketUpdates.enqueue(
       {
         userId: context.currentUserId,
         update: userUpdate,
       },
       { tx },
     )
-
-    return true
   })
 
   // Keep this outside the notification no-op guard so a retry repairs a follow step that previously failed.
@@ -158,11 +157,13 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
         ).updates
       : []
 
-  if (!didUpdate) {
+  if (!stored) {
     return { updates: followUpdates }
   }
 
   const realtimeUpdate: Update = {
+    seq: stored.seq,
+    date: encodeDateStrict(stored.date),
     update: {
       oneofKind: "dialogNotificationSettings",
       dialogNotificationSettings: {

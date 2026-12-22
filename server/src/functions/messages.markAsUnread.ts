@@ -6,6 +6,7 @@ import { dialogs, users } from "@in/server/db/schema"
 import { and, eq } from "drizzle-orm"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import {
@@ -70,7 +71,7 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
       throw RealtimeRpcError.ChatIdInvalid()
     }
 
-    await UserBucketUpdates.enqueue(
+    return UserBucketUpdates.enqueue(
       {
         userId: context.currentUserId,
         update: {
@@ -83,8 +84,6 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
       },
       { tx },
     )
-
-    return updated
   })
 
   // The transaction serialized this no-op against a concurrent read or mark.
@@ -94,6 +93,8 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
 
   // Create an update for the dialog change
   const update: Update = {
+    seq: result.seq,
+    date: encodeDateStrict(result.date),
     update: {
       oneofKind: "markAsUnread",
       markAsUnread: {

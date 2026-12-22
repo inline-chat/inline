@@ -3,10 +3,12 @@ import { and, eq, sql } from "drizzle-orm"
 import { dialogs, users } from "@in/server/db/schema"
 import type { InputPeer, Update } from "@inline-chat/protocol/core"
 import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { DialogsModel } from "@in/server/db/models/dialogs"
 import { Notifications } from "@in/server/modules/notifications/notifications"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
 import type { FunctionContext } from "@in/server/functions/_types"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { ChatModel, getLastMessageId } from "@in/server/db/models/chats"
@@ -74,6 +76,8 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
 
   const mutation = await db.transaction(async (tx): Promise<{
     updated: boolean
+    /** Where the change was stored for the user's other devices. */
+    stored?: UpdateSeqAndDate
     chatId?: number
     effectiveMaxId?: number
     didAdvanceReadMaxId: boolean
@@ -123,7 +127,7 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
         return { updated: false, didAdvanceReadMaxId: false, didClearUnreadMark: false, unreadCount: 0 }
       }
 
-      await UserBucketUpdates.enqueue(
+      const stored = await UserBucketUpdates.enqueue(
         {
           userId: context.currentUserId,
           update: {
@@ -139,6 +143,7 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
 
       return {
         updated: true,
+        stored,
         chatId: updated[0]?.chatId,
         didAdvanceReadMaxId: false,
         didClearUnreadMark: true,
@@ -195,7 +200,7 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
             unreadMark: false,
           },
         }
-    await UserBucketUpdates.enqueue(
+    const stored = await UserBucketUpdates.enqueue(
       {
         userId: context.currentUserId,
         update: userUpdatePayload,
@@ -205,6 +210,7 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
 
     return {
       updated: true,
+      stored,
       chatId: updated[0]?.chatId,
       effectiveMaxId,
       didAdvanceReadMaxId,
@@ -213,23 +219,14 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
     }
   })
 
-  // Independent of the read cursor: a chat can be fully read and still hold unseen mentions.
-  // Activity changes reach every session through the ordered user stream, not this result.
-  if (input.readActivity) {
-    // Bounded like the read cursor, so activity arriving after the request stays unread.
-    await readActivity({ userId: context.currentUserId, chat, allMentions: true, allReactions: true, maxId })
-  }
-
-  if (!mutation.updated) {
-    return { updates: [] }
-  }
-
-  const { chatId, didAdvanceReadMaxId, didClearUnreadMark, effectiveMaxId, unreadCount } = mutation
+  const { stored, chatId, didAdvanceReadMaxId, didClearUnreadMark, effectiveMaxId, unreadCount } = mutation
+  const sequence = stored ? { seq: stored.seq, date: encodeDateStrict(stored.date) } : {}
 
   let updates: Update[] = []
   if (didAdvanceReadMaxId && effectiveMaxId !== undefined) {
     updates = [
       {
+        ...sequence,
         update: {
           oneofKind: "updateReadMaxId",
           updateReadMaxId: {
@@ -243,6 +240,7 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
   } else if (didClearUnreadMark) {
     updates = [
       {
+        ...sequence,
         update: {
           oneofKind: "markAsUnread",
           markAsUnread: { peerId: outputPeer, unreadMark: false },
@@ -253,6 +251,18 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
 
   if (updates.length > 0) {
     RealtimeUpdates.pushToUser(context.currentUserId, updates, { skipSessionId: context.currentSessionId })
+  }
+
+  // Independent of the read cursor: a chat can be fully read and still hold unseen mentions.
+  // Activity changes reach every session through the ordered user stream, not this result. They are
+  // stored after the read, so they go out after it too.
+  if (input.readActivity) {
+    // Bounded like the read cursor, so activity arriving after the request stays unread.
+    await readActivity({ userId: context.currentUserId, chat, allMentions: true, allReactions: true, maxId })
+  }
+
+  if (!mutation.updated) {
+    return { updates: [] }
   }
 
   if (chatId) {
