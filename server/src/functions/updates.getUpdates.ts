@@ -282,6 +282,7 @@ export const getUpdates = async (input: GetUpdatesInput, context: FunctionContex
               updates,
               userId: context.currentUserId,
             })
+    if (descriptor.scope === "user") result.updates = Sync.withCurrentPlaces(updates, sidecars.chats)
     result.sidecars = updates.length > 0 && hasSidecars(sidecars) ? sidecars : undefined
     return {
       databaseUpdateCount,

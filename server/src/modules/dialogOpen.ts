@@ -4,6 +4,8 @@ import { UsersModel } from "@in/server/db/models/users"
 import type { Transaction } from "@in/server/db/types"
 import { chats, dialogFolders, dialogs, users, type DbChat, type DbDialog, type DbNewDialog } from "@in/server/db/schema"
 import { and, asc, desc, eq, isNotNull, isNull, or, sql } from "drizzle-orm"
+import type { PgInsertValue } from "drizzle-orm/pg-core"
+import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import { FractionalIndex } from "@in/server/modules/fractionalIndex"
 
 export type DialogOpenPlacement = "top" | "bottom"
@@ -289,7 +291,7 @@ async function setDialogOpenForUsersInTransaction(
       }
 
       if (missingUserIds.length > 0) {
-        const rows: DbNewDialog[] = []
+        const rows: PgInsertValue<typeof dialogs>[] = []
 
         for (const userId of missingUserIds) {
           const placement = input.openPlacementByUserId?.get(userId) ?? defaultDialogOpenPlacement
@@ -297,7 +299,7 @@ async function setDialogOpenForUsersInTransaction(
             chatId: input.chat.id,
             userId,
             peerUserId: peerUserIdFor(input.chat, userId),
-            spaceId: input.chat.spaceId ?? null,
+            spaceId: currentChatSpaceId(input.chat.id),
             ...dialogOpenFieldsForOpen(
               undefined,
               await orderForUser(tx, userId, userIds.length, input.order, placement),
@@ -350,7 +352,7 @@ async function setDialogOpenForUsersInTransaction(
               chatId: input.chat.id,
               userId,
               peerUserId: peerUserIdFor(input.chat, userId),
-              spaceId: input.chat.spaceId ?? null,
+              spaceId: currentChatSpaceId(input.chat.id),
               open: false,
               openedDate: null,
               order: null,

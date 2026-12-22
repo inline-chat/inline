@@ -6,6 +6,7 @@ import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { dialogs, type DbChat, type DbDialog, type DbNewDialog } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
+import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
@@ -163,7 +164,7 @@ export async function setDialogFollowModeForUsers(input: {
             chatId: input.chat.id,
             userId,
             peerUserId: peerUserIdFor(input.chat, userId),
-            spaceId: input.chat.spaceId ?? null,
+            spaceId: currentChatSpaceId(input.chat.id),
             ...dialogOpenDefaultsForChat(input.chat),
             ...chatListVisibilityFields(input.chat, shouldShowInChatList),
             followMode: input.followMode,
