@@ -27,7 +27,7 @@ The Rust crate builds from its packaged [`crates/protocol/proto/core.proto`](htt
 
 Generated TypeScript uses `bigint` for protobuf `int64` and `uint64`, `Uint8Array` for `bytes`, and tagged `oneofKind` unions for oneofs. Preserve unknown fields when forwarding messages so newer schema fields can survive an older intermediary. If a durable update is unknown to your client, maintain [sequence coverage](/docs/technical/sync#cursor) before advancing a sync cursor.
 
-With Bun `1.4.0` and `@inline-chat/protocol` `0.0.11-alpha.0`, this TypeScript example encodes and decodes one request locally. It does not send an RPC:
+With Bun `1.4.0` and `@inline-chat/protocol`, this TypeScript example encodes and decodes one request locally. It does not send an RPC:
 
 ```ts
 import { GetFilePartInput } from "@inline-chat/protocol/core"
