@@ -434,6 +434,27 @@ async fn a_lost_link_repeats_only_what_is_safe_to_repeat() {
     assert_eq!(lab.host.world().seen.len(), 5);
 }
 
+#[test]
+fn deletes_and_reactions_are_safe_to_repeat() {
+    use proto::{Method, rpc_call::Input};
+    let safe = [
+        (
+            Method::DeleteMessages,
+            Input::DeleteMessages(Default::default()),
+        ),
+        (Method::AddReaction, Input::AddReaction(Default::default())),
+        (
+            Method::DeleteReaction,
+            Input::DeleteReaction(Default::default()),
+        ),
+    ];
+    for (method, input) in safe {
+        assert_eq!(replay_of(method, &input), Replay::Safe, "{method:?}");
+    }
+    // It could undo a newer edit.
+    assert_eq!(replay_of(Method::EditMessage, &change()), Replay::Once);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_lost_call_waits_no_longer_for_a_connection_than_a_new_one() {
     let lab = Lab::new().await;

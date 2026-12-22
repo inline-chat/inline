@@ -358,6 +358,10 @@ fn replay_of(method: proto::Method, input: &proto::rpc_call::Input) -> Replay {
         _ if rpc_method_is_read_only(method) => Replay::Read,
         // The server keeps one message per random ID.
         proto::rpc_call::Input::SendMessage(send) if send.random_id.is_some() => Replay::Safe,
+        // A second time these find nothing left to change.
+        proto::rpc_call::Input::DeleteMessages(_)
+        | proto::rpc_call::Input::AddReaction(_)
+        | proto::rpc_call::Input::DeleteReaction(_) => Replay::Safe,
         _ => Replay::Once,
     }
 }
