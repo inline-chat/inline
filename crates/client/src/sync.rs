@@ -333,10 +333,13 @@ pub(crate) struct SyncStore<H> {
 /// What arrived live while the account was quiet, with the message it brought.
 /// A fetched page or a repair may be what stores it in the end.
 #[derive(Debug, Default)]
-struct Heard(std::sync::Mutex<BTreeMap<(BucketKey, i64), Option<(i64, i64)>>>);
+struct Heard(std::sync::Mutex<HeardUpdates>);
+
+/// The chat and message that each update, by bucket and sequence, brought.
+type HeardUpdates = BTreeMap<(BucketKey, i64), Option<(i64, i64)>>;
 
 impl Heard {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<(BucketKey, i64), Option<(i64, i64)>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HeardUpdates> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
