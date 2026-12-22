@@ -2027,7 +2027,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     embedContainerHeightConstraint?.constant = 0
 
     let finish: () -> Void = { [weak self] in
-      guard let self else { return }
+      // A forward or an edit that replaced a reply is showing by now.
+      guard let self, embedContainerHeightConstraint?.constant == 0 else { return }
       self.embedView?.removeFromSuperview()
       self.embedView = nil
       self.currentEmbedMessageId = nil
