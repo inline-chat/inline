@@ -70,7 +70,7 @@ export class ShowInChatListTransaction
     }
 
     upsertChat(db, result.showInChatList.chat)
-    upsertDialog(db, result.showInChatList.dialog)
+    upsertDialog(db, result.showInChatList.dialog, result.showInChatList.chat)
   }
 }
 

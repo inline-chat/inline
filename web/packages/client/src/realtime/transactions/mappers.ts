@@ -10,6 +10,7 @@ import {
   type ChatID,
   type DialogID,
   type InlineIDInput,
+  type MessageID,
   type UserID,
 } from "@inline/ids"
 import type { Db } from "../../database"
@@ -28,6 +29,7 @@ import {
   settleUpdatedMessage,
 } from "../updates/deferred-message-updates"
 import { dialogSnapshotState } from "../updates/dialog-state"
+import { applyEarlyRead, chatCursor, countFromCopy } from "../updates/unread-count"
 
 const toSafeNumber = (value: bigint | number | undefined) => {
   if (value == null) return undefined
@@ -80,7 +82,7 @@ const upsert = <K extends DbObjectKind, O extends DbUser | DbDialog | DbChat | D
 const CLEARABLE_USER_FIELDS = ["firstName", "lastName", "username", "pendingSetup", "timeZone", "profilePhoto"] as const
 
 /** Drop these fields of a stored row where the incoming one has none: `update` keeps what is left out. */
-const clearOmitted = <O extends DbUser | DbMessage>(db: Db, stored: O, incoming: O, fields: readonly (keyof O)[]) => {
+const clearOmitted = <O extends DbUser | DbMessage | DbChat>(db: Db, stored: O, incoming: O, fields: readonly (keyof O)[]) => {
   const cleared = fields.filter((field) => stored[field] !== undefined && incoming[field] === undefined)
   if (cleared.length === 0) return
   const rest = { ...stored }
@@ -117,10 +119,38 @@ export const upsertUser = (db: Db, user: User) => {
   upsert(db, model)
 }
 
+/** The same for a chat: a copy of it is always whole (InlineKit's `Chat(from:)`). */
+const CLEARABLE_CHAT_FIELDS = ["emoji", "description", "untitled", "spaceId", "parentChatId", "parentMessageId"] as const
+
+/**
+ * A chat's last message once a copy of the chat is here, and the date of its
+ * row, which lists order by: that message's, or the day the chat was made
+ * (the Mac's `lastUpdatedAt`). The copy only has the latter.
+ */
+const lastMessageAfterCopy = (db: Db, id: ChatID, chat: Chat, existing: DbChat | undefined): Pick<DbChat, "lastMsgId" | "date"> => {
+  const stored = (message: MessageID | undefined) =>
+    message == null ? undefined : db.get(db.ref(DbObjectKind.Message, messageKey(id, message)))
+  const copied = toId(chat.lastMsgId, messageId)
+  const copy = stored(copied)
+  const here = stored(existing?.lastMsgId)
+  if (here && copied !== here.messageId) {
+    // It came after the copy was made: its answer overtook it, or it is still being sent. Had it been deleted, sync says so.
+    const later =
+      BigInt(here.messageId) < 0n
+        ? copied == null || (copy != null && (copy.date ?? 0) <= (here.date ?? 0))
+        : copied == null || compareInlineIds(here.messageId, copied) > 0
+    if (later) return { lastMsgId: here.messageId, date: here.date }
+  }
+  // One that is not here yet brings its own date (`upsertMessage`).
+  return { lastMsgId: copied, date: copy?.date ?? (copied == null ? undefined : existing?.date) ?? toSafeNumber(chat.date) }
+}
+
 export const upsertChat = (db: Db, chat: Chat) => {
   const id = chatId(chat.id)
   const ref = db.ref(DbObjectKind.Chat, id)
   const existing = db.get(ref) as DbChat | undefined
+  // An answer that sync overtook on its way: what is here is newer.
+  if (existing && chat.seq && chat.seq < chatCursor(db, id)) return
   const model: DbChat = {
     kind: DbObjectKind.Chat,
     id,
@@ -129,8 +159,7 @@ export const upsertChat = (db: Db, chat: Chat) => {
     description: chat.description ?? undefined,
     emoji: chat.emoji ?? undefined,
     isPublic: chat.isPublic ?? undefined,
-    lastMsgId: toId(chat.lastMsgId, messageId),
-    date: toSafeNumber(chat.date),
+    ...lastMessageAfterCopy(db, id, chat, existing),
     createdBy: toId(chat.createdBy, userId),
     peerUserId: getPeerUserId(chat.peerId),
     parentChatId: toId(chat.parentChatId, chatId),
@@ -141,7 +170,8 @@ export const upsertChat = (db: Db, chat: Chat) => {
     pinnedMessageIds: existing?.pinnedMessageIds,
   }
   if (existing) {
-    if (model.lastMsgId != null) db.markHistoryMissing(id, model.lastMsgId)
+    if (chat.lastMsgId != null) db.markHistoryMissing(id, messageId(chat.lastMsgId))
+    clearOmitted(db, existing, model, CLEARABLE_CHAT_FIELDS)
     db.update(model)
   } else {
     db.insert(model)
@@ -187,47 +217,59 @@ const readFrontierOrder = (
 
 /**
  * Apply a dialog delivered as a sync sidecar. The sidecar describes the
- * dialog as of the server's current chat sequence, not as of the page.
+ * dialog as of the server's current chat sequence (from `chat`, beside it),
+ * not as of the page.
  *
  * - A dialog not stored yet is saved whole.
  * - For a stored one, as in InlineKit's `applyDialogSidecarCounts`, only the
  *   read state is taken, never fields the user bucket owns (archive, pin,
  *   order, open). The read frontier only moves forward: a sidecar behind the
  *   stored frontier is ignored; at it, its count is taken; past it, both.
- *
- * Returns the chat whose unread count now comes from this sidecar, so the
- * caller can stop counting live messages the sidecar already counted.
  */
-export const applySidecarDialog = (
-  db: Db,
-  dialog: Dialog,
-): { chatId: ChatID; counted: boolean } | undefined => {
+export const applySidecarDialog = (db: Db, dialog: Dialog, chat: Chat | undefined) => {
   const identity = dialogIdentity(dialog)
-  if (!identity) return undefined
+  if (!identity) return
   const existing = db.get(db.ref(DbObjectKind.Dialog, identity.id))
   if (!existing) {
-    upsertDialog(db, dialog)
-    return {
-      chatId: identity.chatId,
-      counted: dialog.unreadCount != null,
-    }
+    upsertDialog(db, dialog, chat)
+    return
   }
   const incomingRead = toId(dialog.readMaxId, messageId)
   const order = readFrontierOrder(incomingRead, existing.readMaxId)
-  if (order < 0 || dialog.unreadCount == null) {
-    return { chatId: identity.chatId, counted: false }
-  }
+  if (order < 0 || dialog.unreadCount == null) return
   db.replace({
     ...existing,
     ...(order > 0
       ? { readMaxId: incomingRead, unreadMark: dialog.unreadMark ?? false }
       : {}),
-    unreadCount: dialog.unreadCount,
+    unreadCount: countAfterCopy(db, identity.chatId, dialog, chat, existing),
   })
-  return { chatId: identity.chatId, counted: true }
 }
 
-export const upsertDialog = (db: Db, dialog: Dialog) => {
+/**
+ * The unread count once a copy of a dialog is in, for a read state that is not
+ * behind the stored one. A copy that is too old to be counted on from, or says
+ * nothing of its age, leaves the count of a dialog read up to the same message.
+ */
+const countAfterCopy = (
+  db: Db,
+  id: ChatID,
+  dialog: Dialog,
+  chat: Chat | undefined,
+  existing: DbDialog | undefined,
+): number | undefined => {
+  const { unreadCount } = dialog
+  const readMaxId = toId(dialog.readMaxId, messageId)
+  const count = unreadCount == null ? undefined : countFromCopy(db, id, chat, { unreadCount, readMaxId })
+  if (count !== undefined) return count
+  return existing && readFrontierOrder(readMaxId, existing.readMaxId) === 0 ? existing.unreadCount : unreadCount
+}
+
+/**
+ * Store a copy of a dialog. `chat` is the chat that came with it, which says
+ * how far the chat was when the server counted its unread messages.
+ */
+export const upsertDialog = (db: Db, dialog: Dialog, chat: Chat | undefined) => {
   const identity = dialogIdentity(dialog)
   if (!identity) return
   const { chatId: exactChatId, id, peerUserId, peerThreadId } = identity
@@ -258,7 +300,7 @@ export const upsertDialog = (db: Db, dialog: Dialog) => {
     readMaxId: keepStoredRead ? existing.readMaxId : incomingRead,
     unreadCount: keepStoredRead
       ? existing.unreadCount
-      : dialog.unreadCount ?? undefined,
+      : countAfterCopy(db, exactChatId, dialog, chat, existing),
     unreadMark: keepStoredRead
       ? existing.unreadMark
       : dialog.unreadMark ?? undefined,
@@ -280,6 +322,7 @@ export const upsertDialog = (db: Db, dialog: Dialog) => {
     db.replace(model)
   } else {
     db.insert(model)
+    applyEarlyRead(db, id)
   }
 }
 

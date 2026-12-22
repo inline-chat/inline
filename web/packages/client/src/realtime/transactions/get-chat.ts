@@ -38,7 +38,7 @@ export class GetChatTransaction implements Transaction<GetChatContext> {
       upsertChat(db, result.getChat.chat)
     }
     if (result.getChat.dialog) {
-      upsertDialog(db, result.getChat.dialog)
+      upsertDialog(db, result.getChat.dialog, result.getChat.chat)
     }
 
     const pinnedMessageIds = result.getChat.pinnedMessageIds

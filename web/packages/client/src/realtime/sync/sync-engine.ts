@@ -26,8 +26,7 @@ import { provenRanges } from "../../database/history-coverage"
 import {
   applyUpdates,
   applyUpdateSidecars,
-  hydrateNewLastMessages,
-  type UpdateSidecarReport,
+  hydrateDeletedMessages,
 } from "../updates/apply-updates"
 import {
   deferredMessageKeysFromUpdates,
@@ -40,6 +39,7 @@ import {
 import { reconcileSpaceMember } from "../updates/membership"
 import { applySpaceSettings } from "../updates/settings"
 import { replayProjectedDeferredUpdates } from "../updates/deferred-replay"
+import { countUnread } from "../updates/unread-count"
 import { DbSyncStorage } from "./db-sync-storage"
 import { FetchLimiter } from "./fetch-limiter"
 import type { SyncStorage } from "./sync-storage"
@@ -192,13 +192,6 @@ export class SyncEngine {
   private readonly maxRetryAttempts: number
   private readonly onBucketStalled?: (stall: SyncBucketStall) => void
   private readonly workById = new Map<string, BucketWork>()
-  /**
-   * Per chat, the chat sequence through which a committed sidecar's unread
-   * count is valid. A sidecar describes the dialog as of the server's
-   * current chat sequence, which can be past the page that carried it; a
-   * message pushed live in that range is already counted (KB-2).
-   */
-  private readonly countedThroughByChat = new Map<string, number>()
 
   private connected = false
   private stopped = false
@@ -485,7 +478,7 @@ export class SyncEngine {
       await this.db.hydrateDeferredUpdatesForMessageKeys(
         deferredMessageKeysFromUpdates(direct),
       )
-      await hydrateNewLastMessages(this.db, direct)
+      await hydrateDeletedMessages(this.db, direct)
       await this.db.commit(() => {
         applyUpdates(this.db, direct, "realtime")
       })
@@ -820,13 +813,13 @@ export class SyncEngine {
     await this.db.hydrateDeferredUpdatesForMessageKeys(
       deferredMessageKeysFromUpdates(updates),
     )
-    await hydrateNewLastMessages(this.db, updates)
-    let counted: UpdateSidecarReport["countedChats"] = []
+    await hydrateDeletedMessages(this.db, updates)
     const fence = this.fencedApply(key, () => {
       this.db.batch(() => {
-        counted = applyUpdateSidecars(this.db, sidecars).countedChats
+        applyUpdateSidecars(this.db, sidecars)
         this.certifyNewMessages(key, updates)
-        this.applyPageUpdates(updates, source)
+        if (key.kind === "chat") countUnread(this.db, updates)
+        applyUpdates(this.db, updates, source)
       })
     })
     const apply = fence.apply
@@ -841,7 +834,6 @@ export class SyncEngine {
       if (fence.state.fenced) throw new SyncBucketAccessLost(syncBucketId(key))
       throw new Error("Could not persist sync cursor")
     }
-    this.recordCountedChats(counted)
     await this.updateLastSyncDate(next.date)
     this.log.debug("sync.bucket.committed", {
       bucketKind: key.kind,
@@ -865,55 +857,6 @@ export class SyncEngine {
       byChat.set(chatId(id), ids)
     }
     for (const [id, messages] of byChat) this.db.certifyInOrder(id, messages)
-  }
-
-  /**
-   * Apply one page's updates in order. A live message the dialog's unread
-   * count already includes (a sidecar counted it, see `countedThroughByChat`)
-   * is applied as catch-up, which never adds to the count.
-   */
-  private applyPageUpdates(
-    updates: Update[],
-    source: "realtime" | "syncCatchup",
-  ) {
-    if (source === "syncCatchup") {
-      applyUpdates(this.db, updates, source)
-      return
-    }
-    let run: Update[] = []
-    let runSource: "realtime" | "syncCatchup" = source
-    for (const update of updates) {
-      const updateSource = this.isCountedBySidecar(update)
-        ? "syncCatchup"
-        : source
-      if (run.length > 0 && updateSource !== runSource) {
-        applyUpdates(this.db, run, runSource)
-        run = []
-      }
-      runSource = updateSource
-      run.push(update)
-    }
-    if (run.length > 0) applyUpdates(this.db, run, runSource)
-  }
-
-  private isCountedBySidecar(update: Update) {
-    if (update.update.oneofKind !== "newMessage") return false
-    const message = update.update.newMessage.message
-    if (!message || update.seq == null) return false
-    const through = this.countedThroughByChat.get(String(message.chatId))
-    return through != null && update.seq <= through
-  }
-
-  private recordCountedChats(
-    counted: UpdateSidecarReport["countedChats"],
-  ) {
-    for (const { chatId: countedChat, seq } of counted) {
-      const key = String(countedChat)
-      this.countedThroughByChat.set(
-        key,
-        Math.max(this.countedThroughByChat.get(key) ?? 0, seq),
-      )
-    }
   }
 
   private repairBucket(
@@ -1174,7 +1117,7 @@ export class SyncEngine {
       this.db.batch(() => {
         const broken = this.db.residentMessageWindowFollowed(repairedId)?.hole
         upsertChat(this.db, chatResult.getChat.chat!)
-        upsertDialog(this.db, chatResult.getChat.dialog!)
+        upsertDialog(this.db, chatResult.getChat.dialog!, chatResult.getChat.chat)
         if (chatResult.getChat.anchorMessage) {
           upsertMessage(this.db, chatResult.getChat.anchorMessage)
         }
@@ -1233,12 +1176,6 @@ export class SyncEngine {
     if (!committed) {
       if (fence.state.fenced) throw new SyncBucketAccessLost(syncBucketId(key))
       throw new Error("Could not persist repaired sync cursor")
-    }
-    const repairedSeq = chatResult.getChat.chat.seq
-    if (repairedSeq != null && repairedSeq > 0) {
-      this.recordCountedChats([
-        { chatId: chatId(chatResult.getChat.chat.id), seq: repairedSeq },
-      ])
     }
     await this.updateLastSyncDate(targetDate)
     this.log.debug("sync.bucket.repaired", {

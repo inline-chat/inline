@@ -118,7 +118,7 @@ describe("per-dialog state", () => {
       folderId: 40n,
       translationEnabled: true,
       notificationSettings: { mode: DialogNotificationSettings_Mode.MENTIONS },
-    })
+    }, undefined)
     expect(threadDialog(db)).toMatchObject({
       folderId: inlineId(40),
       translationEnabled: true,
@@ -126,7 +126,7 @@ describe("per-dialog state", () => {
       unreadMentionsCount: 3,
       unreadMentionIds: [messageId(4)],
     })
-    upsertDialog(db, { peer: chatPeer(10n), chatId: 10n, unreadMentionsCount: 0 })
+    upsertDialog(db, { peer: chatPeer(10n), chatId: 10n, unreadMentionsCount: 0 }, undefined)
     expect(threadDialog(db)).toMatchObject({ unreadMentionsCount: 0, unreadReactionsCount: 1 })
     expect(threadDialog(db)?.folderId).toBeUndefined()
     expect(threadDialog(db)?.notificationMode).toBeUndefined()

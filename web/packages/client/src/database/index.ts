@@ -292,9 +292,9 @@ export class Db {
 
   /**
    * A chat's history older than `beforeDate` (seconds) was deleted for
-   * everyone (`clearChatHistory` keeping the last days). Its server messages
-   * dated before it go, resident and stored, so an open window keeps what is
-   * left. Coverage stays: what it certified is still true of the server.
+   * everyone (`clearChatHistory`). Its server messages dated before it go,
+   * resident and stored, so an open window keeps what is left. Coverage
+   * stays: what it certified is still true of the server.
    * The chat's last message moves to the newest one left on the device (none
    * when the chat's activity is older than the cutoff: everything went).
    */

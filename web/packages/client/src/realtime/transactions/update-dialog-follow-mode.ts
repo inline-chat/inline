@@ -169,7 +169,7 @@ export class UpdateDialogFollowModeTransaction
             this.context.peerId,
             this.context.intentId!,
             this.intentFields(),
-            () => upsertDialog(db, dialog),
+            () => upsertDialog(db, dialog, chat),
           )
         } else {
           applyUpdates(db, [update])

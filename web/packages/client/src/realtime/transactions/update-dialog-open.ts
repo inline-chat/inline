@@ -194,7 +194,7 @@ export class UpdateDialogOpenTransaction
       this.context.peerId,
       this.context.intentId!,
       openIntentFields,
-      () => upsertDialog(db, response.dialog!),
+      () => upsertDialog(db, response.dialog!, response.chat),
     )
   }
 

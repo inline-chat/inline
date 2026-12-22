@@ -1014,7 +1014,7 @@ export class ServerModel {
   }
 
   /** The server encodes a chat with its bucket's current sequence (`encodeChat.ts`). */
-  private encodeChat(chat: ModelChat) {
+  encodeChat(chat: ModelChat) {
     return { ...encodeChat(chat), seq: this.bucket(`chat:${chat.id}`).seq }
   }
 

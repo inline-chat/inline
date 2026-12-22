@@ -26,6 +26,7 @@ import {
 import { DbQueryPlanType } from "../../database/types"
 import { updateBucketKey } from "../sync/update-bucket-key"
 import { syncBucketId } from "../sync/sync-types"
+import { countCleared, readDialog } from "./unread-count"
 import {
   applySidecarDialog,
   getDialogId,
@@ -93,53 +94,38 @@ const getChatIdForPeer = (db: Db, peer: Peer | undefined) => {
   return matches[0]?.chatId
 }
 
+const dialogIdForPeer = (peer: Peer | undefined) => {
+  const peerThreadId = getPeerChatId(peer)
+  const peerUserId = getPeerUserId(peer)
+  return peerThreadId != null
+    ? getDialogId({ peerThreadId })
+    : peerUserId != null
+      ? getDialogId({ peerUserId })
+      : undefined
+}
+
 const dialogForPeer = (
   db: Db,
   peer: Peer | undefined,
 ): DbModels[DbObjectKind.Dialog] | undefined => {
-  if (!peer || peer.type.oneofKind === undefined) return undefined
-  const peerThreadId = getPeerChatId(peer)
-  const peerUserId = getPeerUserId(peer)
-  const dialogId =
-    peerThreadId != null
-      ? getDialogId({ peerThreadId })
-      : peerUserId != null
-        ? getDialogId({ peerUserId })
-        : undefined
-  if (dialogId == null) return undefined
-  return db.get(db.ref(DbObjectKind.Dialog, dialogId))
+  const dialogId = dialogIdForPeer(peer)
+  return dialogId == null ? undefined : db.get(db.ref(DbObjectKind.Dialog, dialogId))
 }
 
 const updateDialogForPeer = (
   db: Db,
   peer: Peer | undefined,
   changes: {
-    unreadCount?: number
     unreadMark?: boolean
-    readMaxId?: MessageID
     archived?: boolean
   },
 ) => {
-  if (!peer || peer.type.oneofKind === undefined) return false
-  const peerThreadId = getPeerChatId(peer)
-  const peerUserId = getPeerUserId(peer)
-  const dialogId =
-    peerThreadId != null
-      ? getDialogId({ peerThreadId })
-      : peerUserId != null
-        ? getDialogId({ peerUserId })
-        : undefined
-  if (dialogId == null) return false
-
-  const ref = db.ref(DbObjectKind.Dialog, dialogId)
-  const existing = db.get(ref)
+  const existing = dialogForPeer(db, peer)
   if (!existing) return false
 
   db.update({
     ...existing,
-    unreadCount: changes.unreadCount ?? existing.unreadCount,
     unreadMark: changes.unreadMark ?? existing.unreadMark,
-    readMaxId: changes.readMaxId ?? existing.readMaxId,
     archived: changes.archived ?? existing.archived,
   })
   return true
@@ -367,40 +353,7 @@ const applyUpdate = (
         deferUpdate(db, update)
         return "deferred"
       }
-      const chatId = makeChatId(protocolMessage.chatId)
-      const messageId = makeMessageId(protocolMessage.id)
-      const existed =
-        db.get(
-          db.ref(
-            DbObjectKind.Message,
-            messageKey(chatId, messageId),
-          ),
-        ) != null
       upsertMessage(db, protocolMessage, { fromUpdate: true })
-
-      if (
-        source === "realtime" &&
-        !existed &&
-        !protocolMessage.out
-      ) {
-        const dialog = db
-          .queryCollection(
-            DbQueryPlanType.Objects,
-            DbObjectKind.Dialog,
-            (candidate) => candidate.chatId === chatId,
-          )
-          .at(0)
-        if (
-          dialog &&
-          (dialog.readMaxId == null ||
-            compareInlineIds(messageId, dialog.readMaxId) > 0)
-        ) {
-          db.update({
-            ...dialog,
-            unreadCount: (dialog.unreadCount ?? 0) + 1,
-          })
-        }
-      }
       return "applied"
     }
 
@@ -539,9 +492,11 @@ const applyUpdate = (
 
     case "chatOpen": {
       const { user, chat, dialog } = update.update.chatOpen
-      if (user) upsertUser(db, user)
-      if (chat) upsertChat(db, chat)
-      if (dialog) upsertDialog(db, dialog)
+      // The person and the chat are as they were when it opened, and a replay brings them as they were then. What
+      // happened to the chat since comes with its own updates (InlineKit's `saveMissingSidecarChat`).
+      if (user && (source === "realtime" || !db.get(db.ref(DbObjectKind.User, makeUserId(user.id))))) upsertUser(db, user)
+      if (chat && !db.get(db.ref(DbObjectKind.Chat, makeChatId(chat.id)))) upsertChat(db, chat)
+      if (dialog) upsertDialog(db, dialog, chat)
       if (!user && !chat && !dialog) {
         deferUpdate(db, update)
         return "deferred"
@@ -731,7 +686,7 @@ const applyUpdate = (
         putDialogFolder(db, change.folderChange.folder)
       }
       // Complete snapshots of every dialog the folder change moved.
-      for (const dialog of change.dialogs) upsertDialog(db, dialog)
+      for (const dialog of change.dialogs) upsertDialog(db, dialog, undefined)
       if (change.folderChange.oneofKind === "deletedFolderId") {
         const ref = db.ref(
           DbObjectKind.DialogFolder,
@@ -866,38 +821,9 @@ const applyUpdate = (
     }
 
     case "updateReadMaxId": {
-      const incoming = makeMessageId(
-        update.update.updateReadMaxId.readMaxId,
-      )
-      const existing = dialogForPeer(
-        db,
-        update.update.updateReadMaxId.peerId,
-      )
-      if (
-        existing?.readMaxId != null &&
-        compareInlineIds(incoming, existing.readMaxId) <= 0
-      ) {
-        // The read frontier only moves forward (as in InlineKit's
-        // `UpdateReadMaxId.apply`). A replayed or reordered read carries the
-        // count of its own moment; an equal frontier is already applied and
-        // must not erase messages counted since, nor a later mark-unread.
-        return "applied"
-      }
-      if (
-        !updateDialogForPeer(
-          db,
-          update.update.updateReadMaxId.peerId,
-          {
-            readMaxId: incoming,
-            unreadCount:
-              update.update.updateReadMaxId.unreadCount,
-            unreadMark: false,
-          },
-        )
-      ) {
-        deferUpdate(db, update)
-        return "deferred"
-      }
+      const { peerId, readMaxId, unreadCount } = update.update.updateReadMaxId
+      const id = dialogIdForPeer(peerId)
+      if (id != null) readDialog(db, id, makeMessageId(readMaxId), unreadCount)
       return "applied"
     }
 
@@ -1012,21 +938,17 @@ const applyUpdate = (
         deferUpdate(db, update)
         return "deferred"
       }
-      const beforeDate = update.update.clearChatHistory.beforeDate
-      if (beforeDate != null && beforeDate > 0n) {
+      const beforeDate = Number(update.update.clearChatHistory.beforeDate ?? 0n)
+      if (beforeDate > 0) {
         // The last days were kept: the newest messages, and the chat's last message, stay.
-        db.clearMessagesBefore(chatId, Number(beforeDate))
+        db.clearMessagesBefore(chatId, beforeDate)
         return "applied"
       }
-      db.clearMessagesForChat(chatId)
-      const chatRef = db.ref(DbObjectKind.Chat, chatId)
-      const chat = db.get(chatRef)
-      if (chat) {
-        db.replace({
-          ...chat,
-          lastMsgId: undefined,
-        })
-      }
+      // Everything went, up to the clear. It can come late, after messages written since (one sent on the way back
+      // online), and those stay. Dates are in seconds: one from the very second of the clear returns with its own update.
+      const clearedAt = Number(update.date ?? 0n)
+      db.clearMessagesBefore(chatId, clearedAt > 0 ? clearedAt + 1 : Number.MAX_SAFE_INTEGER)
+      countCleared(db, chatId, update.seq)
       return "applied"
     }
 
@@ -1116,18 +1038,23 @@ const applyUpdate = (
 }
 
 /**
- * Before these updates apply: when one deletes a chat's last message, read
- * the newest stored ones, so the one before it becomes the last. Memory has
- * few of them for a chat that is not open.
+ * Before these updates apply: read the unread messages one deletes, which say
+ * whether they counted, and, when it deletes a chat's last message, the newest
+ * stored ones, so the one before it becomes the last. Memory has few of either
+ * for a chat that is not open.
  */
-export const hydrateNewLastMessages = async (db: Db, updates: readonly Update[]) => {
+export const hydrateDeletedMessages = async (db: Db, updates: readonly Update[]) => {
   for (const { update } of updates) {
     if (update.oneofKind !== "deleteMessages") continue
-    const { peerId, messageIds } = update.deleteMessages
+    const { peerId } = update.deleteMessages
     const chatId = getChatIdForPeer(db, peerId)
-    const last = chatId && db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId
-    if (!chatId || last == null || !messageIds.some((id) => String(id) === last)) continue
-    await db.hydrateNewestMessages(chatId, messageIds.length + 1)
+    if (!chatId) continue
+    const messageIds = update.deleteMessages.messageIds.map(makeMessageId)
+    const read = dialogForPeer(db, peerId)?.readMaxId
+    const unread = messageIds.filter((id) => read == null || compareInlineIds(id, read) > 0)
+    if (unread.length > 0) await db.hydrateObjects(DbObjectKind.Message, unread.map((id) => messageKey(chatId, id)))
+    const last = db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId
+    if (last != null && messageIds.includes(last)) await db.hydrateNewestMessages(chatId, messageIds.length + 1)
   }
 }
 
@@ -1196,23 +1123,11 @@ export const applyUpdates = (
   return report
 }
 
-export type UpdateSidecarReport = UpdateApplyReport & {
-  /**
-   * Chats whose unread count was taken from a sidecar, with the chat
-   * sequence the count is valid through (the sidecar chat's `seq`). A live
-   * message at or below that sequence is already in the count.
-   */
-  countedChats: Array<{ chatId: ChatID; seq: number }>
-}
-
 export const applyUpdateSidecars = (
   db: Db,
   sidecars?: UpdateSidecars,
-): UpdateSidecarReport => {
-  const report: UpdateSidecarReport = {
-    ...emptyReport(),
-    countedChats: [],
-  }
+): UpdateApplyReport => {
+  const report = emptyReport()
   if (!sidecars) return report
 
   db.batch(() => {
@@ -1224,19 +1139,10 @@ export const applyUpdateSidecars = (
       upsertChat(db, chat)
       report.applied += 1
     }
+    const chats = new Map(sidecars.chats.map((chat) => [chat.id, chat]))
     for (const dialog of sidecars.dialogs) {
-      const applied = applySidecarDialog(db, dialog)
+      applySidecarDialog(db, dialog, chats.get(dialog.chatId ?? 0n))
       report.applied += 1
-      if (!applied?.counted) continue
-      const snapshot = sidecars.chats.find(
-        (chat) => String(chat.id) === String(applied.chatId),
-      )
-      if (snapshot?.seq != null && snapshot.seq > 0) {
-        report.countedChats.push({
-          chatId: applied.chatId,
-          seq: snapshot.seq,
-        })
-      }
     }
     for (const space of sidecars.spaces) {
       upsertSpace(db, space)

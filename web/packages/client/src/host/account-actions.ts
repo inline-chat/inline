@@ -643,7 +643,7 @@ const perform = async (
             const value = result.createSpace
             upsertSpace(writer, value.space!)
             if (value.chat) upsertChat(writer, value.chat)
-            if (value.dialog) upsertDialog(writer, value.dialog)
+            if (value.dialog) upsertDialog(writer, value.dialog, value.chat)
             created = {
               spaceId: toSpaceId(value.space!.id),
               ...(value.chat ? { chatId: toChatId(value.chat.id) } : {}),
@@ -751,7 +751,7 @@ const perform = async (
               upsertChat(writer, value.chat)
               chatId = toChatId(value.chat.id)
             }
-            if (value.dialog) upsertDialog(writer, value.dialog)
+            if (value.dialog) upsertDialog(writer, value.dialog, value.chat)
           },
         ),
       )

@@ -17,6 +17,7 @@ import { certifiedReadMaxId } from "../../database/history-coverage"
 import { DbObjectKind } from "../../database/models"
 import { TransactionErrors, TransactionFailure } from "./transaction-errors"
 import { applyUpdates } from "../updates"
+import { countPastRead, storedMessageCounts } from "../updates/unread-count"
 import { dialogForPeer } from "./dialog-for-peer"
 import { Mutation, type Transaction } from "./transaction"
 
@@ -105,21 +106,16 @@ export class ReadMessagesTransaction
         compareInlineIds(maxId, dialog.readMaxId) > 0)
         ? maxId
         : dialog.readMaxId
-    const chat = db.get(
+    this.lastMsgId = db.get(
       db.ref(DbObjectKind.Chat, dialog.chatId),
-    )
-    this.lastMsgId = chat?.lastMsgId
-    const reachedKnownEnd =
-      maxId == null ||
-      chat?.lastMsgId == null ||
-      compareInlineIds(maxId, chat.lastMsgId) >= 0
-
+    )?.lastMsgId
+    const known = maxId == null || readMaxId == null ? 0 : countPastRead(db, dialog.chatId, readMaxId)
     db.replace({
       ...dialog,
       readMaxId,
-      unreadCount: reachedKnownEnd
-        ? 0
-        : dialog.unreadCount && Math.max(0, dialog.unreadCount - passedInWindow(db, dialog.chatId, dialog.readMaxId, readMaxId)),
+      unreadCount:
+        known ??
+        (dialog.unreadCount && Math.max(0, dialog.unreadCount - passedInWindow(db, dialog.chatId, dialog.readMaxId, readMaxId))),
       unreadMark: false,
     })
   }
@@ -130,25 +126,27 @@ export class ReadMessagesTransaction
     }
     const { updates } = result.readMessages
     applyUpdates(db, updates)
-    // The frontier is where `optimistic` put it, so the update itself changed nothing: its count is the exact one.
+    // The frontier is where `optimistic` put it, so the update itself changed nothing. Its count is the exact one for
+    // a part of the messages, which `optimistic` could only estimate.
     for (const { update } of updates) {
       if (update.oneofKind !== "updateReadMaxId") continue
       const dialog = dialogForPeer(db, this.context.peerId)
-      if (!dialog || dialog.readMaxId !== messageId(update.updateReadMaxId.readMaxId)) continue
+      if (!dialog?.readMaxId || dialog.readMaxId !== messageId(update.updateReadMaxId.readMaxId)) continue
+      if (countPastRead(db, dialog.chatId, dialog.readMaxId) !== undefined) continue
       if (db.get(db.ref(DbObjectKind.Chat, dialog.chatId))?.lastMsgId !== this.lastMsgId) continue
       db.update({ ...dialog, unreadCount: update.updateReadMaxId.unreadCount })
     }
   }
 }
 
-/** Messages from others an open window shows after `from`, up to `to`. */
+/** Counted messages an open window shows after `from`, up to `to`. */
 const passedInWindow = (db: Db, chatId: ChatID, from: MessageID | undefined, to: MessageID | undefined): number => {
   if (to == null) return 0
   return db.fullChatWindows.keys(chatId).filter((key) => {
     const message = db.get(db.ref(DbObjectKind.Message, key))
     return (
       message != null &&
-      !message.out &&
+      storedMessageCounts(message) &&
       compareInlineIds(message.messageId, to) <= 0 &&
       (from == null || compareInlineIds(message.messageId, from) > 0)
     )

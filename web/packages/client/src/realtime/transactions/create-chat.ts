@@ -165,7 +165,7 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     }
 
     upsertChat(db, chat)
-    upsertDialog(db, dialog)
+    upsertDialog(db, dialog, chat)
     if (this.context.reservedChatId != null) {
       const stored = db.get(db.ref(DbObjectKind.Chat, exactChatId))
       if (!stored) throw new Error("invalid")

@@ -18,7 +18,7 @@ const setup = (readMaxId: number, unreadCount: number) => {
     readMaxId: BigInt(readMaxId),
     unreadCount,
     archived: true,
-  })
+  }, { id: 10n, title: "Chat", seq: 6 })
   return db
 }
 
@@ -48,7 +48,7 @@ describe("the read frontier only moves forward", () => {
 
   it("keeps the stored frontier and its count when a snapshot is older", () => {
     const db = setup(5, 2)
-    upsertDialog(db, { peer, chatId: 10n, readMaxId: 3n, unreadCount: 9 })
+    upsertDialog(db, { peer, chatId: 10n, readMaxId: 3n, unreadCount: 9 }, { id: 10n, title: "Chat", seq: 7 })
     expect(db.get(dialogRef(db))).toMatchObject({
       readMaxId: messageId(5),
       unreadCount: 2,
@@ -57,7 +57,7 @@ describe("the read frontier only moves forward", () => {
 
   it("takes only read state from a sidecar for a stored dialog, never user-owned fields", () => {
     const db = setup(2, 1)
-    const report = applyUpdateSidecars(db, {
+    applyUpdateSidecars(db, {
       users: [],
       chats: [{ id: 10n, title: "Chat", seq: 7 }],
       dialogs: [
@@ -71,10 +71,9 @@ describe("the read frontier only moves forward", () => {
       unreadCount: 4,
       archived: true,
     })
-    expect(report.countedChats).toEqual([{ chatId: chatId(10), seq: 7 }])
 
-    // Behind the stored frontier: nothing is taken, nothing is counted.
-    const stale = applyUpdateSidecars(db, {
+    // Behind the stored frontier: nothing is taken.
+    applyUpdateSidecars(db, {
       users: [],
       chats: [{ id: 10n, title: "Chat", seq: 8 }],
       dialogs: [{ peer, chatId: 10n, readMaxId: 1n, unreadCount: 9 }],
@@ -82,6 +81,5 @@ describe("the read frontier only moves forward", () => {
       userGroups: [],
     })
     expect(db.get(dialogRef(db))).toMatchObject({ unreadCount: 4 })
-    expect(stale.countedChats).toEqual([])
   })
 })

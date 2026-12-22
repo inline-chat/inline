@@ -55,8 +55,9 @@ export class GetChatsTransaction implements Transaction<GetChatsContext> {
         upsertChat(db, chat)
       }
 
+      const chats = new Map(payload.chats.map((chat) => [chat.id, chat]))
       for (const dialog of payload.dialogs) {
-        upsertDialog(db, dialog)
+        upsertDialog(db, dialog, chats.get(dialog.chatId ?? 0n))
       }
 
       for (const space of payload.spaces) {
@@ -95,8 +96,9 @@ const applyMissing = (payload: Extract<RpcResult["result"], { oneofKind: "getCha
     const storedDialogChats = new Set(
       db.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Dialog, () => true).map((dialog) => String(dialog.chatId)),
     )
+    const chats = new Map(payload.chats.map((chat) => [chat.id, chat]))
     for (const dialog of payload.dialogs) {
-      if (!storedDialogChats.has(String(dialog.chatId))) upsertDialog(db, dialog)
+      if (!storedDialogChats.has(String(dialog.chatId))) upsertDialog(db, dialog, chats.get(dialog.chatId ?? 0n))
     }
     for (const message of payload.messages) {
       if (!db.get(db.ref(DbObjectKind.Message, protocolMessageKey(message)))) {

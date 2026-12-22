@@ -78,7 +78,7 @@ export class CreateSubthreadTransaction
     }
     upsertChat(db, result.createSubthread.chat)
     if (result.createSubthread.dialog) {
-      upsertDialog(db, result.createSubthread.dialog)
+      upsertDialog(db, result.createSubthread.dialog, result.createSubthread.chat)
     }
     if (result.createSubthread.anchorMessage) {
       upsertMessage(db, result.createSubthread.anchorMessage)

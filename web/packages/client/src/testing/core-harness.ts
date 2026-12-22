@@ -206,7 +206,7 @@ export class CoreHarness {
         for (const chat of model.chats.values()) {
           upsertChat(db, encodeChat(chat))
           const dialog = model.dialogs.get(chat.id)
-          if (dialog) upsertDialog(db, encodeDialog(chat, dialog, model.unreadCount(chat.id)))
+          if (dialog) upsertDialog(db, encodeDialog(chat, dialog, model.unreadCount(chat.id)), model.encodeChat(chat))
           for (const message of chat.messages.values()) {
             upsertMessage(db, encodeMessage(message, model.selfUserId))
           }

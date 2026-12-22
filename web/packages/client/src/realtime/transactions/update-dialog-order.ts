@@ -153,7 +153,7 @@ export class UpdateDialogOrderTransaction
       this.context.peerId,
       this.context.intentId!,
       this.intentFields(),
-      () => upsertDialog(db, response.dialog!),
+      () => upsertDialog(db, response.dialog!, response.chat),
     )
   }
 
