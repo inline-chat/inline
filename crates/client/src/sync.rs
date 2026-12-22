@@ -350,6 +350,7 @@ impl Heard {
         {
             let message = match &update.update {
                 Some(proto::update::Update::NewMessage(new)) => new.message.as_ref(),
+                Some(proto::update::Update::EditMessage(edit)) => edit.message.as_ref(),
                 _ => None,
             };
             heard.insert(key, message.map(|message| (message.chat_id, message.id)));

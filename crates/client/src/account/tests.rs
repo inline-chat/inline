@@ -851,28 +851,37 @@ async fn news_in_a_chat_that_is_rebuilt_is_told_without_the_rest() {
             transaction: None,
         },
     };
-    let host = Host::default();
-    for _ in 0..3 {
-        host.write(CHAT);
+    for edits in [false, true] {
+        let host = Host::default();
+        for _ in 0..3 {
+            host.write(CHAT);
+        }
+        {
+            let mut world = host.world();
+            world.state_fails = true;
+            world.server.replay_limit = 2;
+            world.repair_events = vec![stored(3), stored(4)];
+        }
+        let start = Start {
+            quiet: true,
+            ..Default::default()
+        };
+        let lab = Lab::with(host, start, 0).await;
+        lab.account.wait_for(|status| status.online).await.unwrap();
+        let mut update = lab.host.write(CHAT);
+        if edits && let Some(proto::update::Update::NewMessage(new)) = update.update.take() {
+            update.update = Some(proto::update::Update::EditMessage(
+                proto::UpdateEditMessage {
+                    message: new.message,
+                },
+            ));
+        }
+        lab.host.push(vec![update]);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!lab.account.status().borrow().settled);
+        assert_eq!(lab.host.world().repairs.len(), 1);
+        assert_eq!(lab.host.world().committed, [stored(4)]);
     }
-    {
-        let mut world = host.world();
-        world.state_fails = true;
-        world.server.replay_limit = 2;
-        world.repair_events = vec![stored(3), stored(4)];
-    }
-    let start = Start {
-        quiet: true,
-        ..Default::default()
-    };
-    let lab = Lab::with(host, start, 0).await;
-    lab.account.wait_for(|status| status.online).await.unwrap();
-    let update = lab.host.write(CHAT);
-    lab.host.push(vec![update]);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!lab.account.status().borrow().settled);
-    assert_eq!(lab.host.world().repairs.len(), 1);
-    assert_eq!(lab.host.world().committed, [stored(4)]);
 }
 
 #[tokio::test(start_paused = true)]
