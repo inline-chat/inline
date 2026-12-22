@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { eq } from "drizzle-orm"
+import { and, desc, eq } from "drizzle-orm"
 import { setupTestLifecycle, testUtils } from "@in/server/__tests__/setup"
 import type { HandlerContext } from "@in/server/realtime/types"
 import { SessionsModel } from "@in/server/db/models/sessions"
 import { db, schema } from "@in/server/db"
+import { UpdateBucket } from "@in/server/db/schema/updates"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import {
   createSpaceV3,
   deleteSpaceV3,
@@ -75,9 +77,15 @@ describe("V3 migration RPCs", () => {
     if (!created.chat) throw new Error("missing created chat")
     const peerId = { type: { oneofKind: "chat" as const, chat: { chatId: created.chat.id } } }
 
-    const result = await updateDialogArchivedV3({ peerId, archived: true }, context(user.id, account.session.id))
-    expect(result.updates).toEqual([{
-      update: { oneofKind: "dialogArchived", dialogArchived: { peerId, archived: true } },
-    }])
+    const archive = () => updateDialogArchivedV3({ peerId, archived: true }, context(user.id, account.session.id))
+    const update = { oneofKind: "dialogArchived" as const, dialogArchived: { peerId, archived: true } }
+    const first = await archive()
+    const [stored] = await db.select().from(schema.updates)
+      .where(and(eq(schema.updates.bucket, UpdateBucket.User), eq(schema.updates.entityId, user.id)))
+      .orderBy(desc(schema.updates.seq)).limit(1)
+    // The session that archives gets the sequence here: it is left out of the push.
+    expect(first.updates).toEqual([{ seq: stored!.seq, date: encodeDateStrict(stored!.date), update }])
+    // Nothing changes the second time, so nothing is stored.
+    expect((await archive()).updates).toEqual([{ update }])
   })
 })

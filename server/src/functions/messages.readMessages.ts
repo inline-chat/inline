@@ -14,9 +14,7 @@ import type { ServerUpdate } from "@in/server/protocol/server"
 import { ChatModel, getLastMessageId } from "@in/server/db/models/chats"
 import { InlineError } from "@in/server/types/errors"
 import {
-  emitMessageSubthreadUpdateIfNeeded,
   isLinkedSubthread,
-  isReplyThread,
   queueSubthreadParentUpdate,
 } from "@in/server/modules/subthreads"
 import { ModelError } from "@in/server/db/models/_errors"
@@ -266,12 +264,8 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
   }
 
   if (chatId) {
-    if (isReplyThread(chat)) {
-      await emitMessageSubthreadUpdateIfNeeded({
-        chatId,
-        currentUserId: context.currentUserId,
-      })
-    } else if (isLinkedSubthread(chat)) {
+    if (isLinkedSubthread(chat)) {
+      // The read is stored and sent. Refreshing the card in the parent can't fail it any more.
       queueSubthreadParentUpdate({
         chatId,
         currentUserId: context.currentUserId,

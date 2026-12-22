@@ -20,6 +20,8 @@ import { setChatAutoDelete } from "@in/server/functions/messages.setChatAutoDele
 import { updateChatInfo } from "@in/server/functions/messages.updateChatInfo"
 import { updateDialogFollowMode } from "@in/server/functions/messages.updateDialogFollowMode"
 import { updateDialogNotificationSettings } from "@in/server/functions/messages.updateDialogNotificationSettings"
+import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
+import { handler as updateDialog } from "@in/server/methods/updateDialog"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { setupTestLifecycle, testUtils } from "../setup"
@@ -216,6 +218,75 @@ describe("live pushes of stored updates carry the stored sequence", () => {
     const live = pushes.filter((push) => push.userId === member.id && push.update.seq !== undefined)
     expect(live.map((push) => push.update.seq)).toEqual(rows.map((row) => row.seq))
   })
+
+  test("turning on all notifications in a thread pushes the setting before the follow it leads to", async () => {
+    const { member, chat } = await createThread("push-seq-notify-all")
+
+    const returned = await updateDialogNotificationSettings(
+      { peerId: chatPeer(chat.id), notificationSettings: { mode: DialogNotificationSettings_Mode.ALL } },
+      testUtils.functionContext({ userId: member.id }),
+    )
+
+    const rows = await stored(UpdateBucket.User, member.id)
+    expect(rows.map((row) => row.update.oneofKind).slice(0, 2))
+      .toEqual(["userDialogNotificationSettings", "userDialogFollowMode"])
+    expect(pushes.filter((push) => push.userId === member.id).map((push) => push.update.seq))
+      .toEqual(rows.map((row) => row.seq))
+    expect(returned.updates[0]?.update.oneofKind).toBe("dialogNotificationSettings")
+  })
+
+  test("archiving a chat pushes dialogArchived with its stored sequence", async () => {
+    const { member, chat } = await createThread("push-seq-archive")
+
+    await updateDialog({ peerThreadId: String(chat.id), archived: true }, {
+      currentUserId: member.id, currentSessionId: 1, ip: undefined,
+    })
+
+    const [row] = await stored(UpdateBucket.User, member.id)
+    expect(row?.update.oneofKind).toBe("userDialogArchived")
+    expect(pushedTo(member.id, "dialogArchived")).toEqual([{ kind: "dialogArchived", seq: row!.seq, date: row!.date }])
+  })
+
+  test("a chat that leaves the archive for a new message is pushed with its stored sequence", async () => {
+    const { owner, member, chat } = await createThread("push-seq-unarchive")
+    await db.update(schema.dialogs).set({ archived: true })
+      .where(and(eq(schema.dialogs.chatId, chat.id), eq(schema.dialogs.userId, member.id)))
+
+    await sendMessage({ peerId: chatPeer(chat.id), message: "hello" }, testUtils.functionContext({ userId: owner.id }))
+    await waitForPostCommitHooks()
+
+    const row = (await stored(UpdateBucket.User, member.id)).find((entry) => entry.update.oneofKind === "userDialogArchived")
+    expect(row).toBeDefined()
+    expect(pushedTo(member.id, "dialogArchived")).toEqual([{ kind: "dialogArchived", seq: row!.seq, date: row!.date }])
+  })
+
+  for (const [name, change] of [["read", readMessages], ["mark", markAsUnread]] as const) {
+    test(`a ${name} that was stored succeeds when the card in the parent can't be refreshed`, async () => {
+      const { owner, member, chat } = await createThread(`push-seq-card-${name}`)
+      await db.insert(schema.messages).values({ chatId: chat.id, messageId: 1, fromId: owner.id, text: "anchor" })
+      const [reply] = await db.insert(schema.chats).values({
+        type: "thread", title: "Re: anchor", publicThread: false, createdBy: owner.id,
+        parentChatId: chat.id, parentMessageId: 1,
+      }).returning()
+      if (!reply) throw new Error("Reply thread not created")
+      await db.insert(schema.messages).values({ chatId: reply.id, messageId: 1, fromId: owner.id, text: "reply" })
+      await db.update(schema.chats).set({ lastMsgId: 1, messageIdCounter: 1 }).where(eq(schema.chats.id, reply.id))
+      await db.insert(schema.dialogs).values({ chatId: reply.id, userId: member.id })
+      const insert = UpdatesModel.insertUpdate
+      const refresh = spyOn(UpdatesModel, "insertUpdate").mockImplementation(async (...args) => {
+        if (args[1].bucket === UpdateBucket.Chat) throw new Error("card refresh failed")
+        return insert.apply(UpdatesModel, args)
+      })
+      try {
+        const { updates } = await change({ peer: chatPeer(reply.id) }, testUtils.functionContext({ userId: member.id }))
+        await applicationBackgroundWork.waitForIdle()
+        expect(refresh.mock.calls.some(([, input]) => input.bucket === UpdateBucket.Chat)).toBe(true)
+        expect(updates).toHaveLength(1)
+      } finally {
+        refresh.mockRestore()
+      }
+    })
+  }
 
   test("user bucket: following a reply thread pushes dialogFollowMode with its stored sequence", async () => {
     const { owner, member, chat } = await createThread("push-seq-follow")

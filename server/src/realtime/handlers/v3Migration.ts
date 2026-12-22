@@ -34,7 +34,7 @@ import { handler as saveLinearTeamId } from "@in/server/methods/linear/saveLinea
 import { handler as createNotionTask } from "@in/server/methods/notion/createNotionTask"
 import { handler as createLinearIssue } from "@in/server/methods/createLinearIssue"
 import { handler as logOut } from "@in/server/methods/logout"
-import { handler as updateDialog } from "@in/server/methods/updateDialog"
+import { changeDialog } from "@in/server/methods/updateDialog"
 import { recomputeUserTimeZone } from "@in/server/modules/users/timeZoneSync"
 import { encodeChatForUser } from "@in/server/realtime/encoders/encodeChat"
 import { encodeDialog } from "@in/server/realtime/encoders/encodeDialog"
@@ -239,7 +239,7 @@ export async function updateDialogArchivedV3(
   context: HandlerContext,
 ): Promise<UpdateDialogArchivedResult> {
   const peerId = peerForLegacy(input.peerId, context.userId)
-  await updateDialog({
+  const { archiveUpdate } = await changeDialog({
     ...("userId" in peerId ? { peerUserId: peerId.userId } : { peerThreadId: peerId.threadId }),
     archived: input.archived,
   }, legacyContext(context))
@@ -247,7 +247,7 @@ export async function updateDialogArchivedV3(
     ? { type: { oneofKind: "user" as const, user: { userId: BigInt(peerId.userId) } } }
     : { type: { oneofKind: "chat" as const, chat: { chatId: BigInt(peerId.threadId) } } }
   return {
-    updates: [{
+    updates: [archiveUpdate ?? {
       update: {
         oneofKind: "dialogArchived",
         dialogArchived: { peerId: outputPeer, archived: input.archived },

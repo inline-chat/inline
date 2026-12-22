@@ -10,9 +10,7 @@ import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import {
-  emitMessageSubthreadUpdateIfNeeded,
   isLinkedSubthread,
-  isReplyThread,
   queueSubthreadParentUpdate,
 } from "@in/server/modules/subthreads"
 import { ModelError } from "@in/server/db/models/_errors"
@@ -109,12 +107,8 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
   // Mark-as-unread is per-user; push to all sessions for this user (skip the initiating session).
   RealtimeUpdates.pushToUser(context.currentUserId, updates, { skipSessionId: context.currentSessionId })
 
-  if (isReplyThread(chat)) {
-    await emitMessageSubthreadUpdateIfNeeded({
-      chatId,
-      currentUserId: context.currentUserId,
-    })
-  } else if (isLinkedSubthread(chat)) {
+  if (isLinkedSubthread(chat)) {
+    // The mark is stored and sent. Refreshing the card in the parent can't fail it any more.
     queueSubthreadParentUpdate({
       chatId,
       currentUserId: context.currentUserId,

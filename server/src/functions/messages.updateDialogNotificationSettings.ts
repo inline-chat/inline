@@ -146,6 +146,24 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
     )
   })
 
+  const updates: Update[] = stored
+    ? [{
+        seq: stored.seq,
+        date: encodeDateStrict(stored.date),
+        update: {
+          oneofKind: "dialogNotificationSettings",
+          dialogNotificationSettings: {
+            peerId: peer,
+            notificationSettings: normalizedSettings,
+          },
+        },
+      }]
+    : []
+  if (updates.length > 0) {
+    // Before the follow step, which stores and sends its own updates after this one.
+    RealtimeUpdates.pushToUser(context.currentUserId, updates, { skipSessionId: context.currentSessionId })
+  }
+
   // Keep this outside the notification no-op guard so a retry repairs a follow step that previously failed.
   const followUpdates =
     normalizedSettings?.mode === DialogNotificationSettings_Mode.ALL && canUseThreadFollowMode(chat)
@@ -157,27 +175,5 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
         ).updates
       : []
 
-  if (!stored) {
-    return { updates: followUpdates }
-  }
-
-  const realtimeUpdate: Update = {
-    seq: stored.seq,
-    date: encodeDateStrict(stored.date),
-    update: {
-      oneofKind: "dialogNotificationSettings",
-      dialogNotificationSettings: {
-        peerId: peer,
-        notificationSettings: normalizedSettings,
-      },
-    },
-  }
-
-  RealtimeUpdates.pushToUser(context.currentUserId, [realtimeUpdate], {
-    skipSessionId: context.currentSessionId,
-  })
-
-  return {
-    updates: [realtimeUpdate, ...followUpdates],
-  }
+  return { updates: [...updates, ...followUpdates] }
 }
