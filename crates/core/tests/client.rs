@@ -12,7 +12,7 @@ use inline_core::outbox::{Blocked, Ephemeral, Item, ItemId, Settlement};
 use inline_core::sync::{
     Bootstrap, BucketKey, ChatPeer, Cursor, RepairReason, Restored, StoreOp, StoreResult,
 };
-use inline_core::testing::trace::{Step, Traced, replay};
+use inline_core::testing::trace::{Step, Traced, commit, replay};
 use inline_core::testing::{EPOCH, hint_for, update_for};
 use inline_protocol::proto;
 use inline_session::Instant;
@@ -220,17 +220,7 @@ impl Script {
     fn finish(self, name: &str) {
         let script = self.core.finish(name).expect("recorded");
         replay(&script).expect("a script replays");
-        let path = directory().join(format!("{name}.json"));
-        if std::env::var_os("UPDATE_TRACES").is_some() {
-            std::fs::write(path, script).expect("a written script");
-        } else {
-            let committed = std::fs::read_to_string(&path).unwrap_or_default();
-            assert!(
-                committed == script,
-                "{} is out of date: run UPDATE_TRACES=1 cargo test -p inline-core",
-                path.display()
-            );
-        }
+        commit(&directory().join(format!("{name}.json")), &script);
     }
 }
 

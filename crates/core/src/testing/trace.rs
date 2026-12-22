@@ -15,6 +15,7 @@ use crate::sync::{BucketKey, Restored, StoreResult};
 use inline_protocol::proto;
 use inline_session::{Instant, SeededRng};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Duration;
 
 /// A core that writes down what happens to it.
@@ -131,6 +132,23 @@ impl Traced {
         out += "\n]\n}\n";
         Some(out)
     }
+}
+
+/// Writes a trace down when `UPDATE_TRACES` is set, else checks that the file
+/// says the same. The order of an object's keys does not count: it depends on
+/// which crates are built together.
+pub fn commit(path: &Path, trace: &str) {
+    if std::env::var_os("UPDATE_TRACES").is_some() {
+        std::fs::write(path, trace).expect("a written script");
+        return;
+    }
+    let parse = |text: &str| serde_json::from_str::<Value>(text).ok();
+    let committed = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        parse(&committed) == parse(trace),
+        "{} is out of date: run UPDATE_TRACES=1 cargo test -p inline-core",
+        path.display()
+    );
 }
 
 /// Replays a trace. `Err` says where this core first differs.

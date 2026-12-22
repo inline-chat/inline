@@ -17,7 +17,7 @@ use inline_core::sync::{
     Bootstrap, BucketKey, ChatPeer, Cursor, OpId, Restored, StoreOp, StoreResult,
 };
 use inline_core::testing::EPOCH;
-use inline_core::testing::trace::{Step, Traced, replay};
+use inline_core::testing::trace::{Step, Traced, commit, replay};
 use inline_protocol::proto;
 use inline_session::{Instant, Rng, SeededRng};
 use prost::Message;
@@ -599,15 +599,6 @@ fn random_runs_end_all_their_work() {
 fn committed_random_runs_are_current() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/realtime");
     for seed in 0..COMMITTED {
-        let (path, script) = (directory.join(format!("random-{seed}.json")), run(seed));
-        if std::env::var_os("UPDATE_TRACES").is_some() {
-            std::fs::write(path, script).expect("a written script");
-        } else {
-            assert!(
-                std::fs::read_to_string(&path).unwrap_or_default() == script,
-                "{} is out of date: run UPDATE_TRACES=1 cargo test -p inline-core",
-                path.display()
-            );
-        }
+        commit(&directory.join(format!("random-{seed}.json")), &run(seed));
     }
 }
