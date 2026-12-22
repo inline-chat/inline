@@ -373,6 +373,8 @@ struct Asked {
     reply: oneshot::Sender<CallResult>,
     /// Since when it waits to be sent, for the first time or again.
     waiting: Option<tokio::time::Instant>,
+    /// An earlier connection sent it and brought no answer.
+    was_sent: bool,
 }
 
 struct Driver<H> {
@@ -577,6 +579,7 @@ impl<H: AccountHost> Driver<H> {
                         method,
                         reply,
                         waiting: Some(tokio::time::Instant::now()),
+                        was_sent: false,
                     },
                 );
             }
@@ -927,6 +930,9 @@ impl<H: AccountHost> Driver<H> {
     }
 
     fn released(&mut self, call: CallId, transmitted: bool) {
+        if let Some(asked) = self.calls.get_mut(&call) {
+            asked.was_sent |= transmitted;
+        }
         self.waits_again(call);
         self.input(Input::Released { call, transmitted });
     }
@@ -962,7 +968,9 @@ impl<H: AccountHost> Driver<H> {
         for (_, asked) in self.calls.drain() {
             let _ = asked.reply.send(Err(if revoked {
                 RealtimeError::AuthenticationInvalidated
-            } else if asked.waiting.is_none() && !rpc_method_is_read_only(asked.method) {
+            } else if (asked.was_sent || asked.waiting.is_none())
+                && !rpc_method_is_read_only(asked.method)
+            {
                 RealtimeError::CommitOutcomeUnknown
             } else {
                 RealtimeError::ConnectionClosed

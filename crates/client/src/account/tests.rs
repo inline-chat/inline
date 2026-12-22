@@ -474,6 +474,23 @@ async fn a_lost_call_waits_no_longer_for_a_connection_than_a_new_one() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stopping_does_not_hide_that_a_change_may_have_run() {
+    let lab = Lab::new().await;
+    lab.host.world().manner = Manner::Silent;
+    let calls = async { tokio::join!(lab.call(read()), lab.call(send())) };
+    let stop = async {
+        lab.rest().await;
+        lab.host.world().down = Some(ClientErrorCategory::Network);
+        lab.host.cut(LinkEnd::Error);
+        lab.rest().await;
+        lab.account.stop();
+    };
+    let ((read, send), ()) = tokio::join!(calls, stop);
+    assert!(matches!(read, Err(RealtimeError::ConnectionClosed)));
+    assert!(matches!(send, Err(RealtimeError::CommitOutcomeUnknown)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_caller_that_gives_up_takes_its_call_along() {
     let lab = Lab::new().await;
     lab.host.world().manner = Manner::Silent;
