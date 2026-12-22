@@ -1,0 +1,29 @@
+{
+"name": "rewind-refused",
+"config": {},
+"seed": 40,
+"start": 0,
+"restored": {"cursors":[],"directChats":[],"lastSyncDate":1800010000},
+"steps": [
+{"at":0,"do":["SignedIn",true],"out":[["Open",1],["Status","Connecting",false],["Timeout",10000]]},
+{"at":0,"do":["Ready",1,false],"out":[["Send",1,"CBjKAQYQkPKn2gY="],["Send",2,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",12000]]},
+{"at":0,"do":["Answered",1,["Ok","ygEKCICkp9oGEAAgAw=="]],"out":[["Timeout",12000]]},
+{"at":0,"do":["Answered",2,["Ok","2gEKGICkp9oGIAEoAQ=="]],"out":[["Store","ccc86ae7:3",["Repair","user",[0,0],[3,1800000000],"ServerRewound"]],["Timeout",15000]]},
+{"at":0,"do":["Stored","ccc86ae7:3",["Failed",true]],"out":[["Problem","user","Retired"],["Status","Online",false],["Timeout",15000]]},
+{"at":5000,"do":["Closed",1,"Error"],"out":[["Status","Connecting",false],["Timeout",6454]]},
+{"at":6454,"do":["Timeout"],"out":[["Open",2],["Timeout",16454]]},
+{"at":7000,"do":["Ready",2,false],"out":[["Send",3,"CBjKAQYQkPKn2gY="],["Send",4,"CBraAQkKAgoAGJBOKGQ="],["Status","Online",true],["Timeout",19000]]},
+{"at":7000,"do":["Answered",3,["Ok","ygEKCICkp9oGEAAgAw=="]],"out":[["Timeout",19000]]},
+{"at":7000,"do":["Answered",4,["Ok","2gEKGIekp9oGIAEoAQ=="]],"out":[["Store","ccc86ae7:6",["Repair","user",[0,0],[3,1800000000],"ServerRewound"]],["Timeout",22000]]},
+{"at":7000,"do":["Stored","ccc86ae7:6",["Conflict",4,1800000000]],"out":[["Send",5,"CBraAQsKAgoAEAQYkE4oZA=="],["Timeout",19000]]},
+{"at":7000,"do":["Answered",5,["Ok","2gEMEAQYh6Sn2gYgASgB"]],"out":[["Status","Online",false],["Timeout",22000]]},
+{"at":12000,"do":["Closed",2,"Error"],"out":[["Status","Connecting",false],["Timeout",12577]]},
+{"at":12577,"do":["Timeout"],"out":[["Open",3],["Timeout",22577]]},
+{"at":14000,"do":["Ready",3,false],"out":[["Send",6,"CBjKAQYQkPKn2gY="],["Send",7,"CBraAQsKAgoAEAQYkE4oZA=="],["Status","Online",true],["Timeout",26000]]},
+{"at":14000,"do":["Answered",6,["Ok","ygEKCI6kp9oGEAAgAA=="]],"out":[["Timeout",26000]]},
+{"at":14000,"do":["Answered",7,["Ok","2gEMEAQYjqSn2gYgASgB"]],"out":[["Store","ccc86ae7:10",["Repair","user",[4,1800000000],[4,1800000014],"ServerRewound"]],["Timeout",29000]]},
+{"at":14000,"do":["Stored","ccc86ae7:10",["Committed",4,1800000014,true]],"out":[["Send",8,"CBraAQsKAgoAEAQYkE4oZA=="],["Timeout",26000]]},
+{"at":14000,"do":["Answered",8,["Ok","2gEMEAQYjqSn2gYgASgB"]],"out":[["Store","ccc86ae7:12",["SaveCheckpoint",1799999999]],["Timeout",29000]]},
+{"at":14000,"do":["Stored","ccc86ae7:12",["Done"]],"out":[["Status","Online",false],["Timeout",29000]]}
+]
+}

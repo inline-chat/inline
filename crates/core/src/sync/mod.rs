@@ -518,7 +518,8 @@ struct Discovery {
     /// The server asked for that wait: nothing shortens it.
     limited: bool,
     failures: u32,
-    /// The server's date is behind our checkpoint: this round may move it back.
+    /// The server's date is behind our checkpoint: this round may move it back,
+    /// once the account is rebuilt.
     rewound: bool,
 }
 
@@ -1430,6 +1431,9 @@ impl Sync {
                     repair.target.date = repair.target.date.max(current.date);
                     return self.store_failed(key);
                 }
+                if repairing && key == BucketKey::User {
+                    self.discovery.rewound = false;
+                }
                 bucket.pass = None;
                 bucket.repair = None;
                 bucket.latest_wanted += 1;
@@ -1437,6 +1441,9 @@ impl Sync {
             StoreResult::Failed { permanent } => {
                 if permanent && repairing && !self.bootstrapping {
                     // No snapshot can be imported: stop until a hint returns.
+                    if key == BucketKey::User {
+                        self.discovery.rewound = false;
+                    }
                     return self.retire(key);
                 }
                 if !permanent || repairing {

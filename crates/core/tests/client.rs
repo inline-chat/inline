@@ -93,28 +93,33 @@ impl Script {
     /// Answers sync until it has nothing left to ask, with nothing new.
     fn quiet(&mut self) {
         while let Some((call, request)) = self.sent_sync() {
-            use proto::rpc_call::Input as Body;
-            use proto::rpc_result::Result as Reply;
-            let date = EPOCH + self.now as i64 / 1_000;
-            let reply = match request.input {
-                Some(Body::GetUpdatesState(_)) => {
-                    Reply::GetUpdatesState(proto::GetUpdatesStateResult {
-                        date,
-                        updates_found: Some(false),
-                        seq: Some(0),
-                    })
-                }
-                Some(Body::GetUpdates(input)) => Reply::GetUpdates(proto::GetUpdatesResult {
-                    seq: input.start_seq,
-                    date,
-                    r#final: Some(true),
-                    result_type: proto::get_updates_result::ResultType::Empty as i32,
-                    ..Default::default()
-                }),
-                other => panic!("not a sync request: {other:?}"),
-            };
+            let reply = self.nothing_new(request);
             self.answer(call, reply);
             self.commit_all();
+        }
+    }
+
+    /// The server's answer to sync when nothing happened.
+    fn nothing_new(&self, request: proto::RpcCall) -> proto::rpc_result::Result {
+        use proto::rpc_call::Input as Body;
+        use proto::rpc_result::Result as Reply;
+        let date = EPOCH + self.now as i64 / 1_000;
+        match request.input {
+            Some(Body::GetUpdatesState(_)) => {
+                Reply::GetUpdatesState(proto::GetUpdatesStateResult {
+                    date,
+                    updates_found: Some(false),
+                    seq: Some(0),
+                })
+            }
+            Some(Body::GetUpdates(input)) => Reply::GetUpdates(proto::GetUpdatesResult {
+                seq: input.start_seq,
+                date,
+                r#final: Some(true),
+                result_type: proto::get_updates_result::ResultType::Empty as i32,
+                ..Default::default()
+            }),
+            other => panic!("not a sync request: {other:?}"),
         }
     }
 
@@ -1337,6 +1342,69 @@ fn a_new_account_is_loaded_even_if_its_cursor_moves_meanwhile() {
     assert_eq!(s.core.core().cursor(BucketKey::User).seq, 15);
     assert!(s.core.core().last_sync_date() > 0);
     s.finish("new-account-conflict");
+}
+
+#[test]
+fn an_account_that_could_not_be_rebuilt_is_rebuilt_on_the_next_connection() {
+    const AHEAD: i64 = EPOCH + 10_000;
+    let start = Restored {
+        last_sync_date: AHEAD,
+        ..Restored::default()
+    };
+    let mut s = Script::with(Config::default(), start, 40);
+    s.input(Input::SignedIn(true));
+    let refusals = [
+        StoreResult::Failed { permanent: true },
+        StoreResult::Conflict {
+            current: Cursor {
+                seq: 4,
+                date: EPOCH,
+            },
+        },
+    ];
+    for (attempt, result) in (1..).zip(refusals) {
+        s.connect(attempt, false);
+        let (call, _) = s.sent_sync().expect("the position");
+        s.answer(
+            call,
+            proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+                date: EPOCH,
+                updates_found: Some(false),
+                seq: Some(3),
+            }),
+        );
+        // The page it asked for at first comes before the rebuild.
+        let (call, request) = s.sent_sync().expect("a page");
+        let page = s.nothing_new(request);
+        s.answer(call, page);
+        let (op, write) = s.store();
+        assert!(matches!(
+            write,
+            StoreOp::Repair {
+                reason: RepairReason::ServerRewound,
+                ..
+            }
+        ));
+        s.input(Input::Stored(op, result));
+        s.quiet();
+        s.wait(5_000);
+        s.quiet();
+        // A lower date would say that it was rebuilt.
+        assert_eq!(s.core.core().last_sync_date(), AHEAD);
+        s.take();
+        s.input(Input::Closed(Attempt(attempt), Close::Error));
+        s.wait(2_000);
+        let next = Attempt(attempt + 1);
+        assert!(
+            s.take()
+                .iter()
+                .any(|o| matches!(o, Output::Open(to) if *to == next))
+        );
+    }
+    s.connect(3, false);
+    s.quiet();
+    assert!(s.core.core().last_sync_date() < AHEAD);
+    s.finish("rewind-refused");
 }
 
 #[test]
