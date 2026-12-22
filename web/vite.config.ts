@@ -191,7 +191,6 @@ const graphFrom = (graph: FullModuleGraph, starts: readonly string[], dynamic: b
     const info = graph.getModuleInfo(id)
     if (!info) continue
     ids.add(id)
-    if (!dynamic && process.env.NOBARREL && /\/index\.tsx?$/.test(id) && id !== shellEntry) continue
     for (const next of info.importedIds) stack.push(next)
     if (dynamic) for (const next of info.dynamicallyImportedIds) stack.push(next)
   }

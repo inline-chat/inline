@@ -17,7 +17,6 @@ import {
 } from "../database"
 import {
   DbObjectKind,
-  messageKey,
   type PendingTransaction,
 } from "../database/models"
 import { readBeforeRemoval, removeLocalMessage } from "../database/local-message"

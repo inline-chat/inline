@@ -38,8 +38,8 @@ const accepted: { page: RegExp; message: RegExp; reason: string }[] = [
   },
   {
     page: /lab-(core|storage|sw|perf)\.html/,
-    message: /WebSocketTransport|ERR_CONNECTION_REFUSED|websocket/i,
-    reason: "Core labs try the local API server (http://localhost:8000), which the check does not start.",
+    message: /WebSocketTransport|ERR_CONNECTION_REFUSED|websocket|protocol\.connection\.rejected/i,
+    reason: "Core labs try the local API server (http://localhost:8000), which the check does not start; one that runs refuses their made-up token.",
   },
 ]
 
