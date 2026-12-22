@@ -25,7 +25,7 @@ public enum LinkClose: Equatable, Sendable {
 }
 
 /// Why the client closes a link.
-public enum CloseReason: String, Sendable {
+public enum CloseReason: String, CaseIterable, Sendable {
   /// It did not become ready in time.
   case connectTimeout
   /// An answer is overdue: the link is dead.
