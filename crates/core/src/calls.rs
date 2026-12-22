@@ -263,16 +263,19 @@ impl<R, A> Calls<R, A> {
 
     /// The session let go of the call without an answer: its link closed, or
     /// the request grew too old to resend. `transmitted` says whether this
-    /// session handed its bytes to the socket.
-    pub fn released(&mut self, id: CallId, transmitted: bool) {
+    /// session handed its bytes to the socket. While the link lives (`linked`)
+    /// it means the server lost the answer: one more try, like a call that got
+    /// stuck.
+    pub fn released(&mut self, id: CallId, transmitted: bool, linked: bool) {
         let Some(call) = self.calls.get_mut(&id) else {
             return;
         };
         call.transmitted |= transmitted;
-        if transmitted && call.replay == Replay::Once {
+        if transmitted && (call.replay == Replay::Once || (linked && call.stuck)) {
             self.remove(id);
             self.finished.push_back((id, Outcome::Unknown));
         } else {
+            call.stuck |= transmitted && linked;
             self.wait_again(id);
         }
     }
@@ -431,7 +434,7 @@ mod tests {
         let once = calls.start("once", Class::Outbox, Replay::Once, None);
         assert_eq!(drain(&mut calls, at(0)), ["read", "safe", "once"]);
         for id in [read, safe, once] {
-            calls.released(id, true);
+            calls.released(id, true, false);
         }
         assert_eq!(calls.poll_finished(), Some((once, Outcome::Unknown)));
         assert_eq!(calls.poll_finished(), None);
@@ -441,11 +444,22 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_lost_on_a_live_link_gets_one_more_try() {
+        let mut calls = ledger();
+        let read = calls.start("read", Class::Direct, Replay::Read, None);
+        drain(&mut calls, at(0));
+        calls.released(read, true, true);
+        assert_eq!(drain(&mut calls, at(0)), ["read"]);
+        calls.released(read, true, true);
+        assert_eq!(calls.poll_finished(), Some((read, Outcome::Unknown)));
+    }
+
+    #[test]
     fn a_once_write_whose_bytes_never_left_waits_for_the_next_link() {
         let mut calls = ledger();
         let once = calls.start("once", Class::Direct, Replay::Once, None);
         assert!(calls.next_to_send(at(0)).is_some());
-        calls.released(once, false);
+        calls.released(once, false, false);
         assert_eq!(calls.poll_finished(), None);
         assert_eq!(drain(&mut calls, at(1)), ["once"]);
     }
@@ -467,7 +481,7 @@ mod tests {
         let first = calls.start("1", Class::Outbox, Replay::Safe, None);
         calls.start("2", Class::Outbox, Replay::Safe, None);
         assert_eq!(calls.next_to_send(at(0)).map(|(id, _)| id), Some(first));
-        calls.released(first, true);
+        calls.released(first, true, false);
         assert_eq!(drain(&mut calls, at(0)), ["1", "2"]);
     }
 

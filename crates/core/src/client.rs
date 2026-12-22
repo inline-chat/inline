@@ -114,7 +114,8 @@ pub enum Input {
     Answered(CallId, Answer),
     /// The server refused the call before running it.
     Refused(CallId),
-    /// The wire let go of the call without an answer.
+    /// The wire let go of the call without an answer: its link closed (say
+    /// `Closed` first), or the server lost the answer.
     Released {
         /// The call.
         call: CallId,
@@ -358,7 +359,8 @@ impl Core {
             }
             Input::Released { call, transmitted } => {
                 self.unacked.remove(&call);
-                self.calls.released(call, transmitted);
+                self.calls
+                    .released(call, transmitted, self.ready.is_some());
             }
             Input::Updates(updates) => self.sync(sync::Input::Live(updates)),
             Input::Stored(op, result) => self.stored(op, result),

@@ -659,13 +659,13 @@ fn lost_answers_repeat_safe_work_and_end_the_rest() {
     let safe = s.submit(in_lane("a"));
     let once = s.submit(Item::default());
     let calls = s.prepare();
+    s.input(Input::Closed(Attempt(1), Close::Error));
     for call in &calls {
         s.input(Input::Released {
             call: *call,
             transmitted: true,
         });
     }
-    s.input(Input::Closed(Attempt(1), Close::Error));
     s.wait(3_000);
     s.connect(2, false);
     s.quiet();
@@ -681,6 +681,25 @@ fn lost_answers_repeat_safe_work_and_end_the_rest() {
     );
     assert_eq!(s.prepare(), [calls[0]], "the same call again");
     s.finish("lost-answers");
+}
+
+#[test]
+fn a_server_that_keeps_losing_answers_is_not_asked_forever() {
+    let mut s = Script::online(26);
+    s.take();
+    let asked = CallId(s.step(Step::Call(get_me(), read(None))));
+    for _ in 0..2 {
+        s.input(Input::Released {
+            call: asked,
+            transmitted: true,
+        });
+    }
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Finished(call, Outcome::Unknown) if *call == asked))
+    );
+    s.finish("answers-lost-on-a-live-link");
 }
 
 #[test]
