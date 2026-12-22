@@ -1,6 +1,7 @@
 import Auth
 import Foundation
 import InlineProtocol
+import RealtimeTestSupport
 import Testing
 
 @testable import RealtimeV2
@@ -16,8 +17,8 @@ final class AuthRealtimeIntegrationTests {
     let realtime = RealtimeV2(
       transport: transport,
       auth: auth.handle,
-      applyUpdates: RecordingApplyUpdates(),
-      syncStorage: InMemorySyncStorage(),
+      applyUpdates: TestStore(),
+      syncStorage: TestStore(),
       storageIsReady: { storageAdmission.value }
     )
 
@@ -38,8 +39,8 @@ final class AuthRealtimeIntegrationTests {
   func testAuthLoginStartsHandshake() async throws {
     let auth = Auth.mocked(authenticated: false)
     let transport = MockTransport()
-    let storage = InMemorySyncStorage()
-    let apply = RecordingApplyUpdates()
+    let storage = TestStore()
+    let apply = TestStore()
 
     let realtime = RealtimeV2(
       transport: transport,
@@ -72,8 +73,8 @@ final class AuthRealtimeIntegrationTests {
     let realtime = RealtimeV2(
       transport: transport,
       auth: auth.handle,
-      applyUpdates: RecordingApplyUpdates(),
-      syncStorage: InMemorySyncStorage()
+      applyUpdates: TestStore(),
+      syncStorage: TestStore()
     )
 
     let initialHandshake = await waitForCondition {
@@ -117,8 +118,8 @@ final class AuthRealtimeIntegrationTests {
     let realtime = RealtimeV2(
       transport: transport,
       auth: auth.handle,
-      applyUpdates: RecordingApplyUpdates(),
-      syncStorage: InMemorySyncStorage()
+      applyUpdates: TestStore(),
+      syncStorage: TestStore()
     )
 
     let initialHandshake = await waitForCondition {

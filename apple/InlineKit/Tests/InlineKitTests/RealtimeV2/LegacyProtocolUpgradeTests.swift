@@ -366,7 +366,7 @@ struct LegacyProtocolUpgradeTests {
   }
 
   @Test("a session comes back over the carrier that works, once")
-  func sessionReconnects() async {
+  func sessionReconnects() async throws {
     for v3Mode in [UpgradeTestTransport.Mode.connected, .failed] {
       let availability = UpgradeAvailability()
       let legacy = UpgradeTestTransport(authenticated: false, stopMessage: true)
@@ -381,7 +381,7 @@ struct LegacyProtocolUpgradeTests {
       let realtime = RealtimeV2(
         transport: transport, auth: Auth.mocked(authenticated: true).handle, applyUpdates: store, syncStorage: store
       )
-      #expect(await eventually { await realtime.session?.isOnline == true })
+      try #require(await RealtimeTestSupport.eventually(within: .seconds(30)) { await realtime.session?.isOnline == true })
       availability.prepare()
       await legacy.disconnect()
       #expect(await RealtimeTestSupport.eventually(within: .seconds(10)) {

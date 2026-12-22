@@ -67,6 +67,7 @@ extension AccountSession {
         throw TransactionError.rejectedBeforeExecution
       }
       guard await isSaved else { throw TransactionError.persistenceFailed }
+      await releaseDependents()
       try Task.checkCancellation()
     } catch {
       await abandon(record.id)
@@ -231,6 +232,12 @@ extension AccountSession {
     guard reconsidering == .idle else { return reconsidering = .again }
     reconsidering = .running
     run { await $0.reconsiderAll() }
+  }
+
+  /// Lets go what waited for something that exists by now, so that newer work
+  /// for the same place does not overtake it.
+  private func releaseDependents() async {
+    for item in work.keys.sorted() where work[item]?.hold == .dependency { await reconsider(item) }
   }
 
   private func reconsiderAll() async {

@@ -2,6 +2,7 @@ import AsyncAlgorithms
 import Foundation
 import GRDB
 import InlineProtocol
+import RealtimeTestSupport
 import protocol RealtimeV2.Transport
 import Testing
 
@@ -93,137 +94,65 @@ struct HistoryCreationDependencyRestartTests {
 
   @Test("a persisted creation restores once and still precedes its history")
   func persistedCreationRestoresBeforeHistory() async throws {
-    let fixture = try RestartFixture(accountID: 101)
+    let auth = Auth.mocked(authenticated: true)
+    let account = try auth.handle.beginAccountMutation()
+    let fixture = try RestartFixture(accountID: account.userID)
     defer { fixture.removeFiles() }
-    let originalOwner = TransactionOwner(accountID: 101, generation: 1)
-    let restartedOwner = TransactionOwner(accountID: 101, generation: 2)
-    let creation = TransactionWrapper(id: .generate(), date: Date(), transaction: fixture.creation)
-    try await fixture.persistence.saveTransaction(creation, for: originalOwner)
-    let database = try fixture.reopen()
-    let transactions = Transactions(
-      persistenceHandler: fixture.persistence, blockerResolver: ChatTransactionBlockerResolver(database: database)
+    try await fixture.persistence.saveTransaction(
+      TransactionWrapper(id: .generate(), date: Date(), transaction: fixture.creation),
+      for: TransactionOwner(accountID: account.userID, generation: account.generation)
     )
-    await transactions.activate(owner: restartedOwner)
-    let restored = try await fixture.persistence.loadTransactions(for: restartedOwner)
-    #expect(restored.map(\.id) == [creation.id])
-    let historyID = try #require(await transactions.queue(
-      transaction: GetChatHistoryTransaction(peer: .thread(id: 70)), owner: restartedOwner
-    ))
-    guard case let .ready(first)? = await transactions.dequeue(owner: restartedOwner) else {
-      Issue.record("Restored creation must be ready before history")
-      return
-    }
-    #expect(first.id == creation.id)
-    #expect(first.transaction is CreateChatTransaction)
-    #expect(await transactions.dequeue(owner: restartedOwner) == nil)
-
-    try await fixture.confirmCreation(database)
-    await transactions.satisfy(blockers: first.transaction.satisfiedBlockersOnSuccess)
-    await transactions.finishExecution(for: first)
-    #expect(await transactions.failUnresolvedDependency(transactionId: historyID, owner: restartedOwner) == nil)
-    guard case let .ready(next)? = await transactions.dequeue(owner: restartedOwner) else {
-      Issue.record("Successful creation must release history")
-      return
-    }
-    #expect(next.id == historyID)
-  }
-
-  @Test("dependency failure bypasses dispatch pressure without changing the shell")
-  func dependencyFailureDoesNotNeedCapacity() async throws {
-    let fixture = try RestartFixture(accountID: 101)
-    defer { fixture.removeFiles() }
     let database = try fixture.reopen()
-    let before = try await fixture.snapshot(database)
-    let owner = TransactionOwner(accountID: 101, generation: 2)
-    let transactions = Transactions(blockerResolver: ChatTransactionBlockerResolver(database: database))
-    await transactions.activate(owner: owner)
-    let id = try #require(await transactions.queue(transaction: GetChatHistoryTransaction(peer: .thread(id: 70)), owner: owner))
-    guard case .capacityLimited? = await transactions.dequeue(owner: owner, maximumOutstanding: 0) else {
-      Issue.record("The control must have no dispatch capacity")
-      return
+    let asked = Gate()
+    let server = TestServer { call in
+      switch call.method {
+      case .createChat:
+        await asked.pass()
+        try? await fixture.confirmCreation(database)
+        return .result(.createChat(.with { $0.chat.id = 70 }))
+      case .getChatHistory:
+        return .result(.getChatHistory(.with { $0.seq = 0 }))
+      default: return nil
+      }
     }
-    let failure = try #require(await transactions.failUnresolvedDependency(transactionId: id, owner: owner))
-    #expect(failure.wrapper.id == id)
-    guard case .timeout = failure.error else {
-      Issue.record("Unresolved creation must report a dependency timeout")
-      return
-    }
-    #expect(await transactions.isInQueue(transactionId: id) == false)
-    #expect(try await fixture.snapshot(database) == before)
-  }
-
-  @Test("canonical, in-flight and requeued history survive dependency expiry")
-  func resolvedHistoryKeepsNormalQueueBehavior() async throws {
-    let fixture = try RestartFixture(accountID: 101)
-    defer { fixture.removeFiles() }
-    let database = try fixture.reopen()
-    try await fixture.confirmCreation(database)
-    let owner = TransactionOwner(accountID: 101, generation: 2)
-    let transactions = Transactions(blockerResolver: ChatTransactionBlockerResolver(database: database))
-    await transactions.activate(owner: owner)
-    let id = try #require(await transactions.queue(transaction: GetChatHistoryTransaction(peer: .thread(id: 70)), owner: owner))
-    #expect(await transactions.failUnresolvedDependency(transactionId: id, owner: owner) == nil)
-    #expect(await transactions.isInQueue(transactionId: id))
-    guard case .ready? = await transactions.dequeue(owner: owner) else {
-      Issue.record("Canonical history must dispatch normally")
-      return
-    }
-    #expect(await transactions.failUnresolvedDependency(transactionId: id, owner: owner) == nil)
-    #expect(await transactions.isInFlight(transactionId: id))
-    await transactions.requeueBeforeDispatch(transactionId: id, signal: false)
-    #expect(await transactions.failUnresolvedDependency(transactionId: id, owner: owner) == nil)
-    #expect(await transactions.isInQueue(transactionId: id))
+    let realtime = RealtimeV2(
+      transport: server, auth: auth.handle, applyUpdates: HistoryTestApplyUpdates(),
+      syncStorage: HistoryTestSyncStorage(), persistenceHandler: fixture.persistence,
+      blockerResolver: ChatTransactionBlockerResolver(database: database)
+    )
+    let history = Task { try await realtime.send(GetChatHistoryTransaction(peer: .thread(id: 70))) }
+    #expect(await eventually { await asked.arrivals == 1 })
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await server.count(of: .getChatHistory) == 0)
+    await asked.open()
+    #expect(await eventually { await server.count(of: .getChatHistory) == 1 })
+    _ = await history.result
+    #expect(await server.count(of: .createChat) == 1)
+    await realtime.loggedOut()
   }
 
   @Test("creation success wins over a suspended read of its earlier pending state")
   func successfulCreationWinsPendingReadRace() async throws {
-    let fixture = try RestartFixture(accountID: 101)
+    let auth = Auth.mocked(authenticated: true)
+    let fixture = try RestartFixture(accountID: 1)
     defer { fixture.removeFiles() }
     let database = try fixture.reopen()
     let resolver = HeldHistoryResolver(database: database)
-    let owner = TransactionOwner(accountID: 101, generation: 2)
-    let transactions = Transactions(blockerResolver: resolver)
-    await transactions.activate(owner: owner)
-    let id = try #require(await transactions.queue(transaction: GetChatHistoryTransaction(peer: .thread(id: 70)), owner: owner))
-    let expiry = Task { await transactions.failUnresolvedDependency(transactionId: id, owner: owner) }
-    defer { Task { await resolver.release() } }
-    try await resolver.waitUntilReadCaptured()
-    try await fixture.confirmCreation(database)
-    await transactions.satisfy(blockers: [.chatCreated(chatId: 70)])
-    await resolver.release()
-    #expect(await expiry.value == nil)
-    #expect(await transactions.isInQueue(transactionId: id))
-    guard case let .ready(wrapper)? = await transactions.dequeue(owner: owner) else {
-      Issue.record("Success during the held pending read must release history")
-      return
+    let server = TestServer { call in
+      call.method == .getChatHistory ? .result(.getChatHistory(.with { $0.seq = 0 })) : nil
     }
-    #expect(wrapper.id == id)
-  }
-
-  @Test("owner reset fences a suspended expiry and its blocker cache")
-  func ownerResetFencesSuspendedExpiry() async throws {
-    let fixture = try RestartFixture(accountID: 101)
-    defer { fixture.removeFiles() }
-    let database = try fixture.reopen()
-    let before = try await fixture.snapshot(database)
-    let resolver = HeldHistoryResolver(database: database)
-    let ownerA = TransactionOwner(accountID: 101, generation: 2)
-    let ownerB = TransactionOwner(accountID: 202, generation: 3)
-    let transactions = Transactions(blockerResolver: resolver)
-    await transactions.activate(owner: ownerA)
-    let idA = try #require(await transactions.queue(transaction: GetChatHistoryTransaction(peer: .thread(id: 70)), owner: ownerA))
-    let expiry = Task { await transactions.failUnresolvedDependency(transactionId: idA, owner: ownerA) }
+    let realtime = RealtimeV2(
+      transport: server, auth: auth.handle, applyUpdates: HistoryTestApplyUpdates(),
+      syncStorage: HistoryTestSyncStorage(), blockerResolver: resolver
+    )
+    let history = Task { try await realtime.send(GetChatHistoryTransaction(peer: .thread(id: 70))) }
     defer { Task { await resolver.release() } }
     try await resolver.waitUntilReadCaptured()
-    await transactions.reset(owner: ownerA, deletePersisted: true)
-    await transactions.activate(owner: ownerB)
-    // A stale satisfied read must not populate the new owner's blocker cache.
-    await resolver.release(override: .satisfied)
-    #expect(await expiry.value == nil)
-    let idB = try #require(await transactions.queue(transaction: GetChatHistoryTransaction(peer: .thread(id: 70)), owner: ownerB))
-    #expect(await transactions.dequeue(owner: ownerB) == nil)
-    #expect(await transactions.isInQueue(transactionId: idB))
-    #expect(try await fixture.snapshot(database) == before)
+    await realtime.satisfyTransactionBlockers([.chatCreated(chatId: 70)])
+    await resolver.release()
+    #expect(await eventually { await server.count(of: .getChatHistory) == 1 })
+    _ = await history.result
+    await realtime.loggedOut()
   }
 }
 

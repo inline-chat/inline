@@ -21,6 +21,8 @@ extension AccountSession {
 
   private func stored(_ id: OperationID, _ result: StoreResult) {
     handle(.stored(id, result))
+    // What work waited for may have come from another device.
+    if case .committed = result { reconsiderHeldWork() }
   }
 
   /// Proves, inside each write, that the data still belongs to this account.

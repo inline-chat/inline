@@ -159,6 +159,31 @@ struct SessionLinkTests {
   }
 }
 
+@Suite("Letting go of a client")
+struct ReleaseTests {
+  private struct Remains {
+    weak var realtime: RealtimeV2?
+    weak var session: RealtimeSession?
+  }
+
+  @Test("a client nobody holds ends, whatever it was doing", arguments: ["online", "connecting", "starting"])
+  func release(when: String) async throws {
+    var remains = Remains()
+    do {
+      let server = TestServer(.v2, isReachable: when != "connecting")
+      let store = TestStore.synced()
+      let auth = Auth.mocked(authenticated: true)
+      let realtime = RealtimeV2(transport: server, auth: auth.handle, applyUpdates: store, syncStorage: store)
+      if when != "starting" { #expect(await eventually { await server.starts == 1 }) }
+      if when == "online" { #expect(await eventually { await realtime.session?.isOnline == true }) }
+      remains.realtime = realtime
+      remains.session = await realtime.session
+    }
+    #expect(await eventually { remains.realtime == nil })
+    #expect(await eventually { remains.session == nil })
+  }
+}
+
 @Suite("Staying connected in the background")
 struct RetentionTests {
   @Test("leaving the app closes the connection, coming back opens it")

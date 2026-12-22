@@ -20,7 +20,7 @@ struct Wire {
     var transmitted = false
   }
 
-  /// The attempt the transport's events belong to.
+  /// The attempt the transport's events belong to, until it ends.
   private(set) var attempt: Attempt?
   private var hasStarted = false
   /// The transport acknowledges requests by itself.
@@ -47,9 +47,10 @@ struct Wire {
     isOpen = false
   }
 
-  /// Whether an event is about this attempt. The end of the one before may
-  /// arrive after this one was begun, but always before its first own event.
+  /// Whether an event is about the current attempt. The end of the one before
+  /// may arrive after this one was begun, but always before its first own event.
   mutating func belongs(_ event: TransportEvent) -> Bool {
+    guard attempt != nil else { return false }
     switch event {
     case .connecting, .connected: hasStarted = true
     default: break
@@ -65,6 +66,7 @@ struct Wire {
   /// The link is gone, and with it every call it had.
   mutating func ended() -> [(CallID, transmitted: Bool)] {
     let released = held.map { ($0.key, transmitted: $0.value.transmitted) }.sorted { $0.0 < $1.0 }
+    attempt = nil
     held.removeAll()
     calls.removeAll()
     unprobed.removeAll()
