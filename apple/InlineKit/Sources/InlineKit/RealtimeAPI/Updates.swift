@@ -51,6 +51,7 @@ public actor UpdatesEngine: Sendable {
     self.enqueueCatchUpReloads = enqueueCatchUpReloads
   }
 
+  /// Returns why the update could not be stored, or nil once it is.
   private nonisolated func apply(
     update: InlineProtocol.Update,
     db: Database,
@@ -59,7 +60,7 @@ public actor UpdatesEngine: Sendable {
     accessContext: ChatAccessPageContext? = nil,
     reloadPeers: inout Set<Peer>,
     deferredEffects: inout [DeferredUpdateEffect]
-  ) -> Bool {
+  ) -> DurableUpdateFailure? {
     log.trace("apply realtime update")
 
     do {
@@ -387,7 +388,7 @@ public actor UpdatesEngine: Sendable {
         default:
           break
       }
-      return true
+      return nil
     } catch {
       let kind = RealtimeUpdateDiagnostics.kind(of: update.update)
       let reportedError = durableUpdateFailure(error, updateKind: kind)
@@ -409,7 +410,7 @@ public actor UpdatesEngine: Sendable {
         error: reportedError
       )
       #endif
-      return false
+      return reportedError
     }
   }
 
@@ -668,7 +669,7 @@ public actor UpdatesEngine: Sendable {
               // This projection is MainActor-owned and is ordered outside this
               // writer. Count the accounted constructor without a DB reducer.
               writeApplied += 1
-            } else if self.apply(
+            } else if let failure = self.apply(
               update: update,
               db: db,
               source: source,
@@ -677,15 +678,16 @@ public actor UpdatesEngine: Sendable {
               reloadPeers: &chunkReloadPeers,
               deferredEffects: &chunkDeferredEffects
             ) {
-              writeApplied += 1
-            } else {
               if bucketCommit != nil {
                 throw DurableUpdateApplyError.reducerFailed(
-                  kind: RealtimeUpdateDiagnostics.kind(of: update.update),
+                  kind: failure.phase,
+                  cause: failure.cause,
                   batchIndex: chunkStartOffset + offset
                 )
               }
               writeFailed += 1
+            } else {
+              writeApplied += 1
             }
           }
           if bucketCommit?.key == .user, let sidecars {
@@ -2192,7 +2194,7 @@ private func classifiedApplyFailure(_ error: Error) -> UpdateApplyFailure {
 
 enum DurableUpdateApplyError: Error, PrivacySafeErrorCategoryProviding {
   case removalRevisionChanged(expected: Int64, actual: Int64)
-  case reducerFailed(kind: String, batchIndex: Int)
+  case reducerFailed(kind: String, cause: DurableUpdateFailureCause, batchIndex: Int)
   case invalidBucket(BucketKey)
   case cursorChanged(bucket: BucketKey, expected: BucketState, actual: BucketState)
   case cursorRegression(bucket: BucketKey, expected: BucketState, proposed: BucketState)
@@ -2208,8 +2210,8 @@ enum DurableUpdateApplyError: Error, PrivacySafeErrorCategoryProviding {
     switch self {
       case .removalRevisionChanged:
         "sync_apply:removal_revision_changed"
-      case let .reducerFailed(kind, _):
-        "sync_apply:reducer_failed:\(kind)"
+      case let .reducerFailed(kind, cause, _):
+        "sync_apply:reducer_failed:\(kind):\(cause.rawValue)"
       case .invalidBucket:
         "sync_apply:invalid_bucket"
       case .cursorChanged:

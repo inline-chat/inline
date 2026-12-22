@@ -30,7 +30,7 @@ struct TestRealtime {
     )
     realtime = RealtimeV2(
       transport: server, auth: auth.handle, applyUpdates: store, syncStorage: store,
-      persistenceHandler: persistence, blockerResolver: blockerResolver
+      persistenceHandler: persistence, blockerResolver: blockerResolver, watchesDevice: false
     )
   }
 
@@ -100,7 +100,12 @@ struct TestTransaction: Transaction {
   var executionKey: TransactionExecutionKey?
   var reconnectReplayPolicy: TransactionReconnectPolicy?
   var blockers: [TransactionBlocker] = []
+  var historyReadBucket: BucketKey?
+  /// Where it goes when what it waits for failed.
+  var redirect: (@Sendable () async throws -> (any Transaction)?)?
   var log = Log()
+  /// Holds its result before it is stored.
+  var gate: Gate?
 
   enum CodingKeys: String, CodingKey { case context }
 
@@ -111,11 +116,22 @@ struct TestTransaction: Transaction {
   }
 
   func input(from context: Context) -> RpcCall.OneOf_Input? {
-    .sendMessage(.with { $0.message = context.name })
+    switch method {
+    case .getChatHistory: .getChatHistory(.init())
+    case .deleteMessages: .deleteMessages(.init())
+    default: .sendMessage(.with { $0.message = context.name })
+    }
   }
 
+  func redirectedAfterFailedDependency() async throws -> (any Transaction)? { try await redirect?() }
+
   func optimistic() async { await log.add("optimistic") }
-  func apply(_: RpcResult.OneOf_Result?) async throws(TransactionExecutionError) { await log.add("applied") }
+  func apply(_: RpcResult.OneOf_Result?) async throws(TransactionExecutionError) {
+    await gate?.pass()
+    // As a database would.
+    if Task.isCancelled { throw .invalid }
+    await log.add("applied")
+  }
   func failed(error: TransactionError) async { await log.add("failed") }
   func cancelled() async { await log.add("cancelled") }
   func commitOutcomeUnknown() async { await log.add("unknown") }
@@ -125,12 +141,19 @@ struct TestTransaction: Transaction {
 actor TestPersistence: TransactionPersistenceHandler {
   private(set) var saved: [TransactionId: TransactionWrapper] = [:]
   private(set) var log: [String] = []
+  /// There is no room for another record.
+  var isFull = false
+
+  struct Full: Error {}
+
+  func setFull(_ value: Bool) { isFull = value }
 
   init(_ records: [TransactionWrapper] = []) {
     for record in records { saved[record.id] = record }
   }
 
-  func saveTransaction(_ record: TransactionWrapper, for _: TransactionOwner) {
+  func saveTransaction(_ record: TransactionWrapper, for _: TransactionOwner) throws {
+    if isFull { throw Full() }
     log.append(record.dispatchPhase == .mayHaveExecuted ? "sent" : "saved")
     saved[record.id] = record
   }

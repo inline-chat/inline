@@ -15,9 +15,11 @@ struct SessionLinkTests {
 
   @Test("states say connecting, then connected")
   func states() async throws {
-    let test = TestRealtime(.v3)
+    let test = TestRealtime(.v3, isReachable: false)
     var states = await test.realtime.connectionStates().makeAsyncIterator()
     #expect(await states.next() == .connecting)
+    await test.server.setReachable(true)
+    await test.device(.routeChanged)
     try await TestRealtime.run(test) { _ in
       var state = await states.next()
       while state == .updating { state = await states.next() }

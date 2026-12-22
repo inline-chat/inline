@@ -28,7 +28,7 @@ extension AccountSession {
   }
 
   func closeLink(_ reason: CloseReason) {
-    health.closed(reason.rawValue, at: now)
+    health.closed(reason, at: now)
     stopTransport()
     release(wire.ended())
   }
@@ -67,6 +67,11 @@ extension AccountSession {
   }
 
   private func sendFenced(_ message: Wire.Outgoing, _ bucket: RealtimeCore.BucketKey, _ revision: Int64?) {
+    guard let revision else {
+      // Nothing would show that the page is of something removed since.
+      if let call = wire.take(message.message.id) { handle(.refused(call)) }
+      return
+    }
     removalRevisions[bucket] = revision
     deliver(message)
   }
@@ -106,7 +111,7 @@ extension AccountSession {
   /// The link ended by itself.
   private func lost(_ attempt: Attempt, _ close: LinkClose) {
     guard wire.attempt == attempt else { return }
-    health.closed("\(close)", at: now)
+    health.closed(close, at: now)
     // The transport may not have noticed, and the next attempt starts from
     // nothing.
     stopTransport()
@@ -200,6 +205,8 @@ extension AccountSession {
     guard ownsCredentials else { return lost(attempt, .error) }
     wire.opened(acknowledges: acknowledges)
     health.opened(at: now)
+    reported.removeAll()
+    fetchFailures.removeAll()
     // No server promises to run a chat's requests in the order they arrive yet.
     handle(.ready(attempt, ordered: false))
     handle(.heard(attempt))

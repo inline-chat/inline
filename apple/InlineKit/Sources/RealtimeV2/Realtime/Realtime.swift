@@ -30,13 +30,16 @@ public actor RealtimeV2 {
   private var lastAuth: AuthSnapshot
   /// Signed out here before the stored sign-in is gone.
   private var isPaused = false
+  private var isRestarting = false
   private var hasStarted = false
   private var isTerminating = false
 
   // The device.
   private let lifecycle = AppLifecycle()
   private let network = NetworkPathMonitor()
-  private var isForeground = false
+  /// Off, only the caller says what happens to the device.
+  private let watchesDevice: Bool
+  private var isForeground: Bool
   private var hasNetwork = true
   private var needs: Set<Need> = []
 
@@ -66,7 +69,8 @@ public actor RealtimeV2 {
     syncStorage: SyncStorage,
     persistenceHandler: TransactionPersistenceHandler? = nil,
     blockerResolver: (any TransactionBlockerResolver)? = nil,
-    storageIsReady: @escaping @Sendable () -> Bool = { true }
+    storageIsReady: @escaping @Sendable () -> Bool = { true },
+    watchesDevice: Bool = true
   ) {
     self.transport = transport
     self.auth = auth
@@ -75,6 +79,9 @@ public actor RealtimeV2 {
     persistence = persistenceHandler
     self.blockerResolver = blockerResolver
     self.storageIsReady = storageIsReady
+    self.watchesDevice = watchesDevice
+    // A watched device says so itself.
+    isForeground = !watchesDevice
     lastAuth = auth.snapshot()
     Task { await self.start() }
   }
@@ -120,8 +127,10 @@ public actor RealtimeV2 {
     ]
     await transport.setTransferReplyHandler { [weak self] in await self?.session?.receiveTransferReply($0) ?? false }
     await stateObject.start(realtime: self)
-    await lifecycle.start { report.yield($0) }
-    network.start { report.yield($0) }
+    if watchesDevice {
+      await lifecycle.start { report.yield($0) }
+      network.start { report.yield($0) }
+    }
     await serveAccount()
   }
 
@@ -157,7 +166,7 @@ public actor RealtimeV2 {
 
   /// The account to work for now, if any.
   private var servedAccount: Int64? {
-    guard hasStarted, !isPaused, !isTerminating, !auth.hasPendingAccountTransition() else { return nil }
+    guard hasStarted, !isPaused, !isRestarting, !isTerminating, !auth.hasPendingAccountTransition() else { return nil }
     return auth.userId()
   }
 
@@ -251,7 +260,10 @@ public actor RealtimeV2 {
 
   /// Restarts the account's session from what is stored.
   func restartSession() async {
+    // Work of the session that ends may ask for the current one: there is none.
+    isRestarting = true
     _ = await changes.run { [weak self] in await self?.endSession(.terminating) }
+    isRestarting = false
     await serveAccount()
   }
 

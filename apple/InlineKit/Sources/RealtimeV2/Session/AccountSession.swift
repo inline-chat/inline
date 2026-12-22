@@ -87,6 +87,10 @@ actor AccountSession {
   let writes = SerialQueue()
   var removalRevisions: [RealtimeCore.BucketKey: Int64] = [:]
   var stats = SyncStats()
+  /// Trouble already reported since the connection opened: it is told once, not
+  /// with every retry.
+  var reported: Set<Trouble> = []
+  var fetchFailures: [RealtimeCore.BucketKey?: Int] = [:]
 
   // What was started and has not finished, for an orderly end.
   private var running = 0
@@ -126,7 +130,11 @@ actor AccountSession {
     await stop()
     await outgoing.finish()
     await writes.finish()
-    for entry in work.values { entry.applying?.cancel() }
+    // What the server already did is stored before the process ends: its saved
+    // record goes too.
+    for entry in work.values where ending != .terminating || entry.record.transaction.historyReadBucket != nil {
+      entry.applying?.cancel()
+    }
     while running > 0 {
       await withCheckedContinuation { idleWaiters.append($0) }
     }
@@ -188,7 +196,9 @@ actor AccountSession {
     case let .apply(item, result): apply(item, result)
     case let .settled(item, settlement): settled(item, settlement)
     case let .reached(wait, end): waiters.removeValue(forKey: wait)?.resume(returning: end)
-    case let .status(status): dependencies.statusChanged(status)
+    case let .status(status):
+      if status.link == .online, !status.isCatchingUp { health.caughtUp(at: now) }
+      dependencies.statusChanged(status)
     case let .problem(bucket, problem): note(problem, bucket)
     case .timeout: break
     }

@@ -96,6 +96,9 @@ extension AccountSession {
     )
     if result.succeeded {
       stats.bucketUpdatesApplied += Int64(result.appliedCount)
+      let bucket = RealtimeCore.BucketKey(commit.key)
+      reported = reported.filter { $0.bucket != bucket }
+      fetchFailures[bucket] = nil
       return .committed(Cursor(result.committedBucketState ?? commit.state), probe: false)
     }
     switch result.failure {
@@ -111,12 +114,30 @@ extension AccountSession {
     switch problem {
     case .requestFailed:
       stats.bucketFetchFailures += 1
-      log.warning("Sync could not fetch updates, and will retry bucket=\(place)")
+      let failures = fetchFailures[bucket, default: 0] + 1
+      fetchFailures[bucket] = failures
+      if failures == Self.reportedFetchFailures {
+        log.error("Sync cannot fetch updates, and keeps trying bucket=\(place)")
+      } else {
+        log.warning("Sync could not fetch updates, and will retry bucket=\(place)")
+      }
     case .retired, .behindTarget:
       log.info("Sync: \(problem.rawValue) bucket=\(place)")
     case .malformed, .storeFailed, .storeRefused, .liveConflict:
-      log.error("Sync: \(problem.rawValue) bucket=\(place)")
+      if reported.insert(Trouble(bucket: bucket, problem: problem)).inserted {
+        log.error("Sync: \(problem.rawValue) bucket=\(place)")
+      } else {
+        log.warning("Sync: \(problem.rawValue) again bucket=\(place)")
+      }
     }
+  }
+
+  /// Failures in a row that are no longer just a bad moment.
+  private static let reportedFetchFailures = 5
+
+  struct Trouble: Hashable {
+    var bucket: RealtimeCore.BucketKey?
+    var problem: SyncProblem
   }
 }
 
@@ -143,10 +164,15 @@ extension AccountSession {
 
 extension UpdateApplyFailure {
   /// The same updates will fail the same way next time: only a snapshot helps.
+  /// That is so when their content is at fault, and not a full disk or a busy
+  /// database.
   static func isPermanent(_ category: String) -> Bool {
-    ["sync_apply:reducer_failed", "sync_apply:sidecars", "sync_apply:dialog_counts"].contains {
-      category.hasPrefix($0)
-    } && !category.hasSuffix(":database_busy")
+    let steps = ["sync_apply:reducer_failed:", "sync_apply:sidecars:", "sync_apply:dialog_counts:"]
+    let causes = [
+      "missing_entity", "foreign_key", "unique_constraint", "not_null_constraint", "check_constraint",
+      "other_constraint", "invalid_data",
+    ]
+    return steps.contains { category.hasPrefix($0) } && causes.contains { category.hasSuffix(":\($0)") }
   }
 }
 

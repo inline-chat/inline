@@ -110,6 +110,59 @@ struct SessionWorkTests {
     }
   }
 
+  @Test("a result on its way to the store gets there before the process ends")
+  func quitsAfterStoring() async throws {
+    let (persistence, gate) = (TestPersistence(), Gate())
+    let test = TestRealtime(.v3, persistence: persistence)
+    var transaction = TestTransaction("one")
+    transaction.gate = gate
+    try await TestRealtime.run(test) { [transaction] test in
+      await test.realtime.sendQueued(transaction)
+      #expect(await eventually { await gate.arrivals == 1 })
+      let quit = Task { await test.realtime.prepareForTermination() }
+      try await Task.sleep(for: .milliseconds(100))
+      await gate.open()
+      await quit.value
+      #expect(await transaction.log.events == ["optimistic", "applied"])
+      #expect(await persistence.saved.isEmpty)
+    }
+  }
+
+  @Test("what cannot be saved is refused, not shown as sent")
+  func refusesUnsaved() async throws {
+    let persistence = TestPersistence()
+    try await TestRealtime.run(TestRealtime(.v3, persistence: persistence)) { test in
+      await persistence.setFull(true)
+      let transaction = TestTransaction("one")
+      await #expect(throws: TransactionError.self) { try await test.realtime.send(transaction) }
+      #expect(await transaction.log.events == ["optimistic", "cancelled"])
+      #expect(await sent(test.server).isEmpty)
+    }
+  }
+
+  @Test("work that asks for the session while it restarts does not hold it up")
+  func restarts() async throws {
+    let gate = Gate()
+    let test = TestRealtime(.v3)
+    try await TestRealtime.run(test) { test in
+      let account = try test.auth.handle.beginAccountMutation()
+      let work = Task {
+        try await test.realtime.withUserInitiatedConnection(accountToken: account) { _ in
+          await gate.pass()
+          await test.realtime.applyUpdatesAndWait([])
+          return try? await test.realtime.callRpcDirect(method: .getMe, input: .getMe(.init()))
+        }
+      }
+      #expect(await eventually { await gate.arrivals == 1 })
+      let restart = Task { await test.realtime.restartSession() }
+      try await Task.sleep(for: .milliseconds(50))
+      await gate.open()
+      _ = await work.result
+      await restart.value
+      #expect(await test.isOnline())
+    }
+  }
+
   @Test("unsent work can be cancelled")
   func cancels() async throws {
     try await TestRealtime.run(TestRealtime(isReachable: false), online: false) { test in
@@ -140,6 +193,67 @@ struct SessionWorkTests {
       #expect(await eventually { await sent(test.server) == ["other"] })
       await test.realtime.satisfyTransactionBlockers([.chatCreated(chatId: 5)])
       #expect(await eventually { await sent(test.server) == ["other", "reply"] })
+    }
+  }
+
+  /// A chat whose creation failed, and where its messages go instead.
+  private actor FailedChat: TransactionBlockerResolver {
+    private(set) var lookups = 0
+    private var isReadable = false
+    func setReadable() { isReadable = true }
+    func state(for _: TransactionBlocker) -> TransactionBlockerState { .failed }
+    func target() throws -> any Transaction {
+      lookups += 1
+      guard isReadable else { throw TestPersistence.Full() }
+      return TestTransaction("reply, moved", lane: 1)
+    }
+  }
+
+  @Test("stays in line while it cannot tell where its target moved")
+  func redirects() async throws {
+    let chat = FailedChat()
+    try await TestRealtime.run(TestRealtime(.v3, blockerResolver: chat)) { test in
+      var transaction = TestTransaction("reply", lane: 1)
+      transaction.blockers = [.chatCreated(chatId: 5)]
+      transaction.redirect = { try await chat.target() }
+      await test.realtime.sendQueued(transaction)
+      #expect(await eventually { await chat.lookups > 0 })
+      #expect(await transaction.log.events == ["optimistic"])
+      await chat.setReadable()
+      await test.realtime.sendQueued(TestTransaction("other", lane: 2))
+      #expect(await eventually { await Set(sent(test.server)) == ["other", "reply, moved"] })
+    }
+  }
+
+  @Test("a page of history is not read while a delete is on its way")
+  func historyWaitsForDelete() async throws {
+    let (gate, chat) = (Gate(), BucketKey.chat(peer: .with { $0.chat.chatID = 10 }))
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)])) { call in
+      switch call.method {
+      case .deleteMessages:
+        await gate.pass()
+        return .result(.deleteMessages(.init()))
+      case .getChatHistory: return .result(.getChatHistory(.with { $0.seq = 0 }))
+      default: return nil
+      }
+    }
+    try await TestRealtime.run(test) { test in
+      var delete = TestTransaction("delete")
+      delete.method = .deleteMessages
+      delete.executionKey = .init(namespace: "chat-mutation", value: "thread:10")
+      var read = TestTransaction("read")
+      read.method = .getChatHistory
+      read.type = .query(QueryConfig())
+      read.historyReadBucket = chat
+      await test.realtime.sendQueued(delete)
+      #expect(await eventually { await gate.arrivals == 1 })
+      await test.realtime.sendQueued(read)
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(await test.server.count(of: .getChatHistory) == 0)
+      await gate.open()
+      #expect(await eventually { await read.log.events.last == "applied" })
+      #expect(await test.server.calls.map(\.method).filter { [.deleteMessages, .getChatHistory].contains($0) }
+        == [.deleteMessages, .getChatHistory])
     }
   }
 }

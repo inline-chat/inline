@@ -44,8 +44,8 @@ struct SidecarProjectionOwnershipTests {
         "sync_apply:acknowledgement:missing_entity"
     )
     #expect(
-      DurableUpdateApplyError.reducerFailed(kind: "chatOpen", batchIndex: 16)
-        .privacySafeErrorCategory == "sync_apply:reducer_failed:chatOpen"
+      DurableUpdateApplyError.reducerFailed(kind: "chatOpen", cause: .foreignKey, batchIndex: 16)
+        .privacySafeErrorCategory == "sync_apply:reducer_failed:chatOpen:foreign_key"
     )
   }
 

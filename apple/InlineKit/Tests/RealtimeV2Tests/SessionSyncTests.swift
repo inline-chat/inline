@@ -45,7 +45,7 @@ struct SessionSyncTests {
   @Test("a write that fails moves nothing, and is tried again")
   func failedWrite() async throws {
     let store = TestStore.synced([chat: .at(0)])
-    await store.fail(with: .rejected(category: "sync_apply:reducer_failed:database_busy"))
+    await store.fail(with: .rejected(category: "sync_apply:reducer_failed:newMessage:database_busy"))
     let test = TestRealtime(store: store, history: messages(3))
     try await TestRealtime.run(test) { test in
       #expect(await eventually { await test.store.cursors[chat]?.seq == 3 })
@@ -67,6 +67,61 @@ struct SessionSyncTests {
       #expect(await eventually { await test.store.repairs == ["chat"] })
       #expect(await eventually { await test.store.cursors[chat]?.seq == 9 })
     }
+  }
+
+  @Test("too far behind, a space is rebuilt from a snapshot")
+  func rebuildsSpace() async throws {
+    let space = BucketKey.space(id: 5)
+    let changes = Array(repeating: Update.OneOf_Update.spaceMemberDelete(.with { $0.spaceID = 5; $0.userID = 9 }), count: 9)
+    let test = TestRealtime(store: .synced([space: .at(1)]), history: [space: changes], replayLimit: 3) { call in
+      guard case let .getSpace(input) = call.input else { return nil }
+      return .result(.getSpace(.with { $0.space.id = input.spaceID }))
+    }
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.store.repairs == ["space"] })
+      #expect(await eventually { await test.store.cursors[space]?.seq == 9 })
+    }
+  }
+
+  @Test("too far behind, an account is rebuilt from a snapshot, again if the store fails at first")
+  func rebuildsAccount() async throws {
+    let changes = Array(repeating: Update.OneOf_Update.updateUserSettings(.init()), count: 9)
+    let test = TestRealtime(.v3, store: .synced([.user: .at(1)]), history: [.user: changes], replayLimit: 3) { call in
+      switch call.method {
+      case .getChats: .result(.getChats(.init()))
+      case .getMe: .result(.getMe(.with { $0.user.id = 1 }))
+      case .getUserSettings: .result(.getUserSettings(.init()))
+      default: nil
+      }
+    }
+    await test.store.failRepairs(1)
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.server.count(of: .getChats) == 1 })
+      #expect(await test.store.cursors[.user]?.seq == 1)
+      #expect(await eventually { await test.store.repairs == ["user"] })
+      #expect(await eventually { await test.store.cursors[.user]?.seq == 9 })
+      #expect(await test.server.count(of: .getChats) == 2)
+    }
+  }
+
+  @Test("a chat read from its start says which removals it knows of, or is not read yet")
+  func fencesRemovals() async throws {
+    let test = TestRealtime(.v3, store: .synced([chat: .at(0)]), history: messages(2))
+    await test.store.setRemovalRevision(7)
+    await test.store.failRevisions(1)
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await test.store.cursors[chat]?.seq == 2 })
+      #expect(await test.store.expectedRevisions == [7])
+    }
+  }
+
+  @Test("an update is only given up on for its content", arguments: [
+    ("reducer_failed:newMessage:foreign_key", true), ("sidecars:missing_entity", true),
+    ("reducer_failed:newMessage:database_busy", false), ("reducer_failed:newMessage:other", false),
+    ("sidecars:database_corrupt", false), ("cursor_regression", false),
+  ])
+  func permanence(category: String, isPermanent: Bool) {
+    #expect(UpdateApplyFailure.isPermanent("sync_apply:\(category)") == isPermanent)
   }
 
   @Test("an account that never synced starts from a snapshot of itself")

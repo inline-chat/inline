@@ -10,6 +10,12 @@ public actor TestStore: ApplyUpdates, SyncStorage {
   public private(set) var repairs: [String] = []
   /// Fails the next writes.
   private var failures: [UpdateApplyFailure] = []
+  private var failedRepairs = 0
+  private var failedRevisions = 0
+  /// The removals the store knows of.
+  private var removalRevision: Int64 = 0
+  /// What each stored page said it knew of removals.
+  public private(set) var expectedRevisions: [Int64?] = []
   private var gate: Gate?
 
   public init(lastSyncDate: Int64 = 0, cursors: [BucketKey: BucketState] = [:]) {
@@ -20,6 +26,24 @@ public actor TestStore: ApplyUpdates, SyncStorage {
   public func fail(with failure: UpdateApplyFailure, times: Int = 1) {
     failures += Array(repeating: failure, count: times)
   }
+
+  /// Fails the next repairs of the account.
+  public func failRepairs(_ times: Int) { failedRepairs = times }
+
+  /// Fails the next reads of what was removed.
+  public func failRevisions(_ times: Int) { failedRevisions = times }
+
+  struct Unreadable: Error {}
+
+  public func getRemovalRevision() throws -> Int64 {
+    if failedRevisions > 0 {
+      failedRevisions -= 1
+      throw Unreadable()
+    }
+    return removalRevision
+  }
+
+  public func setRemovalRevision(_ value: Int64) { removalRevision = value }
 
   /// Holds every write until the gate opens.
   public func hold(at gate: Gate) { self.gate = gate }
@@ -50,6 +74,7 @@ public actor TestStore: ApplyUpdates, SyncStorage {
         )
       }
       cursors[commit.key] = commit.state
+      expectedRevisions.append(commit.expectedRemovalRevision)
     }
     applied += updates
     return UpdateApplyResult(appliedCount: updates.count, failedCount: 0, committedBucketState: bucketCommit?.state)
@@ -75,6 +100,10 @@ public actor TestStore: ApplyUpdates, SyncStorage {
             ? window.map({ $0.date > 0 && $0.seq >= snapshot.checkpointState.seq }) ?? false
             : window == nil
     else { return nil }
+    if failedRepairs > 0 {
+      failedRepairs -= 1
+      return nil
+    }
     repairs.append("user")
     cursors[.user] = snapshot.checkpointState
     return .applied(state: snapshot.checkpointState, seededStates: [:], replayThroughState: nil, retiredBucketKeys: [])
