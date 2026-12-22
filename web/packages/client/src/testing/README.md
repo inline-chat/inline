@@ -61,17 +61,18 @@ A fake server end for `Transport`. Every frame crosses a real protobuf encode an
 - `TOO_LONG` past `replayLimit` (10,000) or across a pruned journal (`pruneJournal`, `setBucketHead`);
 - chat pages re-read the current message (a deleted one replays as `chatSkipPts`) and carry sidecars: the chat and the dialog with its current unread count;
 - a chat is encoded with its bucket's sequence and, as its date, the day it was made (not its last message's);
+- `getChats` leaves out a reply thread (`addChat({ parent })`) that is not in the sidebar; `getChat` brings the message it answers;
 - a message to a closed chat opens it: a user-bucket `chatOpen`, pushed before the message, with a frozen copy of the chat and its dialog that has the message counted;
 - discovery pushes `chatHasNewUpdates` / `spaceHasNewUpdates` for buckets changed at or after the date, before its result;
 - `sendMessage` is idempotent by random ID; a retry answers with `updateMessageId` only;
 - `readMessages` journals a user-bucket `updateReadMaxId` with the count at that moment and answers without a sequence; the sending session gets no push of its own send;
 - reactions are realtime only, as on the server.
 
-Events: `postMessage` (`quiet` for one that does not count as unread), `editMessage`, `deleteMessages`, `clearHistory` (all of it, or from before a date), `setPinned`, `addReaction`, `removeReaction`, `readOnOtherDevice`, `startChat`, `setOpen`, `renameChat`, `addSpaceMember`, `removeSpaceMember` (space bucket, with membership generations), `setNotificationMode` (user bucket `dialogNotificationSettings`), `addRawRecord` (a user-bucket `agentSettings` the client keeps raw), `addIrrelevantRecord`. Oracle additions: `spaceMembersThrough(spaceId, seq)`, `spaceMemberUserIds`. Bulk load: `importMessage`, `setReadMaxId`, `setBucketHead`. Oracle: `chatState(chatId)`, `unreadCount`, `bucketSeq`, `journalKinds`, `messagesWithRandomId`, `rpcLog`. RPCs answered: `getMe`, `getUpdatesState`, `getUpdates`, `sendMessage`, `readMessages`, `getChat`, `getChatHistory` (latest), `getChats`, `reserveChatIds`; anything else is `BAD_REQUEST`.
+Events: `postMessage` (`quiet` for one that does not count as unread), `editMessage`, `deleteMessages`, `clearHistory` (all of it, or from before a date), `setPinned`, `addReaction`, `removeReaction`, `readOnOtherDevice`, `startChat`, `setOpen`, `removeSelf` and `addSelf` (the account loses a chat, and is added to it), `renameChat`, `addSpaceMember`, `removeSpaceMember` (space bucket, with membership generations), `setNotificationMode` (user bucket `dialogNotificationSettings`), `addRawRecord` (a user-bucket `agentSettings` the client keeps raw), `addIrrelevantRecord`. Oracle additions: `spaceMembersThrough(spaceId, seq)`, `spaceMemberUserIds`. Bulk load: `importMessage`, `setReadMaxId`, `setBucketHead`. Oracle: `chatState(chatId)`, `unreadCount`, `bucketSeq`, `journalKinds`, `messagesWithRandomId`, `rpcLog`. RPCs answered: `getMe`, `getUpdatesState`, `getUpdates`, `sendMessage`, `readMessages`, `getChat`, `getChatHistory` (latest), `getChats`, `reserveChatIds`; anything else is `BAD_REQUEST`.
 
 `ModelServerEndpoint(model, transport)` opens a model session on `connectionInit`, acks and answers RPCs, and forwards live pushes. Its `interceptor` decides each outgoing frame's fate (`deliver`, `drop`, `duplicate`, `deliver-then-disconnect`, `drop-and-disconnect`); `beforeRpc` runs when a request reaches the server, before it is answered.
 
-Not modeled yet: direct messages (user peers), spaces' chats and member lists beyond one record kind, attachments, permission loss, multiple accounts.
+Not modeled yet: direct messages (user peers), spaces' chats and member lists beyond one record kind, attachments, multiple accounts.
 
 ## Core harness
 

@@ -25,8 +25,11 @@ import { isInlineSqliteSchemaTooNew } from "../database/sqlite/schema"
 import type { QueryAccount } from "../queries/compute"
 import { CommittedView, VIEW_KINDS, type ReplicaView } from "../queries/view"
 import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime"
+import { isRefused } from "../realtime/refused"
 import type { SyncEngine } from "../realtime/sync"
 import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
+import { purgeRevision, wasPurgedSince } from "../realtime/updates/account-context"
+import { chatBucketId } from "../realtime/updates/membership"
 import { getChat, getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
 import {
   deleteHostRecord,
@@ -641,7 +644,7 @@ export class AccountCore implements QueryAccount {
         (error: unknown) => {
           state.loading = false
           state.failed = true
-          this.options.logger.warn("roster.fetch.failed", { scope, error })
+          if (!isRefused(error)) this.options.logger.warn("roster.fetch.failed", { scope, error })
           this.options.onRosterChange?.(scope, id)
         },
       ),
@@ -856,25 +859,49 @@ export class AccountCore implements QueryAccount {
     }
   }
 
-  private readonly refreshedChats = new Set<string>()
+  /** The chats read in this session, with the purges at that time. */
+  private readonly chatReads = new Map<ChatID, { readonly purges: number; waiting: boolean }>()
 
   /**
-   * A chat is open: read it from the server once per session (`GET_CHAT`, as
-   * the Mac does when a chat opens), which brings its pinned messages.
-   * Offline it is tried again the next time a query asks.
+   * A chat is open, stored or not: read it from the server once per session,
+   * and once more when the account lost it and has it back (its pins went
+   * with it).
    */
   wantChat(chatId: ChatID) {
-    if (this.refreshedChats.has(chatId) || this.stopping || this.options.sessionCatalog === false) return
+    const read = this.chatReads.get(chatId)
+    const back =
+      read != null &&
+      this.db.get(this.db.ref(DbObjectKind.Chat, chatId)) != null &&
+      wasPurgedSince(this.db, chatBucketId(chatId), read.purges)
+    if (!read || back) this.readChat(chatId)
+  }
+
+  /**
+   * `GET_CHAT`, as the Mac does when a chat opens. It brings the pinned
+   * messages, and the chat itself when the device does not have it: a reply
+   * thread is not in the account's list. What the server could not answer is
+   * asked for on the next connection.
+   */
+  private readChat(chatId: ChatID) {
+    if (this.stopping || this.options.sessionCatalog === false || this.chatReads.get(chatId)?.waiting) return
     if (this.realtime.connectionState !== "connected") {
       this.chatsAwaitingConnection.add(chatId)
       return
     }
-    this.refreshedChats.add(chatId)
+    const read = { purges: purgeRevision(this.db), waiting: true }
+    this.chatReads.set(chatId, read)
     void this.options.track(
-      this.realtime.execute(getChat({ peerId: inputPeerForChat(this.db, chatId) })).catch((error: unknown) => {
-        this.refreshedChats.delete(chatId)
-        this.options.logger.warn("chat.refresh.failed", { error })
-      }),
+      this.realtime.execute(getChat({ peerId: inputPeerForChat(this.db, chatId) })).then(
+        () => {
+          read.waiting = false
+        },
+        (error: unknown) => {
+          this.chatReads.delete(chatId)
+          if (isRefused(error)) return
+          this.chatsAwaitingConnection.add(chatId)
+          this.options.logger.warn("chat.refresh.failed", { error })
+        },
+      ),
     )
   }
 

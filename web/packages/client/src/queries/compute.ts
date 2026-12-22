@@ -94,7 +94,7 @@ export type QueryAccount = {
    * may read them from disk (once); their arrival recomputes the query.
    */
   wantMessages?(keys: readonly string[]): void
-  /** A chat is on screen: refresh it from the server once per session (pinned messages, title). */
+  /** A chat is on screen, stored or not: read it from the server once per session (pinned messages, title). */
   wantChat?(chatId: ChatID): void
   /** Fetch state of a chat's participants or a space's members. */
   roster?(scope: "chat" | "space", id: string): { loading: boolean; failed: boolean }
@@ -329,6 +329,8 @@ export const computeQuery = (
     }
     case "chat": {
       const chat = collect.chat(query.chatId)
+      // Also when it is not here (a reply thread, a link): nothing else brings its title.
+      account.wantChat?.(query.chatId)
       if (!chat) return collect.result([])
       const key = collect.chatWithLast(account, chat).key
       // The chat's dialog, when the account has one: not in the list.
@@ -336,7 +338,6 @@ export const computeQuery = (
       collect.deps.refs.add(depRef(DbObjectKind.Dialog, dialogId))
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
       if (dialog) collect.add(dialogRow(dialog))
-      account.wantChat?.(chat.id)
       // The pins, for the pinned bar, which goes through them one by one.
       const missing: string[] = []
       for (const pinned of chat.pinnedMessageIds ?? []) {

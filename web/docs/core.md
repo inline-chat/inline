@@ -66,6 +66,7 @@ Typing indicators, presence and compose suggestions are realtime, not sync. They
 - A page the server never answers fails after 30 s with a connection, so a view can say so and offer Try Again (`WindowResource.failed` for the first page, `failedEdge` for one at an end). The next connection asks again by itself, once, and only for what is still missing: the request given up on is not repeated. The answer is still stored if it comes.
 - A result for a window that has since moved or closed is discarded.
 - An empty window with a refused first page says `failed`; it is not an empty chat. The next connection asks again, and so does `ensure latest`.
+- Opening a chat also reads the chat itself, once per session (`GET_CHAT`, `AccountCore.wantChat`), stored or not. The account's chat list leaves out a reply thread that is not in the sidebar, so for one opened from its message or from a link this alone brings its title, its dialog and the message it answers. It is read once more when the account lost the chat and has it back: its pins come only this way.
 - `HistoryPrefetch` (`host/prefetch.ts`) loads the first page of the 12 chats most likely to be opened, one request at a time, only while nothing more urgent is loading.
 
 ## Queries

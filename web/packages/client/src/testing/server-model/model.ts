@@ -198,6 +198,7 @@ export class ServerModel {
     spaceId?: bigint
     participants?: bigint[]
     createdAt?: bigint
+    parent?: ModelChat["parent"]
   }) {
     const participants = Array.from(
       new Set([this.selfUserId, ...(options.participants ?? [])]),
@@ -207,6 +208,7 @@ export class ServerModel {
       title: options.title ?? `Chat ${options.id}`,
       createdAt: options.createdAt ?? BigInt(this.now() - 86_400),
       ...(options.spaceId != null ? { spaceId: options.spaceId } : {}),
+      ...(options.parent ? { parent: options.parent } : {}),
       participants,
       nextMessageId: 1n,
       messages: new Map(),
@@ -770,11 +772,13 @@ export class ServerModel {
       case "getChat": {
         const chatId = inputPeerChatId(input.getChat.peerId)
         const chat = this.reachable(chatId)
-        if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
+        if (!chat) return rpcError(RpcError_Code.CHAT_ID_INVALID, "chat")
+        const anchor = chat.parent && this.reachable(chat.parent.chatId)?.messages.get(chat.parent.messageId)
         return {
           result: {
             oneofKind: "getChat",
             getChat: {
+              ...(anchor ? { anchorMessage: encodeMessage(anchor, this.selfUserId) } : {}),
               chat: this.encodeChat(chat),
               dialog: encodeDialog(chat, this.requireDialog(chat.id), this.unreadCount(chat.id)),
               pinnedMessageIds: (chat.pins ?? []).slice(),
@@ -875,7 +879,9 @@ export class ServerModel {
         }
       }
       case "getChats": {
-        const chats = Array.from(this.chats.values()).filter((chat) => this.hasAccess(chat.id))
+        const chats = Array.from(this.chats.values()).filter(
+          (chat) => this.hasAccess(chat.id) && (!chat.parent || this.requireDialog(chat.id).open === true),
+        )
         return {
           result: {
             oneofKind: "getChats",

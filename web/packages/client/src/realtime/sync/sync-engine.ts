@@ -5,7 +5,6 @@ import {
   GetUpdatesResult_ResultType,
   Method,
   SyncSkippedSequence_Reason,
-  RpcError_Code,
   type GetUpdatesResult,
   type RpcCall,
   type RpcResult,
@@ -35,7 +34,7 @@ import {
   deferredMessageKeysFromUpdates,
   protocolMessageKey,
 } from "../updates/deferred-message-updates"
-import { ProtocolClientError } from "../client/protocol-client"
+import { isRefused } from "../refused"
 import { purgeRevision, wasPurgedSince } from "../updates/account-context"
 import { purgeChat, purgeSpace, reconcileSpaceMember } from "../updates/membership"
 import { applySpaceSettings } from "../updates/settings"
@@ -138,12 +137,6 @@ const REPAIR_PAGES = 4
 const rpcTimeoutMs = 15_000
 
 class InvalidSyncEnvelope extends Error {}
-/** The server's answer about a chat or space the account cannot reach. */
-const isRefused = (error: unknown) => {
-  if (!(error instanceof ProtocolClientError)) return false
-  const { errorCode } = error
-  return errorCode === RpcError_Code.PEER_ID_INVALID || errorCode === RpcError_Code.CHAT_ID_INVALID || errorCode === RpcError_Code.SPACE_ID_INVALID
-}
 
 /** A repair that failed this time and may succeed on retry. */
 class SnapshotRepairRequired extends Error {}

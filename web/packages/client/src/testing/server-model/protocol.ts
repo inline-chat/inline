@@ -62,6 +62,8 @@ export type ModelChat = {
   /** When the chat was made, which is the date the server sends for it (`Chat.date`), not its last message's. */
   createdAt: bigint
   spaceId?: bigint
+  /** A reply thread: the message it answers. The account's chat list leaves it out until it is in the sidebar. */
+  parent?: { chatId: bigint; messageId: bigint }
   participants: bigint[]
   nextMessageId: bigint
   messages: Map<bigint, ModelMessage>
@@ -129,6 +131,7 @@ export const encodeChat = (chat: ModelChat): Chat => {
     title: chat.title,
     peerId: chatPeer(chat.id),
     ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
+    ...(chat.parent ? { parentChatId: chat.parent.chatId, parentMessageId: chat.parent.messageId } : {}),
     ...(latest ? { lastMsgId: latest.id } : {}),
     date: chat.createdAt,
   }

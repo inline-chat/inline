@@ -2,7 +2,7 @@ import type { GetChatInput, InputPeer, RpcCall, RpcResult } from "@inline-chat/p
 import { Method } from "@inline-chat/protocol/core"
 import { chatId, messageId } from "@inline/ids"
 import type { Db } from "../../database"
-import { upsertChat, upsertDialog } from "./mappers"
+import { upsertChat, upsertDialog, upsertMessage, upsertUser } from "./mappers"
 import { DbObjectKind } from "../../database/models"
 import { Query, type Transaction } from "./transaction"
 
@@ -34,12 +34,12 @@ export class GetChatTransaction implements Transaction<GetChatContext> {
       throw new Error("invalid")
     }
 
-    if (result.getChat.chat) {
-      upsertChat(db, result.getChat.chat)
-    }
-    if (result.getChat.dialog) {
-      upsertDialog(db, result.getChat.dialog, result.getChat.chat)
-    }
+    const { chat, dialog, user, anchorMessage } = result.getChat
+    if (user) upsertUser(db, user)
+    if (chat) upsertChat(db, chat)
+    if (dialog) upsertDialog(db, dialog, chat)
+    // The message a reply thread answers.
+    if (anchorMessage) upsertMessage(db, anchorMessage)
 
     const pinnedMessageIds = result.getChat.pinnedMessageIds
       .map((id) => messageId(id))
