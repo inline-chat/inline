@@ -201,9 +201,21 @@ export const settleReadMessage = (
       ...(options.attachments ? { attachments: read.attachments } : {}),
     })
   }
-  for (const update of liveMessageChanges(db, read.id)) {
-    applyMessageChange(db, update)
-  }
+  applyLiveMessageChanges(db, read.id)
+}
+
+/**
+ * An update just stored a message. Its copy is as old as a read's: it waited
+ * for the updates before it, or came in a catch-up page. What this connection
+ * said since goes on top, or a reaction is lost, or one taken back returns.
+ */
+export const settleUpdatedMessage = (db: Db, key: string) => {
+  replayDeferredMessageUpdates(db, key)
+  applyLiveMessageChanges(db, key)
+}
+
+const applyLiveMessageChanges = (db: Db, key: string) => {
+  for (const update of liveMessageChanges(db, key)) applyMessageChange(db, update)
 }
 
 export class DeferredMessageUpdateOwner {

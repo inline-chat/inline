@@ -112,6 +112,26 @@ describe("a read of a message the device has", () => {
   })
 })
 
+describe("the copy of a message in an update", () => {
+  const edited = (rev: bigint, reactions: string[]) =>
+    Update.create({ seq: Number(rev), update: { oneofKind: "editMessage", editMessage: { message: { ...read({ rev, reactions }), message: "Edited" } } } })
+
+  it("does not undo a reaction that came while it waited for the updates before it", () => {
+    const db = seeded({ reactions: ["👀"] })
+    // The edit came first and was held back, so its copy has no 👍 yet.
+    applyUpdates(db, [added("👍", 8n)])
+    applyUpdates(db, [edited(2n, ["👀"])])
+    expect(stored(db).reactions).toEqual(["👀7", "👍8"])
+  })
+
+  it("does not bring back one that was taken off while the catch-up was on its way", () => {
+    const db = seeded({ reactions: ["👀"] })
+    applyUpdates(db, [removed("👀")])
+    applyUpdates(db, [edited(2n, ["👀"])], "syncCatchup")
+    expect(stored(db).reactions).toEqual([])
+  })
+})
+
 describe("reading messages again", () => {
   const answer = (messages: Message[]) => ({ oneofKind: "getMessages" as const, getMessages: { messages } })
 

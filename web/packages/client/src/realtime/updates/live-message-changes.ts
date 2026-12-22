@@ -10,7 +10,8 @@ import type { Db } from "../../database"
  * stored as it is, then these go on top. That is right whenever it was read
  * on this connection: a change from before it is in it already, and says the
  * same thing twice. A new connection starts with none, because what changed
- * in between was never pushed: only a read knows.
+ * in between was never pushed: only a read knows. The copy of a message that
+ * an update brings is one more such read.
  *
  * Kept beside the `Db`, as `account-context.ts` is.
  */

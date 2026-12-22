@@ -24,8 +24,8 @@ import {
   type User as DbUser,
 } from "../../database/models"
 import {
-  replayDeferredMessageUpdates,
   settleReadMessage,
+  settleUpdatedMessage,
 } from "../updates/deferred-message-updates"
 import { dialogSnapshotState } from "../updates/dialog-state"
 
@@ -394,7 +394,7 @@ export const upsertMessage = (
     ])
   }
   upsert(db, model)
-  if (options.fromUpdate) replayDeferredMessageUpdates(db, model.id)
+  if (options.fromUpdate) settleUpdatedMessage(db, model.id)
   else settleReadMessage(db, model, { attachments })
 
   const chatRef = db.ref(DbObjectKind.Chat, model.chatId)
