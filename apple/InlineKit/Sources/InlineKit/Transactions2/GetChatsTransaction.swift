@@ -606,6 +606,13 @@ public struct GetChatsTransaction: Transaction2 {
       // coverage from this partial collection of message coordinates.
       try MessageHistoryCoverageStore.invalidateAll(db, chatId: chat.id)
     }
+    // An open chat may now have a gap past the rows it shows. It keeps them, and fetches what is missing.
+    let peers = dialogs.filter(\.hasKnownPeer).map { $0.peer.toPeer() }
+    db.afterNextTransaction { _ in
+      Task(priority: .userInitiated) { @MainActor in
+        for peer in peers { MessagesPublisher.shared.historyCoverageChanged(peer: peer) }
+      }
+    }
 
     return retiredBucketKeys
   }
