@@ -23,7 +23,10 @@ import {
   type Space as DbSpace,
   type User as DbUser,
 } from "../../database/models"
-import { replayDeferredMessageUpdates } from "../updates/deferred-message-updates"
+import {
+  replayDeferredMessageUpdates,
+  settleReadMessage,
+} from "../updates/deferred-message-updates"
 import { dialogSnapshotState } from "../updates/dialog-state"
 
 const toSafeNumber = (value: bigint | number | undefined) => {
@@ -362,9 +365,13 @@ export const upsertMessage = (
     replaceBlockContent?: boolean
     /**
      * An update brought it. Anything else (a page, a search hit, a chat
-     * list) can be ahead of sync: messages before it may be missing.
+     * list) is a read: it can be ahead of sync, so messages before it may be
+     * missing, and it has the message's reactions and attachments, so what
+     * it leaves out is gone. Updates never say those.
      */
     fromUpdate?: boolean
+    /** A read that comes without attachments (the chat list's last messages): it says nothing about them. */
+    withoutAttachments?: boolean
   } = {},
 ) => {
   const model = messageModel(message)
@@ -375,16 +382,20 @@ export const upsertMessage = (
   if (existing?.reactionIntents?.length) {
     model.reactionIntents = existing.reactionIntents
   }
+  const attachments = !options.withoutAttachments
   if (existing) {
     clearOmitted(db, existing, model, [
       "message",
       "entities",
       "actions",
       ...(options.replaceBlockContent ? (["blockContent"] as const) : []),
+      ...(options.fromUpdate ? [] : (["reactions"] as const)),
+      ...(options.fromUpdate || !attachments ? [] : (["attachments"] as const)),
     ])
   }
   upsert(db, model)
-  replayDeferredMessageUpdates(db, model.id)
+  if (options.fromUpdate) replayDeferredMessageUpdates(db, model.id)
+  else settleReadMessage(db, model, { attachments })
 
   const chatRef = db.ref(DbObjectKind.Chat, model.chatId)
   const chat = db.get(chatRef)

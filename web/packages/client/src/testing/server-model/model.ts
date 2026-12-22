@@ -649,6 +649,23 @@ export class ServerModel {
           },
         }
       }
+      case "getMessages": {
+        const chatId = inputPeerChatId(input.getMessages.peerId)
+        const chat = chatId == null ? undefined : this.chats.get(chatId)
+        if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
+        // In the order asked for; one that is gone is left out (`messages.getMessages.ts`).
+        const messages = Array.from(new Set(input.getMessages.messageIds)).flatMap((id) => {
+          const message = chat.messages.get(id)
+          return message ? [encodeMessage(message, this.selfUserId)] : []
+        })
+        return {
+          result: {
+            oneofKind: "getMessages",
+            getMessages: { messages, seq: BigInt(this.bucketSeq(`chat:${chat.id}`)) },
+          },
+        }
+      }
+
       case "getChatHistory": {
         const chatId = inputPeerChatId(input.getChatHistory.peerId)
         const chat = chatId == null ? undefined : this.chats.get(chatId)

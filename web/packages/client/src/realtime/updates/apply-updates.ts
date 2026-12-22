@@ -36,10 +36,12 @@ import {
   upsertUser,
 } from "../transactions/mappers"
 import {
+  reactionUpdateSubject,
   reactionUpdateTargetKey,
   applyResidentReactionUpdate,
 } from "./message-reaction-update"
 import { replayDeferredMessageUpdates } from "./deferred-message-updates"
+import { noteLiveMessageChange } from "./live-message-changes"
 import {
   applyResidentMessageAttachmentUpdate,
   messageAttachmentUpdateTargetKey,
@@ -219,17 +221,21 @@ type DeferredPayloadInput = {
   targetKey?: string
   payload: Uint8Array
   identity: string
+  /** A later update about the same thing replaces this one (`reactionUpdateSubject`). */
+  subject?: string
 }
 
 const deferredRecord = (input: DeferredPayloadInput): DeferredUpdate => {
-  const id = [
-    input.bucketId,
-    input.seq ?? "_",
-    input.date ?? "_",
-    input.updateType,
-    input.identity,
-    fnv1a64(input.payload),
-  ].join("|")
+  const id = input.subject
+    ? [input.bucketId, "reaction", input.subject].join("|")
+    : [
+        input.bucketId,
+        input.seq ?? "_",
+        input.date ?? "_",
+        input.updateType,
+        input.identity,
+        fnv1a64(input.payload),
+      ].join("|")
   return {
     kind: DbObjectKind.DeferredUpdate,
     id,
@@ -264,6 +270,7 @@ export const deferredUpdateRecord = (update: Update): DeferredUpdate => {
       messageAttachmentUpdateTargetKey(update),
     payload: Update.toBinary(update),
     identity: "update",
+    subject: reactionUpdateSubject(update),
   })
 }
 
@@ -1017,6 +1024,7 @@ const applyUpdate = (
         deferUpdate(db, update)
         return "deferred"
       }
+      noteLiveMessageChange(db, targetKey, update)
       replayDeferredMessageUpdates(db, targetKey)
       if (
         applyResidentReactionUpdate(db, update) !== "applied"
@@ -1033,6 +1041,7 @@ const applyUpdate = (
         deferUpdate(db, update)
         return "deferred"
       }
+      noteLiveMessageChange(db, targetKey, update)
       replayDeferredMessageUpdates(db, targetKey)
       if (
         applyResidentReactionUpdate(db, update) !== "applied"
@@ -1049,6 +1058,7 @@ const applyUpdate = (
         deferUpdate(db, update)
         return "deferred"
       }
+      noteLiveMessageChange(db, targetKey, update)
       replayDeferredMessageUpdates(db, targetKey)
       if (
         applyResidentMessageAttachmentUpdate(db, update) !==

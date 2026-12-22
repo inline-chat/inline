@@ -29,6 +29,7 @@ import { compareMessagesByWindow, messageWindowCursor } from "../database/messag
 import { DbObjectKind, messageKey, type Message, type MessageKey } from "../database/models"
 import type { RealtimeClient } from "../realtime/realtime"
 import {
+  getMessages,
   queryChatHistory,
   GetChatHistoryMode,
   type GetChatHistoryContext,
@@ -57,6 +58,8 @@ type WindowEntry = {
   ensuring: Map<string, Promise<void>>
   /** The server's newest page is in flight: the window intent it will answer (a later intent makes it void). */
   latestPage: number | undefined
+  /** Server reads of the rows it shows in flight. */
+  reading: number
   /** The window is on its way to a message only the server has (`reach`). */
   reaching: { messageId: MessageID; stay: () => void; end: () => void } | undefined
 }
@@ -123,6 +126,7 @@ export class ChatWindows {
       failedEdge: undefined,
       ensuring: new Map(),
       latestPage: undefined,
+      reading: 0,
       reaching: undefined,
     })
     db.activateResidentMessageWindow(chatId)
@@ -204,8 +208,38 @@ export class ChatWindows {
     return task
   }
 
-  /** A new connection: windows ask again for the page that never came. One at an end leaves the window where it is. */
-  retryFailed() {
+  /**
+   * A new connection. Sync brings the messages, edits and deletes that were
+   * missed, but reactions are only ever pushed: a window reads the messages
+   * it has again. One whose own page is on its way needs nothing more, as
+   * this connection answers it.
+   */
+  reconnected() {
+    this.retryFailed()
+    for (const [chatId, entry] of this.windows) {
+      if (entry.reading === 0 && !entry.loading.has("initial")) void this.readAgain(chatId, entry)
+    }
+  }
+
+  /** Newest first, a page at a time. The window itself does not change. */
+  private async readAgain(chatId: ChatID, entry: WindowEntry) {
+    const { db, realtime, pageSize, logger } = this.options
+    const ids = this.windowMessages(chatId).flatMap(({ messageId }) => (isServerMessageId(messageId) ? messageId : []))
+    entry.reading += 1
+    try {
+      for (let end = ids.length; end > 0 && this.windows.get(chatId) === entry; end -= pageSize) {
+        const messageIds = ids.slice(Math.max(0, end - pageSize), end)
+        await realtime.query(getMessages({ peerId: inputPeerForChat(db, chatId), messageIds, again: true }))
+      }
+    } catch (error) {
+      logger.debug("window.read_again.failed", { error })
+    } finally {
+      entry.reading -= 1
+    }
+  }
+
+  /** Windows ask again for the page that never came. One at an end leaves the window where it is. */
+  private retryFailed() {
     for (const [chatId, entry] of this.windows) {
       // Rows that came since show the chat: going to latest now would move its reader.
       if (entry.failed && this.windowMessages(chatId).length > 0) entry.failed = false
@@ -536,6 +570,8 @@ export class ChatWindows {
     const { db, realtime } = this.options
     const done = loading ? this.begin(chatId, loading) : () => this.options.onChange(chatId)
     const entry = this.windows.get(chatId)
+    const whole = loading !== "older" && loading !== "newer"
+    if (entry && whole) entry.reading += 1
     try {
       const result = await queryChatHistory(realtime, { ...context, peerId: inputPeerForChat(db, chatId) })
       if (
@@ -556,6 +592,7 @@ export class ChatWindows {
       }
       return false
     } finally {
+      if (entry && whole) entry.reading -= 1
       done()
     }
   }

@@ -2,6 +2,8 @@ import type { GetMessagesInput, InputPeer, RpcCall, RpcResult } from "@inline-ch
 import { Method } from "@inline-chat/protocol/core"
 import type { MessageID } from "@inline/ids"
 import type { Db } from "../../database"
+import { DbObjectKind } from "../../database/models"
+import { protocolMessageKey } from "../updates/deferred-message-updates"
 import { toBigInt } from "./helpers"
 import { upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
@@ -9,6 +11,11 @@ import { Query, type Transaction } from "./transaction"
 export type GetMessagesContext = {
   peerId?: InputPeer
   messageIds: MessageID[]
+  /**
+   * Read messages again that are here already. One that is gone when the
+   * answer comes was deleted meanwhile, and stays gone.
+   */
+  again?: boolean
 }
 
 export class GetMessagesTransaction implements Transaction<GetMessagesContext> {
@@ -37,6 +44,7 @@ export class GetMessagesTransaction implements Transaction<GetMessagesContext> {
 
     db.batch(() => {
       for (const message of result.getMessages.messages) {
+        if (this.context.again && !db.get(db.ref(DbObjectKind.Message, protocolMessageKey(message)))) continue
         upsertMessage(db, message)
       }
     })

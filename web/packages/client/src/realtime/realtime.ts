@@ -56,6 +56,7 @@ import { TransactionId as TransactionIdFactory } from "./transactions/transactio
 import {
   applyUpdates,
   DeferredMessageUpdateOwner,
+  forgetLiveMessageChanges,
   bindAccountUser,
   deferredMessageKeysFromRpcResult,
   deferredMessageKeysFromUpdates,
@@ -945,6 +946,7 @@ export class RealtimeClient {
         // What was in flight goes back to the queue before anyone hears of the connection:
         // a request they make on it would be put back too, and sent twice.
         const ambiguous = this.transactions.requeueAll()
+        forgetLiveMessageChanges(this.db)
         this.updateConnectionState("connected")
         await this.failAmbiguousTransactions(ambiguous)
         await this.flushQueue()

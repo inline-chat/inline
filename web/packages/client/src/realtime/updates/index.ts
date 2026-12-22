@@ -1,5 +1,6 @@
 export * from "./apply-updates"
 export * from "./deferred-message-updates"
+export * from "./live-message-changes"
 export * from "./message-reaction-update"
 export * from "./message-attachment-update"
 export * from "./account-context"

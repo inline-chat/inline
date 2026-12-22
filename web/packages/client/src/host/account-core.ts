@@ -379,7 +379,7 @@ export class AccountCore implements QueryAccount {
         if (state === "connected") {
           this.catalogAttempts = 0
           this.ensureCatalog()
-          this.windows.retryFailed()
+          this.windows.reconnected()
           this.drainWaitingFetches()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()

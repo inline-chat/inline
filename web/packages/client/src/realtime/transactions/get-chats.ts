@@ -77,7 +77,7 @@ export class GetChatsTransaction implements Transaction<GetChatsContext> {
       }
 
       for (const message of payload.messages) {
-        upsertMessage(db, message)
+        upsertMessage(db, message, { withoutAttachments: true })
       }
     })
   }
@@ -99,7 +99,9 @@ const applyMissing = (payload: Extract<RpcResult["result"], { oneofKind: "getCha
       if (!storedDialogChats.has(String(dialog.chatId))) upsertDialog(db, dialog)
     }
     for (const message of payload.messages) {
-      if (!db.get(db.ref(DbObjectKind.Message, protocolMessageKey(message)))) upsertMessage(db, message)
+      if (!db.get(db.ref(DbObjectKind.Message, protocolMessageKey(message)))) {
+        upsertMessage(db, message, { withoutAttachments: true })
+      }
     }
   })
 }
