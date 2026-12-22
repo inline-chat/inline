@@ -274,8 +274,15 @@ export const deferredUpdateRecord = (update: Update): DeferredUpdate => {
   })
 }
 
+/**
+ * Keep an update for later. Only a message's own are replayed while the app
+ * runs (`replayDeferredMessageUpdates` goes through the resident ones for
+ * every changed message); the rest, such as an agent's state, wait on disk.
+ */
 const deferUpdate = (db: Db, update: Update) => {
-  db.replace(deferredUpdateRecord(update))
+  const record = deferredUpdateRecord(update)
+  if (record.targetKey) db.replace(record)
+  else db.storeNonResidentObject(record)
 }
 
 /** The raw row a sidecar user group was stored as before schema version 4. */
@@ -1069,9 +1076,8 @@ const applyUpdate = (
       }
       return "applied"
     }
-    // Read receipts (acknowledgement cursors) have no web model yet.
+    // "I've got this" on a message, and agent state: the web client shows neither yet.
     case "acknowledgement":
-    // Bridge v2 agent state: the web client does not render it yet.
     case "agentSessionState":
     case "agentParticipation":
     case "agentGrant":

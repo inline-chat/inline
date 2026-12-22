@@ -8,6 +8,7 @@ import {
   messageKey,
   UpdateApplicationError,
 } from "../../index"
+import { createSqliteMemoryPersistenceStore } from "../../database/sqlite/openers"
 import { applyUpdates, applyUpdateSidecars } from "../updates"
 
 const chatPeer = (chatId: bigint) => ({
@@ -274,8 +275,9 @@ describe("realtime update application", () => {
     ).toEqual(update)
   })
 
-  it("retains acknowledgement updates and applies translation to the stored dialog", () => {
-    const db = new Db({ autoHydrate: false })
+  it("keeps acknowledgement updates on disk, out of memory, and applies translation to the stored dialog", async () => {
+    const store = createSqliteMemoryPersistenceStore()
+    const db = new Db({ autoHydrate: false, persistenceStore: store })
     db.insert({
       kind: DbObjectKind.Dialog,
       id: threadDialogId,
@@ -316,10 +318,10 @@ describe("realtime update application", () => {
       failed: 0,
     })
 
-    const deferred = db.queryCollection(
-      DbQueryPlanType.Objects,
-      DbObjectKind.DeferredUpdate,
-    )
+    // Every changed message goes through the resident ones: an update that is not a message's own never joins them.
+    expect(db.queryCollection(DbQueryPlanType.Objects, DbObjectKind.DeferredUpdate)).toEqual([])
+    await db.flushPersistence()
+    const deferred = await store.collection(DbObjectKind.DeferredUpdate).getAll()
     expect(deferred.map((item) => [item.bucketId, item.updateType])).toEqual([
       ["chat:chat:801", "acknowledgement"],
     ])
