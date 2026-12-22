@@ -355,7 +355,7 @@ export class ServerModel {
   /** Somebody clears the chat for everyone, or its history from before a date, as auto-delete does: one update for all of it. */
   clearHistory(chatId: bigint, beforeDate?: bigint) {
     const chat = this.requireChat(chatId)
-    for (const { id, date, randomId } of [...chat.messages.values()]) {
+    for (const { id, date, randomId } of chat.messages.values()) {
       if (beforeDate != null && date >= beforeDate) continue
       if (randomId != null) this.sentByRandomId.delete(randomId)
       chat.messages.delete(id)
