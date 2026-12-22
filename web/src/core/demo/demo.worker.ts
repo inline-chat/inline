@@ -35,6 +35,17 @@ const memoryStorage = (): HostStorage => ({
   erase: async () => undefined,
 })
 
+/** The next turn of the event loop, at once (nested timers wait 4 ms). */
+const nextTurn = () =>
+  new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = () => {
+      port1.close()
+      resolve()
+    }
+    port2.postMessage(null)
+  })
+
 serveCore(self, () => {
   const channel = new BroadcastChannel(names.channel)
   const post = (event: DemoEvent) => {
@@ -56,6 +67,8 @@ serveCore(self, () => {
     onEvent: post,
     // Back online: the connection retries now instead of after its backoff.
     onWake: () => host?.post({ kind: "signal", signal: { kind: "wake" } }),
+    // As from a socket: what the page asks meanwhile is not kept waiting by a long catch-up.
+    turn: nextTurn,
   })
   host = new CoreHost({
     buildId: BUILD_ID,

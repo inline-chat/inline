@@ -55,6 +55,12 @@ export type ModelServerEndpointOptions = {
    * for instance a message arriving between a request and its page.
    */
   beforeRpc?: (call: { method: Method; input: RpcCall["input"] }) => void
+  /**
+   * A turn of the event loop before each RPC is answered, as frames from a
+   * socket arrive: without it a long exchange is one task, and what the page
+   * sends the core waits for its end. Default none (tests drive the time).
+   */
+  turn?: () => Promise<void>
 }
 
 export class ModelServerEndpoint {
@@ -69,6 +75,7 @@ export class ModelServerEndpoint {
   private session: ModelSession | undefined
   private sessionConnection = -1
   private readonly detach: () => void
+  private readonly turn: (() => Promise<void>) | undefined
   private queue: Promise<void> = Promise.resolve()
 
   constructor(
@@ -81,6 +88,7 @@ export class ModelServerEndpoint {
     this.rejectWith = options.rejectWith
     this.interceptor = options.interceptor ?? (() => "deliver")
     this.beforeRpc = options.beforeRpc
+    this.turn = options.turn
     const unsubscribe = transport.onClientMessage((message) => {
       this.enqueue(() => this.handle(message))
     })
@@ -128,6 +136,7 @@ export class ModelServerEndpoint {
         if (this.autoOpen) await this.openSession()
         return
       case "rpcCall": {
+        await this.turn?.()
         const session = this.ensureSession()
         if (this.ackRpcs) {
           await this.send({
