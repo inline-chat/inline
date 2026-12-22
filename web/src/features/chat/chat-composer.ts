@@ -53,6 +53,7 @@ export type ChatComposerDeps = {
     readonly client: VoiceMessageOptions["client"]
     readonly userId: VoiceMessageOptions["userId"]
     readonly placeRow?: VoiceMessageOptions["placeRow"]
+    readonly onStart?: VoiceMessageOptions["onStart"]
   }
   /** Reply and Edit from message actions reach this composer while its pane shows the chat (`MessageActions`). */
   readonly actions?: { registerComposer(chatId: OpenChat["chatId"], composer: ComposerModel, paneId?: PaneId): Dispose }

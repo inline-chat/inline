@@ -50,7 +50,7 @@ import {
 } from "./sources"
 import { showsUpload } from "./upload"
 import { UploadOverlay } from "./UploadOverlay"
-import { VoicePlayerController } from "./voice-player"
+import type { VoiceNote } from "./voice-playback"
 
 const MEDIA_RADIUS = "13px" // mediaMetrics.cornerRadius
 
@@ -556,37 +556,36 @@ export function VoiceRow(props: {
     const voice = props.raw.kind === "voice" ? props.raw.voice : undefined
     return voice ? props.ctx.env.sources.voice(voice, props.owner) : pendingSource
   })
-  const sourceState = () => source().state.get()
-  const url = createMemo(() => readyUrl(sourceState()))
-  const player = createDerivedModel(() => {
-    const next = url()
-    // A new player for each URL; the duration and group are read once per URL.
-    return untrack(() => new VoicePlayerController({ url: next, duration: props.model.duration, group: props.ctx.env.playback }))
+  // The player is the list's, not the row's: the note plays on when the row is scrolled away.
+  const player = () => props.ctx.env.playback
+  const note = (): VoiceNote => ({
+    key: props.ctx.rowId,
+    source: source(),
+    duration: props.model.duration,
+    sending: props.owner?.attachmentId !== undefined,
   })
-  const status = () => player().status.get()
-  const position = () => player().position.get()
-  const duration = () => player().duration.get()
+  const status = () => player().statusOf(props.ctx.rowId)
+  const position = () => player().positionOf(props.ctx.rowId)
+  const duration = () => player().durationOf({ key: props.ctx.rowId, duration: props.model.duration })
   const playing = () => status() === "playing" || status() === "loading"
   const progress = () => (duration() > 0 ? Math.min(1, position() / duration()) : 0)
   const outgoing = () => props.ctx.tone === "outgoing"
-  const failed = () => status() === "failed" || sourceState().status === "failed"
+  const failed = () => status() === "failed" || (status() === "idle" && source().state.get().status === "failed")
   const time = () => (playing() || position() > 0 ? formatDuration(position()) : props.model.durationText)
 
   const seekFromPointer: JSX.EventHandler<HTMLSpanElement, PointerEvent> = (event) => {
-    if (!player().canPlay) return
     const rect = event.currentTarget.getBoundingClientRect()
     if (rect.width <= 0) return
     const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
     const fraction = rtl ? (rect.right - event.clientX) / rect.width : (event.clientX - rect.left) / rect.width
-    player().seek(fraction)
+    player().seek(note(), fraction)
   }
   const seekFromKey: JSX.EventHandler<HTMLSpanElement, KeyboardEvent> = (event) => {
-    if (!player().canPlay) return
     const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
     const step = event.key === "ArrowRight" ? (rtl ? -0.05 : 0.05) : event.key === "ArrowLeft" ? (rtl ? 0.05 : -0.05) : 0
-    if (event.key === "Home") player().seek(0)
-    else if (event.key === "End") player().seek(1)
-    else if (step !== 0) player().seek(progress() + step)
+    if (event.key === "Home") player().seek(note(), 0)
+    else if (event.key === "End") player().seek(note(), 1)
+    else if (step !== 0) player().seek(note(), progress() + step)
     else return
     event.preventDefault()
   }
@@ -601,22 +600,14 @@ export function VoiceRow(props: {
       <button
         type="button"
         aria-label={failed() ? "Couldn’t play. Try again" : playing() ? "Pause voice message" : "Play voice message"}
-        disabled={!player().canPlay && !failed()}
-        onClick={() => {
-          if (failed()) {
-            source().retry()
-            player().play()
-          } else {
-            player().toggle()
-          }
-        }}
+        onClick={() => player().toggle(note())}
         {...sx(styles.voiceButton, outgoing() && styles.voiceButtonOutgoing)}
       >
         {failed() ? <RetryIcon /> : playing() ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
       </button>
       <span
         role="slider"
-        tabindex={player().canPlay ? 0 : -1}
+        tabindex={0}
         aria-label="Playback position"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration())}
@@ -629,10 +620,6 @@ export function VoiceRow(props: {
         <Waveform bars={props.model.bars} progress={progress()} outgoing={outgoing()} />
       </span>
       <span {...sx(styles.voiceTime, outgoing() ? styles.onAccentSecondary : styles.secondary)}>{time()}</span>
-      {/* Keyed on the player: each player takes its own element. */}
-      <Show when={player()} keyed>
-        {(player) => <audio ref={attach<HTMLAudioElement>(player.part)} preload="none" />}
-      </Show>
     </div>
   )
 }

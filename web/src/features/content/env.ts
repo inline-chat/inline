@@ -31,7 +31,7 @@ import { GifPlaybackController } from "./gif-playback"
 import { PreviewUrls } from "./preview-urls"
 import { LoadedMedia, type RevealStatus } from "./reveal"
 import { cdnMediaSources, type MediaSources } from "./sources"
-import { PlaybackGroup } from "./voice-player"
+import { VoicePlayback } from "./voice-playback"
 
 export type OpenMediaInput = {
   readonly rowId: MessageRowId
@@ -108,7 +108,7 @@ export type ContentEnv = {
   readonly sources: MediaSources
   readonly previews: PreviewUrls
   readonly loaded: LoadedMedia
-  readonly playback: PlaybackGroup
+  readonly playback: VoicePlayback
   readonly gif: GifPlaybackController
   readonly handlers: ContentHandlers
   readonly names: ContentNames
@@ -149,7 +149,7 @@ export const createContentEnv = (input: ContentEnvInput = {}): ContentEnv => {
     sources,
     previews: input.previews ?? new PreviewUrls(),
     loaded: input.loaded ?? loadedOf(sources),
-    playback: input.playback ?? new PlaybackGroup(),
+    playback: input.playback ?? new VoicePlayback(),
     gif: input.gif ?? new GifPlaybackController(),
     handlers: input.handlers ?? {},
     names: input.names ?? {},

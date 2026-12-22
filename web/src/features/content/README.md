@@ -42,7 +42,7 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 | `sources: MediaSources` | `cdnMediaSources()` | `photo(photo, box)`, `video(video)`, `voice(voice)` return a `MediaSource`: a `state` signal (`pending`, `ready` with a URL, `failed`) and `retry()`. Called while rendering: cheap, and the same source for the same input. The default uses the rows' signed `cdnUrl` after the link allowlist and never refreshes; the media scheduler replaces it. |
 | `previews: PreviewUrls` | new | Object URLs for blurred previews, ref-counted by bytes identity, revoked after the last user (a same-task remount keeps the URL). Call `dispose()` on sign-out. |
 | `loaded: LoadedMedia` | one per `sources` (512) | URLs and photos already revealed this session: a row that comes back, or a pane built again over the same media layer, shows its image without the fade. |
-| `playback: PlaybackGroup` | new | One voice note plays at a time. |
+| `playback: VoicePlayback` | new | Plays the list's voice notes, apart from their rows. See "Voice notes". |
 | `gif: GifPlaybackController` | new | GIFs play muted and looped while visible, the page is visible and motion is allowed. |
 | `handlers: ContentHandlers` | `{}` | See below. A missing handler disables its control. |
 | `names: ContentNames` | `{}` | `user(id)` → `{ name, seed?, photoUrl? }` (task headlines, reply avatars, "Sent via" sender), `forwardTitle(forward)`, `botName(id)`. |
@@ -50,6 +50,10 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 | `layout` | `{}` | `availableWidth` (default 420), `style` (`bubble` / `minimal`), `locale`. |
 | `text`, `links`, `now` | none | Passed to the block tree (phone links, app origins; `now()` in seconds expires task suggestions). |
 | `debug` | none | `onBlockRender(rowId, key)`, `onMediaStatus(rowId, key, status)`. Called during render; labs only. |
+
+### Voice notes (`playback`)
+
+`VoicePlayback` (`voice-playback.ts`) owns the `<audio>` elements, so a note plays on when the timeline takes its row away, and the row shows it playing when it is back (rows are known by their ID). One note plays at a time in the whole app. It stops when the pane leaves the chat (`ChatContent` calls `stop`), because nothing on screen could pause it then, and when recording starts (`pauseAll`). A note left part-way goes on from there the next time, as long as the pane lives. Play is never disabled: a note that is not on the device (outside the auto-download limits, or one that failed) is asked for and starts when it comes.
 
 ### The media layer (`sources`)
 
@@ -66,7 +70,7 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 
 - **Final size in the first frame.** Visual media, block images and link-preview media boxes take their width from the model and their height from `aspect-ratio`, so a narrow column scales them without a later reflow. Albums, documents, voice notes, task cards and widget placeholders have fixed sizes. Loading, failing, retrying and revealing happen inside the box (absolute layers).
 - **Preview, then decoded image.** The blurred preview is the box's background from the row's bytes (an object URL set through the CSSOM, never a `data:` string or inline `<style>`). The image sits at opacity 0 and is shown after `img.decode()` (GIFs after `loadeddata`); reduced motion makes the fade 0 ms. A failed load shows a quiet retry button inside the box.
-- **Native elements.** `<img>` (`decoding="async"`), `<video>` for GIFs only (muted, looped, `playsInline`, `preload="metadata"`, poster first; not mounted under reduced motion), `<audio preload="none">` behind our own control. Nothing here fetches; only elements' own `src` loads. No iframes: a widget is a placeholder of its reserved height.
+- **Native elements.** `<img>` (`decoding="async"`), `<video>` for GIFs only (muted, looped, `playsInline`, `preload="metadata"`, poster first; not mounted under reduced motion), an `<audio>` outside the document behind our own control. Nothing here fetches; only elements' own `src` loads. No iframes: a widget is a placeholder of its reserved height.
 - **Streaming updates one block.** `ContentMemo` passes every model through `reuseTree` and the block tree through `updateBlockTree`, so unchanged parts keep identity across fresh row copies; each view reads its own node, so only the changed block's bindings run. Views are Solid: components run once, and an element handed to a controller with `attach` is keyed (`<Show keyed>`) on that controller when it can change (a new source, a new URL's reveal, a new player).
 - **Links** come only from the allowlist (`safeLink` output in the models): previews, task cards and `openUrl` buttons are anchors with `target="_blank" rel="noopener noreferrer"` and call `onExternalLink` first. A refused URL leaves text, or a disabled button with "This action isn’t available".
 - **Secrets.** A secret form field is a password input that never starts filled; answers live in the `FormController` for the life of the view only and secret ones are emptied after a successful submit.
@@ -75,7 +79,7 @@ The row has one slot, above the text. `MessageContent` draws its sections in a f
 
 ## Controllers (framework-free, unit-tested)
 
-`RevealController` (`url`, `kind`, `loaded`, `onStatus`; `status`, `instant`, `part`, `retry`), `PreviewUrls`, `LoadedMedia`, `GifPlaybackController` (injectable visibility, page and motion conditions), `VoicePlayerController` + `PlaybackGroup`, `FormController` + `formLockReason`, `ActionRunner` + `presentButton`, `ElapsedTimer`, `TransientFlag`, `ContentMemo`, `DisclosureState`, `messageHasContent`, `cdnMediaSources`, `splitFileName`.
+`RevealController` (`url`, `kind`, `loaded`, `onStatus`; `status`, `instant`, `part`, `retry`), `PreviewUrls`, `LoadedMedia`, `GifPlaybackController` (injectable visibility, page and motion conditions), `VoicePlayback`, `FormController` + `formLockReason`, `ActionRunner` + `presentButton`, `ElapsedTimer`, `TransientFlag`, `ContentMemo`, `DisclosureState`, `messageHasContent`, `cdnMediaSources`, `splitFileName`.
 
 Tests: `bunx vitest run src/features/content` from `web/` (Node, fakes for elements and a manual clock; `media-owner.test.ts` covers `RowContent.mediaOwner` and the upload rules; `MessageContent.test.tsx` mounts content in happy-dom and checks that a fresh row copy runs no component and changes no DOM).
 
@@ -97,6 +101,6 @@ Not checkable in Node; use the lab from a production build (`bunx vite build -c 
 - Disclosures open and close with the keyboard (Enter and Space on the summary); toggles survive streaming updates; the running one shows a live timer and a shimmer (none under reduced motion).
 - Forms: keyboard complete; one submit; the secret field is empty after a successful submit; a refused submit returns to editing with the message.
 - Buttons: the callback shows a spinner for 1.5 s; the unavailable and gated buttons are disabled with their reason visible; "Viewer can approve" enables the gated ones.
-- Voice: play, pause, seek by click and with arrow keys (mirrored in right to left); starting one note pauses the other.
+- Voice: play, pause, seek by click and with arrow keys (mirrored in right to left); starting one note stops the other, which keeps its place. In the app, scroll a playing note far away and back: it plays on and its row shows it.
 - Production content policy: no violations in the console (blob images, media and the preview backgrounds are allowed by `img-src` and `media-src`).
 - Forced colors and `prefers-contrast: more`: cards, chips and buttons keep visible borders.

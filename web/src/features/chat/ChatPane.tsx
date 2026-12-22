@@ -255,6 +255,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
         client: session.client,
         userId: session.userId,
         placeRow: (row) => (chat.model.window.peek().atLatest ? { row, appendTo: [chat.model.windowSub] } : { row }),
+        onStart: () => content.env.peek()?.playback.pauseAll(),
       },
       ...(attachments && shell.attachments ? { attachments: { model: attachments, session: shell.attachments } } : {}),
     })

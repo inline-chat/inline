@@ -134,6 +134,8 @@ export class ChatContent {
     this.#scroller = element
     this.#attachVisibility()
     return () => {
+      // The chat's list left the pane, and with it the controls of a voice note that plays.
+      this.#env.peek()?.playback.stop()
       if (this.#scroller !== element) return
       this.#scroller = undefined
       this.#detachVisibility?.()
@@ -148,6 +150,7 @@ export class ChatContent {
     this.#detachVisibility?.()
     this.#visibility?.dispose()
     this.previews.dispose()
+    this.#env.peek()?.playback.dispose()
     this.#env.set(undefined)
   }
 

@@ -9,7 +9,6 @@ import { createContentEnv } from "./env"
 import { splitFileName } from "./file-name"
 import { FormController, formLockReason, formSendFailedText } from "./form-controller"
 import { ElapsedTimer, TransientFlag } from "./timers"
-import { PlaybackGroup, type VoiceAudio, VoicePlayerController } from "./voice-player"
 
 const flush = async () => {
   for (let index = 0; index < 5; index += 1) await Promise.resolve()
@@ -29,86 +28,6 @@ const row = (extra: Partial<MessageRow> = {}): MessageRow => ({
 })
 
 const range = (text: string, part: string) => ({ offset: text.indexOf(part), length: part.length })
-
-// ---------------------------------------------------------------------------
-// Voice
-
-class FakeAudio extends EventTarget implements VoiceAudio {
-  src = ""
-  currentTime = 0
-  duration = Number.NaN
-  paused = true
-  plays = 0
-  play(): Promise<void> {
-    this.plays += 1
-    this.paused = false
-    return Promise.resolve()
-  }
-  pause(): void {
-    if (this.paused) return
-    this.paused = true
-    this.dispatchEvent(new Event("pause"))
-  }
-  fire(type: string): void {
-    this.dispatchEvent(new Event(type))
-  }
-}
-
-describe("VoicePlayerController", () => {
-  it("plays, reports position and duration, seeks and ends", () => {
-    const player = new VoicePlayerController({ url: "https://m/v.ogg", duration: 12 })
-    const audio = new FakeAudio()
-    player.part.attach(audio)
-    expect(player.status.peek()).toBe("idle")
-    player.toggle()
-    expect(audio.src).toBe("https://m/v.ogg")
-    expect(player.status.peek()).toBe("loading")
-    audio.fire("playing")
-    expect(player.status.peek()).toBe("playing")
-    audio.currentTime = 3
-    audio.fire("timeupdate")
-    expect(player.position.peek()).toBe(3)
-    expect(player.progress()).toBe(0.25)
-    audio.duration = 16
-    audio.fire("loadedmetadata")
-    expect(player.duration.peek()).toBe(16)
-    player.seek(0.5)
-    expect(audio.currentTime).toBe(8)
-    player.toggle()
-    expect(player.status.peek()).toBe("paused")
-    audio.fire("ended")
-    expect(player.position.peek()).toBe(0)
-  })
-
-  it("plays one note at a time in a group, and fails visibly", () => {
-    const group = new PlaybackGroup()
-    const a = new VoicePlayerController({ url: "https://m/a.ogg", duration: 5, group })
-    const b = new VoicePlayerController({ url: "https://m/b.ogg", duration: 5, group })
-    const audioA = new FakeAudio()
-    const audioB = new FakeAudio()
-    a.part.attach(audioA)
-    const detachB = b.part.attach(audioB)
-    a.play()
-    audioA.fire("playing")
-    b.play()
-    expect(audioA.paused).toBe(true)
-    expect(a.status.peek()).toBe("paused")
-    expect(group.current).toBe(b)
-    audioB.fire("error")
-    expect(b.status.peek()).toBe("failed")
-    expect(group.current).toBeUndefined()
-    detachB()
-  })
-
-  it("cannot play without a URL", () => {
-    const player = new VoicePlayerController({ url: undefined, duration: 3 })
-    const audio = new FakeAudio()
-    player.part.attach(audio)
-    expect(player.canPlay).toBe(false)
-    player.toggle()
-    expect(audio.plays).toBe(0)
-  })
-})
 
 // ---------------------------------------------------------------------------
 // Forms

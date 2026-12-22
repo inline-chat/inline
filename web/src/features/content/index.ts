@@ -47,7 +47,7 @@ export {
   type UploadSourceState,
 } from "./sources"
 export { ElapsedTimer, TransientFlag } from "./timers"
-export { PlaybackGroup, VoicePlayerController, type VoicePlayerOptions, type VoiceStatus } from "./voice-player"
+export { type VoiceNote, VoicePlayback, type VoicePlaybackOptions, type VoiceStatus } from "./voice-playback"
 
 export { ExternalTaskCard, Attachments, UrlPreviewCard } from "./AttachmentViews"
 export { BlockView, RichBlocks, StatusBadge } from "./BlockViews"
