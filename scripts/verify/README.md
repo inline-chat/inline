@@ -20,6 +20,7 @@ bun run verify sim build-driver     # the UI step runner (~10 s)
 | server logic, RPC, permissions, updates | a scenario with `Actor`s (SDK clients) against the real server | ~1 s |
 | push payloads, notification extension | outbox assertions + the iOS app receiving a real APNs push | ~30 s |
 | iOS UI, chat flows | a VerifyDriver journey in the real app (sign-in is automatic) | ~25 s |
+| share extension | `share-extension-ios`: the driver's host app opens the share sheet with any items | ~2 min |
 | unit-level rules | server `bun test`, Apple `bun run check` | as is |
 | macOS UI | `scripts/macos/timeline-journey`, `--*-harness` flags, `scripts/macos/drive-inline-dev.sh` (they take focus or need a signed-in profile) | |
 | agent bridges | `live_render` lab in `cli/src/bridge/v2/live_render.rs` (real model runs) | minutes |
