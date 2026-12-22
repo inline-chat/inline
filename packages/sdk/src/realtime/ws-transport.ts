@@ -183,7 +183,6 @@ export class WebSocketTransport implements Transport {
     if (this.socket !== socket) return
     if (this.state !== "connecting") return
 
-    this.connectionAttemptNo = 0
     this.state = "connected"
     this.lastConnectedAt = Date.now()
     this.lastDisconnectedAt = null
@@ -196,6 +195,9 @@ export class WebSocketTransport implements Transport {
       const payload = this.coerceBinary(data)
       const message = ServerProtocolMessage.fromBinary(payload)
       this.lastMessageAt = Date.now()
+      // An open socket is not a working connection yet: a proxy or a busy server can accept it and
+      // hang up. Only an authenticated connection ends the backoff.
+      if (message.body.oneofKind === "connectionOpen") this.connectionAttemptNo = 0
       await this.events.send({ type: "message", message })
     } catch (error) {
       this.log.error?.("Failed to decode message", error)
