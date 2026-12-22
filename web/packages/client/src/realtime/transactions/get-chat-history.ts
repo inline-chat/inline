@@ -4,7 +4,7 @@ import {
   Method,
   Peer,
 } from "@inline-chat/protocol/core"
-import { chatId as makeChatId, type ChatID, type MessageID } from "@inline/ids"
+import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import {
   DbObjectKind,
@@ -16,7 +16,7 @@ import {
   type HistoryPageRequest,
 } from "../../database/history-coverage"
 import { syncBucketId } from "../sync/sync-types"
-import { dialogForPeer } from "./dialog-for-peer"
+import { chatIdForPeer } from "./dialog-for-peer"
 import { messageModel, upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
 import { toBigInt } from "./helpers"
@@ -39,7 +39,7 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   readonly context: GetChatHistoryContext
   private messageWindowIntents = new Map<ChatID, number>()
   /** The chat's newest known message when the request was made. */
-  private knownMaxId: MessageID | undefined
+  private knownMaxId: bigint | undefined
   /** The page was read before a change this device already holds: nothing of it was stored. */
   stale = false
 
@@ -69,11 +69,11 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
 
   beforeExecute(db: Db) {
     this.messageWindowIntents = db.captureResidentMessageWindowIntents()
-    const chatId = this.chatId(db)
+    const chatId = chatIdForPeer(db, this.context.peerId)
     this.knownMaxId =
       chatId == null
         ? undefined
-        : db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId
+        : db.newestKnownMessage(chatId)
   }
 
   /**
@@ -94,7 +94,7 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
       for (const message of result.getChatHistory.messages) {
         upsertMessage(db, message)
       }
-      const chatId = this.chatId(db)
+      const chatId = chatIdForPeer(db, this.context.peerId)
       if (chatId == null) return
       const returned = result.getChatHistory.messages
       if (returned.some((message) => String(message.chatId) !== chatId)) {
@@ -121,15 +121,6 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
     const bucket = syncBucketId({ kind: "chat", peer: Peer.create({ type: peer }) })
     const cursor = db.get(db.ref(DbObjectKind.SyncBucketState, bucket))
     return cursor != null && Number(seq) < cursor.seq
-  }
-
-  private chatId(db: Db): ChatID | undefined {
-    const peer = this.context.peerId
-    if (!peer) return undefined
-    if (peer.type.oneofKind === "chat") {
-      return makeChatId(peer.type.chat.chatId)
-    }
-    return dialogForPeer(db, peer)?.chatId
   }
 
   private pageRequest(): HistoryPageRequest {

@@ -14,6 +14,7 @@ import { Log } from "@inline/log"
 import { chatId, messageId, spaceId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind, messageKey } from "../../database/models"
+import { chatIdForPeer } from "../transactions/dialog-for-peer"
 import { getChats } from "../transactions/get-chats"
 import { getMe } from "../transactions/get-me"
 import {
@@ -1042,6 +1043,9 @@ export class SyncEngine {
   ): Promise<SyncBucketCursor> {
     const peerId = protocolInputPeer(key.peer)
     if (!peerId) throw new SnapshotRepairRequired("invalid chat peer")
+    // What is here now and not in the snapshot is gone. What comes from here on (the answer to a send) stays.
+    const storedId = chatIdForPeer(this.db, peerId)
+    const knownBefore = storedId && this.db.newestKnownMessage(storedId)
 
     const chatResult = await this.limiter.run(() =>
       this.client.callRpc(
@@ -1132,12 +1136,11 @@ export class SyncEngine {
           proven.length > 0 &&
           messages.every((message) => String(message.chatId) === repairedId)
         ) {
-          const lastMsgId = chatResult.getChat.chat!.lastMsgId
           this.db.admitHistoryPage(
             repairedId,
             proven,
             messages.map((message) => messageId(message.id)),
-            lastMsgId == null ? undefined : messageId(lastMsgId),
+            knownBefore,
           )
           // This user's send sits past a hole that no update will fill any more: the window starts over at the page.
           if (broken) {
@@ -1151,8 +1154,13 @@ export class SyncEngine {
           this.db.ref(DbObjectKind.Chat, repairedId),
         )
         if (chat) {
+          const { lastMsgId, date } = chatResult.getChat.chat!
+          const lastGone = chat.lastMsgId != null && !this.db.get(this.db.ref(DbObjectKind.Message, messageKey(repairedId, chat.lastMsgId)))
+          const last = lastMsgId == null ? undefined : messageId(lastMsgId)
+          const lastRow = last && this.db.get(this.db.ref(DbObjectKind.Message, messageKey(repairedId, last)))
           this.db.replace({
             ...chat,
+            ...(lastGone ? { lastMsgId: last, date: lastRow?.date ?? (date == null ? chat.date : Number(date)) } : {}),
             pinnedMessageIds:
               chatResult.getChat.pinnedMessageIds.map((id) =>
                 messageId(id),

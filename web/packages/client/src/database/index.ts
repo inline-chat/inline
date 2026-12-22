@@ -407,7 +407,7 @@ export class Db {
   }
 
   /** The chat's newest message on the server as far as this device knows; 0 for none, undefined for an unknown chat. */
-  private newestKnownMessage(chatId: ChatID): bigint | undefined {
+  newestKnownMessage(chatId: ChatID): bigint | undefined {
     const chat = this.get(this.ref(DbObjectKind.Chat, chatId))
     if (!chat) return undefined
     if (chat.lastMsgId == null) return 0n
@@ -491,12 +491,12 @@ export class Db {
     chatId: ChatID,
     ranges: readonly HistoryRange[],
     returned: readonly MessageID[],
-    knownMaxId?: MessageID,
+    knownMaxId?: bigint,
   ) {
     if (ranges.length === 0) return
     this.batch(() => {
       const keep = new Set(returned.map(String))
-      let knownMax = knownMaxId == null ? 0n : BigInt(knownMaxId)
+      let knownMax = knownMaxId ?? 0n
       for (const id of returned) {
         if (BigInt(id) > knownMax) knownMax = BigInt(id)
       }

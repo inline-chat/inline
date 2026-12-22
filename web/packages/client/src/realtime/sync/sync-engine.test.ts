@@ -6,7 +6,7 @@ import {
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import { chatId, messageId } from "@inline/ids"
+import { chatId, messageId, userId } from "@inline/ids"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Db } from "../../database"
 import {
@@ -1002,6 +1002,62 @@ describe("SyncEngine", () => {
       seq: 500,
       date: 2_500,
     })
+    await context.engine.stop()
+  })
+
+  it("drops what a repair shows is gone, and keeps a message sent meanwhile", async () => {
+    const context = createEngine()
+    const { db } = context
+    const id = chatId(10)
+    const stored = (message: number, date: number) =>
+      db.insert({ kind: DbObjectKind.Message, id: messageKey(id, messageId(message)), messageId: messageId(message), chatId: id, fromId: userId(7), date, message: `message ${message}` })
+    db.insert({ kind: DbObjectKind.Chat, id, title: "Thread", lastMsgId: messageId(7), date: 1_007 })
+    for (const message of [5, 6, 7]) stored(message, 1_000 + message)
+
+    context.client.chatUpdates = () => ({
+      oneofKind: "getUpdates",
+      getUpdates: { updates: [], seq: 500n, date: 2_500n, final: true, resultType: GetUpdatesResult_ResultType.TOO_LONG, skippedSequences: [] },
+    })
+    // Messages 6 and 7 were deleted, and the server no longer has the records that say so.
+    context.client.chatSnapshot = {
+      oneofKind: "getChat",
+      getChat: { chat: { id: 10n, title: "Thread", peerId: chatPeer, date: 900n, lastMsgId: 5n }, dialog: { chatId: 10n, peer: chatPeer }, pinnedMessageIds: [], messages: [] },
+    }
+    const history = {
+      oneofKind: "getChatHistory" as const,
+      getChatHistory: { messages: [{ id: 5n, chatId: 10n, peerId: chatPeer, fromId: 7n, out: false, date: 1_005n, message: "message 5" }] },
+    }
+    const last = () => db.get(db.ref(DbObjectKind.Chat, id))
+    const has = (message: number) => db.get(db.ref(DbObjectKind.Message, messageKey(id, messageId(message)))) != null
+
+    context.client.chatHistory = history
+    await context.engine.connectionOpened()
+    await context.engine.processPush([hint(500)])
+    await context.engine.idle()
+    expect([5, 6, 7].map(has)).toEqual([true, false, false])
+    expect(last()).toMatchObject({ lastMsgId: messageId(5), date: 1_005 })
+
+    // Again, and the answer to a send comes between the snapshot's calls.
+    await context.storage.setBucketState(chatKey, { seq: 500, date: 2_500 })
+    stored(6, 1_006)
+    db.update({ ...last()!, lastMsgId: messageId(6), date: 1_006 })
+    context.client.chatUpdates = () => ({
+      oneofKind: "getUpdates",
+      getUpdates: { updates: [], seq: 900n, date: 2_900n, final: true, resultType: GetUpdatesResult_ResultType.TOO_LONG, skippedSequences: [] },
+    })
+    Object.defineProperty(context.client, "chatHistory", {
+      get: () => {
+        if (!has(8)) {
+          stored(8, 1_008)
+          db.update({ ...last()!, lastMsgId: messageId(8), date: 1_008 })
+        }
+        return history
+      },
+    })
+    await context.engine.processPush([hint(900)])
+    await context.engine.idle()
+    expect([5, 6, 8].map(has)).toEqual([true, false, true])
+    expect(last()).toMatchObject({ lastMsgId: messageId(8), date: 1_008 })
     await context.engine.stop()
   })
 })
