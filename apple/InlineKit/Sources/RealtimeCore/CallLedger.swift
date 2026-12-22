@@ -88,7 +88,7 @@ struct CallLedger {
     /// When the current link got it.
     var wiredAt: Millis = 0
     var refusals = 0
-    /// It was stuck once already.
+    /// It got no answer on a link that lives, once already.
     var stuck = false
     /// Not before this, after a refusal.
     var notBefore: Millis?
@@ -186,14 +186,16 @@ struct CallLedger {
 
   /// The session let go of the call without an answer: its link closed, or the
   /// request grew too old to resend. `transmitted` says whether this session
-  /// handed its bytes to the socket.
-  mutating func released(_ id: CallID, transmitted: Bool) {
+  /// handed its bytes to the socket. While the link lives (`isLinked`) it means
+  /// the server lost the answer: one more try, like a call that got stuck.
+  mutating func released(_ id: CallID, transmitted: Bool, isLinked: Bool) {
     guard calls[id] != nil else { return }
     if transmitted { calls[id]!.transmitted = true }
-    if transmitted, calls[id]!.replay == .once {
+    if transmitted, calls[id]!.replay == .once || (isLinked && calls[id]!.stuck) {
       remove(id)
       finished.append((id, .unknown))
     } else {
+      if transmitted, isLinked { calls[id]!.stuck = true }
       waitAgain(id)
     }
   }

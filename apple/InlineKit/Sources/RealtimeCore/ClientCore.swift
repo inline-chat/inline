@@ -122,8 +122,9 @@ public struct ClientCore {
     case answered(CallID, Answer)
     /// The server refused the call before running it.
     case refused(CallID)
-    /// The wire let go of the call without an answer. `transmitted` says whether
-    /// its bytes were handed to a socket.
+    /// The wire let go of the call without an answer: its link closed (say
+    /// `.closed` first), or the server lost the answer. `transmitted` says
+    /// whether its bytes were handed to a socket.
     case released(CallID, transmitted: Bool)
     /// The server pushed these updates.
     case updates([Update])
@@ -283,7 +284,7 @@ public struct ClientCore {
       calls.refused(call, now: self.now, random: &random)
     case let .released(call, transmitted):
       unacked.remove(call)
-      calls.released(call, transmitted: transmitted)
+      calls.released(call, transmitted: transmitted, isLinked: ready != nil)
     case let .updates(updates): sync(.live(updates))
     case let .stored(id, result): stored(id, result)
     case let .prepared(item, request): prepared(item, request)
