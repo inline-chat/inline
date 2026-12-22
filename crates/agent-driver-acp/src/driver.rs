@@ -21,7 +21,7 @@ use inline_agent_bridge::{
 };
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::elicitation::{ElicitationField, answer_response, normalize_form};
 use crate::host_tools::AcpHostToolProxy;
@@ -36,8 +36,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Release waits on `session/close`; an agent that stalls must not hold the
 /// chat. Past this, release goes on as if close were unsupported.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_FINAL_AGENT_TEXT_BYTES: usize = 64 * 1024;
-const TRUNCATED_AGENT_TEXT_MARKER: &str = "\n[additional agent output omitted]";
 const MAX_PENDING_APPROVALS: usize = 32;
 const MAX_PENDING_APPROVALS_PER_SESSION: usize = 8;
 const MAX_PENDING_ELICITATIONS: usize = 32;
@@ -219,21 +217,345 @@ const AMBIGUOUS_EPOCH_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 const CANCEL_COMPLETION_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const CANCEL_COMPLETION_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long a turn of the agent's own stays open once its reply closed: the
+/// agent may go straight on with another.
+#[cfg(not(test))]
+const OWN_TURN_PAUSE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const OWN_TURN_PAUSE: Duration = Duration::from_millis(100);
+/// How long such a turn may stay silent with its reply still open. Output
+/// after that starts another turn, so nothing is lost.
+#[cfg(not(test))]
+const OWN_TURN_QUIET: Duration = Duration::from_secs(120);
+#[cfg(test)]
+const OWN_TURN_QUIET: Duration = Duration::from_millis(600);
+/// The same while a tool runs, which may print nothing for a long time. Still
+/// limited: Antigravity sometimes never reports that a tool ended.
+#[cfg(not(test))]
+const OWN_TURN_TOOL_QUIET: Duration = Duration::from_secs(30 * 60);
+#[cfg(test)]
+const OWN_TURN_TOOL_QUIET: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 struct ActiveTurn {
     turn_id: TurnId,
     sender: AgentEventSender,
+    /// The message being written; a tool call completes it.
     text: String,
-    separate_next_agent_message: bool,
+    /// The agent finished `text`; the next words complete it and start a new
+    /// message. Until they come it may be the turn's last.
+    message_ended: bool,
+    /// Whether a message was already completed in this turn.
+    answered: bool,
     tool_calls: ToolCallSnapshots,
     /// Antigravity: the turn's failure arrives as a `⚠` answer, so text
     /// that starts with one isn't streamed; it ends as the failure or, if it
     /// goes on, as the answer.
     antigravity: bool,
+    /// Set when the agent started this turn itself, with no prompt open.
+    own: Option<OwnTurn>,
+}
+
+impl ActiveTurn {
+    fn complete_message(&mut self) {
+        self.answered = true;
+        self.message_ended = false;
+        self.sender.send(Ok(AgentEvent::AgentTextCompleted {
+            turn_id: self.turn_id.clone(),
+            text: std::mem::take(&mut self.text),
+        }));
+    }
+
+    /// Whether this update ends the message before it. Antigravity closes
+    /// every reply with `usage_update`, and its background commands can finish
+    /// while it is still writing.
+    fn ends_message(&self, update: &acp::SessionUpdate) -> bool {
+        match update {
+            acp::SessionUpdate::UsageUpdate(_) => self.antigravity,
+            acp::SessionUpdate::ToolCallUpdate(update) => {
+                !self.antigravity
+                    && matches!(
+                        update.fields.status,
+                        Some(acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed)
+                    )
+            }
+            _ => false,
+        }
+    }
 }
 
 type ActiveTurns = Arc<StdMutex<HashMap<String, ActiveTurn>>>;
+
+/// When a turn with no prompt, and so no prompt response, is over.
+#[derive(Debug)]
+struct OwnTurn {
+    last_output: tokio::time::Instant,
+    /// The last output was words for the user, not a tool call or a thought.
+    spoke_last: bool,
+    /// `usage_update` closed a reply that ended in words.
+    reply_closed: bool,
+    changed: Arc<Notify>,
+}
+
+impl OwnTurn {
+    fn new() -> Self {
+        Self {
+            last_output: tokio::time::Instant::now(),
+            spoke_last: false,
+            reply_closed: false,
+            changed: Arc::default(),
+        }
+    }
+
+    fn reopen(&mut self, spoke: bool) {
+        self.last_output = tokio::time::Instant::now();
+        self.spoke_last = spoke;
+        self.reply_closed = false;
+    }
+
+    /// Antigravity ends every model reply with `usage_update`. One that ended
+    /// in a tool call goes on once the tool is done; one that ended in words
+    /// is the answer.
+    fn observe(&mut self, update: &acp::SessionUpdate) {
+        match update {
+            acp::SessionUpdate::AgentMessageChunk(_) => self.reopen(true),
+            acp::SessionUpdate::AgentThoughtChunk(_) | acp::SessionUpdate::ToolCall(_) => {
+                self.reopen(false);
+            }
+            // A background command reports progress after the answer too.
+            acp::SessionUpdate::ToolCallUpdate(_) | acp::SessionUpdate::Plan(_)
+                if !self.reply_closed =>
+            {
+                self.last_output = tokio::time::Instant::now();
+                // A tool that ended shortens how long the turn may stay silent.
+                self.changed.notify_one();
+            }
+            acp::SessionUpdate::UsageUpdate(_) => {
+                self.last_output = tokio::time::Instant::now();
+                self.reply_closed = self.spoke_last;
+                self.changed.notify_one();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether an update with no prompt open is the agent working again, rather
+/// than a late report on work the last turn left running.
+fn starts_own_turn(update: &acp::SessionUpdate) -> bool {
+    match update {
+        acp::SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
+            acp::ContentBlock::Text(text) => !text.text.trim().is_empty(),
+            acp::ContentBlock::Image(_) => true,
+            _ => false,
+        },
+        acp::SessionUpdate::ToolCall(_) => true,
+        _ => false,
+    }
+}
+
+struct OwnTurnListener {
+    turns: mpsc::UnboundedSender<StartedTurn>,
+    /// The user pressed Stop: what still arrives is the stopped work's, until
+    /// they write again.
+    stopped: bool,
+}
+
+/// Turns the agent starts itself. Antigravity wakes when a background command
+/// or timer finishes, replies and may ask for permission, all with no prompt
+/// open. Only sessions with a listener have them.
+#[derive(Clone)]
+struct OwnTurns {
+    active_turns: ActiveTurns,
+    approvals: PendingApprovals,
+    elicitations: PendingElicitations,
+    listeners: Arc<StdMutex<HashMap<String, OwnTurnListener>>>,
+    sequence: Arc<AtomicU64>,
+    epoch: Arc<str>,
+}
+
+impl OwnTurns {
+    /// Starts a turn if the session has none and somebody listens. The caller
+    /// holds the turns, so a prompt cannot start in between.
+    fn open(&self, active: &mut HashMap<String, ActiveTurn>, session_key: &str) {
+        if active.contains_key(session_key) {
+            return;
+        }
+        let listeners = self.listeners.lock().expect("ACP turn listeners poisoned");
+        let Some(listener) = listeners
+            .get(session_key)
+            .filter(|listener| !listener.stopped)
+        else {
+            return;
+        };
+        let Ok(turn_id) = TurnId::new(format!(
+            "acp-turn-{}-{}",
+            self.epoch,
+            self.sequence.fetch_add(1, Ordering::Relaxed)
+        )) else {
+            return;
+        };
+        let (sender, events) = AgentEventReceiver::default_channel();
+        sender.send(Ok(AgentEvent::TurnStarted {
+            turn_id: turn_id.clone(),
+        }));
+        let started = StartedTurn {
+            turn_id: turn_id.clone(),
+            events,
+        };
+        if listener.turns.send(started).is_err() {
+            return;
+        }
+        let own = OwnTurn::new();
+        let changed = own.changed.clone();
+        active.insert(
+            session_key.to_string(),
+            ActiveTurn {
+                turn_id: turn_id.clone(),
+                sender,
+                text: String::new(),
+                message_ended: false,
+                answered: false,
+                tool_calls: ToolCallSnapshots::new(),
+                antigravity: true,
+                own: Some(own),
+            },
+        );
+        tokio::spawn(
+            self.clone()
+                .end_when_quiet(session_key.to_string(), turn_id, changed),
+        );
+    }
+
+    /// Ends a turn once its reply closed or it fell silent. An approval or
+    /// question waiting on the user keeps it open.
+    async fn end_when_quiet(self, session_key: String, turn_id: TurnId, changed: Arc<Notify>) {
+        loop {
+            let waiting = self
+                .approvals
+                .lock()
+                .expect("ACP approvals poisoned")
+                .values()
+                .any(|pending| pending.session_id == session_key)
+                || self
+                    .elicitations
+                    .lock()
+                    .expect("ACP elicitation map poisoned")
+                    .values()
+                    .any(|pending| pending.session_id == session_key);
+            let ended = {
+                let mut active = self.active_turns.lock().expect("ACP active turns poisoned");
+                let Some((own, tool_calls)) = active
+                    .get(&session_key)
+                    .filter(|turn| turn.turn_id == turn_id)
+                    .and_then(|turn| Some((turn.own.as_ref()?, &turn.tool_calls)))
+                else {
+                    return;
+                };
+                let limit = if own.reply_closed {
+                    OWN_TURN_PAUSE
+                } else if tool_calls.is_empty() {
+                    OWN_TURN_QUIET
+                } else {
+                    OWN_TURN_TOOL_QUIET
+                };
+                let left = limit.saturating_sub(own.last_output.elapsed());
+                if waiting {
+                    Err(left.max(OWN_TURN_PAUSE))
+                } else if left.is_zero() {
+                    Ok(active.remove(&session_key))
+                } else {
+                    Err(left)
+                }
+            };
+            match ended {
+                Ok(turn) => {
+                    if let Some(turn) = turn {
+                        settle_turn(
+                            turn,
+                            &SignIn::default(),
+                            Ok(acp::PromptResponse::new(acp::StopReason::EndTurn)),
+                        );
+                    }
+                    return;
+                }
+                Err(wait) => {
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => {}
+                        () = changed.notified() => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// The agent goes on once the user answered.
+    fn answered(&self, session_key: &str) {
+        if let Some(own) = self
+            .active_turns
+            .lock()
+            .expect("ACP active turns poisoned")
+            .get_mut(session_key)
+            .and_then(|turn| turn.own.as_mut())
+        {
+            own.reopen(false);
+        }
+    }
+
+    /// The user stopped the session: its own turn, if one runs, ends now (no
+    /// prompt response will end it), and stopped work starts no other.
+    fn stop(&self, session_key: &str) -> bool {
+        if let Some(listener) = self
+            .listeners
+            .lock()
+            .expect("ACP turn listeners poisoned")
+            .get_mut(session_key)
+        {
+            listener.stopped = true;
+        }
+        let turn = {
+            let mut active = self.active_turns.lock().expect("ACP active turns poisoned");
+            if active
+                .get(session_key)
+                .is_none_or(|turn| turn.own.is_none())
+            {
+                return false;
+            }
+            active.remove(session_key)
+        };
+        cancel_pending_approvals(&self.approvals, Some(session_key));
+        cancel_pending_elicitations(&self.elicitations, Some(session_key));
+        if let Some(turn) = turn {
+            settle_turn(
+                turn,
+                &SignIn::default(),
+                Ok(acp::PromptResponse::new(acp::StopReason::Cancelled)),
+            );
+        }
+        true
+    }
+
+    /// The user wrote again, so what the agent does counts again.
+    fn resume(&self, session_key: &str) {
+        if let Some(listener) = self
+            .listeners
+            .lock()
+            .expect("ACP turn listeners poisoned")
+            .get_mut(session_key)
+        {
+            listener.stopped = false;
+        }
+    }
+}
+
+/// How to sign in to the agent.
+#[derive(Clone, Debug, Default)]
+struct SignIn {
+    /// Login methods the agent advertised.
+    methods: Vec<String>,
+    /// The provider's name and login command, for a provider Inline knows.
+    command: Option<(String, String)>,
+}
 
 #[derive(Debug)]
 struct PendingApproval {
@@ -383,10 +705,10 @@ pub struct AcpDriver {
     prompt_capabilities: acp::PromptCapabilities,
     resume_mode: ResumeMode,
     session_ops: AcpSessionOps,
-    default_permission_mode: Option<Arc<str>>,
     active_turns: ActiveTurns,
     approvals: PendingApprovals,
     elicitations: PendingElicitations,
+    own_turns: OwnTurns,
     sessions: Sessions,
     host_tools: HostTools,
     /// Stdio MCP servers every session gets (Inline's computer use).
@@ -394,7 +716,7 @@ pub struct AcpDriver {
     pub(crate) lifecycle: ConnectionLifecycle,
     sequence: Arc<AtomicU64>,
     epoch: Arc<str>,
-    auth_methods: Arc<[String]>,
+    sign_in: Arc<SignIn>,
     agent_version: Option<String>,
     agent_name: Option<String>,
     /// How long a session's catalog waits for the agent's commands.
@@ -461,17 +783,92 @@ impl AcpDriver {
         self.session_ops
     }
 
-    pub(crate) fn disable_durable_session_resume(&mut self) {
-        self.resume_mode = ResumeMode::Unsupported;
-        self.capabilities.resume_session = false;
-        // A session that cannot be reopened is not worth listing or forking.
-        self.session_ops.list = false;
-        self.session_ops.fork = false;
-    }
-
     /// Grok Build sends its commands about half a second after `session/new`.
     pub(crate) fn set_commands_wait(&mut self, wait: Duration) {
         self.commands_wait = wait;
+    }
+
+    /// Names the provider and its login command in sign-in messages.
+    pub(crate) fn set_login_command(&mut self, provider: &str, command: String) {
+        self.sign_in = Arc::new(SignIn {
+            methods: self.sign_in.methods.clone(),
+            command: Some((provider.to_string(), command)),
+        });
+    }
+
+    fn is_antigravity(&self) -> bool {
+        self.agent_name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("Antigravity"))
+    }
+
+    /// Turns the agent starts in this session with no prompt open, from now
+    /// until [`Self::forget_own_turns`]. Antigravity only: other agents send
+    /// late notices of finished work after a prompt (Grok's monitors, Kimi's
+    /// usage), which would open turns with nothing in them.
+    pub(crate) fn listen_for_own_turns(
+        &self,
+        session: &ProviderSessionId,
+    ) -> Option<mpsc::UnboundedReceiver<StartedTurn>> {
+        if !self.is_antigravity() {
+            return None;
+        }
+        let (turns, receiver) = mpsc::unbounded_channel();
+        self.own_turns
+            .listeners
+            .lock()
+            .expect("ACP turn listeners poisoned")
+            .insert(
+                session.to_string(),
+                OwnTurnListener {
+                    turns,
+                    stopped: false,
+                },
+            );
+        Some(receiver)
+    }
+
+    pub(crate) fn forget_own_turns(&self, session: &ProviderSessionId) {
+        self.own_turns
+            .listeners
+            .lock()
+            .expect("ACP turn listeners poisoned")
+            .remove(session.as_str());
+    }
+
+    /// The turn the agent started itself, if one runs.
+    pub(crate) fn own_turn(&self, session: &ProviderSessionId) -> Option<TurnId> {
+        self.active_turns
+            .lock()
+            .expect("ACP active turns poisoned")
+            .get(session.as_str())
+            .filter(|turn| turn.own.is_some())
+            .map(|turn| turn.turn_id.clone())
+    }
+
+    /// From 1.5.26 Antigravity hides client MCP servers behind a lookup tool
+    /// unless the session names them here.
+    fn session_meta(&self, servers: &[acp::McpServer]) -> Option<acp::Meta> {
+        let eager = self.is_antigravity()
+            && self
+                .agent_version()
+                .and_then(crate::parse_antigravity_version)
+                .is_some_and(|version| version >= crate::antigravity::EAGER_MCP_SERVERS_VERSION);
+        if !eager || servers.is_empty() {
+            return None;
+        }
+        let names = servers
+            .iter()
+            .filter_map(|server| match server {
+                acp::McpServer::Stdio(server) => Some(server.name.clone()),
+                acp::McpServer::Http(server) => Some(server.name.clone()),
+                acp::McpServer::Sse(server) => Some(server.name.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({ "antigravity": { "eagerMcpServers": names } })
+            .as_object()
+            .cloned()
     }
 
     pub(crate) fn set_stdio_mcp_servers(
@@ -496,10 +893,6 @@ impl AcpDriver {
         servers
     }
 
-    pub(crate) fn set_default_permission_mode(&mut self, mode: impl Into<Arc<str>>) {
-        self.default_permission_mode = Some(mode.into());
-    }
-
     /// Connects the driver to an already constructed ACP client transport.
     ///
     /// The normal bridge path uses [`crate::spawn_acp_driver`]. This transport
@@ -516,28 +909,30 @@ impl AcpDriver {
         bridge_version: &str,
         output_cache_dir: Option<PathBuf>,
     ) -> DriverResult<Self> {
-        let active_turns = Arc::new(StdMutex::new(HashMap::new()));
-        let approvals = Arc::new(StdMutex::new(HashMap::new()));
-        let elicitations = Arc::new(StdMutex::new(HashMap::new()));
+        let active_turns: ActiveTurns = Arc::default();
+        let approvals: PendingApprovals = Arc::default();
+        let elicitations: PendingElicitations = Arc::default();
         let sequence = Arc::new(AtomicU64::new(1));
         let sessions = Arc::new(StdMutex::new(SessionRegistry::default()));
         let host_tools = Arc::new(StdMutex::new(None));
         let epoch: Arc<str> = uuid::Uuid::new_v4().simple().to_string().into();
+        let own_turns = OwnTurns {
+            active_turns: active_turns.clone(),
+            approvals: approvals.clone(),
+            elicitations: elicitations.clone(),
+            listeners: Arc::default(),
+            sequence: sequence.clone(),
+            epoch: epoch.clone(),
+        };
         let (connection_tx, connection_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let (completion_tx, completion_rx) = watch::channel(None);
 
-        let notification_turns = active_turns.clone();
+        let notification_turns = own_turns.clone();
         let notification_sessions = sessions.clone();
         let notification_output_cache = output_cache_dir.clone();
-        let permission_turns = active_turns.clone();
-        let permission_approvals = approvals.clone();
-        let permission_sequence = sequence.clone();
-        let permission_epoch = epoch.clone();
-        let elicitation_turns = active_turns.clone();
-        let pending_elicitations = elicitations.clone();
-        let elicitation_sequence = sequence.clone();
-        let elicitation_epoch = epoch.clone();
+        let permission_turns = own_turns.clone();
+        let elicitation_turns = own_turns.clone();
         let lifecycle_turns = active_turns.clone();
         let lifecycle_approvals = approvals.clone();
         let lifecycle_elicitations = elicitations.clone();
@@ -560,28 +955,14 @@ impl AcpDriver {
                 )
                 .on_receive_request(
                     async move |request: acp::RequestPermissionRequest, responder, _connection| {
-                        handle_permission_request(
-                            &permission_turns,
-                            &permission_approvals,
-                            &permission_sequence,
-                            &permission_epoch,
-                            request,
-                            responder,
-                        );
+                        handle_permission_request(&permission_turns, request, responder);
                         Ok(())
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
                 .on_receive_request(
                     async move |request: acp::CreateElicitationRequest, responder, _connection| {
-                        handle_elicitation_request(
-                            &elicitation_turns,
-                            &pending_elicitations,
-                            &elicitation_sequence,
-                            &elicitation_epoch,
-                            request,
-                            responder,
-                        );
+                        handle_elicitation_request(&elicitation_turns, request, responder);
                         Ok(())
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -634,7 +1015,7 @@ impl AcpDriver {
             ));
         let response = request_with_timeout(
             "initialize",
-            &[],
+            &SignIn::default(),
             connection.send_request(initialize).block_task(),
         )
         .await?;
@@ -656,22 +1037,24 @@ impl AcpDriver {
             prompt_capabilities.audio,
             prompt_capabilities.embedded_context
         );
-        let auth_methods = response
-            .auth_methods
-            .iter()
-            .map(|method| safe_auth_method_name(method.name()))
-            .collect::<Vec<_>>()
-            .into();
+        let sign_in = Arc::new(SignIn {
+            methods: response
+                .auth_methods
+                .iter()
+                .map(|method| safe_auth_method_name(method.name()))
+                .collect(),
+            command: None,
+        });
         Ok(Self {
             connection,
             capabilities,
             prompt_capabilities,
             resume_mode,
             session_ops,
-            default_permission_mode: None,
             active_turns,
             approvals,
             elicitations,
+            own_turns,
             sessions,
             host_tools,
             stdio_mcp_servers: Vec::new(),
@@ -681,7 +1064,7 @@ impl AcpDriver {
             },
             sequence,
             epoch,
-            auth_methods,
+            sign_in,
             agent_name: response.agent_info.as_ref().map(|info| info.name.clone()),
             // Grok Build sends no agentInfo; its version is in `_meta`.
             agent_version: response.agent_info.map(|info| info.version).or_else(|| {
@@ -725,14 +1108,16 @@ impl AcpDriver {
 
     async fn create_session(&self, cwd: PathBuf) -> DriverResult<String> {
         let attachment = self.session_mcp_attachment()?;
+        let servers = self.session_servers(attachment.as_ref());
         let request = acp::NewSessionRequest::new(cwd.clone())
-            .mcp_servers(self.session_servers(attachment.as_ref()));
+            .meta(self.session_meta(&servers))
+            .mcp_servers(servers);
         let response = mutating_request_with_timeout(
             &self.lifecycle,
             REQUEST_TIMEOUT,
             "session/new",
             self.connection.send_request(request).block_task(),
-            |error| acp_request_error(error, &self.auth_methods),
+            |error| acp_request_error(error, &self.sign_in),
         )
         .await?;
         let session_id = response.session_id.to_string();
@@ -832,17 +1217,25 @@ impl AcpDriver {
         category: acp::SessionConfigOptionCategory,
         value: &str,
     ) -> DriverResult<()> {
-        let config_id = {
+        let selection = {
             let sessions = self.sessions.lock().expect("ACP session registry poisoned");
             let session = sessions.sessions.get(session_id).ok_or_else(|| {
                 DriverError::InvalidSession("ACP session metadata is unavailable".to_string())
             })?;
-            select_config_id(&session.config_options, category, value).ok_or_else(|| {
-                DriverError::Rejected(format!(
-                    "ACP agent did not offer the selected setting `{value}`"
-                ))
-            })?
+            select_config_id(&session.config_options, category, value)
         };
+        // A saved value can outlive what offered it: another model may have no
+        // such reasoning level. The message still runs, on the agent's default.
+        let Some((config_id, already_selected)) = selection else {
+            log::info!(
+                target: "inline_agent_driver_acp::settings",
+                "phase=setting_not_offered session_id={session_id:?} value={value:?}"
+            );
+            return Ok(());
+        };
+        if already_selected {
+            return Ok(());
+        }
         let response = mutating_request_with_timeout(
             &self.lifecycle,
             REQUEST_TIMEOUT,
@@ -854,9 +1247,7 @@ impl AcpDriver {
                     acp::SessionConfigOptionValue::value_id(value.to_string()),
                 ))
                 .block_task(),
-            |error| {
-                acp_setting_mutation_error("session/set_config_option", error, &self.auth_methods)
-            },
+            |error| acp_setting_mutation_error("session/set_config_option", error, &self.sign_in),
         )
         .await?;
         if let Some(session) = self
@@ -907,7 +1298,7 @@ impl AcpDriver {
                     mode_id.clone(),
                 ))
                 .block_task(),
-            |error| acp_setting_mutation_error("session/set_mode", error, &self.auth_methods),
+            |error| acp_setting_mutation_error("session/set_mode", error, &self.sign_in),
         )
         .await?;
         if let Some(modes) = self
@@ -935,7 +1326,7 @@ impl AcpDriver {
         }
         let response = request_with_timeout(
             "session/list",
-            &self.auth_methods,
+            &self.sign_in,
             self.connection
                 .send_request(acp::ListSessionsRequest::new().cwd(cwd).cursor(cursor))
                 .block_task(),
@@ -973,14 +1364,16 @@ impl AcpDriver {
         }
         validate_provider_session_id(source.as_str())?;
         let attachment = self.session_mcp_attachment()?;
+        let servers = self.session_servers(attachment.as_ref());
         let request = acp::ForkSessionRequest::new(source.to_string(), cwd.clone())
-            .mcp_servers(self.session_servers(attachment.as_ref()));
+            .meta(self.session_meta(&servers))
+            .mcp_servers(servers);
         let response = mutating_request_with_timeout(
             &self.lifecycle,
             REQUEST_TIMEOUT,
             "session/fork",
             self.connection.send_request(request).block_task(),
-            |error| acp_resume_error(error, &self.auth_methods),
+            |error| acp_resume_error(error, &self.sign_in),
         )
         .await?;
         let session_id = response.session_id.to_string();
@@ -1021,7 +1414,7 @@ impl AcpDriver {
         )
         .await
         .map_err(|_| DriverError::Transient("ACP session/close timed out".to_string()))?
-        .map_err(|error| acp_request_error(error, &self.auth_methods))?;
+        .map_err(|error| acp_request_error(error, &self.sign_in))?;
         cancel_pending_approvals(&self.approvals, Some(session.as_str()));
         cancel_pending_elicitations(&self.elicitations, Some(session.as_str()));
         let mut sessions = self.sessions.lock().expect("ACP session registry poisoned");
@@ -1043,18 +1436,7 @@ impl AcpDriver {
             if !session.permission_seed_pending {
                 return Ok(());
             }
-            selected
-                .or_else(|| {
-                    self.default_permission_mode.as_deref().filter(|default| {
-                        session.modes.as_ref().is_some_and(|modes| {
-                            modes
-                                .available_modes
-                                .iter()
-                                .any(|mode| mode.id.to_string() == *default)
-                        })
-                    })
-                })
-                .map(str::to_string)
+            selected.map(str::to_string)
         };
         if let Some(mode) = mode {
             self.apply_session_mode(session_id, &mode).await?;
@@ -1123,11 +1505,7 @@ impl AgentDriver for AcpDriver {
                     .values()
                     .find(|session| session.cwd == cwd)
                     .map(|session| {
-                        settings_catalog(
-                            &session.config_options,
-                            session.modes.as_ref(),
-                            self.default_permission_mode.as_deref(),
-                        )
+                        settings_catalog(&session.config_options, session.modes.as_ref())
                     })
             } {
                 return Ok(catalog);
@@ -1148,7 +1526,6 @@ impl AgentDriver for AcpDriver {
                         .expect("new ACP session was not recorded")
                         .modes
                         .as_ref(),
-                    self.default_permission_mode.as_deref(),
                 )
             };
             Ok(catalog)
@@ -1201,7 +1578,7 @@ impl AgentDriver for AcpDriver {
             let session_id = match (prewarmed, prewarming) {
                 (Some(session_id), _) => session_id,
                 (None, Some(prewarming)) => prewarming.await?,
-                // Same owned task path as settings prewarm: Claude's ACP adapter
+                // Same owned task path as settings prewarm: an ACP adapter
                 // acknowledges `session/new` before its prompt consumer is ready,
                 // and an immediate `session/prompt` from here can wedge forever.
                 (None, None) => self.prewarm_session(spec.cwd.clone()).await?,
@@ -1224,8 +1601,10 @@ impl AgentDriver for AcpDriver {
             match self.resume_mode {
                 ResumeMode::Resume => {
                     let attachment = self.session_mcp_attachment()?;
+                    let servers = self.session_servers(attachment.as_ref());
                     let request = acp::ResumeSessionRequest::new(session_id, spec.cwd.clone())
-                        .mcp_servers(self.session_servers(attachment.as_ref()));
+                        .meta(self.session_meta(&servers))
+                        .mcp_servers(servers);
                     self.record_session(
                         spec.session_id.to_string(),
                         spec.cwd.clone(),
@@ -1238,7 +1617,7 @@ impl AgentDriver for AcpDriver {
                         REQUEST_TIMEOUT,
                         "session/resume",
                         self.connection.send_request(request).block_task(),
-                        |error| acp_resume_error(error, &self.auth_methods),
+                        |error| acp_resume_error(error, &self.sign_in),
                     )
                     .await
                     {
@@ -1266,8 +1645,10 @@ impl AgentDriver for AcpDriver {
                 }
                 ResumeMode::Load => {
                     let attachment = self.session_mcp_attachment()?;
+                    let servers = self.session_servers(attachment.as_ref());
                     let request = acp::LoadSessionRequest::new(session_id, spec.cwd.clone())
-                        .mcp_servers(self.session_servers(attachment.as_ref()));
+                        .meta(self.session_meta(&servers))
+                        .mcp_servers(servers);
                     self.record_session(
                         spec.session_id.to_string(),
                         spec.cwd.clone(),
@@ -1280,7 +1661,7 @@ impl AgentDriver for AcpDriver {
                         REQUEST_TIMEOUT,
                         "session/load",
                         self.connection.send_request(request).block_task(),
-                        |error| acp_resume_error(error, &self.auth_methods),
+                        |error| acp_resume_error(error, &self.sign_in),
                     )
                     .await
                     {
@@ -1369,10 +1750,7 @@ impl AgentDriver for AcpDriver {
                 acp_prompt_blocks(input, &self.prompt_capabilities, native_command).await?;
             let turn_id = TurnId::new(self.next_id("turn"))
                 .map_err(|error| DriverError::Protocol(error.to_string()))?;
-            let antigravity = self
-                .agent_name
-                .as_deref()
-                .is_some_and(|name| name.starts_with("Antigravity"));
+            let antigravity = self.is_antigravity();
             let (sender, events) = AgentEventReceiver::default_channel();
             sender.send(Ok(AgentEvent::TurnStarted {
                 turn_id: turn_id.clone(),
@@ -1390,17 +1768,20 @@ impl AgentDriver for AcpDriver {
                         turn_id: turn_id.clone(),
                         sender,
                         text: String::new(),
-                        separate_next_agent_message: false,
+                        message_ended: false,
+                        answered: false,
                         tool_calls: ToolCallSnapshots::new(),
                         antigravity,
+                        own: None,
                     },
                 );
             }
+            self.own_turns.resume(&session_key);
             let connection = self.connection.clone();
             let active_turns = self.active_turns.clone();
             let approvals = self.approvals.clone();
             let elicitations = self.elicitations.clone();
-            let auth_methods = self.auth_methods.clone();
+            let sign_in = self.sign_in.clone();
             let prompt =
                 acp::PromptRequest::new(acp::SessionId::new(session_key.clone()), prompt_blocks);
             tokio::spawn(async move {
@@ -1410,8 +1791,7 @@ impl AgentDriver for AcpDriver {
                     &approvals,
                     &elicitations,
                     &session_key,
-                    &auth_methods,
-                    antigravity,
+                    &sign_in,
                     result,
                 );
             });
@@ -1496,8 +1876,11 @@ impl AgentDriver for AcpDriver {
             cancel_pending_approvals(&self.approvals, Some(&session_key));
             cancel_pending_elicitations(&self.elicitations, Some(&session_key));
             self.connection
-                .send_notification(acp::CancelNotification::new(session_key))
-                .map_err(|error| acp_request_error(error, &self.auth_methods))?;
+                .send_notification(acp::CancelNotification::new(session_key.clone()))
+                .map_err(|error| acp_request_error(error, &self.sign_in))?;
+            if self.own_turns.stop(&session_key) {
+                return Ok(());
+            }
             let confirmed = tokio::time::timeout(CANCEL_COMPLETION_TIMEOUT, async {
                 loop {
                     let active = self
@@ -1561,12 +1944,16 @@ impl AgentDriver for AcpDriver {
             let response = pending
                 .responder
                 .respond(acp::RequestPermissionResponse::new(outcome))
-                .map_err(|error| acp_request_error(error, &self.auth_methods));
+                .map_err(|error| acp_request_error(error, &self.sign_in));
             let cancel = if cancel_turn {
-                self.connection
-                    .send_notification(acp::CancelNotification::new(session_id))
-                    .map_err(|error| acp_request_error(error, &self.auth_methods))
+                let sent = self
+                    .connection
+                    .send_notification(acp::CancelNotification::new(session_id.clone()))
+                    .map_err(|error| acp_request_error(error, &self.sign_in));
+                self.own_turns.stop(&session_id);
+                sent
             } else {
+                self.own_turns.answered(&session_id);
                 Ok(())
             };
             response.and(cancel)
@@ -1594,10 +1981,11 @@ impl AgentDriver for AcpDriver {
                 (pending, response)
             };
             let _ = pending.completion.send(());
+            self.own_turns.answered(&pending.session_id);
             pending
                 .responder
                 .respond(response)
-                .map_err(|error| acp_request_error(error, &self.auth_methods))
+                .map_err(|error| acp_request_error(error, &self.sign_in))
         })
     }
 
@@ -1669,11 +2057,12 @@ fn resume_mode(capabilities: &acp::AgentCapabilities) -> ResumeMode {
 }
 
 async fn handle_session_update(
-    active_turns: &ActiveTurns,
+    own_turns: &OwnTurns,
     sessions: &Sessions,
     output_cache_dir: Option<&Path>,
     notification: acp::SessionNotification,
 ) {
+    let active_turns = &own_turns.active_turns;
     let session_key = notification.session_id.to_string();
     if let acp::SessionUpdate::ConfigOptionUpdate(update) = &notification.update
         && let Some(session) = sessions
@@ -1712,6 +2101,12 @@ async fn handle_session_update(
     {
         modes.current_mode_id = update.current_mode_id.clone();
     }
+    if starts_own_turn(&notification.update) {
+        own_turns.open(
+            &mut active_turns.lock().expect("ACP active turns poisoned"),
+            &session_key,
+        );
+    }
     let output_attachment = if active_turns
         .lock()
         .expect("ACP active turns poisoned")
@@ -1745,6 +2140,9 @@ async fn handle_session_update(
     let Some(turn) = active.get_mut(&session_key) else {
         return;
     };
+    if let Some(own) = turn.own.as_mut() {
+        own.observe(&notification.update);
+    }
     if let Some(attachment) = output_attachment {
         turn.sender.send(Ok(AgentEvent::OutputAttachment {
             turn_id: turn.turn_id.clone(),
@@ -1752,34 +2150,23 @@ async fn handle_session_update(
         }));
         return;
     }
-    let mut separator = None;
     match &notification.update {
         acp::SessionUpdate::AgentMessageChunk(chunk) => {
             if let acp::ContentBlock::Text(text) = &chunk.content {
-                if turn.separate_next_agent_message
-                    && !turn.text.is_empty()
-                    && !turn.text.ends_with(char::is_whitespace)
-                    && !text.text.starts_with(char::is_whitespace)
-                {
-                    append_bounded_agent_text(&mut turn.text, "\n\n");
-                    separator = Some("\n\n");
+                if turn.message_ended && !text.text.trim().is_empty() {
+                    turn.complete_message();
                 }
-                append_bounded_agent_text(&mut turn.text, &text.text);
-                turn.separate_next_agent_message = false;
+                turn.text.push_str(&text.text);
             }
         }
-        acp::SessionUpdate::ToolCall(_) | acp::SessionUpdate::ToolCallUpdate(_) => {
-            turn.separate_next_agent_message = !turn.text.is_empty();
+        // What the agent says before a tool call is its own message.
+        acp::SessionUpdate::ToolCall(_) if !turn.text.is_empty() => turn.complete_message(),
+        update if !turn.text.is_empty() && turn.ends_message(update) => {
+            turn.message_ended = true;
         }
         _ => {}
     }
-    if let Some(text) = separator {
-        turn.sender.send(Ok(AgentEvent::AgentTextDelta {
-            turn_id: turn.turn_id.clone(),
-            text: text.to_string(),
-        }));
-    }
-    let held = turn.antigravity && turn.text.trim_start().starts_with('⚠');
+    let held = turn.antigravity && !turn.answered && turn.text.trim_start().starts_with('⚠');
     for event in session_update_events(&turn.turn_id, &mut turn.tool_calls, notification.update) {
         if held && matches!(event, AgentEvent::AgentTextDelta { .. }) {
             continue;
@@ -1896,33 +2283,21 @@ fn acp_output_image_extension(mime_type: &str, bytes: &[u8]) -> Option<&'static 
     }
 }
 
-fn append_bounded_agent_text(target: &mut String, chunk: &str) {
-    if target.ends_with(TRUNCATED_AGENT_TEXT_MARKER) {
-        return;
-    }
-    let remaining = MAX_FINAL_AGENT_TEXT_BYTES.saturating_sub(target.len());
-    if chunk.len() <= remaining {
-        target.push_str(chunk);
-        return;
-    }
-    let mut boundary = remaining.min(chunk.len());
-    while boundary > 0 && !chunk.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    target.push_str(&chunk[..boundary]);
-    target.push_str(TRUNCATED_AGENT_TEXT_MARKER);
-}
-
 fn handle_permission_request(
-    active_turns: &ActiveTurns,
-    approvals: &PendingApprovals,
-    sequence: &AtomicU64,
-    epoch: &str,
+    own_turns: &OwnTurns,
     request: acp::RequestPermissionRequest,
     responder: Responder<acp::RequestPermissionResponse>,
 ) {
+    let OwnTurns {
+        active_turns,
+        approvals,
+        sequence,
+        epoch,
+        ..
+    } = own_turns;
     let session_key = request.session_id.to_string();
-    let active = active_turns.lock().expect("ACP active turns poisoned");
+    let mut active = active_turns.lock().expect("ACP active turns poisoned");
+    own_turns.open(&mut active, &session_key);
     let Some(turn) = active.get(&session_key) else {
         let _ = responder.respond(acp::RequestPermissionResponse::new(
             acp::RequestPermissionOutcome::Cancelled,
@@ -2092,10 +2467,7 @@ fn bounded_permission_options(options: Vec<acp::PermissionOption>) -> Vec<acp::P
 }
 
 fn handle_elicitation_request(
-    active_turns: &ActiveTurns,
-    elicitations: &PendingElicitations,
-    sequence: &AtomicU64,
-    epoch: &str,
+    own_turns: &OwnTurns,
     request: acp::CreateElicitationRequest,
     responder: Responder<acp::CreateElicitationResponse>,
 ) {
@@ -2111,8 +2483,16 @@ fn handle_elicitation_request(
         ));
         return;
     };
+    let OwnTurns {
+        active_turns,
+        elicitations,
+        sequence,
+        epoch,
+        ..
+    } = own_turns;
     let session_key = scope.session_id.to_string();
-    let active = active_turns.lock().expect("ACP active turns poisoned");
+    let mut active = active_turns.lock().expect("ACP active turns poisoned");
+    own_turns.open(&mut active, &session_key);
     let Some(turn) = active.get(&session_key) else {
         let _ = responder.respond(acp::CreateElicitationResponse::new(
             acp::ElicitationAction::Cancel,
@@ -2129,7 +2509,7 @@ fn handle_elicitation_request(
     );
     let normalized = match normalize_form(
         request_id.clone(),
-        turn_id,
+        turn_id.clone(),
         &request.message,
         form.requested_schema,
     ) {
@@ -2199,6 +2579,12 @@ fn handle_elicitation_request(
                     let _ = pending.responder.respond_with_error(
                         agent_client_protocol::Error::request_cancelled(),
                     );
+                    // Request ids are unique across kinds, so one event
+                    // closes either card.
+                    let _ = sender.send(Ok(AgentEvent::ApprovalClosed {
+                        turn_id,
+                        approval_id: request_id,
+                    }));
                 }
             }
             _ = completion_rx => {}
@@ -2211,22 +2597,33 @@ fn finish_turn(
     approvals: &PendingApprovals,
     elicitations: &PendingElicitations,
     session_key: &str,
-    auth_methods: &[String],
-    antigravity: bool,
+    sign_in: &SignIn,
     result: Result<acp::PromptResponse, agent_client_protocol::Error>,
 ) {
     cancel_pending_approvals(approvals, Some(session_key));
     cancel_pending_elicitations(elicitations, Some(session_key));
-    let Some(mut turn) = active_turns
+    let turn = active_turns
         .lock()
         .expect("ACP active turns poisoned")
-        .remove(session_key)
-    else {
-        return;
-    };
+        .remove(session_key);
+    if let Some(turn) = turn {
+        settle_turn(turn, sign_in, result);
+    }
+}
+
+/// Sends what a turn still holds and how it ended.
+fn settle_turn(
+    mut turn: ActiveTurn,
+    sign_in: &SignIn,
+    result: Result<acp::PromptResponse, agent_client_protocol::Error>,
+) {
     // Antigravity answers with a warning line instead of failing the turn.
     let failure = match &result {
-        Ok(response) if antigravity && response.stop_reason == acp::StopReason::EndTurn => {
+        Ok(response)
+            if turn.antigravity
+                && !turn.answered
+                && response.stop_reason == acp::StopReason::EndTurn =>
+        {
             crate::antigravity::failure_reply(&turn.text)
         }
         _ => None,
@@ -2234,14 +2631,15 @@ fn finish_turn(
     if failure.is_some() {
         turn.text.clear();
     }
+    // The answer goes last: work shown after a message makes it an update.
+    for event in crate::mapping::finish_thought(&turn.turn_id, &mut turn.tool_calls) {
+        turn.sender.send(Ok(event));
+    }
     if !turn.text.is_empty() {
         turn.sender.send(Ok(AgentEvent::AgentTextCompleted {
             turn_id: turn.turn_id.clone(),
             text: turn.text,
         }));
-    }
-    for event in crate::mapping::finish_thought(&turn.turn_id, &mut turn.tool_calls) {
-        turn.sender.send(Ok(event));
     }
     let (outcome, error) = match result {
         Ok(_) if failure.is_some() => {
@@ -2258,7 +2656,7 @@ fn finish_turn(
             (TurnOutcome::Interrupted, None)
         }
         Err(error) if error.code == acp::ErrorCode::AuthRequired => {
-            let authentication = auth_required(auth_methods);
+            let authentication = auth_required(sign_in);
             (
                 TurnOutcome::AuthenticationRequired,
                 Some(authentication.message),
@@ -2369,41 +2767,46 @@ fn approval_outcome(
     ))
 }
 
-fn acp_request_error(error: agent_client_protocol::Error, auth_methods: &[String]) -> DriverError {
+fn acp_request_error(error: agent_client_protocol::Error, sign_in: &SignIn) -> DriverError {
     match error.code {
-        acp::ErrorCode::AuthRequired => {
-            DriverError::AuthenticationRequired(auth_required(auth_methods))
-        }
+        acp::ErrorCode::AuthRequired => DriverError::AuthenticationRequired(auth_required(sign_in)),
         acp::ErrorCode::RequestCancelled => DriverError::Transient("request cancelled".to_string()),
         _ => DriverError::Rejected(error.to_string()),
     }
 }
 
-fn acp_resume_error(error: agent_client_protocol::Error, auth_methods: &[String]) -> DriverError {
+fn acp_resume_error(error: agent_client_protocol::Error, sign_in: &SignIn) -> DriverError {
     match error.code {
         acp::ErrorCode::ResourceNotFound => DriverError::InvalidSession(error.to_string()),
-        _ => acp_request_error(error, auth_methods),
+        _ => acp_request_error(error, sign_in),
     }
 }
 
 fn acp_setting_mutation_error(
     operation: &'static str,
     error: agent_client_protocol::Error,
-    auth_methods: &[String],
+    sign_in: &SignIn,
 ) -> DriverError {
     if error.code == acp::ErrorCode::AuthRequired {
-        return DriverError::AuthenticationRequired(auth_required(auth_methods));
+        return DriverError::AuthenticationRequired(auth_required(sign_in));
     }
     DriverError::ProcessExited(format!(
         "ACP {operation} returned an error after dispatch; provider setting outcome is unknown"
     ))
 }
 
-fn auth_required(auth_methods: &[String]) -> AuthenticationRequired {
-    let methods = if auth_methods.is_empty() {
+fn auth_required(sign_in: &SignIn) -> AuthenticationRequired {
+    if let Some((provider, command)) = &sign_in.command {
+        return AuthenticationRequired {
+            message: format!(
+                "{provider} is signed out on this computer. Run `{command}` there, then send your message again."
+            ),
+        };
+    }
+    let methods = if sign_in.methods.is_empty() {
         String::new()
     } else {
-        format!(" Available method(s): {}.", auth_methods.join(", "))
+        format!(" Available method(s): {}.", sign_in.methods.join(", "))
     };
     AuthenticationRequired {
         message: format!(
@@ -2427,13 +2830,13 @@ fn safe_auth_method_name(value: &str) -> String {
 
 async fn request_with_timeout<T>(
     operation: &'static str,
-    auth_methods: &[String],
+    sign_in: &SignIn,
     request: impl Future<Output = Result<T, agent_client_protocol::Error>>,
 ) -> DriverResult<T> {
     tokio::time::timeout(REQUEST_TIMEOUT, request)
         .await
         .map_err(|_| DriverError::Transient(format!("ACP {operation} timed out")))?
-        .map_err(|error| acp_request_error(error, auth_methods))
+        .map_err(|error| acp_request_error(error, sign_in))
 }
 
 async fn mutating_request_with_timeout<T, M>(
@@ -2483,7 +2886,7 @@ async fn request_with_timeout_after<T>(
     tokio::time::timeout(timeout, request)
         .await
         .map_err(|_| DriverError::Transient(format!("ACP {operation} timed out")))?
-        .map_err(|error| acp_request_error(error, &[]))
+        .map_err(|error| acp_request_error(error, &SignIn::default()))
 }
 
 #[cfg(test)]
@@ -2781,60 +3184,92 @@ mod tests {
         assert_eq!(attachment.sha256, format!("{:x}", Sha256::digest(bytes)));
     }
 
-    #[test]
-    fn final_agent_text_is_bounded_at_the_driver_boundary() {
-        let mut text = String::new();
-        append_bounded_agent_text(&mut text, &"x".repeat(MAX_FINAL_AGENT_TEXT_BYTES * 2));
-        append_bounded_agent_text(&mut text, "ignored after truncation");
+    fn own_turns(active_turns: &ActiveTurns) -> OwnTurns {
+        OwnTurns {
+            active_turns: active_turns.clone(),
+            approvals: PendingApprovals::default(),
+            elicitations: PendingElicitations::default(),
+            listeners: Arc::default(),
+            sequence: Arc::default(),
+            epoch: "test".into(),
+        }
+    }
 
-        assert!(text.len() <= MAX_FINAL_AGENT_TEXT_BYTES + TRUNCATED_AGENT_TEXT_MARKER.len());
-        assert!(text.ends_with(TRUNCATED_AGENT_TEXT_MARKER));
-        assert!(!text.contains("ignored after truncation"));
+    fn active_turn(sender: AgentEventSender) -> ActiveTurn {
+        ActiveTurn {
+            turn_id: TurnId::new("turn-1").expect("turn"),
+            sender,
+            text: String::new(),
+            message_ended: false,
+            answered: false,
+            tool_calls: ToolCallSnapshots::new(),
+            antigravity: false,
+            own: None,
+        }
     }
 
     #[tokio::test]
-    async fn tool_activity_separates_distinct_agent_messages() {
+    async fn tools_complete_the_message_before_them_and_long_answers_stay_whole() {
         let active_turns = ActiveTurns::default();
         let sessions = Sessions::default();
-        let (sender, _events) = AgentEventReceiver::default_channel();
-        active_turns.lock().expect("turns").insert(
-            "session-1".to_string(),
-            ActiveTurn {
-                turn_id: TurnId::new("turn-1").expect("turn"),
-                sender,
-                text: String::new(),
-                separate_next_agent_message: false,
-                tool_calls: ToolCallSnapshots::new(),
-                antigravity: false,
-            },
-        );
+        let (sender, mut events) = AgentEventReceiver::default_channel();
+        active_turns
+            .lock()
+            .expect("turns")
+            .insert("session-1".to_string(), active_turn(sender));
+        let long = "x".repeat(200 * 1024);
+        let text = |text: &str| {
+            acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(text)))
+        };
 
         for update in [
-            acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(acp::ContentBlock::Text(
-                acp::TextContent::new("Before."),
-            ))),
+            acp::SessionUpdate::AgentMessageChunk(text("Before.")),
             acp::SessionUpdate::ToolCall(acp::ToolCall::new("tool-1", "Read the project")),
-            acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(acp::ContentBlock::Text(
-                acp::TextContent::new("After."),
-            ))),
+            acp::SessionUpdate::AgentMessageChunk(text("Waiting ")),
+            acp::SessionUpdate::UsageUpdate(acp::UsageUpdate::new(1_000, 200_000)),
+            acp::SessionUpdate::AgentMessageChunk(text("for it.")),
+            acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                "tool-1",
+                acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
+            )),
+            acp::SessionUpdate::AgentMessageChunk(text(&long)),
+            acp::SessionUpdate::AgentThoughtChunk(text("Done.")),
         ] {
             handle_session_update(
-                &active_turns,
+                &own_turns(&active_turns),
                 &sessions,
                 None,
                 acp::SessionNotification::new("session-1", update),
             )
             .await;
         }
+        finish_turn(
+            &active_turns,
+            &PendingApprovals::default(),
+            &PendingElicitations::default(),
+            "session-1",
+            &SignIn::default(),
+            Ok(acp::PromptResponse::new(acp::StopReason::EndTurn)),
+        );
 
+        let mut messages = Vec::new();
+        let mut last = None;
+        while let Some(Ok(event)) = events.next().await {
+            if matches!(event, AgentEvent::TurnCompleted { .. }) {
+                break;
+            }
+            last = Some(event.clone());
+            if let AgentEvent::AgentTextCompleted { text, .. } = event {
+                messages.push(text);
+            }
+        }
         assert_eq!(
-            active_turns
-                .lock()
-                .expect("turns")
-                .get("session-1")
-                .expect("active turn")
-                .text,
-            "Before.\n\nAfter."
+            messages,
+            ["Before.".to_string(), "Waiting for it.".to_string(), long]
+        );
+        assert!(
+            matches!(last, Some(AgentEvent::AgentTextCompleted { .. })),
+            "the answer comes after the thought the turn's end completes"
         );
     }
 
@@ -2907,7 +3342,7 @@ mod tests {
             },
         );
         handle_session_update(
-            &active_turns,
+            &own_turns(&active_turns),
             &sessions,
             None,
             acp::SessionNotification::new(
@@ -2956,7 +3391,7 @@ mod tests {
         );
         for mode in ["bypassPermissions", "unadvertised"] {
             handle_session_update(
-                &active_turns,
+                &own_turns(&active_turns),
                 &sessions,
                 None,
                 acp::SessionNotification::new(
@@ -2985,17 +3420,10 @@ mod tests {
         let elicitations = PendingElicitations::default();
         let (sender, mut events) = AgentEventReceiver::default_channel();
         let turn_id = TurnId::new("turn-1").expect("turn");
-        active_turns.lock().expect("turns").insert(
-            "session-1".to_string(),
-            ActiveTurn {
-                turn_id: turn_id.clone(),
-                sender,
-                text: String::new(),
-                separate_next_agent_message: false,
-                tool_calls: ToolCallSnapshots::new(),
-                antigravity: false,
-            },
-        );
+        active_turns
+            .lock()
+            .expect("turns")
+            .insert("session-1".to_string(), active_turn(sender));
 
         fail_all_turns(
             &active_turns,
@@ -3176,15 +3604,27 @@ mod tests {
 
     #[test]
     fn auth_required_error_is_actionable_and_sanitized() {
-        let authentication = auth_required(&[safe_auth_method_name("Claude login")]);
+        let unnamed = |method: &str| SignIn {
+            methods: vec![safe_auth_method_name(method)],
+            command: None,
+        };
+        let authentication = auth_required(&unnamed("Browser login"));
         assert_eq!(
             authentication.message,
-            "The local ACP agent requires authentication. Run its login flow on this computer, then retry. Available method(s): Claude login."
+            "The local ACP agent requires authentication. Run its login flow on this computer, then retry. Available method(s): Browser login."
         );
         assert!(
-            !auth_required(&[safe_auth_method_name("token=$SECRET")])
+            !auth_required(&unnamed("token=$SECRET"))
                 .message
                 .contains("SECRET")
+        );
+        assert_eq!(
+            auth_required(&SignIn {
+                methods: vec!["Browser login".to_string()],
+                command: Some(("Grok Build".to_string(), "grok login".to_string())),
+            })
+            .message,
+            "Grok Build is signed out on this computer. Run `grok login` there, then send your message again."
         );
     }
 
@@ -3195,7 +3635,7 @@ mod tests {
             "arbitrary provider wording",
         );
         assert!(matches!(
-            acp_request_error(error, &[]),
+            acp_request_error(error, &SignIn::default()),
             DriverError::AuthenticationRequired(AuthenticationRequired { message })
                 if message == "The local ACP agent requires authentication. Run its login flow on this computer, then retry."
         ));
@@ -3208,7 +3648,7 @@ mod tests {
             "missing session",
         );
         assert!(matches!(
-            acp_resume_error(missing, &[]),
+            acp_resume_error(missing, &SignIn::default()),
             DriverError::InvalidSession(_)
         ));
 
@@ -3217,7 +3657,7 @@ mod tests {
             "invalid workspace configuration",
         );
         assert!(!matches!(
-            acp_resume_error(invalid, &[]),
+            acp_resume_error(invalid, &SignIn::default()),
             DriverError::InvalidSession(_)
         ));
     }

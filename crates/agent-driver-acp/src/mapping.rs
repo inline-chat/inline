@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use agent_client_protocol::schema::v1::{
     ContentBlock, PermissionOption, PermissionOptionKind, PlanEntryStatus,
     RequestPermissionRequest, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind,
+    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use inline_agent_bridge::{
     ActivityDetail, ActivitySemanticKind, ActivityStatus, ActivityTextStream, ActivityUpsert,
@@ -209,21 +209,117 @@ fn safe_provider_option(option: &PermissionOption) -> Option<ApprovalOption> {
     Some(ApprovalOption::ProviderChoice { option_id, label })
 }
 
+/// What an approval asks for: the tool, path or address, never the rest of
+/// the tool's input, which can hold file contents and secrets.
 pub(crate) fn permission_summary(request: &RequestPermissionRequest) -> String {
-    match request.tool_call.fields.kind {
-        Some(ToolKind::Read) => "Read project files",
-        Some(ToolKind::Edit) => "Edit project files",
-        Some(ToolKind::Delete) => "Delete project files",
-        Some(ToolKind::Move) => "Move project files",
-        Some(ToolKind::Search) => "Search the project",
-        Some(ToolKind::Execute) => "Run a command",
-        Some(ToolKind::Think) => "Continue reasoning",
-        Some(ToolKind::Fetch) => "Fetch external content",
-        Some(ToolKind::SwitchMode) => "Change agent mode",
-        Some(ToolKind::Other) => "Use an agent tool",
-        _ => "Use an agent tool",
+    let fields = &request.tool_call.fields;
+    let title = fields.title.as_deref().unwrap_or_default();
+    // Antigravity can ask a question as a permission: the title is the
+    // question and the options are its answers.
+    if request.tool_call.tool_call_id.0.starts_with("interaction_")
+        && let Some(question) = plan_text(title)
+    {
+        return question;
     }
-    .to_string()
+    let named = |verb: &str, subject: Option<String>, unnamed: &str| {
+        subject.map_or_else(
+            || unnamed.to_string(),
+            |subject| format!("{verb} {subject}"),
+        )
+    };
+    match fields.kind {
+        Some(ToolKind::Read) => named("Read", named_paths(fields), "Read project files"),
+        Some(ToolKind::Edit) => "Edit project files".to_string(),
+        Some(ToolKind::Delete) => "Delete project files".to_string(),
+        Some(ToolKind::Move) => "Move project files".to_string(),
+        Some(ToolKind::Search) => named("Search", named_paths(fields), "Search the project"),
+        Some(ToolKind::Execute) => "Run a command".to_string(),
+        Some(ToolKind::Think) => "Continue reasoning".to_string(),
+        Some(ToolKind::Fetch) => named("Fetch", fetch_address(fields), "Fetch external content"),
+        Some(ToolKind::SwitchMode) => "Change agent mode".to_string(),
+        _ => named(
+            "Use",
+            agent_tool_name(fields.kind.unwrap_or_default(), title)
+                .or_else(|| tool_identifier(title))
+                .map(str::to_owned),
+            "Use an agent tool",
+        ),
+    }
+}
+
+/// Input keys that name the file or folder a tool works on, where an agent
+/// sends no locations (Grok Build, Antigravity).
+const PATH_INPUT_KEYS: &[&str] = &[
+    "file_path",
+    "path",
+    "TargetFile",
+    "AbsolutePath",
+    "DirectoryPath",
+    "SearchPath",
+    "SearchDirectory",
+];
+
+fn tool_paths(fields: &ToolCallUpdateFields) -> Vec<std::path::PathBuf> {
+    let mut paths: Vec<std::path::PathBuf> = fields
+        .locations
+        .iter()
+        .flatten()
+        .map(|location| location.path.clone())
+        .collect();
+    if paths.is_empty()
+        && let Some(raw) = fields.raw_input.as_ref()
+    {
+        paths.extend(
+            PATH_INPUT_KEYS
+                .iter()
+                .filter_map(|key| raw.get(*key).and_then(serde_json::Value::as_str))
+                .map(std::path::PathBuf::from),
+        );
+    }
+    paths.retain(|path| path.as_os_str().as_encoded_bytes().len() <= MAX_RETAINED_TOOL_PATH_BYTES);
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
+    paths
+}
+
+/// The first path, and how many more there are.
+fn named_paths(fields: &ToolCallUpdateFields) -> Option<String> {
+    let paths = tool_paths(fields)
+        .iter()
+        .map(|path| path.to_string_lossy().trim().to_owned())
+        .filter(|path| !path.is_empty() && !path.chars().any(char::is_control))
+        .collect::<Vec<_>>();
+    let first = paths.first()?;
+    Some(match paths.len() - 1 {
+        0 => first.clone(),
+        more => format!("{first} and {more} more"),
+    })
+}
+
+/// The address a fetch asks for. Sign-in details and the query can carry
+/// secrets, so they are left out.
+fn fetch_address(fields: &ToolCallUpdateFields) -> Option<String> {
+    let raw = fields.raw_input.as_ref()?;
+    let text = ["url", "Url"]
+        .iter()
+        .find_map(|key| raw.get(*key).and_then(serde_json::Value::as_str))?;
+    let mut url = url::Url::parse(text.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_fragment(None);
+    let query = url.query().is_some();
+    url.set_query(None);
+    let address = url.to_string();
+    (address.len() <= MAX_RETAINED_TOOL_PATH_BYTES).then(|| {
+        if query {
+            format!("{address}?…")
+        } else {
+            address
+        }
+    })
 }
 
 /// The files an edit, delete or move would touch, as the approval names them.
@@ -235,32 +331,8 @@ pub(crate) fn permission_paths(request: &RequestPermissionRequest) -> Vec<std::p
     ) {
         return Vec::new();
     }
-    let mut candidates: Vec<std::path::PathBuf> = fields
-        .locations
-        .iter()
-        .flatten()
-        .map(|location| location.path.clone())
-        .collect();
-    // Grok Build sends no locations; its edit input names the file.
-    if candidates.is_empty()
-        && let Some(raw) = fields.raw_input.as_ref()
-    {
-        candidates.extend(
-            ["file_path", "path"]
-                .iter()
-                .filter_map(|key| raw.get(*key).and_then(serde_json::Value::as_str))
-                .map(std::path::PathBuf::from),
-        );
-    }
-    let mut paths = Vec::new();
-    for path in candidates {
-        if path.is_absolute()
-            && path.as_os_str().as_encoded_bytes().len() <= MAX_RETAINED_TOOL_PATH_BYTES
-            && !paths.contains(&path)
-        {
-            paths.push(path);
-        }
-    }
+    let mut paths = tool_paths(fields);
+    paths.retain(|path| path.is_absolute());
     paths.truncate(MAX_RETAINED_TOOL_LOCATIONS);
     paths
 }
@@ -276,7 +348,7 @@ pub(crate) fn permission_command(request: &RequestPermissionRequest) -> Option<S
 
 fn command_preview(raw: Option<&serde_json::Value>) -> Option<String> {
     let raw = raw?;
-    for key in ["command", "cmd"] {
+    for key in ["command", "cmd", "CommandLine"] {
         if let Some(command) = raw.get(key).and_then(serde_json::Value::as_str)
             && !command.trim().is_empty()
         {
@@ -687,20 +759,23 @@ fn steps_plan(turn_id: &TurnId, call: &ToolCall) -> Option<AgentEvent> {
 }
 
 fn display_tool_title(provider_title: &str, semantic_title: &str) -> String {
-    // Generic tool identities are useful, but provider-rendered arguments may
-    // contain secrets. Retain only a short identifier, never its title suffix.
-    let name = provider_title.split(':').next().unwrap_or_default();
-    if semantic_title == "Using an agent tool"
-        && !name.is_empty()
+    match tool_identifier(provider_title) {
+        Some(name) if semantic_title == "Using an agent tool" => name.to_owned(),
+        _ => semantic_title.to_owned(),
+    }
+}
+
+/// The tool a title names. Generic tool identities are useful, but
+/// provider-rendered arguments may contain secrets, so only a short
+/// identifier counts, never the title's suffix.
+fn tool_identifier(title: &str) -> Option<&str> {
+    let name = title.split(':').next().unwrap_or_default();
+    (!name.is_empty()
         && name.len() <= 96
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
-        name.to_owned()
-    } else {
-        semantic_title.to_owned()
-    }
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+    .then_some(name)
 }
 
 fn activity_kind(kind: ToolKind) -> ActivitySemanticKind {
@@ -742,7 +817,6 @@ pub(crate) fn turn_outcome(reason: StopReason) -> TurnOutcome {
 pub(crate) fn settings_catalog(
     options: &[agent_client_protocol::schema::v1::SessionConfigOption],
     modes: Option<&agent_client_protocol::schema::v1::SessionModeState>,
-    default_permissions: Option<&str>,
 ) -> DriverSettingsCatalog {
     use agent_client_protocol::schema::v1::SessionConfigOptionCategory as Category;
 
@@ -787,13 +861,10 @@ pub(crate) fn settings_catalog(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let default_permissions = default_permissions
-        .filter(|default| permissions.iter().any(|option| option.value == *default))
-        .map(str::to_string);
     DriverSettingsCatalog {
         models,
         permissions,
-        default_permissions,
+        default_permissions: None,
     }
 }
 
@@ -822,11 +893,13 @@ pub(crate) fn session_modes(
         .then(|| SessionModeState::new(current, available_modes))
 }
 
+/// The option a value belongs to, and whether it is already selected; `None`
+/// when the agent does not offer it.
 pub(crate) fn select_config_id(
     options: &[agent_client_protocol::schema::v1::SessionConfigOption],
     category: agent_client_protocol::schema::v1::SessionConfigOptionCategory,
     value: &str,
-) -> Option<agent_client_protocol::schema::v1::SessionConfigId> {
+) -> Option<(agent_client_protocol::schema::v1::SessionConfigId, bool)> {
     options
         .iter()
         .find(|option| option.category.as_ref() == Some(&category))
@@ -834,7 +907,10 @@ pub(crate) fn select_config_id(
             select_setting(option)
                 .is_some_and(|values| values.iter().any(|candidate| candidate.value == value))
         })
-        .map(|option| option.id.clone())
+        .map(|option| {
+            let selected = current_select_value(option).as_deref() == Some(value);
+            (option.id.clone(), selected)
+        })
 }
 
 fn current_select_value(
@@ -917,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_distinct_claude_choices_that_share_an_acp_kind() {
+    fn preserves_distinct_choices_that_share_an_acp_kind() {
         let options = vec![
             PermissionOption::new(
                 "exit-plan-auto",
@@ -1334,22 +1410,15 @@ mod tests {
                     .description("Run tools without approval prompts"),
             ],
         );
-        let catalog = settings_catalog(&[], Some(&modes), Some("bypassPermissions"));
+        let catalog = settings_catalog(&[], Some(&modes));
         assert_eq!(catalog.permissions.len(), 2);
         assert_eq!(catalog.permissions[0].value, "default");
         assert_eq!(catalog.permissions[0].label, "Manual");
         assert_eq!(catalog.permissions[1].value, "bypassPermissions");
         assert_eq!(
-            catalog.default_permissions.as_deref(),
-            Some("bypassPermissions")
-        );
-        assert_eq!(
             catalog.permissions[1].description.as_deref(),
             Some("Run tools without approval prompts")
         );
-        let unavailable = settings_catalog(&[], None, Some("bypassPermissions"));
-        assert!(unavailable.permissions.is_empty());
-        assert_eq!(unavailable.default_permissions, None);
     }
 
     #[test]
@@ -1675,6 +1744,99 @@ mod tests {
         );
         assert!(
             permission_paths(&request(serde_json::json!({"file_path": "relative.txt"}))).is_empty()
+        );
+    }
+
+    #[test]
+    fn approvals_name_the_tool_path_or_address_and_nothing_else() {
+        let summary = |id: &str, kind: Option<ToolKind>, title: &str, raw: serde_json::Value| {
+            let mut fields = ToolCallUpdateFields::new().title(title).raw_input(raw);
+            fields.kind = kind;
+            permission_summary(&RequestPermissionRequest::new(
+                "session",
+                ToolCallUpdate::new(id.to_string(), fields),
+                Vec::new(),
+            ))
+        };
+        for (kind, title, raw, expected) in [
+            (
+                None,
+                "send_mail: to=boss token=hunter2",
+                serde_json::json!({ "token": "hunter2" }),
+                "Use send_mail",
+            ),
+            (
+                Some(ToolKind::Other),
+                "Send the hunter2 letter",
+                serde_json::json!({}),
+                "Use an agent tool",
+            ),
+            (
+                Some(ToolKind::Read),
+                "Read",
+                serde_json::json!({ "AbsolutePath": "/work/src/main.rs", "Note": "hunter2" }),
+                "Read /work/src/main.rs",
+            ),
+            (
+                Some(ToolKind::Search),
+                "Search",
+                serde_json::json!({ "SearchPath": "/work", "Query": "hunter2" }),
+                "Search /work",
+            ),
+            (
+                Some(ToolKind::Fetch),
+                "Fetch",
+                serde_json::json!({ "url": "https://me:hunter2@example.com/docs?key=hunter2#x" }),
+                "Fetch https://example.com/docs?…",
+            ),
+            (
+                Some(ToolKind::Fetch),
+                "Fetch",
+                serde_json::json!({ "url": "not an address hunter2" }),
+                "Fetch external content",
+            ),
+        ] {
+            let shown = summary("call-1", kind, title, raw);
+            assert_eq!(shown, expected);
+            assert!(!shown.contains("hunter2"));
+        }
+        assert_eq!(
+            summary(
+                "interaction_1",
+                None,
+                "Deploy to production?",
+                serde_json::Value::Null
+            ),
+            "Deploy to production?"
+        );
+    }
+
+    #[test]
+    fn antigravity_commands_and_targets_are_read_from_its_own_keys() {
+        let request = |kind, raw| {
+            RequestPermissionRequest::new(
+                "session",
+                ToolCallUpdate::new(
+                    "call-1",
+                    ToolCallUpdateFields::new().kind(kind).raw_input(raw),
+                ),
+                Vec::new(),
+            )
+        };
+        assert_eq!(
+            permission_command(&request(
+                ToolKind::Execute,
+                serde_json::json!({ "CommandLine": "cargo test" })
+            ))
+            .as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(
+            permission_paths(&request(
+                ToolKind::Edit,
+                serde_json::json!({ "TargetFile": "/work/a.rs", "CodeContent": "secret" })
+            )),
+            [std::path::PathBuf::from("/work/a.rs")]
         );
     }
 }

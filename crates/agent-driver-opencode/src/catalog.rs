@@ -16,6 +16,7 @@
 //! accepts.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use inline_agent_bridge::harness::{Catalog, CatalogFolder, CatalogMode, ModeId};
 use inline_agent_bridge::{
@@ -99,21 +100,43 @@ pub fn model_value(reference: &Value) -> Option<String> {
     Some(format!("{provider}/{id}"))
 }
 
+/// How long a folder may answer that it is still loading.
+const LOADING_WAIT: Duration = Duration::from_secs(10);
+/// Usage comes from the provider over the network; the pickers don't wait
+/// longer than this for it.
+const USAGE_WAIT: Duration = Duration::from_secs(2);
+
+/// OpenCode up to 2.2 answers 503 while a folder's plugins load.
+fn still_loading(listing: &Result<Value, ApiError>) -> Option<ApiError> {
+    let error = listing.as_ref().err()?;
+    (error.status() == Some(503)).then(|| error.clone())
+}
+
 /// Reads the whole catalog for a folder. Each part degrades on its own: a
 /// failing listing leaves its picker empty rather than failing the catalog.
 pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError> {
     let query = || Query::new().location(folder);
-    let (models, default, agents, commands, skills, projects, usage) = tokio::join!(
+    let (models, default, agents, commands, mut skills, projects, usage) = tokio::join!(
         api.get("api/model", query()),
         api.get("api/model/default", query()),
         api.get("api/agent", query()),
         api.get("api/command", query()),
         api.get("api/skill", query()),
         api.get("api/project", Query::new()),
-        api.get("api/experimental/usage/limits", query()),
+        tokio::time::timeout(
+            USAGE_WAIT,
+            api.get("api/experimental/usage/limits", query())
+        ),
     );
+    let started = tokio::time::Instant::now();
+    let mut loading = still_loading(&models);
+    let was_loading = loading.is_some();
     // The model list is the one part a catalog cannot do without.
-    let mut models = data(models?);
+    let mut models = if was_loading {
+        Value::Null
+    } else {
+        data(models?)
+    };
     let mut default = default.ok().and_then(|model| model_value(&data(model)));
     // A folder OpenCode has not loaded yet answers before its plugins
     // (which define commands, built-ins included) and its agents activate.
@@ -121,15 +144,17 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
     let mut commands = commands.map(data).unwrap_or_default();
     let mut agents = agents.map(data).unwrap_or_default();
     let empty = |list: &Value| list.as_array().is_none_or(Vec::is_empty);
-    for _ in 0..3 {
+    let mut retries = 0;
+    while retries < 3 || loading.is_some() && started.elapsed() < LOADING_WAIT {
+        retries += 1;
         if !empty(&models) && !empty(&commands) && !empty(&agents) {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        if empty(&models)
-            && let Ok(listed) = api.get("api/model", query()).await
-        {
-            models = data(listed);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if empty(&models) {
+            let listed = api.get("api/model", query()).await;
+            loading = still_loading(&listed);
+            models = listed.map(data).unwrap_or(models);
             // A cold folder may not know its default until it lists models.
             if !empty(&models) && default.is_none() {
                 default = api
@@ -154,6 +179,12 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
                 .unwrap_or_default();
         }
     }
+    if let Some(error) = loading {
+        return Err(error);
+    }
+    if was_loading {
+        skills = api.get("api/skill", query()).await;
+    }
     Ok(Catalog {
         models: models_from(&models, default.as_deref()),
         speeds: Vec::new(),
@@ -163,7 +194,13 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
         agents: subagents_from(&agents),
         skills: skills_from(&skills.map(data).unwrap_or_default()),
         folders: folders_from(&projects.map(data).unwrap_or_default()),
-        usage: usage_from(&usage.map(data).unwrap_or_default()),
+        usage: usage_from(
+            &usage
+                .ok()
+                .and_then(Result::ok)
+                .map(data)
+                .unwrap_or_default(),
+        ),
     })
 }
 

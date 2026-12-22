@@ -14,6 +14,9 @@ pub const MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
 pub struct SseDecoder {
     buffer: Vec<u8>,
     pending_cr: bool,
+    /// Bytes already searched for an event's end, so a large event that
+    /// arrives in many chunks is not searched from its start each time.
+    searched: usize,
 }
 
 /// Why a stream cannot continue.
@@ -56,7 +59,12 @@ impl SseDecoder {
             self.buffer.extend_from_slice(b"\n\n");
         }
         let mut events = Vec::new();
-        while let Some(boundary) = self.buffer.windows(2).position(|pair| pair == b"\n\n") {
+        while let Some(offset) = self.buffer[self.searched..]
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+        {
+            let boundary = self.searched + offset;
+            self.searched = 0;
             let block: Vec<u8> = self.buffer.drain(..boundary + 2).collect();
             let block = String::from_utf8_lossy(&block[..boundary]);
             let data = block
@@ -73,6 +81,8 @@ impl SseDecoder {
                     .map_err(|error| SseError::Malformed(error.to_string()))?,
             );
         }
+        // The last byte can still be the first half of a blank line.
+        self.searched = self.buffer.len().saturating_sub(1);
         Ok(events)
     }
 }
@@ -107,6 +117,19 @@ mod tests {
             decoder.feed(&event[emoji..]).unwrap(),
             vec![json!({"text": "héllo 🍍"})]
         );
+    }
+
+    #[test]
+    fn searches_a_large_event_once() {
+        let mut decoder = SseDecoder::default();
+        let text = "x".repeat(4 * 1024 * 1024);
+        let event = format!("data: {{\"a\":\"{text}\"}}\n");
+        for chunk in event.as_bytes().chunks(1024) {
+            assert!(decoder.feed(chunk).unwrap().is_empty());
+            assert_eq!(decoder.searched, decoder.buffer.len() - 1);
+        }
+        let events = decoder.feed(b"\ndata: {\"b\":1}\n\n").unwrap();
+        assert_eq!(events, vec![json!({"a": text}), json!({"b": 1})]);
     }
 
     #[test]

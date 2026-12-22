@@ -10,6 +10,8 @@ mod host_tools;
 mod isolated_harness;
 mod mapping;
 mod opencode;
+#[cfg(test)]
+mod own_turn_tests;
 mod process;
 mod support;
 
@@ -31,7 +33,6 @@ pub use process::{
     spawn_acp_driver,
 };
 pub use support::{
-    AcpCapabilityExpectations, AcpDistribution, AcpProviderSupport, AuthProbe,
-    EmbeddedAdapterDistribution, NpmAdapterDistribution, SensitiveEnvironmentPolicy,
-    VersionDiscovery, provider_support, provider_support_catalog,
+    AcpCapabilityExpectations, AcpDistribution, AcpProviderSupport, EmbeddedAdapterDistribution,
+    SensitiveEnvironmentPolicy, VersionDiscovery, provider_support, provider_support_catalog,
 };

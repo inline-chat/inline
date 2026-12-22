@@ -719,6 +719,15 @@ impl HoldMachine {
                 effects.push(HoldEffect::Lost);
                 S::Released
             }
+            // The harness let go by itself (Stop closed a stuck process):
+            // the next message acquires again.
+            (S::Held { .. }, E::NativeReleased) => {
+                effects.push(HoldEffect::Released {
+                    cause: ReleaseCause::Idle,
+                    receipts: Vec::new(),
+                });
+                S::Released
+            }
 
             // Confirming: admission is stopped; only the answer, or the live
             // work ending by itself, moves on.
@@ -1529,6 +1538,26 @@ mod tests {
                 cause: ReleaseCause::ContinueInTerminal,
                 receipts: Vec::new()
             }]
+        );
+    }
+
+    /// Stop closed a stuck process while its session was held: nothing is
+    /// said, and the next message opens it again.
+    #[test]
+    fn a_held_session_that_lets_go_by_itself_is_acquired_again() {
+        let mut machine = codex();
+        held(&mut machine, 0);
+        assert_eq!(
+            machine.handle(HoldEvent::NativeReleased, 1),
+            [HoldEffect::Released {
+                cause: ReleaseCause::Idle,
+                receipts: Vec::new()
+            }]
+        );
+        assert_eq!(machine.state(), &HoldState::Released);
+        assert_eq!(
+            machine.handle(HoldEvent::AcquireRequested { input: None }, 2),
+            [HoldEffect::Acquire]
         );
     }
 

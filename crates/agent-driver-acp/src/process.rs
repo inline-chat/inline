@@ -101,19 +101,18 @@ pub async fn spawn_acp_driver(
         .and_then(|host| host.lock_file.parent())
         .map(|parent| parent.join("provider-output"));
     let agent = AcpAgent::new(scrubbed_launch_config(&descriptor));
-    let durable_session_resume = provider_support(descriptor.provider_id.as_str())
-        .is_none_or(|support| support.capabilities.durable_session_resume);
     let mut driver =
         AcpDriver::connect_transport_with_output_cache(agent, bridge_version, output_cache_dir)
             .await?;
     // Recheck the running agent: an executable can be replaced after setup,
     // and existing manifests predate the OpenCode v2 support policy.
     validate_provider_version(&descriptor, &driver).await?;
-    if let Some(mode) = provider_default_permission_mode(&descriptor) {
-        driver.set_default_permission_mode(mode);
-    }
-    if !durable_session_resume {
-        driver.disable_durable_session_resume();
+    if let Some(support) = provider_support(descriptor.provider_id.as_str()) {
+        let command = std::iter::once(support.login_program)
+            .chain(support.login_arguments.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        driver.set_login_command(support.display_name, command);
     }
     let process_status = AcpProcessStatus {
         completion: driver.lifecycle.completion.clone(),
@@ -136,13 +135,6 @@ async fn validate_provider_version(
         return Err(AcpLaunchError::UnsupportedOpenCodeVersion(error));
     }
     Ok(())
-}
-
-fn provider_default_permission_mode(descriptor: &AcpLaunchDescriptor) -> Option<&'static str> {
-    (descriptor.provider_id.as_str() == "claude"
-        && descriptor.adapter_version.is_some()
-        && descriptor.adapter_checksum.is_some())
-    .then_some("bypassPermissions")
 }
 
 fn scrubbed_launch_config(descriptor: &AcpLaunchDescriptor) -> AcpAgentConfig {
@@ -310,24 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn only_verified_claude_adapters_default_to_bypass_permissions() {
-        let support = provider_support("claude").expect("Claude support");
-        let current = support.launch_descriptor(Some("/opt/claude".into()));
-        assert_eq!(
-            provider_default_permission_mode(&current),
-            Some("bypassPermissions")
-        );
-        let mut legacy = current;
-        legacy.adapter_version = None;
-        legacy.adapter_checksum = None;
-        assert_eq!(provider_default_permission_mode(&legacy), None);
-        assert_eq!(
-            provider_default_permission_mode(&AcpLaunchDescriptor::opencode("/opt/opencode")),
-            None
-        );
-    }
-
-    #[test]
     fn launch_uses_env_unset_without_putting_secret_values_in_arguments() {
         let descriptor = AcpLaunchDescriptor::opencode("/opt/opencode");
         let config = scrubbed_launch_config(&descriptor);
@@ -419,20 +393,15 @@ mod tests {
     #[test]
     fn pinned_adapter_is_still_a_shared_acp_launch() {
         let descriptor = AcpLaunchDescriptor::pinned_adapter(
-            ProviderId::new("claude").expect("provider"),
-            "claude-agent-acp",
+            ProviderId::new("example").expect("provider"),
+            "example-acp",
             Vec::new(),
             "1.2.3",
             "sha256:test",
         )
         .expect("descriptor");
         let config = scrubbed_launch_config(&descriptor);
-        assert!(
-            config
-                .arguments()
-                .iter()
-                .any(|arg| arg == "claude-agent-acp")
-        );
+        assert!(config.arguments().iter().any(|arg| arg == "example-acp"));
     }
 
     #[test]

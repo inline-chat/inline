@@ -834,6 +834,7 @@ fn peer_error(error: PeerError) -> DriverError {
             "Codex app-server incoming stream already has an owner".to_string(),
         ),
         PeerError::Timeout(method) => DriverError::Transient(format!("Codex {method} timed out")),
+        error @ PeerError::ReplyTooLarge(_) => DriverError::Protocol(error.to_string()),
     }
 }
 

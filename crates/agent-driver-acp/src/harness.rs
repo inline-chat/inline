@@ -1,8 +1,7 @@
 //! The ACP driver on the bridge v2 session contract (spec §4.1 "ACP host").
 //!
-//! ACP stays the path for OpenCode and Amp, and Claude's emergency path when
-//! a Claude release breaks the Rust driver. It is turn-scoped underneath, so
-//! this adapter declares the reduced capability set: turns, steering where
+//! ACP is the path for Amp, Antigravity, Grok Build and OpenCode 2.0 and 2.1.
+//! It is turn-scoped underneath, so this adapter declares the reduced capability set: turns, steering where
 //! the agent supports it, stop, approvals, questions and compaction; no
 //! native queue or passive context. The session browser, fork and close
 //! follow what the agent advertised in `sessionCapabilities`: an agent that
@@ -10,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::StreamExt;
 use inline_agent_bridge::harness::{
@@ -29,8 +28,8 @@ use inline_agent_bridge::{
     ActivitySemanticKind, ActivityStatus, ActivityTextStream, AgentDriver, AgentEvent,
     AgentMessageUpdate, ApprovalDecision, ApprovalOption, ApprovalRequest, DriverError,
     DriverFuture, ProviderId, ProviderSessionId, QuestionAnswer, QuestionRequest,
-    ResumeSessionSpec, SessionPageCursor, SessionReplay, SessionSpec, SteeringSupport, TurnId,
-    TurnInput, TurnOptions, TurnOutcome,
+    ResumeSessionSpec, SessionPageCursor, SessionReplay, SessionSpec, StartedTurn, SteeringSupport,
+    TurnId, TurnInput, TurnOptions, TurnOutcome,
 };
 use serde_json::{Value, json};
 
@@ -320,7 +319,11 @@ impl HarnessDriver for AcpHarness {
                 catalog_sessions: self.catalog_sessions.clone(),
                 instructions: spec.instructions.clone(),
                 mutation: tokio::sync::Mutex::new(()),
+                turn_ended: tokio::sync::Notify::new(),
             });
+            if let Some(turns) = self.driver.listen_for_own_turns(&inner.session) {
+                tokio::spawn(show_own_turns(Arc::downgrade(&inner), turns));
+            }
             self.catalog_sessions
                 .lock()
                 .await
@@ -331,13 +334,19 @@ impl HarnessDriver for AcpHarness {
                     let _ = status.wait().await;
                     if let Some(inner) = weak.upgrade() {
                         let _mutation = inner.mutation.lock().await;
+                        // Closed on purpose, by a release or a Stop.
+                        if inner.state().released {
+                            return;
+                        }
                         let turn = inner.state().turn.clone();
                         if let Some(turn) = turn {
                             complete_if_active(&inner, turn, TurnOutcome::ConnectionLost);
                         }
                         inner.state().released = true;
+                        // The process ended by itself: the bridge lets the
+                        // session go and the next message opens it again.
                         inner.emit(Event::State {
-                            state: RunState::Released,
+                            state: RunState::Offline,
                         });
                     }
                 });
@@ -359,6 +368,8 @@ struct AcpState {
     /// Paths this turn's edit items showed: the turn's files-changed summary
     /// leaves them out rather than listing each edit twice.
     edited: HashSet<std::path::PathBuf>,
+    /// Messages this turn completed: the next text belongs to a new one.
+    messages: usize,
     first_turn_sent: bool,
     released: bool,
 }
@@ -373,6 +384,7 @@ struct AcpSessionInner {
     state: Mutex<AcpState>,
     instructions: Option<String>,
     mutation: tokio::sync::Mutex<()>,
+    turn_ended: tokio::sync::Notify,
 }
 
 impl AcpSessionInner {
@@ -382,12 +394,40 @@ impl AcpSessionInner {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn emit(&self, event: Event) {
-        let changed = self
-            .tracker
+    /// The turn shown, or one the agent just started itself.
+    fn running_turn(&self) -> Option<TurnId> {
+        let shown = self.state().turn.clone();
+        shown.or_else(|| self.driver.own_turn(&self.session))
+    }
+
+    fn tracker(&self) -> std::sync::MutexGuard<'_, RunStateTracker> {
+        self.tracker
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .apply(&event);
+    }
+
+    /// Stops the running turn. The driver closes an agent that ignores the
+    /// cancel; the turn is stopped then too, and the session let go.
+    async fn stop_turn(&self, turn: TurnId) -> Result<(), OpError> {
+        let stopping = self.tracker().stopping().clone();
+        self.hub.emit(Event::State { state: stopping });
+        let closed = match self.driver.cancel_turn(&self.session, &turn).await {
+            Ok(()) => false,
+            Err(DriverError::ProcessExited(_)) => true,
+            Err(error) => return Err(OpError::Driver(error)),
+        };
+        complete_if_active(self, turn, TurnOutcome::Interrupted);
+        if closed {
+            self.state().released = true;
+            self.emit(Event::State {
+                state: RunState::Released,
+            });
+        }
+        Ok(())
+    }
+
+    fn emit(&self, event: Event) {
+        let changed = self.tracker().apply(&event);
         let is_state = matches!(event, Event::State { .. });
         self.hub.emit(event);
         if let Some(state) = changed.filter(|_| !is_state) {
@@ -513,7 +553,7 @@ impl Session for AcpSession {
             if !availability.is_supported() {
                 return Err(SendError::Unavailable(availability));
             }
-            let active = self.inner.state().turn.clone();
+            let active = self.inner.running_turn();
             match (&input.delivery, active) {
                 (Delivery::Turn, Some(active)) => Err(SendError::Busy { active }),
                 (Delivery::Turn, None) => {
@@ -528,7 +568,13 @@ impl Session for AcpSession {
                         .driver
                         .start_turn(&self.inner.session, turn_input, options)
                         .await
-                        .map_err(SendError::Driver)?;
+                        .map_err(|error| {
+                            // The agent woke by itself just before.
+                            match self.inner.driver.own_turn(&self.inner.session) {
+                                Some(active) => SendError::Busy { active },
+                                None => SendError::Driver(error),
+                            }
+                        })?;
                     let turn = started.turn_id.clone();
                     {
                         let mut state = self.inner.state();
@@ -594,28 +640,15 @@ impl Session for AcpSession {
             }
             match op {
                 Op::Interrupt { .. } => {
-                    let turn = self.inner.state().turn.clone();
+                    let turn = self.inner.running_turn();
                     let Some(turn) = turn else {
                         return Ok(OpOutcome::accepted());
                     };
-                    let stopping = self
-                        .inner
-                        .tracker
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .stopping()
-                        .clone();
-                    self.inner.hub.emit(Event::State { state: stopping });
-                    self.inner
-                        .driver
-                        .cancel_turn(&self.inner.session, &turn)
-                        .await
-                        .map_err(OpError::Driver)?;
-                    complete_if_active(&self.inner, turn, TurnOutcome::Interrupted);
+                    self.inner.stop_turn(turn).await?;
                     Ok(OpOutcome::accepted())
                 }
                 Op::Compact => {
-                    if self.inner.state().turn.is_some() {
+                    if self.inner.running_turn().is_some() {
                         return Err(OpError::Rejected("a turn is already running".into()));
                     }
                     let started = self
@@ -672,9 +705,10 @@ impl Session for AcpSession {
     }
 
     fn live_work(&self) -> LiveWork {
+        let turn = self.inner.running_turn();
         let state = self.inner.state();
         LiveWork {
-            turn: state.turn.clone(),
+            turn,
             interactions: state
                 .approvals
                 .keys()
@@ -689,15 +723,11 @@ impl Session for AcpSession {
         Box::pin(async move {
             let _mutation = self.inner.mutation.lock().await;
             let cancelled = self.live_work().interactions;
-            let turn = self.inner.state().turn.clone();
+            let turn = self.inner.running_turn();
             if let Some(turn) = turn {
-                self.inner
-                    .driver
-                    .cancel_turn(&self.inner.session, &turn)
-                    .await
-                    .map_err(OpError::Driver)?;
-                complete_if_active(&self.inner, turn, TurnOutcome::Interrupted);
+                self.inner.stop_turn(turn).await?;
             }
+            self.inner.driver.forget_own_turns(&self.inner.session);
             self.inner.state().released = true;
             // `session/close` frees the session in the agent so another client
             // can take it. Without it, or if it fails, the agent still holds it.
@@ -886,6 +916,43 @@ fn complete_if_active(inner: &AcpSessionInner, turn: TurnId, outcome: TurnOutcom
     );
 }
 
+/// Shows the turns the agent starts itself, each once the turn before it has
+/// been shown to its end.
+async fn show_own_turns(
+    session: Weak<AcpSessionInner>,
+    mut turns: tokio::sync::mpsc::UnboundedReceiver<StartedTurn>,
+) {
+    while let Some(started) = turns.recv().await {
+        let Some(inner) = session.upgrade() else {
+            return;
+        };
+        let turn = started.turn_id;
+        loop {
+            let ended = inner.turn_ended.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            {
+                // A message being sent claims the session first.
+                let _mutation = inner.mutation.lock().await;
+                let mut state = inner.state();
+                if state.released {
+                    return;
+                }
+                if state.turn.is_none() {
+                    state.turn = Some(turn.clone());
+                    break;
+                }
+            }
+            ended.await;
+        }
+        inner.emit(Event::Turn {
+            turn: turn.clone(),
+            phase: TurnPhase::Started { inputs: Vec::new() },
+        });
+        pump_stream(inner, turn, started.events);
+    }
+}
+
 fn pump_stream(
     inner: Arc<AcpSessionInner>,
     turn: TurnId,
@@ -915,7 +982,7 @@ fn pump(inner: &AcpSessionInner, event: inline_agent_bridge::DriverResult<AgentE
             inner.emit(Event::Notice(Notice {
                 level: NoticeLevel::Error,
                 code: "acp_error".into(),
-                message: Some(error.to_string()),
+                message: Some(error.reason().to_owned()),
                 native: Value::Null,
             }));
             return;
@@ -969,7 +1036,7 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
         }
         AgentEvent::AgentTextDelta { turn_id, text } => vec![Event::Item(
             Item::new(
-                item_id(&format!("{turn_id}:text")),
+                item_id(&format!("{turn_id}:text:{}", inner.state().messages)),
                 Some(turn_id),
                 ItemUpdate::Delta {
                     delta: ItemDelta {
@@ -982,19 +1049,27 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
             )
             .with_kind(ItemKind::Message),
         )],
-        AgentEvent::AgentTextCompleted { turn_id, text } => vec![Event::Item(Item::new(
-            item_id(&format!("{turn_id}:text")),
-            Some(turn_id),
-            ItemUpdate::Completed {
-                body: ItemBody::Message {
-                    role: MessageRole::Assistant,
-                    text,
-                    input: None,
+        AgentEvent::AgentTextCompleted { turn_id, text } => {
+            let id = {
+                let mut state = inner.state();
+                let id = item_id(&format!("{turn_id}:text:{}", state.messages));
+                state.messages += 1;
+                id
+            };
+            vec![Event::Item(Item::new(
+                id,
+                Some(turn_id),
+                ItemUpdate::Completed {
+                    body: ItemBody::Message {
+                        role: MessageRole::Assistant,
+                        text,
+                        input: None,
+                    },
+                    status: ItemStatus::Completed,
                 },
-                status: ItemStatus::Completed,
-            },
-            native,
-        ))],
+                native,
+            ))]
+        }
         AgentEvent::Activity { summary, .. } => vec![Event::Notice(Notice {
             level: NoticeLevel::Info,
             code: "activity".into(),
@@ -1173,7 +1248,9 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
         AgentEvent::ApprovalClosed { approval_id, .. } => {
             let mut state = inner.state();
             let answered = state.answered.remove(&approval_id);
+            // The driver closes a withdrawn question the same way.
             state.approvals.remove(&approval_id);
+            state.questions.remove(&approval_id);
             drop(state);
             match (answered, InteractionId::new(approval_id.as_str())) {
                 (false, Ok(id)) => vec![Event::InteractionClosed {
@@ -1293,18 +1370,40 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
                 limits: Vec::new(),
             },
         }],
-        AgentEvent::OutputAttachment { .. } => vec![Event::Notice(Notice {
-            level: NoticeLevel::Info,
-            code: "output_attachment".into(),
-            message: None,
+        // The shape Codex reports a generated image in, which posts the file.
+        AgentEvent::OutputAttachment {
+            turn_id,
+            attachment,
+        } => vec![Event::Item(Item::new(
+            item_id(&format!("{turn_id}:{}", attachment.id)),
+            Some(turn_id),
+            ItemUpdate::Completed {
+                body: ItemBody::Tool {
+                    name: "image_generation".into(),
+                    server: None,
+                    input: json!({ "saved_path": attachment.path }),
+                    output: None,
+                    error: None,
+                },
+                status: ItemStatus::Completed,
+            },
             native,
-        })],
+        ))],
         AgentEvent::TurnCompleted {
             turn_id,
             outcome,
             error,
             timing,
         } => {
+            // Closing an agent that ignored Stop ends its turn as a lost
+            // connection, but the person asked for it.
+            let (outcome, error) = if outcome == TurnOutcome::ConnectionLost
+                && *inner.tracker().state() == RunState::Stopping
+            {
+                (TurnOutcome::Interrupted, None)
+            } else {
+                (outcome, error)
+            };
             let mut state = inner.state();
             if state.turn.as_ref() != Some(&turn_id) {
                 return Vec::new();
@@ -1316,8 +1415,10 @@ fn map_event(inner: &AcpSessionInner, event: AgentEvent, native: Value) -> Vec<E
             state.approvals.clear();
             state.activities.clear();
             state.edited.clear();
+            state.messages = 0;
             let inputs = std::mem::take(&mut state.turn_inputs);
             drop(state);
+            inner.turn_ended.notify_waiters();
             let mut events: Vec<Event> = questions
                 .into_iter()
                 .chain(approvals)

@@ -23,7 +23,8 @@ use inline_agent_bridge::harness::{
     ApprovalSubject, ChildRef, ClosedBy, CommandAction, Decision, DecisionKind, Envelope, Event,
     FieldAnswer, FieldInput, FileChangeKind, FileDiff, InputFact, InputId, Interaction,
     InteractionId, InteractionKind, Item, ItemBody, ItemKind, ItemStatus, ItemUpdate,
-    LIVE_STATUS_NOTICE, MessageRole, NoticeLevel, OutputMode, QuestionForm, TurnPhase,
+    LIVE_STATUS_NOTICE, MessageRole, NoticeLevel, OutputMode, QuestionForm, TURN_STOPPED_NOTICE,
+    TurnPhase,
 };
 use inline_agent_bridge::{AgentMessagePhase, PlanStep, TurnId, TurnOutcome};
 use serde_json::Value;
@@ -88,6 +89,9 @@ fn is_quiet_marker(text: &str) -> bool {
 pub(crate) enum RenderOp {
     /// Create (first time) or silently edit the progress message `slot`.
     Progress { slot: u32, doc: Doc },
+    /// More output streamed into the open progress message `slot`: take its
+    /// document from [`Renderer::progress`] when an edit is due.
+    ProgressGrew { slot: u32 },
     /// Last edit of progress message `slot`; it no longer changes.
     EndProgress { slot: u32, doc: Doc },
     /// Progress message `slot` showed nothing worth keeping: delete it.
@@ -210,6 +214,9 @@ pub(crate) struct Renderer {
     /// doesn't repeat the same error (Codex sends it as an `error`
     /// notification and again on `turn/completed`).
     shown_errors: Vec<String>,
+    /// The work told the chat that the usage limit is reached and when it
+    /// resets: the turn's own error only says it again.
+    limit_told: bool,
 }
 
 impl Renderer {
@@ -238,6 +245,7 @@ impl Renderer {
             proposed_plan: None,
             review: None,
             shown_errors: Vec::new(),
+            limit_told: false,
             awaiting_card: false,
             live_status: None,
             start_lead_ms: 0,
@@ -362,6 +370,7 @@ impl Renderer {
                     self.proposed_plan = None;
                     self.review = None;
                     self.shown_errors.clear();
+                    self.limit_told = false;
                     self.awaiting_card = false;
                     self.live_status = None;
                     // Detailed shows "Working" from the start, even for a
@@ -384,10 +393,12 @@ impl Renderer {
                     ..
                 } => self.complete_turn(*outcome, error.as_deref(), *duration_ms, now, &mut ops),
             },
+            // Before a turn these are an earlier run's, told again as its
+            // session reopens; a turn starts with its own list.
             Event::Input {
                 id,
                 fact: InputFact::Consumed { .. },
-            } => {
+            } if self.turn.is_some() => {
                 // The first input is the turn's own; later ones are steers.
                 if self.turn_inputs.is_empty() {
                     self.turn_inputs.push(id.clone());
@@ -467,6 +478,17 @@ impl Renderer {
                     self.push_progress(&mut ops);
                 }
             }
+            Event::Notice(notice) if notice.code == TURN_STOPPED_NOTICE => {
+                let mut builder = DocBuilder::new();
+                builder.callout(
+                    CalloutKind::Warning,
+                    &format!("{} stopped this turn", self.agent),
+                    notice.message.as_deref().unwrap_or_default(),
+                );
+                ops.push(RenderOp::Notice {
+                    doc: builder.finish(),
+                });
+            }
             // Errors are shown in both modes; warnings (config, deprecations)
             // stay in the logs instead of becoming chat messages.
             Event::Notice(notice) if notice.level == NoticeLevel::Error => {
@@ -504,6 +526,17 @@ impl Renderer {
         ops
     }
 
+    /// [`Self::apply`] with each document built at once.
+    #[cfg(test)]
+    pub(crate) fn apply_built(&mut self, envelope: &Envelope) -> Vec<RenderOp> {
+        let mut ops = self.apply(envelope);
+        if matches!(ops.last(), Some(RenderOp::ProgressGrew { .. })) {
+            ops.pop();
+            ops.extend(self.progress());
+        }
+        ops
+    }
+
     fn item(&mut self, item: &Item, now: u64, ops: &mut Vec<RenderOp>) {
         let id = item.id.to_string();
         // User message echoes are the person's own messages; never re-rendered.
@@ -523,6 +556,12 @@ impl Renderer {
             });
         }
         let is_message = item.kind == ItemKind::Message;
+        // Work goes on after the limit, so a later error is another one. A
+        // sub-agent can still be finishing what it had begun.
+        if !is_message && item.parent.is_none() && matches!(item.update, ItemUpdate::Started { .. })
+        {
+            self.limit_told = false;
+        }
         if self.mode == OutputMode::Friendly {
             self.friendly_item(item, &id, ops);
             return;
@@ -542,13 +581,23 @@ impl Renderer {
         if !is_message {
             self.flush_pending_update(ops);
         }
+        // A sub-agent's work shows under its call. With that message ended
+        // (the agent runs in the background, or its last command closes when
+        // the session is let go), a new one would only ever say "Working".
+        // So would one for the agent's own background command that prints or
+        // exits after its turn.
+        if self.slot.is_none() && (item.parent.is_some() || self.turn.is_none() && !is_message) {
+            return;
+        }
         self.open_slot(now);
         let slot = self.slot.as_mut().expect("slot");
+        let slot_id = slot.id;
         let parent = item
             .parent
             .as_ref()
             .map(|child: &ChildRef| child.id.to_string());
-        let row = match slot.rows.iter_mut().position(|row| row.id == id) {
+        let known = slot.rows.iter().position(|row| row.id == id);
+        let row = match known {
             Some(index) => &mut slot.rows[index],
             None => {
                 slot.rows.push(Row {
@@ -619,7 +668,19 @@ impl Renderer {
                 self.pending_text = Some((id.clone(), text.clone()));
             }
         }
-        self.push_progress(ops);
+        // Output streams in many small pieces between two edits.
+        if known.is_some() && matches!(item.update, ItemUpdate::Delta { .. }) {
+            ops.push(RenderOp::ProgressGrew { slot: slot_id });
+        } else {
+            self.push_progress(ops);
+        }
+    }
+
+    /// The open progress message as it is now.
+    pub(crate) fn progress(&mut self) -> Vec<RenderOp> {
+        let mut ops = Vec::new();
+        self.push_progress(&mut ops);
+        ops
     }
 
     /// Items that are their own surface: the task list pinned under the
@@ -1052,12 +1113,17 @@ impl Renderer {
     }
 
     fn end_slot(&mut self, elapsed_ms: u64, verb: &str, plan: bool, ops: &mut Vec<RenderOp>) {
-        let Some(id) = self.slot.as_ref().map(|slot| slot.id) else {
+        let Some(mut slot) = self.slot.take() else {
             return;
         };
-        let Some(slot) = self.slot.take() else {
-            return;
-        };
+        let id = slot.id;
+        // This message never changes again, so a command that goes on in the
+        // background does not show as running here forever.
+        for row in &mut slot.rows {
+            if matches!(row.status, Status::Running | Status::Waiting) {
+                row.status = Status::None;
+            }
+        }
         // Codex notes failures on a collapsed group; a failure a later run
         // fixed is not one.
         let failed = unresolved_failures(&slot);
@@ -1101,6 +1167,11 @@ impl Renderer {
             .map_or(0, |slot| now.saturating_sub(slot.started_ms))
     }
 
+    /// The chat was told that the usage limit is reached and when it resets.
+    pub(crate) fn limit_told(&mut self) {
+        self.limit_told = true;
+    }
+
     fn complete_turn(
         &mut self,
         outcome: TurnOutcome,
@@ -1142,6 +1213,16 @@ impl Renderer {
             TurnOutcome::Failed | TurnOutcome::ConnectionLost => "Failed after",
             _ => "Worked for",
         };
+        // What still ran when the turn was cut short ended with it.
+        if outcome != TurnOutcome::Completed
+            && let Some(slot) = &mut self.slot
+        {
+            for row in &mut slot.rows {
+                if matches!(row.status, Status::Running | Status::Waiting) {
+                    row.status = Status::Cancelled;
+                }
+            }
+        }
         // One progress message for the whole turn uses the turn's own time.
         let elapsed = if self.turn_slots <= 1 {
             duration_ms.unwrap_or_else(|| now.saturating_sub(self.turn_started_ms))
@@ -1170,10 +1251,15 @@ impl Renderer {
         self.live_status = None;
         self.turn_slots = 0;
         self.answer_pieces.clear();
+        // Claude writes an API error as its last message too; the failure
+        // below carries it, so it isn't posted as an answer first.
+        let failure = error.filter(|_| outcome == TurnOutcome::Failed);
         let answer = self
             .final_answer
             .take()
-            .filter(|text| !text.trim().is_empty() && !is_quiet_marker(text));
+            .filter(|text| !text.trim().is_empty() && !is_quiet_marker(text))
+            .filter(|text| failure.is_none_or(|error| !same_words(text, error)));
+        let limit_told = std::mem::take(&mut self.limit_told);
         // Codex repeats its review as the answer: it goes out once, as a
         // review block.
         match (self.review.take(), answer) {
@@ -1228,7 +1314,7 @@ impl Renderer {
             }
             // The same error already shown as a notice this turn isn't
             // repeated.
-            if !self.shown_errors.iter().any(|shown| shown == error.trim()) {
+            if !limit_told && !self.shown_errors.iter().any(|shown| shown == error.trim()) {
                 let mut builder = DocBuilder::new();
                 builder.callout(CalloutKind::Error, "The turn failed", error);
                 ops.push(RenderOp::Notice {
@@ -2418,9 +2504,17 @@ fn row_title(
             (title, None, ActivityKind::Agent)
         }
         ItemBody::Tool {
-            name, server: None, ..
+            name,
+            server: None,
+            error,
+            ..
         } if name == "image_generation" => {
-            ("Generated an image".to_owned(), None, ActivityKind::Tool)
+            let title = if error.is_some() {
+                "The image was not generated"
+            } else {
+                "Generated an image"
+            };
+            (title.to_owned(), None, ActivityKind::Tool)
         }
         ItemBody::Tool {
             name,
@@ -2815,6 +2909,11 @@ mod quiet_tests {
     }
 }
 
+/// Whether two texts say the same, whatever their spacing.
+fn same_words(left: &str, right: &str) -> bool {
+    left.split_whitespace().eq(right.split_whitespace())
+}
+
 #[cfg(test)]
 mod tests {
     use inline_agent_bridge::harness::{
@@ -2895,7 +2994,9 @@ mod tests {
         events
             .into_iter()
             .enumerate()
-            .flat_map(|(index, (at, event))| renderer.apply(&envelope(index as u64 + 1, at, event)))
+            .flat_map(|(index, (at, event))| {
+                renderer.apply_built(&envelope(index as u64 + 1, at, event))
+            })
             .collect()
     }
 
@@ -4282,13 +4383,87 @@ mod tests {
             },
             None,
         );
-        let ops = run(&mut renderer, vec![(0, delta), (1, unknown)]);
+        let start = turn(TurnPhase::Started { inputs: vec![] });
+        run(&mut renderer, vec![(0, start), (0, delta.clone())]);
+        // More of the same builds nothing until its edit is due.
+        assert_eq!(
+            kinds(&renderer.apply(&envelope(3, 1, delta))),
+            ["grew 1".to_owned()]
+        );
+        let ops = run(&mut renderer, vec![(1, unknown)]);
         let RenderOp::Progress { doc, .. } = ops.last().expect("progress") else {
             panic!("expected progress");
         };
-        assert!(doc.text.contains("compiling"));
+        assert!(doc.text.contains("compilingcompiling"));
         assert!(doc.text.contains("hologram · hologram"));
     }
+
+    /// A dev server the turn left running prints and exits after it.
+    #[test]
+    fn a_background_command_opens_no_message_after_its_turn() {
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Codex, "Codex");
+        let body = |output: Option<&str>| ItemBody::Command {
+            command: "bun dev".to_owned(),
+            cwd: None,
+            actions: Vec::new(),
+            output: output.map(str::to_owned),
+            exit_code: None,
+            duration_ms: None,
+        };
+        let ops = run(
+            &mut renderer,
+            vec![
+                (0, turn(TurnPhase::Started { inputs: vec![] })),
+                (1, started("c1", body(None))),
+                (2, finished(None, TurnOutcome::Completed)),
+            ],
+        );
+        // The message that ends does not show it as running for good.
+        let Some(RenderOp::EndProgress { doc, .. }) = ops.last() else {
+            panic!("{ops:?}");
+        };
+        assert!(doc.text.contains("bun dev"), "{doc:?}");
+        assert!(!format!("{doc:?}").contains("status: Running"), "{doc:?}");
+        assert_eq!(
+            run(
+                &mut renderer,
+                vec![(9_000, completed("c1", body(Some("listening")), None))]
+            ),
+            []
+        );
+        // A text without a turn is still shown: Codex resumed mid-turn.
+        assert!(
+            !run(
+                &mut renderer,
+                vec![(9_001, completed("m1", message("Done."), None))]
+            )
+            .is_empty()
+        );
+    }
+
+    /// Inputs of earlier runs, told again as a session reopens, are not
+    /// steers of the turn that is about to start.
+    #[test]
+    fn earlier_inputs_leave_the_starting_message_alone() {
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Claude, "Claude");
+        assert_eq!(renderer.starting(0).len(), 1);
+        assert_eq!(
+            run(
+                &mut renderer,
+                vec![(1, consumed("old-1")), (2, consumed("old-2"))]
+            ),
+            []
+        );
+        let ops = run(
+            &mut renderer,
+            vec![(3, turn(TurnPhase::Started { inputs: vec![] }))],
+        );
+        assert!(
+            matches!(ops.as_slice(), [RenderOp::Progress { slot: 1, .. }]),
+            "{ops:?}"
+        );
+    }
+
     fn child_message(id: &str, text: &str, phase: Option<AgentMessagePhase>) -> Event {
         Event::Item(
             Item::new(
@@ -4621,6 +4796,78 @@ mod tests {
             doc.text
         );
     }
+    #[test]
+    fn a_stopped_turn_leaves_nothing_running_and_late_agent_work_posts_nothing() {
+        let agent = ChildRef {
+            id: inline_agent_bridge::harness::ChildId::new("agent-1").expect("child"),
+            kind: inline_agent_bridge::harness::ChildKind::Subagent,
+        };
+        let body = || ItemBody::Command {
+            command: "sleep 40".to_owned(),
+            cwd: None,
+            actions: Vec::new(),
+            output: None,
+            exit_code: None,
+            duration_ms: None,
+        };
+        let nested = |update| {
+            Event::Item(
+                Item::new(ItemId::new("n1").expect("id"), None, update, Value::Null)
+                    .with_parent(Some(agent.clone())),
+            )
+        };
+        let spawn = Event::Item(Item::new(
+            ItemId::new("spawn").expect("id"),
+            None,
+            ItemUpdate::Started {
+                body: ItemBody::Child {
+                    child: agent.clone(),
+                    action: None,
+                    prompt: Some("Wait".to_owned()),
+                    output: None,
+                },
+            },
+            Value::Null,
+        ));
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Claude, "Claude");
+        let ops = run(
+            &mut renderer,
+            vec![
+                (0, turn(TurnPhase::Started { inputs: vec![] })),
+                (1, spawn),
+                (2, nested(ItemUpdate::Started { body: body() })),
+                (3, finished(None, TurnOutcome::Interrupted)),
+            ],
+        );
+        let Some(RenderOp::EndProgress { doc, .. }) = ops
+            .iter()
+            .find(|op| matches!(op, RenderOp::EndProgress { .. }))
+        else {
+            panic!("{ops:?}");
+        };
+        // Its command ran in the last progress before the stop.
+        let before = ops.iter().rev().find_map(|op| match op {
+            RenderOp::Progress { doc, .. } => Some(format!("{doc:?}")),
+            _ => None,
+        });
+        assert!(before.expect("progress").contains("status: Running"));
+        let ended = format!("{doc:?}");
+        assert!(ended.contains("sleep 40"), "{ended}");
+        assert!(!ended.contains("status: Running"), "{ended}");
+        assert!(ended.contains("status: Cancelled"), "{ended}");
+        let late = run(
+            &mut renderer,
+            vec![(
+                9,
+                nested(ItemUpdate::Completed {
+                    body: body(),
+                    status: ItemStatus::Interrupted,
+                }),
+            )],
+        );
+        assert!(late.is_empty(), "{late:?}");
+    }
+
     #[test]
     fn an_answer_written_in_pieces_goes_out_whole() {
         let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Codex, "Codex");
@@ -4969,6 +5216,7 @@ mod tests {
                 RenderOp::Progress { slot, doc } => {
                     format!("progress {slot}: {}", doc.text.lines().next().unwrap_or(""))
                 }
+                RenderOp::ProgressGrew { slot } => format!("grew {slot}"),
                 RenderOp::EndProgress { slot, doc } => {
                     format!("end {slot}: {}", doc.text.lines().next().unwrap_or(""))
                 }
@@ -5214,6 +5462,123 @@ mod tests {
         };
         assert!(doc.text.contains("Run the unit tests"), "{}", doc.text);
         assert!(!doc.text.contains("Bash python3"), "{}", doc.text);
+    }
+
+    /// What the chat gets when `error` is both the last message and the
+    /// turn's failure, as Claude reports an API error.
+    /// The turn waited for the limit, went on, and then failed for another
+    /// reason, which is said.
+    #[test]
+    fn a_later_error_is_shown_after_a_limit_that_passed() {
+        let mut renderer = Renderer::new(OutputMode::Friendly, Vocabulary::Claude, "Claude");
+        run(
+            &mut renderer,
+            vec![(0, turn(TurnPhase::Started { inputs: vec![] }))],
+        );
+        let ls = ItemBody::Command {
+            command: "ls".to_owned(),
+            cwd: None,
+            actions: Vec::new(),
+            output: None,
+            exit_code: None,
+            duration_ms: None,
+        };
+        // A sub-agent that finishes what it had begun is not that.
+        let Event::Item(item) = started("c0", ls.clone()) else {
+            unreachable!()
+        };
+        let of_child = Event::Item(item.with_parent(Some(ChildRef {
+            id: inline_agent_bridge::harness::ChildId::new("agent-1").expect("child"),
+            kind: inline_agent_bridge::harness::ChildKind::Subagent,
+        })));
+        for (work, told) in [(of_child, vec![]), (started("c1", ls), vec!["notice"])] {
+            renderer.limit_told();
+            let ops = run(
+                &mut renderer,
+                vec![
+                    (1, work),
+                    (2, finished(Some("connection lost"), TurnOutcome::Failed)),
+                    (3, turn(TurnPhase::Started { inputs: vec![] })),
+                ],
+            );
+            assert_eq!(kinds(&ops), told);
+        }
+    }
+
+    fn posted(limit_told: bool, said: &str, error: &str) -> Vec<String> {
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Claude, "Claude");
+        run(
+            &mut renderer,
+            vec![(0, turn(TurnPhase::Started { inputs: vec![] }))],
+        );
+        if limit_told {
+            renderer.limit_told();
+        }
+        let events = vec![
+            completed("m1", message(said), None),
+            finished(Some(error), TurnOutcome::Failed),
+        ];
+        run(
+            &mut renderer,
+            events.into_iter().map(|event| (1, event)).collect(),
+        )
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Final { doc } => Some(format!("answer: {}", doc.text)),
+            RenderOp::Notice { doc } => Some(format!("notice: {}", doc.text)),
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn an_api_error_is_posted_once() {
+        let error = "API Error: Unable to connect to API (ECONNRESET)";
+        let shown = posted(false, error, error);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].starts_with("notice:") && shown[0].contains("ECONNRESET"));
+
+        // What the agent said before failing is still its answer.
+        let shown = posted(false, "The first half is done.", error);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+
+        // The work's own notice already said it.
+        let error = "You've hit your session limit · resets 3pm";
+        assert!(posted(true, error, error).is_empty());
+        assert_eq!(posted(true, "Half done.", error).len(), 1);
+    }
+
+    #[test]
+    fn a_turn_the_agent_ends_itself_says_so_in_both_modes() {
+        for mode in [OutputMode::Detailed, OutputMode::Friendly] {
+            let mut renderer = Renderer::new(mode, Vocabulary::Codex, "Codex");
+            let ops = run(
+                &mut renderer,
+                vec![
+                    (0, turn(TurnPhase::Started { inputs: vec![] })),
+                    (
+                        1,
+                        Event::Notice(inline_agent_bridge::harness::Notice {
+                            level: NoticeLevel::Warning,
+                            code: TURN_STOPPED_NOTICE.to_owned(),
+                            message: Some("Three requests in a row were denied.".to_owned()),
+                            native: Value::Null,
+                        }),
+                    ),
+                    (2, finished(None, TurnOutcome::Interrupted)),
+                ],
+            );
+            let notices: Vec<&str> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    RenderOp::Notice { doc } => Some(doc.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(notices.len(), 1, "{mode:?}: {notices:?}");
+            assert!(notices[0].contains("Codex stopped this turn"));
+            assert!(notices[0].contains("Three requests in a row were denied."));
+        }
     }
 
     #[test]

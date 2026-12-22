@@ -47,6 +47,8 @@ pub struct InitializeParams {
 #[serde(rename_all = "camelCase")]
 pub struct InitializeCapabilities {
     pub experimental_api: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opt_out_notification_methods: Vec<String>,
 }
 
 impl InitializeParams {
@@ -59,6 +61,9 @@ impl InitializeParams {
             },
             capabilities: InitializeCapabilities {
                 experimental_api: true,
+                // The turn's whole diff again after every edit; Inline shows
+                // each file change from its own item.
+                opt_out_notification_methods: vec!["turn/diff/updated".to_string()],
             },
         }
     }
@@ -323,7 +328,17 @@ pub fn normalize_usage_limits(value: &Value) -> Vec<inline_agent_bridge::DriverU
         None => value.get("rateLimits").into_iter().collect(),
     };
     let mut windows = Vec::new();
-    for bucket in buckets {
+    // The workspace's monthly cap on this person. Every bucket repeats it.
+    let spend = buckets
+        .iter()
+        .filter_map(|bucket| bucket.get("individualLimit"))
+        .find(|limit| {
+            limit
+                .get("limit")
+                .and_then(Value::as_str)
+                .is_some_and(|limit| limit != "unlimited")
+        });
+    for bucket in &buckets {
         let label = bucket
             .get("limitName")
             .and_then(Value::as_str)
@@ -351,6 +366,23 @@ pub fn normalize_usage_limits(value: &Value) -> Vec<inline_agent_bridge::DriverU
                     .filter(|value| *value > 0),
             });
         }
+    }
+    if let Some(spend) = spend
+        && let Some(left) = spend.get("remainingPercent").and_then(Value::as_i64)
+    {
+        windows.push(inline_agent_bridge::DriverUsageWindow {
+            label: if spend.get("unit").and_then(Value::as_str) == Some("usd") {
+                "Monthly spend".to_string()
+            } else {
+                "Monthly credit limit".to_string()
+            },
+            used_percent: (100 - left.clamp(0, 100)) as u8,
+            window_minutes: None,
+            resets_at: spend
+                .get("resetsAt")
+                .and_then(Value::as_i64)
+                .filter(|value| *value > 0),
+        });
     }
     windows
 }
@@ -1975,6 +2007,20 @@ mod tests {
                 .is_empty()
         );
         assert!(super::normalize_usage_limits(&serde_json::json!({"rateLimits":null})).is_empty());
+        // A workspace's monthly cap, once however many buckets repeat it.
+        let cap = serde_json::json!({"unit": "usd", "limit": "50.00", "used": "40.00",
+            "remainingPercent": 20, "resetsAt": 1_900_000_000});
+        let windows = super::normalize_usage_limits(&serde_json::json!({"rateLimitsByLimitId": {
+            "codex": {"individualLimit": cap}, "other": {"individualLimit": cap}}}));
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].label, "Monthly spend");
+        assert_eq!(windows[0].used_percent, 80);
+        assert_eq!(windows[0].resets_at, Some(1_900_000_000));
+        assert!(
+            super::normalize_usage_limits(&serde_json::json!({"rateLimits": {
+                "individualLimit": {"limit": "unlimited", "remainingPercent": 100}}}))
+            .is_empty()
+        );
         assert!(super::normalize_usage_limits(&serde_json::json!({"rateLimitsByLimitId":{}, "rateLimits":{"primary":{"usedPercent":0}}})).is_empty());
     }
 
@@ -2044,6 +2090,10 @@ mod tests {
         assert_eq!(value["clientInfo"]["name"], "inline_agent_bridge");
         assert_eq!(value["clientInfo"]["version"], "0.6.2");
         assert_eq!(value["capabilities"]["experimentalApi"], true);
+        assert_eq!(
+            value["capabilities"]["optOutNotificationMethods"],
+            serde_json::json!(["turn/diff/updated"])
+        );
     }
 
     #[test]

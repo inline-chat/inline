@@ -114,8 +114,8 @@ mod tests {
     #[test]
     fn adapter_pin_must_be_complete() {
         let descriptor = AcpLaunchDescriptor {
-            provider_id: ProviderId::new("claude").expect("provider id"),
-            program: "claude-agent-acp".into(),
+            provider_id: ProviderId::new("example").expect("provider id"),
+            program: "example-acp".into(),
             arguments: Vec::new(),
             provider_runtime: None,
             process_host: None,

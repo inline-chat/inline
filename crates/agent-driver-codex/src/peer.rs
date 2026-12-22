@@ -50,6 +50,9 @@ pub enum PeerError {
     IncomingAlreadyClaimed,
     #[error("Codex app-server request timed out: {0}")]
     Timeout(String),
+    /// The reply to this one request was over the frame limit.
+    #[error("Codex sent a reply too large to read ({0} bytes)")]
+    ReplyTooLarge(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +118,7 @@ fn may_abandon(method: &str) -> bool {
             | "project/list"
             | "model/list"
             | "config/read"
+            | "collaborationMode/list"
             | "permissionProfile/list"
             | "skills/list"
     )
@@ -206,7 +210,6 @@ where
             close_tx.clone(),
             close_rx.clone(),
             incoming_tx,
-            incoming_capacity.min(16).div_ceil(4).max(1),
         ));
         tokio::spawn(write_loop(
             writer,
@@ -487,7 +490,6 @@ async fn read_loop<R>(
     close_tx: watch::Sender<bool>,
     mut close_rx: watch::Receiver<bool>,
     incoming_tx: mpsc::Sender<IncomingMessage>,
-    critical_reserve: usize,
 ) where
     R: AsyncRead + Unpin + Send + 'static,
 {
@@ -508,6 +510,30 @@ async fn read_loop<R>(
                 let message = error.to_string();
                 close_peer(&closed, &pending, &close_tx, || {
                     PeerError::InvalidMessage(format!("read failed: {message}"))
+                });
+                break;
+            }
+        };
+        let frame = match frame {
+            Frame::Whole(frame) => frame,
+            // One chat's long history must not end every chat on this
+            // connection: only the request that asked for it fails.
+            Frame::TooLarge { start, bytes } => {
+                if let Some(waiting) = response_id(&start).and_then(|id| {
+                    pending
+                        .lock()
+                        .expect("Codex pending map poisoned")
+                        .remove(&id)
+                }) {
+                    log::warn!(
+                        target: "inline_agent_driver_codex::rpc",
+                        "phase=provider_frame_skipped reason=too_large bytes={bytes}"
+                    );
+                    let _ = waiting.send(Err(PeerError::ReplyTooLarge(bytes).into()));
+                    continue;
+                }
+                close_peer(&closed, &pending, &close_tx, || {
+                    PeerError::InvalidMessage(format!("a {bytes} byte frame is over the limit"))
                 });
                 break;
             }
@@ -584,39 +610,14 @@ async fn read_loop<R>(
             },
             trace_protocol_method(method)
         );
-        if matches!(
-            &incoming,
-            IncomingMessage::Notification { method, .. }
-                if notification_is_drop_safe(method)
-                    && incoming_tx.capacity() <= critical_reserve
-        ) {
-            log::warn!(
-                target: "inline_agent_driver_codex::rpc",
-                "phase=provider_frame_dropped kind=ignored_notification reason=critical_capacity_reserved"
-            );
-            continue;
-        }
-        if let Err(error) = incoming_tx.try_send(incoming) {
-            let message = match error {
-                mpsc::error::TrySendError::Full(IncomingMessage::Notification {
-                    method, ..
-                }) if notification_is_drop_safe(&method) => {
-                    log::warn!(
-                        target: "inline_agent_driver_codex::rpc",
-                        "phase=provider_frame_dropped kind=ignored_notification method={:?} reason=queue_full",
-                        trace_protocol_method(&method)
-                    );
-                    continue;
-                }
-                mpsc::error::TrySendError::Full(_) => {
-                    "incoming notification queue overflowed".to_string()
-                }
-                mpsc::error::TrySendError::Closed(_) => {
-                    "incoming notification consumer closed".to_string()
-                }
-            };
+        // A reader that falls behind slows Codex down; nothing is lost.
+        let delivered = tokio::select! {
+            _ = close_rx.wait_for(|closed| *closed) => break,
+            delivered = incoming_tx.send(incoming) => delivered,
+        };
+        if delivered.is_err() {
             close_peer(&closed, &pending, &close_tx, || {
-                PeerError::InvalidMessage(message.clone())
+                PeerError::InvalidMessage("incoming notification consumer closed".to_string())
             });
             break;
         }
@@ -638,16 +639,15 @@ fn close_peer(
     close_tx: &watch::Sender<bool>,
     make_error: impl Fn() -> PeerError,
 ) {
-    closed.store(true, Ordering::Release);
+    if !closed.swap(true, Ordering::AcqRel) {
+        log::warn!(
+            target: "inline_agent_driver_codex::rpc",
+            "phase=peer_closed reason={}",
+            peer_error_kind(&make_error())
+        );
+    }
     let _ = close_tx.send(true);
     close_pending(pending, make_error);
-}
-
-fn notification_is_drop_safe(method: &str) -> bool {
-    matches!(
-        method,
-        "account/rateLimits/updated" | "thread/tokenUsage/updated"
-    )
 }
 
 fn peer_error_kind(error: &PeerError) -> &'static str {
@@ -659,6 +659,7 @@ fn peer_error_kind(error: &PeerError) -> &'static str {
         PeerError::InvalidMessage(_) => "invalid_message",
         PeerError::IncomingAlreadyClaimed => "incoming_already_claimed",
         PeerError::Timeout(_) => "timeout",
+        PeerError::ReplyTooLarge(_) => "reply_too_large",
     }
 }
 
@@ -676,40 +677,75 @@ fn trace_protocol_method(method: &str) -> String {
         .collect()
 }
 
-pub(crate) async fn read_bounded_frame<R>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>>
+/// One line from the app-server.
+#[derive(Debug)]
+pub(crate) enum Frame {
+    Whole(Vec<u8>),
+    /// Over the limit: read to its end and dropped, but for its start.
+    TooLarge {
+        start: Vec<u8>,
+        bytes: usize,
+    },
+}
+
+/// Enough of an oversized frame to read the id it answers.
+const FRAME_START_BYTES: usize = 64;
+
+pub(crate) async fn read_bounded_frame<R>(reader: &mut R) -> std::io::Result<Option<Frame>>
 where
     R: AsyncBufRead + Unpin,
 {
     let mut frame = Vec::new();
+    let mut bytes = 0usize;
     loop {
         let buffer = reader.fill_buf().await?;
-        if buffer.is_empty() {
-            return if frame.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(frame))
-            };
+        let ended = buffer.is_empty();
+        let newline = buffer.iter().position(|byte| *byte == b'\n');
+        let consumed = newline.map_or(buffer.len(), |index| index + 1);
+        bytes = bytes.saturating_add(consumed);
+        if bytes > MAX_INCOMING_FRAME_BYTES {
+            frame.extend(
+                buffer
+                    .iter()
+                    .take(FRAME_START_BYTES.saturating_sub(frame.len())),
+            );
+            frame.truncate(FRAME_START_BYTES);
+            frame.shrink_to_fit();
+        } else {
+            frame.extend_from_slice(&buffer[..consumed]);
         }
-        let consumed = buffer
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(buffer.len(), |index| index + 1);
-        if frame.len().saturating_add(consumed) > MAX_INCOMING_FRAME_BYTES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Codex app-server frame exceeded the input limit",
-            ));
-        }
-        frame.extend_from_slice(&buffer[..consumed]);
         reader.consume(consumed);
+        if !ended && newline.is_none() {
+            continue;
+        }
+        if bytes > MAX_INCOMING_FRAME_BYTES {
+            return Ok(Some(Frame::TooLarge {
+                start: frame,
+                bytes,
+            }));
+        }
         if frame.last() == Some(&b'\n') {
             frame.pop();
             if frame.last() == Some(&b'\r') {
                 frame.pop();
             }
-            return Ok(Some(frame));
+        } else if frame.is_empty() {
+            return Ok(None);
         }
+        return Ok(Some(Frame::Whole(frame)));
     }
+}
+
+/// The request a frame answers, from its first bytes: Codex writes
+/// `{"id":7,"result":` with nothing before the id.
+fn response_id(start: &[u8]) -> Option<u64> {
+    let start = std::str::from_utf8(start)
+        .unwrap_or_else(|error| std::str::from_utf8(&start[..error.valid_up_to()]).unwrap_or(""));
+    let (id, rest) = start.strip_prefix(r#"{"id":"#)?.split_once(',')?;
+    if !rest.trim_start().starts_with(r#""result""#) {
+        return None;
+    }
+    id.trim().parse().ok()
 }
 
 fn route_response(pending: &Pending, value: &Value, wire_sequence: u64) -> bool {
@@ -920,10 +956,65 @@ mod tests {
         bytes.push(b'\n');
         let mut reader = BufReader::new(bytes.as_slice());
 
-        let error = read_bounded_frame(&mut reader)
+        let Some(Frame::TooLarge { start, bytes }) = read_bounded_frame(&mut reader)
             .await
-            .expect_err("oversized frame must fail closed");
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            .expect("the frame is read to its end")
+        else {
+            panic!("an oversized frame is never whole");
+        };
+        assert_eq!(bytes, MAX_INCOMING_FRAME_BYTES + 2);
+        assert_eq!(start.len(), FRAME_START_BYTES);
+        assert_eq!(response_id(&start), None);
+        assert!(read_bounded_frame(&mut reader).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn an_oversized_reply_names_the_request_it_answers() {
+        assert_eq!(response_id(br#"{"id":41,"result":{"thread":{"#), Some(41));
+        // Codex asking something, and anything else, is not a reply.
+        assert_eq!(response_id(br#"{"id":41,"method":"item/tool/call","#), None);
+        assert_eq!(
+            response_id(br#"{"method":"item/completed","params":{"#),
+            None
+        );
+        assert_eq!(response_id(br#"{"id":41"#), None);
+        // Cut inside a character.
+        assert_eq!(response_id(b"{\"id\":7,\"result\":\"\xe2\x82"), Some(7));
+    }
+
+    #[tokio::test]
+    async fn an_oversized_reply_fails_only_its_own_request() {
+        let (client, server) = tokio::io::duplex(1024 * 1024);
+        let (client_reader, client_writer) = tokio::io::split(client);
+        let peer = CodexPeer::new(client_reader, client_writer, 1);
+        let server_task = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server);
+            let mut lines = BufReader::new(reader).lines();
+            lines.next_line().await.unwrap().expect("resume request");
+            writer.write_all(br#"{"id":1,"result":""#).await.unwrap();
+            let chunk = vec![b'x'; 1024 * 1024];
+            for _ in 0..=MAX_INCOMING_FRAME_BYTES / chunk.len() {
+                writer.write_all(&chunk).await.unwrap();
+            }
+            writer.write_all(b"\"}\n").await.unwrap();
+            lines.next_line().await.unwrap().expect("next request");
+            writer
+                .write_all(b"{\"id\":2,\"result\":{\"ok\":true}}\n")
+                .await
+                .unwrap();
+            // Dropping either half would end the connection.
+            (lines, writer)
+        });
+        assert!(matches!(
+            peer.request("thread/resume", json!({})).await,
+            Err(PeerError::ReplyTooLarge(bytes)) if bytes > MAX_INCOMING_FRAME_BYTES
+        ));
+        assert_eq!(
+            peer.request("model/list", json!({})).await.unwrap(),
+            json!({"ok": true})
+        );
+        let _server = server_task.await.unwrap();
+        assert!(!peer.is_closed());
     }
 
     #[tokio::test]
@@ -1030,26 +1121,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn incoming_overflow_cancels_a_partial_writer_and_closes_the_stream() {
-        let (client, mut server) = tokio::io::duplex(8);
+    async fn a_full_queue_slows_reading_and_loses_nothing() {
+        let (client, server) = tokio::io::duplex(4096);
         let (client_reader, client_writer) = tokio::io::split(client);
         let peer = CodexPeer::new(client_reader, client_writer, 1);
         let mut incoming = peer.take_incoming().expect("incoming stream");
-        let request_peer = peer.clone();
-        let request = tokio::spawn(async move {
-            request_peer
-                .request_with_timeout(
-                    "thread/list",
-                    json!({ "payload": "large-enough-to-leave-the-framed-writer-blocked" }),
-                    Duration::from_secs(1),
-                )
+        let server_task = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server);
+            let mut lines = BufReader::new(reader).lines();
+            lines.next_line().await.unwrap().expect("request");
+            for turn in 0..50 {
+                writer
+                    .write_all(
+                        format!(
+                            "{{\"method\":\"turn/started\",\"params\":{{\"turn\":{{\"id\":\"turn-{turn}\"}}}}}}\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            writer
+                .write_all(b"{\"id\":1,\"result\":{\"ok\":true}}\n")
                 .await
+                .unwrap();
+            (lines, writer)
         });
-        let mut first_byte = [0u8; 1];
-        tokio::io::AsyncReadExt::read_exact(&mut server, &mut first_byte)
-            .await
-            .expect("partial request");
-        for turn_id in ["turn-1", "turn-2"] {
+        let request_peer = peer.clone();
+        let request =
+            tokio::spawn(async move { request_peer.request("model/list", json!({})).await });
+        // The reader is well behind before anything is taken.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for turn in 0..50 {
+            let Some(IncomingMessage::Notification { params, .. }) =
+                timeout(Duration::from_secs(1), incoming.recv())
+                    .await
+                    .expect("no notification is lost")
+            else {
+                panic!("the stream closed");
+            };
+            assert_eq!(params["turn"]["id"], json!(format!("turn-{turn}")));
+        }
+        assert_eq!(request.await.unwrap().unwrap(), json!({"ok": true}));
+        let _server = server_task.await.unwrap();
+        assert!(!peer.is_closed());
+    }
+
+    #[tokio::test]
+    async fn an_abort_ends_a_reader_waiting_on_a_full_queue() {
+        let (client, mut server) = tokio::io::duplex(4096);
+        let (client_reader, client_writer) = tokio::io::split(client);
+        let peer = CodexPeer::new(client_reader, client_writer, 1);
+        let mut incoming = peer.take_incoming().expect("incoming stream");
+        for turn_id in ["turn-1", "turn-2", "turn-3"] {
             server
                 .write_all(
                     format!(
@@ -1058,20 +1182,15 @@ mod tests {
                     .as_bytes(),
                 )
                 .await
-                .expect("critical notification");
+                .expect("notification");
         }
-
-        timeout(Duration::from_secs(1), request)
-            .await
-            .expect("request must be released")
-            .expect("request task")
-            .expect_err("overflow must fail the request");
-        assert!(peer.closed.load(Ordering::Acquire));
-        assert!(incoming.recv().await.is_some());
-        assert!(matches!(
-            timeout(Duration::from_secs(1), incoming.recv()).await,
-            Ok(None)
-        ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        peer.abort();
+        timeout(Duration::from_secs(1), async {
+            while incoming.recv().await.is_some() {}
+        })
+        .await
+        .expect("the stream ends");
     }
 
     #[tokio::test]
@@ -1308,133 +1427,6 @@ mod tests {
             .await
             .expect("response after notification burst");
         assert_eq!(response["ok"], true);
-        server_task.await.expect("server task");
-    }
-
-    #[tokio::test]
-    async fn ignored_notification_overflow_does_not_kill_an_outstanding_request() {
-        let (client, server) = tokio::io::duplex(4096);
-        let (client_reader, client_writer) = tokio::io::split(client);
-        let peer = CodexPeer::new(client_reader, client_writer, 1);
-        let _incoming = peer.take_incoming().expect("incoming stream");
-        let server_task = tokio::spawn(async move {
-            let (reader, mut writer) = tokio::io::split(server);
-            let mut lines = BufReader::new(reader).lines();
-            let _ = lines.next_line().await.expect("request read");
-            writer
-                .write_all(b"{\"method\":\"account/rateLimits/updated\",\"params\":{}}\n")
-                .await
-                .expect("first notification");
-            writer
-                .write_all(b"{\"method\":\"account/rateLimits/updated\",\"params\":{}}\n")
-                .await
-                .expect("overflow notification");
-            writer
-                .write_all(b"{\"id\":1,\"result\":{\"ok\":true}}\n")
-                .await
-                .expect("response");
-        });
-        let response = peer.request("test", json!({})).await.expect("response");
-        assert_eq!(response["ok"], true);
-        server_task.await.expect("server task");
-    }
-
-    #[tokio::test]
-    async fn critical_capacity_is_reserved_after_drop_safe_noise() {
-        let (client, server) = tokio::io::duplex(4096);
-        let (client_reader, client_writer) = tokio::io::split(client);
-        let peer = CodexPeer::new(client_reader, client_writer, 2);
-        let _incoming = peer.take_incoming().expect("incoming stream");
-        let server_task = tokio::spawn(async move {
-            let (reader, mut writer) = tokio::io::split(server);
-            let mut lines = BufReader::new(reader).lines();
-            let _ = lines.next_line().await.expect("request read");
-            for _ in 0..2 {
-                writer
-                    .write_all(b"{\"method\":\"account/rateLimits/updated\",\"params\":{}}\n")
-                    .await
-                    .expect("noise notification");
-            }
-            writer
-                .write_all(
-                    b"{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}}\n",
-                )
-                .await
-                .expect("critical notification");
-            writer
-                .write_all(b"{\"id\":1,\"result\":{\"ok\":true}}\n")
-                .await
-                .expect("response");
-        });
-        assert_eq!(
-            peer.request("test", json!({}))
-                .await
-                .expect("response after reserved critical delivery")["ok"],
-            true
-        );
-        server_task.await.expect("server task");
-    }
-
-    #[tokio::test]
-    async fn server_request_capacity_is_reserved_after_drop_safe_noise() {
-        let (client, server) = tokio::io::duplex(4096);
-        let (client_reader, client_writer) = tokio::io::split(client);
-        let peer = CodexPeer::new(client_reader, client_writer, 2);
-        let _incoming = peer.take_incoming().expect("incoming stream");
-        let server_task = tokio::spawn(async move {
-            let (reader, mut writer) = tokio::io::split(server);
-            let mut lines = BufReader::new(reader).lines();
-            let _ = lines.next_line().await.expect("request read");
-            for _ in 0..2 {
-                writer
-                    .write_all(b"{\"method\":\"account/rateLimits/updated\",\"params\":{}}\n")
-                    .await
-                    .expect("noise notification");
-            }
-            writer
-                .write_all(b"{\"id\":\"approval-1\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{}}\n")
-                .await
-                .expect("server request");
-            writer
-                .write_all(b"{\"id\":1,\"result\":{\"ok\":true}}\n")
-                .await
-                .expect("response");
-        });
-        assert_eq!(
-            peer.request("test", json!({}))
-                .await
-                .expect("response after reserved request delivery")["ok"],
-            true
-        );
-        server_task.await.expect("server task");
-    }
-
-    #[tokio::test]
-    async fn critical_notification_overflow_fails_closed() {
-        let (client, server) = tokio::io::duplex(4096);
-        let (client_reader, client_writer) = tokio::io::split(client);
-        let peer = CodexPeer::new(client_reader, client_writer, 1);
-        let _incoming = peer.take_incoming().expect("incoming stream");
-        let server_task = tokio::spawn(async move {
-            let (reader, mut writer) = tokio::io::split(server);
-            let mut lines = BufReader::new(reader).lines();
-            let _ = lines.next_line().await.expect("request read");
-            for turn_id in ["turn-1", "turn-2"] {
-                writer
-                    .write_all(
-                        format!(
-                            "{{\"method\":\"turn/started\",\"params\":{{\"turn\":{{\"id\":\"{turn_id}\"}}}}}}\n"
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .expect("critical notification");
-            }
-        });
-        assert!(matches!(
-            peer.request("test", json!({})).await,
-            Err(PeerError::InvalidMessage(message)) if message.contains("queue overflowed")
-        ));
         server_task.await.expect("server task");
     }
 }

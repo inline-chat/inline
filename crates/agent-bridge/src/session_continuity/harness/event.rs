@@ -991,6 +991,10 @@ pub struct Notice {
 /// one without a message clears it.
 pub const LIVE_STATUS_NOTICE: &str = "inline/live_status";
 
+/// A notice with this code says why the harness itself is ending the turn, so
+/// the chat doesn't read it as someone pressing Stop. Always shown.
+pub const TURN_STOPPED_NOTICE: &str = "inline/turn_stopped";
+
 /// Notice severity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

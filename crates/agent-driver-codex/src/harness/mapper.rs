@@ -15,7 +15,9 @@ use inline_agent_bridge::harness::{
     FileChangeKind, FileDiff, FormField, InputFact, InputId, Interaction, InteractionId,
     InteractionKind, InteractionResponse, Item, ItemBody, ItemDelta, ItemId, ItemKind, ItemStatus,
     ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, OpError, QuestionForm,
-    RunState, TokenUsage, TurnPhase, UsageUpdate, UserId, WaitingOn,
+    RunState, TURN_STOPPED_NOTICE, TokenUsage, TurnPhase, UnavailableMcpServer, UsageUpdate,
+    UserId, WaitingOn, elicitation_answer, elicitation_decisions, elicitation_form,
+    elicitation_is_message_only,
 };
 use inline_agent_bridge::{
     AgentMessagePhase, DriverSettingOption, PlanStep, PlanStepStatus, TurnId, TurnOutcome,
@@ -124,8 +126,10 @@ pub(crate) struct CodexMapper {
     items: HashMap<String, ItemMemo>,
     requests: HashMap<String, PendingRequest>,
     answered: HashSet<String>,
+    /// Every sub-agent thread this session started, finished ones too: their
+    /// late events still belong here.
     children: HashMap<String, ChildRef>,
-    /// A sub-agent thread's running turn, for its requests that name none.
+    /// The turn each running sub-agent thread works on.
     child_turns: HashMap<String, TurnId>,
     /// When the account's exhausted limit window resets, from the latest
     /// `account/rateLimits/updated`.
@@ -137,6 +141,9 @@ pub(crate) struct CodexMapper {
     /// The MCP startup count heads the progress.
     mcp_status_shown: bool,
 }
+
+/// How `mcp_startup` keeps a server that failed for want of a sign-in.
+const MCP_NEEDS_SIGN_IN: &str = "needs-sign-in";
 
 impl CodexMapper {
     /// A mapper whose interaction ids are the bare JSON-RPC request ids, as
@@ -192,11 +199,8 @@ impl CodexMapper {
     pub(crate) fn restore_inputs(&mut self, response: &Value) -> Vec<Event> {
         let mut events = Vec::new();
         // A still-unconfirmed input can predate the latest turns.
-        for turn in response
-            .pointer("/thread/turns")
-            .and_then(Value::as_array)
+        for turn in super::connection::response_turns(response)
             .into_iter()
-            .flatten()
             .rev()
         {
             let Some(id) = turn_id(turn.get("id")) else {
@@ -274,11 +278,36 @@ impl CodexMapper {
         ids
     }
 
-    /// Live sub-agent threads, for `live_work`.
-    pub(crate) fn children(&self) -> Vec<ChildRef> {
-        let mut children: Vec<_> = self.children.values().cloned().collect();
+    /// MCP servers that failed to start, by name.
+    pub(crate) fn unavailable_mcp_servers(&self) -> Vec<UnavailableMcpServer> {
+        let mut servers: Vec<_> = self
+            .mcp_startup
+            .iter()
+            .filter(|(_, status)| matches!(status.as_str(), "failed" | MCP_NEEDS_SIGN_IN))
+            .map(|(name, status)| UnavailableMcpServer {
+                name: name.clone(),
+                needs_sign_in: status == MCP_NEEDS_SIGN_IN,
+            })
+            .collect();
+        servers.sort_by(|left, right| left.name.cmp(&right.name));
+        servers
+    }
+
+    /// Sub-agent threads running a turn, for `live_work`.
+    pub(crate) fn running_children(&self) -> Vec<ChildRef> {
+        let mut children: Vec<_> = self
+            .children
+            .values()
+            .filter(|child| self.child_turns.contains_key(child.id.as_str()))
+            .cloned()
+            .collect();
         children.sort_by(|left, right| left.id.cmp(&right.id));
         children
+    }
+
+    /// The turn a sub-agent works on, when it is running.
+    pub(crate) fn child_turn(&self, child: &ChildRef) -> Option<&TurnId> {
+        self.child_turns.get(child.id.as_str())
     }
 
     /// Whether a message for `thread_id` belongs to this session, and under which child.
@@ -517,7 +546,16 @@ impl CodexMapper {
                 }
                 events.push(notice(NoticeLevel::Info, method, params));
             }
-            "thread/status/changed" if parent.is_none() => {
+            // A sub-agent whose thread stopped without its turn's completion
+            // reaching Inline (it was closed, or crashed) runs nothing.
+            "thread/status/changed" | "thread/closed" if parent.is_some() => {
+                let idle = method == "thread/closed"
+                    || params.pointer("/status/type").and_then(Value::as_str) != Some("active");
+                if idle && let Some(child) = parent {
+                    self.child_turns.remove(child.id.as_str());
+                }
+            }
+            "thread/status/changed" => {
                 match params.pointer("/status/type").and_then(Value::as_str) {
                     Some("idle") => events.push(Event::State {
                         state: RunState::Idle,
@@ -619,7 +657,10 @@ impl CodexMapper {
             // clears once each is ready or failed.
             "mcpServer/startupStatus/updated" if parent.is_none() => {
                 if let Some(name) = string(params.get("name")) {
-                    let status = string(params.get("status")).unwrap_or_default();
+                    let mut status = string(params.get("status")).unwrap_or_default();
+                    if params["failureReason"] == "reauthenticationRequired" {
+                        status = MCP_NEEDS_SIGN_IN.to_owned();
+                    }
                     self.mcp_startup.insert(name, status);
                 }
                 let total = self.mcp_startup.len();
@@ -653,6 +694,31 @@ impl CodexMapper {
                 let mut event = notice(NoticeLevel::Error, method, params);
                 if let Event::Notice(notice) = &mut event {
                     notice.message = string(params.pointer("/error/message"));
+                }
+                events.push(event);
+            }
+            // In Auto, Codex's reviewer ends a turn after repeated denials.
+            // Each denial shows on its own row; this is the only word on why
+            // the turn stopped, and Codex gives it no code of its own.
+            "guardianWarning"
+                if string(params.get("message"))
+                    .is_some_and(|message| message.contains("interrupting the turn")) =>
+            {
+                let mut event = notice(NoticeLevel::Warning, TURN_STOPPED_NOTICE, params);
+                if let Event::Notice(notice) = &mut event {
+                    notice.message = string(params.get("message"));
+                }
+                events.push(event);
+            }
+            // The reviewer is a model call: the wait has a name.
+            "item/autoApprovalReview/started" | "item/autoApprovalReview/completed"
+                if parent.is_none() =>
+            {
+                let mut event = notice(NoticeLevel::Info, LIVE_STATUS_NOTICE, params);
+                if let Event::Notice(notice) = &mut event {
+                    notice.message = method
+                        .ends_with("started")
+                        .then(|| "Reviewing the request".to_owned());
                 }
                 events.push(event);
             }
@@ -731,9 +797,8 @@ impl CodexMapper {
             _ => TurnOutcome::Failed,
         };
         // Out of usage: the work waits on the limit until it resets.
-        if parent.is_none()
-            && matches!(error_info, Some("usageLimitExceeded" | "rateLimitExceeded"))
-        {
+        // `rateLimitExceeded` is only a busy moment, and trying again works.
+        if parent.is_none() && error_info == Some("usageLimitExceeded") {
             events.push(Event::State {
                 state: RunState::Waiting {
                     on: WaitingOn::Limit {
@@ -1050,7 +1115,7 @@ impl CodexMapper {
                 None => return self.cancel_dialog(id, method, params),
             },
             "mcpServer/elicitation/request" => match params.get("mode").and_then(Value::as_str) {
-                Some("form") if is_message_only(params) => {
+                Some("form") if elicitation_is_message_only(params.get("requestedSchema")) => {
                     let decisions = decisions::message_only_decisions(params);
                     (
                         InteractionKind::Approval {
@@ -1061,7 +1126,9 @@ impl CodexMapper {
                         decisions,
                     )
                 }
-                Some("form") => match elicitation_form(params) {
+                Some("form") => match params.get("requestedSchema").and_then(|schema| {
+                    elicitation_form(params.get("message").and_then(Value::as_str), schema)
+                }) {
                     Some(form) => (
                         InteractionKind::Question { form },
                         Pending::ElicitationForm,
@@ -1070,7 +1137,7 @@ impl CodexMapper {
                     None => return self.cancel_dialog(id, method, params),
                 },
                 Some("url") => {
-                    let decisions = decisions::elicitation_decisions();
+                    let decisions = elicitation_decisions();
                     (
                         InteractionKind::Approval {
                             subject: ApprovalSubject::Other {
@@ -1219,25 +1286,7 @@ impl CodexMapper {
                 json!({"action": "cancel"})
             }
             (Pending::ElicitationForm, InteractionResponse::Answers { answers }) => {
-                let schema = request
-                    .params
-                    .pointer("/requestedSchema/properties")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                let mut content = Map::new();
-                for answer in answers {
-                    let kind = schema
-                        .get(answer.field.as_str())
-                        .and_then(|field| field.get("type"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("string");
-                    content.insert(
-                        answer.field.as_str().to_owned(),
-                        typed_answer(kind, &answer.values),
-                    );
-                }
-                json!({"action": "accept", "content": content})
+                elicitation_answer(request.params.get("requestedSchema"), answers)
             }
             (Pending::UserInput, InteractionResponse::Answers { answers }) => {
                 let mut map = Map::new();
@@ -1340,6 +1389,7 @@ impl CodexMapper {
     /// since Codex can no longer report its end.
     pub(crate) fn connection_lost(&mut self) -> Vec<Event> {
         self.lost = true;
+        self.child_turns.clear();
         let mut events = self.cancel_all();
         if let Some(turn) = self.active_turn.take() {
             self.last_finished_turn = Some(turn.clone());
@@ -1359,38 +1409,6 @@ fn connection_lost_turn(turn: TurnId, inputs_consumed: Vec<InputId>) -> Event {
             error: None,
             duration_ms: None,
         },
-    }
-}
-
-fn typed_answer(kind: &str, values: &[String]) -> Value {
-    let first = values.first().cloned().unwrap_or_default();
-    match kind {
-        "boolean" => Value::Bool(matches!(first.as_str(), "true" | "yes" | "on" | "1")),
-        // An integer goes out as one (`5`, never `5.0`): servers read the
-        // field into an integer type.
-        "integer" => {
-            let text = first.trim();
-            text.parse::<i64>()
-                .map(serde_json::Number::from)
-                .or_else(|_| text.parse::<u64>().map(serde_json::Number::from))
-                .ok()
-                .or_else(|| {
-                    // "5.0" is still the integer 5; "5.5" is not an integer.
-                    text.parse::<f64>()
-                        .ok()
-                        .filter(|value| value.fract() == 0.0 && value.abs() < 9.0e15)
-                        .map(|value| serde_json::Number::from(value as i64))
-                })
-                .map_or(Value::String(first), Value::Number)
-        }
-        "number" => first
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .and_then(serde_json::Number::from_f64)
-            .map_or(Value::String(first), Value::Number),
-        "array" => Value::Array(values.iter().cloned().map(Value::String).collect()),
-        _ => Value::String(first),
     }
 }
 
@@ -1561,18 +1579,6 @@ fn shell_words(text: &str) -> Vec<String> {
     words
 }
 
-/// A form that asks for nothing but a yes or no: no schema, or an object
-/// schema with no properties. Codex asks to run an MCP tool this way.
-fn is_message_only(params: &Value) -> bool {
-    match params.get("requestedSchema") {
-        None | Some(Value::Null) => true,
-        Some(schema) => schema
-            .get("properties")
-            .and_then(Value::as_object)
-            .is_some_and(Map::is_empty),
-    }
-}
-
 /// Arguments a tool approval shows, at most.
 const MAX_TOOL_PARAMS: usize = 12;
 /// Characters of one text argument a tool approval shows.
@@ -1733,105 +1739,6 @@ fn sanitized(text: &str, max: usize) -> String {
     clean
 }
 
-fn elicitation_form(params: &Value) -> Option<QuestionForm> {
-    let schema = params.get("requestedSchema")?;
-    let required: HashSet<&str> = schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|required| required.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let properties = schema.get("properties")?.as_object()?;
-    let mut fields = Vec::new();
-    for (name, property) in properties {
-        let options = enum_options(property);
-        let input = match property.get("type").and_then(Value::as_str) {
-            _ if !options.is_empty() => FieldInput::Select {
-                options,
-                multiple: property.get("type").and_then(Value::as_str) == Some("array"),
-                allow_other: false,
-            },
-            Some("boolean") => FieldInput::Toggle {
-                default: property.get("default").and_then(Value::as_bool),
-            },
-            Some("number" | "integer") => FieldInput::Number {
-                default: property.get("default").and_then(Value::as_number).cloned(),
-                min: property.get("minimum").and_then(Value::as_number).cloned(),
-                max: property.get("maximum").and_then(Value::as_number).cloned(),
-            },
-            _ => FieldInput::Text {
-                multiline: false,
-                default: string(property.get("default")),
-            },
-        };
-        fields.push(FormField {
-            id: FieldId::new(name.clone()).ok()?,
-            header: string(property.get("title")),
-            prompt: string(property.get("description"))
-                .or_else(|| string(property.get("title")))
-                .unwrap_or_else(|| name.clone()),
-            input,
-            required: required.contains(name.as_str()),
-        });
-    }
-    Some(QuestionForm {
-        title: string(params.get("message")),
-        fields,
-        asynchronous: false,
-        auto_resolution_ms: None,
-    })
-}
-
-fn enum_options(property: &Value) -> Vec<FieldOption> {
-    let from = |values: Option<&Value>, titles: Option<&Value>| -> Vec<FieldOption> {
-        let titles = titles.and_then(Value::as_array);
-        values
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, value)| {
-                        Some(FieldOption {
-                            label: string(Some(value))?,
-                            description: titles
-                                .and_then(|titles| titles.get(index))
-                                .and_then(|title| string(Some(title))),
-                            preview: None,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let direct = from(property.get("enum"), property.get("enumNames"));
-    if !direct.is_empty() {
-        return direct;
-    }
-    // Titled choices: `oneOf` for one, `items.anyOf` for several (MCP
-    // 2025-11-25 `TitledSingleSelectEnumSchema` / `TitledMultiSelectEnumSchema`).
-    let titled = |choices: &Vec<Value>| -> Vec<FieldOption> {
-        choices
-            .iter()
-            .filter_map(|option| {
-                Some(FieldOption {
-                    label: string(option.get("const"))?,
-                    description: string(option.get("title")),
-                    preview: None,
-                })
-            })
-            .collect()
-    };
-    for pointer in ["/oneOf", "/anyOf", "/items/anyOf", "/items/oneOf"] {
-        if let Some(choices) = property.pointer(pointer).and_then(Value::as_array) {
-            let options = titled(choices);
-            if !options.is_empty() {
-                return options;
-            }
-        }
-    }
-    from(property.pointer("/items/enum"), None)
-}
-
 /// Normalized body, status and message phase of one Codex `ThreadItem`.
 pub(crate) fn item_body(item: &Value) -> (ItemBody, ItemStatus, Option<AgentMessagePhase>) {
     let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1976,7 +1883,16 @@ pub(crate) fn item_body(item: &Value) -> (ItemBody, ItemStatus, Option<AgentMess
                 None => Value::Null,
             },
             output: string(item.get("revisedPrompt")),
-            error: None,
+            error: item
+                .get("failure")
+                .filter(|failure| !failure.is_null())
+                .map(
+                    |failure| match failure.get("type").and_then(Value::as_str) {
+                        Some("usageLimitExceeded") => "The image limit is used up.".to_owned(),
+                        _ => string(failure.get("message"))
+                            .unwrap_or_else(|| "Codex gave no reason.".to_owned()),
+                    },
+                ),
         },
         "exitedReviewMode" => ItemBody::Review {
             text: string(item.get("review")).unwrap_or_default(),
@@ -3144,18 +3060,131 @@ mod tests {
                 }
             }
         )));
-        // Any other failure is just a failure.
-        let mapped = mapper.notification(
-            "turn/completed",
-            &json!({"threadId": "thread-1", "turn": {"id": "turn-2", "status": "failed",
-                "error": {"message": "boom", "codexErrorInfo": "internalServerError"}}}),
+        // Any other failure is just a failure, a busy moment included.
+        for info in ["internalServerError", "rateLimitExceeded"] {
+            let mapped = mapper.notification(
+                "turn/completed",
+                &json!({"threadId": "thread-1", "turn": {"id": "turn-2", "status": "failed",
+                    "error": {"message": "boom", "codexErrorInfo": info}}}),
+            );
+            assert!(
+                !mapped
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::State { .. })),
+                "{info}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_sub_agent_with_a_running_turn_is_live_work() {
+        let mut mapper = CodexMapper::new("thread-1");
+        mapper.notification(
+            "thread/started",
+            &json!({"thread": {"id": "child-1", "parentThreadId": "thread-1"}}),
         );
-        assert!(
-            !mapped
-                .events
+        let turn = |method: &str, id: &str, status: &str| {
+            (
+                method.to_owned(),
+                json!({"threadId": "child-1", "turn": {"id": id, "status": status}}),
+            )
+        };
+        let running = |mapper: &CodexMapper| -> Vec<String> {
+            mapper
+                .running_children()
                 .iter()
-                .any(|event| matches!(event, Event::State { .. }))
+                .map(|child| child.id.as_str().to_owned())
+                .collect()
+        };
+        assert!(running(&mapper).is_empty());
+
+        let (method, params) = turn("turn/started", "t1", "inProgress");
+        mapper.notification(&method, &params);
+        assert_eq!(running(&mapper), ["child-1"]);
+        let (method, params) = turn("turn/completed", "t1", "completed");
+        mapper.notification(&method, &params);
+        assert!(running(&mapper).is_empty());
+
+        // Its thread going idle or away ends a turn whose end never came.
+        for (method, params) in [
+            (
+                "thread/status/changed",
+                json!({"threadId": "child-1", "status": {"type": "idle"}}),
+            ),
+            ("thread/closed", json!({"threadId": "child-1"})),
+        ] {
+            let (started, turn) = turn("turn/started", "t2", "inProgress");
+            mapper.notification(&started, &turn);
+            assert_eq!(running(&mapper), ["child-1"], "{method}");
+            mapper.notification(method, &params);
+            assert!(running(&mapper).is_empty(), "{method}");
+        }
+    }
+
+    #[test]
+    fn a_turn_the_reviewer_ends_says_why() {
+        let mut mapper = CodexMapper::new("thread-1");
+        let warning = |message: &str| json!({"threadId": "thread-1", "message": message});
+        let mapped = mapper.notification(
+            "guardianWarning",
+            &warning("Automatic approval review rejected 3 requests; interrupting the turn."),
         );
+        assert!(matches!(
+            mapped.events.as_slice(),
+            [Event::Notice(notice)] if notice.code == TURN_STOPPED_NOTICE
+                && notice.message.as_deref().is_some_and(|text| text.contains("rejected 3 requests"))
+        ));
+        // The rest are details each command's own row already tells.
+        let mapped = mapper.notification(
+            "guardianWarning",
+            &warning("Automatic approval review approved (risk: low): reads one file"),
+        );
+        assert!(matches!(
+            mapped.events.as_slice(),
+            [Event::Notice(notice)] if notice.code != TURN_STOPPED_NOTICE
+        ));
+    }
+
+    #[test]
+    fn a_running_review_names_the_wait_and_its_end_clears_it() {
+        let mut mapper = CodexMapper::new("thread-1");
+        let params = json!({"threadId": "thread-1", "turnId": "turn-1", "reviewId": "r1"});
+        for (method, text) in [
+            (
+                "item/autoApprovalReview/started",
+                Some("Reviewing the request"),
+            ),
+            ("item/autoApprovalReview/completed", None),
+        ] {
+            let mapped = mapper.notification(method, &params);
+            assert!(
+                matches!(
+                    mapped.events.as_slice(),
+                    [Event::Notice(notice)] if notice.code == LIVE_STATUS_NOTICE
+                        && notice.message.as_deref() == text
+                ),
+                "{method}: {:?}",
+                mapped.events
+            );
+        }
+    }
+
+    #[test]
+    fn an_image_that_was_not_made_carries_the_reason() {
+        let error = |failure: Value| {
+            let (body, _, _) = item_body(&json!({"type": "imageGeneration", "id": "ig1",
+                "status": "failed", "failure": failure}));
+            let ItemBody::Tool { error, .. } = body else {
+                panic!("unexpected {body:?}");
+            };
+            error
+        };
+        assert_eq!(
+            error(json!({"type": "usageLimitExceeded", "limitId": "images"})).as_deref(),
+            Some("The image limit is used up.")
+        );
+        assert_eq!(error(Value::Null), None);
     }
 
     #[test]
@@ -3325,60 +3354,6 @@ mod tests {
     }
 
     #[test]
-    fn integer_answers_are_json_integers() {
-        assert_eq!(typed_answer("integer", &["5".to_owned()]), json!(5));
-        assert_eq!(typed_answer("integer", &["-3".to_owned()]), json!(-3));
-        assert_eq!(
-            typed_answer("integer", &["18446744073709551615".to_owned()]),
-            json!(u64::MAX)
-        );
-        assert_eq!(typed_answer("integer", &[" 7.0 ".to_owned()]), json!(7));
-        // Not an integer: sent as typed, for the server to refuse.
-        assert_eq!(typed_answer("integer", &["5.5".to_owned()]), json!("5.5"));
-        assert_eq!(typed_answer("number", &["2.5".to_owned()]), json!(2.5));
-        assert_eq!(
-            serde_json::to_string(&typed_answer("integer", &["5".to_owned()])).unwrap(),
-            "5"
-        );
-
-        // Through an elicitation form.
-        let mut mapper = CodexMapper::new("thread-1");
-        mapper.server_request(
-            &json!(20),
-            "mcpServer/elicitation/request",
-            &json!({"threadId": "thread-1", "turnId": "turn-1", "serverName": "s", "mode": "form",
-                "message": "How many?",
-                "requestedSchema": {"type": "object", "properties": {
-                    "count": {"type": "integer"}, "ratio": {"type": "number"}}}}),
-        );
-        let plan = mapper
-            .answer(
-                &InteractionId::new("20").unwrap(),
-                &InteractionResponse::Answers {
-                    answers: vec![
-                        inline_agent_bridge::harness::FieldAnswer {
-                            field: FieldId::new("count").unwrap(),
-                            values: vec!["5".to_owned()],
-                        },
-                        inline_agent_bridge::harness::FieldAnswer {
-                            field: FieldId::new("ratio").unwrap(),
-                            values: vec!["0.5".to_owned()],
-                        },
-                    ],
-                },
-                UserId(1),
-            )
-            .expect("answer");
-        let AnswerPlan::Respond { result, .. } = plan else {
-            panic!("expected a response");
-        };
-        assert_eq!(
-            serde_json::to_string(&result["content"]).unwrap(),
-            r#"{"count":5,"ratio":0.5}"#
-        );
-    }
-
-    #[test]
     fn a_system_error_status_is_state_not_another_error_callout() {
         let mut mapper = CodexMapper::new("thread-1");
         let status = json!({"threadId": "thread-1", "status": {"type": "systemError"}});
@@ -3464,11 +3439,31 @@ mod tests {
         // The last one clears the status, once.
         assert_eq!(status("sentry", "ready"), Some(None));
         assert_eq!(status("sentry", "ready"), None);
+        assert_eq!(
+            mapper.unavailable_mcp_servers(),
+            [UnavailableMcpServer {
+                name: "fly".to_owned(),
+                needs_sign_in: false
+            }]
+        );
+        let mut status = |name: &str, status: &str| {
+            let mapped = mapper.notification(
+                "mcpServer/startupStatus/updated",
+                &json!({"threadId": "thread-1", "name": name, "status": status,
+                    "failureReason": (status == "failed").then_some("reauthenticationRequired")}),
+            );
+            mapped.events.into_iter().find_map(|event| match event {
+                Event::Notice(notice) => Some(notice.message),
+                _ => None,
+            })
+        };
         // Codex tries a failed server again: the count comes back.
         assert_eq!(
             status("fly", "starting"),
             Some(Some("Starting MCP servers (2 of 3)".to_owned()))
         );
+        assert_eq!(status("fly", "failed"), Some(None));
+        assert!(mapper.unavailable_mcp_servers()[0].needs_sign_in);
         // A sub-agent's own thread never heads the main progress.
         let mapped = mapper.notification(
             "mcpServer/startupStatus/updated",
@@ -3674,6 +3669,44 @@ mod recovery_history_tests {
         assert_eq!(
             command_text(Some(&json!("cargo test -p inline-cli"))).as_deref(),
             Some("cargo test -p inline-cli")
+        );
+    }
+
+    #[test]
+    fn form_answers_keep_the_types_the_server_asked_for() {
+        let mut mapper = CodexMapper::new("thread-1");
+        mapper.server_request(
+            &json!(20),
+            "mcpServer/elicitation/request",
+            &json!({"threadId": "thread-1", "turnId": "turn-1", "serverName": "s", "mode": "form",
+                "message": "How many?",
+                "requestedSchema": {"type": "object", "properties": {
+                    "count": {"type": "integer"}, "ratio": {"type": "number"}}}}),
+        );
+        let plan = mapper
+            .answer(
+                &InteractionId::new("20").unwrap(),
+                &InteractionResponse::Answers {
+                    answers: vec![
+                        inline_agent_bridge::harness::FieldAnswer {
+                            field: FieldId::new("count").unwrap(),
+                            values: vec!["5".to_owned()],
+                        },
+                        inline_agent_bridge::harness::FieldAnswer {
+                            field: FieldId::new("ratio").unwrap(),
+                            values: vec!["0.5".to_owned()],
+                        },
+                    ],
+                },
+                UserId(1),
+            )
+            .expect("answer");
+        let AnswerPlan::Respond { result, .. } = plan else {
+            panic!("expected a response");
+        };
+        assert_eq!(
+            serde_json::to_string(&result["content"]).unwrap(),
+            r#"{"count":5,"ratio":0.5}"#
         );
     }
 }

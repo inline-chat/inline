@@ -482,10 +482,12 @@ async fn cancel_job(
     if !script.has((2, 4, 0)) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if let Some(response) = strict_query(&query, &[]) {
+    if let Some(response) = strict_query(&query, &[("quiet", BOOLEAN)]) {
         return response;
     }
-    script.requests.push(("job-cancel".into(), json!(id)));
+    script
+        .requests
+        .push(("job-cancel".into(), json!({"id": id, "query": query})));
     for job in &mut script.jobs {
         if job["id"] == id && job["status"] == "running" {
             job["status"] = json!("cancelled");
@@ -1651,9 +1653,11 @@ async fn stop_ends_background_work_on_every_release() {
                 // Listed again after the interrupt, for what its last step
                 // started; nothing is cancelled twice.
                 assert_eq!(listed.len(), 2);
+                // Quietly: a cancel's own notice would wake the agent.
                 assert_eq!(
                     cancelled,
-                    vec![json!("sh_1"), json!("ses_child"), json!("sh_2")]
+                    ["sh_1", "ses_child", "sh_2"]
+                        .map(|id| json!({"id": id, "query": {"quiet": "true"}}))
                 );
                 assert!(deleted.is_empty());
             }
@@ -1670,7 +1674,7 @@ async fn stop_ends_background_work_on_every_release() {
             json!(["ses_child"]),
             "{version}"
         );
-        // The shell's child ends now: a cancelled job sends no notice.
+        // The shell's child ends now: a quiet cancel sends no notice.
         until(&mut events, |event| {
             matches!(event, Event::Child { update } if update.child.id.as_str() == "sh_1" && update.status == ChildStatus::Stopped)
         })

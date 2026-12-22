@@ -99,6 +99,14 @@ pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Req
     Request { method, params }
 }
 
+/// A resume that reports only the thread's latest turns.
+pub(crate) fn with_latest_turns_only(mut resume: Request) -> Request {
+    resume.params["excludeTurns"] = json!(true);
+    resume.params["initialTurnsPage"] =
+        json!({"limit": 20, "sortDirection": "desc", "itemsView": "full"});
+    resume
+}
+
 /// The requests that deliver an input: Inline's hidden note for a queued
 /// input (the queue takes no `additionalContext`), then the input itself.
 pub(crate) fn input_request(thread: &str, input: &Input) -> (Option<Request>, Request) {
@@ -273,6 +281,8 @@ pub(crate) struct TurnFacts<'a> {
     pub active: Option<&'a TurnId>,
     /// The latest completed, failed or interrupted turn.
     pub last_finished: Option<&'a TurnId>,
+    /// The turn running in the sub-agent an operation names.
+    pub child: Option<&'a TurnId>,
 }
 
 /// Why Codex offers no file undo.
@@ -425,16 +435,26 @@ pub(crate) fn op_request(
             },
         },
         // Background terminals stop by process ID through the parent thread.
-        // Sub-agents are threads of their own with no qualified stop yet.
+        // A sub-agent is a thread of its own and can outlive the turn that
+        // started it, so its own turn is interrupted.
         Op::StopChild { child } => match child.kind {
             ChildKind::BackgroundTask => Request {
                 method: "thread/backgroundTerminals/terminate",
                 params: json!({"threadId": thread, "processId": child.id.as_str()}),
             },
-            ChildKind::Subagent | ChildKind::Unknown => {
+            ChildKind::Subagent => {
+                let turn = turns
+                    .child
+                    .ok_or_else(|| OpError::Rejected("the sub-agent is not running".to_owned()))?;
+                Request {
+                    method: "turn/interrupt",
+                    params: json!({"threadId": child.id.as_str(), "turnId": turn.as_str()}),
+                }
+            }
+            ChildKind::Unknown => {
                 return Err(OpError::Unavailable(
                     inline_agent_bridge::harness::Availability::unavailable(
-                        "Codex sub-agents stop with their parent's turn",
+                        "Codex has no way to stop this background work",
                     ),
                 ));
             }
@@ -638,6 +658,7 @@ mod tests {
             TurnFacts {
                 active: Some(&turn),
                 last_finished: None,
+                child: None,
             },
             None,
             None,
@@ -653,7 +674,8 @@ mod tests {
                 "t1",
                 TurnFacts {
                     active: None,
-                    last_finished: None
+                    last_finished: None,
+                    child: None,
                 },
                 None,
                 None,
@@ -668,7 +690,8 @@ mod tests {
                 "t1",
                 TurnFacts {
                     active: None,
-                    last_finished: None
+                    last_finished: None,
+                    child: None,
                 },
                 None,
                 None,
@@ -685,7 +708,8 @@ mod tests {
                 "t1",
                 TurnFacts {
                     active: None,
-                    last_finished: None
+                    last_finished: None,
+                    child: None,
                 },
                 None,
                 None,
@@ -698,6 +722,7 @@ mod tests {
             TurnFacts {
                 active: None,
                 last_finished: None,
+                child: None,
             },
             None,
             None,
@@ -752,6 +777,7 @@ mod tests {
             TurnFacts {
                 active: None,
                 last_finished: Some(&finished),
+                child: None,
             },
             None,
             None,
@@ -769,6 +795,7 @@ mod tests {
                 TurnFacts {
                     active: Some(&finished),
                     last_finished: Some(&finished),
+                    child: None,
                 },
                 None,
                 None,
@@ -811,8 +838,42 @@ mod tests {
                 None,
                 &child(ChildKind::Subagent)
             ),
-            Err(OpError::Unavailable(_))
+            Err(OpError::Rejected(_))
         ));
+        // A running sub-agent stops on its own thread, by its own turn.
+        let working = TurnId::new("child-turn").expect("turn");
+        let request = op_request(
+            "t1",
+            TurnFacts {
+                child: Some(&working),
+                ..TurnFacts::default()
+            },
+            None,
+            None,
+            &child(ChildKind::Subagent),
+        )
+        .expect("sub-agent");
+        assert_eq!(request.method, "turn/interrupt");
+        assert_eq!(
+            request.params,
+            json!({"threadId": "c1", "turnId": "child-turn"})
+        );
+    }
+
+    #[test]
+    fn a_thread_too_long_to_load_whole_resumes_with_its_latest_turns() {
+        let resume = with_latest_turns_only(Request {
+            method: "thread/resume",
+            params: json!({"threadId": "t1"}),
+        });
+        assert_eq!(
+            resume.params,
+            json!({
+                "threadId": "t1",
+                "excludeTurns": true,
+                "initialTurnsPage": {"limit": 20, "sortDirection": "desc", "itemsView": "full"},
+            })
+        );
     }
 
     /// Every parameter the driver sends must exist in the installed Codex's
@@ -920,10 +981,12 @@ mod tests {
         let running = TurnFacts {
             active: Some(&turn),
             last_finished: Some(&turn),
+            child: None,
         };
         let idle = TurnFacts {
             active: None,
             last_finished: Some(&turn),
+            child: None,
         };
         let ops = [
             (

@@ -7,21 +7,33 @@ use std::time::Duration;
 use base64::Engine;
 use inline_agent_bridge::harness::{
     Acceptance, Availability, AvailabilityMatrix, ClosedBy, Delivery, DeliveryKind, Event,
-    EventHub, EventStream, HarnessFuture, Input, InputDisposition, InputFact, InputReceipt,
-    InteractionId, InteractionResponse, LiveWork, Op, OpError, OpKind, OpOutcome, ReleaseOutcome,
-    Released, RunState, RunStateTracker, SendError, Session, SessionKey, SettingsScope,
+    EventHub, EventStream, HarnessFuture, Input, InputDisposition, InputFact, InputId,
+    InputReceipt, InteractionId, InteractionResponse, LiveWork, Op, OpError, OpKind, OpOutcome,
+    ReleaseOutcome, Released, RunState, RunStateTracker, SendError, Session, SessionKey,
+    SettingsScope, TurnPhase,
 };
-use inline_agent_bridge::{DriverError, InputAttachmentKind, TurnOutcome};
+use inline_agent_bridge::{DriverError, InputAttachmentKind, TurnId, TurnOutcome};
 use inline_agent_driver_acp::{InlineToolsGrant, InlineToolsServer};
 use serde_json::{Value, json};
 
-use crate::mapper::{DIALOG_FIELD, Mapper, Sent};
+use crate::mapper::{DIALOG_FIELD, Mapper, Sent, failure};
 use crate::rpc::{PiProcess, RpcError, command};
 
 /// How long Pi gets to answer an ordinary command.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-/// `abort` answers once the session is idle.
-const ABORT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `send` waits for Pi to answer a message. An extension command
+/// answers only once its handler finished, and any message only once the
+/// extensions' input hooks did; both can ask something first. Past this the
+/// answer settles it later.
+const PROMPT_WAIT: Duration = Duration::from_secs(2);
+/// How long Stop waits for Pi's run to end. `abort` answers once the session
+/// is idle, which a tool that ignores it never lets happen.
+#[cfg(not(test))]
+const ABORT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const ABORT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time a Pi that ignored Stop gets to finish after stdin closes.
+const STUCK_GRACE: Duration = Duration::from_secs(1);
 /// Compaction calls the model.
 const COMPACT_TIMEOUT: Duration = Duration::from_secs(600);
 /// Time Pi gets to finish after stdin closes.
@@ -90,13 +102,20 @@ pub(crate) struct SessionInner {
     scratch: Option<PathBuf>,
     /// What is live, as of the mapper's last change: read without waiting
     /// (`live_work`, tool calls) while the pump maps a record.
-    live: Mutex<LiveWork>,
+    live: Mutex<Live>,
+}
+
+#[derive(Default)]
+struct Live {
+    work: LiveWork,
+    /// See `Mapper::reads_no_messages`.
+    reads_no_messages: bool,
 }
 
 /// The mapper, locked; publishes the live-work snapshot when released.
 pub(crate) struct MapperGuard<'a> {
     guard: tokio::sync::MutexGuard<'a, Mapper>,
-    live: &'a Mutex<LiveWork>,
+    live: &'a Mutex<Live>,
 }
 
 impl std::ops::Deref for MapperGuard<'_> {
@@ -117,11 +136,14 @@ impl Drop for MapperGuard<'_> {
         *self
             .live
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = LiveWork {
-            turn: self.guard.active_turn(),
-            interactions: self.guard.open_dialogs(),
-            queued: self.guard.queued_inputs(),
-            ..LiveWork::default()
+            .unwrap_or_else(|poison| poison.into_inner()) = Live {
+            work: LiveWork {
+                turn: self.guard.active_turn(),
+                interactions: self.guard.open_dialogs(),
+                queued: self.guard.queued_inputs(),
+                ..LiveWork::default()
+            },
+            reads_no_messages: self.guard.reads_no_messages(),
         };
     }
 }
@@ -147,7 +169,7 @@ impl SessionInner {
             released: Mutex::new(false),
             tools,
             scratch,
-            live: Mutex::new(LiveWork::default()),
+            live: Mutex::default(),
         }
     }
 
@@ -163,8 +185,19 @@ impl SessionInner {
         self.live
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+            .work
             .turn
             .clone()
+    }
+
+    /// Whether Stop was pressed and the turn has not ended yet.
+    fn stopping(&self) -> bool {
+        *self
+            .tracker
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .state()
+            == RunState::Stopping
     }
 
     pub fn emit(&self, event: Event) {
@@ -186,21 +219,164 @@ impl SessionInner {
         }
     }
 
+    fn emit_cancelled(&self, inputs: Vec<InputId>) {
+        for id in inputs {
+            self.emit(Event::Input {
+                id,
+                fact: InputFact::Cancelled,
+            });
+        }
+    }
+
     fn released(&self) -> bool {
         *self.released.lock().expect("released poisoned")
     }
 
-    /// The process ended: end the turn and report the session let go.
+    /// The process ended by itself: end the turn and report the session lost.
     pub async fn ended(&self, summary: String) {
-        let events = self
-            .mapper()
-            .await
-            .complete_turn(TurnOutcome::ConnectionLost, Some(summary));
+        // Pi keeps unread messages in memory only.
+        let unread = self.mapper().await.take_unread();
+        self.emit_cancelled(unread);
+        self.close_turn(TurnOutcome::ConnectionLost, Some(summary))
+            .await;
+        self.finish();
+        self.emit(Event::State {
+            state: RunState::Offline,
+        });
+    }
+
+    /// Ends the turn of a process that is gone. A turn nothing showed yet is
+    /// dropped: its `send` reports the failure.
+    async fn close_turn(&self, outcome: TurnOutcome, error: Option<String>) {
+        let mut mapper = self.mapper().await;
+        if mapper.prompt_unseen() {
+            mapper.withdraw_turn();
+            return;
+        }
+        let events = mapper.complete_turn(outcome, error);
+        drop(mapper);
         self.emit_all(events);
+    }
+
+    /// Closes Pi and reports its turn stopped. The session file stays, so the
+    /// next message can resume it.
+    async fn shut_down(&self, grace: Duration) {
+        // Mark released first so the pump does not report a lost connection.
+        *self.released.lock().expect("released poisoned") = true;
+        self.process.close(grace).await;
+        self.close_turn(TurnOutcome::Interrupted, None).await;
         self.finish();
         self.emit(Event::State {
             state: RunState::Released,
         });
+    }
+
+    /// Settles a prompt from Pi's answer: where the input went, or why Pi
+    /// did not take it.
+    async fn prompt_answered(
+        &self,
+        input: &InputId,
+        turn: &TurnId,
+        answer: Result<Value, RpcError>,
+    ) -> Result<(InputDisposition, Value), SendError> {
+        let mut mapper = self.mapper().await;
+        let start = mapper.answer_prompt();
+        let started = InputDisposition::Started { turn: turn.clone() };
+        let data = match answer {
+            Ok(data) => data,
+            Err(error) if start.is_some() => {
+                mapper.forget(input);
+                if !mapper.running() {
+                    mapper.withdraw_turn();
+                } else if let Some(start) = start {
+                    self.emit(without_inputs(start));
+                }
+                return Err(send_error(error));
+            }
+            Err(error) => {
+                // The turn shows already, so it carries the reason. A process
+                // that ended closes it in `ended`.
+                if let RpcError::Rejected(reason) = error
+                    && mapper.active_turn().as_ref() == Some(turn)
+                {
+                    mapper.forget(input);
+                    let events = mapper.complete_turn(failure(Some(&reason)), Some(reason));
+                    drop(mapper);
+                    self.emit_all(events);
+                }
+                return Ok((started, Value::Null));
+            }
+        };
+        let disposition = match data.get("disposition").and_then(Value::as_str) {
+            Some("handled") => {
+                // An extension command ran. Its turn ends here unless it
+                // started a run, which ends it by settling.
+                self.emit_all(start.into_iter().chain(mapper.consume(input)).collect());
+                if mapper.active_turn().as_ref() == Some(turn) && !mapper.running() {
+                    let events = mapper.complete_turn(TurnOutcome::Completed, None);
+                    drop(mapper);
+                    self.emit_all(events);
+                }
+                started
+            }
+            Some("queued") => {
+                // The prompt met a run Pi started itself.
+                mapper.requeue(input);
+                let entries = mapper.queued_inputs();
+                let entry = mapper.queue_entry(input);
+                let disposition = if let Some(start) = start {
+                    self.emit(without_inputs(start));
+                    InputDisposition::Queued { entry }
+                } else {
+                    started
+                };
+                self.emit(Event::Queue { entries });
+                disposition
+            }
+            _ => {
+                mapper.prompt_started(turn);
+                self.emit_all(start.into_iter().collect());
+                started
+            }
+        };
+        Ok((disposition, data))
+    }
+
+    /// Settles a steer or follow-up from Pi's answer.
+    async fn mid_turn_answered(
+        &self,
+        input: &InputId,
+        turn: &TurnId,
+        disposition: InputDisposition,
+        answer: Result<Value, RpcError>,
+    ) -> Result<(InputDisposition, Value), SendError> {
+        let mut mapper = self.mapper().await;
+        let data = match answer {
+            Ok(data) => data,
+            Err(error) => {
+                // One that Pi's exit left unanswered is unread: `ended` says so.
+                if matches!(error, RpcError::Rejected(_)) {
+                    mapper.forget(input);
+                }
+                return Err(send_error(error));
+            }
+        };
+        if data.get("disposition").and_then(Value::as_str) == Some("handled") {
+            // An extension's input hook dealt with it.
+            mapper.forget(input);
+            drop(mapper);
+            self.emit(Event::Input {
+                id: input.clone(),
+                fact: InputFact::Consumed { turn: turn.clone() },
+            });
+            return Ok((InputDisposition::Steered { turn: turn.clone() }, data));
+        }
+        if matches!(disposition, InputDisposition::Queued { .. }) {
+            let entries = mapper.queued_inputs();
+            drop(mapper);
+            self.emit(Event::Queue { entries });
+        }
+        Ok((disposition, data))
     }
 
     fn finish(&self) {
@@ -211,6 +387,24 @@ impl SessionInner {
         if let Some(scratch) = &self.scratch {
             let _ = std::fs::remove_dir_all(scratch);
         }
+    }
+}
+
+fn send_error(error: RpcError) -> SendError {
+    match error {
+        RpcError::Rejected(reason) => SendError::Rejected(reason),
+        other => SendError::Driver(DriverError::Unavailable(other.to_string())),
+    }
+}
+
+/// A run that is not the prompt's: the input waits behind it.
+fn without_inputs(start: Event) -> Event {
+    match start {
+        Event::Turn { turn, .. } => Event::Turn {
+            turn,
+            phase: TurnPhase::Started { inputs: Vec::new() },
+        },
+        other => other,
     }
 }
 
@@ -243,7 +437,20 @@ impl Session for PiSession {
     }
 
     fn availability(&self) -> AvailabilityMatrix {
-        pi_availability()
+        let matrix = pi_availability();
+        let live = self
+            .inner
+            .live
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !live.reads_no_messages {
+            return matrix;
+        }
+        let busy = Availability::unavailable("Pi reads new messages once this is done");
+        matrix
+            .with_delivery(DeliveryKind::SteerNow, busy.clone())
+            .with_delivery(DeliveryKind::SteerNext, busy.clone())
+            .with_delivery(DeliveryKind::Queue, busy)
     }
 
     fn events(&self) -> EventStream {
@@ -262,8 +469,6 @@ impl Session for PiSession {
             }
             let wire = wire_text(&input);
             let images = images(&input).await;
-            // Hold the mapper while Pi answers, so the run's first events are
-            // read only after its turn exists.
             let mut mapper = self.inner.mapper().await;
             let active = mapper.active_turn();
             let (kind, sent) = match (&input.delivery, &active) {
@@ -289,78 +494,26 @@ impl Session for PiSession {
             if !images.is_empty() {
                 fields["images"] = Value::Array(images);
             }
-            let data = self
-                .inner
-                .process
-                .request(command(kind, fields), COMMAND_TIMEOUT)
-                .await
-                .map_err(|error| match error {
-                    RpcError::Rejected(reason) => SendError::Rejected(reason),
-                    RpcError::Timeout(_) => SendError::Unknown(error.to_string()),
-                    other => SendError::Driver(DriverError::Unavailable(other.to_string())),
-                })?;
-            let disposition = data
-                .get("disposition")
-                .and_then(Value::as_str)
-                .unwrap_or("started")
-                .to_string();
-            let author = input.content.text.clone();
-            let (receipt, events) = match (sent, disposition.as_str()) {
-                (Sent::Prompt, "started") => {
-                    mapper.sent(input.id.clone(), wire, author, Sent::Prompt);
-                    let (turn, started) = mapper.start_turn(vec![input.id.clone()]);
-                    (InputDisposition::Started { turn }, vec![started])
-                }
-                (Sent::Prompt, "handled") => {
-                    // An extension command ran without a model call.
-                    let (turn, started) = mapper.start_turn(vec![input.id.clone()]);
-                    let mut events = vec![
-                        started,
-                        Event::Input {
-                            id: input.id.clone(),
-                            fact: InputFact::Consumed { turn: turn.clone() },
-                        },
-                    ];
-                    events.extend(mapper.complete_turn(TurnOutcome::Completed, None));
-                    (InputDisposition::Started { turn }, events)
-                }
-                (Sent::Steer, "queued") => {
-                    mapper.sent(input.id.clone(), wire, author, Sent::Steer);
-                    let turn = active.clone().expect("steer has a turn");
-                    (InputDisposition::Steered { turn }, Vec::new())
-                }
-                (_, "handled") => {
-                    let turn = active.clone().expect("running turn");
-                    (
-                        InputDisposition::Steered { turn: turn.clone() },
-                        vec![Event::Input {
-                            id: input.id.clone(),
-                            fact: InputFact::Consumed { turn },
-                        }],
-                    )
-                }
-                // A follow-up, or a prompt that met a run Pi started itself.
-                _ => {
-                    mapper.sent(input.id.clone(), wire, author, Sent::FollowUp);
-                    let entries = mapper.queued_inputs();
-                    let entry = entries
-                        .iter()
-                        .find(|entry| entry.input.as_ref() == Some(&input.id))
-                        .map(|entry| entry.entry.clone());
-                    (
-                        InputDisposition::Queued { entry },
-                        vec![Event::Queue { entries }],
-                    )
+            // Recorded before it is sent, so its echo finds it.
+            mapper.sent(input.id.clone(), wire, input.content.text.clone(), sent);
+            let Some(turn) = active else {
+                // Pi may be starting a run of its own: the prompt waits
+                // behind it rather than being refused.
+                fields["streamingBehavior"] = "followUp".into();
+                let turn = mapper.open_prompt(input.id.clone(), input.content.native_command);
+                drop(mapper);
+                return self.prompt(input.id, turn, command(kind, fields)).await;
+            };
+            let disposition = if sent == Sent::Steer {
+                InputDisposition::Steered { turn: turn.clone() }
+            } else {
+                InputDisposition::Queued {
+                    entry: mapper.queue_entry(&input.id),
                 }
             };
             drop(mapper);
-            self.inner.emit_all(events);
-            Ok(InputReceipt {
-                input: input.id,
-                disposition: receipt,
-                native: data,
-                acceptance: Acceptance::Accepted,
-            })
+            self.send_mid_turn(input.id, turn, disposition, command(kind, fields))
+                .await
         })
     }
 
@@ -379,9 +532,9 @@ impl Session for PiSession {
                     if cancel_queued {
                         self.clear_queue().await?;
                     }
-                    if self.inner.mapper().await.active_turn().is_none() {
+                    let Some(turn) = self.inner.mapper().await.active_turn() else {
                         return Ok(OpOutcome::accepted());
-                    }
+                    };
                     let stopping = self
                         .inner
                         .tracker
@@ -390,7 +543,7 @@ impl Session for PiSession {
                         .stopping()
                         .clone();
                     self.inner.hub.emit(Event::State { state: stopping });
-                    self.request("abort", json!({}), ABORT_TIMEOUT).await?;
+                    self.stop(&turn).await?;
                     Ok(OpOutcome::accepted())
                 }
                 Op::Queue { action } => match action {
@@ -446,7 +599,7 @@ impl Session for PiSession {
                         if mapper.active_turn().is_some() {
                             return Err(OpError::Rejected("a turn is already running".into()));
                         }
-                        mapper.start_turn(Vec::new())
+                        mapper.start_compaction()
                     };
                     self.inner.emit(started);
                     let inner = self.inner.clone();
@@ -457,6 +610,8 @@ impl Session for PiSession {
                             .await;
                         let (outcome, error) = match result {
                             Ok(_) => (TurnOutcome::Completed, None),
+                            // Pi reports a stopped compaction as an error.
+                            Err(_) if inner.stopping() => (TurnOutcome::Interrupted, None),
                             Err(error) => (TurnOutcome::Failed, Some(error.to_string())),
                         };
                         let events = inner.mapper().await.complete_turn(outcome, error);
@@ -489,6 +644,7 @@ impl Session for PiSession {
             .live
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+            .work
             .clone()
     }
 
@@ -510,19 +666,7 @@ impl Session for PiSession {
                     .request(command("abort", json!({})), ABORT_TIMEOUT)
                     .await;
             }
-            // Mark released first so the pump does not report a lost connection.
-            *self.inner.released.lock().expect("released poisoned") = true;
-            self.inner.process.close(CLOSE_GRACE).await;
-            let events = self
-                .inner
-                .mapper()
-                .await
-                .complete_turn(TurnOutcome::Interrupted, None);
-            self.inner.emit_all(events);
-            self.inner.finish();
-            self.inner.emit(Event::State {
-                state: RunState::Released,
-            });
+            self.inner.shut_down(CLOSE_GRACE).await;
             Ok(Released {
                 key: self.inner.key.clone(),
                 outcome: ReleaseOutcome::NativeReleased,
@@ -535,6 +679,122 @@ impl Session for PiSession {
 }
 
 impl PiSession {
+    /// Sends a prompt whose turn is open. The answer settles it even after
+    /// this returns, so a command can run, or wait on a question, for as long
+    /// as it needs.
+    async fn prompt(
+        &self,
+        input: InputId,
+        turn: TurnId,
+        prompt: Value,
+    ) -> Result<InputReceipt, SendError> {
+        let (settled, mut settles) = tokio::sync::oneshot::channel();
+        let inner = self.inner.clone();
+        let (id, opened) = (input.clone(), turn.clone());
+        tokio::spawn(async move {
+            let answer = inner.process.request(prompt, Duration::MAX).await;
+            let _ = settled.send(inner.prompt_answered(&id, &opened, answer).await);
+        });
+        let mut answer = tokio::time::timeout(PROMPT_WAIT, &mut settles).await.ok();
+        if answer.is_none() {
+            let mut mapper = self.inner.mapper().await;
+            if mapper.prompt_open() {
+                if let Some(start) = mapper.show_prompt() {
+                    self.inner.emit(start);
+                }
+            } else {
+                // Answered just now.
+                drop(mapper);
+                answer = Some(settles.await);
+            }
+        }
+        let (disposition, native) = match answer {
+            Some(Ok(settled)) => settled?,
+            _ => (InputDisposition::Started { turn }, Value::Null),
+        };
+        Ok(InputReceipt {
+            input,
+            disposition,
+            native,
+            acceptance: Acceptance::Accepted,
+        })
+    }
+
+    /// Sends a steer or follow-up that is recorded already. As with a prompt,
+    /// the answer settles it even after this returns.
+    async fn send_mid_turn(
+        &self,
+        input: InputId,
+        turn: TurnId,
+        disposition: InputDisposition,
+        message: Value,
+    ) -> Result<InputReceipt, SendError> {
+        let (settled, mut settles) = tokio::sync::oneshot::channel();
+        let inner = self.inner.clone();
+        let (id, sent_as) = (input.clone(), disposition.clone());
+        tokio::spawn(async move {
+            let answer = inner.process.request(message, Duration::MAX).await;
+            let answer = inner.mid_turn_answered(&id, &turn, sent_as, answer).await;
+            // Nobody waits for the answer any more: a refusal is news.
+            if let Err(Err(SendError::Rejected(reason))) = settled.send(answer) {
+                inner.emit(Event::Input {
+                    id,
+                    fact: InputFact::Rejected { reason },
+                });
+            }
+        });
+        let answer = match tokio::time::timeout(PROMPT_WAIT, &mut settles).await {
+            Ok(answer) => answer.ok(),
+            Err(_) => {
+                settles.close();
+                settles.try_recv().ok()
+            }
+        };
+        let (disposition, native) = match answer {
+            Some(settled) => settled?,
+            None => (disposition, Value::Null),
+        };
+        Ok(InputReceipt {
+            input,
+            disposition,
+            native,
+            acceptance: Acceptance::Accepted,
+        })
+    }
+
+    /// Stops the running turn. A Pi that does not stop is closed.
+    async fn stop(&self, turn: &TurnId) -> Result<(), OpError> {
+        let deadline = tokio::time::Instant::now() + ABORT_TIMEOUT;
+        // A command waiting on its question never ends by itself.
+        let dialogs = self.inner.mapper().await.open_dialogs();
+        for id in dialogs {
+            let record =
+                json!({ "type": "extension_ui_response", "id": id.as_str(), "cancelled": true });
+            let _ = self.inner.process.write(&record);
+            self.inner.mapper().await.answer(id.as_str());
+            self.inner.emit(Event::InteractionClosed {
+                id,
+                by: ClosedBy::Cancelled,
+            });
+        }
+        match self.request("abort", json!({}), ABORT_TIMEOUT).await {
+            Ok(_) | Err(OpError::Unknown(_)) => {}
+            Err(error) => return Err(error),
+        }
+        while self.inner.running_turn().as_ref() == Some(turn) {
+            if tokio::time::Instant::now() >= deadline {
+                log::warn!(target: "inline_agent_driver_pi", "Pi did not stop; closing it");
+                // Pi keeps unread messages in memory only.
+                let unread = self.inner.mapper().await.take_unread();
+                self.inner.emit_cancelled(unread);
+                self.inner.shut_down(STUCK_GRACE).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    }
+
     async fn request(
         &self,
         kind: &str,
@@ -562,12 +822,7 @@ impl PiSession {
         }
         let entries = mapper.queued_inputs();
         drop(mapper);
-        for id in dropped {
-            self.inner.emit(Event::Input {
-                id,
-                fact: InputFact::Cancelled,
-            });
-        }
+        self.inner.emit_cancelled(dropped);
         self.inner.emit(Event::Queue { entries });
         Ok(())
     }
@@ -698,3 +953,6 @@ async fn images(input: &Input) -> Vec<Value> {
     }
     images
 }
+
+#[cfg(all(test, unix))]
+mod tests;

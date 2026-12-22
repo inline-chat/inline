@@ -15,8 +15,9 @@ use inline_agent_bridge::harness::{
     FieldInput, FieldOption, FileChangeKind, FileDiff, FormField, InputFact, InputId, Interaction,
     InteractionId, InteractionKind, InteractionResponse, Item, ItemBody, ItemDelta, ItemId,
     ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice, NoticeLevel, OpError,
-    QuestionForm, QueueEntryId, QueuedInput, RunState, TokenUsage, TurnPhase, UsageUpdate, UserId,
-    WaitingOn,
+    QuestionForm, QueueEntryId, QueuedInput, RunState, TokenUsage, TurnPhase, UnavailableMcpServer,
+    UsageUpdate, UserId, WaitingOn, elicitation_answer, elicitation_decisions, elicitation_form,
+    elicitation_is_message_only,
 };
 use inline_agent_bridge::{
     AgentMessagePhase, DriverSettingOption, DriverUsageWindow, PlanStep, PlanStepStatus, TurnId,
@@ -56,9 +57,34 @@ pub enum RequestMapped {
 
 #[derive(Clone, Debug)]
 struct PendingAsk {
-    request: PermissionRequest,
+    kind: AskKind,
     decisions: Vec<Decision>,
 }
+
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
+enum AskKind {
+    /// `can_use_tool`, AskUserQuestion included.
+    Tool(PermissionRequest),
+    /// An MCP server asks through Claude; the schema types the answers.
+    Elicitation { schema: Option<Value> },
+}
+
+/// A turn Claude scheduled for itself. The CLI keeps these in memory, so a
+/// session that is let go never runs them.
+#[derive(Clone, Debug)]
+struct Wakeup {
+    label: String,
+    /// Unix milliseconds after which it no longer counts, fired or not.
+    until_ms: i64,
+}
+
+/// How long past its time a one-shot wakeup may still fire.
+const WAKEUP_GRACE_MS: i64 = 2 * 60 * 1_000;
+/// How long a recurring job lives when the CLI doesn't say.
+const RECURRING_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// The one `ScheduleWakeup` a session has: a new one replaces it.
+const LOOP_WAKEUP: &str = "ScheduleWakeup";
 
 #[derive(Clone, Debug)]
 struct ToolItem {
@@ -115,6 +141,12 @@ pub struct ClaudeMapper {
     /// Task id → the tool_use id that started it, for frames that carry
     /// only an `agent_id`.
     task_tool_use: HashMap<String, String>,
+    /// From the latest `init`, which every turn sends.
+    unavailable_mcp_servers: Vec<UnavailableMcpServer>,
+    /// Tasks in the CLI's latest list of background work.
+    background: HashSet<String>,
+    /// Watchers the CLI runs for itself; nobody waits for them.
+    ambient_tasks: HashSet<String>,
     /// Claude's task list, shared by the session and its sub-agents.
     tasks: Vec<ClaudeTask>,
     /// TaskCreate calls without a result yet, in order: (tool_use id, subject).
@@ -137,6 +169,11 @@ pub struct ClaudeMapper {
     command_turn: bool,
     /// The turn the latest `result` ended: what a prompt suggestion follows.
     ended_turn: Option<TurnId>,
+    /// Turns Claude scheduled for itself, by job id.
+    wakeups: HashMap<String, Wakeup>,
+    /// Inputs a lifecycle frame reported started. `None` until the CLI sends
+    /// one: older CLIs never do.
+    started: Option<HashSet<String>>,
 }
 
 impl ClaudeMapper {
@@ -147,6 +184,10 @@ impl ClaudeMapper {
         }
     }
 
+    pub fn unavailable_mcp_servers(&self) -> &[UnavailableMcpServer] {
+        &self.unavailable_mcp_servers
+    }
+
     /// The running turn, if any.
     pub fn turn(&self) -> Option<&TurnId> {
         self.turn.as_ref()
@@ -155,6 +196,71 @@ impl ClaudeMapper {
     /// Running children and background tasks.
     pub fn live_children(&self) -> Vec<ChildRef> {
         self.children.values().cloned().collect()
+    }
+
+    /// Turns Claude scheduled for itself that are still to come.
+    pub fn live_wakeups(&self, now_ms: i64) -> Vec<String> {
+        let mut live: Vec<(&String, &Wakeup)> = self
+            .wakeups
+            .iter()
+            .filter(|(_, wakeup)| wakeup.until_ms > now_ms)
+            .collect();
+        live.sort_by_key(|(id, _)| id.as_str());
+        live.into_iter()
+            .map(|(_, wakeup)| wakeup.label.clone())
+            .collect()
+    }
+
+    /// Follows the scheduling tools by their structured results.
+    fn track_wakeups(&mut self, tool: &str, input: &Value, result: &Value, now_ms: i64) {
+        match tool {
+            "ScheduleWakeup" => match result["scheduledFor"].as_f64() {
+                Some(at) if at > 0.0 => {
+                    self.wakeups.insert(
+                        LOOP_WAKEUP.to_owned(),
+                        Wakeup {
+                            label: "scheduled wakeup".to_owned(),
+                            until_ms: at as i64 + WAKEUP_GRACE_MS,
+                        },
+                    );
+                }
+                _ => {
+                    self.wakeups.remove(LOOP_WAKEUP);
+                }
+            },
+            "CronCreate" => {
+                let Some(id) = result["id"].as_str() else {
+                    return;
+                };
+                let until_ms = if result["recurring"] == true {
+                    Some(match result["maxAgeMs"].as_f64().map(|age| age as i64) {
+                        // It never expires.
+                        Some(0) => i64::MAX,
+                        age => now_ms.saturating_add(age.unwrap_or(RECURRING_MAX_AGE_MS)),
+                    })
+                } else {
+                    result["nextFireAt"]
+                        .as_f64()
+                        .map(|at| at as i64 + WAKEUP_GRACE_MS)
+                };
+                if let Some(until_ms) = until_ms {
+                    let label = result["humanSchedule"].as_str().unwrap_or("scheduled job");
+                    self.wakeups.insert(
+                        id.to_owned(),
+                        Wakeup {
+                            label: label.to_owned(),
+                            until_ms,
+                        },
+                    );
+                }
+            }
+            "CronDelete" => {
+                if let Some(id) = result["id"].as_str().or_else(|| input["id"].as_str()) {
+                    self.wakeups.remove(id);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn pending_interactions(&self) -> Vec<InteractionId> {
@@ -285,6 +391,7 @@ impl ClaudeMapper {
     pub fn message(&mut self, message: &CliMessage) -> Vec<Event> {
         match &message.kind {
             MessageKind::Init(init) => {
+                self.unavailable_mcp_servers = unavailable_mcp_servers(&init.mcp_servers);
                 if let Some(model) = &init.model {
                     self.effective.model = Some(DriverSettingOption {
                         value: model.clone(),
@@ -377,12 +484,24 @@ impl ClaudeMapper {
             // Host-only run-state signal; live work reads it from the client.
             MessageKind::SessionState(_) => Vec::new(),
             MessageKind::BackgroundTasksChanged => {
-                vec![notice(
+                let gone = self.background_tasks(&message.raw["tasks"]);
+                let mut events = vec![notice(
                     NoticeLevel::Info,
                     "system/background_tasks_changed",
                     None,
                     &message.raw,
-                )]
+                )];
+                // Nothing else tells the bridge that this work is over.
+                events.extend(gone.into_iter().map(|child| Event::Child {
+                    update: ChildUpdate {
+                        child,
+                        status: ChildStatus::Unknown,
+                        title: None,
+                        accepts_direct_input: false,
+                        native: message.raw.clone(),
+                    },
+                }));
+                events
             }
             MessageKind::System { subtype } => vec![system_notice(subtype, &message.raw)],
             MessageKind::PromptSuggestion(suggestion) => {
@@ -421,7 +540,15 @@ impl ClaudeMapper {
         if self.turn.is_some() {
             return Vec::new();
         }
-        if let Some(input) = self.awaiting_turn.pop_front()
+        // A CLI that reports lifecycles names the input it starts; a turn
+        // without that is its own (a background task ended), and a message
+        // that was just sent still waits for its turn.
+        let waiting = self.awaiting_turn.iter().position(|input| {
+            self.started
+                .as_ref()
+                .is_none_or(|started| started.contains(input.as_str()))
+        });
+        if let Some(input) = waiting.and_then(|index| self.awaiting_turn.remove(index))
             && let Ok(turn) = TurnId::new(input.as_str())
         {
             return self.open_turn(turn, vec![input]);
@@ -438,6 +565,16 @@ impl ClaudeMapper {
     fn lifecycle(&mut self, uuid: &str, state: &str) -> Vec<Event> {
         if state != "queued" {
             self.unread_steers.remove(uuid);
+        }
+        let started = self.started.get_or_insert_default();
+        match state {
+            "started" => {
+                started.insert(uuid.to_owned());
+            }
+            "queued" => {}
+            _ => {
+                started.remove(uuid);
+            }
         }
         let mut events = if matches!(state, "started" | "cancelled" | "discarded" | "refused") {
             self.dequeue(uuid)
@@ -816,12 +953,17 @@ impl ClaudeMapper {
         let declined = self.denied_tool_uses.remove(tool_use_id);
         let status = if declined {
             ItemStatus::Declined
-        } else if is_error && output.contains("[Request interrupted by user") {
+        } else if is_error && stopped_by_person(&output) {
             ItemStatus::Interrupted
         } else if is_error {
             ItemStatus::Failed
         } else {
             ItemStatus::Completed
+        };
+        // A sub-agent cut short leaves its running calls without a result.
+        let mut events = match status {
+            ItemStatus::Completed => Vec::new(),
+            _ => self.close_sub_agent(tool_use_id),
         };
         let Some(tool) = self.tools.remove(tool_use_id) else {
             return vec![Event::Item(Item::new(
@@ -837,7 +979,10 @@ impl ClaudeMapper {
                 block.clone(),
             ))];
         };
-        let body = if TASK_TOOLS.contains(&tool.name.as_str()) {
+        let body = if status == ItemStatus::Interrupted {
+            // Its text tells the model what to do now, not the person.
+            tool.body
+        } else if TASK_TOOLS.contains(&tool.name.as_str()) {
             // The task list after the call; a failed call shows as the tool.
             match self.task_tool_finished(
                 tool_use_id,
@@ -853,13 +998,24 @@ impl ClaudeMapper {
         } else {
             complete_body(tool.body, output, is_error, structured)
         };
+        if !is_error
+            && !declined
+            && let Some(structured) = structured
+        {
+            self.track_wakeups(
+                &tool.name,
+                &tool.native["input"],
+                structured,
+                chrono::Utc::now().timestamp_millis(),
+            );
+        }
         let mut native = block.clone();
         if let Some(structured) = structured
             && let Some(object) = native.as_object_mut()
         {
             object.insert("tool_use_result".into(), structured.clone());
         }
-        vec![Event::Item(
+        events.push(Event::Item(
             Item::new(
                 item_id(tool_use_id),
                 tool.turn,
@@ -867,7 +1023,30 @@ impl ClaudeMapper {
                 native,
             )
             .with_parent(tool.parent),
-        )]
+        ));
+        events
+    }
+
+    /// Ends the calls still open in the sub-agent a call started, and in the
+    /// agents it started itself.
+    fn close_sub_agent(&mut self, tool_use_id: &str) -> Vec<Event> {
+        let within = |tool: &ToolItem, id: &str| {
+            tool.parent
+                .as_ref()
+                .is_some_and(|parent| parent.id.as_str() == id)
+        };
+        let nested: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|(_, tool)| within(tool, tool_use_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut events: Vec<Event> = nested
+            .iter()
+            .flat_map(|id| self.close_sub_agent(id))
+            .collect();
+        events.extend(self.close_tools(|tool| within(tool, tool_use_id), ItemStatus::Interrupted));
+        events
     }
 
     fn stream_event(&mut self, parent_tool_use_id: Option<&str>, event: &Value) -> Vec<Event> {
@@ -1059,12 +1238,45 @@ impl ClaudeMapper {
             events.push(Event::State {
                 state: RunState::Waiting {
                     on: WaitingOn::Setup {
-                        reason: super::setup_reason(reason, &result.error_text()),
+                        reason: super::setup_reason(
+                            reason,
+                            &result.error_text(),
+                            self.cwd.as_deref(),
+                        ),
                     },
                 },
             });
         }
         events
+    }
+
+    /// The CLI's whole set of background tasks. One that has left the set ended
+    /// without a word, and an ambient one (a watcher the CLI runs for itself)
+    /// is not work anyone waits for. A foreground agent is never in the set, so
+    /// only tasks it has named are dropped. Returns the ones dropped.
+    fn background_tasks(&mut self, tasks: &Value) -> Vec<ChildRef> {
+        let Some(tasks) = tasks.as_array() else {
+            return Vec::new();
+        };
+        let mut gone = Vec::new();
+        let mut running = HashSet::new();
+        for task in tasks {
+            let Some(id) = task["task_id"].as_str() else {
+                continue;
+            };
+            if task["ambient"] == true {
+                self.ambient_tasks.insert(id.to_owned());
+                gone.extend(self.children.remove(id));
+            } else {
+                running.insert(id.to_owned());
+            }
+        }
+        for ended in self.background.difference(&running) {
+            gone.extend(self.children.remove(ended));
+            self.task_tool_use.remove(ended);
+        }
+        self.background = running;
+        gone
     }
 
     fn task(&mut self, task: &TaskEvent, raw: &Value) -> Vec<Event> {
@@ -1083,7 +1295,9 @@ impl ClaudeMapper {
                     id,
                     kind: child_kind(task, raw),
                 };
-                self.children.insert(task.task_id.clone(), child.clone());
+                if !self.ambient_tasks.contains(&task.task_id) {
+                    self.children.insert(task.task_id.clone(), child.clone());
+                }
                 child
             }
         };
@@ -1110,6 +1324,7 @@ impl ClaudeMapper {
         ) {
             self.children.remove(&task.task_id);
             self.task_tool_use.remove(&task.task_id);
+            self.ambient_tasks.remove(&task.task_id);
         }
         vec![Event::Child {
             update: ChildUpdate {
@@ -1161,7 +1376,7 @@ impl ClaudeMapper {
                 self.pending.insert(
                     request_id.to_string(),
                     PendingAsk {
-                        request: permission,
+                        kind: AskKind::Tool(permission),
                         decisions,
                     },
                 );
@@ -1196,19 +1411,45 @@ impl ClaudeMapper {
                     request,
                 )],
             },
-            IncomingRequest::Elicitation(raw) => RequestMapped::Reply {
-                // Nobody was asked, so it is dismissed ("cancel"), never a
-                // person's explicit "no" ("decline").
-                response: Ok(json!({"action": "cancel"})),
-                // Shown in the chat: cancelling silently left people wondering
-                // why the tool didn't run.
-                events: vec![notice(
-                    NoticeLevel::Error,
-                    "Request cancelled",
-                    Some(elicitation_cancelled_text(&raw)),
-                    request,
-                )],
-            },
+            IncomingRequest::Elicitation(raw) => {
+                let schema = raw.get("requested_schema").cloned();
+                let Some((kind, decisions)) = elicitation(&raw, schema.as_ref()) else {
+                    return RequestMapped::Reply {
+                        // Nobody was asked, so it is dismissed ("cancel"),
+                        // never a person's explicit "no" ("decline").
+                        response: Ok(json!({"action": "cancel"})),
+                        // Shown in the chat: cancelling silently left people
+                        // wondering why the tool didn't run.
+                        events: vec![notice(
+                            NoticeLevel::Error,
+                            "Request cancelled",
+                            Some(elicitation_cancelled_text(&raw)),
+                            request,
+                        )],
+                    };
+                };
+                let Ok(id) = InteractionId::new(request_id) else {
+                    return RequestMapped::Reply {
+                        response: Ok(json!({"action": "cancel"})),
+                        events: Vec::new(),
+                    };
+                };
+                self.pending.insert(
+                    request_id.to_string(),
+                    PendingAsk {
+                        kind: AskKind::Elicitation { schema },
+                        decisions,
+                    },
+                );
+                RequestMapped::Interaction(vec![Event::Interaction(Interaction {
+                    id,
+                    turn: self.turn.clone(),
+                    item: None,
+                    parent: None,
+                    kind,
+                    native: request.clone(),
+                })])
+            }
             IncomingRequest::McpMessage { .. } | IncomingRequest::HookCallback(_) => {
                 RequestMapped::NotMine
             }
@@ -1251,16 +1492,46 @@ impl ClaudeMapper {
             .get(interaction.as_str())
             .cloned()
             .ok_or(OpError::InteractionNotPending)?;
-        let input = &pending.request.input;
-        let (decision, picked) = match response {
-            InteractionResponse::Decision { decision, message } => {
-                let offered = pending
+        let offered = match response {
+            InteractionResponse::Decision { decision, .. } => Some(
+                pending
                     .decisions
                     .iter()
                     .find(|offered| &offered.id == decision)
                     .ok_or_else(|| {
                         OpError::InvalidResponse(format!("decision {decision} was not offered"))
-                    })?;
+                    })?,
+            ),
+            _ => None,
+        };
+        let request = match &pending.kind {
+            AskKind::Tool(request) => request,
+            AskKind::Elicitation { schema } => {
+                let reply = match (response, offered) {
+                    (InteractionResponse::Answers { answers }, _) => {
+                        elicitation_answer(schema.as_ref(), answers)
+                    }
+                    (_, Some(offered)) => json!({"action": offered.native}),
+                    (_, None) => json!({"action": "cancel"}),
+                };
+                self.pending.remove(interaction.as_str());
+                return Ok(AnswerPlan {
+                    request_id: interaction.as_str().to_string(),
+                    response: reply,
+                    events: vec![Event::InteractionClosed {
+                        id: interaction.clone(),
+                        by: ClosedBy::Inline {
+                            user: by,
+                            decision: offered.map(|offered| offered.id.clone()),
+                        },
+                    }],
+                });
+            }
+        };
+        let input = &request.input;
+        let (decision, picked) = match response {
+            InteractionResponse::Decision { decision, message } => {
+                let offered = offered.expect("found above");
                 let decision_value = if offered.id.as_str() == DENY {
                     PermissionDecision::deny(
                         message
@@ -1282,16 +1553,13 @@ impl ClaudeMapper {
                 (decision_value, Some(decision.clone()))
             }
             InteractionResponse::Answers { answers } => {
-                if !pending.request.is_ask_user_question() {
+                if !request.is_ask_user_question() {
                     return Err(OpError::InvalidResponse(
                         "this interaction takes a decision".into(),
                     ));
                 }
                 (
-                    PermissionDecision::answer_questions(
-                        input,
-                        answers_map(&pending.request, answers),
-                    ),
+                    PermissionDecision::answer_questions(input, answers_map(request, answers)),
                     None,
                 )
             }
@@ -1301,7 +1569,7 @@ impl ClaudeMapper {
             ),
         };
         if matches!(decision, PermissionDecision::Deny { .. })
-            && let Some(tool_use) = &pending.request.tool_use_id
+            && let Some(tool_use) = &request.tool_use_id
         {
             self.denied_tool_uses.insert(tool_use.clone());
         }
@@ -1553,12 +1821,72 @@ fn item_id(id: &str) -> ItemId {
         .unwrap_or_else(|_| ItemId::new(uuid::Uuid::new_v4().to_string()).expect("uuid id"))
 }
 
-/// What a cancelled MCP elicitation asked, for the chat.
-fn elicitation_cancelled_text(raw: &Value) -> String {
-    let server = raw["mcp_server_name"]
+/// The MCP server behind an elicitation.
+fn elicitation_server(raw: &Value) -> Option<&str> {
+    raw["mcp_server_name"]
         .as_str()
         .or_else(|| raw["server_name"].as_str())
-        .filter(|name| !name.trim().is_empty());
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// What an MCP server asks a person: a link to open, a form to fill in, or a
+/// plain go-ahead. `None` when Inline can't show it.
+fn elicitation(raw: &Value, schema: Option<&Value>) -> Option<(InteractionKind, Vec<Decision>)> {
+    let server = elicitation_server(raw);
+    let message = raw["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|message| !message.is_empty());
+    // The person should know who asks before opening a link or answering.
+    let from = |detail: Option<&str>| {
+        let from = server.map(|server| format!("Asked by the {server} MCP server"));
+        [detail.map(str::to_owned), from]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    let approval = |title: &str, detail: String| {
+        let decisions = elicitation_decisions();
+        (
+            InteractionKind::Approval {
+                subject: ApprovalSubject::Other {
+                    title: title.to_owned(),
+                    detail: Some(detail).filter(|detail| !detail.is_empty()),
+                },
+                decisions: decisions.clone(),
+            },
+            decisions,
+        )
+    };
+    match raw["mode"].as_str() {
+        Some("url") => {
+            let url = raw["url"].as_str()?;
+            Some(approval(
+                message.unwrap_or("Open a link to continue"),
+                from(Some(url)),
+            ))
+        }
+        None | Some("form") if elicitation_is_message_only(schema) => {
+            Some(approval(message?, from(None)))
+        }
+        None | Some("form") => {
+            let mut form = elicitation_form(message, schema?)?;
+            if let Some(server) = server {
+                form.title = Some(match form.title {
+                    Some(title) => format!("{server}: {title}"),
+                    None => format!("The {server} MCP server asks"),
+                });
+            }
+            Some((InteractionKind::Question { form }, Vec::new()))
+        }
+        Some(_) => None,
+    }
+}
+
+/// What a cancelled MCP elicitation asked, for the chat.
+fn elicitation_cancelled_text(raw: &Value) -> String {
+    let server = elicitation_server(raw);
     let asked = raw["message"]
         .as_str()
         .map(|message| message.trim().chars().take(160).collect::<String>())
@@ -1651,6 +1979,24 @@ fn notice(level: NoticeLevel, code: &str, message: Option<String>, native: &Valu
 
 /// "Retrying (3/10) · overloaded", from an `api_retry` frame.
 fn retry_text(raw: &Value) -> String {
+    // Out of usage: the CLI waits for the reset, which can take hours.
+    if raw["usage_limit"].is_object() {
+        let left = raw["usage_limit"]["resets_at"]
+            .as_i64()
+            .map(|at| at - chrono::Utc::now().timestamp())
+            .filter(|left| *left > 0);
+        return match left.map(|left| (left + 59) / 60) {
+            Some(minutes) if minutes >= 60 => format!(
+                "Waiting for the usage limit to reset, in about {} h {} min",
+                minutes / 60,
+                minutes % 60
+            ),
+            Some(minutes) => {
+                format!("Waiting for the usage limit to reset, in about {minutes} min")
+            }
+            None => "Waiting for the usage limit to reset".to_owned(),
+        };
+    }
     let attempt = raw["attempt"].as_u64();
     let max = raw["max_retries"].as_u64();
     let count = match (attempt, max) {
@@ -1785,6 +2131,13 @@ fn generic_tool(name: &str, input: &Value) -> ItemBody {
         output: None,
         error: None,
     }
+}
+
+/// Whether a call's error says the person stopped it. Claude Code words it as
+/// a refusal, also for a call that was already running.
+fn stopped_by_person(output: &str) -> bool {
+    output.starts_with("[Request interrupted by user")
+        || output.starts_with("The user doesn't want to proceed with this tool use.")
 }
 
 /// What a sub-agent reported, without the frame Claude Code puts around it
@@ -2252,13 +2605,17 @@ fn turn_outcome(result: &ResultMessage) -> TurnOutcome {
 /// Claude's own wording for an expired or missing sign-in.
 fn needs_sign_in(result: &ResultMessage) -> bool {
     let text = result.error_text().to_ascii_lowercase();
-    result.api_error_status.as_ref().and_then(Value::as_u64) == Some(401)
+    let status = result.api_error_status.as_ref().and_then(Value::as_u64);
+    // A refused request (a VPN that dropped, a proxy's block page) is not a
+    // sign-in problem: signing in again changes nothing.
+    let refused = status == Some(403) || text.contains("api error: 403");
+    status == Some(401)
         || text.contains("/login")
         || text.contains("authentication_error")
         || text.contains("invalid api key")
         || text.contains("oauth token has expired")
         || text.contains("oauth session expired")
-        || text.contains("failed to authenticate")
+        || (text.contains("failed to authenticate") && !refused)
         || text.contains("not logged in")
 }
 
@@ -2472,6 +2829,25 @@ fn suggestion_label(suggestion: &Value, cwd: Option<&std::path::Path>) -> String
         },
         _ => "Yes, and remember this choice".into(),
     }
+}
+
+/// Servers of an `init` frame that need a sign-in or failed. One still
+/// `pending` may yet connect, and a `disabled` one is the person's choice.
+fn unavailable_mcp_servers(servers: &[Value]) -> Vec<UnavailableMcpServer> {
+    servers
+        .iter()
+        .filter_map(|server| {
+            let needs_sign_in = match server["status"].as_str()? {
+                "needs-auth" => true,
+                "failed" => false,
+                _ => return None,
+            };
+            Some(UnavailableMcpServer {
+                name: server["name"].as_str()?.to_owned(),
+                needs_sign_in,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2939,13 +3315,350 @@ mod tests {
         );
     }
 
+    fn asked(mapper: &mut ClaudeMapper, id: &str, request: Value) -> InteractionKind {
+        match mapper.request(id, &request) {
+            RequestMapped::Interaction(events) => match events.as_slice() {
+                [Event::Interaction(interaction)] => interaction.kind.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn answered(
+        mapper: &mut ClaudeMapper,
+        id: &str,
+        response: InteractionResponse,
+    ) -> Result<Value, OpError> {
+        mapper
+            .answer(&InteractionId::new(id).unwrap(), &response, UserId(7))
+            .map(|plan| plan.response)
+    }
+
+    #[test]
+    fn a_link_an_mcp_server_asks_to_open_is_a_card_with_its_three_answers() {
+        for (choice, action) in [
+            ("accept", "accept"),
+            ("decline", "decline"),
+            ("cancel", "cancel"),
+        ] {
+            let mut mapper = ClaudeMapper::new(None);
+            let kind = asked(
+                &mut mapper,
+                "e1",
+                json!({"subtype": "elicitation", "mcp_server_name": "linear", "mode": "url",
+                    "message": "Sign in to Linear", "url": "https://linear.app/oauth",
+                    "elicitation_id": "x"}),
+            );
+            let InteractionKind::Approval {
+                subject: ApprovalSubject::Other { title, detail },
+                decisions,
+            } = kind
+            else {
+                panic!("{kind:?}");
+            };
+            assert_eq!(title, "Sign in to Linear");
+            let detail = detail.unwrap();
+            assert!(detail.contains("https://linear.app/oauth") && detail.contains("linear MCP"));
+            assert_eq!(decisions.len(), 3);
+            assert_eq!(mapper.pending_interactions().len(), 1);
+            let response = answered(
+                &mut mapper,
+                "e1",
+                InteractionResponse::Decision {
+                    decision: DecisionId::new(choice).unwrap(),
+                    message: None,
+                },
+            );
+            assert_eq!(response.unwrap(), json!({"action": action}));
+            assert!(mapper.pending_interactions().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_mcp_form_is_filled_in_with_the_types_its_schema_asks_for() {
+        let mut mapper = ClaudeMapper::new(None);
+        let kind = asked(
+            &mut mapper,
+            "e1",
+            json!({"subtype": "elicitation", "mcp_server_name": "coolify",
+                "message": "Which deploy?", "requested_schema": {"type": "object",
+                    "required": ["replicas"], "properties": {
+                        "replicas": {"type": "integer", "title": "Replicas"},
+                        "drain": {"type": "boolean"}}}}),
+        );
+        let InteractionKind::Question { form } = kind else {
+            panic!("{kind:?}");
+        };
+        assert_eq!(form.title.as_deref(), Some("coolify: Which deploy?"));
+        assert_eq!(form.fields.len(), 2);
+        let answer = |field: &str, value: &str| FieldAnswer {
+            field: FieldId::new(field).unwrap(),
+            values: vec![value.to_owned()],
+        };
+        let response = answered(
+            &mut mapper,
+            "e1",
+            InteractionResponse::Answers {
+                answers: vec![answer("replicas", "3"), answer("drain", "yes")],
+            },
+        );
+        assert_eq!(
+            response.unwrap(),
+            json!({"action": "accept", "content": {"replicas": 3, "drain": true}})
+        );
+    }
+
+    #[test]
+    fn an_mcp_request_without_fields_is_a_plain_go_ahead() {
+        let mut mapper = ClaudeMapper::new(None);
+        let kind = asked(
+            &mut mapper,
+            "e1",
+            json!({"subtype": "elicitation", "mcp_server_name": "coolify", "mode": "form",
+                "message": "Confirm the deploy?",
+                "requested_schema": {"type": "object", "properties": {}}}),
+        );
+        assert!(matches!(kind, InteractionKind::Approval { .. }), "{kind:?}");
+        // Dismissing it is no "no".
+        let response = answered(&mut mapper, "e1", InteractionResponse::Cancel);
+        assert_eq!(response.unwrap(), json!({"action": "cancel"}));
+    }
+
+    /// A scheduling tool's call and its result, as 2.1.352 sends them.
+    fn scheduled(mapper: &mut ClaudeMapper, id: &str, tool: &str, input: Value, result: Value) {
+        mapper.message(&message(
+            json!({"type": "assistant", "uuid": format!("a-{id}"),
+            "message": {"id": format!("m-{id}"), "content": [
+                {"type": "tool_use", "id": id, "name": tool, "input": input}]}}),
+        ));
+        mapper.message(&message(json!({"type": "user", "uuid": format!("u-{id}"),
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": "ok"}]},
+            "tool_use_result": result})));
+    }
+
+    #[test]
+    fn a_run_claude_scheduled_is_live_work_until_it_has_passed() {
+        let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000001");
+        let now = chrono::Utc::now().timestamp_millis();
+        let minute = 60_000;
+        assert!(mapper.live_wakeups(now).is_empty());
+
+        let wakeup = |at: i64| json!({"scheduledFor": at, "clampedDelaySeconds": 60});
+        let hour = now + 60 * minute;
+        scheduled(&mut mapper, "t1", "ScheduleWakeup", json!({}), wakeup(hour));
+        assert_eq!(mapper.live_wakeups(now), ["scheduled wakeup"]);
+        assert_eq!(mapper.live_wakeups(hour + minute).len(), 1);
+        assert!(mapper.live_wakeups(hour + 5 * minute).is_empty());
+        // Zero ends a loop.
+        scheduled(&mut mapper, "t2", "ScheduleWakeup", json!({}), wakeup(0));
+        assert!(mapper.live_wakeups(now).is_empty());
+
+        let day = 24 * 60 * minute;
+        scheduled(
+            &mut mapper,
+            "t3",
+            "CronCreate",
+            json!({"cron": "7 * * * *"}),
+            json!({"id": "f95e1ccd", "humanSchedule": "Every hour at :07", "recurring": true,
+                "nextFireAt": (hour as f64) + 0.1272, "maxAgeMs": 30 * day}),
+        );
+        scheduled(
+            &mut mapper,
+            "t4",
+            "CronCreate",
+            json!({"cron": "0 9 1 1 *"}),
+            json!({"id": "aaaa1111", "humanSchedule": "Jan 1 at 09:00", "recurring": false,
+                "nextFireAt": hour}),
+        );
+        assert_eq!(mapper.live_wakeups(now).len(), 2);
+        // The one-shot has run; the recurring job goes on until it expires.
+        assert_eq!(mapper.live_wakeups(now + day), ["Every hour at :07"]);
+        assert!(mapper.live_wakeups(now + 31 * day).is_empty());
+        // An age of 0 means it never expires.
+        scheduled(
+            &mut mapper,
+            "t6",
+            "CronCreate",
+            json!({"cron": "0 0 * * *"}),
+            json!({"id": "bbbb2222", "humanSchedule": "Every day at 00:00", "recurring": true,
+                "nextFireAt": hour, "maxAgeMs": 0}),
+        );
+        assert_eq!(mapper.live_wakeups(now + 31 * day), ["Every day at 00:00"]);
+        scheduled(
+            &mut mapper,
+            "t7",
+            "CronDelete",
+            json!({"id": "bbbb2222"}),
+            json!({"id": "bbbb2222"}),
+        );
+        scheduled(
+            &mut mapper,
+            "t5",
+            "CronDelete",
+            json!({"id": "f95e1ccd"}),
+            json!({"id": "f95e1ccd"}),
+        );
+        assert_eq!(mapper.live_wakeups(now), ["Jan 1 at 09:00"]);
+    }
+
+    #[test]
+    fn init_names_the_mcp_servers_claude_works_without() {
+        let mut mapper = ClaudeMapper::new(None);
+        // As Claude Code 2.1.352 sent it.
+        mapper.message(&message(json!({"type": "system", "subtype": "init",
+            "mcp_servers": [{"name": "fly", "status": "needs-auth"},
+                {"name": "planetscale", "status": "pending"},
+                {"name": "coolify", "status": "failed"},
+                {"name": "poo", "status": "connected"}]})));
+        let named: Vec<_> = mapper
+            .unavailable_mcp_servers()
+            .iter()
+            .map(|server| (server.name.as_str(), server.needs_sign_in))
+            .collect();
+        assert_eq!(named, [("fly", true), ("coolify", false)]);
+        mapper.message(&message(json!({"type": "system", "subtype": "init",
+            "mcp_servers": [{"name": "fly", "status": "connected"}]})));
+        assert!(mapper.unavailable_mcp_servers().is_empty());
+    }
+
+    #[test]
+    fn background_work_follows_the_clis_own_list() {
+        let mut mapper = ClaudeMapper::new(None);
+        for id in ["b1", "b2", "w1"] {
+            mapper.message(&message(
+                json!({"type": "system", "subtype": "task_started",
+                "task_id": id, "task_type": "local_bash", "description": id}),
+            ));
+        }
+        assert_eq!(mapper.live_children().len(), 3);
+        // What is left, and what the bridge is told is gone.
+        let list = |mapper: &mut ClaudeMapper, tasks: Value| {
+            let events = mapper.message(&message(json!({"type": "system",
+                "subtype": "background_tasks_changed", "tasks": tasks})));
+            let gone: Vec<String> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Child { update } => Some(update.child.id.as_str().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            let mut live: Vec<String> = mapper
+                .live_children()
+                .iter()
+                .map(|child| child.id.as_str().to_owned())
+                .collect();
+            live.sort();
+            (live, gone)
+        };
+        let both = |live: &[&str], gone: &[&str]| {
+            let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+            (owned(live), owned(gone))
+        };
+        let bash = |id: &str| json!({"task_id": id, "task_type": "local_bash"});
+        let watcher = json!({"task_id": "w1", "task_type": "monitor", "ambient": true});
+        // w1 is Claude's own watcher.
+        assert_eq!(
+            list(&mut mapper, json!([bash("b1"), bash("b2"), watcher])),
+            both(&["b1", "b2"], &["w1"])
+        );
+        mapper.message(&message(
+            json!({"type": "system", "subtype": "task_progress",
+            "task_id": "w1", "task_type": "monitor", "description": "watching"}),
+        ));
+        // A foreground agent is not in the list, and b2 ended without a word.
+        mapper.message(&message(
+            json!({"type": "system", "subtype": "task_started",
+            "task_id": "a1", "task_type": "local_agent", "is_backgrounded": false,
+            "tool_use_id": "toolu_a1", "description": "a1"}),
+        ));
+        assert_eq!(
+            list(&mut mapper, json!([bash("b1"), watcher])),
+            both(&["a1", "b1"], &["b2"])
+        );
+        assert_eq!(list(&mut mapper, json!([])), both(&["a1"], &["b1"]));
+    }
+
+    #[test]
+    fn a_turn_claude_starts_itself_leaves_a_message_just_sent_waiting() {
+        let (t1, t2) = (
+            "0d6a7c1e-1111-4a00-8000-000000000001",
+            "0d6a7c1e-1111-4a00-8000-000000000002",
+        );
+        let mut mapper = running_turn(t1);
+        mapper.message(&message(json!({"type": "result", "subtype": "success",
+            "is_error": false, "user_message_uuids": [t1]})));
+        mapper.sent(&InputId::new(t2).unwrap(), true);
+        // A background task ended: Claude speaks first.
+        let events = mapper.message(&message(json!({"type": "assistant", "uuid": "a9",
+            "message": {"id": "m9", "content": [{"type": "text", "text": "The build is done."}]}})));
+        assert!(
+            events.iter().any(|event| matches!(event,
+                Event::Turn { phase: TurnPhase::Started { inputs }, .. } if inputs.is_empty())),
+            "{events:?}"
+        );
+        mapper.message(&message(
+            json!({"type": "result", "subtype": "success", "is_error": false}),
+        ));
+        let events = mapper.message(&message(
+            json!({"type": "command_lifecycle", "command_uuid": t2, "state": "started"}),
+        ));
+        assert!(matches!(events.as_slice(),
+            [Event::Turn { turn, phase: TurnPhase::Started { inputs } }]
+                if turn.as_str() == t2 && inputs.len() == 1));
+    }
+
+    #[test]
+    fn a_blocked_network_is_a_failure_not_a_missing_sign_in() {
+        let outcome = |text: &str, status: Value| {
+            turn_outcome(&ResultMessage {
+                subtype: "success".into(),
+                is_error: true,
+                result: Some(text.into()),
+                api_error_status: Some(status),
+                ..ResultMessage::default()
+            })
+        };
+        let blocked = "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare";
+        assert_eq!(outcome(blocked, json!(403)), TurnOutcome::Failed);
+        assert_eq!(outcome(blocked, Value::Null), TurnOutcome::Failed);
+        for (text, status) in [
+            ("Failed to authenticate. API Error: 401", json!(401)),
+            ("OAuth token revoked · Please run /login", json!(403)),
+        ] {
+            assert_eq!(outcome(text, status), TurnOutcome::AuthenticationRequired);
+        }
+    }
+
+    #[test]
+    fn a_wait_for_the_usage_limit_says_so() {
+        let raw = |usage_limit: Value| {
+            json!({"attempt": 1, "max_retries": 10, "error_status": 429,
+                "usage_limit": usage_limit})
+        };
+        assert_eq!(
+            retry_text(&raw(Value::Null)),
+            "Retrying (1/10) · rate limited"
+        );
+        let at = chrono::Utc::now().timestamp() + 7_500;
+        assert_eq!(
+            retry_text(&raw(json!({"resets_at": at}))),
+            "Waiting for the usage limit to reset, in about 2 h 5 min"
+        );
+        assert_eq!(
+            retry_text(&raw(json!({}))),
+            "Waiting for the usage limit to reset"
+        );
+    }
+
     #[test]
     fn an_mcp_form_nobody_saw_is_cancelled_and_shown_in_the_chat() {
         let mut mapper = ClaudeMapper::new(None);
         let RequestMapped::Reply { response, events } = mapper.request(
             "e1",
             &json!({"subtype": "elicitation", "mcp_server_name": "coolify",
-                "message": "Confirm the deploy?", "mode": "form", "requested_schema": {}}),
+                "message": "Confirm the deploy?", "mode": "form", "requested_schema": {"type": "object"}}),
         ) else {
             panic!("reply");
         };
@@ -3245,6 +3958,60 @@ mod tests {
         let (_, status, _) = completed(&events, "srvtoolu_4");
         assert_eq!(status, ItemStatus::Completed);
         assert!(matches!(events.last(), Some(Event::Turn { .. })));
+    }
+
+    /// What Claude Code 2.1.352 answers for a sub-agent stopped mid-command.
+    #[test]
+    fn a_stopped_sub_agent_ends_quietly_with_its_commands() {
+        let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000001");
+        mapper.message(&tool_use(
+            "task",
+            "Task",
+            json!({"description": "Wait", "prompt": "Wait", "subagent_type": "general-purpose"}),
+        ));
+        mapper.message(&message(json!({"type": "assistant", "uuid": "a-nested",
+            "parent_tool_use_id": "task",
+            "message": {"id": "msg-nested", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "nested", "name": "Bash",
+                    "input": {"command": "sleep 40"}}]}})));
+        let text = "The user doesn't want to proceed with this tool use. The tool use was \
+                    rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+        let events = mapper.message(&tool_result("task", text, true, Value::Null));
+        let (_, status, parent) = completed(&events, "nested");
+        assert_eq!(status, ItemStatus::Interrupted);
+        assert_eq!(parent.expect("its agent").id.as_str(), "task");
+        let (body, status, _) = completed(&events, "task");
+        assert_eq!(status, ItemStatus::Interrupted);
+        assert!(
+            matches!(body, ItemBody::Child { output: None, .. }),
+            "{body:?}"
+        );
+        // Nothing is left to close when the session is let go.
+        assert!(
+            !mapper
+                .connection_lost()
+                .iter()
+                .any(|event| matches!(event, Event::Item(_)))
+        );
+    }
+
+    #[test]
+    fn a_failed_command_that_prints_claudes_stop_marker_keeps_its_output() {
+        let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000001");
+        mapper.message(&tool_use(
+            "b1",
+            "Bash",
+            json!({"command": "cat log; exit 1"}),
+        ));
+        let text = "Exit code 1\n[Request interrupted by user]";
+        let events = mapper.message(&tool_result("b1", text, true, Value::Null));
+        let (body, status, _) = completed(&events, "b1");
+        assert_eq!(status, ItemStatus::Failed);
+        assert!(
+            matches!(&body, ItemBody::Command { output: Some(output), .. }
+                if output.contains("[Request interrupted by user]")),
+            "{body:?}"
+        );
     }
 
     #[test]

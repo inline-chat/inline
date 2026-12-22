@@ -14,7 +14,7 @@ use inline_agent_bridge::harness::{
     InputReceipt, LiveWork, ModeId, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
     QueueEntryId, QueueOp, QueuedInput, ReleaseOutcome, Released, RunState, RuntimeHealth,
     RuntimeInfo, SendError, Session, SessionKey, SessionPage, SessionQuery, SessionSummary,
-    SetupReason,
+    SetupReason, UnavailableMcpServer,
 };
 use inline_agent_bridge::{
     DriverError, DriverFuture, DriverModelOption, DriverSettingOption, HostToolConfiguration,
@@ -30,7 +30,7 @@ use super::mapper::{AnswerPlan, CodexMapper, RequestMapped};
 use crate::peer::{CodexPeer, IncomingMessage, PeerError, RoutedError};
 use crate::process::{
     CodexDriverWriter, CodexLaunchConfig, ProcessControl, StdioProcess,
-    app_server_version_from_user_agent, spawn_stdio_process,
+    app_server_version_from_user_agent, apply_child_environment, spawn_stdio_process,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -164,16 +164,34 @@ impl CodexHarness {
             }
             _ => None,
         };
-        let (response, response_sequence) =
-            match connection.opening_request(Request { method, params }).await {
-                Ok(response) => response,
-                Err(error) => {
-                    if let Some(inner) = &early {
-                        connection.remove_session(inner);
-                    }
-                    return Err(open_error(error));
+        let opened = match connection
+            .opening_request(Request {
+                method,
+                params: params.clone(),
+            })
+            .await
+        {
+            // The thread is too long to load whole: its latest turns say
+            // whether one runs and what was just delivered.
+            Err(PeerError::ReplyTooLarge(_)) if matches!(spec.mode, OpenMode::Resume { .. }) => {
+                connection
+                    .opening_request(super::delivery::with_latest_turns_only(Request {
+                        method,
+                        params,
+                    }))
+                    .await
+            }
+            opened => opened,
+        };
+        let (response, response_sequence) = match opened {
+            Ok(response) => response,
+            Err(error) => {
+                if let Some(inner) = &early {
+                    connection.remove_session(inner);
                 }
-            };
+                return Err(open_error(error));
+            }
+        };
         let thread = response
             .pointer("/thread/id")
             .and_then(Value::as_str)
@@ -363,30 +381,43 @@ impl CodexHarness {
         if let Ok(surface) = manifest::read_schema_dir(&dir) {
             return Some(surface);
         }
-        std::fs::create_dir_all(&dir).ok()?;
-        let status = tokio::time::timeout(
-            Duration::from_secs(30),
-            tokio::process::Command::new(&self.config.launch.executable)
-                .args([
-                    "app-server",
-                    "generate-json-schema",
-                    "--experimental",
-                    "--out",
-                ])
-                .arg(&dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status(),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        if !status.success() {
+        // Written beside its place and moved in whole, so a run cut short is
+        // never read as a Codex with fewer features.
+        let partial = dir.with_file_name(format!(".partial-{}", connection_epoch()));
+        std::fs::create_dir_all(&partial).ok()?;
+        let surface = self.generate_schema(&partial).await;
+        if surface.is_some() {
             let _ = std::fs::remove_dir_all(&dir);
+            // Not cached is only slower: the next connection generates it again.
+            let _ = std::fs::rename(&partial, &dir);
+        }
+        let _ = std::fs::remove_dir_all(&partial);
+        surface
+    }
+
+    async fn generate_schema(&self, out: &std::path::Path) -> Option<SchemaSurface> {
+        let mut command = tokio::process::Command::new(&self.config.launch.executable);
+        command
+            .args([
+                "app-server",
+                "generate-json-schema",
+                "--experimental",
+                "--out",
+            ])
+            .arg(out)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        apply_child_environment(&mut command, &self.config.launch);
+        let status = tokio::time::timeout(Duration::from_secs(30), command.status())
+            .await
+            .ok()?
+            .ok()?;
+        if !status.success() {
             return None;
         }
-        manifest::read_schema_dir(&dir).ok()
+        manifest::read_schema_dir(out).ok()
     }
 
     fn dynamic_tools(&self) -> Option<Value> {
@@ -757,7 +788,7 @@ impl HarnessDriver for CodexHarness {
     ) -> DriverFuture<'a, Vec<inline_agent_bridge::harness::HistoryTurn>> {
         Box::pin(async move {
             /// Far beyond any real thread; it only stops a runaway cursor.
-            const MAX_PAGES: usize = 400;
+            const MAX_PAGES: usize = 1000;
             let connection = self.connection().await.map_err(open_to_driver)?;
             let mut turns = Vec::new();
             let mut cursor: Option<String> = None;
@@ -765,7 +796,8 @@ impl HarnessDriver for CodexHarness {
             for page in 0..MAX_PAGES {
                 let mut params = json!({
                     "threadId": session.as_str(),
-                    "limit": 50,
+                    // Full items carry their images, so a page stays small.
+                    "limit": 20,
                     "sortDirection": "asc",
                     "itemsView": "full",
                 });
@@ -847,16 +879,21 @@ fn resume_is_closing<T>(mode: &OpenMode, result: &Result<T, OpenError>) -> bool 
         == &format!("thread {session} is closing; retry thread/resume after the thread is closed")
 }
 
+/// The turns a `thread/*` response carries, oldest first: the whole thread's,
+/// or the latest page of one too long to load whole.
+pub(super) fn response_turns(response: &Value) -> Vec<&Value> {
+    let turns = |path: &str| response.pointer(path).and_then(Value::as_array);
+    match turns("/initialTurnsPage/data") {
+        Some(page) => page.iter().rev().collect(),
+        None => turns("/thread/turns").into_iter().flatten().collect(),
+    }
+}
+
 /// The running and latest finished turn a `thread/*` response reports.
 fn thread_turns(response: &Value) -> (Option<TurnId>, Option<TurnId>) {
     let mut active = None;
     let mut finished = None;
-    for turn in response
-        .pointer("/thread/turns")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for turn in response_turns(response) {
         let Some(id) = turn
             .get("id")
             .and_then(Value::as_str)
@@ -1535,13 +1572,27 @@ impl Session for CodexSession {
             {
                 return self.edit_queue(action).await;
             }
-            let (active, last_finished) = {
+            let (active, last_finished, child) = {
                 let mapper = self.inner.mapper.lock().expect("mapper poisoned");
+                let child = match &op {
+                    Op::StopChild { child } => mapper.child_turn(child).cloned(),
+                    _ => None,
+                };
                 (
                     mapper.active_turn().cloned(),
                     mapper.last_finished_turn().cloned(),
+                    child,
                 )
             };
+            if let Op::StopChild { child: stopped } = &op
+                && stopped.kind == inline_agent_bridge::harness::ChildKind::Subagent
+                && child.is_none()
+            {
+                // It finished on its own.
+                return Ok(OpOutcome::Accepted {
+                    native: Value::Null,
+                });
+            }
             let model = self.inner.model.lock().expect("model poisoned").clone();
             let effort = self.inner.effort.lock().expect("effort poisoned").clone();
             let request = op_request(
@@ -1549,6 +1600,7 @@ impl Session for CodexSession {
                 TurnFacts {
                     active: active.as_ref(),
                     last_finished: last_finished.as_ref(),
+                    child: child.as_ref(),
                 },
                 model.as_deref(),
                 effort.as_deref(),
@@ -1582,12 +1634,20 @@ impl Session for CodexSession {
         })
     }
 
+    fn unavailable_mcp_servers(&self) -> Vec<UnavailableMcpServer> {
+        self.inner
+            .mapper
+            .lock()
+            .expect("mapper poisoned")
+            .unavailable_mcp_servers()
+    }
+
     fn live_work(&self) -> LiveWork {
         let mapper = self.inner.mapper.lock().expect("mapper poisoned");
         LiveWork {
             turn: mapper.active_turn().cloned(),
             children: mapper
-                .children()
+                .running_children()
                 .into_iter()
                 .chain(
                     self.inner

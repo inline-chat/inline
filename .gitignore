@@ -195,7 +195,6 @@ scripts/.release-tmp/
 
 # Embedded CLI adapter lockfiles are required by Rust include_bytes!.
 !cli/src/bridge/adapter_locks/amp/package-lock.json
-!cli/src/bridge/adapter_locks/claude/package-lock.json
 
 # Local verification kit state (scripts/verify)
 .verify/

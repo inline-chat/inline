@@ -29,7 +29,7 @@ use super::folders::FolderSource;
 use super::render::Vocabulary;
 use super::runtime::{Runtime, V2Config};
 use super::tools::{Tools, ToolsConfig};
-use super::work::OwnerCalls;
+use super::work::{LookupError, OwnerCalls};
 
 // The Claude driver's fake Messages API: replies follow `@text` and `@tool`
 // directives in the user's message.
@@ -257,12 +257,13 @@ impl OwnerCalls for OwnerClient {
     fn lookup(
         &self,
         input: proto::GetAgentSessionInput,
-    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
         Box::pin(async move {
             self.0
                 .get_agent_session(input)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| LookupError::Passing(error.to_string()))
         })
     }
 }

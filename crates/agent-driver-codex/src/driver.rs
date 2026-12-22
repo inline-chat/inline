@@ -2131,6 +2131,7 @@ fn driver_error(error: PeerError) -> DriverError {
         PeerError::IncomingAlreadyClaimed => DriverError::Protocol(
             "Codex app-server incoming stream was already initialized".to_string(),
         ),
+        error @ PeerError::ReplyTooLarge(_) => DriverError::Protocol(error.to_string()),
         PeerError::Timeout(method) => {
             DriverError::Transient(format!("Codex app-server request timed out: {method}"))
         }

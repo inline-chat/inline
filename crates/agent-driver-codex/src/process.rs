@@ -701,8 +701,14 @@ async fn run_socket_adapter(
         tokio::select! {
             biased;
             outgoing = crate::peer::read_bounded_frame(&mut adapter_reader) => {
-                let Some(outgoing) = outgoing.map_err(socket_adapter_io_error)? else {
-                    return Ok(());
+                let outgoing = match outgoing.map_err(socket_adapter_io_error)? {
+                    Some(crate::peer::Frame::Whole(outgoing)) => outgoing,
+                    Some(crate::peer::Frame::TooLarge { bytes, .. }) => {
+                        return Err(DriverError::Protocol(format!(
+                            "a {bytes} byte request is too large to send to Codex"
+                        )));
+                    }
+                    None => return Ok(()),
                 };
                 let outgoing = String::from_utf8(outgoing).map_err(|_| {
                     DriverError::Protocol("Codex JSON-RPC output was not valid UTF-8".to_string())
@@ -1031,7 +1037,7 @@ fn ensure_supported_version(
 ///
 /// The policy is applied to both `--version` and `app-server`, because an
 /// executable can inspect its environment before the app-server starts.
-fn apply_child_environment(command: &mut Command, config: &CodexLaunchConfig) {
+pub(crate) fn apply_child_environment(command: &mut Command, config: &CodexLaunchConfig) {
     for name in inherited_sensitive_environment_names() {
         command.env_remove(name);
     }

@@ -107,9 +107,11 @@ for a parked provider, with the reason it needs setup.
   direct input.
 - `allowed_user_ids` in `~/.inline/config.toml` (global `[agent_bridge]` or
   `[agent_bridge.providers.<id>]`) is imported once by bridge v2 as
-  invoke+steer grants into a bot that has none.
-  `inline bridge operators list|add|remove <user_id> [--provider <id>]` edits it
-  and restarts the service.
+  invoke+steer grants into a bot that has none. After that the file no longer
+  decides anything.
+- `inline bridge operators list|add|remove <user_id> [--provider <id>]` reads
+  and changes the grants of the bots this machine runs, like
+  `inline bots access`.
 
 ## Who the agent answers
 
@@ -249,11 +251,12 @@ input.
 
 ## Files and media
 
-- Inbound media is downloaded once (HTTPS only, no redirects, 15 s timeout,
-  20 MiB limit, `bridge/runtime/content.rs`) into a private cache and passed to
-  the provider as local files. Names, captions and contents are untrusted.
+- Inbound media is downloaded once (HTTPS only, no redirects, 15 s to connect,
+  30 s without data, 500 MB limit, `bridge/runtime/content.rs`) into a private
+  cache and passed to the provider as local files. Names, captions and contents
+  are untrusted.
 - `return_attachment` uploads a regular file from the workspace or the inbound
-  cache (20 MiB) as an Inline image, video or file. Videos need `ffprobe`
+  cache (500 MB) as an Inline image, video or file. Videos need `ffprobe`
   metadata and an `ffmpeg` thumbnail or fail closed (`bridge/inline_tools.rs`).
 - Message widgets: one `<iframe title id height>` block per message renders as
   sandboxed HTML. A widget's `inline.action(name, payload)` (payload up to

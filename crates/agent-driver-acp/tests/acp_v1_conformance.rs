@@ -100,7 +100,7 @@ async fn initializes_v1_maps_capabilities_and_shuts_down_cleanly() {
 }
 
 #[tokio::test]
-async fn claude_form_elicitation_round_trips_through_inline_questions() {
+async fn form_elicitation_round_trips_through_inline_questions() {
     let (response_tx, response_rx) = oneshot::channel();
     let response_tx = Arc::new(Mutex::new(Some(response_tx)));
     let observed_response = response_tx.clone();
@@ -114,7 +114,7 @@ async fn claude_form_elicitation_round_trips_through_inline_questions() {
         )
         .on_receive_request(
             async move |_request: acp::NewSessionRequest, responder, _connection| {
-                responder.respond(acp::NewSessionResponse::new("claude-question"))
+                responder.respond(acp::NewSessionResponse::new("form-question"))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -124,15 +124,6 @@ async fn claude_form_elicitation_round_trips_through_inline_questions() {
                         connection: ConnectionTo<agent_client_protocol::Client>| {
                 let observed_response = observed_response.clone();
                 tokio::spawn(async move {
-                    let custom_meta = serde_json::json!({
-                        "_askUserQuestionCustomAnswer": {
-                            "questionId": "question_0",
-                            "isCustomAnswer": true,
-                        }
-                    })
-                    .as_object()
-                    .expect("custom answer metadata")
-                    .clone();
                     let schema = acp::ElicitationSchema::new()
                         .property(
                             "question_0",
@@ -141,14 +132,12 @@ async fn claude_form_elicitation_round_trips_through_inline_questions() {
                                     .description("Inspect the core"),
                                 acp::EnumOption::new("cli", "CLI"),
                             ])
-                            .title("Targets"),
+                            .title("Which targets?"),
                             false,
                         )
                         .property(
-                            "question_0_custom",
-                            acp::StringPropertySchema::new()
-                                .title("Other")
-                                .meta(custom_meta),
+                            "question_0_other",
+                            acp::StringPropertySchema::new().title("Other"),
                             false,
                         );
                     let response = connection
@@ -157,7 +146,7 @@ async fn claude_form_elicitation_round_trips_through_inline_questions() {
                                 acp::ElicitationSessionScope::new(request.session_id),
                                 schema,
                             ),
-                            "Which targets?",
+                            "The agent has 1 question.",
                         ))
                         .block_task()
                         .await?;
@@ -176,7 +165,7 @@ async fn claude_form_elicitation_round_trips_through_inline_questions() {
         );
     let driver = AcpDriver::connect_transport(agent, "test")
         .await
-        .expect("connect Claude elicitation fixture");
+        .expect("connect elicitation fixture");
     let session = driver
         .start_session(SessionSpec {
             cwd: PathBuf::from("/tmp"),
@@ -205,7 +194,7 @@ async fn claude_form_elicitation_round_trips_through_inline_questions() {
         event => panic!("expected question request, got {event:?}"),
     };
     assert_eq!(question.questions.len(), 1);
-    assert_eq!(question.questions[0].header, "Targets");
+    assert_eq!(question.questions[0].header, "");
     assert_eq!(question.questions[0].prompt, "Which targets?");
     assert_eq!(question.questions[0].options[0].label, "Core");
     assert!(question.questions[0].allows_multiple);
@@ -220,7 +209,7 @@ async fn claude_form_elicitation_round_trips_through_inline_questions() {
             }],
         )
         .await
-        .expect("resolve Claude question");
+        .expect("resolve question");
     let action = tokio::time::timeout(TIMEOUT, response_rx)
         .await
         .expect("elicitation response timed out")
@@ -520,10 +509,14 @@ async fn creates_session_normalizes_stream_and_resolves_permission() {
         AgentEvent::FilesChanged { files, .. }
             if files.iter().any(|file| file.path == std::path::Path::new("/tmp/proof.rs"))
     )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        AgentEvent::AgentTextCompleted { text, .. } if text == "hello world"
-    )));
+    let messages = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::AgentTextCompleted { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(messages, ["hello ", "world"]);
     assert!(matches!(
         events.last(),
         Some(AgentEvent::TurnCompleted {
@@ -598,7 +591,7 @@ fn session_modes(current: &str) -> acp::SessionModeState {
 }
 
 #[tokio::test]
-async fn prewarms_claude_shaped_settings_and_applies_supported_selections() {
+async fn prewarms_settings_and_applies_supported_selections() {
     let new_session_count = Arc::new(AtomicUsize::new(0));
     let observed_new_session_count = new_session_count.clone();
     let selections = Arc::new(Mutex::new(Vec::new()));
@@ -755,6 +748,10 @@ async fn prewarms_claude_shaped_settings_and_applies_supported_selections() {
                 client_message_id: None,
             },
             TurnOptions {
+                // The model is selected already and has no such level, as when
+                // a saved level outlives a model change: the turn still runs.
+                model: Some("model-b".to_string()),
+                reasoning: Some("extreme".to_string()),
                 permissions: Some("plan".to_string()),
                 ..TurnOptions::default()
             },
@@ -771,6 +768,11 @@ async fn prewarms_claude_shaped_settings_and_applies_supported_selections() {
             .expect("mode selection capture poisoned"),
         ["plan".to_string(), "default".to_string()],
         "saved turn settings must not undo an explicit native mode change"
+    );
+    assert_eq!(
+        selections.lock().expect("selection capture poisoned").len(),
+        2,
+        "a selected or unoffered setting is not sent"
     );
     driver.shutdown().await.expect("shutdown settings fixture");
 }
