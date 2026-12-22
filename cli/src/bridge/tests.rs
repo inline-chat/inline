@@ -687,22 +687,26 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
         vec![
             "help",
             "status",
-            "history",
+            "sessions",
             "new",
-            "clear",
-            "compact",
-            "folder",
-            "projects",
-            "follow",
-            "unfollow",
-            "queue",
+            "fork",
             "stop",
+            "pause",
+            "resume",
+            "queue",
             "model",
             "reasoning",
             "permissions",
-            "verbose",
-            "threads",
+            "compact",
+            "clear",
+            "plan",
+            "undo",
+            "follow",
+            "unfollow",
             "share",
+            "unshare",
+            "release",
+            "terminal",
         ]
     );
     assert!(catalog.len() <= 100);
@@ -722,7 +726,7 @@ fn agent_command_catalog_is_stable_and_within_server_limits() {
         .into_iter()
         .map(|command| command.command)
         .collect::<Vec<_>>();
-    for required in ["projects", "sessions", "open", "resume", "stop", "release"] {
+    for required in ["sessions", "review", "resume", "stop", "release"] {
         assert!(codex_names.iter().any(|name| name == required));
     }
 }

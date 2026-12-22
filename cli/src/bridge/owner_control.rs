@@ -274,6 +274,20 @@ impl OwnerControl {
         Ok(self.client().get_agent_session(request).await?)
     }
 
+    /// Marks everything in a chat read by the owner.
+    pub(super) async fn read(
+        &self,
+        chat_id: i64,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self
+            .client()
+            .read(inline_client::ReadRequest {
+                chat_id: InlineId::new(chat_id),
+                max_message_id: None,
+            })
+            .await?)
+    }
+
     pub(super) async fn shutdown(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // A client stuck on its store must not keep the process, and with it
         // the account's lock, from the next one.

@@ -728,44 +728,62 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
         })
         .collect();
     }
+    // Only what the bridge answers (`help_text` in `v2/runtime.rs`); the
+    // agent's own commands work as typed, and its skills are added after.
+    let native = matches!(provider_id, "codex" | "claude" | "opencode");
     let mut commands = vec![
-        ("help", "Show agent commands"),
-        ("status", "Show bridge and session status"),
-        ("new", "Start a fresh agent session"),
-        ("clear", "Start fresh without reverting files"),
-        ("compact", "Compact the current session"),
-        ("folder", "Show or choose a project folder"),
-        ("projects", "Show or choose a project"),
-        ("follow", "Follow this chat"),
-        ("unfollow", "Stop following this chat"),
-        ("queue", "Queue work after the active turn"),
-        (
-            "stop",
+        ("help", "Show what I answer to"),
+        ("status", "Show what I'm doing, my model and folder"),
+    ];
+    if matches!(provider_id, "codex" | "claude") {
+        commands.push((
+            "sessions",
             if provider_id == "codex" {
-                "Stop and release a linked Codex session"
+                "Open a Codex session from this computer here"
             } else {
-                "Stop the active turn"
+                "Open a Claude session from this computer here"
             },
-        ),
+        ));
+    }
+    commands.push(("new", "Start a new thread with a fresh session"));
+    if native {
+        commands.push(("fork", "Continue this conversation in a new thread"));
+    }
+    commands.extend([
+        ("stop", "Stop the current turn"),
+        ("pause", "Pause until you resume"),
+        ("resume", "Go on after a pause"),
+        ("queue", "Run a message after the current turn"),
         ("model", "Show or choose the model"),
         ("reasoning", "Show or choose reasoning effort"),
-        ("permissions", "Show or choose permission mode"),
-        ("verbose", "Toggle detailed agent activity"),
-        ("threads", "Configure Inline reply-thread routing"),
+        ("permissions", "Show or choose the permission mode"),
+        ("compact", "Shrink this session's context"),
+        ("clear", "Start fresh here without reverting files"),
+    ]);
+    match provider_id {
+        "codex" => commands.extend([
+            ("plan", "Codex plan mode; /plan off to leave"),
+            ("review", "Have Codex review your changes"),
+        ]),
+        "claude" => commands.extend([
+            ("plan", "Claude plan mode"),
+            ("undo", "Undo the last turn's file changes"),
+        ]),
+        "opencode" => commands.extend([
+            ("plan", "OpenCode's plan agent; /plan off to leave"),
+            ("undo", "Undo the last turn, files and conversation"),
+        ]),
+        _ => {}
+    }
+    commands.extend([
+        ("follow", "Answer every message in this thread"),
+        ("unfollow", "Answer only mentions and replies here"),
         ("share", "Let someone else use this agent"),
-    ];
-    if provider_id == "codex" {
-        commands.splice(
-            2..2,
-            [
-                ("sessions", "Browse Codex sessions"),
-                ("open", "Browse Codex sessions"),
-                ("resume", "Resume this linked Codex session"),
-                ("release", "Close this session, keeping its history"),
-            ],
-        );
-    } else if provider_id == "claude" {
-        commands.splice(2..2, [("history", "Import recent local Claude history")]);
+        ("unshare", "Stop sharing this agent with someone"),
+        ("release", "Close this session, keeping its history"),
+    ]);
+    if native {
+        commands.push(("terminal", "Continue this session in a terminal"));
     }
     commands
         .into_iter()
@@ -783,14 +801,16 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
 /// rather than sending it bare; `[…]` is optional. Commands without one send on selection.
 fn agent_command_args_hint(command: &str) -> Option<&'static str> {
     Some(match command {
+        "sessions" => "[words in its title]",
+        "new" => "[task]",
+        "fork" => "[message]",
         "queue" => "<instruction>",
-        "folder" => "[path]",
-        "projects" => "[project]",
         "model" => "[model]",
         "reasoning" => "[effort]",
         "permissions" => "[mode]",
-        "threads" => "[auto|on|off|reset]",
-        "share" => "[@person]",
+        "plan" => "[off]",
+        "review" => "[branch]",
+        "share" | "unshare" => "[@person]",
         _ => return None,
     })
 }
@@ -1317,28 +1337,31 @@ mod tests {
     }
 
     #[test]
-    fn codex_command_catalog_exposes_session_continuity() {
-        let commands = agent_command_catalog("codex")
-            .into_iter()
-            .map(|command| command.command)
-            .collect::<Vec<_>>();
-        for required in ["projects", "sessions", "open", "release"] {
-            assert!(commands.iter().any(|command| command == required));
-        }
-        assert!(!commands.iter().any(|command| command == "history"));
-    }
-
-    #[test]
-    fn claude_command_catalog_exposes_projects_and_honest_history_import() {
-        let commands = agent_command_catalog("claude")
-            .into_iter()
-            .map(|command| command.command)
-            .collect::<Vec<_>>();
-        for required in ["projects", "history"] {
-            assert!(commands.iter().any(|command| command == required));
-        }
-        for unsupported in ["sessions", "open", "close", "release"] {
-            assert!(!commands.iter().any(|command| command == unsupported));
+    fn the_menu_offers_only_commands_the_bridge_answers() {
+        for provider in [
+            "codex",
+            "claude",
+            "opencode",
+            "amp",
+            "antigravity",
+            "pi",
+            "grok",
+        ] {
+            let names = agent_command_catalog(provider)
+                .into_iter()
+                .map(|command| command.command)
+                .collect::<Vec<_>>();
+            for name in &names {
+                assert!(
+                    super::super::v2::runtime::INLINE_COMMANDS.contains(&name.as_str()),
+                    "{provider} offers /{name}"
+                );
+            }
+            assert_eq!(
+                names.iter().any(|name| name == "sessions"),
+                matches!(provider, "codex" | "claude"),
+                "{provider}"
+            );
         }
     }
 }

@@ -686,8 +686,15 @@ impl HarnessDriver for ClaudeHarness {
                 .limit
                 .map_or(SESSION_PAGE_SIZE, |limit| (limit as usize).clamp(1, 200));
             let folder = query.folder.clone();
+            let search = query.search.clone().unwrap_or_default();
             let infos = tokio::task::spawn_blocking(move || {
-                store.list(folder.as_deref(), true, offset, Some(limit + 1))
+                store
+                    .list(folder.as_deref(), true, 0, None)
+                    .into_iter()
+                    .filter(|info| !info.is_headless() && info.matches(&search))
+                    .skip(offset)
+                    .take(limit + 1)
+                    .collect::<Vec<_>>()
             })
             .await
             .map_err(|error| DriverError::Protocol(error.to_string()))?;
@@ -760,27 +767,43 @@ impl HarnessDriver for ClaudeHarness {
         })
     }
 
+    fn session_updated_at<'a>(
+        &'a self,
+        session: &'a ProviderSessionId,
+    ) -> DriverFuture<'a, Option<i64>> {
+        Box::pin(async move {
+            let Some(store) = self.store() else {
+                return Ok(None);
+            };
+            let id = session.as_str().to_owned();
+            let modified = tokio::task::spawn_blocking(move || store.modified(&id))
+                .await
+                .map_err(|error| DriverError::Protocol(error.to_string()))?;
+            Ok(modified.map(|at| (at / 1000) as i64))
+        })
+    }
+
     fn history<'a>(
         &'a self,
         session: &'a ProviderSessionId,
-        folder: Option<&'a std::path::Path>,
+        _folder: Option<&'a std::path::Path>,
     ) -> DriverFuture<'a, Vec<inline_agent_bridge::harness::HistoryTurn>> {
         Box::pin(async move {
             let store = self.store().ok_or_else(|| {
                 DriverError::Unavailable("Claude Code has no session store here".to_owned())
             })?;
             let id = session.as_str().to_owned();
-            let folder = folder.map(std::path::Path::to_path_buf);
-            let entries =
-                tokio::task::spawn_blocking(move || store.transcript(&id, folder.as_deref()))
-                    .await
-                    .map_err(|error| DriverError::Protocol(error.to_string()))?
-                    .map_err(|error| match error.kind() {
-                        std::io::ErrorKind::NotFound => DriverError::InvalidSession(
-                            "Claude Code has no such session".to_owned(),
-                        ),
-                        _ => DriverError::Unavailable(error.to_string()),
-                    })?;
+            // A session keeps its place under the folder it started in, even
+            // when it goes on in another.
+            let entries = tokio::task::spawn_blocking(move || store.transcript(&id, None))
+                .await
+                .map_err(|error| DriverError::Protocol(error.to_string()))?
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        DriverError::InvalidSession("Claude Code has no such session".to_owned())
+                    }
+                    _ => DriverError::Unavailable(error.to_string()),
+                })?;
             Ok(crate::history::turns(&entries))
         })
     }

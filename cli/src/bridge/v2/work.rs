@@ -91,6 +91,10 @@ pub(crate) trait OwnerCalls: Send + Sync {
         &self,
         input: proto::GetAgentSessionInput,
     ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>;
+    /// Marks everything in a chat read by the owner.
+    fn read(&self, _chat_id: i64) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Why Inline gave no work for a thread.
@@ -306,9 +310,13 @@ pub(crate) enum ActionData {
     /// Open native session `s` from this machine in a new thread.
     #[serde(rename = "os")]
     OpenSession { s: String },
-    /// The picker's next page, after the first `o` sessions.
+    /// The picker's next page, after the first `o` sessions matching `q`.
     #[serde(rename = "sm")]
-    MoreSessions { o: usize },
+    MoreSessions {
+        o: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        q: Option<String>,
+    },
 }
 
 pub(crate) enum Command {
