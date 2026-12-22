@@ -361,7 +361,7 @@ fn replay_of(method: proto::Method, input: &proto::rpc_call::Input) -> Replay {
         // A second time these find nothing left to change.
         proto::rpc_call::Input::DeleteMessages(_)
         | proto::rpc_call::Input::AddReaction(_)
-        | proto::rpc_call::Input::DeleteReaction(_) => Replay::Safe,
+        | proto::rpc_call::Input::DeleteReaction(_) => Replay::IfLost,
         _ => Replay::Once,
     }
 }

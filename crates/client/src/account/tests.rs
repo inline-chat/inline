@@ -435,9 +435,9 @@ async fn a_lost_link_repeats_only_what_is_safe_to_repeat() {
 }
 
 #[test]
-fn deletes_and_reactions_are_safe_to_repeat() {
+fn deletes_and_reactions_go_again_only_when_their_answer_is_lost() {
     use proto::{Method, rpc_call::Input};
-    let safe = [
+    let changes = [
         (
             Method::DeleteMessages,
             Input::DeleteMessages(Default::default()),
@@ -448,8 +448,8 @@ fn deletes_and_reactions_are_safe_to_repeat() {
             Input::DeleteReaction(Default::default()),
         ),
     ];
-    for (method, input) in safe {
-        assert_eq!(replay_of(method, &input), Replay::Safe, "{method:?}");
+    for (method, input) in changes {
+        assert_eq!(replay_of(method, &input), Replay::IfLost, "{method:?}");
     }
     // It could undo a newer edit.
     assert_eq!(replay_of(Method::EditMessage, &change()), Replay::Once);
