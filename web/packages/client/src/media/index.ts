@@ -50,6 +50,7 @@ export class MediaCore {
   readonly cache: MediaCache
   readonly scheduler: MediaScheduler
   readonly #options: MediaCoreOptions
+  readonly #log: Log
   readonly #clock: MediaClock
   readonly #listeners = new Set<(event: MediaEvent) => void>()
   readonly #uploadPins = new Map<string, (() => void)[]>()
@@ -63,6 +64,7 @@ export class MediaCore {
     this.#settings = options.settings ?? defaultMediaSettings
     this.root = `accounts/${options.accountKey}/media/`
     const log = options.log ?? new Log("media")
+    this.#log = log
     this.uploads = new UploadEngine({
       rpc: options.rpc,
       store: options.store,
@@ -102,11 +104,17 @@ export class MediaCore {
     this.scheduler.subscribe((event) => this.#emit(event))
   }
 
-  /** Opens the cache index and the job store, then resumes unfinished uploads. */
+  /**
+   * Opens the cache index and the job store, then resumes unfinished uploads.
+   * Sources a crash left without a job go in the background.
+   */
   static async open(options: MediaCoreOptions): Promise<MediaCore> {
     const core = new MediaCore(options)
     await core.cache.open()
     await core.uploads.open()
+    void core.uploads.collectOrphans().catch((error: unknown) => {
+      core.#log.warn("uploads.orphans.failed", { error })
+    })
     return core
   }
 

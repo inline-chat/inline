@@ -38,7 +38,7 @@ media.setVisible(assets); media.setNearby(assets); media.setPrefetch(assets)
 const handle = media.open(asset)           // explicit: first, no auto limit, pinned for the viewer; handle.release()
 await media.read(key)                      // Blob from the cache
 media.setOnline(online)
-await media.sweep(() => referencedFileIds) // daily cache sweep + orphaned upload sources
+await media.sweep(() => referencedFileIds) // daily cache sweep; the host does not call it (see Cache)
 await media.updateSettings(settings)
 await media.erase()                        // sign-out: this account's jobs, sources and cache
 ```
@@ -47,7 +47,7 @@ The pieces (`UploadEngine`, `MediaCache`, `MediaScheduler`, `downloadToCache`, t
 
 ## Design
 
-**Uploads.** A job is durable before anything is sent. Order: the source blob is written (`uploads/<id>.body`), then the job row; a blob with no row is an orphan, removed after an hour by `collectOrphans`. The row holds the source path, the retry identity (`clientUploadId`, 16 random bytes, persisted), the server `uploadId` once known, the acknowledged parts (offset = index × 512 KB), the SHA-256, the server expiry, the completion, and the attempt count.
+**Uploads.** A job is durable before anything is sent. Order: the source blob is written (`uploads/<id>.body`), then the job row; a blob with no row (a crash between the two) is an orphan, removed when the core next opens, once it is an hour old (`collectOrphans`). The row holds the source path, the retry identity (`clientUploadId`, 16 random bytes, persisted), the server `uploadId` once known, the acknowledged parts (offset = index × 512 KB), the SHA-256, the server expiry, the completion, and the attempt count.
 
 - A run hashes the source if needed, then establishes the upload: with a known `uploadId` it asks `GetUploadState` first and sends nothing before that answer; without one (the create reply was lost) it replays `CreateUpload` under the same identity, which the server deduplicates per session. A state probe that fails also falls back to the create replay.
 - A single-part file rides inside create (`inline_data`) when a window slot is free at once; an older server ignores it and the part goes the usual way.
@@ -60,7 +60,7 @@ The pieces (`UploadEngine`, `MediaCache`, `MediaScheduler`, `downloadToCache`, t
 
 **Downloads.** `downloadToCache` fetches 512 KB ranges in order with up to 4 in flight, so memory stays at four ranges. Each range must be exactly the bytes asked for with an unchanged total; the total must match the message's size when given; RPC ranges are checked against their SHA-256, and a whole-file SHA-256 is checked before commit when the caller has one. The partial's total and validator (`ETag`) are saved beside it; a resume sends `If-Range`, and a changed file restarts from zero once. Checkpoints every 2 MB record the resume point; an orderly stop keeps every verified byte. A rejected signed link is refreshed once (`refreshUrl`).
 
-**Cache.** Entries are keyed by file ID and variant (`b`, `c`, `d`, `f`, `s` photo sizes, `file`, or another short name). Least recently used entries go first when over budget; pinned entries (`viewer`, `upload`, `keep`) and entries being written are never evicted. The index is rebuilt from a listing at open; recency across restarts is the write time. The sweep matches `MediaCacheSweep`: once a day, only files unchanged for 7 days, references read after listing, nothing removed if references cannot be read; Keep Media (`keepMediaDays`) removes older entries even if referenced; stale partials go too. `erase` removes the account's whole cache.
+**Cache.** Entries are keyed by file ID and variant (`b`, `c`, `d`, `f`, `s` photo sizes, `file`, or another short name). Least recently used entries go first when over budget; pinned entries (`viewer`, `upload`, `keep`) and entries being written are never evicted. The index is rebuilt from a listing at open; recency across restarts is the write time. The sweep matches `MediaCacheSweep` but the host does not run it: the budget bounds the cache already, and which files the messages still refer to is only in their payloads, so asking would decode every stored message. Once a day, only files unchanged for 7 days, references read after listing, nothing removed if references cannot be read; Keep Media (`keepMediaDays`) removes older entries even if referenced; stale partials go too. `erase` removes the account's whole cache.
 
 **Scheduler.** One task per cache key however many ask. Priority is the highest claim: opened, visible, nearby, prefetch; ties go in arrival order. Up to 4 files at once, at most 1 of them a prefetch. `setVisible`, `setNearby` and `setPrefetch` replace their set; a task with no claims left is canceled (its partial kept). Automatic claims obey the auto-download limits; an explicit `open` ignores them. Transient failures retry twice with backoff; a failed file is skipped by automatic claims until opened. Offline stops running downloads without spending attempts. Back online, a file that failed for a passing reason may be asked for again (`HostMedia` does, for what is on screen); one the server refused is not.
 

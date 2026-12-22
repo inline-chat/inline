@@ -337,6 +337,7 @@ export class UploadEngine {
       const job = id ? this.#jobs.get(id) : undefined
       const keep = job && job.state !== "canceled"
       if (keep || now - item.modifiedAt < ORPHAN_BLOB_AGE_MS) continue
+      if (this.#closed) break
       await this.#store.remove(item.path)
       removed += 1
     }
