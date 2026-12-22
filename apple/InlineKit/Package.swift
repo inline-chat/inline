@@ -318,6 +318,7 @@ let package = Package(
         "InlineProtocol",
         "InlineConfig",
         "Auth",
+        "RealtimeCore",
       ],
       exclude: [
         "README.md",

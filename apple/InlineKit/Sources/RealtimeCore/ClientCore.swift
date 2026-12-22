@@ -414,6 +414,9 @@ public struct ClientCore {
     sync.cursor(bucket)
   }
 
+  /// Every known bucket, for diagnostics.
+  public var positions: [BucketPosition] { sync.positions }
+
   /// The committed discovery checkpoint, in Unix seconds.
   public var lastSyncDate: Int64 { sync.lastSyncDate }
 

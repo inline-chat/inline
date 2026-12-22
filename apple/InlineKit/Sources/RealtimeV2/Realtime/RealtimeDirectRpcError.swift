@@ -1,5 +1,35 @@
 import Foundation
 import InlineProtocol
+import Logger
+
+public enum RealtimeDirectRpcError: Error, PrivacySafeErrorCategoryProviding {
+  case notAuthorized
+  case notConnected
+  case timeout
+  case commitOutcomeUnknown
+  case capacityExceeded
+  case rpcError(errorCode: InlineProtocol.RpcError.Code, message: String?, code: Int)
+  case unknown(Error)
+
+  public var privacySafeErrorCategory: String {
+    switch self {
+      case .notAuthorized:
+        "realtime_rpc:not_authorized"
+      case .notConnected:
+        "realtime_rpc:not_connected"
+      case .timeout:
+        "realtime_rpc:timeout"
+      case .commitOutcomeUnknown:
+        "realtime_rpc:commit_outcome_unknown"
+      case .capacityExceeded:
+        "realtime_rpc:capacity_exceeded"
+      case let .rpcError(errorCode, _, code):
+        "realtime_rpc:application:\(errorCode.rawValue):\(code)"
+      case .unknown:
+        "realtime_rpc:unknown"
+    }
+  }
+}
 
 extension RealtimeDirectRpcError: LocalizedError {
   public var errorDescription: String? {

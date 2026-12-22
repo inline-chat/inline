@@ -58,11 +58,6 @@ public struct GRDBSyncStorage: SyncStorage {
     self.db = db
   }
 
-  public func getHistoryChatID(for key: BucketKey) async throws -> Int64? {
-    guard case let .chat(peer) = key else { return nil }
-    return try await db.reader.read { db in try Chat.getByPeerId(db: db, peerId: peer.toPeer())?.id }
-  }
-
   public func getHistoryRevision(for key: BucketKey) async throws -> Int64 {
     guard case let .chat(peer) = key else { return 0 }
     return try await db.reader.read { db in
@@ -77,26 +72,6 @@ public struct GRDBSyncStorage: SyncStorage {
 
   public func getRemovalRevision() async throws -> Int64 {
     try await db.reader.read { try SyncRemovalRevision.read($0) }
-  }
-
-  public func canonicalPeer(forChatID chatID: Int64) async throws -> InlineProtocol.Peer? {
-    try await db.reader.read { db in
-      guard let chat = try Chat.fetchOne(db, id: chatID) else { return nil }
-      if let peerUserID = chat.peerUserId, peerUserID > 0 {
-        return .with { $0.user.userID = peerUserID }
-      }
-      // A message can create a provisional thread-shaped Chat row before its
-      // authoritative chat arrives. A matching thread dialog distinguishes a
-      // real thread from a DM stub with no counterpart mapping yet.
-      if chat.type == .thread,
-         try Dialog
-         .filter(Dialog.Columns.peerThreadId == chatID && Dialog.Columns.chatId == chatID)
-         .fetchOne(db) != nil
-      {
-        return .with { $0.chat.chatID = chatID }
-      }
-      return nil
-    }
   }
 
   public func getState() async throws -> SyncState {
@@ -119,6 +94,25 @@ public struct GRDBSyncStorage: SyncStorage {
     } catch {
       AppDatabase.log.error("Failed to save global sync state: \(error)")
       return false
+    }
+  }
+
+  public func getBucketStates() async throws -> [BucketKey: BucketState] {
+    try await db.reader.read { db in
+      var states: [BucketKey: BucketState] = [:]
+      for row in try DbBucketState.fetchAll(db) {
+        if let key = BucketKey(row) { states[key] = BucketState(date: row.date, seq: row.seq) }
+      }
+      return states
+    }
+  }
+
+  public func getDirectChats() async throws -> [DirectChat] {
+    try await db.reader.read { db in
+      let chat = Table("chat")
+      return try Row
+        .fetchAll(db, chat.select(Column("id"), Column("peerUserId")).filter(Column("peerUserId") > 0))
+        .map { DirectChat(chatID: $0[0], userID: $0[1]) }
     }
   }
 
@@ -156,65 +150,6 @@ public struct GRDBSyncStorage: SyncStorage {
     }
   }
 
-  public func advanceBucketState(for key: BucketKey, state: BucketState) async -> BucketState? {
-    do {
-      return try await db.dbWriter.write { database in
-        try Self.advanceBucketState(for: key, state: state, in: database)
-      }
-    } catch {
-      AppDatabase.log.error("Failed to advance bucket state for \(key): \(error)")
-      return nil
-    }
-  }
-
-  @discardableResult
-  public func removeBucketState(for key: BucketKey) async -> Bool {
-    do {
-      try await db.dbWriter.write { db in
-        _ = try DbBucketState
-          .filter(
-            DbBucketState.Columns.bucketType == key.getBucket()
-              && DbBucketState.Columns.entityId == key.getEntityId()
-          )
-          .deleteAll(db)
-      }
-      return true
-    } catch {
-      AppDatabase.log.error("Failed to remove bucket state for \(key): \(error)")
-      return false
-    }
-  }
-
-  @discardableResult
-  public func setBucketStates(states: [BucketKey: BucketState]) async -> Bool {
-    do {
-      try await db.dbWriter.write { db in
-        for (key, state) in states {
-          let existing = try DbBucketState
-            .filter(
-              DbBucketState.Columns.bucketType == key.getBucket()
-                && DbBucketState.Columns.entityId == key.getEntityId()
-            )
-            .fetchOne(db)
-          if let existing, existing.seq > state.seq {
-            continue
-          }
-          let dbState = DbBucketState(
-            bucketType: key.getBucket(),
-            entityId: key.getEntityId(),
-            date: max(existing?.date ?? 0, state.date),
-            seq: state.seq
-          )
-          try dbState.save(db)
-        }
-      }
-      return true
-    } catch {
-      AppDatabase.log.error("Failed to save bucket states batch: \(error)")
-      return false
-    }
-  }
-
   @discardableResult
   public func clearSyncState() async -> Bool {
     do {
@@ -226,6 +161,19 @@ public struct GRDBSyncStorage: SyncStorage {
     } catch {
       AppDatabase.log.error("Failed to clear sync state: \(error)")
       return false
+    }
+  }
+}
+
+private extension BucketKey {
+  /// The reverse of `getBucket()` and `getEntityId()`.
+  init?(_ row: DbBucketState) {
+    switch row.bucketType {
+    case 1 where row.entityId > 0: self = .chat(peer: .with { $0.user.userID = row.entityId })
+    case 1 where row.entityId < 0: self = .chat(peer: .with { $0.chat.chatID = -row.entityId })
+    case 2: self = .user
+    case 3: self = .space(id: row.entityId)
+    default: return nil
     }
   }
 }

@@ -1,178 +1,63 @@
-import AsyncAlgorithms
 import Auth
-import Combine
 import Foundation
 import InlineProtocol
 import Logger
+import RealtimeCore
 
-public enum RealtimeDirectRpcError: Error, PrivacySafeErrorCategoryProviding {
-  case notAuthorized
-  case notConnected
-  case timeout
-  case commitOutcomeUnknown
-  case capacityExceeded
-  case rpcError(errorCode: InlineProtocol.RpcError.Code, message: String?, code: Int)
-  case unknown(Error)
-
-  public var privacySafeErrorCategory: String {
-    switch self {
-      case .notAuthorized:
-        "realtime_rpc:not_authorized"
-      case .notConnected:
-        "realtime_rpc:not_connected"
-      case .timeout:
-        "realtime_rpc:timeout"
-      case .commitOutcomeUnknown:
-        "realtime_rpc:commit_outcome_unknown"
-      case .capacityExceeded:
-        "realtime_rpc:capacity_exceeded"
-      case let .rpcError(errorCode, _, code):
-        "realtime_rpc:application:\(errorCode.rawValue):\(code)"
-      case .unknown:
-        "realtime_rpc:unknown"
-    }
-  }
-}
-
-private final class TransactionSendCancellationState: @unchecked Sendable {
-  private let lock = NSLock()
-  private var cancelled = false
-  private var completed = false
-
-  func requestCancellation() -> Bool {
-    lock.withLock {
-      guard !completed else { return false }
-      cancelled = true
-      return true
-    }
-  }
-
-  func isCancellationRequested() -> Bool {
-    lock.withLock { cancelled }
-  }
-
-  func finish() {
-    lock.withLock { completed = true }
-  }
-}
-
-private struct PendingTransactionContinuation {
-  let continuation: CheckedContinuation<InlineProtocol.RpcResult.OneOf_Result?, any Error>
-  let cancellationState: TransactionSendCancellationState
-}
-
-private enum TransactionDispatchOutcome {
-  case dispatched
-  case deferred
-}
-
-private enum TransactionDispatchPreparationError: Error {
-  case persistenceUnavailable
-}
-
-struct RealtimeConnectionLifecycleEdge: Sendable, Equatable {
-  let connectionLost: Bool
-  let connectionOpened: Bool
-
-  init(
-    previousState: ConnectionState,
-    previousSessionID: UInt64,
-    snapshot: ConnectionSnapshot
-  ) {
-    let sessionChanged = snapshot.sessionID != previousSessionID
-    connectionLost = previousState == .open && (snapshot.state != .open || sessionChanged)
-    connectionOpened = snapshot.state == .open && (previousState != .open || sessionChanged)
-  }
-}
-
-private struct RealtimeTransactionDiagnosticCounters {
-  var windowSaturations = 0
-  var ephemeralSuperseded = 0
-  var ephemeralExpired = 0
-  var capacityRejections = 0
-
-  var isEmpty: Bool {
-    windowSaturations == 0
-      && ephemeralSuperseded == 0
-      && ephemeralExpired == 0
-      && capacityRejections == 0
-  }
-}
-
-/// This root actor manages the connection, sync, transactions, queries, etc.
+/// The app's one realtime client.
 ///
-/// later we will rename the main module to `Realtime`
+/// It decides which account is served and hands everything else to that
+/// account's ``AccountSession``: a session lives from sign-in to sign-out, and
+/// replacing it is how an account changes. What outlives an account stays here:
+/// the transport, what the device reports, and who listens.
 public actor RealtimeV2 {
-  // MARK: - Core Components
+  public nonisolated let stateObject = RealtimeState()
 
-  private var auth: AuthHandle
-  private let authDiagnosticSnapshots: AsyncStream<AuthSnapshot>
-  private var session: ProtocolSession
-  private var connectionManager: ConnectionManager
-  private var sync: Sync
-  private var transactions: Transactions
+  let auth: AuthHandle
+  let syncStorage: any SyncStorage
+  private let transport: any Transport
+  private let applyUpdates: any ApplyUpdates
+  private let persistence: (any TransactionPersistenceHandler)?
+  private let blockerResolver: (any TransactionBlockerResolver)?
+  private let storageIsReady: @Sendable () -> Bool
+  private let log = Log.scoped("RealtimeV2")
 
-  /// Public
-  public nonisolated let stateObject: RealtimeState
+  // The account.
+  private(set) var session: AccountSession?
+  private var generation: UInt64 = 0
+  /// Sessions begin and end one at a time.
+  private let changes = SerialQueue()
+  private var lastAuth: AuthSnapshot
+  /// Signed out here before the stored sign-in is gone.
+  private var isPaused = false
+  private var hasStarted = false
+  private var isTerminating = false
 
-  // MARK: - Private Properties
+  // The device.
+  private let lifecycle = AppLifecycle()
+  private let network = NetworkPathMonitor()
+  private var isForeground = false
+  private var hasNetwork = true
+  private var needs: Set<Need> = []
 
-  private let log = Log.scoped("RealtimeV2", level: .debug)
-  private var cancellables = Set<AnyCancellable>()
-  private var tasks: Set<Task<Void, Never>> = []
-  private var authAdapter: AuthConnectionAdapter?
-  private var lifecycleAdapter: LifecycleConnectionAdapter?
-  private var networkAdapter: NetworkConnectionAdapter?
-  private let maxLimitedRpcErrorRetries = 2
-  /// Keep application transactions below the carrier's 64-request ceiling so
-  /// sync, probes, and direct control RPCs retain admission capacity.
-  private let maximumOutstandingTransactions = 32
-  private let transactionDiagnosticInterval: TimeInterval = 60
-  private var transactionDiagnosticCounters = RealtimeTransactionDiagnosticCounters()
-  private var lastTransactionDiagnosticAt = Date.distantPast
-  private var lastTransactionWarningDiagnosticAt = Date.distantPast
-
-  // Connection state channel for cross-task consumption and the latest cached state
-  private var connectionStateContinuations: [UUID: AsyncStream<RealtimeConnectionState>.Continuation] = [:]
-  private var gridEventContinuations: [UUID: AsyncStream<InlineProtocol.GridEvent>.Continuation] = [:]
-  private var transportConnectionState: RealtimeConnectionState = .connecting
-  private var currentConnectionState: RealtimeConnectionState = .connecting
-  private var syncActivityInProgress = false
-  private var lastSnapshotState: ConnectionState = .stopped
-  private var lastSnapshotSessionID: UInt64 = 0
-  private var didNotifyConnectionInitFailure = false
-  private var notifiedAuthInvalidation: AuthInvalidationReceipt?
-  private let authRecoveryDiagnostics = RealtimeAuthRecoveryDiagnostics()
-  private let authObservationProbe = AuthObservationProbe()
-  private var authRecoverySequence: UInt64 = 0
-  private var authRecoveryTask: Task<Void, Never>?
-  private var transactionOwner: TransactionOwner?
-  private var transactionGeneration: UInt64 = 0
-  private var transactionOwnerTransitionTask: Task<Void, Never>?
-  private var transactionOwnerTransitionID: UUID?
-  private var acceptsTransactions: Bool
-  private var isPreparingForTermination = false
-  private var mediaRetentionRevision: UInt64 = 0
-  private var sendRetentionHeld = false
-  private var transactionRetryTask: Task<Void, Never>?
-  private struct HistoryCompletion {
-    let transactionID: TransactionId
-    let task: Task<Void, Never>
+  /// What needs the connection even when the app is not in front.
+  private enum Need: Hashable {
+    /// The system lets the app run on for a little while.
+    case shortAbsence
+    case sends
+    case media
+    case operation(UUID)
   }
 
-  private var historyCompletions: [UUID: HistoryCompletion] = [:]
-  private var transactionOperationsInProgress = 0
-  private var transactionDrainWaiters: [CheckedContinuation<Void, Never>] = []
-  private var directRPCOperationsInProgress = 0
-  private var directRPCDrainWaiters: [CheckedContinuation<Void, Never>] = []
+  // What the app sees.
+  private let statuses = AsyncStream.makeStream(of: (session: UInt64, status: CoreStatus).self)
+  private var state = RealtimeConnectionState.connecting
+  private let states = Broadcast<RealtimeConnectionState>()
+  private let grid = Broadcast<GridEvent>()
+  private var reportedInvalidation: AuthInvalidationReceipt?
+  private var hasReportedMissingToken = false
 
-  // Transaction execution
-  private var transactionContinuations: [TransactionId: PendingTransactionContinuation] = [:]
-  private var dependencyTimeoutTasks: [TransactionId: Task<Void, Never>] = [:]
-  private let storageIsReady: @Sendable () -> Bool
-  private var didStart = false
-
-  // MARK: - Initialization
+  private var tasks: [Task<Void, Never>] = []
 
   public init(
     transport: Transport,
@@ -183,2289 +68,487 @@ public actor RealtimeV2 {
     blockerResolver: (any TransactionBlockerResolver)? = nil,
     storageIsReady: @escaping @Sendable () -> Bool = { true }
   ) {
+    self.transport = transport
     self.auth = auth
+    self.applyUpdates = applyUpdates
+    self.syncStorage = syncStorage
+    persistence = persistenceHandler
+    self.blockerResolver = blockerResolver
     self.storageIsReady = storageIsReady
-    acceptsTransactions = auth.userId() != nil
-      && auth.hasPendingAccountTransition() == false
-      && storageIsReady()
-    authDiagnosticSnapshots = auth.snapshots
-    session = ProtocolSession(transport: transport, auth: auth)
-    #if canImport(UIKit)
-    let initiallyAppActive = false
-    #else
-    let initiallyAppActive = true
-    #endif
-    let initialConstraints = ConnectionConstraints(
-      // Realtime handshake requires a token; userId alone is not enough.
-      authAvailable: auth.snapshot().isLoggedIn,
-      networkAvailable: true,
-      appActive: initiallyAppActive,
-      userWantsConnection: true
-    )
-    connectionManager = ConnectionManager(session: session, constraints: initialConstraints)
-    let transactionStore = Transactions(persistenceHandler: persistenceHandler, blockerResolver: blockerResolver)
-    transactions = transactionStore
-    let syncConfig = RealtimeConfigStore.initialSyncConfig()
-    sync = Sync(
-      applyUpdates: applyUpdates,
-      syncStorage: syncStorage,
-      client: session,
-      config: syncConfig,
-      acceptsWork: false,
-      auth: auth,
-      historyAdmission: { key, explicitChatID in
-        var keys: Set<TransactionExecutionKey> = []
-        let chatID: Int64? = if let explicitChatID {
-          explicitChatID
-        } else {
-          try? await syncStorage.getHistoryChatID(for: key)
-        }
-        if let chatID {
-          keys.insert(.init(namespace: "chat-mutation", value: "thread:\(chatID)"))
-        }
-        if case let .chat(peer) = key, case let .user(user) = peer.type {
-          keys.insert(.init(namespace: "chat-mutation", value: "user:\(user.userID)"))
-        }
-        return await transactionStore.canAdmitHistory(keys: keys)
-      }
-    )
-    stateObject = RealtimeState()
-    authAdapter = AuthConnectionAdapter(
-      auth: auth,
-      manager: connectionManager,
-      observationProbe: authObservationProbe
-    )
-    lifecycleAdapter = LifecycleConnectionAdapter(manager: connectionManager)
-    networkAdapter = NetworkConnectionAdapter(manager: connectionManager)
-
-    Task {
-      // Initialize everything and start
-      await self.start()
-    }
+    lastAuth = auth.snapshot()
+    Task { await self.start() }
   }
 
-  // MARK: - Deinitialization
-
   deinit {
-    // Cancel all associated tasks
-    for task in tasks {
-      task.cancel()
-    }
-    tasks.removeAll()
-    authRecoveryTask?.cancel()
-    authRecoveryTask = nil
-    for task in dependencyTimeoutTasks.values { task.cancel() }
-    // Stop the transport and terminate its infinite event collector. Capture
-    // only the manager so cleanup cannot extend RealtimeV2's lifetime.
-    Task { [connectionManager] in
-      await connectionManager.stop()
-      await connectionManager.finishSessionEventForwarding()
+    // The transport's last event needs its reader.
+    Task { [session, tasks, lifecycle] in
+      await session?.end(.terminating)
+      for task in tasks { task.cancel() }
+      await lifecycle.stop()
     }
   }
 
   // MARK: - Lifecycle
 
-  /// Start core components, register listeners and start run loops.
-  private func start() async {
-    guard !didStart, !isPreparingForTermination, storageIsReady() else { return }
-    didStart = true
-    acceptsTransactions = auth.userId() != nil && auth.hasPendingAccountTransition() == false
-    if auth.hasPendingAccountTransition() == false {
-      _ = await ensureTransactionOwnerIfNeeded()
-    }
-    guard !isPreparingForTermination else { return }
-    await sync.setSyncActivityListener { [weak self] isActive in
-      await self?.syncActivityChanged(isActive)
-    }
-    guard !isPreparingForTermination else { return }
-    await stateObject.start(realtime: self)
-    guard !isPreparingForTermination else {
-      await stateObject.stop()
-      return
-    }
-    await startListeners()
-    guard !isPreparingForTermination else { return }
-
-    await session.start()
-    guard !isPreparingForTermination else {
-      await connectionManager.stop()
-      return
-    }
-    await connectionManager.start()
-    guard !isPreparingForTermination else {
-      await connectionManager.stop()
-      return
-    }
-    lifecycleAdapter?.start()
-    networkAdapter?.start()
-    authAdapter?.start()
-    if auth.snapshot().isLoggedIn, auth.hasPendingAccountTransition() == false {
-      await connectionManager.setAuthAvailable(true)
-      guard !isPreparingForTermination else {
-        await connectionManager.stop()
-        return
-      }
-      await connectionManager.connectNow()
-      if isPreparingForTermination {
-        await connectionManager.stop()
-      }
-    }
-  }
-
-  /// Starts the existing realtime owner after the app has admitted its
-  /// persistent database. Calling this repeatedly is harmless. A temporary
-  /// launch writer never receives account sync or queued transaction work.
+  /// Starts once the app has its real database. Repeating it is harmless.
   @discardableResult
   public func admitPersistentStorage() async -> Bool {
     guard storageIsReady() else { return false }
     await start()
-    return didStart
+    return hasStarted
   }
 
-  /// Called when log out happens
-  /// Reset all state to their initial values.
-  /// Stop transport. But do not kill the listeners and tasks. This is state is recoverable via a transport start.
+  private func start() async {
+    guard !hasStarted, !isTerminating, storageIsReady() else { return }
+    hasStarted = true
+    // Subscribed before the first look at the account, so no change is missed.
+    let snapshots = auth.snapshots
+    let (device, report) = AsyncStream.makeStream(of: DeviceEvent.self)
+    tasks = [
+      Task { [weak self, events = transport.events] in
+        for await event in events { await self?.receive(event) }
+      },
+      Task { [weak self, statuses] in
+        for await (session, status) in statuses.stream { await self?.show(status, of: session) }
+      },
+      Task { [weak self] in
+        for await event in device { await self?.deviceChanged(event) }
+      },
+      Task { [weak self] in
+        for await snapshot in snapshots { await self?.authChanged(snapshot) }
+      },
+    ]
+    await transport.setTransferReplyHandler { [weak self] in await self?.session?.receiveTransferReply($0) ?? false }
+    await stateObject.start(realtime: self)
+    await lifecycle.start { report.yield($0) }
+    network.start { report.yield($0) }
+    await serveAccount()
+  }
+
+  /// Ends the account's work: queued sends are cancelled, and what they and sync
+  /// saved is deleted. Signing in again starts over.
   public func loggedOut() async {
-    log.info("Stopping realtime account generation")
-    mediaRetentionRevision &+= 1
-    await connectionManager.setMediaRetention(eligible: false, revision: mediaRetentionRevision)
-    acceptsTransactions = false
-    authRecoveryTask?.cancel()
-    authRecoveryTask = nil
-    transactionRetryTask?.cancel()
-    let retryTask = transactionRetryTask
-    transactionRetryTask = nil
-
-    let ownerTransitionTask = transactionOwnerTransitionTask
-    await ownerTransitionTask?.value
-
-    let endingOwner = transactionOwner
-    transactionOwner = nil
-    resumeAllTransactionContinuations(throwing: CancellationError())
-
-    await connectionManager.stop()
-    await session.waitForDirectDispatches()
-    await retryTask?.value
-    await cancelHistoryCompletions()
-    await waitForTransactionOperationsToFinish()
-    await waitForDirectRPCOperationsToFinish()
-
-    if let endingOwner {
-      await transactions.reset(owner: endingOwner, deletePersisted: true)
+    isPaused = true
+    _ = await changes.run { [self] in
+      await endSession(.signedOut)
+      await syncStorage.clearSyncState()
     }
-    await sync.clearSyncState(acceptNewWork: false)
-    await updateTransportConnectionState(.connecting)
-    log.info("Stopped realtime account generation")
   }
 
-  /// Restarts account work after an in-place local-data reset that preserved authentication.
+  /// Starts over after the app deleted its local data but stayed signed in.
   public func resumeAfterLocalDataReset() async {
-    guard !isPreparingForTermination else { return }
-    guard let mutationToken = try? auth.beginAccountMutation() else {
-      log.warning("Local-data reset resume skipped because authentication is unavailable")
-      return
-    }
-    guard let accountID = auth.userId(), accountID == mutationToken.userID
-    else {
-      log.warning("Local-data reset resume skipped because authentication is unavailable")
-      return
-    }
-
-    acceptsTransactions = true
-    await transitionTransactionOwner(to: accountID)
-    guard (try? auth.validateAccountMutation(mutationToken)) != nil else {
-      acceptsTransactions = false
-      return
-    }
-    await connectionManager.setAuthAvailable(true)
-    await startTransport()
-    log.info("Resumed realtime account generation after local-data reset")
+    isPaused = false
+    await serveAccount()
   }
 
-  /// Stops process-owned work before application teardown without deleting
-  /// durable transactions or sync checkpoints needed by the next launch.
+  /// Ends before the process does. Saved work stays for the next launch.
   public func prepareForTermination() async {
-    log.info("Quiescing realtime for application termination")
-    isPreparingForTermination = true
-    acceptsTransactions = false
-    let endingAuthAdapter = authAdapter
-    let endingLifecycleAdapter = lifecycleAdapter
-    let endingNetworkAdapter = networkAdapter
-    authAdapter = nil
-    lifecycleAdapter = nil
-    networkAdapter = nil
-    await endingAuthAdapter?.stop()
-    await endingLifecycleAdapter?.stop()
-    await endingNetworkAdapter?.stop()
+    guard !isTerminating else { return }
+    isTerminating = true
+    network.stop()
+    await lifecycle.stop()
     await stateObject.stop()
-    authRecoveryTask?.cancel()
-    authRecoveryTask = nil
-    transactionRetryTask?.cancel()
-    let retryTask = transactionRetryTask
-    transactionRetryTask = nil
-
-    let ownerTransitionTask = transactionOwnerTransitionTask
-    await ownerTransitionTask?.value
-
-    let endingOwner = transactionOwner
-    transactionOwner = nil
-    resumeAllTransactionContinuations(throwing: CancellationError())
-
-    let listenerTasks = tasks
+    _ = await changes.run { [self] in await endSession(.terminating) }
+    for task in tasks { task.cancel() }
     tasks.removeAll()
-    for task in listenerTasks {
-      task.cancel()
-    }
-
-    async let syncTermination: Void = sync.prepareForTermination()
-    await connectionManager.stop()
-    // A caller may already have timed out while its transport write is still in progress.
-    // Drain that session-owned write before SQLCipher or other app owners can tear down.
-    await session.waitForDirectDispatches()
-    await retryTask?.value
-    for task in listenerTasks {
-      await task.value
-    }
-    await cancelHistoryCompletions()
-    await waitForTransactionOperationsToFinish()
-    await waitForDirectRPCOperationsToFinish()
-    // An admitted operation can enqueue lifecycle cleanup while the drains above suspend.
-    // Reassert the terminal constraint before ending event forwarding.
-    await connectionManager.stop()
-    await connectionManager.finishSessionEventForwarding()
-
-    if let endingOwner {
-      // Durable transactions and their optimistic database projections belong
-      // to the next launch. Detach process-owned execution without invoking the
-      // rollback-style cancellation hooks used by logout/account replacement.
-      await transactions.reset(
-        owner: endingOwner,
-        deletePersisted: false,
-        invokeCancellationHandlers: false
-      )
-    } else {
-      await transactions.waitForPersistence()
-    }
-    await syncTermination
-    log.info("Realtime quiesced for application termination")
   }
 
-  /// Listen for auth events, transport events, sync events, etc.
-  private func startListeners() async {
-    let authDiagnosticSnapshots = authDiagnosticSnapshots
-    Task {
-      for await snapshot in authDiagnosticSnapshots {
-        guard !Task.isCancelled else { return }
-        await self.authDiagnosticSnapshotReceived(snapshot)
-      }
-    }.store(in: &tasks)
+  // MARK: - The account
 
-    // Connection snapshots
-    Task {
-      self.log.trace("Starting connection snapshot listener")
-      for await snapshot in await self.connectionManager.snapshots() {
-        guard !Task.isCancelled else { return }
-
-        let lifecycleEdge = RealtimeConnectionLifecycleEdge(
-          previousState: self.lastSnapshotState,
-          previousSessionID: self.lastSnapshotSessionID,
-          snapshot: snapshot
-        )
-        // The accepted protocol session, not the coalesced UI label, owns the
-        // wake edge. Publish its identity before any cross-actor suspension.
-        self.lastSnapshotState = snapshot.state
-        self.lastSnapshotSessionID = snapshot.sessionID
-        let mapped = self.mapConnectionState(snapshot.state)
-        if !lifecycleEdge.connectionOpened {
-          await self.updateTransportConnectionState(mapped)
-        }
-
-        if lifecycleEdge.connectionLost {
-          let expired = await self.transactions.connectionLost()
-          await self.expireEphemeralTransactions(expired)
-        }
-
-        if lifecycleEdge.connectionOpened {
-          guard let mutationToken = try? self.auth.beginAccountMutation(),
-                await self.isCurrentOpenSession(snapshot.sessionID, mutationToken: mutationToken)
-          else { continue }
-          await self.sync.acceptedSessionOpened(
-            sessionID: snapshot.sessionID,
-            mutationToken: mutationToken
-          )
-          // Sync admission suspends. Logout, termination, or a replacement
-          // session must not let this old edge publish readiness afterward.
-          guard await self.isCurrentOpenSession(snapshot.sessionID, mutationToken: mutationToken)
-          else { continue }
-          self.didNotifyConnectionInitFailure = false
-          self.notifiedAuthInvalidation = nil
-          // Register catch-up activity before showing the transport as ready,
-          // so an accepted open cannot flash Connected before Updating.
-          await self.updateTransportConnectionState(mapped)
-          await self.restartTransactions()
-        }
-      }
-    }.store(in: &tasks)
-
-    // Session events (RPC + updates)
-    Task {
-      self.log.trace("Starting session events listener")
-      for await envelope in await self.connectionManager.sessionEvents() {
-        guard !Task.isCancelled else {
-          await envelope.markProcessed()
-          return
-        }
-        let event = envelope.event
-
-        switch event {
-          case let .ack(msgId):
-            self.log.trace("Received ACK for message \(msgId)")
-            await self.ackTransaction(msgId: msgId)
-
-          case let .rpcResult(msgId, rpcResult):
-            self.log.trace("Received RPC result for message \(msgId)")
-            if let transactionID = await self.transactions.historyReadTransactionID(rpcMsgId: msgId) {
-              self.scheduleHistoryCompletion(msgId: msgId, result: rpcResult, transactionID: transactionID)
-            } else {
-              await self.completeTransaction(msgId: msgId, rpcResult: rpcResult)
-            }
-
-          case let .rpcError(msgId, rpcError):
-            self.log.trace("Received RPC error for message \(msgId)")
-            await self.completeTransaction(msgId: msgId, error: TransactionError.rpcError(rpcError))
-
-          case let .rpcCommitOutcomeUnknown(msgId):
-            self.log.warning("Received carrier commit-unknown result for message \(msgId)")
-            await self.completeTransaction(
-              msgId: msgId,
-              error: TransactionError.commitOutcomeUnknownAfterReconnect
-            )
-
-          case let .rpcRejectedBeforeExecution(msgId):
-            self.log.warning("Received carrier pre-execution rejection for message \(msgId)")
-            await self.completeTransaction(
-              msgId: msgId,
-              error: TransactionError.rejectedBeforeExecution
-            )
-
-          case let .updates(updates):
-            self.log.trace("Received updates \(updates)")
-            // The connection snapshot stream is independent from the ordered session-event stream.
-            // Consult the manager-owned generation directly so the first update after protocolOpen
-            // cannot be dropped merely because the UI snapshot listener has not caught up yet.
-            let currentSessionID = await self.connectionManager.currentSnapshot().sessionID
-            guard envelope.originatingSessionID == currentSessionID,
-                  let mutationToken = try? self.auth.beginAccountMutation()
-            else { break }
-            await self.sync.process(
-              updates: updates.updates,
-              mutationToken: mutationToken
-            )
-
-          case let .grid(event):
-            self.publishGridEvent(event)
-
-          case .authFailed:
-            self.log.error("Realtime handshake failed due to missing auth token")
-            await self.handleMissingAuthTokenHandshakeFailure()
-
-          case let .connectionError(reason):
-            self.log.error("Received server connection error during handshake reason=\(reason)")
-            await self.handleConnectionErrorDuringHandshake(reason: reason)
-
-          case let .authInvalidated(receipt):
-            self.handleAuthInvalidated(receipt)
-
-          default:
-            break
-        }
-        await envelope.markProcessed()
-      }
-    }.store(in: &tasks)
-
-    // Transactions
-    Task { [weak self] in
-      guard let self else { return }
-      log.trace("Starting transactions listener")
-      for await _ in await transactions.queueStream {
-        guard await canExecuteTransactions(), let owner = await activeTransactionOwner() else {
-          log.trace("Skipping transaction queue stream because its connection or account owner is unavailable")
-          continue
-        }
-
-        transactionDrain: while await canExecuteTransactions(),
-                                await isCurrentTransactionOwner(owner),
-                                let dequeueResult = await transactions.dequeue(
-                                  owner: owner,
-                                  maximumOutstanding: maximumOutstandingTransactions
-                                )
-        {
-          switch dequeueResult {
-            case let .ready(transaction):
-              log.trace("Dequeued transaction \(transaction.id)")
-              if await runTransaction(transaction, owner: owner) == .deferred {
-                break transactionDrain
-              }
-            case let .failed(transaction):
-              log.trace("Dropping blocked transaction \(transaction.id) after dependency failure")
-              await failQueuedTransaction(transaction, error: .dependencyFailed)
-            case let .expired(transaction):
-              log.trace("Discarding expired ephemeral transaction \(transaction.id)")
-              await recordTransactionDiagnostics(ephemeralExpired: 1)
-              await failQueuedTransaction(transaction, error: .timeout)
-            case let .capacityLimited(pressure):
-              await recordTransactionDiagnostics(
-                windowSaturations: 1,
-                pressure: pressure
-              )
-              break transactionDrain
-          }
-        }
-      }
-    }.store(in: &tasks)
+  /// The account to work for now, if any.
+  private var servedAccount: Int64? {
+    guard hasStarted, !isPaused, !isTerminating, !auth.hasPendingAccountTransition() else { return nil }
+    return auth.userId()
   }
 
-  private func authDiagnosticSnapshotReceived(_ snapshot: AuthSnapshot) async {
-    guard !isPreparingForTermination else { return }
-    authRecoverySequence = authRecoverySequence &+ 1
-    let sequence = authRecoverySequence
-    authRecoveryDiagnostics.recordSnapshot(sequence: sequence, snapshot: snapshot)
-
-    authRecoveryTask?.cancel()
-    authRecoveryTask = nil
-
-    guard storageIsReady(),
-          auth.hasPendingAccountTransition() == false,
-          auth.snapshot() == snapshot
-    else {
-      acceptsTransactions = false
-      return
+  /// The session of the signed-in account. Waits for one that is starting.
+  func currentSession(for expected: AuthAccountMutationToken? = nil) async -> AccountSession? {
+    if let expected {
+      guard (try? auth.validateAccountMutation(expected)) != nil else { return nil }
     }
-
-    guard snapshot.isLoggedIn else {
-      acceptsTransactions = false
-      return
-    }
-
-    acceptsTransactions = true
-    _ = await ensureTransactionOwnerIfNeeded()
-    guard !isPreparingForTermination else { return }
-
-    authRecoveryTask = Task { [weak self] in
-      do {
-        try await Task.sleep(for: .seconds(2))
-      } catch {
-        return
-      }
-      await self?.runAuthRecoveryCheck(sequence: sequence, expectedSnapshot: snapshot)
-    }
+    guard let account = servedAccount else { return nil }
+    if session?.owner.accountID != account { await serveAccount() }
+    guard let session, session.owner.accountID == servedAccount,
+          expected == nil || expected?.userID == session.owner.accountID
+    else { return nil }
+    return session
   }
 
-  private func runAuthRecoveryCheck(sequence: UInt64, expectedSnapshot: AuthSnapshot) async {
-    guard sequence == authRecoverySequence, !Task.isCancelled else { return }
+  /// Makes the session the one of the account that is signed in.
+  private func serveAccount() async {
+    _ = await changes.run { [weak self] in await self?.changeSession() }
+  }
 
-    var connection = await connectionManager.currentSnapshot()
-    let propagationOutcome = authRecoveryDiagnostics.check(
-      sequence: sequence,
-      authAvailable: auth.snapshot().isLoggedIn,
-      observerObserved: authObservationProbe.hasObserved(expectedSnapshot),
-      observerApplied: authObservationProbe.hasApplied(expectedSnapshot),
-      connection: connection,
-      stage: .propagation
-    )
-    guard propagationOutcome == .pending || propagationOutcome == .deferred else {
-      if sequence == authRecoverySequence {
-        authRecoveryTask = nil
-      }
-      return
+  private func changeSession() async {
+    guard let account = servedAccount, session?.owner.accountID != account else { return }
+    if session != nil {
+      await endSession(.signedOut)
+      await syncStorage.clearSyncState()
     }
-
+    let restored: RestoredState
     do {
-      try await Task.sleep(for: .seconds(12))
+      restored = try await restoredState()
     } catch {
+      // Starting without the saved positions would sync the account from nothing.
+      log.error("Could not read where sync was, and will retry", error: error)
+      Task { [weak self] in
+        try? await Task.sleep(for: .seconds(1))
+        await self?.serveAccount()
+      }
       return
     }
-    guard sequence == authRecoverySequence, !Task.isCancelled else { return }
+    // Any change meanwhile asks for this again.
+    guard servedAccount == account else { return }
+    generation += 1
+    let session = makeSession(TransactionOwner(accountID: account, generation: generation), restored)
+    self.session = session
+    await session.start()
+  }
 
-    connection = await connectionManager.currentSnapshot()
-    _ = authRecoveryDiagnostics.check(
-      sequence: sequence,
-      authAvailable: auth.snapshot().isLoggedIn,
-      observerObserved: authObservationProbe.hasObserved(expectedSnapshot),
-      observerApplied: authObservationProbe.hasApplied(expectedSnapshot),
-      connection: connection,
-      stage: .deadline
+  private func makeSession(_ owner: TransactionOwner, _ restored: RestoredState) -> AccountSession {
+    var config = CoreConfig()
+    config.sync.bootstrap = .snapshot
+    // The system decides how long the app may stay connected in the background,
+    // which comes as `DeviceEvent.retained`.
+    config.backgroundGrace = 0
+    let facts: [ClientCore.Input] = [.foreground(isForeground), .network(hasNetwork), .signedIn(auth.isLoggedIn())]
+      + Array(repeating: .hold(true), count: needs.count)
+    return AccountSession(owner: owner, config: config, restored: restored, facts: facts, dependencies: .init(
+      transport: transport,
+      auth: auth,
+      applyUpdates: applyUpdates,
+      syncStorage: syncStorage,
+      persistence: persistence,
+      blockerResolver: blockerResolver,
+      statusChanged: { [statuses] in statuses.continuation.yield((owner.generation, $0)) },
+      received: { [weak self] in await self?.received($0) }
+    ))
+  }
+
+  private func restoredState() async throws -> RestoredState {
+    let state = try await syncStorage.getState()
+    var cursors: [RealtimeCore.BucketKey: Cursor] = [:]
+    for (key, state) in try await syncStorage.getBucketStates() {
+      if let bucket = RealtimeCore.BucketKey(key) { cursors[bucket] = Cursor(state) }
+    }
+    return try await RestoredState(
+      lastSyncDate: state.lastSyncDate,
+      cursors: cursors,
+      directChats: syncStorage.getDirectChats().map { ($0.chatID, $0.userID) }
     )
-    if sequence == authRecoverySequence {
-      authRecoveryTask = nil
+  }
+
+  private func endSession(_ ending: AccountSession.Ending) async {
+    guard let session else { return }
+    self.session = nil
+    show(.connecting)
+    await session.end(ending)
+  }
+
+  /// Restarts the account's session from what is stored.
+  func restartSession() async {
+    _ = await changes.run { [weak self] in await self?.endSession(.terminating) }
+    await serveAccount()
+  }
+
+  private func authChanged(_ snapshot: AuthSnapshot) async {
+    let change = RealtimeAuthTransition(from: lastAuth, to: snapshot)
+    lastAuth = snapshot
+    if change.authorityChanged, snapshot.isLoggedIn, auth.snapshot() == snapshot { isPaused = false }
+    let previous = session
+    await serveAccount()
+    // A new session began with the current sign-in.
+    guard let session, session === previous else { return }
+    if change.requiresReconnect { await session.handle(.signedIn(false)) }
+    await session.handle(.signedIn(snapshot.isLoggedIn))
+  }
+
+  // MARK: - The device
+
+  private func deviceChanged(_ event: DeviceEvent) async {
+    switch event {
+    case let .foreground(value):
+      isForeground = value
+      await session?.handle(.foreground(value))
+    case let .retained(value):
+      await need(.shortAbsence, value)
+    case .activated:
+      await session?.connectNow()
+    case .willSleep:
+      // Closed now, the server knows at once that this device is away.
+      isForeground = false
+      await session?.handle(.foreground(false))
+    case .didWake:
+      isForeground = true
+      await session?.handle(.foreground(true))
+      await session?.handle(.wake)
+    case let .network(isAvailable, routeChanged):
+      hasNetwork = isAvailable
+      await session?.handle(.network(isAvailable))
+      if routeChanged { await session?.handle(.routeChanged) }
     }
   }
 
-  private func startTransport() async {
-    guard !isPreparingForTermination else { return }
-    guard let mutationToken = try? auth.beginAccountMutation() else {
-      await connectionManager.setAuthAvailable(false)
-      return
-    }
-    // The snapshot listener owns transport state. Starting an already-open manager is a
-    // no-op, so forcing `.connecting` here would strand subsequent system work and sends.
-    await connectionManager.start()
-    guard !isPreparingForTermination,
-          (try? auth.validateAccountMutation(mutationToken)) != nil
-    else {
-      await connectionManager.setAuthAvailable(false)
-      await connectionManager.stop()
-      return
-    }
-    await connectionManager.connectNow()
+  private func need(_ need: Need, _ value: Bool) async {
+    guard value ? needs.insert(need).inserted : needs.remove(need) != nil else { return }
+    await session?.handle(.hold(value))
   }
 
-  private func stopTransport() async {
-    await connectionManager.stop()
+  /// Keeps the connection while Grid media plays or records. It gives the app no
+  /// background time.
+  public func setGridMediaRetention(eligible: Bool, accountToken: AuthAccountMutationToken) async {
+    guard !isTerminating, (try? auth.validateAccountMutation(accountToken)) != nil else { return }
+    await need(.media, eligible)
   }
 
-  /// Ensure the transport is started when credentials are available.
-  /// This is intentionally light-weight so callers can pre-warm the connection without using transactions.
+  /// Keeps the connection while the app has background time for sends in progress. Release it when
+  /// that time ends: a suspended process can't use the socket.
+  public func setSendRetention(_ retain: Bool) async {
+    guard !(retain && isTerminating) else { return }
+    await need(.sends, retain)
+  }
+
+  /// Connects now rather than when the next retry is due.
   public func connectIfNeeded() async {
-    guard !isPreparingForTermination else { return }
-    guard let mutationToken = try? auth.beginAccountMutation() else { return }
-    await connectionManager.setAuthAvailable(true)
-    guard !isPreparingForTermination,
-          (try? auth.validateAccountMutation(mutationToken)) != nil
-    else {
-      await connectionManager.setAuthAvailable(false)
-      return
-    }
-    await startTransport()
+    await currentSession()?.connectNow()
   }
 
-  /// Opens the file-transfer connection ahead of an upload (see `Transport.prewarmTransfer`).
-  /// Best effort and cheap to repeat; it opens nothing while the main connection is down.
   public func prewarmTransfer() async {
-    guard !isPreparingForTermination, auth.snapshot().isLoggedIn else { return }
-    await session.prewarmTransfer()
+    guard !isTerminating, auth.isLoggedIn() else { return }
+    await transport.prewarmTransfer()
   }
 
-  private func runTransaction(
-    _ transactionWrapper: TransactionWrapper,
-    owner expectedOwner: TransactionOwner
-  ) async -> TransactionDispatchOutcome {
-    guard isCurrentTransactionOwner(expectedOwner) else {
-      await transactions.requeue(transactionId: transactionWrapper.id, signal: false)
-      return .deferred
-    }
-    log.trace("Running transaction \(transactionWrapper.id) with method \(transactionWrapper.transaction.method)")
-    var transaction = transactionWrapper.transaction
-    let queueDurationMilliseconds = max(0, Int(Date().timeIntervalSince(transactionWrapper.date) * 1_000))
-    log.debug(
-      "Transaction dispatch started transaction_id=\(transactionWrapper.id) method=\(transaction.method) queue_ms=\(queueDurationMilliseconds)"
-    )
-    beginTransactionOperation()
-    defer { endTransactionOperation() }
+  // MARK: - What the session says
 
-    do {
-      transaction = try await transaction.preparingForDispatch()
-      guard isCurrentTransactionOwner(expectedOwner),
-            await transactions.installPreparedTransaction(
-              transaction, transactionId: transactionWrapper.id, owner: expectedOwner
-            ) else { return .deferred }
-      if transaction.historyReadBucket != nil,
-         await !transactions.canAdmitHistory(keys: transaction.historyReadExecutionKeys)
-      {
-        await transactions.requeue(transactionId: transactionWrapper.id, signal: false)
-        scheduleTransactionQueueRetry()
-        return .deferred
-      }
-    } catch {
-      await transactions.cancel(transactionId: transactionWrapper.id)
-      resumeTransactionContinuation(for: transactionWrapper.id, throwing: error)
-      return .dispatched
-    }
+  private func receive(_ event: TransportEvent) async {
+    await session?.receive(event)
+  }
 
-    do {
-      guard isCurrentTransactionOwner(expectedOwner) else {
-        await transactions.requeue(transactionId: transactionWrapper.id, signal: false)
-        return .deferred
-      }
-      try await session.sendRpc(
-        method: transaction.method,
-        input: transaction.input
-      ) { [transactions] msgId in
-        switch await transactions.prepareForDispatch(
-          transactionId: transactionWrapper.id,
-          rpcMsgId: msgId,
-          owner: expectedOwner
-        ) {
-          case .prepared:
-            break
-          case .ownerUnavailable:
-            throw ProtocolSessionError.stopped
-          case .persistenceUnavailable:
-            throw TransactionDispatchPreparationError.persistenceUnavailable
-        }
-      }
-      guard isCurrentTransactionOwner(expectedOwner) else { return .dispatched }
-      return .dispatched
-    } catch TransactionDispatchPreparationError.persistenceUnavailable {
-      log.warning("Transaction dispatch deferred method=\(transaction.method) reason=persistence_unavailable")
-      await transactions.requeue(transactionId: transactionWrapper.id, signal: false)
-      scheduleTransactionQueueRetry()
-      return .deferred
-    } catch ProtocolSessionError.stopped {
-      log.warning("Transaction dispatch deferred method=\(transaction.method) reason=not_dispatched")
-      await transactions.requeue(transactionId: transactionWrapper.id, signal: false)
-      scheduleTransactionQueueRetry()
-      return .deferred
-    } catch ProtocolSessionError.notConnected {
-      // The transport rejected the write before accepting bytes. The durable
-      // dispatch marker was intentionally conservative, but this boundary is
-      // still known-unsent and may safely return to the queue, including for
-      // non-replayable mutations.
-      log.warning("Transaction dispatch deferred method=\(transaction.method) reason=transport_not_connected")
-      await transactions.requeueBeforeDispatch(transactionId: transactionWrapper.id, signal: false)
-      scheduleTransactionQueueRetry()
-      return .deferred
-    } catch ProtocolSessionError.capacityExceeded {
-      // Carrier admission rejected this request before accepting bytes. Hold it
-      // behind the bounded transaction window instead of reporting uncertainty.
-      recordTransactionDiagnostics(capacityRejections: 1)
-      await transactions.requeueBeforeDispatch(transactionId: transactionWrapper.id, signal: false)
-      scheduleTransactionQueueRetry()
-      return .deferred
-    } catch {
-      if let unresolved = await transactions.recoverAfterUncertainDispatch(
-        transactionId: transactionWrapper.id
-      ) {
-        log.error(
-          "Transaction commit outcome unknown after transport failure method=\(transaction.method)",
-          error: error
-        )
-        await transaction.commitOutcomeUnknown()
-        await transactions.deletePersisted(transactionId: unresolved.id, owner: expectedOwner)
-        await transactions.finishExecution(for: unresolved)
-        resumeTransactionContinuation(
-          for: transactionWrapper.id,
-          throwing: TransactionError.commitOutcomeUnknownAfterReconnect
-        )
-        await transactions.signalQueue()
-        return .dispatched
-      }
-      log.warning("Replaying application-idempotent transaction method=\(transaction.method)")
-      scheduleTransactionQueueRetry()
-      return .deferred
+  private func received(_ event: AccountSession.LinkEvent) async {
+    switch event {
+    case let .grid(event):
+      grid.send(event)
+    case let .authInvalidated(receipt):
+      guard reportedInvalidation != receipt else { return }
+      // The platform's logout checks the receipt again before it signs out.
+      if RealtimeAuthInvalidationNotification.post(receipt, auth: auth) { reportedInvalidation = receipt }
+    case .unauthorized:
+      // Not finding a token is no proof that the session was revoked.
+      await auth.refreshFromStorage()
+      guard auth.snapshot().isMissingToken else { return }
+      await session?.handle(.signedIn(false))
+      guard !hasReportedMissingToken else { return }
+      hasReportedMissingToken = true
+      log.error("There is no token to connect with")
+      NotificationCenter.default.post(name: .realtimeV2ConnectionInitFailed, object: nil)
     }
   }
 
-  private func ackTransaction(msgId: UInt64) async {
-    log.debug("Acknowledging transaction with message ID \(msgId)")
-    await transactions.ack(rpcMsgId: msgId)
-  }
-
-  /// A page witness may need later envelopes on this same ordered carrier.
-  private func scheduleHistoryCompletion(
-    msgId: UInt64, result: InlineProtocol.RpcResult.OneOf_Result?, transactionID: TransactionId
-  ) {
-    guard let owner = transactionOwner else { return }
-    let id = UUID()
-    beginTransactionOperation()
-    let task = Task<Void, Never> { [weak self] in
-      await self?.performHistoryCompletion(id: id, owner: owner, msgId: msgId, result: result)
-    }
-    historyCompletions[id] = HistoryCompletion(transactionID: transactionID, task: task)
-  }
-
-  private func performHistoryCompletion(
-    id: UUID, owner: TransactionOwner, msgId: UInt64, result: InlineProtocol.RpcResult.OneOf_Result?
-  ) async {
-    defer {
-      historyCompletions.removeValue(forKey: id)
-      endTransactionOperation()
-    }
-    guard isCurrentTransactionOwner(owner) else { return }
-    await completeTransaction(msgId: msgId, rpcResult: result)
-  }
-
-  private func cancelHistoryCompletions() async {
-    let ending = historyCompletions.values.map(\.task)
-    for task in ending {
-      task.cancel()
-    }
-    for task in ending {
-      await task.value
+  private func show(_ status: CoreStatus, of session: UInt64) {
+    guard self.session?.owner.generation == session else { return }
+    if status.link == .online {
+      hasReportedMissingToken = false
+      reportedInvalidation = nil
+      show(status.isCatchingUp ? .updating : .connected)
+    } else {
+      show(.connecting)
     }
   }
 
-  private func historySnapshotSequence(_ result: InlineProtocol.RpcResult.OneOf_Result?) -> Int64? {
-    switch result {
-      case let .getChatHistory(page): page.hasSeq ? page.seq : nil
-      case let .searchMessages(page): page.hasSeq ? page.seq : nil
-      case let .getMessages(page): page.hasSeq ? page.seq : nil
-      case let .getChat(page): page.hasChat && page.chat.hasSeq ? Int64(page.chat.seq) : nil
-      default: nil
-    }
+  private func show(_ state: RealtimeConnectionState) {
+    guard state != self.state else { return }
+    self.state = state
+    states.send(state)
   }
 
-  private func historySnapshotBucket(
-    _ result: InlineProtocol.RpcResult.OneOf_Result?, requestedKey: BucketKey
-  ) throws(TransactionExecutionError) -> BucketKey {
-    guard case let .getChat(page) = result else { return requestedKey }
-    guard case let .chat(requestedPeer) = requestedKey,
-          page.hasChat, page.hasDialog, page.chat.id > 0,
-          page.dialog.peer.type == page.chat.peerID.type,
-          !page.dialog.hasChatID || page.dialog.chatID == page.chat.id
-    else { throw .invalid }
-    // A raw DM chat ID resolves to a user bucket. Validate that identity before
-    // asking sync to catch up; the writer repeats validation before saving.
-    switch requestedPeer.type {
-      case let .chat(chat):
-        guard chat.chatID == page.chat.id else { throw .invalid }
-        switch page.chat.peerID.type {
-          case let .chat(peer) where peer.chatID == chat.chatID: break
-          case let .user(peer) where peer.userID > 0: break
-          default: throw .invalid
-        }
-      case let .user(user):
-        guard user.userID > 0, page.chat.peerID.type == requestedPeer.type else { throw .invalid }
-      default: throw .invalid
-    }
-    return .chat(peer: page.chat.peerID)
+  /// The connection's state now and from now on.
+  public func connectionStates() -> AsyncStream<RealtimeConnectionState> {
+    states.stream(startingWith: state, keeping: 1)
   }
 
-  private func completeTransaction(msgId: UInt64, rpcResult: InlineProtocol.RpcResult.OneOf_Result?) async {
-    guard let completingOwner = transactionOwner else { return }
-    beginTransactionOperation()
-    defer { endTransactionOperation() }
-
-    guard let transactionWrapper = await transactions.complete(
-      rpcMsgId: msgId,
-      owner: completingOwner,
-      deletePersisted: false
-    ) else {
-      return
-    }
-
-    let transaction = transactionWrapper.transaction
-    let transactionId = transactionWrapper.id
-
-    guard completingOwner == transactionOwner else {
-      await transaction.cancelled()
-      await transactions.finishExecution(for: transactionWrapper)
-      return
-    }
-
-    log.trace("Transaction \(transactionId) completed with result")
-    let totalDurationMilliseconds = max(0, Int(Date().timeIntervalSince(transactionWrapper.date) * 1_000))
-    log.debug(
-      "Transaction completed transaction_id=\(transactionId) method=\(transaction.method) total_ms=\(totalDurationMilliseconds)"
-    )
-
-    var historyUnavailableReason = HistoryUnavailableReason.admission
-    do {
-      if let bucket = transaction.historyReadBucket {
-        guard let seq = historySnapshotSequence(rpcResult) else {
-          historyUnavailableReason = .missingSequence
-          throw TransactionExecutionError.historyUnavailable
-        }
-        let snapshotBucket = try historySnapshotBucket(rpcResult, requestedKey: bucket)
-        do {
-          try await sync.reachHistorySnapshot(snapshotBucket, seq: seq)
-        } catch let reason as HistoryUnavailableReason {
-          historyUnavailableReason = reason
-          throw TransactionExecutionError.historyUnavailable
-        }
-        try Task.checkCancellation()
-        guard isCurrentTransactionOwner(completingOwner) else { throw CancellationError() }
-        guard await transactions.canAdmitHistory(keys: transaction.historyReadExecutionKeys) else {
-          throw TransactionExecutionError.staleHistory
-        }
-      }
-      try await transaction.apply(rpcResult)
-      guard completingOwner == transactionOwner else {
-        await transaction.cancelled()
-        await transactions.finishExecution(for: transactionWrapper)
-        return
-      }
-      await transactions.deletePersisted(transactionId: transactionId, owner: completingOwner)
-      await transactions.finishExecution(for: transactionWrapper)
-      SendTelemetry.record(transactionWrapper, .sent)
-      await transactions.satisfy(blockers: transaction.satisfiedBlockersOnSuccess)
-      resumeTransactionContinuation(for: transactionId, returning: rpcResult)
-      await transactions.signalQueue()
-    } catch {
-      guard completingOwner == transactionOwner else {
-        await transaction.cancelled()
-        await transactions.finishExecution(for: transactionWrapper)
-        return
-      }
-      switch TransactionCompletionFailure(error, historyUnavailable: historyUnavailableReason) {
-        case .superseded:
-          await transaction.cancelled()
-          SendTelemetry.record(transactionWrapper, .canceled)
-        case let .failed(reported):
-          await transaction.failed(error: reported)
-          SendTelemetry.record(transactionWrapper, .failed, error: reported)
-      }
-      await transactions.deletePersisted(transactionId: transactionId, owner: completingOwner)
-      await transactions.finishExecution(for: transactionWrapper)
-      await transactions.signalQueue()
-      resumeTransactionContinuation(for: transactionId, throwing: error)
-    }
+  /// Grid events are hints; a snapshot repairs whatever a slow reader missed.
+  public func gridEvents() -> AsyncStream<GridEvent> {
+    grid.stream(keeping: 128)
   }
 
-  private func completeTransaction(msgId: UInt64, error: TransactionError) async {
-    guard let completingOwner = transactionOwner else { return }
-    beginTransactionOperation()
-    defer { endTransactionOperation() }
+  // MARK: - Transactions
 
-    let rejectedBeforeExecution = isRejectedBeforeExecution(error)
-    let outcomeUnknown = if case .commitOutcomeUnknownAfterReconnect = error { true } else { false }
-    guard let transactionWrapper = await transactions.complete(
-      rpcMsgId: msgId,
-      owner: completingOwner,
-      deletePersisted: false
-    ) else {
-      return
-    }
-
-    let transaction = transactionWrapper.transaction
-    let transactionId = transactionWrapper.id
-
-    guard completingOwner == transactionOwner else {
-      await transaction.cancelled()
-      await transactions.finishExecution(for: transactionWrapper)
-      return
-    }
-
-    // Replay-safe work runs again when its outcome is unknown, as it does after a reconnect.
-    let replaysUnknownOutcome = outcomeUnknown && transaction.effectiveReconnectReplayPolicy == .replaySafe
-    let backsOff = rejectedBeforeExecution || replaysUnknownOutcome
-    if backsOff || isLimitedRetryRpcError(error) {
-      let requeued = await transactions.retryAfterRpcError(
-        transactionWrapper,
-        owner: completingOwner,
-        maxRetries: maxLimitedRpcErrorRetries,
-        signalQueue: !backsOff
-      )
-      guard completingOwner == transactionOwner else {
-        if !requeued {
-          await transaction.cancelled()
-          await transactions.finishExecution(for: transactionWrapper)
-        }
-        return
-      }
-      if requeued {
-        log.warning(
-          "Retrying transaction \(transactionId) after RPC error \(transactionWrapper.rpcErrorRetryCount + 1)/\(maxLimitedRpcErrorRetries): \(error)"
-        )
-        if backsOff {
-          // Back off before redelivery so overload does not turn into an
-          // immediate retry burst.
-          scheduleTransactionQueueRetry()
-        }
-        return
-      }
-    }
-
-    if case .commitOutcomeUnknownAfterReconnect = error {
-      log.warning("Transaction commit outcome is unknown transaction_id=\(transactionId)")
-      await transaction.commitOutcomeUnknown()
-      SendTelemetry.record(transactionWrapper, .commitUnknown)
-      await transactions.deletePersisted(transactionId: transactionId, owner: completingOwner)
-      await transactions.finishExecution(for: transactionWrapper)
-      guard completingOwner == transactionOwner else { return }
-      resumeTransactionContinuation(for: transactionId, throwing: error)
-      await transactions.signalQueue()
-      return
-    }
-
-    log.error("Transaction \(transactionId) failed with error", error: error)
-
-    guard completingOwner == transactionOwner else {
-      await transaction.cancelled()
-      await transactions.finishExecution(for: transactionWrapper)
-      return
-    }
-    await transaction.failed(error: error)
-    SendTelemetry.record(transactionWrapper, .failed, error: error)
-    await transactions.deletePersisted(transactionId: transactionId, owner: completingOwner)
-    await transactions.finishExecution(for: transactionWrapper)
-    guard completingOwner == transactionOwner else { return }
-    resumeTransactionContinuation(for: transactionId, throwing: error)
-    await transactions.signalQueue()
-  }
-
-  private func failQueuedTransaction(_ transactionWrapper: TransactionWrapper, error: TransactionError) async {
-    guard let completingOwner = transactionOwner else { return }
-    let transaction = transactionWrapper.transaction
-    let transactionId = transactionWrapper.id
-
-    beginTransactionOperation()
-    defer { endTransactionOperation() }
-    await transaction.failed(error: error)
-    SendTelemetry.record(transactionWrapper, .failed, error: error)
-    guard completingOwner == transactionOwner else { return }
-    resumeTransactionContinuation(for: transactionId, throwing: error)
-  }
-
-  private func cancelSupersededEphemeralTransactions(_ wrappers: [TransactionWrapper]) async {
-    guard !wrappers.isEmpty else { return }
-    recordTransactionDiagnostics(ephemeralSuperseded: wrappers.count)
-    for wrapper in wrappers {
-      await wrapper.transaction.cancelled()
-      resumeTransactionContinuation(for: wrapper.id, throwing: CancellationError())
-    }
-  }
-
-  private func expireEphemeralTransactions(_ wrappers: [TransactionWrapper]) async {
-    guard !wrappers.isEmpty else { return }
-    recordTransactionDiagnostics(ephemeralExpired: wrappers.count)
-    for wrapper in wrappers {
-      await wrapper.transaction.failed(error: .timeout)
-      resumeTransactionContinuation(for: wrapper.id, throwing: TransactionError.timeout)
-    }
-    await transactions.signalQueue()
-  }
-
-  private func getAndRemoveContinuation(for transactionId: TransactionId) -> PendingTransactionContinuation? {
-    dependencyTimeoutTasks.removeValue(forKey: transactionId)?.cancel()
-    return transactionContinuations.removeValue(forKey: transactionId)
-  }
-
-  private func restartTransactions() async {
-    guard let restartingOwner = transactionOwner else { return }
-    // FIXME: probably wait a little before requeuing the inflight list as ack may come soon after a quick intermittent connection loss
-    guard let dropped = await transactions.requeueAll(owner: restartingOwner),
-          restartingOwner == transactionOwner
-    else { return }
-
-    // Queue signals emitted while disconnected are consumed and skipped. On reconnect,
-    // wake the transaction loop so previously queued work (e.g. chat history refetches)
-    // is drained even if no in-flight transactions were requeued.
-    await transactions.signalQueue()
-
-    guard !dropped.isEmpty else { return }
-
-    for wrapper in dropped {
-      let transaction = wrapper.transaction
-      let transactionId = wrapper.id
-      log.warning(
-        "Failing non-replayable transaction with unknown commit outcome after reconnect method=\(transaction.method)"
-      )
-      beginTransactionOperation()
-      await transaction.commitOutcomeUnknown()
-      await transactions.deletePersisted(transactionId: transactionId, owner: restartingOwner)
-      await transactions.finishExecution(for: wrapper)
-      endTransactionOperation()
-      guard restartingOwner == transactionOwner else { return }
-      resumeTransactionContinuation(
-        for: transactionId,
-        throwing: TransactionError.commitOutcomeUnknownAfterReconnect
-      )
-    }
-
-    await transactions.signalQueue()
-  }
-
-  /// Store the continuation for a transaction from actor context
-  private func storeContinuation(for transactionId: TransactionId, continuation: CheckedContinuation<
-    RpcResult.OneOf_Result?,
-    any Error
-  >, cancellationState: TransactionSendCancellationState) {
-    transactionContinuations[transactionId] = PendingTransactionContinuation(
-      continuation: continuation,
-      cancellationState: cancellationState
-    )
-  }
-
-  private func registerAndEnqueue(
-    _ transaction: any Transaction2,
-    transactionId: TransactionId,
-    owner: TransactionOwner,
-    continuation: CheckedContinuation<RpcResult.OneOf_Result?, any Error>,
-    cancellationState: TransactionSendCancellationState
-  ) async {
-    defer { endTransactionSubmission(transaction, owner: owner) }
-
-    if cancellationState.isCancellationRequested() {
-      cancellationState.finish()
-      await transaction.cancelled()
-      continuation.resume(throwing: CancellationError())
-      return
-    }
-
-    guard isCurrentTransactionOwner(owner) else {
-      cancellationState.finish()
-      await transaction.cancelled()
-      continuation.resume(throwing: CancellationError())
-      return
-    }
-
-    if cancellationState.isCancellationRequested() {
-      cancellationState.finish()
-      await transaction.cancelled()
-      continuation.resume(throwing: CancellationError())
-      return
-    }
-
-    storeContinuation(
-      for: transactionId,
-      continuation: continuation,
-      cancellationState: cancellationState
-    )
-
-    let admission = await transactions.enqueue(
-      transaction: transaction,
-      transactionId: transactionId,
-      owner: owner
-    )
-    switch admission {
-      case let .accepted(superseded):
-        await cancelSupersededEphemeralTransactions(superseded)
-      case .ownerUnavailable:
-        resumeTransactionContinuation(for: transactionId, throwing: CancellationError())
-        await transaction.cancelled()
-        return
-      case .persistenceFailed:
-        resumeTransactionContinuation(for: transactionId, throwing: TransactionError.persistenceFailed)
-        await transaction.cancelled()
-        return
-    }
-
-    guard isCurrentTransactionOwner(owner) else {
-      resumeTransactionContinuation(for: transactionId, throwing: CancellationError())
-      if !shouldPreserveAdmittedTransactionDuringTermination(owner: owner) {
-        await transactions.cancel(transactionId: transactionId)
-      }
-      return
-    }
-
-    guard transactionContinuations[transactionId] != nil else {
-      await transactions.cancel(transactionId: transactionId)
-      return
-    }
-
-    if cancellationState.isCancellationRequested() {
-      await cancelTransaction(transactionId: transactionId)
-      return
-    }
-
-    log.trace("Queued transaction method=\(transaction.method)")
-    scheduleDependencyTimeout(for: transaction, transactionId: transactionId, owner: owner)
-    await transactions.signalQueue()
-  }
-
-  private func cancelTransaction(transactionId: TransactionId) async {
-    for completion in historyCompletions.values where completion.transactionID == transactionId {
-      completion.task.cancel()
-    }
-    resumeTransactionContinuation(for: transactionId, throwing: CancellationError())
-    await transactions.cancel(transactionId: transactionId)
-  }
-
-  private func resumeTransactionContinuation(
-    for transactionId: TransactionId,
-    returning result: RpcResult.OneOf_Result?
-  ) {
-    guard let pending = getAndRemoveContinuation(for: transactionId) else { return }
-    pending.cancellationState.finish()
-    pending.continuation.resume(returning: result)
-  }
-
-  private func resumeTransactionContinuation(for transactionId: TransactionId, throwing error: any Error) {
-    guard let pending = getAndRemoveContinuation(for: transactionId) else { return }
-    pending.cancellationState.finish()
-    pending.continuation.resume(throwing: error)
-  }
-
-  private func resumeAllTransactionContinuations(throwing error: any Error) {
-    for task in dependencyTimeoutTasks.values { task.cancel() }
-    dependencyTimeoutTasks.removeAll()
-    let pending = Array(transactionContinuations.values)
-    transactionContinuations.removeAll()
-    for item in pending {
-      item.cancellationState.finish()
-      item.continuation.resume(throwing: error)
-    }
-  }
-
-  private func ensureTransactionOwnerIfNeeded(
-    expectedAccount: AuthAccountMutationToken? = nil
-  ) async -> TransactionOwner? {
-    // System work holds the owner drain. Reject a stale nested send before joining an
-    // owner replacement that must wait for that same system operation to finish.
-    if let expectedAccount {
-      do { try auth.validateAccountMutation(expectedAccount) }
-      catch { return nil }
-    }
-    guard !isPreparingForTermination, acceptsTransactions,
-          auth.hasPendingAccountTransition() == false,
-          let accountID = auth.userId(),
-          expectedAccount == nil || expectedAccount?.userID == accountID
-    else { return nil }
-
-    if let transactionOwner, transactionOwner.accountID == accountID {
-      return transactionOwner
-    }
-
-    if let transactionOwnerTransitionTask {
-      await transactionOwnerTransitionTask.value
-      guard !isPreparingForTermination, acceptsTransactions,
-            auth.hasPendingAccountTransition() == false,
-            auth.userId() == accountID,
-            let transactionOwner,
-            transactionOwner.accountID == accountID
-      else { return nil }
-      return transactionOwner
-    }
-
-    let transitionID = UUID()
-    transactionOwnerTransitionID = transitionID
-    let transitionTask = Task<Void, Never> { [weak self] in
-      guard let self else { return }
-      await transitionTransactionOwner(to: accountID)
-    }
-    transactionOwnerTransitionTask = transitionTask
-    await transitionTask.value
-    if transactionOwnerTransitionID == transitionID {
-      transactionOwnerTransitionID = nil
-      transactionOwnerTransitionTask = nil
-    }
-
-    guard !isPreparingForTermination, acceptsTransactions,
-          auth.hasPendingAccountTransition() == false,
-          auth.userId() == accountID,
-          let transactionOwner,
-          transactionOwner.accountID == accountID
-    else { return nil }
-    return transactionOwner
-  }
-
-  private func transitionTransactionOwner(to accountID: Int64) async {
-    guard !isPreparingForTermination, acceptsTransactions,
-          auth.hasPendingAccountTransition() == false,
-          auth.userId() == accountID
-    else { return }
-
-    if let previousOwner = transactionOwner {
-      transactionOwner = nil
-      resumeAllTransactionContinuations(throwing: CancellationError())
-      let endingRetryTask = transactionRetryTask
-      transactionRetryTask = nil
-      endingRetryTask?.cancel()
-      await endingRetryTask?.value
-      await cancelHistoryCompletions()
-      await waitForTransactionOperationsToFinish()
-      await transactions.reset(owner: previousOwner, deletePersisted: true)
-      await sync.clearSyncState(acceptNewWork: false)
-    }
-
-    guard !isPreparingForTermination, acceptsTransactions,
-          auth.hasPendingAccountTransition() == false,
-          auth.userId() == accountID,
-          transactionOwner == nil
-    else { return }
-
-    transactionGeneration = transactionGeneration &+ 1
-    let newOwner = TransactionOwner(accountID: accountID, generation: transactionGeneration)
-    transactionOwner = newOwner
-    await transactions.activate(owner: newOwner)
-    await sync.activateGeneration()
-
-    guard !isPreparingForTermination, acceptsTransactions,
-          auth.hasPendingAccountTransition() == false,
-          auth.userId() == accountID,
-          transactionOwner == newOwner
-    else {
-      if transactionOwner == newOwner {
-        transactionOwner = nil
-      }
-      await transactions.reset(owner: newOwner, deletePersisted: true)
-      await sync.clearSyncState(acceptNewWork: false)
-      return
-    }
-  }
-
-  private func beginTransactionSubmission(
-    invalidatesHistory: Bool = false,
-    expectedAccount: AuthAccountMutationToken? = nil
-  ) async -> TransactionOwner? {
-    guard auth.hasPendingAccountTransition() == false,
-          let owner = await ensureTransactionOwnerIfNeeded(expectedAccount: expectedAccount),
-          auth.hasPendingAccountTransition() == false,
-          isCurrentTransactionOwner(owner)
-    else {
-      return nil
-    }
-    beginTransactionOperation()
-    if invalidatesHistory, await !transactions.beginHistoryMutationSubmission(owner: owner) {
-      endTransactionOperation()
-      return nil
-    }
-    return owner
-  }
-
-  private func endTransactionSubmission(_ transaction: any Transaction2, owner: TransactionOwner) {
-    if transaction.invalidatesHistory {
-      Task { await transactions.endHistoryMutationSubmission(owner: owner) }
-    }
-    endTransactionOperation()
-  }
-
-  private func isCurrentTransactionOwner(_ owner: TransactionOwner) -> Bool {
-    !isPreparingForTermination && acceptsTransactions
-      && auth.hasPendingAccountTransition() == false
-      && transactionOwner == owner
-      && auth.userId() == owner.accountID
-  }
-
-  private func shouldPreserveAdmittedTransactionDuringTermination(
-    owner: TransactionOwner
-  ) -> Bool {
-    isPreparingForTermination && auth.userId() == owner.accountID
-  }
-
-  private func hasActiveTransactionOwner() -> Bool {
-    guard let transactionOwner else { return false }
-    return isCurrentTransactionOwner(transactionOwner)
-  }
-
-  private func activeTransactionOwner() -> TransactionOwner? {
-    guard let transactionOwner, isCurrentTransactionOwner(transactionOwner) else { return nil }
-    return transactionOwner
-  }
-
-  private func beginTransactionOperation() {
-    transactionOperationsInProgress += 1
-  }
-
-  private func endTransactionOperation() {
-    transactionOperationsInProgress = max(0, transactionOperationsInProgress - 1)
-    guard transactionOperationsInProgress == 0 else { return }
-    let waiters = transactionDrainWaiters
-    transactionDrainWaiters.removeAll()
-    for waiter in waiters {
-      waiter.resume()
-    }
-  }
-
-  private func waitForTransactionOperationsToFinish() async {
-    guard transactionOperationsInProgress > 0 else { return }
-    await withCheckedContinuation { continuation in
-      transactionDrainWaiters.append(continuation)
-    }
-  }
-
-  private func beginDirectRPCOperation() {
-    directRPCOperationsInProgress += 1
-  }
-
-  private func endDirectRPCOperation() {
-    directRPCOperationsInProgress = max(0, directRPCOperationsInProgress - 1)
-    guard directRPCOperationsInProgress == 0 else { return }
-    let waiters = directRPCDrainWaiters
-    directRPCDrainWaiters.removeAll()
-    for waiter in waiters {
-      waiter.resume()
-    }
-  }
-
-  private func waitForDirectRPCOperationsToFinish() async {
-    guard directRPCOperationsInProgress > 0 else { return }
-    await withCheckedContinuation { continuation in
-      directRPCDrainWaiters.append(continuation)
-    }
-  }
-
-  private func scheduleTransactionQueueRetry() {
-    guard transactionRetryTask == nil,
-          acceptsTransactions,
-          let expectedOwner = transactionOwner
-    else { return }
-    transactionRetryTask = Task { [weak self] in
-      do {
-        try await Task.sleep(for: .seconds(1))
-      } catch {
-        return
-      }
-      guard !Task.isCancelled else { return }
-      await self?.retryTransactionQueueIfCurrent(owner: expectedOwner)
-    }
-  }
-
-  private func scheduleDependencyTimeout(
-    for transaction: any Transaction, transactionId: TransactionId, owner: TransactionOwner
-  ) {
-    guard isCurrentTransactionOwner(owner), let timeout = transaction.dependencyTimeout,
-          !transaction.blockers.isEmpty, dependencyTimeoutTasks[transactionId] == nil else { return }
-    dependencyTimeoutTasks[transactionId] = Task { [weak self] in
-      do { try await Task.sleep(for: timeout) } catch { return }
-      guard !Task.isCancelled else { return }
-      await self?.dependencyTimeoutReached(transactionId: transactionId, owner: owner)
-    }
-  }
-
-  private func dependencyTimeoutReached(transactionId: TransactionId, owner: TransactionOwner) async {
-    dependencyTimeoutTasks.removeValue(forKey: transactionId)
-    guard isCurrentTransactionOwner(owner),
-          let failure = await transactions.failUnresolvedDependency(transactionId: transactionId, owner: owner),
-          isCurrentTransactionOwner(owner) else { return }
-    await failQueuedTransaction(failure.wrapper, error: failure.error)
-  }
-
-  private func retryTransactionQueueIfCurrent(owner expectedOwner: TransactionOwner) async {
-    transactionRetryTask = nil
-    guard acceptsTransactions, transactionOwner == expectedOwner, canExecuteTransactions() else { return }
-    await transactions.signalQueue()
-  }
-
-  // MARK: - Public API
-
-  private func validateExpectedAccount(_ expected: AuthAccountMutationToken, owner: TransactionOwner) throws {
-    try auth.validateAccountMutation(expected)
-    guard owner.accountID == expected.userID, isCurrentTransactionOwner(owner) else {
-      throw RealtimeDirectRpcError.notAuthorized
-    }
-  }
-
-  /// Send a transaction and wait for the result
-  /// Uses nonisolated func to allow use from MainActor for faster optimistic updates
+  /// Runs a transaction and waits for its result. Its optimistic change is made on the caller's
+  /// executor, so a view can show it in the same frame.
   @discardableResult
   public nonisolated func send(
     _ transaction: any Transaction2,
     expectedAccount: AuthAccountMutationToken? = nil
-  ) async throws -> InlineProtocol.RpcResult.OneOf_Result? {
-    let transactionId = TransactionId.generate()
-    let cancellationState = TransactionSendCancellationState()
-
-    return try await withTaskCancellationHandler {
-      guard let owner = await beginTransactionSubmission(
-        invalidatesHistory: transaction.invalidatesHistory,
-        expectedAccount: expectedAccount
-      ) else {
-        cancellationState.finish()
-        await transaction.cancelled()
-        throw CancellationError()
-      }
-
-      // Callers that resolve a target before presenting system UI must retain that account lease.
-      // Once admitted, the existing transaction owner fences all later dispatch and projection.
-      if let expectedAccount {
-        do {
-          try await validateExpectedAccount(expectedAccount, owner: owner)
-        } catch {
-          cancellationState.finish()
-          await transaction.cancelled()
-          await endTransactionSubmission(transaction, owner: owner)
-          throw error
-        }
-      }
-
-      guard await admitEphemeralTransactionWhileConnected(transaction) else {
-        cancellationState.finish()
-        await transaction.failed(error: .timeout)
-        await endTransactionSubmission(transaction, owner: owner)
-        throw TransactionError.timeout
-      }
-
-      guard !Task.isCancelled, !cancellationState.isCancellationRequested() else {
-        cancellationState.finish()
-        await transaction.cancelled()
-        await endTransactionSubmission(transaction, owner: owner)
-        throw CancellationError()
-      }
-
-      // Keep optimistic work on the caller's executor and await it directly so
-      // remote execution can never overtake the local projection.
-      await transaction.optimistic()
-
-      guard await transaction.validateOptimisticState() else {
-        cancellationState.finish()
-        await transaction.cancelled()
-        await endTransactionSubmission(transaction, owner: owner)
-        throw TransactionError.rejectedBeforeExecution
-      }
-
-      return try await withCheckedThrowingContinuation { continuation in
-        Task {
-          await registerAndEnqueue(
-            transaction,
-            transactionId: transactionId,
-            owner: owner,
-            continuation: continuation,
-            cancellationState: cancellationState
-          )
-        }
-      }
-    } onCancel: {
-      guard cancellationState.requestCancellation() else { return }
-      Task {
-        await self.cancelTransaction(transactionId: transactionId)
-      }
+  ) async throws -> RpcResult.OneOf_Result? {
+    let record = TransactionWrapper(transaction: transaction)
+    guard let session = await currentSession(for: expectedAccount) else {
+      await transaction.cancelled()
+      throw CancellationError()
     }
+    try await session.admit(record)
+    return try await session.perform(record)
   }
 
-  /// Send a transaction without waiting for a result.
-  /// Optimistic updates still run immediately, and the transaction is queued in order.
+  /// Runs a transaction without waiting for its result.
   @discardableResult
   public nonisolated func sendQueued(_ transaction: any Transaction2) async -> TransactionId {
-    let transactionId = TransactionId.generate()
-    _ = await admitQueuedTransaction(
-      transaction,
-      transactionId: transactionId,
-      validateOptimisticState: false
-    )
-    return transactionId
+    let record = TransactionWrapper(transaction: transaction)
+    _ = await enqueue(record, requiresOptimisticState: false)
+    return record.id
   }
 
-  /// Send a transaction without waiting for its remote result, while reporting
-  /// whether local optimistic work and durable queue admission succeeded.
-  ///
-  /// Use this when the caller transfers ownership of recoverable user content
-  /// to the transaction and therefore must not clear its fallback on rejection.
+  /// Runs a transaction without waiting for its result, and returns nil when it was not taken. Use
+  /// it when the transaction becomes the owner of what someone wrote: only then may the draft go.
   @discardableResult
-  public nonisolated func sendQueuedIfAccepted(
-    _ transaction: any Transaction2
-  ) async -> TransactionId? {
-    let transactionId = TransactionId.generate()
-    guard await admitQueuedTransaction(
-      transaction,
-      transactionId: transactionId,
-      validateOptimisticState: true
-    ) else {
-      return nil
-    }
-    return transactionId
+  public nonisolated func sendQueuedIfAccepted(_ transaction: any Transaction2) async -> TransactionId? {
+    let record = TransactionWrapper(transaction: transaction)
+    return await enqueue(record, requiresOptimisticState: true) ? record.id : nil
   }
 
-  private nonisolated func admitQueuedTransaction(
-    _ transaction: any Transaction2,
-    transactionId: TransactionId,
-    validateOptimisticState: Bool
-  ) async -> Bool {
-    guard !Task.isCancelled,
-          let owner = await beginTransactionSubmission(invalidatesHistory: transaction.invalidatesHistory)
-    else {
-      await transaction.cancelled()
+  private nonisolated func enqueue(_ record: TransactionWrapper, requiresOptimisticState: Bool) async -> Bool {
+    guard let session = await currentSession() else {
+      await record.transaction.cancelled()
       return false
     }
-
-    guard await admitEphemeralTransactionWhileConnected(transaction) else {
-      await transaction.failed(error: .timeout)
-      await endTransactionSubmission(transaction, owner: owner)
+    do {
+      try await session.admit(record, requiresOptimisticState: requiresOptimisticState)
+    } catch {
       return false
     }
-
-    guard !Task.isCancelled else {
-      await transaction.cancelled()
-      await endTransactionSubmission(transaction, owner: owner)
-      return false
-    }
-
-    await transaction.optimistic()
-
-    if validateOptimisticState {
-      guard await transaction.validateOptimisticState() else {
-        log.error("Rejected queued transaction with missing optimistic state method=\(transaction.method)")
-        await transaction.cancelled()
-        await endTransactionSubmission(transaction, owner: owner)
-        return false
-      }
-    }
-
-    guard !Task.isCancelled, await isCurrentTransactionOwner(owner) else {
-      await transaction.cancelled()
-      await endTransactionSubmission(transaction, owner: owner)
-      return false
-    }
-
-    let admission = await transactions.enqueue(
-      transaction: transaction,
-      transactionId: transactionId,
-      owner: owner
-    )
-    switch admission {
-      case let .accepted(superseded):
-        await cancelSupersededEphemeralTransactions(superseded)
-      case .ownerUnavailable, .persistenceFailed:
-        await transaction.cancelled()
-        await endTransactionSubmission(transaction, owner: owner)
-        return false
-    }
-
-    guard await isCurrentTransactionOwner(owner) else {
-      let preserveForNextLaunch = await shouldPreserveAdmittedTransactionDuringTermination(owner: owner)
-      if !preserveForNextLaunch {
-        await transactions.cancel(transactionId: transactionId)
-      }
-      await endTransactionSubmission(transaction, owner: owner)
-      return preserveForNextLaunch
-    }
-
-    await endTransactionSubmission(transaction, owner: owner)
-    log.trace("Queued transaction method=\(transaction.method)")
-    await scheduleDependencyTimeout(for: transaction, transactionId: transactionId, owner: owner)
-    await transactions.signalQueue()
+    await session.enqueue(record)
     return true
   }
 
-  /// Returns a stream of connection state changes that can be consumed from any task.
-  public func connectionStates() -> AsyncStream<RealtimeConnectionState> {
-    let id = UUID()
-    let stream = AsyncStream.makeStream(
-      of: RealtimeConnectionState.self,
-      bufferingPolicy: .bufferingNewest(1)
-    )
-    stream.continuation.onTermination = { [weak self] _ in
-      Task { await self?.removeConnectionStateContinuation(id) }
-    }
-    addConnectionStateContinuation(id: id, continuation: stream.continuation)
-    return stream.stream
+  /// Cancels matching work that was not sent yet.
+  public func cancelTransaction(where predicate: @escaping @Sendable (TransactionWrapper) -> Bool) async {
+    await session?.cancelWork(where: predicate)
   }
 
-  public func gridEvents() -> AsyncStream<InlineProtocol.GridEvent> {
-    let id = UUID()
-    let stream = AsyncStream.makeStream(
-      of: InlineProtocol.GridEvent.self,
-      // Grid events are ephemeral invalidations/targeted hints; snapshots and
-      // target-scoped credential retries repair any observer suspension.
-      bufferingPolicy: .bufferingNewest(128)
-    )
-    stream.continuation.onTermination = { [weak self] _ in
-      Task { await self?.removeGridEventContinuation(id) }
-    }
-    addGridEventContinuation(id: id, continuation: stream.continuation)
-    return stream.stream
-  }
-
-  public func applyUpdates(_ updates: [InlineProtocol.Update]) {
-    guard let mutationToken = try? auth.beginAccountMutation() else {
-      log.warning("Rejected direct-result update projection during account transition")
-      return
-    }
-    Task { await sync.process(updates: updates, mutationToken: mutationToken) }
-  }
-
-  /// Applies transaction-result updates before returning when subsequent
-  /// reconciliation depends on their database state.
-  public func applyUpdatesAndWait(_ updates: [InlineProtocol.Update]) async {
-    guard let mutationToken = try? auth.beginAccountMutation() else {
-      log.warning("Rejected direct-result update projection during account transition")
-      return
-    }
-    await sync.process(updates: updates, mutationToken: mutationToken)
+  /// Whether a matching transaction is queued or running.
+  public func hasTransaction(where predicate: @Sendable (TransactionWrapper) -> Bool) async -> Bool {
+    await session?.hasWork(where: predicate) ?? false
   }
 
   public func satisfyTransactionBlockers(_ blockers: [TransactionBlocker]) async {
-    await transactions.satisfy(blockers: blockers)
+    await session?.satisfy(blockers)
   }
 
-  /// Applies an external command's response only to the account generation that sent it.
+  // MARK: - Updates
+
+  /// Takes updates that came with a result. They are applied in order with the rest.
+  public func applyUpdates(_ updates: [InlineProtocol.Update]) async {
+    await currentSession()?.take(updates)
+  }
+
+  /// Applies updates that came with a result, and returns once the database has them.
+  public func applyUpdatesAndWait(_ updates: [InlineProtocol.Update]) async {
+    await currentSession()?.applyAndWait(updates)
+  }
+
+  /// Applies an external command's response only to the account that sent it.
   public func applyUpdatesAndWait(
     _ updates: [InlineProtocol.Update], accountToken: AuthAccountMutationToken
   ) async throws {
     try auth.validateAccountMutation(accountToken)
-    await sync.process(updates: updates, mutationToken: accountToken)
+    await currentSession(for: accountToken)?.applyAndWait(updates)
   }
 
-  /// Low-level RPC call that bypasses the transaction system.
-  /// Used by short-lived contexts (e.g. share extension) that must send media before full transaction support.
+  /// Tells sync which buckets a snapshot in the database moved, and which it is newer than.
+  public func installSnapshotOutcome(
+    seededStates: [BucketKey: BucketState],
+    catchUpTargets: [BucketKey: Int64],
+    expectedAccount: AuthAccountMutationToken
+  ) async throws {
+    try auth.validateAccountMutation(expectedAccount)
+    guard let session = await currentSession(for: expectedAccount) else { throw RealtimeDirectRpcError.notConnected }
+    await session.install(seededStates)
+    await session.catchUp(catchUpTargets)
+  }
+
+  // MARK: - Direct calls
+
+  /// Makes a call outside the transaction queue. It is never repeated unless it only reads, and
+  /// fails at once when there is nothing to connect with.
   public func callRpcDirect(
     method: InlineProtocol.Method,
     input: RpcCall.OneOf_Input?,
     timeout: Duration? = .seconds(15),
     accountToken: AuthAccountMutationToken? = nil
-  ) async throws -> InlineProtocol.RpcResult.OneOf_Result? {
-    guard !isPreparingForTermination else { throw RealtimeDirectRpcError.notConnected }
-    // External integrations may have resolved their destination before hopping to this actor.
-    // Validate at admission so an old request cannot be sent using a replacement account.
-    if let accountToken {
-      try auth.validateAccountMutation(accountToken)
-    }
+  ) async throws -> RpcResult.OneOf_Result? {
+    guard !isTerminating else { throw RealtimeDirectRpcError.notConnected }
+    if let accountToken { try auth.validateAccountMutation(accountToken) }
+    // Signing out has begun by the time its own call is made.
     try auth.requireAccountMutationAllowed(allowDuringLogout: method == .logOut)
-    beginDirectRPCOperation()
-    defer { endDirectRPCOperation() }
-    do {
-      return try await session.callRpc(
-        method: method,
-        input: input,
-        timeout: timeout,
-        beforeDispatch: { [self] in
-          try await validateDirectRPCDispatch(accountToken, allowDuringLogout: method == .logOut)
-        }
-      )
-    } catch let error as RealtimeDirectRpcError {
-      throw error
-    } catch let error as ProtocolSessionError {
-      switch error {
-        case .notAuthorized:
-          throw RealtimeDirectRpcError.notAuthorized
-        case .notConnected:
-          throw RealtimeDirectRpcError.notConnected
-        case .timeout:
-          throw RealtimeDirectRpcError.timeout
-        case .commitOutcomeUnknown:
-          throw RealtimeDirectRpcError.commitOutcomeUnknown
-        case .capacityExceeded:
-          throw RealtimeDirectRpcError.capacityExceeded
-        case let .rpcError(errorCode, message, code):
-          throw RealtimeDirectRpcError.rpcError(errorCode: errorCode, message: message, code: code)
-        case .stopped:
-          throw RealtimeDirectRpcError.notConnected
-      }
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch {
-      throw RealtimeDirectRpcError.unknown(error)
-    }
+    let session = method == .logOut ? session : await currentSession(for: accountToken)
+    guard let session else { throw RealtimeDirectRpcError.notConnected }
+    return try await session.callDirect(method, input, timeout: timeout)
   }
 
-  /// Keeps the existing transport eligible while an admitted media owner actually plays/captures.
-  /// This neither changes UIKit lifecycle state nor grants background execution.
-  public func setGridMediaRetention(
-    eligible: Bool,
-    accountToken: AuthAccountMutationToken
-  ) async {
-    guard !isPreparingForTermination,
-          (try? auth.validateAccountMutation(accountToken)) != nil else { return }
-    mediaRetentionRevision &+= 1
-    await connectionManager.setMediaRetention(eligible: eligible, revision: mediaRetentionRevision)
-  }
-
-  /// Keeps the connection open, past the background grace, while the app holds background time
-  /// for sends in progress. Release it when that time ends: a suspended process can't use the
-  /// socket, and a held one skips the reconnect on return.
-  public func setSendRetention(_ retain: Bool) async {
-    guard retain != sendRetentionHeld, !(retain && isPreparingForTermination) else { return }
-    sendRetentionHeld = retain
-    if retain {
-      await connectionManager.beginUserInitiatedOperation()
-    } else {
-      await connectionManager.endUserInitiatedOperation()
-    }
-  }
-
-  /// Bounded user-requested work (for example system automation) on the existing account owner.
-  /// This does not claim the app is foreground, create a second connection, or enqueue offline work.
+  /// Runs something the user asked for from outside the app, such as an automation, with the
+  /// connection held for as long as it takes.
   public func withUserInitiatedConnection<Value: Sendable>(
     accountToken: AuthAccountMutationToken,
     timeout: Duration = .seconds(20),
     operation: @escaping @Sendable (RealtimeV2) async throws -> Value
   ) async throws -> Value {
-    let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: timeout)
-    // A URL can arrive before persistent storage promotion or the auth observer.
-    // Retain that request while the existing owners admit it, without opening
-    // transaction admission or projecting into the temporary launch database.
-    while !storageIsReady() || !acceptsTransactions {
-      try Task.checkCancellation()
-      try auth.validateAccountMutation(accountToken)
-      guard !isPreparingForTermination else { throw CancellationError() }
-      guard clock.now < deadline else { throw RealtimeDirectRpcError.timeout }
-      try await Task.sleep(for: min(.milliseconds(50), clock.now.duration(to: deadline)))
-    }
-    guard clock.now < deadline else { throw RealtimeDirectRpcError.timeout }
-    try validateUserInitiatedOperation(accountToken)
-    // Finish any previous-owner drain before admitting this operation into that same drain.
-    guard let owner = await ensureTransactionOwnerIfNeeded(), isCurrentTransactionOwner(owner) else {
-      throw CancellationError()
-    }
-    try validateUserInitiatedOperation(accountToken)
-    // Include the whole operation (also gaps between RPCs and local reads) in the existing drain.
-    // Termination must not close SQLCipher underneath work admitted by a system action.
-    beginTransactionOperation()
-    defer { endTransactionOperation() }
-    await connectionManager.beginUserInitiatedOperation()
-    let manager = connectionManager
-    do {
-      let value = try await withThrowingTaskGroup(of: Value.self) { group in
-        group.addTask {
-          await self.connectIfNeeded()
-          while true {
-            let transportIsOpen = await manager.currentSnapshot().state == .open
-            let transactionsAreReady = try await self.isUserInitiatedOperationReady(accountToken)
-            if transportIsOpen, transactionsAreReady {
-              break
-            }
-            try Task.checkCancellation()
-            try await self.validateUserInitiatedOperation(accountToken)
-            try await Task.sleep(for: .milliseconds(50))
-          }
-          try await self.validateUserInitiatedOperation(accountToken)
-          guard clock.now < deadline else { throw RealtimeDirectRpcError.timeout }
-          let result = try await operation(self)
-          try await self.validateUserInitiatedOperation(accountToken)
-          return result
+    let deadline = ContinuousClock.now + timeout
+    return try await withThrowingTaskGroup(of: Value.self) { group in
+      group.addTask { try await self.runUserInitiated(accountToken, operation) }
+      group.addTask {
+        // The request may come before the database or the sign-in is ready, and
+        // must not outlive a change of account.
+        while ContinuousClock.now < deadline {
+          try await self.validateUserInitiated(accountToken)
+          try await Task.sleep(for: .milliseconds(50))
         }
-        group.addTask {
-          while clock.now < deadline {
-            try await self.validateUserInitiatedOperation(accountToken)
-            try await Task.sleep(for: min(.milliseconds(50), clock.now.duration(to: deadline)))
-          }
-          throw RealtimeDirectRpcError.timeout
-        }
-        defer { group.cancelAll() }
-        guard let value = try await group.next() else { throw CancellationError() }
-        return value
+        throw RealtimeDirectRpcError.timeout
       }
-      await connectionManager.endUserInitiatedOperation()
-      return value
-    } catch {
-      await connectionManager.endUserInitiatedOperation()
-      throw error
+      defer { group.cancelAll() }
+      return try await group.next()!
     }
   }
 
-  private func validateUserInitiatedOperation(_ account: AuthAccountMutationToken) throws {
-    try Task.checkCancellation()
-    guard acceptsTransactions, !isPreparingForTermination else { throw CancellationError() }
+  private func validateUserInitiated(_ account: AuthAccountMutationToken) throws {
+    guard !isTerminating, !isPaused else { throw CancellationError() }
     try auth.validateAccountMutation(account)
   }
 
-  private func isUserInitiatedOperationReady(_ account: AuthAccountMutationToken) throws -> Bool {
-    try validateUserInitiatedOperation(account)
-    return canExecuteTransactions()
-  }
-
-  private func validateDirectRPCDispatch(
-    _ account: AuthAccountMutationToken?,
-    allowDuringLogout: Bool
-  ) throws {
-    guard !isPreparingForTermination else { throw RealtimeDirectRpcError.notConnected }
+  private func runUserInitiated<Value: Sendable>(
+    _ account: AuthAccountMutationToken,
+    _ operation: @Sendable (RealtimeV2) async throws -> Value
+  ) async throws -> Value {
+    try validateUserInitiated(account)
+    var session = await currentSession(for: account)
+    while session == nil {
+      try await Task.sleep(for: .milliseconds(50))
+      session = await currentSession(for: account)
+    }
+    // The database must not close under it.
+    guard let session, await session.beginRunning() else { throw CancellationError() }
+    let need = Need.operation(UUID())
+    await self.need(need, true)
+    let result: Result<Value, any Error>
     do {
-      if let account {
-        try auth.validateAccountMutation(account)
-      }
-      try auth.requireAccountMutationAllowed(allowDuringLogout: allowDuringLogout)
+      try await session.waitUntilOnline()
+      let value = try await operation(self)
+      try validateUserInitiated(account)
+      result = .success(value)
     } catch {
-      throw RealtimeDirectRpcError.notAuthorized
+      result = .failure(error)
     }
+    await self.need(need, false)
+    await session.finishedRunning()
+    return try result.get()
   }
+}
 
-  public func revokeSession(_ sessionID: Int64) async throws -> InlineProtocol.RevokeSessionResult {
-    let result = try await callRpcDirect(
-      method: .revokeSession,
-      input: .revokeSession(.with {
-        $0.sessionID = sessionID
-      })
-    )
-
-    guard case let .revokeSession(revokeResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
+private extension AuthSnapshot {
+  var isMissingToken: Bool {
+    switch status {
+    case .reauthRequired: true
+    case let .authenticated(credentials):
+      credentials.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .hydrating, .unauthenticated, .locked, .loggingOut, .authenticatedV3: false
     }
-
-    return revokeResult
-  }
-
-  public func getSessions() async throws -> InlineProtocol.GetSessionsResult {
-    let result = try await callRpcDirect(
-      method: .getSessions,
-      input: .getSessions(.with { _ in })
-    )
-
-    guard case let .getSessions(sessionsResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    return sessionsResult
-  }
-
-  public func createCliSession(
-    deviceID: String,
-    deviceName: String?,
-    clientVersion: String,
-    osVersion: String?
-  ) async throws -> InlineProtocol.CreateCliSessionResult {
-    let result = try await callRpcDirect(
-      method: .createCliSession,
-      input: .createCliSession(.with {
-        $0.deviceID = deviceID
-        if let deviceName {
-          $0.deviceName = deviceName
-        }
-        $0.clientVersion = clientVersion
-        if let osVersion {
-          $0.osVersion = osVersion
-        }
-      })
-    )
-
-    guard case let .createCliSession(createResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    return createResult
-  }
-
-  public func checkUsername(_ username: String) async throws -> InlineProtocol.CheckUsernameResult {
-    let result = try await callRpcDirect(
-      method: .checkUsername,
-      input: .checkUsername(.with {
-        $0.username = username
-      })
-    )
-
-    guard case let .checkUsername(usernameResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    return usernameResult
-  }
-
-  public func changeUsername(_ username: String) async throws -> InlineProtocol.ChangeUsernameResult {
-    let result = try await callRpcDirect(
-      method: .changeUsername,
-      input: .changeUsername(.with {
-        $0.username = username
-      })
-    )
-
-    guard case let .changeUsername(usernameResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    return usernameResult
-  }
-
-  public func updateProfile(
-    firstName: String?,
-    lastName: String?,
-    bio: String?
-  ) async throws -> InlineProtocol.UpdateProfileResult {
-    let result = try await callRpcDirect(
-      method: .updateProfile,
-      input: .updateProfile(.with {
-        if let firstName {
-          $0.firstName = firstName
-        }
-        if let lastName {
-          $0.lastName = lastName
-        }
-        if let bio {
-          $0.bio = bio
-        }
-      })
-    )
-
-    guard case let .updateProfile(profileResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    return profileResult
-  }
-
-  public func setProfilePhoto(fileUniqueID: String?) async throws -> InlineProtocol.SetProfilePhotoResult {
-    let result = try await callRpcDirect(
-      method: .setProfilePhoto,
-      input: .setProfilePhoto(.with {
-        $0.fileUniqueID = fileUniqueID ?? ""
-      })
-    )
-
-    guard case let .setProfilePhoto(profileResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    return profileResult
-  }
-
-  public func getExternalProfilePhoto(
-    provider: InlineProtocol.ExternalProfileProvider,
-    username: String
-  ) async throws -> InlineProtocol.GetExternalProfilePhotoResult {
-    let result = try await callRpcDirect(
-      method: .getExternalProfilePhoto,
-      input: .getExternalProfilePhoto(.with {
-        $0.provider = provider
-        $0.username = username
-      })
-    )
-
-    guard case let .getExternalProfilePhoto(profilePhotoResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    return profilePhotoResult
-  }
-
-  public func collapseHistory(
-    peer: InlineProtocol.InputPeer,
-    maxID: Int64?
-  ) async throws -> Int64? {
-    let mutationToken = try auth.beginAccountMutation()
-    let result = try await callRpcDirect(
-      method: .collapseHistory,
-      input: .collapseHistory(.with {
-        $0.peerID = peer
-        if let maxID {
-          $0.maxID = maxID
-        }
-      })
-    )
-
-    guard case let .collapseHistory(collapseResult)? = result else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-    guard let boundaryUpdate = collapseResult.updates.first(where: {
-      if case .dialogCollapsedMaxID = $0.update {
-        return true
-      }
-      return false
-    }), case let .dialogCollapsedMaxID(boundary) = boundaryUpdate.update else {
-      throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: 500)
-    }
-
-    try auth.validateAccountMutation(mutationToken)
-    await sync.process(updates: collapseResult.updates, mutationToken: mutationToken)
-    return boundary.hasMaxID ? boundary.maxID : nil
-  }
-
-  public func cancelTransaction(where predicate: @escaping @Sendable (TransactionWrapper) -> Bool) {
-    guard let owner = activeTransactionOwner() else { return }
-    beginTransactionOperation()
-    Task { [predicate] in
-      await transactions.cancel(where: predicate, owner: owner)
-      endTransactionOperation()
-    }
-  }
-
-  /// Whether a matching transaction is queued or running.
-  public func hasTransaction(where predicate: @Sendable (TransactionWrapper) -> Bool) async -> Bool {
-    await transactions.contains(where: predicate)
-  }
-
-  public func updateSyncConfig(_ config: SyncConfig) {
-    Task { await sync.updateConfig(config) }
-  }
-
-  public func getSyncStats() async -> SyncStats {
-    await sync.getStats()
-  }
-
-  public func clearSyncState() async {
-    await sync.clearSyncState()
-  }
-
-  /// Reconciles already-created in-memory bucket actors with cursors committed by
-  /// an authoritative account snapshot.
-  public func installSnapshotBucketStates(_ states: [BucketKey: BucketState]) async {
-    await sync.installSnapshotBucketStates(states)
-  }
-
-  /// Reconciles a committed snapshot under the account lease that admitted it.
-  /// Only explicit child targets are woken; cached bucket inventory is never scanned.
-  @discardableResult
-  public func installSnapshotOutcome(
-    seededStates: [BucketKey: BucketState],
-    catchUpTargets: [BucketKey: Int64],
-    expectedAccount: AuthAccountMutationToken
-  ) async throws -> [BucketKey: UserRepairTargetResolution] {
-    guard !isPreparingForTermination else { throw RealtimeDirectRpcError.notConnected }
-    try auth.validateAccountMutation(expectedAccount)
-    let resolutions = try await sync.installSnapshotOutcome(
-      seededStates: seededStates,
-      catchUpTargets: catchUpTargets,
-      expectedAccount: expectedAccount
-    )
-    guard !isPreparingForTermination else { throw RealtimeDirectRpcError.notConnected }
-    try auth.validateAccountMutation(expectedAccount)
-    return resolutions
-  }
-
-  #if DEBUG || DEBUG_BUILD
-  public func runSyncDebugScenario(_ scenario: SyncDebugScenario) async -> SyncDebugScenarioResult {
-    await sync.runDebugScenario(scenario)
-  }
-
-  public func runSyncDebugBucketScenario(
-    _ scenario: SyncDebugBucketScenario,
-    key: BucketKey
-  ) async -> SyncDebugActionResult {
-    await sync.runDebugBucketScenario(scenario, key: key)
-  }
-
-  public func cycleConnectionForSyncDebug() async -> SyncDebugActionResult {
-    guard auth.snapshot().isLoggedIn else {
-      return SyncDebugActionResult(
-        succeeded: false,
-        summary: String(localized: "Sign in before cycling the realtime connection.")
-      )
-    }
-
-    await connectionManager.stop()
-    await connectionManager.start()
-    await connectionManager.setAuthAvailable(true)
-    await connectionManager.connectNow()
-
-    let clock = ContinuousClock()
-    let deadline = clock.now + .seconds(15)
-    while clock.now < deadline {
-      let snapshot = await connectionManager.currentSnapshot()
-      if snapshot.state == .open {
-        return SyncDebugActionResult(
-          succeeded: true,
-          summary: String(localized: "Cycled the real connection owner and reached authenticated open; reconnect discovery is running normally.")
-        )
-      }
-      do {
-        try await Task.sleep(for: .milliseconds(100))
-      } catch {
-        return SyncDebugActionResult(
-          succeeded: false,
-          summary: String(localized: "Connection-cycle observation was cancelled.")
-        )
-      }
-    }
-
-    let snapshot = await connectionManager.currentSnapshot()
-    return SyncDebugActionResult(
-      succeeded: false,
-      summary: String(localized: "Connection cycle did not reopen within 15 seconds (state: \(snapshot.state)).")
-    )
-  }
-  #endif
-
-  // MARK: - Helpers
-
-  private func isCurrentOpenSession(
-    _ sessionID: UInt64,
-    mutationToken: AuthAccountMutationToken
-  ) async -> Bool {
-    let current = await connectionManager.currentSnapshot()
-    return !Task.isCancelled
-      && !isPreparingForTermination
-      && current.state == .open
-      && current.sessionID == sessionID
-      && (try? auth.validateAccountMutation(mutationToken)) != nil
-  }
-
-  private func mapConnectionState(_ state: ConnectionState) -> RealtimeConnectionState {
-    switch state {
-      case .open:
-        .connected
-      case .connectingTransport, .authenticating, .backoff, .waitingForConstraints, .backgroundSuspended, .stopped:
-        .connecting
-    }
-  }
-
-  private func updateTransportConnectionState(_ newState: RealtimeConnectionState) async {
-    guard newState != transportConnectionState else { return }
-    transportConnectionState = newState
-    await publishConnectionStateIfNeeded()
-  }
-
-  private func syncActivityChanged(_ isActive: Bool) async {
-    guard isActive != syncActivityInProgress else { return }
-    syncActivityInProgress = isActive
-    await publishConnectionStateIfNeeded()
-  }
-
-  private func publishConnectionStateIfNeeded() async {
-    let nextState: RealtimeConnectionState = if transportConnectionState == .connected, syncActivityInProgress {
-      .updating
-    } else {
-      transportConnectionState
-    }
-
-    guard nextState != currentConnectionState else { return }
-    currentConnectionState = nextState
-    for continuation in connectionStateContinuations.values {
-      continuation.yield(nextState)
-    }
-  }
-
-  private func canExecuteTransactions() -> Bool {
-    switch currentConnectionState {
-      case .connected, .updating:
-        true
-      case .connecting:
-        false
-    }
-  }
-
-  private func admitEphemeralTransactionWhileConnected(_ transaction: any Transaction) -> Bool {
-    let accepted = transaction.ephemeralConfig == nil || canExecuteTransactions()
-    if !accepted {
-      recordTransactionDiagnostics(ephemeralExpired: 1)
-    }
-    return accepted
-  }
-
-  private func recordTransactionDiagnostics(
-    windowSaturations: Int = 0,
-    ephemeralSuperseded: Int = 0,
-    ephemeralExpired: Int = 0,
-    capacityRejections: Int = 0,
-    pressure: TransactionQueuePressure? = nil
-  ) {
-    transactionDiagnosticCounters.windowSaturations += windowSaturations
-    transactionDiagnosticCounters.ephemeralSuperseded += ephemeralSuperseded
-    transactionDiagnosticCounters.ephemeralExpired += ephemeralExpired
-    transactionDiagnosticCounters.capacityRejections += capacityRejections
-
-    let now = Date()
-    let incomingWarning = windowSaturations > 0 || capacityRejections > 0
-    let lastRelevantDiagnosticAt = incomingWarning
-      ? lastTransactionWarningDiagnosticAt
-      : lastTransactionDiagnosticAt
-    guard now.timeIntervalSince(lastRelevantDiagnosticAt) >= transactionDiagnosticInterval,
-          !transactionDiagnosticCounters.isEmpty
-    else { return }
-
-    let counters = transactionDiagnosticCounters
-    transactionDiagnosticCounters = RealtimeTransactionDiagnosticCounters()
-    lastTransactionDiagnosticAt = now
-
-    var data: [String: Any] = [
-      "window_saturations": counters.windowSaturations,
-      "ephemeral_superseded": counters.ephemeralSuperseded,
-      "ephemeral_expired": counters.ephemeralExpired,
-      "capacity_rejections": counters.capacityRejections,
-    ]
-    if let pressure {
-      data["queued"] = pressure.queued
-      data["outstanding"] = pressure.outstanding
-      data["oldest_queue_age_ms"] = pressure.oldestQueueAgeMilliseconds
-    }
-
-    let isWarning = counters.windowSaturations > 0 || counters.capacityRejections > 0
-    if isWarning {
-      lastTransactionWarningDiagnosticAt = now
-    }
-    PerformanceTrace.breadcrumb(
-      "realtime_transaction_pressure",
-      category: "realtime.transaction",
-      level: isWarning ? .warning : .info,
-      data: data
-    )
-    if isWarning {
-      log.warning(
-        "Realtime transaction pressure queued=\(pressure?.queued ?? 0) outstanding=\(pressure?.outstanding ?? 0) saturations=\(counters.windowSaturations) capacity_rejections=\(counters.capacityRejections)"
-      )
-    }
-  }
-
-  private func addConnectionStateContinuation(
-    id: UUID,
-    continuation: AsyncStream<RealtimeConnectionState>.Continuation
-  ) {
-    connectionStateContinuations[id] = continuation
-    continuation.yield(currentConnectionState)
-  }
-
-  private func removeConnectionStateContinuation(_ id: UUID) {
-    connectionStateContinuations.removeValue(forKey: id)
-  }
-
-  private func addGridEventContinuation(
-    id: UUID,
-    continuation: AsyncStream<InlineProtocol.GridEvent>.Continuation
-  ) {
-    gridEventContinuations[id] = continuation
-  }
-
-  private func removeGridEventContinuation(_ id: UUID) {
-    gridEventContinuations.removeValue(forKey: id)
-  }
-
-  private func publishGridEvent(_ event: InlineProtocol.GridEvent) {
-    for continuation in gridEventContinuations.values {
-      continuation.yield(event)
-    }
-  }
-
-  private func notifyConnectionInitFailureIfNeeded() {
-    guard !didNotifyConnectionInitFailure else { return }
-    didNotifyConnectionInitFailure = true
-    NotificationCenter.default.post(name: .realtimeV2ConnectionInitFailed, object: nil)
-  }
-
-  private func handleConnectionErrorDuringHandshake(reason: InlineProtocol.ConnectionError.Reason) async {
-    if reason == .sessionRevoked {
-      // Terminal revocation must arrive as authInvalidated with its original authority.
-      log.warning("Ignoring unscoped terminal connection error")
-      return
-    }
-
-    if reason == .invalidAuth {
-      // A missing token lookup is not proof that the server revoked this session. Keep the
-      // stored authority so a later handshake can retry after server state recovers.
-      log.warning("Realtime handshake did not recognize stored auth; retaining credentials")
-    }
-
-    await auth.refreshFromStorage()
-
-    guard isMissingAuthToken() else { return }
-
-    log.error("Realtime handshake connectionError mapped to missing auth token")
-    await handleMissingAuthTokenHandshakeFailure()
-  }
-
-  private func handleAuthInvalidated(_ receipt: AuthInvalidationReceipt) {
-    guard auth.isCurrent(receipt) else {
-      log.info("Realtime ignored stale account revocation")
-      return
-    }
-    guard notifiedAuthInvalidation != receipt else { return }
-    // Platform logout atomically revalidates this receipt before closing admission. Do not
-    // disable a replacement account while an asynchronous notification is still in flight.
-    if RealtimeAuthInvalidationNotification.post(receipt, auth: auth) {
-      notifiedAuthInvalidation = receipt
-    }
-  }
-
-  private func handleMissingAuthTokenHandshakeFailure() async {
-    await connectionManager.setAuthAvailable(false)
-    notifyConnectionInitFailureIfNeeded()
-  }
-
-  private func isMissingAuthToken() -> Bool {
-    switch auth.snapshot().status {
-      case .reauthRequired:
-        true
-      case let .authenticated(credentials):
-        credentials.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      case .hydrating, .unauthenticated, .locked, .loggingOut, .authenticatedV3:
-        false
-    }
-  }
-
-  private func isLimitedRetryRpcError(_ error: TransactionError) -> Bool {
-    guard case let .rpcError(rpcError) = error else { return false }
-
-    switch rpcError.errorCode {
-      case .badRequest,
-           .peerIDInvalid,
-           .messageIDInvalid,
-           .userIDInvalid,
-           .userAlreadyMember,
-           .spaceIDInvalid,
-           .chatIDInvalid,
-           .emailInvalid,
-           .phoneNumberInvalid,
-           .spaceAdminRequired,
-           .spaceOwnerRequired,
-           .usernameInvalid,
-           .usernameTaken,
-           .firstNameInvalid,
-           .urlPreviewUnavailable,
-           .agentSessionMessageImmutable,
-           .spaceInviteInvalid,
-           .mediaNotOwned,
-           .agentGrantRequired:
-        return true
-      case .unknown,
-           .unauthenticated,
-           .rateLimit,
-           .internalError,
-           .UNRECOGNIZED:
-        return false
-    }
-  }
-
-  private func isRejectedBeforeExecution(_ error: TransactionError) -> Bool {
-    if case .rejectedBeforeExecution = error {
-      return true
-    }
-    return false
   }
 }

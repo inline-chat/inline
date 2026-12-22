@@ -156,6 +156,16 @@ public struct RestoredState: Sendable {
   }
 }
 
+/// Where a bucket stands.
+public struct BucketPosition: Sendable {
+  public var bucket: BucketKey
+  public var cursor: Cursor
+  /// A request or a repair is under way.
+  public var isFetching: Bool
+  /// It is known to be behind.
+  public var needsFetch: Bool
+}
+
 /// Update sync as one synchronous owner.
 ///
 /// It decides which buckets to fetch, when a page or a run of live updates may
@@ -445,6 +455,17 @@ struct SyncEngine {
   }
 
   // MARK: - Interface
+
+  var positions: [BucketPosition] {
+    buckets.map { key, bucket in
+      BucketPosition(
+        bucket: key,
+        cursor: bucket.cursor,
+        isFetching: !bucket.work.isIdle || bucket.pass != nil,
+        needsFetch: bucket.wantsFetch
+      )
+    }
+  }
 
   mutating func handle(_ input: Input, now time: Millis) {
     now = max(now, time)

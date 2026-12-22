@@ -100,7 +100,7 @@ public struct GetChatsTransaction: Transaction2 {
       }
       // Only a truly absent chat may install its coherent last-message
       // snapshot. Warm chats preserve their replay cursor and canonical rows.
-      _ = try await Api.realtime.installSnapshotOutcome(
+      try await Api.realtime.installSnapshotOutcome(
         seededStates: importResult.catalogActorStates,
         catchUpTargets: [:],
         expectedAccount: mutationToken
