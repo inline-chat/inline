@@ -10,7 +10,7 @@ Sign-in (email, phone, Google, Apple), the sidebar (inbox, all, archived), chats
 
 ## Known limits
 
-- Message search (Cmd/Ctrl+K) covers messages already on this device; searching all history on the server waits on a protocol decision.
+- Message search (Cmd/Ctrl+K) covers messages already on this device. The server's search over all history (`SEARCH_MESSAGES_GLOBAL`) answers only on the V3 connection, and the web uses V2 (`core.md`, "V2 by default").
 - No chat folders, and the sidebar cannot be reordered by hand.
 - Notifications arrive only while an Inline tab is open (no Web Push yet).
 - No calls.

@@ -6,11 +6,7 @@
  */
 
 export { QuickSearchPalette, wireQuickSearch } from "../features/quick-search"
-/**
- * Message search over the core's local index (`searchMessages`), and server
- * people (`searchUsers`). Server message search covers one chat only, so
- * messages in Quick Search stay local (find in chat merges the server's).
- */
+/** Message search over the core's local index (`searchMessages`), and server people (`searchUsers`). */
 export { createCoreMessageSource, createCoreRemoteSource } from "../features/quick-search/core-sources"
 export { wireSessionQuickSearch } from "./quick-search-session"
 

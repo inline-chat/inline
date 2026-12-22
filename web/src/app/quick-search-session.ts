@@ -1,9 +1,9 @@
 /**
  * Quick Search for one session with the core's sources: local messages
- * (`searchMessages`) and server people (`searchUsers`). Server message
- * search covers one chat only, so it is find in chat's second source, not
- * Quick Search's. Part of the Quick Search chunk (`quick-search-chunk.ts`);
- * no view code, so tests use it directly.
+ * (`searchMessages`) and server people (`searchUsers`). The server's search
+ * over all history needs the V3 connection, which the web does not use yet.
+ * Part of the Quick Search chunk (`quick-search-chunk.ts`); no view code, so
+ * tests use it directly.
  *
  * A person with no direct chat yet gets one (`openDirectChat`), and
  * "New thread" in a space makes the thread with the typed title

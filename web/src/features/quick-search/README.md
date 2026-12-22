@@ -67,7 +67,7 @@ What it reads:
 - **Timing** is the model's: it asks 250 ms after the last keystroke (`quickSearchTiming.remoteDelayMs`, the Mac's `searchGlobalUsers` sleep), only for two or more characters, and aborts the previous request on every new query. An abort unsubscribes, which cancels the request in the core; a released request never delivers.
 - **Placement** is the model's: people are ranked (`rankRemoteUsers`), those already shown locally are dropped by user ID, the rest are listed under "Global Search" below every local section. The source also drops duplicate IDs within one answer and asks for at most `SEARCH_USERS_LIMIT` (20); a leading `@` is stripped.
 - **Failure is quiet**: offline (at once when not connected), server or unavailable resolve with no people, so the local results stay and no error line shows. `state` (`RemotePeopleState`: `idle`, `pending`, `done` with `count`, `failed` with `reason`) says what happened, for a quiet hint if the palette ever wants one; `stats()` counts answered, cancelled and failed requests.
-- **Messages stay local.** The server's message search (`searchServerMessages`) covers one chat at a time, so the Messages section keeps using the local index (`searchMessages`); the remote source returns people only. Find in chat is where server message hits are merged.
+- **Messages stay local.** The server can search all of an account's history (`SEARCH_MESSAGES_GLOBAL`), but only on the V3 connection, and the web connects with V2; `searchServerMessages` covers one chat. So the Messages section uses the local index (`searchMessages`), and the remote source returns people only. The model already has a place for server hits (`RemoteSearchResult.messages`). Find in chat merges the server's hits for its chat.
 
 ## Behavior
 

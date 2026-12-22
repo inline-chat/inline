@@ -63,8 +63,7 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         quickSearch: async () => {
           const chunk = await services.views.quickSearch.load()
           if (!chunk) throw new Error("Quick Search did not load")
-          // Local message search, and people from the server (`searchUsers`). The server's message
-          // search covers one chat, so it is find in chat's second source, not Quick Search's.
+          // Local message search, and people from the server (`searchUsers`).
           return (current) =>
             chunk.wireSessionQuickSearch(current, {
               clock: browserClock(),

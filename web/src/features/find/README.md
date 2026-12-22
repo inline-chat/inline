@@ -124,7 +124,7 @@ The chat pane (`web/src/features/chat/`) does this; nothing in this folder touch
 
 - `coreSearchRequest(client, query, signal)`: one `searchMessages`, `findInChat` or `countMessages` request as a promise: subscribes, resolves with the first `done` result (rejects `CoreSearchError` on `failed` or a result of the wrong kind), unsubscribes. Aborting unsubscribes at once and rejects with the signal's reason; a late answer is never delivered. Answers arrive in the frame after the core's patch (the store client's frame lane).
 - `createCoreMessageSource({ client, coreResource })`: the Quick Search model's `QuickSearchMessageSource` over `searchMessages` (one subscription per query; the model's abort unsubscribes). Hits are copied to `MessageHit` field by field. `searchIndex` mirrors `CoreResource.searchIndex`; `resultsComplete` is the last answer's `indexComplete`.
-- `createCoreRemoteSource({ client })`: server people (`searchUsers`), below local people; see `../quick-search/README.md`. `createNoopRemoteSource()` finds nothing (labs and tests). Server message search covers one chat only, so Quick Search's Messages section stays local; find in chat merges server hits itself (`coreServerFindSource`, above).
+- `createCoreRemoteSource({ client })`: server people (`searchUsers`), below local people; see `../quick-search/README.md`. `createNoopRemoteSource()` finds nothing (labs and tests). Quick Search's Messages section is local (see its README for why); find in chat merges server hits itself (`coreServerFindSource`, above).
 
 In the shell, where `wireQuickSearch` is called:
 
