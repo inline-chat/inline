@@ -132,6 +132,19 @@ struct ShareModelTests {
     #expect(transport.now.messages.map(\.message) == ["note\n\nhello", "note\n\nhello"])
   }
 
+  @Test("a server fault is told in plain words, and trying again works")
+  func serverFault() async throws {
+    transport.state.withLockUnchecked {
+      $0.sendFailures[1] = [RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: "Internal server error", code: 500)]
+    }
+    let model = model()
+    await model.start(with: reading(texts: ["hello"]))
+    #expect(await model.send(caption: "", to: [chat(1)]).isEmpty)
+    #expect(model.failure?.canRetry == true && model.failure?.message.contains("server") == false)
+    #expect(await model.send(caption: "", to: [chat(1)]) == [1])
+    #expect(transport.now.messages.count == 1)
+  }
+
   @Test("ending an unsent share drops its uploads")
   func end() async throws {
     let model = model()

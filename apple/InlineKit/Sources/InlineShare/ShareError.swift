@@ -105,7 +105,10 @@ public struct ShareFailure: Equatable, Identifiable, Sendable {
       } else {
         .init(
           title: String(localized: "Share Failed"),
-          message: message ?? String(localized: "The server rejected the message."),
+          // The server's own words for this one tell a person nothing.
+          message: errorCode == .internalError
+            ? String(localized: "Something went wrong. Try again.")
+            : message ?? String(localized: "The server rejected the message."),
           canRetry: true
         )
       }
