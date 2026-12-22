@@ -114,6 +114,12 @@ export const buildDriver = (udid: string) => {
   ], { log: join(buildDir, "driver-build.log") }))
 }
 
+/** The driver's own app; launched with `share <items…>` it opens the share sheet (ShareSheet.swift). */
+export const driverHostBundleId = "chat.inline.verify.DriverHost"
+
+export const installDriverHost = (udid: string) =>
+  install(udid, join(driverDerivedData, "Build/Products/Debug-iphonesimulator/VerifyDriverHost.app"))
+
 export type DriverStep =
   | { if: string; then?: DriverStep[]; else?: DriverStep[]; timeout?: number; in?: "springboard" }
   | { launch: string; args?: string[] }
