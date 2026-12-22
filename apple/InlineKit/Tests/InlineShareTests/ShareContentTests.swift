@@ -1,0 +1,173 @@
+import Foundation
+import InlineSharedSnapshot
+import Testing
+import UniformTypeIdentifiers
+@testable import InlineShare
+
+@Suite("Shared content", .timeLimit(.minutes(1)))
+struct ShareContentTests {
+  @Test("types", arguments: [
+    (["public.jpeg"], nil, ShareFileKind.photo),
+    (["public.heic", "public.jpeg"], "IMG_1.HEIC", .photo),
+    (["public.jpeg"], "Screenshot 2026-12-21 at 10.42", .photo),
+    (["public.png"], "report.pages", nil),
+    (["com.apple.quicktime-movie"], "IMG_2.MOV", .video),
+    (["com.adobe.pdf"], "paper", .document),
+    (["com.adobe.pdf", "public.jpeg"], "paper.pdf", .document),
+    (["public.file-url", "public.png"], "a.png", .photo),
+    (["public.file-url", "public.zip-archive"], "a.zip", .document),
+    (["public.vcard"], "Kate Bell", .document),
+    (["com.apple.ical.ics"], nil, .document),
+    (["com.apple.pkpass"], nil, .document),
+    (["public.zip-archive"], "a.zip", .document),
+    (["public.url"], nil, nil),
+    (["public.plain-text"], nil, nil),
+    (["public.url", "public.data"], nil, nil),
+  ] as [([String], String?, ShareFileKind?)])
+  func types(identifiers: [String], name: String?, kind: ShareFileKind?) {
+    #expect(ShareFileTypes.file(identifiers: identifiers, suggestedName: name)?.kind == kind)
+  }
+
+  @Test("names")
+  func names() {
+    #expect(ShareFileNames.name(suggested: "a/b.png", fileURL: nil, typeIdentifier: "public.png") == "a_b.png")
+    #expect(ShareFileNames.name(suggested: "photo", fileURL: nil, typeIdentifier: "public.jpeg") == "photo.jpeg")
+    #expect(ShareFileNames.name(suggested: "Shot at 10.42", fileURL: nil, typeIdentifier: "public.png") == "Shot at 10.42.png")
+    #expect(ShareFileNames.name(suggested: nil, fileURL: URL(fileURLWithPath: "/x/tmp1.tmp"), typeIdentifier: "com.adobe.pdf") == "tmp1.pdf")
+    let long = ShareFileNames.name(suggested: String(repeating: "x", count: 400) + ".pdf", fileURL: nil, typeIdentifier: nil)
+    #expect(long.count == 180 && long.hasSuffix(".pdf"))
+  }
+
+  @Test("a link already in the text isn't repeated")
+  func linkInText() throws {
+    let link = try #require(URL(string: "https://inline.chat/"))
+    #expect(ShareContent(texts: ["Look: https://inline.chat"], links: [link]).messageText() == "Look: https://inline.chat")
+    #expect(ShareContent(texts: ["See https://inline.chat."], links: [link]).messageText() == "See https://inline.chat.")
+    #expect(ShareContent(texts: ["Inline"], links: [link]).messageText() == "Inline\n\nhttps://inline.chat/")
+    #expect(ShareContent(texts: ["https://inline.chat/docs"], links: [link]).messageText() == "https://inline.chat/docs\n\nhttps://inline.chat/")
+    #expect(ShareContent(links: [link]).messageText(caption: " hi ") == "hi\n\nhttps://inline.chat/")
+    #expect(ShareContent().messageText(caption: "  ") == nil)
+  }
+
+  @Test("reads links and text in order, once each, and lists files unread")
+  func reads() async throws {
+    let link = try #require(URL(string: "https://inline.chat"))
+    let photo = NSItemProvider()
+    photo.registerFileRepresentation(forTypeIdentifier: "public.jpeg", visibility: .all) { _ in
+      Issue.record("a file is read only when it is prepared")
+      return nil
+    }
+    let reading = await ShareContentReader.read([
+      ShareContentReader.SharedItem(text: "Title", attachments: [
+        NSItemProvider(object: "Title" as NSString),
+        NSItemProvider(object: link as NSURL),
+        NSItemProvider(object: link as NSURL),
+        photo,
+      ]),
+    ])
+    #expect(reading.content.texts == ["Title"])
+    #expect(reading.content.links == [link])
+    #expect(reading.content.files.map(\.kind) == [.photo])
+    #expect(reading.unsupported == 0)
+  }
+
+  @Test("takes thirty files and says how many it left")
+  func limit() async {
+    let providers = (0 ..< 34).map { _ in
+      let provider = NSItemProvider()
+      provider.registerDataRepresentation(forTypeIdentifier: "public.jpeg", visibility: .all) { _ in nil }
+      return provider
+    }
+    let reading = await ShareContentReader.read([.init(attachments: providers)])
+    #expect(reading.content.files.count == 30)
+    #expect(reading.skippedFiles == 4)
+  }
+
+  @Test("a folder is skipped and said so, and a package on disk can't be copied")
+  func folders() async throws {
+    let folder = NSItemProvider()
+    folder.registerFileRepresentation(forTypeIdentifier: "public.folder", visibility: .all) { _ in nil }
+    let reading = await ShareContentReader.read([.init(attachments: [folder])])
+    #expect(reading.content.isEmpty)
+    #expect(reading.unsupported == 1)
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try ShareWorkspace(root: root)
+    let package = root.appendingPathComponent("Deck.key", isDirectory: true)
+    try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+    #expect(throws: CocoaError.self) { try workspace.copy(package, name: "Deck.key") }
+  }
+
+  @Test("cancelling a load that never answers returns at once and cancels the provider")
+  func cancelsLoad() async throws {
+    let progress = Progress(totalUnitCount: 1)
+    let task = Task { try await ShareProviderLoad<Int>().value(patience: .seconds(60)) { _ in progress } }
+    try await Task.sleep(for: .milliseconds(20))
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(progress.isCancelled)
+  }
+
+  @Test("a provider that goes silent ends the load, one that keeps moving doesn't")
+  func stalledLoad() async throws {
+    await #expect(throws: ShareProviderStalled.self) {
+      try await ShareProviderLoad<Int>().value(patience: .milliseconds(30)) { _ in nil }
+    }
+    let progress = Progress(totalUnitCount: 100)
+    let value = try await ShareProviderLoad<Int>().value(patience: .milliseconds(200)) { load in
+      Task {
+        for _ in 0 ..< 10 {
+          try? await Task.sleep(for: .milliseconds(50))
+          progress.completedUnitCount += 1
+        }
+        load.finish(.success(7))
+      }
+      return progress
+    }
+    #expect(value == 7)
+  }
+
+  @Test("a late answer after a cancel is told so")
+  func lateAnswer() {
+    let load = ShareProviderLoad<Int>()
+    #expect(load.finish(.failure(CancellationError())))
+    #expect(!load.finish(.success(1)))
+  }
+
+  @Test("chats: the suggested one first, archived ones only when searched for")
+  func chats() {
+    func chat(_ id: Int64, _ title: String, date: Double, pinned: Bool = false, archived: Bool = false) -> SharedChat {
+      SharedChat(
+        id: id, title: title, peerUserId: nil, peerThreadId: id, lastMessageDate: Date(timeIntervalSince1970: date),
+        pinned: pinned, spaceName: nil, emoji: nil, archived: archived
+      )
+    }
+    let data = ShareExtensionData(chats: [
+      chat(1, "Old", date: 1), chat(2, "Pinned", date: 0, pinned: true), chat(3, "Résumé review", date: 5),
+      chat(4, "Archived plans", date: 9, archived: true),
+    ], users: [])
+    let chats = ShareChats(data, suggestedConversation: "inline:thread:1")
+    #expect(chats.all.map(\.id) == [1, 2, 3, 4])
+    #expect(chats.matching("", selected: []).map(\.id) == [1, 2, 3])
+    #expect(chats.matching("review resume", selected: []).map(\.id) == [3])
+    #expect(chats.matching("archived", selected: []).map(\.id) == [4])
+    #expect(chats.matching("", selected: [4]).map(\.id) == [1, 2, 3, 4])
+  }
+
+  @Test("removes what an abandoned share left, not what another is using")
+  func workspace() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let abandoned = try ShareWorkspace(root: root)
+    let recent = try ShareWorkspace(root: root)
+    try FileManager.default.setAttributes(
+      [.modificationDate: Date().addingTimeInterval(-2 * 24 * 60 * 60)], ofItemAtPath: abandoned.directory.path
+    )
+    let current = try ShareWorkspace(root: root)
+    #expect(!FileManager.default.fileExists(atPath: abandoned.directory.path))
+    #expect(FileManager.default.fileExists(atPath: recent.directory.path))
+    current.remove()
+    #expect(!FileManager.default.fileExists(atPath: current.directory.path))
+  }
+}
