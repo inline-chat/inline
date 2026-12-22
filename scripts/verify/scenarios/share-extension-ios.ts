@@ -17,7 +17,8 @@ const open = (items: string[], name: string): DriverStep[] => [
 ]
 const sendToBob = (name: string, caption?: string): DriverStep[] => [
   { tap: "Bob" },
-  ...(caption ? [{ type: caption, into: "Write a message" } as DriverStep] : []),
+  // The keyboard moves Send as it slides in, and a tap meanwhile misses.
+  ...(caption ? [{ type: caption, into: "Write a message" }, { sleep: 1.5 }] as DriverStep[] : []),
   { shot: `${name}-chosen` },
   { tap: "Send", timeout: 5 },
   { wait: "done completed=true", timeout: 60 },
