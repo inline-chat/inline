@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { CoreError, type Step } from "./core"
-import { core, scripts } from "./scripts"
+import { core, load, scripts } from "./scripts"
 
 describe("the shared core in WebAssembly", () => {
   test("gives every script's outputs", () => {
@@ -23,6 +23,33 @@ describe("the shared core in WebAssembly", () => {
     expect(account.step(0, ["SignedIn", true]).out[0]).toEqual(["Open", 1])
     account.close()
     expect(() => account.step(0, ["Wake"])).toThrow("closed")
+  })
+
+  test("a trap breaks every account of the module, and no other", async () => {
+    const shared = await load()
+    const accounts = [shared.open({}, 0, 1n), shared.open({}, 0, 2n)]
+    // No known step makes the core trap, so this stands in for one.
+    const inner = shared as unknown as { functions: Record<string, unknown> }
+    inner.functions = {
+      ...inner.functions,
+      inline_core_step() {
+        throw new WebAssembly.RuntimeError("unreachable")
+      },
+    }
+    for (const account of accounts) {
+      let error: unknown
+      try {
+        account.step(0, ["Wake"])
+      } catch (thrown) {
+        error = thrown
+      }
+      expect(error).toBeInstanceOf(CoreError)
+      expect((error as CoreError).isBroken).toBe(true)
+      account.close()
+    }
+    expect(shared.isBroken).toBe(true)
+    expect(() => shared.open({}, 0, 3n)).toThrow(CoreError)
+    expect(core.isBroken).toBe(false)
   })
 
   test("many accounts share one module, and leave its memory as it was", () => {

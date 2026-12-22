@@ -32,20 +32,21 @@ impl JsonCore {
     /// text where numbers are not that big), the time now, and what the
     /// account's store holds.
     pub fn open(start: &Value) -> Result<Self, String> {
-        let restored = &start["restored"];
-        let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let restored = object(&start["restored"])?;
         Ok(Self(Core::new(
-            decode_config(&start["config"]),
+            decode_config(&start["config"])?,
             Restored {
-                last_sync_date: restored["lastSyncDate"].as_i64().unwrap_or_default(),
-                cursors: list(&restored["cursors"])
-                    .iter()
-                    .map(|entry| Ok((decode_bucket(&entry[0])?, cursor(&entry[1], &entry[2])?)))
-                    .collect::<Decoded<_>>()?,
-                direct_chats: list(&restored["directChats"])
-                    .iter()
-                    .map(|entry| Ok((int(&entry[0])?, int(&entry[1])?)))
-                    .collect::<Decoded<_>>()?,
+                last_sync_date: maybe(&restored["lastSyncDate"], int)?.unwrap_or_default(),
+                cursors: maybe(&restored["cursors"], |cursors| {
+                    list(cursors, |entry| {
+                        Ok((decode_bucket(&entry[0])?, cursor(&entry[1], &entry[2])?))
+                    })
+                })?
+                .unwrap_or_default(),
+                direct_chats: maybe(&restored["directChats"], |chats| {
+                    list(chats, |entry| Ok((int(&entry[0])?, int(&entry[1])?)))
+                })?
+                .unwrap_or_default(),
             },
             at(&start["start"])?,
             Box::new(SeededRng::new(seed(&start["seed"])?)),
@@ -61,7 +62,7 @@ impl JsonCore {
     ///
     /// Nothing happened if this fails.
     pub fn step(&mut self, line: &Value) -> Result<Value, String> {
-        let take = line["take"].as_u64();
+        let take = maybe(&line["take"], uint)?;
         let made = self.perform(line)?;
         let mut out = Vec::new();
         while take.is_none_or(|take| (out.len() as u64) < take) {
@@ -143,18 +144,24 @@ pub(crate) fn perform(core: &mut Core, now: Instant, step: Step) -> Option<u64> 
     None
 }
 
-fn decode_config(value: &Value) -> Config {
+fn decode_config(value: &Value) -> Decoded<Config> {
+    let value = object(value)?;
     let mut config = Config::default();
-    if value["syncs"] == false {
-        config.sync.enabled = false;
+    if let Some(syncs) = maybe(&value["syncs"], flag)? {
+        config.sync.enabled = syncs;
     }
-    if value["bootstrap"] == "Snapshot" {
-        config.sync.bootstrap = Bootstrap::Snapshot;
+    if let Some(bootstrap) = maybe(&value["bootstrap"], |value| match value.as_str() {
+        Some("Snapshot") => Ok(Bootstrap::Snapshot),
+        Some("Replay") => Ok(Bootstrap::Replay),
+        _ => Err(wrong("a way to start", value)),
+    })? {
+        config.sync.bootstrap = bootstrap;
     }
-    if let Some(limit) = value["pageLimit"].as_i64() {
-        config.sync.page_limit = limit as i32;
+    if let Some(limit) = maybe(&value["pageLimit"], int)? {
+        config.sync.page_limit =
+            i32::try_from(limit).map_err(|_| wrong("a page's size", &value["pageLimit"]))?;
     }
-    config
+    Ok(config)
 }
 
 // ---- values ---------------------------------------------------------------
@@ -182,12 +189,44 @@ fn unwire<M: Message + Default>(value: &Value) -> Decoded<M> {
 }
 
 fn unwire_list<M: Message + Default>(value: &Value) -> Decoded<Vec<M>> {
+    list(value, unwire)
+}
+
+fn list<T>(value: &Value, decode: impl Fn(&Value) -> Decoded<T>) -> Decoded<Vec<T>> {
     value
         .as_array()
         .ok_or_else(|| wrong("a list", value))?
         .iter()
-        .map(unwire)
+        .map(decode)
         .collect()
+}
+
+/// A value that may be left out. One that is there must make sense: read as
+/// missing, a wrong time would mean "never".
+fn maybe<T>(value: &Value, decode: impl FnOnce(&Value) -> Decoded<T>) -> Decoded<Option<T>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    decode(value).map(Some)
+}
+
+fn object(value: &Value) -> Decoded<&Value> {
+    if value.is_null() || value.is_object() {
+        Ok(value)
+    } else {
+        Err(wrong("an object", value))
+    }
+}
+
+fn text(value: &Value) -> Decoded<String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| wrong("a text", value))
+}
+
+fn flag(value: &Value) -> Decoded<bool> {
+    value.as_bool().ok_or_else(|| wrong("true or false", value))
 }
 
 pub(crate) fn updates(updates: &[proto::Update]) -> Value {
@@ -237,8 +276,8 @@ fn at(value: &Value) -> Decoded<Instant> {
     uint(value).map(Instant::from_millis)
 }
 
-fn duration(value: &Value) -> Option<Duration> {
-    value.as_u64().map(Duration::from_millis)
+fn duration(value: &Value) -> Decoded<Option<Duration>> {
+    Ok(maybe(value, uint)?.map(Duration::from_millis))
 }
 
 fn cursor(seq: &Value, date: &Value) -> Decoded<Cursor> {
@@ -285,13 +324,13 @@ fn decode_store_result(value: &Value) -> Decoded<StoreResult> {
         Some("Done") => StoreResult::Done,
         Some("Committed") => StoreResult::Committed {
             cursor: cursor(&value[1], &value[2])?,
-            probe: value[3] == true,
+            probe: flag(&value[3])?,
         },
         Some("Conflict") => StoreResult::Conflict {
             current: cursor(&value[1], &value[2])?,
         },
         Some("Failed") => StoreResult::Failed {
-            permanent: value[1] == true,
+            permanent: flag(&value[1])?,
         },
         _ => return Err(wrong("a store's answer", value)),
     })
@@ -307,7 +346,6 @@ fn decode_replay(value: &Value) -> Decoded<Replay> {
 }
 
 pub(crate) fn decode_step(value: &Value) -> Decoded<Step> {
-    let flag = value[1] == true;
     let (one, two, three) = (&value[1], &value[2], &value[3]);
     let input = match value[0].as_str().ok_or_else(|| wrong("a step", value))? {
         "Call" => {
@@ -321,34 +359,32 @@ pub(crate) fn decode_step(value: &Value) -> Decoded<Step> {
                         _ => return Err(wrong("a class", two)),
                     },
                     replay: decode_replay(three)?,
-                    timeout: duration(&value[4]),
+                    timeout: duration(&value[4])?,
                 },
             ));
         }
         "CancelCall" => return Ok(Step::CancelCall(CallId(uint(one)?))),
         "Submit" => {
             return Ok(Step::Submit(Item {
-                lane: one["lane"].as_str().map(str::to_owned),
-                pipelined: one["pipelined"] == true,
+                lane: maybe(&one["lane"], text)?,
+                pipelined: maybe(&one["pipelined"], flag)?.unwrap_or_default(),
                 replay: decode_replay(&one["replay"])?,
-                blocked: one.get("blocked").map(|blocked| Blocked {
-                    until: blocked["until"].as_u64().map(Instant::from_millis),
-                }),
-                ephemeral: match one.get("ephemeral") {
-                    Some(ephemeral) => Some(Ephemeral {
-                        key: ephemeral["key"].as_str().map(str::to_owned),
+                blocked: maybe(&one["blocked"], |blocked| {
+                    Ok(Blocked {
+                        until: maybe(&object(blocked)?["until"], at)?,
+                    })
+                })?,
+                ephemeral: maybe(&one["ephemeral"], |ephemeral| {
+                    Ok(Ephemeral {
+                        key: maybe(&ephemeral["key"], text)?,
                         expires_at: at(&ephemeral["expiresAt"])?,
-                    }),
-                    None => None,
-                },
-                maybe_sent: one["maybeSent"] == true,
+                    })
+                })?,
+                maybe_sent: maybe(&one["maybeSent"], flag)?.unwrap_or_default(),
             }));
         }
         "Unblock" => {
-            return Ok(Step::Unblock(
-                ItemId(uint(one)?),
-                two.as_str().map(str::to_owned),
-            ));
+            return Ok(Step::Unblock(ItemId(uint(one)?), maybe(two, text)?));
         }
         "CancelItem" => return Ok(Step::CancelItem(ItemId(uint(one)?))),
         "Discover" => return Ok(Step::Discover),
@@ -356,18 +392,24 @@ pub(crate) fn decode_step(value: &Value) -> Decoded<Step> {
         "Retire" => return Ok(Step::Retire(decode_bucket(one)?)),
         "Moved" => return Ok(Step::Moved(decode_bucket(one)?, cursor(two, three)?)),
         "DirectChat" => return Ok(Step::DirectChat(int(one)?, int(two)?)),
-        "Apply" => return Ok(Step::Apply(unwire_list(one)?, duration(two))),
-        "Reach" => return Ok(Step::Reach(decode_bucket(one)?, int(two)?, duration(three))),
-        "SignedIn" => Input::SignedIn(flag),
-        "Foreground" => Input::Foreground(flag),
-        "Hold" => Input::Hold(flag),
-        "Network" => Input::Network(flag),
+        "Apply" => return Ok(Step::Apply(unwire_list(one)?, duration(two)?)),
+        "Reach" => {
+            return Ok(Step::Reach(
+                decode_bucket(one)?,
+                int(two)?,
+                duration(three)?,
+            ));
+        }
+        "SignedIn" => Input::SignedIn(flag(one)?),
+        "Foreground" => Input::Foreground(flag(one)?),
+        "Hold" => Input::Hold(flag(one)?),
+        "Network" => Input::Network(flag(one)?),
         "RouteChanged" => Input::RouteChanged,
         "Wake" => Input::Wake,
         "Progress" => Input::Progress(Attempt(uint(one)?)),
         "Ready" => Input::Ready {
             attempt: Attempt(uint(one)?),
-            ordered: *two == true,
+            ordered: flag(two)?,
         },
         "Heard" => Input::Heard(Attempt(uint(one)?)),
         "Pong" => Input::Pong(Attempt(uint(one)?)),
@@ -386,18 +428,11 @@ pub(crate) fn decode_step(value: &Value) -> Decoded<Step> {
         "Refused" => Input::Refused(CallId(uint(one)?)),
         "Released" => Input::Released {
             call: CallId(uint(one)?),
-            transmitted: *two == true,
+            transmitted: flag(two)?,
         },
         "Updates" => Input::Updates(unwire_list(one)?),
         "Stored" => Input::Stored(decode_op(one)?, decode_store_result(two)?),
-        "Prepared" => Input::Prepared(
-            ItemId(uint(one)?),
-            if two.is_null() {
-                None
-            } else {
-                Some(unwire(two)?)
-            },
-        ),
+        "Prepared" => Input::Prepared(ItemId(uint(one)?), maybe(two, unwire)?),
         "Applied" => Input::Applied(ItemId(uint(one)?)),
         "Timeout" => Input::Timeout,
         _ => return Err(wrong("a step", value)),

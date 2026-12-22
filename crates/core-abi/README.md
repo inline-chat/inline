@@ -30,7 +30,10 @@ How to call it:
 - Use a core from one thread at a time.
 - A step that makes no sense answers `{"error": "…"}` and changed nothing.
 - `"broken": true` beside the error means the core is gone, by a bug in it. Close it
-  and open another from the store, as after a restart.
+  and open another from the store, as after a restart. In WebAssembly such a bug is a
+  trap instead, which ends every core of that instance: load the module again
+  (`hosts/web/core.ts` turns it into the same error).
+- Times and numbers are whole. Leave a value out, or give `null`, for "none".
 - `"take": 0` in a step holds its outputs back for the next one, for several steps
   at once.
 

@@ -8,9 +8,10 @@ const directory = join(root, "conformance/realtime")
 
 type Script = Start & { start: number; steps: { at: number; do: Step; id?: number; out: Output[] }[] }
 
-export const core = await SharedCore.load(
-  readFileSync(join(root, "target/wasm32-unknown-unknown/wasm/inline_core_abi.wasm")),
-)
+export const load = () =>
+  SharedCore.load(readFileSync(join(root, "target/wasm32-unknown-unknown/wasm/inline_core_abi.wasm")))
+
+export const core = await load()
 
 export const scripts = readdirSync(directory)
   .filter((name) => name.endsWith(".json"))

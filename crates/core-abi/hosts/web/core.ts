@@ -74,14 +74,22 @@ type Functions = {
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
+/** `isBroken` means that the core is gone. Without it, what was asked made no sense and changed nothing. */
 export class CoreError extends Error {
   constructor(message: string, readonly isBroken: boolean) {
     super(message)
   }
 }
 
-/** The compiled module. One serves any number of accounts. */
+/**
+ * The compiled module. One serves any number of accounts.
+ *
+ * A bug in the core ends the whole instance, because WebAssembly cannot unwind. If this `isBroken` after
+ * an error, open every account on it again from its store, on a newly loaded module.
+ */
 export class SharedCore {
+  isBroken = false
+
   private constructor(private readonly functions: Functions) {}
 
   static async load(module: BufferSource | WebAssembly.Module): Promise<SharedCore> {
@@ -95,32 +103,50 @@ export class SharedCore {
   /** A core for one account and one run. `seed` is a random number of 64 bits. */
   open(start: Start, now: number, seed: bigint): CoreInstance {
     const text = JSON.stringify({ config: {}, restored: {}, ...start, start: now, seed: seed.toString() })
-    const handle = this.lend(text, (bytes, length) => this.functions.inline_core_open(bytes, length))
-    const core = new CoreInstance(this, handle)
-    this.read(handle)
-    return core
+    return this.guard(() => {
+      const handle = this.lend(text, (bytes, length) => this.functions.inline_core_open(bytes, length))
+      try {
+        this.read(handle)
+      } catch (error) {
+        this.functions.inline_core_close(handle)
+        throw error
+      }
+      return new CoreInstance(this, handle)
+    })
   }
 
   /** @internal */
   step(handle: number, line: string): { id?: number; out: Output[] } {
-    this.lend(line, (bytes, length) => this.functions.inline_core_step(handle, bytes, length))
-    return this.read(handle) as { id?: number; out: Output[] }
+    return this.guard(() => {
+      this.lend(line, (bytes, length) => this.functions.inline_core_step(handle, bytes, length))
+      return this.read(handle) as { id?: number; out: Output[] }
+    })
   }
 
   /** @internal */
   close(handle: number) {
-    this.functions.inline_core_close(handle)
+    if (!this.isBroken) this.guard(() => this.functions.inline_core_close(handle))
+  }
+
+  /** Runs `body`. Whatever it throws that is not the core's own answer ended the instance in the middle of a change. */
+  private guard<T>(body: () => T): T {
+    if (this.isBroken) throw new CoreError("the core is broken", true)
+    try {
+      return body()
+    } catch (error) {
+      if (error instanceof CoreError) throw error
+      this.isBroken = true
+      throw new CoreError(String(error), true)
+    }
   }
 
   private lend<T>(text: string, body: (bytes: number, length: number) => T): T {
     const data = encoder.encode(text)
     const bytes = this.functions.inline_core_alloc(data.length)
-    try {
-      new Uint8Array(this.functions.memory.buffer, bytes, data.length).set(data)
-      return body(bytes, data.length)
-    } finally {
-      this.functions.inline_core_dealloc(bytes, data.length)
-    }
+    new Uint8Array(this.functions.memory.buffer, bytes, data.length).set(data)
+    const result = body(bytes, data.length)
+    this.functions.inline_core_dealloc(bytes, data.length)
+    return result
   }
 
   private read(handle: number): object {

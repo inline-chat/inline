@@ -81,6 +81,18 @@ fn a_step_that_makes_no_sense_changes_nothing() {
         r#"{"at": 0, "do": ["Answered", 1, ["Ok", "not a message"]]}"#,
         r#"{"at": 0, "do": ["Moved", "room:4", 1, 2]}"#,
         r#"{"at": 0, "do": ["Closed", 1, 70000]}"#,
+        // Read as missing, these would mean "never", "nothing" or "no".
+        r#"{"at": 0.5, "do": ["Wake"]}"#,
+        r#"{"at": 0, "do": ["Wake"], "take": -1}"#,
+        r#"{"at": 0, "do": ["SignedIn"]}"#,
+        r#"{"at": 0, "do": ["Ready", 1, "yes"]}"#,
+        r#"{"at": 0, "do": ["Call", "", "Direct", "Read", 2500.5]}"#,
+        r#"{"at": 0, "do": ["Reach", "chat:5", 3, "20"]}"#,
+        r#"{"at": 0, "do": ["Submit", {"replay": "Safe", "lane": 5}]}"#,
+        r#"{"at": 0, "do": ["Submit", {"replay": "Safe", "maybeSent": 1}]}"#,
+        r#"{"at": 0, "do": ["Submit", {"replay": "Safe", "blocked": true}]}"#,
+        r#"{"at": 0, "do": ["Submit", {"replay": "Safe", "blocked": {"until": 1500.5}}]}"#,
+        r#"{"at": 0, "do": ["Stored", "0:1", ["Failed"]]}"#,
     ] {
         let answer = host.step(step);
         assert!(answer["error"].is_string(), "{step}: {answer}");
@@ -112,6 +124,28 @@ fn a_core_that_did_not_open_says_so() {
     let mut host = Host::open(&json!({"seed": "seven"}));
     assert_eq!(host.output()["broken"], true);
     assert_eq!(host.step(r#"{"at": 0, "do": ["Wake"]}"#)["broken"], true);
+}
+
+#[test]
+fn a_start_that_makes_no_sense_does_not_open() {
+    for (key, value) in [
+        ("restored", json!([])),
+        ("restored", json!({"lastSyncDate": "1700000000"})),
+        ("restored", json!({"lastSyncDate": 1_700_000_000.5})),
+        ("restored", json!({"cursors": {"chat:5": 3}})),
+        ("restored", json!({"directChats": 5})),
+        ("config", json!("Snapshot")),
+        ("config", json!({"bootstrap": "snapshot"})),
+        ("config", json!({"syncs": "no"})),
+        ("config", json!({"pageLimit": 1_u64 << 40})),
+    ] {
+        let mut start = start();
+        start[key] = value;
+        let host = Host::open(&start);
+        assert_eq!(host.output()["broken"], true, "{start}");
+    }
+    let nothing = json!({"seed": 1, "start": 0, "config": null, "restored": {"cursors": null}});
+    assert_eq!(Host::open(&nothing).output(), json!({}));
 }
 
 #[test]
