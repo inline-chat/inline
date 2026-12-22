@@ -88,8 +88,8 @@ struct LinkPolicy {
     case routeChanged
     /// The device woke from sleep.
     case wake
-    /// The attempt got closer to being ready: the connect timeout counts from
-    /// here, so a slow link that is getting somewhere is not abandoned.
+    /// The attempt is getting somewhere on a slow line: a step of opening was
+    /// made, or a large message has left. What is waited for counts from here.
     case progress(Attempt)
     /// The attempt can carry requests.
     case ready(Attempt)
@@ -210,6 +210,9 @@ struct LinkPolicy {
     case let .progress(attempt):
       if case .opening(attempt, _) = phase {
         phase = .opening(attempt, since: now)
+      } else if var open = openLink(attempt), open.awaitingSince != nil {
+        open.awaitingSince = time
+        phase = .open(open)
       }
 
     case let .ready(attempt):

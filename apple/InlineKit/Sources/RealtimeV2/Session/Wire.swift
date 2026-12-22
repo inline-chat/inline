@@ -12,6 +12,13 @@ struct Wire {
   struct Outgoing: Sendable {
     var message: ClientMessage
     var call: CallID?
+
+    /// It carries a piece of a file.
+    var isTransfer: Bool {
+      if case let .rpcCall(call) = message.body {
+        InlineProtocolTransferMethods.methods.contains(call.method)
+      } else { false }
+    }
   }
 
   private struct Held {

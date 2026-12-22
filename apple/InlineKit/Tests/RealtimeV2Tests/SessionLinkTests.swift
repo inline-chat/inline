@@ -122,6 +122,21 @@ struct SessionLinkTests {
     }
   }
 
+  @Test("a piece of a file may take longer than any other answer", arguments: [TestServer.Carrier.v2, .v3])
+  func slowUpload(carrier: TestServer.Carrier) async throws {
+    let test = TestRealtime(carrier) { $0.method == .saveUploadPart ? .nothing : nil }
+    try await TestRealtime.run(test) { test in
+      let upload = Task {
+        try await test.realtime.callRpcDirect(method: .saveUploadPart, input: .saveUploadPart(.init()), timeout: .seconds(60))
+      }
+      try await Task.sleep(for: .seconds(13))
+      #expect(await test.server.starts == 1)
+      #expect(await test.server.count(of: .saveUploadPart) == 1)
+      upload.cancel()
+      _ = await upload.result
+    }
+  }
+
   @Test("without a network a call fails at once")
   func offlineCallFails() async throws {
     try await TestRealtime.run(TestRealtime()) { test in

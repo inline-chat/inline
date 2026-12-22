@@ -72,7 +72,7 @@ extension AccountSession {
   }
 
   func deliver(_ message: Wire.Outgoing) {
-    if case let .rpcCall(call) = message.message.body, InlineProtocolTransferMethods.methods.contains(call.method) {
+    if message.isTransfer {
       // Files have their own socket: their bytes never hold back a message.
       Task { await write(message) }
     } else {
@@ -82,8 +82,12 @@ extension AccountSession {
 
   private func write(_ message: Wire.Outgoing) async {
     guard wire.transmits(message), let attempt = wire.attempt else { return }
+    // A piece of a file takes as long as the line needs, usually on a socket of
+    // its own: that it has no answer yet says nothing about this link.
+    if message.isTransfer, let call = message.call { handle(.acked(call)) }
     do {
       try await dependencies.transport.send(message.message)
+      if message.isTransfer { handle(.progress(attempt)) }
       if let probe = wire.probeIfNeeded() { deliver(probe) }
     } catch TransportError.capacityExceeded {
       if let call = wire.take(message.message.id) { handle(.refused(call)) }
