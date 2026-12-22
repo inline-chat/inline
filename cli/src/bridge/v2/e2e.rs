@@ -2900,9 +2900,10 @@ async fn codex_opens_a_session_from_the_machine() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let messages = loop {
         let messages = chat_messages(&owner, thread_chat).await;
+        // The prompt can come in before its answer.
         if messages
             .iter()
-            .any(|message| message.3.contains("E2E_OUTSIDE_LATER"))
+            .any(|message| message.1 == bot_user_id && message.3.contains("E2E_OUTSIDE_LATER"))
         {
             break messages;
         }
