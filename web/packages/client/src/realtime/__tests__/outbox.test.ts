@@ -348,6 +348,7 @@ describe("durable transaction outbox", () => {
         secondDb.ref(DbObjectKind.Dialog, dialogId(-10)),
       ),
     ).toMatchObject({ open: true, order: "a0", archived: false })
+    // Rolled back and done with: only a refused message stays, to be sent again.
     expect(
       secondDb.queryCollection<
         DbObjectKind.PendingTransaction,
@@ -357,7 +358,7 @@ describe("durable transaction outbox", () => {
         DbQueryPlanType.Objects,
         DbObjectKind.PendingTransaction,
       ),
-    ).toMatchObject([{ status: "failed" }])
+    ).toEqual([])
     await secondClient.stop()
   })
 

@@ -1438,7 +1438,8 @@ export class RealtimeClient {
     this.db.delete(this.db.ref(DbObjectKind.PendingTransaction, id))
   }
 
-  private markPendingTransactionFailedInRecipe(
+  /** A refused message stays in the outbox, to be sent again from there (`message-resend.ts`). Nothing else is. */
+  private keepRefusedMessage(
     id: string,
     transaction: Transaction,
   ) {
@@ -1446,7 +1447,8 @@ export class RealtimeClient {
     const ref = this.db.ref(DbObjectKind.PendingTransaction, id)
     const record = this.db.get(ref)
     if (!record) return
-    this.db.replace({ ...record, status: "failed" })
+    if (transaction instanceof SendMessageTransaction) this.db.replace({ ...record, status: "failed" })
+    else this.db.delete(ref)
   }
 
   private commitTransactionFailure(
@@ -1456,7 +1458,7 @@ export class RealtimeClient {
   ) {
     return this.db.commit(() => {
       transaction.failed?.(error, this.db, this.auth)
-      this.markPendingTransactionFailedInRecipe(id, transaction)
+      this.keepRefusedMessage(id, transaction)
     })
   }
 

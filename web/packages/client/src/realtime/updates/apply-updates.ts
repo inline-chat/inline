@@ -214,13 +214,21 @@ type DeferredPayloadInput = {
   targetKey?: string
   payload: Uint8Array
   identity: string
-  /** A later update about the same thing replaces this one (`reactionUpdateSubject`). */
+  /** A later update about the same thing replaces this one. */
   subject?: string
+}
+
+/** What only the last of several updates says: whether a person's emoji is on a message, how an agent's work stands. */
+const updateSubject = (update: Update): string | undefined => {
+  const reaction = reactionUpdateSubject(update)
+  if (reaction) return `reaction|${reaction}`
+  const session = update.update.oneofKind === "agentSessionState" ? update.update.agentSessionState.agentSession?.id : undefined
+  return session === undefined ? undefined : `agentSession|${session}`
 }
 
 const deferredRecord = (input: DeferredPayloadInput): DeferredUpdate => {
   const id = input.subject
-    ? [input.bucketId, "reaction", input.subject].join("|")
+    ? [input.bucketId, input.subject].join("|")
     : [
         input.bucketId,
         input.seq ?? "_",
@@ -263,7 +271,7 @@ export const deferredUpdateRecord = (update: Update): DeferredUpdate => {
       messageAttachmentUpdateTargetKey(update),
     payload: Update.toBinary(update),
     identity: "update",
-    subject: reactionUpdateSubject(update),
+    subject: updateSubject(update),
   })
 }
 

@@ -455,9 +455,7 @@ describe("reserved chat create and chatCreated blocker", () => {
         },
       }),
     )
-    await waitFor(
-      () => pending(db).filter((value) => value.status === "failed").length === 2,
-    )
+    await waitFor(() => pending(db).length === 0)
     expect(rpcCalls(transport, Method.UPDATE_DIALOG_OPEN)).toHaveLength(0)
     expect(db.get(db.ref(DbObjectKind.Chat, chatId(901)))?.createState).toBe(
       "failed",

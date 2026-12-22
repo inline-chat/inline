@@ -73,7 +73,7 @@ Raw rows of these kinds written before version 4 replay into the models on the f
 ## Update kinds still stored raw (invariant 7)
 
 - `acknowledgement` (read receipts): no web model yet.
-- The six agent kinds (`agentSessionState`, `agentParticipation`, `agentGrant`, `agentRuntime`, `agentSettings`, `agentSessionControl`): out of this package's scope.
+- The six agent kinds (`agentSessionState`, `agentParticipation`, `agentGrant`, `agentRuntime`, `agentSettings`, `agentSessionControl`): out of this package's scope. Of a session's state only the last is kept; every step of an agent's turn sends one.
 - Any kind this build does not know, and any projected kind whose payload is malformed (for example `spaceMemberAdd` without a member).
 
 ## Schema (invariant 9)

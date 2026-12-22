@@ -1,5 +1,5 @@
 import initializeSqlite, { type Database } from "@sqlite.org/sqlite-wasm"
-import { Update, UserGroup } from "@inline-chat/protocol/core"
+import { AgentRunState, AgentSession, Update, UserGroup } from "@inline-chat/protocol/core"
 import { inlineId, spaceId, userId } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../../database"
@@ -195,5 +195,20 @@ describe("deferred record identity", () => {
     const record = deferredUpdateRecord(unknownKind)
     expect(record).toMatchObject({ bucketId: "unbucketed", seq: 7, updateType: "agentSettings" })
     expect(Update.fromBinary(record.payload)).toEqual(unknownKind)
+  })
+
+  it("keeps the last state of an agent's session, not every step of its turns", () => {
+    const step = (seq: number, id: bigint, runState: AgentRunState) =>
+      deferredUpdateRecord(
+        update(seq, {
+          oneofKind: "agentSessionState",
+          agentSessionState: { agentSession: AgentSession.create({ id, peerId: chatPeer(10n), botUserId: 9n, state: { runState, revision: BigInt(seq) } }) },
+        }),
+      )
+    const working = step(7, 1n, AgentRunState.WORKING)
+    const idle = step(8, 1n, AgentRunState.IDLE)
+    expect(idle.id).toBe(working.id)
+    expect(idle.payload).not.toEqual(working.payload)
+    expect(step(8, 2n, AgentRunState.IDLE).id).not.toBe(idle.id)
   })
 })
