@@ -5,105 +5,17 @@
 //! An implementation conforms when replaying the steps gives the same outputs.
 //! The format is described in `conformance/realtime/README.md`.
 
-use crate::calls::{CallId, Class, Outcome, Replay};
-use crate::client::{Answer, CallOptions, Config, Core, Input, Output, Status, WaitEnd, WaitId};
-use crate::link::{self, Attempt, Close, Why};
-use crate::outbox::{Blocked, Ephemeral, Item, ItemId, Settlement};
-use crate::sync::{
-    Bootstrap, BucketKey, ChatPeer, Cursor, OpId, Origin, Problem, RepairReason, Restored, StoreOp,
-    StoreResult,
-};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use crate::calls::{CallId, Class, Replay};
+use crate::client::{CallOptions, Config, Core, Input, Output, WaitId};
+pub use crate::json::Step;
+use crate::json::{JsonCore, answer, bucket, encode_output, op_id, perform, updates, wire};
+use crate::link::Close;
+use crate::outbox::{Item, ItemId};
+use crate::sync::{BucketKey, Restored, StoreResult};
 use inline_protocol::proto;
 use inline_session::{Instant, SeededRng};
-use prost::Message;
 use serde_json::{Value, json};
 use std::time::Duration;
-
-/// One thing done to a core.
-#[derive(Debug)]
-#[expect(clippy::large_enum_variant, reason = "built and consumed once")]
-pub enum Step {
-    /// [`Core::handle_input`].
-    Input(Input),
-    /// [`Core::call`].
-    Call(proto::RpcCall, CallOptions),
-    /// [`Core::cancel_call`].
-    CancelCall(CallId),
-    /// [`Core::submit`].
-    Submit(Item),
-    /// [`Core::unblock`].
-    Unblock(ItemId, Option<String>),
-    /// [`Core::cancel_item`].
-    CancelItem(ItemId),
-    /// [`Core::discover`].
-    Discover,
-    /// [`Core::seed_current`].
-    SeedCurrent,
-    /// [`Core::retire`].
-    Retire(BucketKey),
-    /// [`Core::moved`].
-    Moved(BucketKey, Cursor),
-    /// [`Core::direct_chat`].
-    DirectChat(i64, i64),
-    /// [`Core::apply`].
-    Apply(Vec<proto::Update>, Option<Duration>),
-    /// [`Core::reach`].
-    Reach(BucketKey, i64, Option<Duration>),
-}
-
-/// Does `step` and returns the identity it made, if any.
-fn perform(core: &mut Core, now: Instant, step: Step) -> Option<u64> {
-    match step {
-        Step::Input(input) => core.handle_input(now, input),
-        Step::Call(request, options) => return Some(core.call(now, request, options).0),
-        Step::CancelCall(call) => core.cancel_call(now, call),
-        Step::Submit(item) => return Some(core.submit(now, item).0),
-        Step::Unblock(item, lane) => core.unblock(now, item, lane),
-        Step::CancelItem(item) => return Some(u64::from(core.cancel_item(now, item))),
-        Step::Discover => core.discover(now),
-        Step::SeedCurrent => core.seed_current(now),
-        Step::Retire(bucket) => core.retire(now, bucket),
-        Step::Moved(bucket, cursor) => core.moved(now, bucket, cursor),
-        Step::DirectChat(chat_id, user_id) => core.direct_chat(now, chat_id, user_id),
-        Step::Apply(updates, timeout) => return Some(core.apply(now, updates, timeout).0),
-        Step::Reach(bucket, seq, timeout) => {
-            return Some(core.reach(now, bucket, seq, timeout).0);
-        }
-    }
-    None
-}
-
-/// The settings a trace may vary; everything else is the default.
-fn encode_config(config: &Config) -> Value {
-    let mut out = serde_json::Map::new();
-    let default = Config::default();
-    if !config.sync.enabled {
-        out.insert("syncs".into(), json!(false));
-    }
-    if config.sync.bootstrap != default.sync.bootstrap {
-        out.insert("bootstrap".into(), json!("Snapshot"));
-    }
-    if config.sync.page_limit != default.sync.page_limit {
-        out.insert("pageLimit".into(), json!(config.sync.page_limit));
-    }
-    Value::Object(out)
-}
-
-fn decode_config(value: &Value) -> Config {
-    let mut config = Config::default();
-    if value["syncs"] == false {
-        config.sync.enabled = false;
-    }
-    if value["bootstrap"] == "Snapshot" {
-        config.sync.bootstrap = Bootstrap::Snapshot;
-    }
-    if let Some(limit) = value["pageLimit"].as_i64() {
-        config.sync.page_limit = limit as i32;
-    }
-    config
-}
 
 /// A core that writes down what happens to it.
 pub struct Traced {
@@ -224,32 +136,16 @@ impl Traced {
 /// Replays a trace. `Err` says where this core first differs.
 pub fn replay(trace: &str) -> Result<usize, String> {
     let trace: Value = serde_json::from_str(trace).map_err(|error| error.to_string())?;
-    let restored = &trace["restored"];
+    let mut core = JsonCore::open(&trace)?;
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
-    let mut core = Core::new(
-        decode_config(&trace["config"]),
-        Restored {
-            last_sync_date: restored["lastSyncDate"].as_i64().unwrap_or_default(),
-            cursors: list(&restored["cursors"])
-                .iter()
-                .map(|entry| (decode_bucket(&entry[0]), cursor(&entry[1], &entry[2])))
-                .collect(),
-            direct_chats: list(&restored["directChats"])
-                .iter()
-                .map(|entry| (int(&entry[0]), int(&entry[1])))
-                .collect(),
-        },
-        at(&trace["start"]),
-        Box::new(SeededRng::new(trace["seed"].as_u64().expect("seed"))),
-    );
     let steps = list(&trace["steps"]);
     for (index, step) in steps.iter().enumerate() {
-        let id = perform(&mut core, at(&step["at"]), decode_step(&step["do"]));
+        let id = core.perform(step)?;
         if id != step["id"].as_u64() {
             return Err(format!("step {index}: made {id:?}, not {}", step["id"]));
         }
         for (position, expected) in list(&step["out"]).iter().enumerate() {
-            let actual = encode_output(&core.poll_output());
+            let actual = core.poll_output();
             if actual != *expected {
                 return Err(format!(
                     "step {index} {}, output {position}:\n  expected {expected}\n  got      {actual}",
@@ -263,99 +159,24 @@ pub fn replay(trace: &str) -> Result<usize, String> {
 
 // ---- encoding -------------------------------------------------------------
 
-fn wire(message: &impl Message) -> Value {
-    json!(STANDARD.encode(message.encode_to_vec()))
-}
-
-fn unwire<M: Message + Default>(value: &Value) -> M {
-    let bytes = STANDARD
-        .decode(value.as_str().expect("base64"))
-        .expect("base64");
-    M::decode(bytes.as_slice()).expect("a message")
-}
-
-fn updates(updates: &[proto::Update]) -> Value {
-    updates.iter().map(wire).collect()
-}
-
-fn bucket(key: BucketKey) -> Value {
-    json!(match key {
-        BucketKey::User => "user".to_owned(),
-        BucketKey::Space(id) => format!("space:{id}"),
-        BucketKey::Chat(ChatPeer::Chat(id)) => format!("chat:{id}"),
-        BucketKey::Chat(ChatPeer::User(id)) => format!("dm:{id}"),
-    })
-}
-
-fn decode_bucket(value: &Value) -> BucketKey {
-    let text = value.as_str().expect("a bucket");
-    let Some((kind, id)) = text.split_once(':') else {
-        return BucketKey::User;
-    };
-    let id = id.parse().expect("a bucket id");
-    match kind {
-        "space" => BucketKey::Space(id),
-        "chat" => BucketKey::Chat(ChatPeer::Chat(id)),
-        "dm" => BucketKey::Chat(ChatPeer::User(id)),
-        _ => panic!("unknown bucket {text}"),
+/// The settings a host may vary; everything else is the default.
+fn encode_config(config: &Config) -> Value {
+    let mut out = serde_json::Map::new();
+    let default = Config::default();
+    if !config.sync.enabled {
+        out.insert("syncs".into(), json!(false));
     }
-}
-
-fn int(value: &Value) -> i64 {
-    value.as_i64().expect("a number")
-}
-
-fn uint(value: &Value) -> u64 {
-    value.as_u64().expect("a number")
-}
-
-fn at(value: &Value) -> Instant {
-    Instant::from_millis(uint(value))
+    if config.sync.bootstrap != default.sync.bootstrap {
+        out.insert("bootstrap".into(), json!("Snapshot"));
+    }
+    if config.sync.page_limit != default.sync.page_limit {
+        out.insert("pageLimit".into(), json!(config.sync.page_limit));
+    }
+    Value::Object(out)
 }
 
 fn millis(duration: Option<Duration>) -> Value {
     json!(duration.map(|duration| duration.as_millis() as u64))
-}
-
-fn duration(value: &Value) -> Option<Duration> {
-    value.as_u64().map(Duration::from_millis)
-}
-
-fn cursor(seq: &Value, date: &Value) -> Cursor {
-    Cursor {
-        seq: int(seq),
-        date: int(date),
-    }
-}
-
-fn op_id(op: OpId) -> Value {
-    json!(format!("{:08x}:{}", op.instance, op.serial))
-}
-
-fn decode_op(value: &Value) -> OpId {
-    let (instance, serial) = value
-        .as_str()
-        .and_then(|text| text.split_once(':'))
-        .expect("an operation");
-    OpId {
-        instance: u32::from_str_radix(instance, 16).expect("an instance"),
-        serial: serial.parse().expect("a serial"),
-    }
-}
-
-fn answer(answer: &Answer) -> Value {
-    match answer {
-        Ok(result) => json!(["Ok", wire(result)]),
-        Err(error) => json!(["Error", wire(error)]),
-    }
-}
-
-fn decode_answer(value: &Value) -> Answer {
-    if value[0] == "Ok" {
-        Ok(unwire(&value[1]))
-    } else {
-        Err(unwire(&value[1]))
-    }
 }
 
 fn store_result(result: &StoreResult) -> Value {
@@ -369,37 +190,11 @@ fn store_result(result: &StoreResult) -> Value {
     }
 }
 
-fn decode_store_result(value: &Value) -> StoreResult {
-    match value[0].as_str() {
-        Some("Done") => StoreResult::Done,
-        Some("Committed") => StoreResult::Committed {
-            cursor: cursor(&value[1], &value[2]),
-            probe: value[3] == true,
-        },
-        Some("Conflict") => StoreResult::Conflict {
-            current: cursor(&value[1], &value[2]),
-        },
-        Some("Failed") => StoreResult::Failed {
-            permanent: value[1] == true,
-        },
-        _ => panic!("unknown store result {value}"),
-    }
-}
-
 fn replay_name(replay: Replay) -> &'static str {
     match replay {
         Replay::Read => "Read",
         Replay::Safe => "Safe",
         Replay::Once => "Once",
-    }
-}
-
-fn decode_replay(value: &Value) -> Replay {
-    match value.as_str() {
-        Some("Read") => Replay::Read,
-        Some("Safe") => Replay::Safe,
-        Some("Once") => Replay::Once,
-        _ => panic!("unknown replay {value}"),
     }
 }
 
@@ -486,234 +281,5 @@ fn encode_input(input: &Input) -> Value {
         }
         Input::Applied(item) => json!(["Applied", item.0]),
         Input::Timeout => json!(["Timeout"]),
-    }
-}
-
-fn decode_step(value: &Value) -> Step {
-    let list = |value: &Value| {
-        value
-            .as_array()
-            .expect("a list")
-            .iter()
-            .map(unwire)
-            .collect::<Vec<_>>()
-    };
-    let flag = value[1] == true;
-    let (one, two, three) = (&value[1], &value[2], &value[3]);
-    let input = match value[0].as_str().expect("a step") {
-        "Call" => {
-            return Step::Call(
-                unwire(one),
-                CallOptions {
-                    class: match two.as_str() {
-                        Some("Direct") => Class::Direct,
-                        Some("Sync") => Class::Sync,
-                        Some("Outbox") => Class::Outbox,
-                        _ => panic!("unknown class {two}"),
-                    },
-                    replay: decode_replay(three),
-                    timeout: duration(&value[4]),
-                },
-            );
-        }
-        "CancelCall" => return Step::CancelCall(CallId(uint(one))),
-        "Submit" => {
-            return Step::Submit(Item {
-                lane: one["lane"].as_str().map(str::to_owned),
-                pipelined: one["pipelined"] == true,
-                replay: decode_replay(&one["replay"]),
-                blocked: one.get("blocked").map(|blocked| Blocked {
-                    until: blocked["until"].as_u64().map(Instant::from_millis),
-                }),
-                ephemeral: one.get("ephemeral").map(|ephemeral| Ephemeral {
-                    key: ephemeral["key"].as_str().map(str::to_owned),
-                    expires_at: at(&ephemeral["expiresAt"]),
-                }),
-                maybe_sent: one["maybeSent"] == true,
-            });
-        }
-        "Unblock" => {
-            return Step::Unblock(ItemId(uint(one)), two.as_str().map(str::to_owned));
-        }
-        "CancelItem" => return Step::CancelItem(ItemId(uint(one))),
-        "Discover" => return Step::Discover,
-        "SeedCurrent" => return Step::SeedCurrent,
-        "Retire" => return Step::Retire(decode_bucket(one)),
-        "Moved" => return Step::Moved(decode_bucket(one), cursor(two, three)),
-        "DirectChat" => return Step::DirectChat(int(one), int(two)),
-        "Apply" => return Step::Apply(list(one), duration(two)),
-        "Reach" => return Step::Reach(decode_bucket(one), int(two), duration(three)),
-        "SignedIn" => Input::SignedIn(flag),
-        "Foreground" => Input::Foreground(flag),
-        "Hold" => Input::Hold(flag),
-        "Network" => Input::Network(flag),
-        "RouteChanged" => Input::RouteChanged,
-        "Wake" => Input::Wake,
-        "Progress" => Input::Progress(Attempt(uint(one))),
-        "Ready" => Input::Ready {
-            attempt: Attempt(uint(one)),
-            ordered: *two == true,
-        },
-        "Heard" => Input::Heard(Attempt(uint(one))),
-        "Pong" => Input::Pong(Attempt(uint(one))),
-        "Closed" => Input::Closed(
-            Attempt(uint(one)),
-            match two.as_str() {
-                Some("Error") => Close::Error,
-                Some(_) => Close::KeyLost,
-                None => Close::Server(uint(two) as u16),
-            },
-        ),
-        "Acked" => Input::Acked(CallId(uint(one))),
-        "Answered" => Input::Answered(CallId(uint(one)), decode_answer(two)),
-        "Refused" => Input::Refused(CallId(uint(one))),
-        "Released" => Input::Released {
-            call: CallId(uint(one)),
-            transmitted: *two == true,
-        },
-        "Updates" => Input::Updates(list(one)),
-        "Stored" => Input::Stored(decode_op(one), decode_store_result(two)),
-        "Prepared" => Input::Prepared(ItemId(uint(one)), (!two.is_null()).then(|| unwire(two))),
-        "Applied" => Input::Applied(ItemId(uint(one))),
-        "Timeout" => Input::Timeout,
-        other => panic!("unknown step {other}"),
-    };
-    Step::Input(input)
-}
-
-fn encode_output(output: &Output) -> Value {
-    match output {
-        Output::Open(attempt) => json!(["Open", attempt.0]),
-        Output::Close(attempt, why) => json!(["Close", attempt.0, why_name(*why)]),
-        Output::Ping(attempt) => json!(["Ping", attempt.0]),
-        Output::Send(call, request) => json!(["Send", call.0, wire(request)]),
-        Output::Forget(call) => json!(["Forget", call.0]),
-        Output::Finished(call, outcome) => json!([
-            "Finished",
-            call.0,
-            match outcome {
-                Outcome::Answered(value) => json!(["Answered", answer(value)]),
-                Outcome::Unknown => json!(["Unknown"]),
-                Outcome::Expired { sent } => json!(["Expired", sent]),
-                Outcome::Refused => json!(["Refused"]),
-                Outcome::Full => json!(["Full"]),
-                Outcome::Cancelled { sent } => json!(["Cancelled", sent]),
-            }
-        ]),
-        Output::Store(op, write) => json!(["Store", op_id(*op), encode_write(write)]),
-        Output::Prepare(item) => json!(["Prepare", item.0]),
-        Output::Apply(item, result) => json!(["Apply", item.0, wire(result)]),
-        Output::Settled(item, settlement) => json!([
-            "Settled",
-            item.0,
-            match settlement {
-                Settlement::Done => json!(["Done"]),
-                Settlement::Rejected(value) => json!(["Rejected", answer(value)]),
-                Settlement::Unknown => json!(["Unknown"]),
-                Settlement::Expired => json!(["Expired"]),
-                Settlement::Cancelled => json!(["Cancelled"]),
-                Settlement::Unprepared => json!(["Unprepared"]),
-            }
-        ]),
-        Output::Reached(WaitId(wait), end) => json!([
-            "Reached",
-            wait,
-            match end {
-                WaitEnd::Reached => "Reached",
-                WaitEnd::Expired => "Expired",
-                WaitEnd::Lost => "Lost",
-            }
-        ]),
-        Output::Status(Status { link, catching_up }) => json!([
-            "Status",
-            match link {
-                link::Status::Idle => "Idle",
-                link::Status::WaitingForNetwork => "WaitingForNetwork",
-                link::Status::Connecting => "Connecting",
-                link::Status::Online => "Online",
-            },
-            catching_up
-        ]),
-        Output::Problem {
-            bucket: key,
-            problem,
-        } => json!([
-            "Problem",
-            key.map(bucket),
-            match problem {
-                Problem::RequestFailed => "RequestFailed",
-                Problem::Malformed(_) => "Malformed",
-                Problem::BehindTarget => "BehindTarget",
-                Problem::StoreFailed { permanent: true } => "StoreRefused",
-                Problem::StoreFailed { permanent: false } => "StoreFailed",
-                Problem::LiveConflict => "LiveConflict",
-                Problem::Retired => "Retired",
-            }
-        ]),
-        Output::Timeout(deadline) => json!(["Timeout", deadline.map(Instant::as_millis)]),
-    }
-}
-
-fn encode_write(write: &StoreOp) -> Value {
-    match write {
-        StoreOp::Apply {
-            bucket: key,
-            origin,
-            expected,
-            through,
-            updates: list,
-            sidecars,
-        } => json!([
-            "Apply",
-            bucket(*key),
-            match origin {
-                Origin::Live => "Live",
-                Origin::Fetched => "Fetched",
-            },
-            [expected.seq, expected.date],
-            [through.seq, through.date],
-            updates(list),
-            sidecars.as_ref().map(wire),
-        ]),
-        StoreOp::ApplyDirect { updates: list } => json!(["ApplyDirect", updates(list)]),
-        StoreOp::Repair {
-            bucket: key,
-            expected,
-            target,
-            reason,
-        } => json!([
-            "Repair",
-            bucket(*key),
-            [expected.seq, expected.date],
-            [target.seq, target.date],
-            match reason {
-                RepairReason::TooLong => "TooLong",
-                RepairReason::Skipped => "Skipped",
-                RepairReason::Refused => "Refused",
-                RepairReason::Bootstrap => "Bootstrap",
-                RepairReason::ServerRewound => "ServerRewound",
-            },
-        ]),
-        StoreOp::Seed {
-            bucket: key,
-            expected,
-            cursor,
-        } => json!([
-            "Seed",
-            bucket(*key),
-            [expected.seq, expected.date],
-            [cursor.seq, cursor.date],
-        ]),
-        StoreOp::SaveCheckpoint { date } => json!(["SaveCheckpoint", date]),
-    }
-}
-
-fn why_name(why: Why) -> &'static str {
-    match why {
-        Why::ConnectTimeout => "ConnectTimeout",
-        Why::Unresponsive => "Unresponsive",
-        Why::RouteChanged => "RouteChanged",
-        Why::NetworkLost => "NetworkLost",
-        Why::NotWanted => "NotWanted",
     }
 }

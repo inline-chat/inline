@@ -10,7 +10,8 @@
 //! - [`sync`]: update discovery, bucket catch-up, live ordering, and snapshot
 //!   repair, with the store contract it writes through.
 //!
-//! The `testing` feature adds an in-process bucket server, an in-memory store,
+//! The `json` feature adds the same core as JSON in and JSON out, for hosts in
+//! other languages. The `testing` feature adds an in-process bucket server, an in-memory store,
 //! and a deterministic driver with virtual time.
 
 #![forbid(unsafe_code)]
@@ -18,6 +19,8 @@
 
 pub mod calls;
 pub mod client;
+#[cfg(feature = "json")]
+pub mod json;
 pub mod link;
 pub mod outbox;
 pub mod sync;

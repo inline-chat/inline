@@ -10,6 +10,7 @@ members = [
   "crates/client",
   "crates/computer-use",
   "crates/core",
+  "crates/core-abi",
   "crates/dots",
   "crates/grok-bot",
   "crates/ffi",
@@ -82,6 +83,11 @@ uuid = { version = "1.24.0", features = ["v4", "v5"] }
 lto = "fat"
 strip = "symbols"
 codegen-units = 1
+
+# The shared core as WebAssembly: small first.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
 
 [profile.ci-test]
 debug = 1

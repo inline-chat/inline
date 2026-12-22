@@ -2267,6 +2267,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "inline-core-abi"
+version = "0.7.26"
+dependencies = [
+ "inline-core",
+ "serde_json",
+]
+
+[[package]]
 name = "inline-dots"
 version = "0.7.26"
 dependencies = [
