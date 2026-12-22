@@ -107,18 +107,25 @@ function openDialogs(chat: DbChat, userIds: number[]) {
 export type ThreadFollowing = {
   /** Every follow is stored or given up. Answers the dialogs to announce. */
   finished: Promise<DbDialog[]>
-  /** The bots that don't follow yet, the sender aside. */
-  waitingBotIds: () => Promise<number[]>
+  /**
+   * Who may only have the message once their follow is stored: the bots that don't follow yet, the sender
+   * aside. While bots can't be told from people, everyone who doesn't follow yet.
+   */
+  mustFollowFirst: () => Promise<number[]>
 }
 
 /** Follows the thread for the people and bots this message brings into it. */
 export function followThread(input: DialogDelivery, steps: DeliverySteps): ThreadFollowing {
   // Anyone may turn out to follow, until that is looked up.
   const waiting = new Set(input.audience.userIds)
+  const waitingRecipientIds = () => Array.from(waiting).filter((userId) => userId !== input.senderUserId)
   return {
     finished: storeFollows(input, steps, waiting),
-    waitingBotIds: async () =>
-      Array.from(await getBotUserIds(Array.from(waiting).filter((userId) => userId !== input.senderUserId))),
+    mustFollowFirst: async () => {
+      const botIds = await steps.retry("find the bots still to follow", () => getBotUserIds(waitingRecipientIds()))
+      // Too early, a bot never answers. Too late, a person only has the message a little later.
+      return botIds ? Array.from(botIds) : waitingRecipientIds()
+    },
   }
 }
 

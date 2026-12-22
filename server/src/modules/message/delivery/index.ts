@@ -201,18 +201,18 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
 
   // A bot looks up whether it follows the thread when the message arrives, and stays silent if it doesn't
   // yet. Whatever else changes the chat waits with it: the bot would fetch the message on hearing of that.
-  const waitingBotIds = (await steps.run("find the bots still to follow", following.waitingBotIds)) ?? []
-  const promptUserIds = audience.userIds.filter((userId) => !waitingBotIds.includes(userId))
+  const lateUserIds = await following.mustFollowFirst()
+  const promptUserIds = audience.userIds.filter((userId) => !lateUserIds.includes(userId))
   await pushMessage(promptUserIds)
   notifyRecipients(audience, delivery)
-  if (waitingBotIds.length === 0) {
+  if (lateUserIds.length === 0) {
     startTheRest()
   } else {
-    steps.background("deliver the message to bots that follow late", async () => {
+    steps.background("deliver the message to those who follow late", async () => {
       await following.finished
-      await pushMessage(waitingBotIds)
+      await pushMessage(lateUserIds)
       startTheRest()
-      await pushAttachments(waitingBotIds)
+      await pushAttachments(lateUserIds)
     })
   }
   await pushAttachments(promptUserIds)

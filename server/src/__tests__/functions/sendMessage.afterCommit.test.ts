@@ -290,6 +290,62 @@ describe("a committed send", () => {
     expect(arrival.followMode).toBe("following")
   }, 20_000)
 
+  test("a bot that can't be told from a person still gets a thread's first message only once it follows", async () => {
+    spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+    const lookUp = threadAutoFollow.resolveThreadAutoFollowUserIds
+    spyOn(threadAutoFollow, "resolveThreadAutoFollowUserIds").mockImplementation(async (input) => {
+      const userIds = await lookUp(input)
+      // It needs to know the bots too: only what comes after it fails.
+      spyOn(threadAutoFollow, "getBotUserIds").mockRejectedValue(new Error("connection lost"))
+      return userIds
+    })
+    const projected = spyOn(BotUpdateProjector, "messageCreated")
+    const { chat, sender, other: bot, send } = await thread()
+    await db.update(users).set({ bot: true }).where(eq(users.id, bot.id))
+    const { received } = recordPushes()
+
+    let arrival: { followMode?: string | null } = {}
+    const { followBeforeMessage } = deliveryLimits
+    deliveryLimits.followBeforeMessage = 100
+    try {
+      await holdingUserRow(bot.id, async () => {
+        await send("find flights")
+        expect(received(sender.id, "newMessage")).toBe(true)
+        expect(received(bot.id, "newMessage")).toBe(false)
+        expect(projected).not.toHaveBeenCalled()
+        arrival = recordFollowModeOnArrival(chat, bot)
+      })
+    } finally {
+      deliveryLimits.followBeforeMessage = followBeforeMessage
+    }
+    await applicationBackgroundWork.waitForIdle()
+    expect(arrival.followMode).toBe("following")
+    expect(projected).toHaveBeenCalledTimes(1)
+  }, 30_000)
+
+  test("a person doesn't wait for a thread's followers when telling bots apart fails once", async () => {
+    spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+    spyOn(threadAutoFollow, "getBotUserIds").mockRejectedValueOnce(new Error("connection lost"))
+    const { other, send } = await thread()
+    const { received } = recordPushes()
+    const lookUp = threadAutoFollow.resolveThreadAutoFollowUserIds
+    const slow = Promise.withResolvers<void>()
+    spyOn(threadAutoFollow, "resolveThreadAutoFollowUserIds").mockImplementation(async (input) => {
+      await slow.promise
+      return lookUp(input)
+    })
+
+    const { followBeforeMessage } = deliveryLimits
+    deliveryLimits.followBeforeMessage = 100
+    try {
+      await send("find flights")
+      expect(received(other.id, "newMessage")).toBe(true)
+    } finally {
+      deliveryLimits.followBeforeMessage = followBeforeMessage
+      slow.resolve()
+    }
+  }, 20_000)
+
   test("tells the recipient a thread left their archive even when showing it in the list fails at first", async () => {
     spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
     const { chat, sender, other: recipient, send } = await thread()
