@@ -479,6 +479,22 @@ pub trait ClientStore: fmt::Debug + Send + Sync + 'static {
         Box::pin(async move { bounded_client_event_page(pending.await?, limit, max_bytes) })
     }
 
+    /// Like [`pending_client_events_page`](Self::pending_client_events_page),
+    /// past the delivery with this ID.
+    fn pending_client_events_after(
+        &self,
+        after: u64,
+        limit: usize,
+        max_bytes: usize,
+    ) -> BoxFuture<'static, StoreResult<Vec<ClientEventDelivery>>> {
+        let pending = self.pending_client_events();
+        Box::pin(async move {
+            let mut pending = pending.await?;
+            pending.retain(|delivery| delivery.delivery_id.is_none_or(|id| id > after));
+            bounded_client_event_page(pending, limit, max_bytes)
+        })
+    }
+
     /// Acknowledges one durable lossless event after the host has persisted or
     /// otherwise committed its handling.
     fn acknowledge_client_event(&self, _delivery_id: u64) -> BoxFuture<'static, StoreResult<()>> {
@@ -2560,6 +2576,7 @@ impl SqliteStore {
 
     fn pending_client_events_page_sync(
         &self,
+        after: u64,
         limit: usize,
         max_bytes: usize,
     ) -> StoreResult<Vec<ClientEventDelivery>> {
@@ -2570,16 +2587,21 @@ impl SqliteStore {
         }
         let sql_limit = i64::try_from(limit)
             .map_err(|_| StoreError::internal("client event page limit exceeded SQLite range"))?;
+        let after = i64::try_from(after)
+            .map_err(|_| StoreError::internal("client event delivery ID exceeded SQLite range"))?;
         let connection = self.connection.lock().expect("sqlite store poisoned");
         let mut statement = connection
             .prepare(
                 "SELECT delivery_id, event_json
                  FROM events
+                 WHERE delivery_id > ?1
                  ORDER BY delivery_id ASC
-                 LIMIT ?1",
+                 LIMIT ?2",
             )
             .map_err(sqlite_error)?;
-        let mut rows = statement.query(params![sql_limit]).map_err(sqlite_error)?;
+        let mut rows = statement
+            .query(params![after, sql_limit])
+            .map_err(sqlite_error)?;
         let mut deliveries = Vec::with_capacity(limit);
         let mut bytes = 0usize;
         while let Some(row) = rows.next().map_err(sqlite_error)? {
@@ -3966,7 +3988,20 @@ impl ClientStore for SqliteStore {
         let store = self.clone();
         Box::pin(async move {
             let _gate = store.gate().await;
-            store.pending_client_events_page_sync(limit, max_bytes)
+            store.pending_client_events_page_sync(0, limit, max_bytes)
+        })
+    }
+
+    fn pending_client_events_after(
+        &self,
+        after: u64,
+        limit: usize,
+        max_bytes: usize,
+    ) -> BoxFuture<'static, StoreResult<Vec<ClientEventDelivery>>> {
+        let store = self.clone();
+        Box::pin(async move {
+            let _gate = store.gate().await;
+            store.pending_client_events_page_sync(after, limit, max_bytes)
         })
     }
 
