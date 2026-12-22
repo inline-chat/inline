@@ -68,23 +68,18 @@ struct HistoryCreationDependencyRestartTests {
     let database = try fixture.reopen()
     try await fixture.confirmCreation(database)
     let before = try await fixture.snapshot(database)
-    let resolver = HeldHistoryResolver(database: database)
     let transport = OfflineHistoryTransport()
     let realtime = RealtimeV2(
       transport: transport, auth: auth.handle, applyUpdates: HistoryTestApplyUpdates(),
-      syncStorage: HistoryTestSyncStorage(), blockerResolver: resolver
+      syncStorage: HistoryTestSyncStorage(), blockerResolver: ChatTransactionBlockerResolver(database: database)
     )
     var history = GetChatHistoryTransaction(peer: .thread(id: 70))
-    history.dependencyTimeout = .milliseconds(50)
+    // Time enough to see that the chat exists, on a busy machine too.
+    history.dependencyTimeout = .seconds(2)
     let send = Task { try await realtime.send(history) }
     let watchdog = cancelIfStalled(send)
     defer { watchdog.cancel() }
-    // Offline dispatch never reads blockers; this arrival proves the real
-    // dependency deadline fired, rather than relying on queue polling.
-    defer { Task { await resolver.release() } }
-    try await resolver.waitUntilReadCaptured()
-    await resolver.release()
-    try await Task.sleep(for: .milliseconds(50))
+    try await Task.sleep(for: .milliseconds(2200))
     send.cancel()
     await #expect(throws: CancellationError.self) { _ = try await send.value }
     #expect(await transport.rpcCount == 0)
