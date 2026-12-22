@@ -15,7 +15,11 @@ extension InlineProtocol.Method {
          .getGridHome, .getExternalProfilePhoto, .getChatTranscript,
          .searchExternalResources, .listConnectors, .searchUsers, .getUsers,
          .resolveURLPreview, .getBotAgent, .listBotAgents, .getConnectorConfig, .getSpace,
-         .getUploadState, .getFilePart, .getCommonChats, .getBilling:
+         .getUploadState, .getFilePart, .getCommonChats, .getBilling,
+         .getAgentSession, .getAgentSessionStates, .getAgentRuntime, .getAgentParticipations,
+         .getAgentSettings, .getAgentAccess, .listAgentGrants, .getBotSkills,
+         .getBotConfigurationCatalog, .listGridTranscripts, .getSpaceInviteLink,
+         .getContacts, .getUnreadActivity, .getSpaces, .searchMessagesGlobal:
       true
     default:
       false
