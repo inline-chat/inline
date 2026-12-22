@@ -610,8 +610,9 @@ public struct ClientCore {
   private mutating func checkWaits() {
     guard !waits.isEmpty else { return }
     for id in waits.keys.sorted() {
+      waits[id]!.needs = waits[id]!.needs.filter { sync.cursor($0.key).seq < $0.value }
       let wait = waits[id]!
-      if wait.direct == nil, wait.needs.allSatisfy({ sync.cursor($0.key).seq >= $0.value }) {
+      if wait.direct == nil, wait.needs.isEmpty {
         end(id, .reached)
       } else if let deadline = wait.deadline, deadline <= now {
         end(id, .expired)
@@ -625,10 +626,12 @@ public struct ClientCore {
   private mutating func settle() {
     updatePresence()
     for call in calls.expire(now: now) { forget(call) }
-    let (replaceLink, ended) = calls.stuck(now: now)
-    for call in ended { forget(call) }
-    if replaceLink, let ready {
-      link(.stuck(ready.attempt))
+    // Without a link nothing can be stuck on it: a call that the wire keeps for
+    // the next one starts its time there.
+    if let ready {
+      let (replaceLink, ended) = calls.stuck(now: now)
+      for call in ended { forget(call) }
+      if replaceLink { link(.stuck(ready.attempt)) }
     }
     for _ in 0 ..< Self.maxRounds {
       var progressed = drainLink()
@@ -725,8 +728,8 @@ public struct ClientCore {
       graceUntil,
       link.deadline,
       sync.deadline,
-      calls.deadline(online: online),
-      outbox.deadline(online: online),
+      calls.deadline(online: online, now: now),
+      outbox.deadline(online: online, now: now),
       waits.values.lazy.compactMap(\.deadline).min()
     ).map { max($0, now) }
   }

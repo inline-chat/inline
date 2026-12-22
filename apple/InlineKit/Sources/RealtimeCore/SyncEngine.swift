@@ -348,6 +348,9 @@ struct SyncEngine {
     var urgent = false
     /// Writes of live data wait until then after a store failure.
     var writeRetryAt: Millis?
+    /// Temporary store failures in a row. Kept apart from `failures`, which
+    /// counts fetches: a commit ends the one and says nothing about the other.
+    var writeFailures = 0
     var failures = 0
 
     var wantsFetch: Bool { target > cursor.seq || latestWanted > latestServed }
@@ -524,6 +527,7 @@ struct SyncEngine {
     for key in active where buckets[key]?.limited == false {
       buckets[key]!.retryAt = nil
       buckets[key]!.failures = 0
+      buckets[key]!.writeFailures = 0
     }
     if discovery.isOpen {
       discovery.phase = .idle
@@ -704,6 +708,7 @@ struct SyncEngine {
       discovery.again = true
       return
     }
+    discovery.retryAt = nil
     var input = GetUpdatesStateInput()
     if lastSyncDate > 0 { input.date = lastSyncDate }
     let id = operation(.discovery)
@@ -996,14 +1001,15 @@ struct SyncEngine {
       buckets[key]!.cursor = cursor
       buckets[key]!.buffer.remove(through: cursor.seq)
       buckets[key]!.gapSince = buckets[key]!.hasGap ? now : nil
+      buckets[key]!.writeFailures = 0
+      buckets[key]!.writeRetryAt = nil
       // Live data that could be stored says nothing about fetches that fail:
       // those keep their wait.
-      if repairing || page != nil || buckets[key]!.writeRetryAt != nil {
+      if repairing || page != nil {
         buckets[key]!.failures = 0
         buckets[key]!.retryAt = nil
         buckets[key]!.limited = false
       }
-      buckets[key]!.writeRetryAt = nil
       if repairing {
         buckets[key]!.repair = nil
         if key == .user { bootstrapping = false }
@@ -1025,39 +1031,41 @@ struct SyncEngine {
     // A cursor write that reports no cursor breaks the contract: treat it as not
     // written.
     case .done:
-      bucketFailed(key, .storeFailed)
+      storeFailed(key)
 
     // Someone else moved the cursor: start over from it.
     case let .conflict(current):
       buckets[key]!.cursor = current
       buckets[key]!.buffer.remove(through: current.seq)
+      if bootstrapping, let repair = buckets[key]!.repair {
+        // Another writer's cursor does not mean that the whole account is here:
+        // its snapshot is still needed.
+        buckets[key]!.repair!.target.seq = max(repair.target.seq, current.seq)
+        buckets[key]!.repair!.target.date = max(repair.target.date, current.date)
+        return storeFailed(key)
+      }
       buckets[key]!.pass = nil
       buckets[key]!.repair = nil
       buckets[key]!.latestWanted += 1
 
     case let .failed(permanent):
-      if permanent, repairing {
+      if permanent, repairing, !bootstrapping {
         // No snapshot can be imported: stop until a hint returns.
         return retire(key)
       }
-      if permanent, page == nil, let through {
+      guard permanent, let through else { return storeFailed(key) }
+      if page == nil {
         // It may refer to something that is not here. A page brings what its
         // updates refer to.
         buckets[key]!.buffer.remove(through: through.seq)
         buckets[key]!.target = max(buckets[key]!.target, through.seq)
         return
       }
-      if permanent, let through {
-        // This content can never apply: rebuild the bucket through it from a
-        // snapshot instead.
-        buckets[key]!.repair = Repair(target: through, reason: .refused)
-        buckets[key]!.buffer.remove(through: through.seq)
-      }
-      bucketFailed(key, permanent ? .storeRefused : .storeFailed)
-      if !permanent {
-        // Live data waits out the store's trouble too.
-        buckets[key]!.writeRetryAt = buckets[key]!.retryAt
-      }
+      // This content can never apply: rebuild the bucket through it from a
+      // snapshot instead.
+      buckets[key]!.repair = Repair(target: through, reason: .refused)
+      buckets[key]!.buffer.remove(through: through.seq)
+      bucketFailed(key, .storeRefused)
     }
   }
 
@@ -1102,6 +1110,7 @@ struct SyncEngine {
       buckets[key]!.limited = false
       buckets[key]!.urgent = false
       buckets[key]!.writeRetryAt = nil
+      buckets[key]!.writeFailures = 0
       buckets[key]!.failures = 0
     }
     // Without access the bucket's changes are not ours to wait for.
@@ -1133,6 +1142,17 @@ struct SyncEngine {
     if case .rateLimited = failure { buckets[key]!.limited = true } else { buckets[key]!.limited = false }
     buckets[key]!.retryAt = now + retryDelay(buckets[key]!.failures, failure)
     queue.append(.problem(key, problem))
+  }
+
+  /// The store could not write for now. Everything of the bucket waits that out,
+  /// and what already waits for longer keeps its time.
+  private mutating func storeFailed(_ key: BucketKey) {
+    guard buckets[key] != nil else { return }
+    buckets[key]!.writeFailures += 1
+    let at = now + retryDelay(buckets[key]!.writeFailures, .transient)
+    buckets[key]!.writeRetryAt = at
+    buckets[key]!.retryAt = max(buckets[key]!.retryAt ?? at, at)
+    queue.append(.problem(key, .storeFailed))
   }
 
   private mutating func retryDelay(_ failures: Int, _ failure: Failure) -> Millis {
@@ -1347,7 +1367,7 @@ struct SyncEngine {
     }
     isCatchingUp = (discovering && discovery.failures < config.stalledAfter)
       || active.contains { key in
-        buckets[key].map { $0.isBusy && $0.failures < config.stalledAfter } ?? false
+        buckets[key].map { $0.isBusy && max($0.failures, $0.writeFailures) < config.stalledAfter } ?? false
       }
   }
 }

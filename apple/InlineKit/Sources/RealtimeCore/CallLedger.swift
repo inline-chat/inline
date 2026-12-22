@@ -247,13 +247,14 @@ struct CallLedger {
   }
 
   /// When something here needs attention, given whether calls can be sent.
-  func deadline(online: Bool) -> Millis? {
+  /// A retry that is already due waits for a free place, not for time.
+  func deadline(online: Bool, now: Millis) -> Millis? {
     var next: Millis?
     for call in calls.values {
       next = earliest(
         next,
         call.deadline,
-        online && !call.onWire ? call.notBefore : nil,
+        online && !call.onWire ? call.notBefore.flatMap { $0 > now ? $0 : nil } : nil,
         online && call.onWire ? call.wiredAt + config.stuckAfter : nil
       )
     }

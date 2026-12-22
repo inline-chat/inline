@@ -357,11 +357,12 @@ struct Outbox {
   }
 
   /// When something here needs attention, given whether requests can be sent.
-  func deadline(online: Bool) -> Millis? {
+  /// A retry that is already due waits for a free place, not for time.
+  func deadline(online: Bool, now: Millis) -> Millis? {
     var next: Millis?
     for entry in items.values {
       next = earliest(next, entry.expiry)
-      if online, case let .retryAt(at) = entry.state {
+      if online, case let .retryAt(at) = entry.state, at > now {
         next = earliest(next, at)
       }
     }
