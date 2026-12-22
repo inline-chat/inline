@@ -327,6 +327,61 @@ pub(crate) struct SyncStore<H> {
     /// What catching up brings is not announced: the account is taking in its
     /// first state. What arrives live meanwhile is new, and is.
     quiet: AtomicBool,
+    heard: Heard,
+}
+
+/// What arrived live while the account was quiet, with the message it brought.
+/// A fetched page or a repair may be what stores it in the end.
+#[derive(Debug, Default)]
+struct Heard(std::sync::Mutex<BTreeMap<(BucketKey, i64), Option<(i64, i64)>>>);
+
+impl Heard {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<(BucketKey, i64), Option<(i64, i64)>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn insert(&self, update: &proto::Update) {
+        let mut heard = self.lock();
+        if heard.len() < CLAIM_LIMIT
+            && let Some(key) = core::sequence_of(update)
+        {
+            let message = match &update.update {
+                Some(proto::update::Update::NewMessage(new)) => new.message.as_ref(),
+                _ => None,
+            };
+            heard.insert(key, message.map(|message| (message.chat_id, message.id)));
+        }
+    }
+
+    fn contains(&self, update: &proto::Update) -> bool {
+        core::sequence_of(update).is_some_and(|key| self.lock().contains_key(&key))
+    }
+
+    /// The messages that a repair of `bucket` through `seq` brought instead.
+    fn messages(&self, bucket: BucketKey, seq: i64) -> Vec<(i64, i64)> {
+        self.lock()
+            .range((bucket, i64::MIN)..=(bucket, seq))
+            .filter_map(|(_, message)| *message)
+            .collect()
+    }
+}
+
+/// Who learns of what an update did.
+enum Audience {
+    Everybody,
+    Nobody,
+    /// Whoever made the change.
+    Caller(Events),
+}
+
+impl Audience {
+    /// Whether two updates in a row can be applied as one.
+    fn joins(&self, next: &Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Everybody, Self::Everybody) | (Self::Nobody, Self::Nobody)
+        )
+    }
 }
 
 impl<H: SyncHost> SyncStore<H> {
@@ -342,6 +397,7 @@ impl<H: SyncHost> SyncStore<H> {
             claims,
             writes: SyncWrites::default(),
             quiet: AtomicBool::new(quiet),
+            heard: Heard::default(),
         }
     }
 
@@ -350,7 +406,19 @@ impl<H: SyncHost> SyncStore<H> {
     }
 
     pub(crate) fn announce_from_now_on(&self) {
-        self.quiet.store(false, Ordering::Release);
+        if self.quiet.swap(false, Ordering::AcqRel) {
+            self.heard.lock().clear();
+        }
+    }
+
+    /// The server pushed these just now, so they are news even on a quiet
+    /// start.
+    pub(crate) fn heard(&self, updates: &[proto::Update]) {
+        if self.quiet.load(Ordering::Acquire) {
+            for update in updates {
+                self.heard.insert(update);
+            }
+        }
     }
 
     /// Replays write-ahead batches a crash left behind, then loads the
@@ -490,7 +558,8 @@ impl<H: SyncHost> SyncStore<H> {
                 let _write = self.writes.lock().await;
                 let _lease = self.host.local_write_lease().await?;
                 let current = self.store.sync_state().await.map_err(store_error)?;
-                if date > current.last_sync_date {
+                // Lower, too: the server's clock can go back, and sync says when.
+                if date != current.last_sync_date {
                     self.store
                         .save_sync_state(SyncState {
                             last_sync_date: date,
@@ -531,10 +600,18 @@ impl<H: SyncHost> SyncStore<H> {
         if validate_journal_updates(&updates).is_err() {
             return Ok(StoreResult::Failed { permanent: true });
         }
+        let is_quiet = origin == Origin::Fetched && self.quiet.load(Ordering::Acquire);
         let updates: Vec<_> = updates
             .into_iter()
-            .map(|update| (self.claims.get(&update), update))
-            .filter(|(claim, _)| !matches!(claim, Some(Claim::Applied)))
+            .filter_map(|update| {
+                let audience = match self.claims.get(&update) {
+                    Some(Claim::Applied) => return None,
+                    Some(Claim::Announced(events)) => Audience::Caller(events),
+                    None if is_quiet && !self.heard.contains(&update) => Audience::Nobody,
+                    None => Audience::Everybody,
+                };
+                Some((audience, update))
+            })
             .collect();
         let journal: Vec<_> = updates.iter().map(|(_, update)| update.clone()).collect();
         let payload = encode_pending_payload(&redact_form_text(&journal), sidecars.as_ref())?;
@@ -551,18 +628,14 @@ impl<H: SyncHost> SyncStore<H> {
         // future is dropped before the commit, the step rolls back.
         let open_step = AbandonOnDrop(Some(self.store.clone()));
         let applied = crate::store::IN_SYNC_BATCH
-            .scope((), self.reduce(updates, sidecars))
+            .scope((), self.reduce(updates, sidecars, is_quiet))
             .await;
         match applied {
             Ok((events, claimed)) => {
-                let events = match origin {
-                    Origin::Live => events,
-                    Origin::Fetched => self.unless_quiet(events),
-                };
                 let committed = self.commit(key, sync_state(through), events).await;
                 open_step.disarm();
                 committed?;
-                self.claims.passed(bucket, through.seq);
+                self.passed(bucket, through.seq);
                 let left = claimed
                     .into_iter()
                     .flat_map(|(sink, events)| sink.give(events))
@@ -592,30 +665,40 @@ impl<H: SyncHost> SyncStore<H> {
     /// claimed by whoever made the change.
     async fn reduce(
         &self,
-        updates: Vec<(Option<Claim>, proto::Update)>,
+        updates: Vec<(Audience, proto::Update)>,
         sidecars: Option<proto::UpdateSidecars>,
+        is_quiet: bool,
     ) -> BackendResult<(Vec<ClientEvent>, Vec<(Events, Vec<ClientEvent>)>)> {
         let mut events = Vec::new();
         let mut claimed = Vec::new();
         if sidecars.is_some() {
-            events.extend(self.host.apply_sync_batch(Vec::new(), sidecars).await?);
-        }
-        let mut free = Vec::new();
-        for (claim, update) in updates {
-            let Some(Claim::Announced(sink)) = claim else {
-                free.push(update);
-                continue;
-            };
-            if !free.is_empty() {
-                let batch = std::mem::take(&mut free);
-                events.extend(self.host.apply_sync_batch(batch, None).await?);
+            let caused = self.host.apply_sync_batch(Vec::new(), sidecars).await?;
+            if !is_quiet {
+                events.extend(caused);
             }
-            claimed.push((sink, self.host.apply_sync_batch(vec![update], None).await?));
         }
-        if !free.is_empty() {
-            events.extend(self.host.apply_sync_batch(free, None).await?);
+        let mut updates = updates.into_iter().peekable();
+        while let Some((audience, update)) = updates.next() {
+            let mut batch = vec![update];
+            while let Some((_, next)) = updates.next_if(|(next, _)| audience.joins(next)) {
+                batch.push(next);
+            }
+            let caused = self.host.apply_sync_batch(batch, None).await?;
+            match audience {
+                Audience::Everybody => events.extend(caused),
+                Audience::Nobody => {}
+                Audience::Caller(sink) => claimed.push((sink, caused)),
+            }
         }
         Ok((events, claimed))
+    }
+
+    /// A cursor went past `seq`: nothing before it comes again.
+    fn passed(&self, bucket: BucketKey, seq: i64) {
+        self.claims.passed(bucket, seq);
+        self.heard
+            .lock()
+            .retain(|(key, at), _| *key != bucket || *at > seq);
     }
 
     async fn repair(
@@ -642,9 +725,16 @@ impl<H: SyncHost> SyncStore<H> {
             log::warn!("bucket repair checkpoint did not cover its target");
             return Ok(StoreResult::Failed { permanent: false });
         }
-        let events = self.unless_quiet(repair.events);
+        let mut events = repair.events;
+        if self.quiet.load(Ordering::Acquire) {
+            let news = self.heard.messages(bucket, state.seq);
+            events.retain(|event| {
+                matches!(event, ClientEvent::MessageStored { message }
+                    if news.contains(&(message.chat_id.get(), message.message_id.get())))
+            });
+        }
         self.commit(key, state, events).await?;
-        self.claims.passed(bucket, state.seq);
+        self.passed(bucket, state.seq);
         drop((repair.held, barrier));
         Ok(StoreResult::Committed {
             cursor: cursor(state),

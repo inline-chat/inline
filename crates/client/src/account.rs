@@ -406,7 +406,7 @@ async fn run<H: AccountHost>(
     status_tx: watch::Sender<AccountStatus>,
 ) {
     // Nothing happens before the store says where the account left off.
-    let mut early = VecDeque::new();
+    let mut early: VecDeque<(tokio::time::Instant, Command)> = VecDeque::new();
     let restored = loop {
         let error = match sync.restore().await {
             Ok(restored) => break restored,
@@ -417,11 +417,23 @@ async fn run<H: AccountHost>(
         let retry = tokio::time::sleep(Duration::from_secs(5));
         tokio::pin!(retry);
         loop {
+            // Nobody waits for the store longer than for a connection.
+            let given_up = early
+                .iter()
+                .position(|(_, command)| matches!(command, Command::Call { .. }))
+                .map(|index| (index, early[index].0 + OFFLINE_PATIENCE));
             tokio::select! {
                 command = commands.recv() => match command {
                     None | Some(Command::Stop) => return over(&status_tx, false),
-                    Some(command) => early.push_back(command),
+                    Some(command) => early.push_back((tokio::time::Instant::now(), command)),
                 },
+                () = sleep_until(given_up.map(|(_, at)| at)) => {
+                    if let Some((_, Command::Call { reply, .. })) =
+                        given_up.and_then(|(index, _)| early.remove(index))
+                    {
+                        let _ = reply.send(Err(RealtimeError::ConnectionClosed));
+                    }
+                }
                 () = &mut retry => break,
             }
         }
@@ -474,7 +486,7 @@ async fn run<H: AccountHost>(
         driver.core.reach(Instant::ZERO, bucket, through, None);
     }
     driver.input(Input::SignedIn(true));
-    for command in early {
+    for (_, command) in early {
         driver.command(command);
     }
 
@@ -834,7 +846,10 @@ impl<H: AccountHost> Driver<H> {
             Some(LinkEvent::Heard) => self.input(Input::Heard(attempt)),
             Some(LinkEvent::Progress) => self.input(Input::Progress(attempt)),
             Some(LinkEvent::Pong) => self.input(Input::Pong(attempt)),
-            Some(LinkEvent::Updates(updates)) => self.input(Input::Updates(updates)),
+            Some(LinkEvent::Updates(updates)) => {
+                self.sync.heard(&updates);
+                self.input(Input::Updates(updates));
+            }
             Some(LinkEvent::Bot(event)) => {
                 // Behind the updates that came before it.
                 let _ = self.jobs.send(Job::Bot(event));

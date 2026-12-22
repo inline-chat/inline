@@ -12,8 +12,8 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::{
-    ClientEventDelivery, InMemoryStore, InlineId, PendingSyncBatch, SyncBucketKey, SyncBucketState,
-    SyncState,
+    ClientEventDelivery, InMemoryStore, InlineId, MessageContent, MessageMetadata, MessageRecord,
+    PendingSyncBatch, SyncBucketKey, SyncBucketState, SyncState,
     sync::{SyncBucketRepair, SyncWrites, encode_pending_payload, sync_bucket_key},
 };
 use inline_core::sync::ChatPeer;
@@ -49,6 +49,7 @@ struct World {
 
     applied: Vec<(BucketKey, i64)>,
     repairs: Vec<(SyncBucketKey, i64)>,
+    repair_events: Vec<ClientEvent>,
     apply_error: Option<ClientErrorCategory>,
     unknown_people: HashSet<i64>,
     fetched_people: Vec<i64>,
@@ -249,13 +250,17 @@ impl SyncHost for Host {
             if let Some(gate) = &host.gate {
                 gate.notified().await;
             }
-            host.world().repairs.push((key, target_seq));
+            let events = {
+                let mut world = host.world();
+                world.repairs.push((key, target_seq));
+                world.repair_events.clone()
+            };
             let held = match writes {
                 Some(writes) => Some(writes.lock_owned().await),
                 None => None,
             };
             Ok(SyncBucketRepair {
-                events: Vec::new(),
+                events,
                 checkpoint: None,
                 held,
             })
@@ -807,6 +812,103 @@ async fn what_arrives_live_during_a_quiet_start_is_news() {
     lab.host.world().state_fails = false;
     lab.account.wait_for(|status| status.settled).await.unwrap();
     assert_eq!(lab.host.world().committed, announced(&[1]), "once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn news_behind_a_chats_history_is_told_without_the_history() {
+    let host = Host::default();
+    for _ in 0..3 {
+        host.write(CHAT);
+    }
+    host.world().state_fails = true;
+    let start = Start {
+        quiet: true,
+        ..Default::default()
+    };
+    let lab = Lab::with(host, start, 0).await;
+    lab.account.wait_for(|status| status.online).await.unwrap();
+    // It cannot be stored before the history it follows, so a page brings it.
+    let update = lab.host.write(CHAT);
+    lab.host.push(vec![update]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!lab.account.status().borrow().settled);
+    assert_eq!(lab.cursor(CHAT).await, 4);
+    assert_eq!(lab.host.world().committed, announced(&[4]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn news_in_a_chat_that_is_rebuilt_is_told_without_the_rest() {
+    let stored = |id| ClientEvent::MessageStored {
+        message: MessageRecord {
+            chat_id: InlineId::new(10),
+            message_id: InlineId::new(id),
+            sender_id: InlineId::new(1),
+            timestamp: id,
+            is_outgoing: false,
+            content: MessageContent::Text { text: "hi".into() },
+            reply_to_message_id: None,
+            metadata: MessageMetadata::default(),
+            transaction: None,
+        },
+    };
+    let host = Host::default();
+    for _ in 0..3 {
+        host.write(CHAT);
+    }
+    {
+        let mut world = host.world();
+        world.state_fails = true;
+        world.server.replay_limit = 2;
+        world.repair_events = vec![stored(3), stored(4)];
+    }
+    let start = Start {
+        quiet: true,
+        ..Default::default()
+    };
+    let lab = Lab::with(host, start, 0).await;
+    lab.account.wait_for(|status| status.online).await.unwrap();
+    let update = lab.host.write(CHAT);
+    lab.host.push(vec![update]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!lab.account.status().borrow().settled);
+    assert_eq!(lab.host.world().repairs.len(), 1);
+    assert_eq!(lab.host.world().committed, [stored(4)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_whose_date_went_back_is_followed() {
+    // The server says EPOCH + 100.
+    let lab = Lab::with(Host::default(), Start::default(), EPOCH + 5_000).await;
+    lab.account.wait_for(|status| status.settled).await.unwrap();
+    lab.rest().await;
+    let saved = lab.store.sync_state().await.unwrap().last_sync_date;
+    assert_eq!(saved, EPOCH + 100 - 15, "the next start asks from here");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_does_not_wait_forever_for_a_store_that_fails() {
+    let host = Host::default();
+    let update = host.write(CHAT);
+    host.world().apply_error = Some(ClientErrorCategory::Internal);
+    let store = Arc::new(InMemoryStore::default());
+    store
+        .save_pending_sync_batch(PendingSyncBatch {
+            key: sync_bucket_key(CHAT),
+            committed_state: SyncBucketState { seq: 1, date: 1 },
+            payload: encode_pending_payload(&[update], None).unwrap(),
+        })
+        .await
+        .unwrap();
+    let lab = Lab::over(store, host, Start::default());
+    let asked = tokio::time::Instant::now();
+    let error = lab.call(read()).await.unwrap_err();
+    assert!(matches!(error, RealtimeError::ConnectionClosed));
+    assert_eq!(asked.elapsed().as_secs(), OFFLINE_PATIENCE.as_secs());
+    assert!(lab.account.status().borrow().failure.is_some());
+    // It works once the store does.
+    lab.host.world().apply_error = None;
+    assert!(lab.call(read()).await.is_ok());
+    assert_eq!(lab.cursor(CHAT).await, 1);
 }
 
 #[tokio::test(start_paused = true)]
