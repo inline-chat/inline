@@ -162,6 +162,10 @@ const maxUpdateDate = (updates: Update[]) =>
     0,
   )
 
+/** "Something is new in this chat, space or account": which bucket to read, and how far. */
+const isHint = ({ update }: Update) =>
+  update.oneofKind === "chatHasNewUpdates" || update.oneofKind === "spaceHasNewUpdates" || update.oneofKind === "userHasNewUpdates"
+
 const hintedChatKey = (
   update: Extract<
     Update["update"],
@@ -214,8 +218,12 @@ export class SyncEngine {
     confirmations: number
     /** The server's date for its last scan: a confirmation asks from here, since the scan includes its own start. */
     scannedAt: number
+    /** The hints naming what it found are here, so nothing is left to wait for but the buckets themselves. */
+    hinted: boolean
     timer?: ReturnType<typeof setTimeout>
   } | null = null
+  /** Hints heard in all: a discovery compares it to see whether its own came. The server sends them ahead of its answer. */
+  private hintsHeard = 0
   /** Discovery answered on this connection. Until then the global date waits, as during a round. */
   private discoveryAnswered = false
   /** The newest date applied while the global date waited. */
@@ -261,8 +269,9 @@ export class SyncEngine {
   private settleCatchUp() {
     if (!this.isCatchingUp || this.discoveryTask || this.discoveryRetry) return
     for (const work of this.workById.values()) if (!work.stalled && isUnfinished(work)) return
-    // Discovery found updates, and the hints naming their buckets may still be on the way.
-    if (this.discoveryRound && this.canConfirm(this.discoveryRound)) return
+    // Discovery found updates, and the hints naming their buckets are still on the way. Once they came and their
+    // buckets are done, so is catching up: the confirmation that follows is a check, not something to wait for.
+    if (this.discoveryRound && !this.discoveryRound.hinted && this.canConfirm(this.discoveryRound)) return
     this.setCatchingUp(false)
   }
 
@@ -409,6 +418,10 @@ export class SyncEngine {
     const direct: Update[] = []
     const ambiguousBuckets = new Map<string, SyncBucketKey>()
 
+    if (updates.some(isHint)) {
+      this.hintsHeard += 1
+      if (this.discoveryRound) this.discoveryRound.hinted = true
+    }
     for (const update of updates) {
       if (update.update.oneofKind === "userHasNewUpdates") {
         const targetSeq = update.update.userHasNewUpdates.updateSeq
@@ -1271,6 +1284,7 @@ export class SyncEngine {
       try {
         state ??= await this.preparedGlobalState()
         const round = this.discoveryRound?.generation === generation ? this.discoveryRound : undefined
+        const heard = this.hintsHeard
         const result = await this.client.callRpc(
           Method.GET_UPDATES_STATE,
           {
@@ -1295,6 +1309,7 @@ export class SyncEngine {
             generation,
             confirmations: round ? round.confirmations + 1 : 0,
             scannedAt,
+            hinted: this.hintsHeard > heard,
           }
           this.discoveryAnswered = true
           this.confirmDiscoveryWhenIdle()

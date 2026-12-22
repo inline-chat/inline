@@ -553,6 +553,42 @@ describe("SyncEngine", () => {
       await engine.stop()
     })
 
+    it("ends as soon as what was found is here, when the hints come ahead of the answer as the server sends them", async () => {
+      const client = new FakeSyncClient()
+      const { engine } = createEngine(undefined, undefined, client)
+      const answer = client.callRpc.bind(client)
+      client.callRpc = (async (method: Method, input: RpcCall["input"]) => {
+        if (method === Method.GET_UPDATES_STATE) void engine.processPush([hint(1)])
+        // A fetch takes a moment.
+        else await new Promise((resolve) => setTimeout(resolve, 100))
+        return answer(method, input)
+      }) as typeof client.callRpc
+      client.discoveries = [true]
+      client.chatUpdates = () => ({
+        oneofKind: "getUpdates",
+        getUpdates: {
+          updates: [messageUpdate(1, 101)],
+          seq: 1n,
+          date: 1_001n,
+          final: true,
+          resultType: GetUpdatesResult_ResultType.SLICE,
+          skippedSequences: [],
+        },
+      })
+      await engine.connectionOpened()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(engine.catchingUp).toBe(true)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(chatFetches(client)).toBe(1)
+      expect(engine.catchingUp).toBe(false)
+      // The check that nothing was missed still runs, without a word.
+      expect(asked(client)).toBe(1)
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(asked(client)).toBe(2)
+      expect(engine.catchingUp).toBe(false)
+      await engine.stop()
+    })
+
     it("ends when a server keeps finding updates and never sends a hint", async () => {
       const { engine, client } = createEngine()
       client.discoveries = Array.from({ length: 50 }, () => true)
