@@ -1520,6 +1520,14 @@ const styles = stylex.create({
     textAlign: "start",
     cursor: "pointer",
   },
-  memberName: { flexGrow: 1, minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  memberName: {
+    flexGrow: 1,
+    minInlineSize: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    // Next to its avatar in either script, as in the sidebar.
+    textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
+  },
   profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
 })
