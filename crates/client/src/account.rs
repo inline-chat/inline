@@ -365,9 +365,8 @@ fn replay_of(method: proto::Method, input: &proto::rpc_call::Input) -> Replay {
 struct Asked {
     method: proto::Method,
     reply: oneshot::Sender<CallResult>,
-    since: tokio::time::Instant,
-    /// Whether a link was given its bytes.
-    sent: bool,
+    /// Since when it waits to be sent, for the first time or again.
+    waiting: Option<tokio::time::Instant>,
 }
 
 struct Driver<H> {
@@ -553,8 +552,7 @@ impl<H: AccountHost> Driver<H> {
                     Asked {
                         method,
                         reply,
-                        since: tokio::time::Instant::now(),
-                        sent: false,
+                        waiting: Some(tokio::time::Instant::now()),
                     },
                 );
             }
@@ -582,7 +580,7 @@ impl<H: AccountHost> Driver<H> {
         let tired: Vec<CallId> = self
             .calls
             .iter()
-            .filter(|(_, asked)| !asked.sent && asked.since + patience <= now)
+            .filter(|(_, asked)| asked.waiting.is_some_and(|since| since + patience <= now))
             .map(|(call, _)| *call)
             .collect();
         for call in tired {
@@ -631,8 +629,7 @@ impl<H: AccountHost> Driver<H> {
             .then(|| {
                 self.calls
                     .values()
-                    .filter(|asked| !asked.sent)
-                    .map(|asked| asked.since + patience)
+                    .filter_map(|asked| Some(asked.waiting? + patience))
                     .min()
             })
             .flatten();
@@ -669,7 +666,7 @@ impl<H: AccountHost> Driver<H> {
             }
             Output::Send(call, request) => {
                 if let Some(asked) = self.calls.get_mut(&call) {
-                    asked.sent = true;
+                    asked.waiting = None;
                 }
                 let taken = self
                     .link
@@ -734,7 +731,9 @@ impl<H: AccountHost> Driver<H> {
         let _ = asked.reply.send(match outcome {
             Outcome::Answered(answer) => rpc_result_from_answer(asked.method, answer),
             Outcome::Unknown => Err(RealtimeError::CommitOutcomeUnknown),
-            Outcome::Expired { sent: true } if changes => Err(RealtimeError::CommitOutcomeUnknown),
+            Outcome::Expired { sent: true } | Outcome::Cancelled { sent: true } if changes => {
+                Err(RealtimeError::CommitOutcomeUnknown)
+            }
             Outcome::Expired { .. } => Err(RealtimeError::Timeout {
                 operation: "rpc",
                 timeout: CALL_TIMEOUT,
@@ -867,12 +866,23 @@ impl<H: AccountHost> Driver<H> {
             LinkEvent::Answered(call, answer) => {
                 self.input(Input::Answered(CallId(call), *answer));
             }
-            LinkEvent::Refused(call) => self.input(Input::Refused(CallId(call))),
-            LinkEvent::Released { call, transmitted } => self.input(Input::Released {
-                call: CallId(call),
-                transmitted,
-            }),
+            LinkEvent::Refused(call) => {
+                self.waits_again(CallId(call));
+                self.input(Input::Refused(CallId(call)));
+            }
+            LinkEvent::Released { call, transmitted } => self.released(CallId(call), transmitted),
             _ => {}
+        }
+    }
+
+    fn released(&mut self, call: CallId, transmitted: bool) {
+        self.waits_again(call);
+        self.input(Input::Released { call, transmitted });
+    }
+
+    fn waits_again(&mut self, call: CallId) {
+        if let Some(asked) = self.calls.get_mut(&call) {
+            asked.waiting = Some(tokio::time::Instant::now());
         }
     }
 
@@ -883,10 +893,7 @@ impl<H: AccountHost> Driver<H> {
             self.call_event(event);
         }
         for call in std::mem::take(&mut self.not_taken) {
-            self.input(Input::Released {
-                call,
-                transmitted: false,
-            });
+            self.released(call, false);
         }
     }
 
@@ -904,7 +911,7 @@ impl<H: AccountHost> Driver<H> {
         for (_, asked) in self.calls.drain() {
             let _ = asked.reply.send(Err(if revoked {
                 RealtimeError::AuthenticationInvalidated
-            } else if asked.sent && !rpc_method_is_read_only(asked.method) {
+            } else if asked.waiting.is_none() && !rpc_method_is_read_only(asked.method) {
                 RealtimeError::CommitOutcomeUnknown
             } else {
                 RealtimeError::ConnectionClosed

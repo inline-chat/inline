@@ -427,6 +427,24 @@ async fn a_lost_link_repeats_only_what_is_safe_to_repeat() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lost_call_waits_no_longer_for_a_connection_than_a_new_one() {
+    let lab = Lab::new().await;
+    lab.host.world().manner = Manner::Silent;
+    let calls = async { tokio::join!(lab.call(read()), lab.call(send())) };
+    let cut = async {
+        lab.rest().await;
+        lab.host.world().down = Some(ClientErrorCategory::Network);
+        lab.host.cut(LinkEnd::Error);
+        tokio::time::Instant::now()
+    };
+    let ((read, send), lost) = tokio::join!(calls, cut);
+    assert_eq!(lost.elapsed().as_secs(), OFFLINE_PATIENCE.as_secs());
+    assert!(matches!(read, Err(RealtimeError::ConnectionClosed)));
+    // The server may have run this one.
+    assert!(matches!(send, Err(RealtimeError::CommitOutcomeUnknown)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_caller_that_gives_up_takes_its_call_along() {
     let lab = Lab::new().await;
     lab.host.world().manner = Manner::Silent;

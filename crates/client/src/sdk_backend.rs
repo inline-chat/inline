@@ -9078,6 +9078,7 @@ mod tests {
                     )
                     .await;
                 }
+                linger(ws);
             });
             let store = InMemoryStore::new();
             store.save_session(connect_session()).await.unwrap();
@@ -9331,6 +9332,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -9457,6 +9459,7 @@ mod tests {
                 },
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -9526,6 +9529,7 @@ mod tests {
                 )
                 .await;
             }
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -9835,6 +9839,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -10065,6 +10070,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -10262,6 +10268,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -10456,6 +10463,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -10692,6 +10700,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -11134,6 +11143,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
 
         let store = InMemoryStore::new();
@@ -11766,6 +11776,7 @@ mod tests {
                 ),
             )
             .await;
+            linger(ws);
         });
         let store = InMemoryStore::new();
         store.save_session(connect_session()).await.unwrap();
@@ -12403,6 +12414,12 @@ mod tests {
             proto::input_peer::Type::Chat(chat) => Some(chat.chat_id),
             proto::input_peer::Type::Self_(_) | proto::input_peer::Type::User(_) => None,
         }
+    }
+
+    /// Keeps the connection until the client leaves. Hanging up with its bytes
+    /// unread would take the last answers along.
+    pub(super) fn linger(mut ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
+        tokio::spawn(async move { while let Some(Ok(_)) = ws.next().await {} });
     }
 
     pub(super) async fn read_any_client_message(
