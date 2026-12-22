@@ -60,7 +60,11 @@ export class InlineInboundInbox<T> {
 
   private constructor(private readonly file: string, private readonly identity: string) {}
 
-  static async open<T>(stateDir: string, identity: { baseUrl: string; accountId: string; botUserId: bigint }): Promise<InlineInboundInbox<T>> {
+  static async open<T>(
+    stateDir: string,
+    identity: { baseUrl: string; accountId: string; botUserId: bigint },
+    onDamaged?: (movedTo: string) => void,
+  ): Promise<InlineInboundInbox<T>> {
     const endpoint = new URL(identity.baseUrl).href.replace(/\/+$/, "")
     const key = JSON.stringify([endpoint, identity.accountId, String(identity.botUserId)])
     const file = path.join(stateDir, "channels", "inline", "inbox", `${createHash("sha256").update(key).digest("hex")}.json`)
@@ -70,13 +74,20 @@ export class InlineInboundInbox<T> {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return inbox
       throw error
     }
-    let stored: { version: number; identity: string; records: StoredRecord[] }
-    try { stored = JSON.parse(source) as typeof stored } catch { throw new Error("Invalid Inline inbound inbox") }
+    let stored: { version: number; identity: string; records: StoredRecord[] } | undefined
+    try { stored = JSON.parse(source) as typeof stored } catch { stored = undefined }
     if (!stored || stored.version !== 1 || stored.identity !== key || !Array.isArray(stored.records) || stored.records.some((record) =>
       typeof record.id !== "string" || !["pending", "dispatching", "completed"].includes(record.state) ||
       !Number.isSafeInteger(record.updatedAt) ||
       (record.acceptedAt !== undefined && !Number.isSafeInteger(record.acceptedAt)) ||
-      (record.state !== "completed" && record.payload === undefined))) throw new Error("Invalid Inline inbound inbox")
+      (record.state !== "completed" && record.payload === undefined))) {
+      // A damaged file would fail every start. Losing what it held is better
+      // than an account that stays offline, and the file is kept to look at.
+      const movedTo = `${file}.corrupt-${Date.now()}`
+      await rename(file, movedTo)
+      onDamaged?.(movedTo)
+      return inbox
+    }
     inbox.records = new Map(stored.records.map((record) => [record.id, record]))
     inbox.clock = Math.max(0, ...stored.records.map((record) => record.updatedAt))
     return inbox
@@ -88,6 +99,13 @@ export class InlineInboundInbox<T> {
   }
 
   state(id: string): StoredRecord["state"] | undefined { return this.records.get(id)?.state }
+
+  /** The id already used for this message, including ids older versions extended with a content hash. */
+  existingId(id: string): string | undefined {
+    if (this.records.has(id)) return id
+    for (const key of this.records.keys()) if (key.startsWith(`${id}:`)) return key
+    return undefined
+  }
 
   entry(id: string): InlineInboxEntry<T> | undefined {
     const record = this.records.get(id)

@@ -22,6 +22,7 @@ import {
   buildDmGroupAccountAllowlistAdapter,
   createFlatAllowlistOverrideResolver,
 } from "openclaw/plugin-sdk/allowlist-config-edit"
+import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime"
 import { buildTokenChannelStatusSummary } from "openclaw/plugin-sdk/status-helpers"
 import {
   InlineSdkClient,
@@ -55,13 +56,14 @@ import {
   buildInlineModelsProviderChannelData,
 } from "./command-ui.js"
 import { inlineDoctor } from "./doctor.js"
-import { getInlineActiveThreadRoute } from "./active-thread-route.js"
+import { getInlineActiveThreadRoute, noteInlineQuestionAsked } from "./active-thread-route.js"
 import { lookupInlineReplyThreadRouteByThreadId } from "./thread-routes.js"
 import {
   buildInlineInboundFormattingHints,
   isInlineHostNoReplyFallback,
   sanitizeInlineOutgoingText,
 } from "./message-formatting.js"
+import { registerInlineQuestionDelivery } from "./question-actions.js"
 import { isInlineQuietHandBack } from "./quiet-hand-backs.js"
 import { resolveInlineInteractiveTextFallback } from "./interactive-fallback.js"
 import {
@@ -747,7 +749,7 @@ function resolveInlinePresentationChannelData(
   if (Object.hasOwn(inlineData ?? {}, "buttons") || Object.hasOwn(telegramData ?? {}, "buttons")) {
     return {}
   }
-  const buttons = buildInlinePresentationButtons(presentation)
+  const buttons = buildInlinePresentationButtons(presentation, channelData)
   if (buttons.length === 0) {
     return {}
   }
@@ -1069,6 +1071,7 @@ async function sendMediaInline(params: {
   mediaLocalRoots?: readonly string[]
   mediaReadFile?: (filePath: string) => Promise<Buffer>
   silent?: boolean | undefined
+  audioAsVoice?: boolean | undefined
 } & InlinePlatformSendContext): Promise<InlinePlatformSendResult> {
   let platformSendStarted = false
   let client: InlineSdkClient | null = null
@@ -1118,6 +1121,7 @@ async function sendMediaInline(params: {
       ...(params.mediaLocalRoots ? { mediaLocalRoots: params.mediaLocalRoots } : {}),
       ...(params.mediaReadFile ? { mediaReadFile: params.mediaReadFile } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.audioAsVoice ? { asVoice: true } : {}),
     })
     const randomId = deriveInlineDeliveryRandomId(params)
     params.signal?.throwIfAborted()
@@ -1387,6 +1391,15 @@ const inlineOutbound: NonNullable<ChannelPlugin<ResolvedInlineAccount>["outbound
       .filter(Boolean)
 
     if (mediaUrls.length === 0) {
+      const questionId = questionGatewayRuntime.readAskUserQuestionId(payload)
+      const questionAccount = questionId ? resolveInlineAccount({ cfg, accountId: accountId ?? null }) : undefined
+      const questionChatId = questionId
+        ? inlineChatIdFromTarget(resolveInlineSessionTarget({ id: String(threadId ?? to) }) ?? "")
+        : undefined
+      // Before the send, so a quick answer does not queue behind the run it answers.
+      const onSettled = questionAccount && questionChatId
+        ? noteInlineQuestionAsked({ accountId: questionAccount.accountId, chatId: BigInt(questionChatId) })
+        : undefined
       const result = await sendMessageInline({
         cfg,
         to,
@@ -1409,6 +1422,19 @@ const inlineOutbound: NonNullable<ChannelPlugin<ResolvedInlineAccount>["outbound
         messageId: result.messageId,
         chatId: result.chatId,
       }
+      if (questionId && questionAccount && /^\d+$/.test(result.chatId) && result.messageId) {
+        registerInlineQuestionDelivery({
+          questionId,
+          accountId: questionAccount.accountId,
+          chatId: BigInt(result.chatId),
+          messageId: BigInt(result.messageId),
+          text: sanitizeInlineOutgoingText(text),
+          parseMarkdown: questionAccount.config.parseMarkdown ?? true,
+          hasButtons: Boolean(actions?.rows.length),
+          ...(onSettled ? { onSettled } : {}),
+          withClient: (fn) => withInlineClient({ cfg, accountId: accountId ?? null, fn }),
+        })
+      }
       if (result.outcome !== "not_sent") await onDeliveryResult?.(delivery)
       return delivery
     }
@@ -1428,6 +1454,7 @@ const inlineOutbound: NonNullable<ChannelPlugin<ResolvedInlineAccount>["outbound
         to,
         text: isFirst ? text : "",
         mediaUrl,
+        audioAsVoice: payload.audioAsVoice,
         actions: isFirst ? actions : undefined,
         accountId: accountId ?? null,
         replyToId: isFirst ? effectiveReplyToId : null,
@@ -1585,6 +1612,7 @@ const inlineOutbound: NonNullable<ChannelPlugin<ResolvedInlineAccount>["outbound
       to,
       text,
       mediaUrl,
+      audioAsVoice: context.audioAsVoice,
       accountId: accountId ?? null,
       replyToId: replyToId ?? null,
       threadId: threadId ?? null,
@@ -1699,6 +1727,7 @@ export const inlineChannelPlugin: ChannelPlugin<ResolvedInlineAccount> = {
     threads: true,
     nativeCommands: true,
     blockStreaming: true,
+    tts: { voice: { synthesisTarget: "voice-note" } },
   },
   streaming: {
     blockStreamingCoalesceDefaults: { minChars: 1500, idleMs: 1000 },
@@ -1881,6 +1910,9 @@ export const inlineChannelPlugin: ChannelPlugin<ResolvedInlineAccount> = {
   },
 
   agentPrompt: {
+    // Tells newer hosts that ask_user may ask here; the oldest supported host
+    // offers it everywhere and has no type for this field.
+    ...({ questionInputMode: "buttons" } as object),
     inboundFormattingHints: () => buildInlineInboundFormattingHints(),
     reactionGuidance: ({ cfg, accountId }) =>
       supportsInlineReactionsForConfig(cfg, accountId ?? null)

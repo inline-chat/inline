@@ -166,7 +166,7 @@ export function rememberInlineBotDelivery(params: {
   })
 }
 
-function hasBotMessageId(cache: Map<string, string[]>, chatId: bigint, messageId: bigint): boolean {
+export function hasBotMessageId(cache: Map<string, string[]>, chatId: bigint, messageId: bigint): boolean {
   const key = String(chatId)
   return (cache.get(key) ?? []).includes(String(messageId))
 }

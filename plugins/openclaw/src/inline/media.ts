@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { InlineSdkClient, InlineSdkSendMessageMedia } from "@inline-chat/realtime-sdk"
@@ -7,10 +7,13 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
 import { resolveChannelMediaMaxBytes } from "../openclaw-compat.js"
 import { extensionForMimeCompat } from "../sdk-runtime-compat.js"
 import { getInlineRuntime } from "../runtime.js"
+import { measureVoice, readMp4Info } from "./media-info.js"
 
 const DEFAULT_MEDIA_MAX_MB = 300
-const SUPPORTED_INLINE_PHOTO_MIME = new Set(["image/jpeg", "image/png", "image/gif"])
+const SUPPORTED_INLINE_PHOTO_MIME = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])
+const SUPPORTED_INLINE_PHOTO_EXT = new Set(["jpg", "jpeg", "png", "gif", "webp"])
 const SUPPORTED_INLINE_VIDEO_MIME = new Set(["video/mp4"])
+const SUPPORTED_INLINE_VIDEO_EXT = new Set(["mp4"])
 const DEFAULT_VIDEO_WIDTH = 1280
 const DEFAULT_VIDEO_HEIGHT = 720
 const DEFAULT_VIDEO_DURATION = 1
@@ -62,31 +65,24 @@ function normalizeExt(rawFileName: string | undefined): string | undefined {
   return ext.replace(/^\./, "")
 }
 
-function isSupportedPhoto(params: { mime?: string; ext?: string }): boolean {
-  if (params.mime && SUPPORTED_INLINE_PHOTO_MIME.has(params.mime)) return true
-  return params.ext === "jpg" || params.ext === "jpeg" || params.ext === "png" || params.ext === "gif"
+/** The server checks both, so either one being wrong gets the upload rejected. */
+function isAccepted(params: { mime?: string; ext?: string }, mimes: Set<string>, extensions: Set<string>): boolean {
+  if (!params.mime && !params.ext) return false
+  return (!params.mime || mimes.has(params.mime)) && (!params.ext || extensions.has(params.ext))
 }
 
-function isSupportedVideo(params: { mime?: string; ext?: string }): boolean {
-  if (params.mime && SUPPORTED_INLINE_VIDEO_MIME.has(params.mime)) return true
-  return params.ext === "mp4"
-}
-
-function chooseUploadType(params: {
-  kind: "image" | "audio" | "video" | "document" | "sticker" | "unknown"
-  mime?: string
-  ext?: string
-}): InlineUploadType {
-  // Prefer explicit MIME/extension compatibility when available.
-  if (isSupportedPhoto(params)) return "photo"
-  if (isSupportedVideo(params)) return "video"
-
-  // Fall back to loader-detected media kind when MIME/extension is unavailable.
-  if (params.kind === "image") return "photo"
-  if (params.kind === "video") return "video"
-
-  // Fallback to document when Inline media validators would reject the file.
+function chooseUploadType(params: { mime?: string; ext?: string }): InlineUploadType {
+  if (isAccepted(params, SUPPORTED_INLINE_PHOTO_MIME, SUPPORTED_INLINE_PHOTO_EXT)) return "photo"
+  if (isAccepted(params, SUPPORTED_INLINE_VIDEO_MIME, SUPPORTED_INLINE_VIDEO_EXT)) return "video"
+  // Anything Inline can't show as a photo or video still arrives as a file.
   return "document"
+}
+
+/** Chat text for media that could not be sent. Host paths stay on the host. */
+export function inlineMediaFallbackText(mediaUrl: string): string {
+  if (/^https?:\/\//i.test(mediaUrl.trim())) return `Attachment: ${mediaUrl}`
+  const name = /^data:/i.test(mediaUrl.trim()) ? undefined : fileNameFromMediaUrl(mediaUrl)
+  return `I couldn't attach ${name ?? "the file"}`
 }
 
 function ensureUploadFileName(params: {
@@ -264,6 +260,8 @@ export async function uploadInlineMediaFromUrl(params: {
   mediaLocalRoots?: readonly string[]
   mediaReadFile?: InlineMediaReadFile
   signal?: AbortSignal
+  /** The host marked this audio as speech, to show as a voice message. */
+  asVoice?: boolean
 }): Promise<InlineSdkSendMessageMedia> {
   const maxBytes = resolveMediaMaxBytes({
     cfg: params.cfg,
@@ -299,9 +297,22 @@ export async function uploadInlineMediaFromUrl(params: {
           ...(loaded.fileName ? { filePath: loaded.fileName } : {}),
         })),
     )
+    if (params.asVoice && (loaded.kind === "audio" || detectedMime?.startsWith("audio/"))) {
+      const voice = await measureVoice(loaded.buffer)
+      params.signal?.throwIfAborted()
+      if (voice) {
+        const { voiceId } = await params.client.uploadFile({
+          type: "voice",
+          file: loaded.buffer,
+          ...voice,
+          ...(params.signal ? { signal: params.signal } : {}),
+        })
+        if (voiceId == null) throw new Error("inline media upload: missing voice id in upload response")
+        return { kind: "voice", voiceId }
+      }
+    }
     const normalizedExt = normalizeExt(loaded.fileName)
     uploadType = chooseUploadType({
-      kind: loaded.kind ?? "unknown",
       ...(detectedMime ? { mime: detectedMime } : {}),
       ...(normalizedExt ? { ext: normalizedExt } : {}),
     })
@@ -319,7 +330,7 @@ export async function uploadInlineMediaFromUrl(params: {
       ...(detectedMime ? { contentType: detectedMime } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
       ...(uploadType === "video"
-        ? {
+        ? readMp4Info(loaded.buffer) ?? {
             width: DEFAULT_VIDEO_WIDTH,
             height: DEFAULT_VIDEO_HEIGHT,
             duration: DEFAULT_VIDEO_DURATION,
@@ -347,6 +358,21 @@ export async function uploadInlineMediaFromUrl(params: {
       cause: error as Error,
     })
   }
+}
+
+const DOWNLOAD_KEEP_MS = 24 * 60 * 60_000
+
+/** Nothing else deletes these, and a gateway can run for months. */
+async function removeOldDownloads(dir: string): Promise<void> {
+  const names = await readdir(dir).catch(() => [])
+  await Promise.all(names.map(async (name) => {
+    const file = path.join(dir, name)
+    try {
+      if (Date.now() - (await stat(file)).mtimeMs > DOWNLOAD_KEEP_MS) await rm(file)
+    } catch {
+      // Already gone, or not ours to delete.
+    }
+  }))
 }
 
 export async function downloadInlineMediaFromUrl(params: {
@@ -395,7 +421,11 @@ export async function downloadInlineMediaFromUrl(params: {
     })
 
     const dir = path.join(os.tmpdir(), "openclaw-inline-downloads")
-    await mkdir(dir, { recursive: true })
+    // The temp folder can be shared with other users. chmod also covers a
+    // folder that an earlier version left readable.
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    await chmod(dir, 0o700)
+    await removeOldDownloads(dir)
     const filePath = path.join(dir, `${randomUUID()}-${fileName}`)
     await writeFile(filePath, loaded.buffer, { flag: "wx" })
 

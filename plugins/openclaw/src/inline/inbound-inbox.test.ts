@@ -27,6 +27,21 @@ describe("Inline durable inbound custody", () => {
     expect((await stat(path.join(dir, "channels/inline/inbox", files[0]!))).mode & 0o777).toBe(0o600)
   })
 
+  it.each(["not json", JSON.stringify({ version: 1, identity: "x", records: [{ id: 1 }] })])("sets a damaged file aside and starts empty: %s", async (contents) => {
+    const dir = await directory()
+    await (await InlineInboundInbox.open<typeof payload>(dir, identity)).accept("a", payload)
+    const inboxDir = path.join(dir, "channels/inline/inbox")
+    const [file] = await readdir(inboxDir)
+    await writeFile(path.join(inboxDir, file!), contents)
+    const moved: string[] = []
+    const reopened = await InlineInboundInbox.open<typeof payload>(dir, identity, (movedTo) => moved.push(movedTo))
+    expect(reopened.entries()).toEqual([])
+    expect(moved).toEqual([expect.stringContaining(`${file}.corrupt-`)])
+    expect(await readFile(moved[0]!, "utf8")).toBe(contents)
+    expect(await reopened.accept("a", payload)).toBe(true)
+    expect((await InlineInboundInbox.open<typeof payload>(dir, identity)).entries()).toHaveLength(1)
+  })
+
   it("atomically marks a whole debounced batch uncertain and never makes it pending after restart", async () => {
     const dir = await directory()
     const inbox = await InlineInboundInbox.open<typeof payload>(dir, identity)

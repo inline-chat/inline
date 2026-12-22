@@ -8,6 +8,8 @@ export type ActiveInlineThreadRoute = {
   threadId?: bigint | undefined
   deliveredWidgetChatId?: bigint
   adoption?: Promise<void>
+  /** Lets the asked person's typed answer reach this turn while it runs; returns the undo. */
+  onQuestionAsked?: (chatId: bigint) => () => void
   onThreadAdopted: (threadId: bigint) => Promise<void>
   runVisibleReply?: <T>(send: () => Promise<T>) => Promise<T>
 }
@@ -35,6 +37,15 @@ export function getInlineActiveThreadRoute(params: {
       route.sourceMessageSid === params.sourceMessageId),
   )
   return matches.length === 1 ? matches[0] : undefined
+}
+
+/** Tells the turns running in a chat that a question was asked there; returns the undo. */
+export function noteInlineQuestionAsked(params: { accountId: string; chatId: bigint }): () => void {
+  const undo = [...routes]
+    .filter((route) => route.accountId === params.accountId &&
+      (route.sourceChatId === params.chatId || route.threadId === params.chatId))
+    .map((route) => route.onQuestionAsked?.(params.chatId))
+  return () => { for (const release of undo) release?.() }
 }
 
 export async function adoptInlineActiveThread(params: {
