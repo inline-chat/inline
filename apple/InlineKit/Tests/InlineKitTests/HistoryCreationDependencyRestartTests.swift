@@ -94,6 +94,7 @@ struct HistoryCreationDependencyRestartTests {
 
   @Test("a persisted creation restores once and still precedes its history")
   func persistedCreationRestoresBeforeHistory() async throws {
+    try await saveReadableChat()
     let auth = Auth.mocked(authenticated: true)
     let account = try auth.handle.beginAccountMutation()
     let fixture = try RestartFixture(accountID: account.userID)
@@ -133,6 +134,7 @@ struct HistoryCreationDependencyRestartTests {
 
   @Test("creation success wins over a suspended read of its earlier pending state")
   func successfulCreationWinsPendingReadRace() async throws {
+    try await saveReadableChat()
     let auth = Auth.mocked(authenticated: true)
     let fixture = try RestartFixture(accountID: 1)
     defer { fixture.removeFiles() }
@@ -153,6 +155,14 @@ struct HistoryCreationDependencyRestartTests {
     #expect(await eventually { await server.count(of: .getChatHistory) == 1 })
     _ = await history.result
     await realtime.loggedOut()
+  }
+}
+
+/// History is read into the app's own database, whichever one the blockers are in.
+private func saveReadableChat() async throws {
+  try #require(!AppDatabase.shared.isPersistent)
+  try await AppDatabase.shared.dbWriter.write { db in
+    try Chat(id: 70, date: Date(), type: .thread, title: "Thread", spaceId: nil).save(db)
   }
 }
 
