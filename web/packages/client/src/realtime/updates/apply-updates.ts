@@ -1095,11 +1095,6 @@ const applyUpdate = (
 }
 
 /**
- * The updates a send's own answer carries. They run ahead of the chat's sync:
- * what others sent before them may not be here yet, so the history between is
- * marked missing first.
- */
-/**
  * Before these updates apply: when one deletes a chat's last message, read
  * the newest stored ones, so the one before it becomes the last. Memory has
  * few of them for a chat that is not open.
@@ -1115,6 +1110,11 @@ export const hydrateNewLastMessages = async (db: Db, updates: readonly Update[])
   }
 }
 
+/**
+ * The updates a send's own answer carries. They run ahead of the chat's sync:
+ * what others sent before them may not be here yet, so the history between is
+ * marked missing first.
+ */
 export const applySentUpdates = (db: Db, updates: Update[]): UpdateApplyReport => {
   let report = emptyReport()
   db.batch(() => {

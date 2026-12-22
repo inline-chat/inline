@@ -221,4 +221,33 @@ describe("sidebar rows", () => {
     await mh.synced()
     expect(lastMessage(mh, random)?.text).toBe("newer")
   })
+
+  it("falls back to the message before, or to none, when a send that never left is cancelled", async () => {
+    const mh = new ModelHost()
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    mh.model.addChat({ id: 10n, participants: [2n] })
+    for (let i = 1; i <= 5; i += 1) mh.model.postMessage({ chatId: 10n, fromId: 2n, text: `m${i}` })
+    mh.model.addChat({ id: 30n, title: "Empty", participants: [2n] })
+    await mh.seedDisk()
+    const keys = new Map([design, quiet].map((chat) => [chat, newClientKey()]))
+    await mh.start({ online: false })
+    for (const [chat, clientKey] of keys) {
+      mh.intent(`send-${chat}`, { kind: "sendText", chatId: chat, clientKey, text: "oops" })
+      await mh.until(() => mh.ui.result(`send-${chat}`)?.status === "accepted", "accepted")
+    }
+    await mh.stop()
+    // After a restart, memory has only what the sidebar shows: the unsent messages.
+    await mh.start({ online: false })
+    mh.ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
+    await mh.until(() => mh.ui.list(2).length === 2, "sidebar")
+    for (const [chat, clientKey] of keys) {
+      expect(chatRowOf(mh, chat)?.lastMessageRowId).toBe(sentMessageRowId(chat, clientKey))
+      mh.intent(`delete-${chat}`, { kind: "deleteMessages", chatId: chat, messageIds: [], clientKeys: [clientKey] })
+      expect((await mh.final(`delete-${chat}`)).status).toBe("confirmed")
+    }
+    expect(chatRowOf(mh, design)?.lastMessageId).toBe("5")
+    expect(lastMessage(mh, design)?.text).toBe("m5")
+    expect(chatRowOf(mh, quiet)?.lastMessageRowId).toBeUndefined()
+  })
 })

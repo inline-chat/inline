@@ -41,8 +41,8 @@ import { messageId as makeMessageId, type ChatID, type MessageID, type UserID } 
 import type { Log } from "@inline/log"
 import type { AuthStore } from "../auth"
 import type { Db } from "../database"
+import { readBeforeRemoval, removeLocalMessage } from "../database/local-message"
 import { DbObjectKind, messageKey, MessageSendingStatus, type Message, type PendingTransaction } from "../database/models"
-import { DbQueryPlanType } from "../database/types"
 import { decodeRecord, encodeRecord } from "../media/bytes"
 import type { ByteStore } from "../media/store/byte-store"
 import type { ImagePreparer } from "../media/image/prepare-image"
@@ -488,9 +488,11 @@ export class AttachmentCoordinator implements MediaSendIntents {
     }
     await this.options.media.cancelUpload(record.context.attachmentId).catch(() => undefined)
     const { db } = this.options
+    const { chatId, temporaryMessageId } = record.context
+    await readBeforeRemoval(db, chatId, temporaryMessageId)
     await db.commit(() => {
       deleteHostRecord(db, record.id)
-      this.removeOptimistic(db, record.context)
+      removeLocalMessage(db, chatId, temporaryMessageId)
     })
     this.sends.delete(record.id)
     this.uploads.delete(record.context.randomId.toString())
@@ -676,21 +678,6 @@ export class AttachmentCoordinator implements MediaSendIntents {
     })
     const chat = db.get(db.ref(DbObjectKind.Chat, context.chatId))
     if (chat) db.update({ ...chat, lastMsgId: context.temporaryMessageId, date: context.temporarySendDate })
-  }
-
-  private removeOptimistic(db: Db, context: SendContext) {
-    db.delete(db.ref(DbObjectKind.Message, messageKey(context.chatId, context.temporaryMessageId)))
-    const chat = db.get(db.ref(DbObjectKind.Chat, context.chatId))
-    if (chat?.lastMsgId !== context.temporaryMessageId) return
-    const previous = db
-      .queryCollection<DbObjectKind.Message, Message, DbQueryPlanType.Objects>(
-        DbQueryPlanType.Objects,
-        DbObjectKind.Message,
-        (message) => message.chatId === context.chatId && message.messageId !== context.temporaryMessageId,
-      )
-      .sort((left, right) => (left.date ?? 0) - (right.date ?? 0))
-      .at(-1)
-    db.update({ ...chat, lastMsgId: previous?.messageId, date: previous?.date })
   }
 
   /** Forget an attachment: its upload (cancelled if unfinished), its bytes and its info. */

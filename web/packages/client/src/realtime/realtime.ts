@@ -18,9 +18,9 @@ import {
 import {
   DbObjectKind,
   messageKey,
-  type Message,
   type PendingTransaction,
 } from "../database/models"
+import { readBeforeRemoval, removeLocalMessage } from "../database/local-message"
 import { DbQueryPlanType } from "../database/types"
 import { ProtocolClient } from "./client/protocol-client"
 import { ConnectionManager } from "./connection/connection-manager"
@@ -833,6 +833,8 @@ export class RealtimeClient {
     ) {
       throw new TypeError("Invalid Inline pending-message identity")
     }
+    // First, so nothing waits between finding the send and removing it.
+    await readBeforeRemoval(this.db, exactChatId, exactMessageId)
 
     const queued = this.transactions.holdQueued(
       ({ transaction }) =>
@@ -851,7 +853,7 @@ export class RealtimeClient {
       try {
         await this.db.commit(() => {
           this.removePendingTransaction(wrapper.id, wrapper.transaction)
-          this.removeLocalMessageAndRepairChat(exactChatId, exactMessageId)
+          removeLocalMessage(this.db, exactChatId, exactMessageId)
         })
       } catch (error) {
         this.transactions.releaseHeldQueued([wrapper.id])
@@ -880,45 +882,9 @@ export class RealtimeClient {
       this.db.delete(
         this.db.ref(DbObjectKind.PendingTransaction, failed.outbox.id),
       )
-      this.removeLocalMessageAndRepairChat(exactChatId, exactMessageId)
+      removeLocalMessage(this.db, exactChatId, exactMessageId)
     })
     return true
-  }
-
-  private removeLocalMessageAndRepairChat(
-    chatId: ChatID,
-    messageId: MessageID,
-  ) {
-    this.db.delete(
-      this.db.ref(
-        DbObjectKind.Message,
-        messageKey(chatId, messageId),
-      ),
-    )
-    const chatRef = this.db.ref(DbObjectKind.Chat, chatId)
-    const chat = this.db.get(chatRef)
-    if (chat?.lastMsgId !== messageId) return
-    const previous = this.db
-      .queryCollection<
-        DbObjectKind.Message,
-        Message,
-        DbQueryPlanType.Objects
-      >(
-        DbQueryPlanType.Objects,
-        DbObjectKind.Message,
-        (message) =>
-          message.chatId === chatId && message.messageId !== messageId,
-      )
-      .sort((left, right) => {
-        const date = (left.date ?? 0) - (right.date ?? 0)
-        return date || (BigInt(left.messageId) < BigInt(right.messageId) ? -1 : 1)
-      })
-      .at(-1)
-    this.db.update({
-      ...chat,
-      lastMsgId: previous?.messageId,
-      date: previous?.date,
-    })
   }
 
   cancelTransactions(predicate: (transaction: Transaction) => boolean) {
