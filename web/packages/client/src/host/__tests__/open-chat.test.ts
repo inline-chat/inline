@@ -4,7 +4,11 @@ import { chatId as makeChatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { ModelHost } from "./model-host"
 
-/** A chat opened on screen, against the real host: one the device does not have (a reply thread, a link). */
+/**
+ * A chat opened on screen, against the real host: one the device does not
+ * have (a reply thread, a link), and one the account cannot reach, whether
+ * from the start or since it opened.
+ */
 
 const plan = makeChatId(10)
 const side = makeChatId(11)
@@ -68,6 +72,7 @@ describe("a chat the device does not have", () => {
     await mh.until(() => title(mh, side) === "Side", "title")
     await mh.synced()
     expect(mh.ui.window(3)).toMatchObject({ loading: "none" })
+    expect(mh.ui.window(3)?.noAccess).toBeUndefined()
     expect(asked(mh, Method.GET_CHAT)).toBe(1)
   })
 
@@ -110,5 +115,57 @@ describe("a chat the account lost and has back", () => {
     await mh.until(() => title(mh, recent) === undefined, "taken away")
     mh.model.addSelf(12n)
     await mh.until(() => texts(mh).length === 1 && pins()?.length === 1, "back with its pin")
+  })
+})
+
+describe("a chat the account cannot reach", () => {
+  it("says so, also while it is asked for again, and shows once the account may see it", async () => {
+    const mh = await boot()
+    mh.model.removeSelf(11n)
+    open(mh, side)
+    await mh.until(() => mh.ui.window(3)?.noAccess === true, "refused")
+    await mh.synced()
+    const before = asked(mh, Method.GET_CHAT_HISTORY)
+
+    const seen: (true | undefined)[] = []
+    const stop = mh.ui.observe(() => seen.push(mh.ui.window(3)?.noAccess))
+    mh.ui.post({ kind: "ensure", sub: 3, range: "latest" })
+    await mh.until(() => asked(mh, Method.GET_CHAT_HISTORY) > before && mh.ui.window(3)?.loading === "none", "asked again")
+    stop()
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.every((noAccess) => noAccess === true)).toBe(true)
+
+    // Added back, and the news of it is lost: Check Again finds it all the same.
+    mh.endpoint.interceptor = (frame) => (frame.kind === "push" || frame.kind === "hint" ? "drop" : "deliver")
+    mh.model.addSelf(11n)
+    mh.ui.post({ kind: "ensure", sub: 3, range: "latest" })
+    await mh.until(() => title(mh, side) === "Side" && texts(mh).length === 1, "shown")
+    expect(mh.ui.window(3)?.noAccess).toBeUndefined()
+  })
+
+  it("says so when it is taken away while it shows, without asking, and comes back by itself", async () => {
+    const mh = await boot()
+    open(mh, plan)
+    await mh.until(() => texts(mh).length === 1, "shown")
+    await mh.synced()
+    const before = asked(mh, Method.GET_CHAT_HISTORY) + asked(mh, Method.GET_CHAT)
+    mh.model.removeSelf(10n)
+    await mh.until(() => mh.ui.window(3)?.noAccess === true, "taken away")
+    await mh.synced()
+    expect(texts(mh)).toEqual([])
+    expect(asked(mh, Method.GET_CHAT_HISTORY) + asked(mh, Method.GET_CHAT)).toBe(before)
+
+    mh.model.addSelf(10n)
+    await mh.until(() => texts(mh).length === 1 && title(mh, plan) === "Plan", "back")
+    expect(mh.ui.window(3)?.noAccess).toBeUndefined()
+  })
+
+  it("stays quiet about a chat that is on the device, whatever a page was answered", async () => {
+    const mh = await boot()
+    mh.fail = (input) => (input.oneofKind === "getChatHistory" ? RpcError_Code.PEER_ID_INVALID : undefined)
+    open(mh, plan)
+    await mh.until(() => texts(mh).length === 1, "stored rows")
+    await mh.synced()
+    expect(mh.ui.window(3)?.noAccess).toBeUndefined()
   })
 })

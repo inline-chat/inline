@@ -94,6 +94,7 @@ These are waiting on the project owner and are tracked outside this repository: 
 
 Newest first. One line each: date, what changed, why.
 
+- 2026-12-22: Contract, optional (UI to core worker only, not the server): `WindowResource.noAccess` says that the account cannot reach a chat of which nothing is stored. `failed` alone read as a loading error with Try Again, also after the account had been removed from the chat on screen.
 - 2026-12-21: Contract, optional (UI to core worker only, not the server): `MediaRef.photoFile` names a photo in a message's blocks or link previews. Those images used the row's signed URL directly. They go through the core now, which gets a fresh one when it is needed.
 - 2026-12-19: Contract, optional: `saveDraft.unseen` marks a draft typed before the stored one was known, and the core joins the two. Comparing revisions, which are counted per tab, dropped such text without a word when the chat was left or the page closed first.
 - 2026-12-19: Contract (UI to core worker only, not the server): either end of `trimWindow.keep` may be left out. A UI that keeps the last row it knows leaves that end open, because the core can already have rows past it; with a closed end the core dropped a message that had just been sent. `WindowResource.failed` also covers a first page that was never answered (30 s), and `WindowResource.failedEdge` (`older` or `newer`) says the same of a page at an end; the timeline's reserve at that end offers Try Again.

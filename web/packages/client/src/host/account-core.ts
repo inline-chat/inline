@@ -308,6 +308,7 @@ export class AccountCore implements QueryAccount {
       logger: options.logger.withScope("Windows"),
       offline: () => !this.realtime.connection.constraints.networkAvailable,
       onChange: options.onWindowChange,
+      readChat: (chatId) => this.readChat(chatId),
       track: options.track,
     })
     this.prefetch = new HistoryPrefetch({

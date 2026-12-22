@@ -81,6 +81,8 @@ export type QueryAccount = {
     olderExhausted?: boolean
     /** The window is empty because the server refused its first page. */
     failed?: boolean
+    /** The account cannot reach the chat, unless it is stored. */
+    noAccess?: boolean
   }
   /** The draft for a chat, and the replica key it lives under. */
   draftFor(chatId: ChatID): { key: string; draft: MessageDraft | undefined }
@@ -735,6 +737,7 @@ const chatWindow = (
     atLatest: edges.atLatest,
     loading: state.loading,
     ...(state.failed ? { failed: true as const } : {}),
+    ...(state.noAccess && !chat ? { noAccess: true as const } : {}),
     ...(state.failedEdge ? { failedEdge: state.failedEdge } : {}),
     ...(facts.unreadBoundary ? { unreadBoundary: facts.unreadBoundary } : {}),
   }

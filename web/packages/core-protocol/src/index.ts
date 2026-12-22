@@ -546,6 +546,13 @@ export type WindowResource = {
    */
   failed?: true
   /**
+   * The account cannot reach the chat, and nothing of it is stored: it was
+   * removed (also while the window is open), was never in it, or the chat is
+   * gone. The server does not say which. Stays set while an `ensure` of
+   * `latest` asks again; cleared when the account can.
+   */
+  noAccess?: true
+  /**
    * The older or newer page last asked for never came, and none is on its way:
    * there is more history at that end than the window has. An `ensure` of that
    * range tries again, and so does the core on its next connection.

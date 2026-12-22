@@ -64,6 +64,8 @@ export type ChatWindowState = {
   readonly loading: WindowResource["loading"]
   /** The server refused the first page and there is nothing to show: not an empty chat. `ensureLatest()` tries again. */
   readonly failed?: true
+  /** The account cannot reach this chat (removed from it, never in it, or it is gone). `ensureLatest()` asks again. */
+  readonly noAccess?: true
   /** The older or newer page last asked for never came: `ensure` that end to try again. */
   readonly failedEdge?: "older" | "newer"
   /** The read marker captured when the window opened (rule 1). Fixed for the visit. */
@@ -273,6 +275,7 @@ export class ChatModel {
           atLatest: value.atLatest,
           loading: value.loading,
           ...(value.failed ? { failed: true as const } : {}),
+          ...(value.noAccess ? { noAccess: true as const } : {}),
           ...(value.failedEdge ? { failedEdge: value.failedEdge } : {}),
           ...(value.unreadBoundary ? { unreadBoundary: value.unreadBoundary } : {}),
           ...(value.certifiedThrough ? { certifiedThrough: value.certifiedThrough } : {}),

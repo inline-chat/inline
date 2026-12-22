@@ -100,7 +100,7 @@ The `sidebar` query carries every row an item reads (chat, peer, last message an
 | --- | --- |
 | `rowKeys` | Message row keys, oldest first. A sent message is at the end in the same task |
 | `row(key)` | The row signal of one message. Each row view observes its own row |
-| `window` | `{ ready, hasOlder, hasNewer, atLatest, loading, unreadBoundary?, certifiedThrough? }`; `ready` is false until the core answers (`loading: "initial"` then). Pass `certifiedThrough` to the timeline controller's window as `contiguousThrough` |
+| `window` | `{ ready, hasOlder, hasNewer, atLatest, loading, failed?, noAccess?, failedEdge?, unreadBoundary?, certifiedThrough? }`; `ready` is false until the core answers (`loading: "initial"` then). Pass `certifiedThrough` to the timeline controller's window as `contiguousThrough` |
 | `chat`, `peer`, `header` | Header inputs: `title`, `emoji`, `avatar`, `isDirect`, `peerUserId`, `peerIsBot`, `spaceId`, `parentChatId` |
 | `draft` | The saved draft row, for the composer's `initial` and `setDraft`; at start the boot snapshot's copy |
 | `draftKnown` | Whether the core has answered for `draft`: no row before that is not "no draft" |

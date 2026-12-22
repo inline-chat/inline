@@ -35,6 +35,9 @@ import {
   type GetChatHistoryContext,
 } from "../realtime/transactions"
 import { isServerMessageId } from "../queries/rows"
+import { isRefused } from "../realtime/refused"
+import { purgeRevision, wasPurgedSince } from "../realtime/updates/account-context"
+import { chatBucketId } from "../realtime/updates/membership"
 import { dialogForChat, inputPeerForChat } from "./peers"
 
 /** The message to ask history around for a read marker. A marker of 0 (nothing read) is no message: the server refuses it. */
@@ -52,6 +55,10 @@ type WindowEntry = {
   olderExhausted: boolean
   /** The server refused the page that would have given an empty window its rows. */
   failed: boolean
+  /** The server's last answer: the account cannot reach the chat. */
+  refused: boolean
+  /** The purges when the server last let the account in (at first, when the window opened). A later one of this chat ended that. */
+  purges: number
   /** The end whose page, asked for last, never came, and the row that end had: with another one there, rows came after all. */
   failedEdge: { edge: "older" | "newer"; at: MessageKey | undefined } | undefined
   /** `ensure` work in flight, by range, so a repeated request joins it. */
@@ -76,6 +83,8 @@ export type ChatWindowsOptions = {
   offline: () => boolean
   /** Window state changed in a way the replica does not notify. */
   onChange: (chatId: ChatID) => void
+  /** Read the chat itself (title, dialog, pins). Nothing to do while it is being read. */
+  readChat: (chatId: ChatID) => void
   /** Keep bounded local work visible to `CoreHost.idle()`. */
   track: <T>(task: Promise<T>) => Promise<T>
 }
@@ -85,9 +94,10 @@ export class ChatWindows {
 
   constructor(private readonly options: ChatWindowsOptions) {}
 
-  state(chatId: ChatID): Pick<WindowResource, "loading" | "failedEdge"> & { olderExhausted: boolean; failed: boolean } {
+  /** `noAccess` counts only for a chat that is not stored: what is on the device shows. */
+  state(chatId: ChatID): Pick<WindowResource, "loading" | "failedEdge"> & { olderExhausted: boolean; failed: boolean; noAccess: boolean } {
     const entry = this.windows.get(chatId)
-    if (!entry) return { loading: "none", olderExhausted: false, failed: false }
+    if (!entry) return { loading: "none", olderExhausted: false, failed: false, noAccess: false }
     const loading: Loading = entry.loading.has("initial")
       ? "initial"
       : entry.loading.has("older")
@@ -101,6 +111,7 @@ export class ChatWindows {
       olderExhausted: entry.olderExhausted,
       // Rows that arrived since (a new message, a local send) are something to show.
       failed: entry.failed && loading === "none" && this.options.db.fullChatWindows.keys(chatId).length === 0,
+      noAccess: entry.refused || wasPurgedSince(this.options.db, chatBucketId(chatId), entry.purges),
       ...(failedEdge && loading === "none" ? { failedEdge } : {}),
     }
   }
@@ -123,6 +134,8 @@ export class ChatWindows {
       loading: new Map(),
       olderExhausted: false,
       failed: false,
+      refused: false,
+      purges: purgeRevision(db),
       failedEdge: undefined,
       ensuring: new Map(),
       latestPage: undefined,
@@ -582,11 +595,18 @@ export class ChatWindows {
         // An empty older page certified everything below its boundary.
         this.markOlderExhausted(chatId)
       }
+      if (entry) {
+        entry.refused = false
+        entry.purges = purgeRevision(db)
+      }
+      // The account may see it after all, and nothing brought the chat itself.
+      if (!db.get(db.ref(DbObjectKind.Chat, chatId))) this.options.readChat(chatId)
       return true
     } catch (error) {
       // Stopped or failed: the window keeps what it has. With nothing to keep it says so, or the chat would look empty.
       this.options.logger.debug("window.fetch.failed", { error })
       if (entry && loading === "initial") entry.failed = true
+      if (entry && isRefused(error)) entry.refused = true
       if (entry && (loading === "older" || loading === "newer")) {
         entry.failedEdge = { edge: loading, at: this.edgeRow(chatId, loading) }
       }
