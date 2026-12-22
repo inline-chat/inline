@@ -105,6 +105,8 @@ export function* pendingMediaSends(db: Db): Iterable<{ send: OutgoingSend; at: n
   }
 }
 
+const rowOf = ({ context }: SendRecord) => messageKey(context.chatId, context.temporaryMessageId)
+
 const result = (tx: TxId, status: IntentResult["status"], extra: Partial<IntentResult> = {}): IntentResult => ({
   tx,
   status,
@@ -174,6 +176,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       }
     }
     for (const record of hostRecords(this.options.db)) this.remember(record)
+    await this.readRows()
     const named = new Set(Array.from(this.sends.values(), (send) => send.context.attachmentId))
     for (const job of media.uploads.list()) {
       if (named.has(job.id)) continue
@@ -188,6 +191,18 @@ export class AttachmentCoordinator implements MediaSendIntents {
     for (const send of this.sends.values()) {
       if (send.state.stage === "uploading") this.drive(send.id)
     }
+  }
+
+  /**
+   * The messages of the sends an earlier session left, so each can say how
+   * its send ends: the start reads only a chat's last one. A send without one
+   * lost its chat and goes too.
+   */
+  private async readRows() {
+    const sends = Array.from(this.sends.values())
+    if (sends.length === 0) return
+    await this.options.db.hydrateObjects(DbObjectKind.Message, sends.map(rowOf))
+    for (const send of sends) if (!this.hasRow(send)) await this.discard(send)
   }
 
   stop() {
@@ -500,6 +515,12 @@ export class AttachmentCoordinator implements MediaSendIntents {
       if (outcome !== "failed") return "unknown"
     }
     await this.options.media.cancelUpload(record.context.attachmentId).catch(() => undefined)
+    await this.discard(record)
+    return "cancelled"
+  }
+
+  /** Nothing is left of it: neither its message nor its bytes. */
+  private async discard(record: SendRecord) {
     const { db } = this.options
     const { chatId, temporaryMessageId } = record.context
     await readBeforeRemoval(db, chatId, temporaryMessageId)
@@ -511,7 +532,11 @@ export class AttachmentCoordinator implements MediaSendIntents {
     this.uploads.delete(record.context.randomId.toString())
     this.txs.delete(record.context.randomId.toString())
     await this.forget(record.context.attachmentId)
-    return "cancelled"
+  }
+
+  private hasRow(record: SendRecord) {
+    const { db } = this.options
+    return db.get(db.ref(DbObjectKind.Message, rowOf(record))) != null
   }
 
   private recordFor(chatId: ChatID, clientKey: string): SendRecord | undefined {
@@ -538,9 +563,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
 
   private messageKeysFor(attachmentId: string): string[] {
     for (const send of this.sends.values()) {
-      if (send.context.attachmentId === attachmentId) {
-        return [messageKey(send.context.chatId, send.context.temporaryMessageId)]
-      }
+      if (send.context.attachmentId === attachmentId) return [rowOf(send)]
     }
     return []
   }
@@ -587,16 +610,10 @@ export class AttachmentCoordinator implements MediaSendIntents {
       const code = (error as { code?: string } | undefined)?.code
       if (this.stopped || code === "closed") return "stopped"
       if (code === "canceled") return "stopped"
-      await this.setStage(record, { stage: "failed", failure: code ?? "upload" }, MessageSendingStatus.Failed).catch(
-        () => undefined,
-      )
-      return "failed"
+      return await this.fail(record, code ?? "upload")
     }
     const input = inputMediaFor(complete)
-    if (!input) {
-      await this.setStage(record, { stage: "failed", failure: "media" }, MessageSendingStatus.Failed).catch(() => undefined)
-      return "failed"
-    }
+    if (!input) return await this.fail(record, "media")
     if (this.stopped) return "stopped"
     const { clientKey, attachmentId, info: _info, ...context } = record.context
     const transaction = sendMediaMessage({ ...context, media: input })
@@ -621,14 +638,8 @@ export class AttachmentCoordinator implements MediaSendIntents {
       )
     } catch (error) {
       const kind = error instanceof TransactionFailure ? error.kind : "ambiguous-result"
-      if (kind === "rpc-error" || kind === "invalid") {
-        // The record is gone with the failure; keep it failed for a retry.
-        await this.setStage(record, { stage: "failed", failure: "server" }, MessageSendingStatus.Failed).catch(
-          () => undefined,
-        )
-        return "failed"
-      }
-      return "stopped"
+      // The record went with a refusal; `fail` keeps it for a retry.
+      return kind === "rpc-error" || kind === "invalid" ? await this.fail(record, "server") : "stopped"
     }
     // Sent: the record went with the result. Keep the bytes as the server's file, then let the upload go.
     this.sends.delete(record.id)
@@ -658,6 +669,15 @@ export class AttachmentCoordinator implements MediaSendIntents {
     if (complete.fileUniqueId) await this.options.media.cache.put({ fileUniqueId: complete.fileUniqueId, variant: "file" }, blob)
   }
 
+  /** Its message says so and can be sent again. Without one (its chat went meanwhile) there is nothing to send. */
+  private async fail(record: SendRecord, failure: string): Promise<"failed"> {
+    const kept = this.hasRow(record)
+      ? this.setStage(record, { stage: "failed", failure }, MessageSendingStatus.Failed)
+      : this.discard(record)
+    await kept.catch(() => undefined)
+    return "failed"
+  }
+
   private async setStage(record: SendRecord, state: SendState, status: MessageSendingStatus) {
     const { db } = this.options
     await db.commit(() => {
@@ -667,8 +687,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
         { kind: "mediaSend", ...(record.tx ? { tx: record.tx } : {}), context: record.context, state },
         db.get(db.ref(DbObjectKind.PendingTransaction, record.id))?.createdAt ?? this.options.now(),
       )
-      const ref = db.ref(DbObjectKind.Message, messageKey(record.context.chatId, record.context.temporaryMessageId))
-      const message = db.get(ref)
+      const message = db.get(db.ref(DbObjectKind.Message, rowOf(record)))
       if (message) db.update({ ...message, status })
     })
     record.state = state

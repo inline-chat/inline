@@ -366,6 +366,64 @@ describe("sendMedia", () => {
     expect(mh.model.messagesWithRandomId(BigInt(clientKey))).toHaveLength(1)
   })
 
+  it("uploads that fail after a restart say so on their messages, also with the chat closed", async () => {
+    const mh = await boot()
+    mh.transfers.fault({ method: Method.FINISH_UPLOAD, kind: "hold-before", times: 2 })
+    // Two: a closed chat's last message is read at the start, the one before it is not.
+    const attachments = [
+      { attachmentId: attachmentId(), clientKey: newClientKey() },
+      { attachmentId: attachmentId(), clientKey: newClientKey() },
+    ]
+    for (const { attachmentId: id } of attachments) await attach(mh, id, PART_SIZE * 2)
+    mediaSendIntents({ chatId: chat, attachments }).forEach((intent, index) => mh.intent(`send-${index}`, intent))
+    await mh.until(() => mh.transfers.held().length === 2, "both held")
+    await mh.stop()
+    mh.transfers.finalizationFailure = { code: 3, retryable: false }
+    await mh.start()
+    await mh.until(() => mh.transfers.callsOf(Method.FINISH_UPLOAD).length >= 4, "both refused")
+    await mh.synced()
+    mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: chat, anchor: "latest" })
+    await mh.until(() => rows(mh).length === 3, "window")
+    await mh.synced()
+    expect(attachments.map(({ clientKey }) => row(mh, clientKey)?.state)).toEqual(["failed", "failed"])
+  })
+
+  it("goes with its chat when the account is removed while it uploads", async () => {
+    const mh = await boot()
+    mh.transfers.fault({ method: Method.FINISH_UPLOAD, kind: "hold-before" })
+    const id = attachmentId()
+    await attach(mh, id, PART_SIZE * 2)
+    const clientKey = newClientKey()
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+    await mh.until(() => mh.transfers.held().length === 1, "finish held")
+    mh.model.removeSelf(10n)
+    await mh.until(() => rows(mh).length === 0, "chat gone")
+    for (const held of mh.transfers.held()) held.release()
+    await mh.final("send")
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    expect(await uploadsLeft(mh)).toBe(0)
+    expect(await jobsLeft(mh)).toBe(0)
+  })
+
+  it("goes with its chat when the account is removed after it failed", async () => {
+    const mh = await boot()
+    mh.transfers.finalizationFailure = { code: 3, retryable: false }
+    const id = attachmentId()
+    await attach(mh, id, 4096)
+    const clientKey = newClientKey()
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+    await mh.until(() => row(mh, clientKey)?.state === "failed", "failed row")
+    mh.model.removeSelf(10n)
+    await mh.until(() => rows(mh).length === 0, "chat gone")
+    await mh.stop()
+    await mh.start()
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    expect(await uploadsLeft(mh)).toBe(0)
+    expect(await jobsLeft(mh)).toBe(0)
+  })
+
   it("rejects a send that names no staged attachment, and malformed attachments, as data", async () => {
     const mh = await boot()
     mh.intent("s", { kind: "sendMedia", chatId: chat, clientKey: newClientKey(), attachmentId: attachmentId() })
