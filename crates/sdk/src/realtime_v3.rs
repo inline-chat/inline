@@ -14,15 +14,13 @@ use inline_protocol::secure::{
     InlineApplicationObject, decode_inline_application_object, decode_rpc_error_code,
 };
 use inline_session::{
-    Authorization, CloseReason, Event, Heartbeat, Input, Now, OsRng, Output, RequestId, SendError,
-    Session, SessionConfig, Start,
+    Authorization, CloseReason, Event, Input, Now, OsRng, Output, RequestId, SendError, Session,
+    SessionConfig, Start,
 };
 use prost::Message;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 const SESSION_REVOKED_CLOSE_CODE: u16 = 4401;
@@ -413,25 +411,25 @@ pub fn inline_protocol_estimated_server_unix_seconds() -> i64 {
 
 /// Host clock for one connection: monotonic milliseconds from its own origin
 /// plus the wall clock, in the form the session takes.
-struct HostClock {
+pub(crate) struct HostClock {
     origin: Instant,
 }
 
 impl HostClock {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             origin: Instant::now(),
         }
     }
 
-    fn now(&self) -> Now {
+    pub(crate) fn now(&self) -> Now {
         Now::new(
             inline_session::Instant::from_millis(self.origin.elapsed().as_millis() as u64),
             unix_millis(),
         )
     }
 
-    fn deadline(&self, at: inline_session::Instant) -> tokio::time::Instant {
+    pub(crate) fn deadline(&self, at: inline_session::Instant) -> tokio::time::Instant {
         tokio::time::Instant::from_std(self.origin + Duration::from_millis(at.as_millis()))
     }
 }
@@ -594,7 +592,39 @@ impl InlineProtocolV3Connection {
     /// Promotes this authenticated connection into the SDK's single
     /// multiplexed session owner for RPCs and continuously delivered updates.
     pub fn into_session(self) -> crate::realtime::RealtimeSession {
-        crate::realtime::RealtimeSession::from_inline_protocol_v3(self)
+        use crate::realtime::{
+            DEFAULT_HEARTBEAT_INTERVAL, DEFAULT_HEARTBEAT_TIMEOUT, DEFAULT_RPC_TIMEOUT,
+            DEFAULT_SESSION_MAX_IN_FLIGHT_RPCS, RealtimeSession,
+        };
+        // Updates were dropped before this owner took over. Ending the session
+        // makes the client reconnect and fetch what it missed.
+        let missed_updates = self.updates_overflowed;
+        let link = self.into_link();
+        if missed_updates {
+            link.handle().close();
+        }
+        RealtimeSession::over(
+            link,
+            Some(DEFAULT_RPC_TIMEOUT),
+            Some(DEFAULT_HEARTBEAT_INTERVAL),
+            DEFAULT_HEARTBEAT_TIMEOUT,
+            DEFAULT_SESSION_MAX_IN_FLIGHT_RPCS,
+        )
+    }
+
+    /// Hands the connection to a host that decides by itself when to ping,
+    /// retry and reconnect. That host looks for missed updates first thing, so
+    /// it does not matter if some were dropped here.
+    pub fn into_link(self) -> crate::realtime_link::RealtimeLink {
+        use crate::realtime_link::{Protocol, RealtimeLink, V3};
+        RealtimeLink::start(
+            self.socket,
+            Protocol::V3(Box::new(V3::new(
+                self.session,
+                self.clock,
+                self.pending_update_payloads,
+            ))),
+        )
     }
 
     /// Invokes one typed Realtime V3 application request.
@@ -924,18 +954,10 @@ fn close_error(reason: CloseReason) -> InlineProtocolV3Error {
     }
 }
 
-fn record_server_time(session: &Session) {
+pub(crate) fn record_server_time(session: &Session) {
     if let Some(offset) = session.server_time_offset_ms() {
         set_inline_protocol_server_time_offset_millis(Some(offset));
     }
-}
-
-/// Sends one binary WebSocket message within `timeout`.
-async fn send_frame(socket: &mut WebSocket, bytes: Vec<u8>, timeout: Duration) -> bool {
-    matches!(
-        tokio::time::timeout(timeout, socket.send(WsMessage::Binary(bytes.into()))).await,
-        Ok(Ok(()))
-    )
 }
 
 /// Reads the next binary WebSocket message, mapping a close to its error.
@@ -955,368 +977,6 @@ async fn read_frame(socket: &mut WebSocket) -> Result<Vec<u8>, InlineProtocolV3E
     }
 }
 
-struct PendingSessionRpc {
-    method: proto::Method,
-    read_only: bool,
-    attempted: Arc<AtomicBool>,
-    response: oneshot::Sender<Result<proto::rpc_result::Result, crate::realtime::RealtimeError>>,
-}
-
-/// Owns a promoted connection: multiplexes RPCs from the session facade,
-/// delivers pushed updates, and keeps the link alive with pings.
-pub(crate) async fn run_inline_protocol_v3_session(
-    connection: InlineProtocolV3Connection,
-    mut commands: mpsc::Receiver<crate::realtime::SessionCommand>,
-    events: broadcast::Sender<crate::realtime::RealtimeEvent>,
-    closed: watch::Sender<bool>,
-) {
-    use crate::realtime::{
-        DEFAULT_HEARTBEAT_INTERVAL, DEFAULT_HEARTBEAT_TIMEOUT, RealtimeError, SessionCommand,
-    };
-
-    let InlineProtocolV3Connection {
-        mut socket,
-        mut session,
-        clock,
-        request_timeout,
-        events: unclaimed,
-        mut pending_update_payloads,
-        updates_overflowed,
-        ..
-    } = connection;
-    // Updates were dropped before this owner took the session: end it, so
-    // the client reconnects and its sync fetches what was missed.
-    if updates_overflowed {
-        let _ = closed.send(true);
-        return;
-    }
-    let mut owner = SessionOwner {
-        pending: HashMap::new(),
-        events: &events,
-        authentication_invalidated: false,
-        // The session signals the boundary once; a serialized call before the
-        // handoff may already have consumed it.
-        rotation_requested: session.temporary_key_rotation_due(clock.now()),
-    };
-
-    while let Some(payload) = pending_update_payloads.pop_front() {
-        if !owner.deliver_update(&payload) {
-            let _ = closed.send(true);
-            return;
-        }
-    }
-    for event in unclaimed {
-        owner.handle(&mut session, event);
-    }
-    session.start_heartbeat(
-        Heartbeat {
-            interval: DEFAULT_HEARTBEAT_INTERVAL,
-            timeout: DEFAULT_HEARTBEAT_TIMEOUT,
-        },
-        clock.now(),
-    );
-
-    loop {
-        // Drain the session after every input.
-        let deadline = loop {
-            match session.poll_output() {
-                Output::Transmit(transmit) => {
-                    for id in &transmit.carries {
-                        if let Some(rpc) = owner.pending.get(id) {
-                            rpc.attempted.store(true, Ordering::Release);
-                        }
-                    }
-                    // A black-holed link must not freeze pings, commands, and
-                    // rotation behind one write.
-                    if !send_frame(&mut socket, transmit.bytes, request_timeout).await {
-                        session.handle_input(Input::LinkClosed(clock.now()));
-                    }
-                }
-                Output::Event(event) => owner.handle(&mut session, event),
-                Output::Timeout(deadline) => break deadline,
-            }
-        };
-        record_server_time(&session);
-        if session.is_closed() {
-            break;
-        }
-        owner.pending.retain(|id, rpc| {
-            let keep = !rpc.response.is_closed();
-            if !keep {
-                session.cancel(*id);
-            }
-            keep
-        });
-        if owner.rotation_requested && owner.pending.is_empty() {
-            break;
-        }
-        let rotation_requested = owner.rotation_requested;
-        tokio::select! {
-            _ = async {
-                match deadline {
-                    Some(at) => tokio::time::sleep_until(clock.deadline(at)).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                session.handle_input(Input::Timeout(clock.now()));
-            }
-            command = commands.recv(), if !rotation_requested => {
-                let Some(SessionCommand::Invoke { method, input, admission, attempted, response }) = command else {
-                    break;
-                };
-                // The timer and command can become ready in the same select
-                // turn. Recheck the authenticated clock at the application
-                // admission boundary so an exact-boundary command is rejected
-                // as known-not-sent instead of leaking onto the old key.
-                if session.temporary_key_rotation_due(clock.now()) {
-                    owner.rotation_requested = true;
-                    let _ = response.send(Err(RealtimeError::ConnectionClosed));
-                    continue;
-                }
-                if !crate::realtime::admit_session_command(&admission) {
-                    continue;
-                }
-                let request = proto::RealtimeV3Request {
-                    body: Some(proto::realtime_v3_request::Body::Rpc(proto::RpcCall {
-                        method: method as i32,
-                        input: Some(input),
-                    })),
-                };
-                match session.invoke(&request.encode_to_vec(), clock.now()) {
-                    Ok(id) => {
-                        owner.pending.insert(id, PendingSessionRpc {
-                            method,
-                            read_only: crate::realtime::rpc_method_is_read_only(method),
-                            attempted,
-                            response,
-                        });
-                    }
-                    Err(error) => {
-                        let _ = response.send(Err(realtime_error_from_v3(send_error(error))));
-                    }
-                }
-            }
-            frame = read_frame(&mut socket) => {
-                match frame {
-                    Ok(frame) => session.handle_input(Input::Frame(clock.now(), &frame)),
-                    Err(error) => {
-                        // Any other 4401 (`authorization_unavailable`: the
-                        // server no longer holds this temporary key, e.g. after
-                        // a deploy) ends this socket like a plain close. The
-                        // reconnect then exchanges a fresh temporary key with
-                        // the permanent one instead of logging the account out.
-                        if live_close_invalidates_account(&error) {
-                            owner.authentication_invalidated = true;
-                            let _ = events.send(crate::realtime::RealtimeEvent::AuthenticationInvalidated);
-                        }
-                        session.handle_input(Input::LinkClosed(clock.now()));
-                    }
-                }
-            }
-        }
-    }
-
-    // Best effort: the server retains unacknowledged results for resend.
-    if !session.is_closed() {
-        session.flush_acks(clock.now());
-        session.close(CloseReason::Requested);
-    }
-    loop {
-        match session.poll_output() {
-            Output::Transmit(transmit) => {
-                let _ = send_frame(&mut socket, transmit.bytes, request_timeout).await;
-            }
-            Output::Event(event) => owner.handle(&mut session, event),
-            Output::Timeout(_) => break,
-        }
-    }
-    let _ = closed.send(true);
-}
-
-/// The multiplexed owner's view of session events.
-struct SessionOwner<'a> {
-    pending: HashMap<RequestId, PendingSessionRpc>,
-    events: &'a broadcast::Sender<crate::realtime::RealtimeEvent>,
-    authentication_invalidated: bool,
-    rotation_requested: bool,
-}
-
-impl SessionOwner<'_> {
-    fn handle(&mut self, session: &mut Session, event: Event) {
-        use crate::realtime::{RealtimeError, RealtimeEvent};
-        match event {
-            Event::Result { id, body } => {
-                let Some(rpc) = self.pending.remove(&id) else {
-                    return;
-                };
-                match decode_session_rpc_response(&body) {
-                    Ok(Ok(result)) => {
-                        if let Err(error) =
-                            crate::realtime::validate_rpc_result_for_method(rpc.method, &result)
-                        {
-                            let error = authenticated_result_failure(rpc.read_only, error);
-                            let _ = rpc.response.send(Err(error));
-                            session.close(CloseReason::Protocol);
-                            return;
-                        }
-                        let _ = rpc.response.send(Ok(result));
-                    }
-                    // A valid application error is request-local and does not
-                    // compromise request/result correlation for the session.
-                    Ok(Err(error)) => {
-                        let _ = rpc.response.send(Err(error));
-                    }
-                    // An authenticated rpc_result that cannot be decoded is a
-                    // session-level protocol failure. Keeping the socket alive
-                    // would strand transaction ownership on a connection whose
-                    // request/result correlation is no longer trustworthy.
-                    Err(error) => {
-                        let error = authenticated_result_failure(rpc.read_only, error);
-                        let _ = rpc.response.send(Err(error));
-                        session.close(CloseReason::Protocol);
-                    }
-                }
-            }
-            Event::MalformedResult { id } => {
-                if let Some(rpc) = self.pending.remove(&id) {
-                    let error = authenticated_result_failure(
-                        rpc.read_only,
-                        RealtimeError::InlineProtocol {
-                            message: "invalid gzip_packed result".into(),
-                        },
-                    );
-                    let _ = rpc.response.send(Err(error));
-                }
-            }
-            Event::Update(payload) => {
-                if !self.deliver_update(&payload) {
-                    session.close(CloseReason::Protocol);
-                }
-            }
-            Event::Pong { ping_id } => {
-                let _ = self.events.send(RealtimeEvent::Pong {
-                    nonce: ping_id as u64,
-                });
-            }
-            Event::RotationDue => {
-                // Stop admitting new work at the authenticated 80% boundary.
-                // Existing RPCs are allowed to settle; their callers retain
-                // the normal commit-unknown behavior if the transport closes.
-                self.rotation_requested = true;
-            }
-            Event::Released { id, .. } => {
-                if let Some(rpc) = self.pending.remove(&id) {
-                    let error = if self.authentication_invalidated {
-                        authentication_invalidated_realtime_error()
-                    } else {
-                        RealtimeError::ConnectionClosed
-                    };
-                    let _ = rpc.response.send(Err(error));
-                }
-            }
-            Event::Established(_) | Event::Closed(_) => {}
-        }
-    }
-
-    /// Returns false when the payload is undecodable, which ends the session.
-    fn deliver_update(&self, payload: &[u8]) -> bool {
-        match realtime_event_from_update_payload(payload) {
-            Ok(Some(event)) => {
-                let _ = self.events.send(event);
-                true
-            }
-            Ok(None) => true,
-            Err(_) => false,
-        }
-    }
-}
-
-fn authenticated_result_failure(
-    read_only: bool,
-    error: crate::realtime::RealtimeError,
-) -> crate::realtime::RealtimeError {
-    if read_only {
-        error
-    } else {
-        crate::realtime::RealtimeError::CommitOutcomeUnknown
-    }
-}
-
-#[cfg(test)]
-fn realtime_send_error_after_admission(
-    error: crate::realtime::RealtimeError,
-    read_only: bool,
-    write_admitted: bool,
-) -> crate::realtime::RealtimeError {
-    if write_admitted && !read_only {
-        match error {
-            crate::realtime::RealtimeError::Timeout { .. }
-            | crate::realtime::RealtimeError::ConnectionClosed
-            | crate::realtime::RealtimeError::WebSocket(_) => {
-                crate::realtime::RealtimeError::CommitOutcomeUnknown
-            }
-            other => other,
-        }
-    } else {
-        error
-    }
-}
-
-fn decode_session_rpc_response(
-    payload: &[u8],
-) -> Result<
-    Result<proto::rpc_result::Result, crate::realtime::RealtimeError>,
-    crate::realtime::RealtimeError,
-> {
-    use crate::realtime::RealtimeError;
-    use proto::realtime_v3_response::Body as ResponseBody;
-
-    if let Some(code) =
-        decode_rpc_error_code(payload).map_err(|_| RealtimeError::InlineProtocol {
-            message: "invalid carrier rpc error".into(),
-        })?
-    {
-        return Ok(Err(carrier_realtime_rpc_error(code)));
-    }
-
-    let InlineApplicationObject::Result(payload) = decode_inline_application_object(payload)
-        .map_err(|_| RealtimeError::InlineProtocol {
-            message: "invalid application result".into(),
-        })?
-    else {
-        return Err(RealtimeError::InlineProtocol {
-            message: "invalid application result".into(),
-        });
-    };
-    let response = proto::RealtimeV3Response::decode(payload.as_slice())?;
-    match response.body {
-        Some(ResponseBody::RpcResult(result)) => {
-            let result = result.result.ok_or(RealtimeError::MissingResult)?;
-            Ok(Ok(result))
-        }
-        Some(ResponseBody::RpcError(error)) => Ok(Err(realtime_rpc_error(error))),
-        _ => Err(RealtimeError::InlineProtocol {
-            message: "unexpected application response".into(),
-        }),
-    }
-}
-
-fn realtime_event_from_update_payload(
-    payload: &[u8],
-) -> Result<Option<crate::realtime::RealtimeEvent>, prost::DecodeError> {
-    use crate::realtime::RealtimeEvent;
-
-    let update = proto::RealtimeV3Update::decode(payload)?;
-    Ok(update.message.and_then(|message| match message.payload {
-        Some(proto::server_message::Payload::Update(update)) => {
-            Some(RealtimeEvent::Updates(update.updates))
-        }
-        Some(proto::server_message::Payload::Grid(event)) => Some(RealtimeEvent::Grid(event)),
-        Some(proto::server_message::Payload::Bot(event)) => Some(RealtimeEvent::Bot(event)),
-        None => None,
-    }))
-}
-
 #[cfg(test)]
 fn temporary_key_rotation_due_at(
     server_now_seconds: i64,
@@ -1332,87 +992,19 @@ fn temporary_key_rotation_due_at(
     server_now_seconds >= i64::from(expires_at).saturating_sub(TEMPORARY_KEY_ROTATION_LEAD_SECONDS)
 }
 
-fn realtime_rpc_error(error: proto::RpcError) -> crate::realtime::RealtimeError {
-    let error_name = proto::rpc_error::Code::try_from(error.error_code)
-        .map(|code| code.as_str_name().to_owned())
-        .unwrap_or_else(|_| "UNKNOWN".into());
-    crate::realtime::RealtimeError::RpcError {
-        code: error.code,
-        error_code: error.error_code,
-        friendly: format!("Inline RPC error {error_name} (status {})", error.code),
-        error_name,
-        message: error.message,
-    }
-}
-
-fn carrier_realtime_rpc_error(code: i32) -> crate::realtime::RealtimeError {
-    if code == 504 {
-        return crate::realtime::RealtimeError::CommitOutcomeUnknown;
-    }
-    if code == 503 {
-        return crate::realtime::RealtimeError::RpcError {
-            code,
-            error_code: proto::rpc_error::Code::Unknown as i32,
-            error_name: "REJECTED_BEFORE_EXECUTION".into(),
-            message: "Realtime application rejected before execution".into(),
-            friendly: "Realtime application rejected before execution (status 503)".into(),
-        };
-    }
-    crate::realtime::RealtimeError::InlineProtocol {
-        message: format!("Inline Protocol carrier error {code}"),
-    }
-}
-
-fn realtime_error_from_v3(error: InlineProtocolV3Error) -> crate::realtime::RealtimeError {
-    match error {
-        InlineProtocolV3Error::Rpc {
-            status,
-            error_code,
-            message,
-        } => realtime_rpc_error(proto::RpcError {
-            req_msg_id: 0,
-            error_code,
-            message,
-            code: status,
-            retry_after_seconds: 0,
-        }),
-        InlineProtocolV3Error::Timeout => crate::realtime::RealtimeError::Timeout {
-            operation: "Inline Protocol",
-            timeout: Duration::from_secs(60),
-        },
-        InlineProtocolV3Error::CommitOutcomeUnknown => {
-            crate::realtime::RealtimeError::CommitOutcomeUnknown
-        }
-        InlineProtocolV3Error::Closed => crate::realtime::RealtimeError::ConnectionClosed,
-        InlineProtocolV3Error::AuthorizationInvalidated | InlineProtocolV3Error::SessionRevoked => {
-            crate::realtime::RealtimeError::AuthenticationInvalidated
-        }
-        InlineProtocolV3Error::UpdateBufferOverflow => {
-            crate::realtime::RealtimeError::EventLagged { skipped: 1 }
-        }
-        other => crate::realtime::RealtimeError::InlineProtocol {
-            message: other.to_string(),
-        },
-    }
+/// Whether a 4401 close proves that the account's session is gone. Only the
+/// server's confirmed revocation does; any other one takes a new temporary key
+/// and must never sign the account out.
+pub(crate) fn close_reason_is_revocation(reason: &str) -> bool {
+    reason == SESSION_REVOKED_CONFIRMED_REASON
 }
 
 fn authorization_close_error(reason: &str) -> InlineProtocolV3Error {
-    if reason == SESSION_REVOKED_CONFIRMED_REASON {
+    if close_reason_is_revocation(reason) {
         InlineProtocolV3Error::SessionRevoked
     } else {
         InlineProtocolV3Error::AuthorizationInvalidated
     }
-}
-
-/// Whether an error that ended a live, authenticated socket proves the account
-/// session is gone. Only the server's confirmed revocation does; a recoverable
-/// 4401 must reconnect (and regenerate the temporary key), never log out.
-fn live_close_invalidates_account(error: &InlineProtocolV3Error) -> bool {
-    error.is_session_revoked()
-}
-
-fn authentication_invalidated_realtime_error() -> crate::realtime::RealtimeError {
-    crate::realtime::RealtimeError::AuthenticationInvalidated
 }
 
 #[cfg(test)]
@@ -1511,12 +1103,8 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            rpc_error(error.clone()),
+            rpc_error(error),
             InlineProtocolV3Error::Rpc { status: 504, .. }
-        ));
-        assert!(matches!(
-            realtime_rpc_error(error),
-            crate::realtime::RealtimeError::RpcError { code: 504, .. }
         ));
     }
 
@@ -1575,45 +1163,6 @@ mod tests {
     }
 
     #[test]
-    fn actor_send_error_classification_keeps_prewrite_failures_retryable() {
-        let timeout = || crate::realtime::RealtimeError::Timeout {
-            operation: "Inline Protocol",
-            timeout: Duration::from_secs(1),
-        };
-        assert!(matches!(
-            realtime_send_error_after_admission(timeout(), false, false),
-            crate::realtime::RealtimeError::Timeout { .. }
-        ));
-        assert!(matches!(
-            realtime_send_error_after_admission(timeout(), false, true),
-            crate::realtime::RealtimeError::CommitOutcomeUnknown
-        ));
-        assert!(matches!(
-            realtime_send_error_after_admission(timeout(), true, true),
-            crate::realtime::RealtimeError::Timeout { .. }
-        ));
-    }
-
-    #[test]
-    fn maps_v3_push_payloads_into_the_existing_session_event_stream() {
-        let update = proto::Update::default();
-        let payload = proto::RealtimeV3Update {
-            message: Some(proto::ServerMessage {
-                payload: Some(proto::server_message::Payload::Update(
-                    proto::UpdatesPayload {
-                        updates: vec![update.clone()],
-                    },
-                )),
-            }),
-        }
-        .encode_to_vec();
-        assert_eq!(
-            realtime_event_from_update_payload(&payload).unwrap(),
-            Some(crate::realtime::RealtimeEvent::Updates(vec![update]))
-        );
-    }
-
-    #[test]
     fn explicit_session_revocation_is_terminal_authentication_failure() {
         assert!(InlineProtocolV3Error::AuthorizationInvalidated.is_authorization_invalidated());
         assert!(InlineProtocolV3Error::SessionRevoked.is_authorization_invalidated());
@@ -1630,27 +1179,6 @@ mod tests {
             assert!(!recoverable.is_session_revoked(), "{reason}");
             assert!(recoverable.is_authorization_invalidated(), "{reason}");
         }
-    }
-
-    #[test]
-    fn a_recoverable_4401_on_a_live_socket_reconnects_instead_of_logging_out() {
-        // A temporary key the server no longer holds (e.g. after a deploy)
-        // must not clear the stored session: the reconnect regenerates it.
-        for reason in ["authorization_unavailable", "", "session_revoked"] {
-            assert!(
-                !live_close_invalidates_account(&authorization_close_error(reason)),
-                "{reason}"
-            );
-        }
-        assert!(!live_close_invalidates_account(
-            &InlineProtocolV3Error::Closed
-        ));
-        assert!(!live_close_invalidates_account(
-            &InlineProtocolV3Error::AuthorizationInvalidated
-        ));
-        assert!(live_close_invalidates_account(&authorization_close_error(
-            "session_revoked_confirmed"
-        )));
     }
 
     #[test]
@@ -1677,156 +1205,6 @@ mod tests {
             None,
         ));
         assert!(temporary_key_rotation_due_at(0, true, None));
-    }
-
-    #[test]
-    fn malformed_or_mismatched_application_results_are_terminal() {
-        assert!(matches!(
-            decode_session_rpc_response(&[0, 1, 2, 3]),
-            Err(crate::realtime::RealtimeError::InlineProtocol { .. })
-        ));
-
-        let unexpected = proto::RealtimeV3Response {
-            body: Some(proto::realtime_v3_response::Body::AuthBegin(
-                proto::AuthBeginResult::default(),
-            )),
-        };
-        let encoded = inline_protocol::secure::encode_inline_result(&unexpected.encode_to_vec())
-            .expect("encode application result");
-        assert!(matches!(
-            decode_session_rpc_response(&encoded),
-            Err(crate::realtime::RealtimeError::InlineProtocol { .. })
-        ));
-
-        let missing = proto::RealtimeV3Response {
-            body: Some(proto::realtime_v3_response::Body::RpcResult(
-                proto::RpcResult::default(),
-            )),
-        };
-        let encoded = inline_protocol::secure::encode_inline_result(&missing.encode_to_vec())
-            .expect("encode application result");
-        assert!(matches!(
-            decode_session_rpc_response(&encoded),
-            Err(crate::realtime::RealtimeError::MissingResult)
-        ));
-
-        let mismatched = proto::rpc_result::Result::GetChats(proto::GetChatsResult::default());
-        let mismatch = crate::realtime::validate_rpc_result_for_method(
-            proto::Method::SendMessage,
-            &mismatched,
-        )
-        .expect_err("mismatched typed result must fail validation");
-        assert!(matches!(
-            authenticated_result_failure(false, mismatch),
-            crate::realtime::RealtimeError::CommitOutcomeUnknown
-        ));
-
-        assert!(matches!(
-            authenticated_result_failure(true, crate::realtime::RealtimeError::MissingResult,),
-            crate::realtime::RealtimeError::MissingResult
-        ));
-    }
-
-    #[test]
-    fn unauthenticated_application_rpc_does_not_poison_a_healthy_session() {
-        let response = proto::RealtimeV3Response {
-            body: Some(proto::realtime_v3_response::Body::RpcError(
-                proto::RpcError {
-                    req_msg_id: 0,
-                    error_code: proto::rpc_error::Code::Unauthenticated as i32,
-                    message: "request rejected".into(),
-                    code: 401,
-                    retry_after_seconds: 0,
-                },
-            )),
-        };
-        let encoded = inline_protocol::secure::encode_inline_result(&response.encode_to_vec())
-            .expect("encode application result");
-        assert!(matches!(
-            decode_session_rpc_response(&encoded),
-            Ok(Err(crate::realtime::RealtimeError::RpcError {
-                code: 401,
-                ..
-            }))
-        ));
-
-        let deadline = inline_protocol::secure::encode_inline_result(
-            &proto::RealtimeV3Response {
-                body: Some(proto::realtime_v3_response::Body::RpcError(
-                    proto::RpcError {
-                        code: 504,
-                        error_code: proto::rpc_error::Code::InternalError as i32,
-                        message: "application deadline".into(),
-                        ..Default::default()
-                    },
-                )),
-            }
-            .encode_to_vec(),
-        )
-        .unwrap();
-        assert!(matches!(
-            decode_session_rpc_response(&deadline),
-            Ok(Err(crate::realtime::RealtimeError::RpcError {
-                code: 504,
-                ..
-            }))
-        ));
-    }
-
-    #[test]
-    fn carrier_deadline_is_request_local_in_multiplexed_decoder() {
-        let payload = inline_protocol::secure::encode_rpc_error(504, "deadline").unwrap();
-        assert!(matches!(
-            decode_session_rpc_response(&payload),
-            Ok(Err(crate::realtime::RealtimeError::CommitOutcomeUnknown))
-        ));
-
-        let result = proto::RealtimeV3Response {
-            body: Some(proto::realtime_v3_response::Body::RpcResult(
-                proto::RpcResult {
-                    req_msg_id: 0,
-                    result: Some(proto::rpc_result::Result::GetMe(
-                        proto::GetMeResult::default(),
-                    )),
-                },
-            )),
-        };
-        let encoded =
-            inline_protocol::secure::encode_inline_result(&result.encode_to_vec()).unwrap();
-        assert!(matches!(
-            decode_session_rpc_response(&encoded),
-            Ok(Ok(proto::rpc_result::Result::GetMe(_)))
-        ));
-    }
-
-    #[test]
-    fn carrier_preexecution_rejection_does_not_poison_multiplexed_decoder() {
-        let payload = inline_protocol::secure::encode_rpc_error(503, "overloaded").unwrap();
-        assert!(matches!(
-            decode_session_rpc_response(&payload),
-            Ok(Err(crate::realtime::RealtimeError::RpcError {
-                code: 503,
-                error_name,
-                ..
-            })) if error_name == "REJECTED_BEFORE_EXECUTION"
-        ));
-
-        let result = proto::RealtimeV3Response {
-            body: Some(proto::realtime_v3_response::Body::RpcResult(
-                proto::RpcResult {
-                    req_msg_id: 0,
-                    result: Some(proto::rpc_result::Result::GetMe(
-                        proto::GetMeResult::default(),
-                    )),
-                },
-            )),
-        };
-        let encoded =
-            inline_protocol::secure::encode_inline_result(&result.encode_to_vec()).unwrap();
-        assert!(matches!(
-            decode_session_rpc_response(&encoded),
-            Ok(Ok(proto::rpc_result::Result::GetMe(_)))
-        ));
     }
 }
 

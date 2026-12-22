@@ -224,6 +224,11 @@ pub enum Event {
         /// The request.
         id: RequestId,
     },
+    /// The server has the request; its result comes later.
+    Acked {
+        /// The request.
+        id: RequestId,
+    },
     /// An `inline.update` payload pushed by the server.
     Update(Vec<u8>),
     /// The pending ping was answered.
@@ -313,6 +318,12 @@ struct Ping {
     sequence_number: i32,
     deadline: Instant,
 }
+
+/// The owner pings when it wants to and closes a dead link itself.
+const OWNER_PINGS: Heartbeat = Heartbeat {
+    interval: Duration::from_secs(365 * 24 * 60 * 60),
+    timeout: Duration::from_secs(365 * 24 * 60 * 60),
+};
 
 struct HeartbeatState {
     config: Heartbeat,
@@ -642,6 +653,23 @@ impl Session {
             next_ping_at: now.mono.saturating_add(heartbeat.interval),
             ping: None,
         });
+    }
+
+    /// Pings once, for an owner that decides by itself when a link is dead.
+    /// [`Event::Pong`] says it was answered.
+    pub fn ping(&mut self, now: Now) {
+        let now = self.observe(now);
+        if !matches!(self.phase, Phase::Open) {
+            return;
+        }
+        if self.heartbeat.is_none() {
+            self.heartbeat = Some(HeartbeatState {
+                config: OWNER_PINGS,
+                next_ping_at: now.mono.saturating_add(OWNER_PINGS.interval),
+                ping: None,
+            });
+        }
+        self.send_ping(now);
     }
 
     /// Sends pending acknowledgements now.
@@ -1119,7 +1147,7 @@ impl Session {
             NEW_SESSION_CREATED => {
                 self.authorization.server_salt = read_i64(&body, 20)?;
             }
-            MSGS_ACK => {}
+            MSGS_ACK => self.receive_acks(&body)?,
             MSGS_STATE_INFO => self.receive_state_info(&body, now)?,
             PONG => self.receive_pong(&body)?,
             BAD_MSG_NOTIFICATION | BAD_SERVER_SALT => {
@@ -1132,6 +1160,15 @@ impl Session {
                 {
                     self.queue.push_back(Queued::Event(Event::Update(payload)));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_acks(&mut self, body: &[u8]) -> Result<(), wire::Malformed> {
+        for message_id in wire::decode_long_vector(body, 4)? {
+            if let Some(&id) = self.by_message_id.get(&message_id) {
+                self.queue.push_back(Queued::Event(Event::Acked { id }));
             }
         }
         Ok(())

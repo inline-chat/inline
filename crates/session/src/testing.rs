@@ -18,7 +18,7 @@ use inline_protocol::secure::{
     AbridgedFrame, Direction, InlineApplicationObject, MESSAGE_CONTAINER_CONSTRUCTOR,
     ReceiveMessageWindow, RecordFields, aes_ige_decrypt, decode_abridged_frame,
     decode_inline_application_object, decrypt_record, derive_v2_aes, encode_abridged_packet,
-    encode_inline_result, encode_inline_update, encode_rpc_error, encrypt_record,
+    encode_inline_result, encode_inline_update, encode_msgs_ack, encode_rpc_error, encrypt_record,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
@@ -205,6 +205,11 @@ impl FakeServer {
         ]
         .concat();
         self.send(&body, false, unix_ms);
+    }
+
+    /// Says it has these requests, before their results.
+    pub fn acknowledge(&mut self, message_ids: &[i64], unix_ms: i64) {
+        self.send(&encode_msgs_ack(message_ids), false, unix_ms);
     }
 
     /// Pushes an `inline.update` around `payload`.

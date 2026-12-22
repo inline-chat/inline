@@ -38,6 +38,7 @@ pub mod api;
 pub mod client_info;
 pub mod native_upload;
 pub mod realtime;
+pub mod realtime_link;
 pub mod realtime_v3;
 pub mod tls;
 
@@ -60,6 +61,7 @@ pub use realtime::{
     DEFAULT_SESSION_MAX_IN_FLIGHT_RPCS, RealtimeClient, RealtimeClientBuilder, RealtimeError,
     RealtimeEvent, RealtimeEventReceiver, RealtimeSession, RpcRequest,
 };
+pub use realtime_link::{LinkAnswer, LinkEnd, LinkEvent, LinkHandle, RealtimeLink};
 pub use realtime_v3::{
     INLINE_PROTOCOL_PRODUCTION_PUBLIC_RING_JSON, InlineProtocolAuthorization,
     InlineProtocolPublicKey, InlineProtocolV3Connection, InlineProtocolV3Error,

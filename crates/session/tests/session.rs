@@ -337,6 +337,33 @@ fn pings_keep_a_quiet_session_alive_and_a_missing_pong_closes_it() {
 }
 
 #[test]
+fn an_owner_that_pings_by_itself_hears_every_pong_and_no_timeout() {
+    let mut pair = pair(31);
+    pair.server.answer_pings = false;
+    pair.client.ping(pair.now);
+    pair.drive();
+    pair.advance(Duration::from_secs(3_600));
+    assert!(pair.client.is_open(), "a dead link is the owner's to judge");
+
+    pair.server.answer_pings = true;
+    pair.client.ping(pair.now);
+    pair.drive();
+    assert!(matches!(pair.events[..], [Event::Pong { .. }]));
+}
+
+#[test]
+fn the_server_says_it_has_a_request_before_its_result() {
+    let mut pair = pair(32);
+    let id = pair.client.invoke(b"request-", pair.now).unwrap();
+    let sent = invokes(&pair.drive());
+    // It may also name something this session no longer waits for.
+    pair.server.acknowledge(&[sent[0].0, 4], pair.now.unix_ms);
+    pair.drive();
+    assert!(matches!(pair.events[..], [Event::Acked { id: acked }] if acked == id));
+    assert!(pair.client.has_pending());
+}
+
+#[test]
 fn traffic_from_the_server_keeps_a_session_with_a_late_pong_alive() {
     // A slow uplink: the ping waits behind parts already written, so its pong is late, but
     // results keep arriving. Only silence past the timeout closes the session.

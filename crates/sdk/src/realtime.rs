@@ -16,6 +16,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use url::Url;
 
 use crate::client_info::{self, ClientIdentity};
+use crate::realtime_link::{LinkEnd, LinkEvent, Protocol, RealtimeLink, V2};
 use inline_protocol::proto;
 
 /// Default timeout for opening a realtime connection.
@@ -212,8 +213,7 @@ pub struct RealtimeClient {
     ws: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
-    seq: u32,
-    id_gen: IdGenerator,
+    ids: MessageIds,
     rpc_timeout: Option<Duration>,
     heartbeat_interval: Option<Duration>,
     heartbeat_timeout: Duration,
@@ -557,16 +557,24 @@ impl RealtimeSession {
         }
     }
 
-    fn from_client(client: RealtimeClient) -> Self {
-        let rpc_timeout = client.rpc_timeout;
-        let heartbeat_interval = client.heartbeat_interval;
-        let heartbeat_timeout = client.heartbeat_timeout;
-        let max_in_flight_rpcs = client.max_in_flight_rpcs;
+    /// Serves cloneable handles over `link`.
+    pub(crate) fn over(
+        link: RealtimeLink,
+        rpc_timeout: Option<Duration>,
+        heartbeat_interval: Option<Duration>,
+        heartbeat_timeout: Duration,
+        max_in_flight_rpcs: usize,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::channel(DEFAULT_SESSION_COMMAND_CAPACITY);
         let (event_tx, initial_event_rx) = broadcast::channel(DEFAULT_SESSION_EVENT_CAPACITY);
         let (closed_tx, closed_rx) = watch::channel(false);
+        let heartbeat = heartbeat_interval.map(|interval| Heartbeat {
+            interval,
+            timeout: heartbeat_timeout,
+        });
         tokio::spawn(run_realtime_session(
-            client,
+            link,
+            heartbeat,
             command_rx,
             event_tx.clone(),
             closed_tx,
@@ -580,30 +588,6 @@ impl RealtimeSession {
             heartbeat_interval,
             heartbeat_timeout,
             rpc_permits: Arc::new(Semaphore::new(max_in_flight_rpcs)),
-        }
-    }
-
-    pub(crate) fn from_inline_protocol_v3(
-        client: crate::realtime_v3::InlineProtocolV3Connection,
-    ) -> Self {
-        let (command_tx, command_rx) = mpsc::channel(DEFAULT_SESSION_COMMAND_CAPACITY);
-        let (event_tx, initial_event_rx) = broadcast::channel(DEFAULT_SESSION_EVENT_CAPACITY);
-        let (closed_tx, closed_rx) = watch::channel(false);
-        tokio::spawn(crate::realtime_v3::run_inline_protocol_v3_session(
-            client,
-            command_rx,
-            event_tx.clone(),
-            closed_tx,
-        ));
-        Self {
-            commands: command_tx,
-            events: event_tx,
-            initial_events: Arc::new(Mutex::new(Some(initial_event_rx))),
-            closed: closed_rx,
-            rpc_timeout: Some(DEFAULT_RPC_TIMEOUT),
-            heartbeat_interval: Some(DEFAULT_HEARTBEAT_INTERVAL),
-            heartbeat_timeout: DEFAULT_HEARTBEAT_TIMEOUT,
-            rpc_permits: Arc::new(Semaphore::new(DEFAULT_SESSION_MAX_IN_FLIGHT_RPCS)),
         }
     }
 }
@@ -764,8 +748,7 @@ impl RealtimeClientBuilder {
         log::debug!(target: "inline_sdk::realtime", "websocket connected");
         let mut client = RealtimeClient {
             ws,
-            seq: 0,
-            id_gen: IdGenerator::new(),
+            ids: MessageIds::default(),
             rpc_timeout: self.rpc_timeout,
             heartbeat_interval: self.heartbeat_interval,
             heartbeat_timeout: self.heartbeat_timeout,
@@ -792,7 +775,7 @@ impl RealtimeClientBuilder {
     /// Opens one WebSocket and starts a multiplexed session for concurrent RPC
     /// calls and pushed events.
     pub async fn connect_session(self) -> Result<RealtimeSession, RealtimeError> {
-        self.connect().await.map(RealtimeSession::from_client)
+        self.connect().await.map(RealtimeClient::into_session)
     }
 }
 
@@ -800,7 +783,33 @@ impl RealtimeClient {
     /// Converts this authenticated connection into a multiplexed session,
     /// preserving its socket, request IDs, and timeout policy.
     pub fn into_session(self) -> RealtimeSession {
-        RealtimeSession::from_client(self)
+        let (rpc_timeout, interval, timeout, max_in_flight) = (
+            self.rpc_timeout,
+            self.heartbeat_interval,
+            self.heartbeat_timeout,
+            self.max_in_flight_rpcs,
+        );
+        RealtimeSession::over(
+            // It has no use for acknowledgements.
+            self.link(false),
+            rpc_timeout,
+            interval,
+            timeout,
+            max_in_flight,
+        )
+    }
+
+    /// Hands the connection to a host that decides by itself when to ping,
+    /// retry and reconnect.
+    pub fn into_link(self) -> RealtimeLink {
+        self.link(true)
+    }
+
+    fn link(self, acknowledges: bool) -> RealtimeLink {
+        RealtimeLink::start(
+            self.ws,
+            Protocol::V2(Box::new(V2::new(self.ids, acknowledges))),
+        )
     }
 
     /// Invokes a typed Inline RPC request.
@@ -838,20 +847,18 @@ impl RealtimeClient {
         method: proto::Method,
         input: proto::rpc_call::Input,
     ) -> Result<u64, RealtimeError> {
-        let message_id = self.next_id();
+        let message = self
+            .ids
+            .wrap(proto::client_message::Body::RpcCall(proto::RpcCall {
+                method: method as i32,
+                input: Some(input),
+            }));
+        let message_id = message.id;
         log::trace!(
             target: "inline_sdk::realtime",
             "sending rpc method={} msg_id={message_id}",
             method.as_str_name()
         );
-        let message = proto::ClientMessage {
-            id: message_id,
-            seq: self.next_seq(),
-            body: Some(proto::client_message::Body::RpcCall(proto::RpcCall {
-                method: method as i32,
-                input: Some(input),
-            })),
-        };
         self.send_client_message(message).await?;
         Ok(message_id)
     }
@@ -882,12 +889,9 @@ impl RealtimeClient {
         identity: &ClientIdentity,
     ) -> Result<(), RealtimeError> {
         let init = connection_init_for_token(token, identity);
-        let message = proto::ClientMessage {
-            id: self.next_id(),
-            seq: self.next_seq(),
-            body: Some(proto::client_message::Body::ConnectionInit(init)),
-        };
-
+        let message = self
+            .ids
+            .wrap(proto::client_message::Body::ConnectionInit(init));
         self.send_client_message(message).await
     }
 
@@ -1016,20 +1020,9 @@ impl RealtimeClient {
     }
 
     async fn send_ack(&mut self, msg_id: u64) -> Result<(), RealtimeError> {
-        let message = proto::ClientMessage {
-            id: self.next_id(),
-            seq: self.next_seq(),
-            body: Some(proto::client_message::Body::Ack(proto::Ack { msg_id })),
-        };
-        self.send_client_message(message).await
-    }
-
-    async fn send_ping(&mut self, nonce: u64) -> Result<(), RealtimeError> {
-        let message = proto::ClientMessage {
-            id: self.next_id(),
-            seq: self.next_seq(),
-            body: Some(proto::client_message::Body::Ping(proto::Ping { nonce })),
-        };
+        let message = self
+            .ids
+            .wrap(proto::client_message::Body::Ack(proto::Ack { msg_id }));
         self.send_client_message(message).await
     }
 
@@ -1060,172 +1053,180 @@ impl RealtimeClient {
             }
         }
     }
+}
 
-    fn next_seq(&mut self) -> u32 {
-        self.seq = self.seq.wrapping_add(1);
-        self.seq
-    }
+/// Pings while a session is open, and when a missing answer means it is dead.
+#[derive(Clone, Copy)]
+struct Heartbeat {
+    interval: Duration,
+    timeout: Duration,
+}
 
-    fn next_id(&mut self) -> u64 {
-        self.id_gen.next_id()
+struct PendingRpc {
+    method: proto::Method,
+    response: oneshot::Sender<Result<proto::rpc_result::Result, RealtimeError>>,
+}
+
+impl PendingRpc {
+    /// Whether the server's answer has the shape this method promises.
+    fn answered(self, answer: crate::realtime_link::LinkAnswer) -> bool {
+        let (answer, sound) = match answer {
+            Err(error) => (Err(rpc_error_from_proto(error)), true),
+            Ok(result) => {
+                match result
+                    .result
+                    .ok_or(RealtimeError::MissingResult)
+                    .and_then(|result| {
+                        validate_rpc_result_for_method(self.method, &result).map(|()| result)
+                    }) {
+                    Ok(result) => (Ok(result), true),
+                    // The server ran it, whatever it did.
+                    Err(_) if !rpc_method_is_read_only(self.method) => {
+                        (Err(RealtimeError::CommitOutcomeUnknown), false)
+                    }
+                    Err(error) => (Err(error), false),
+                }
+            }
+        };
+        let _ = self.response.send(answer);
+        sound
     }
 }
 
+/// Serves [`RealtimeSession`] handles over one link: gives every caller its
+/// answer, publishes what the server pushes, and ends when the link is dead.
 async fn run_realtime_session(
-    mut client: RealtimeClient,
+    mut link: RealtimeLink,
+    heartbeat: Option<Heartbeat>,
     mut commands: mpsc::Receiver<SessionCommand>,
     events: broadcast::Sender<RealtimeEvent>,
     closed: watch::Sender<bool>,
 ) {
-    let heartbeat_interval = client.heartbeat_interval;
-    let heartbeat_timeout = client.heartbeat_timeout;
-    let mut heartbeat =
-        tokio::time::interval(heartbeat_interval.unwrap_or(Duration::from_secs(24 * 60 * 60)));
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    heartbeat.tick().await;
-    let mut pending_ping: Option<(u64, tokio::time::Instant)> = None;
-    let mut authentication_invalidated = false;
-    let mut pending =
-        HashMap::<u64, oneshot::Sender<Result<proto::rpc_result::Result, RealtimeError>>>::new();
+    use tokio::time::Instant;
+
+    let wire = link.handle();
+    let mut pending = HashMap::<u64, PendingRpc>::new();
+    let mut next_call = 0;
+    let mut revoked = false;
+    // The next ping, or how long the last one may still wait. Anything the
+    // server sends moves the latter: a slow uplink delays a pong behind bytes
+    // already written, while answers keep coming.
+    let mut ping_at = heartbeat.map(|heartbeat| Instant::now() + heartbeat.interval);
+    let mut dead_at: Option<Instant> = None;
 
     loop {
-        // A timed-out or cancelled caller drops its receiver. Remove those
-        // entries before accepting more work so an unresponsive server cannot
-        // grow the pending map indefinitely.
-        pending.retain(|_, response| !response.is_closed());
-        let heartbeat_deadline = pending_ping
-            .map(|(_, deadline)| deadline)
-            .unwrap_or_else(tokio::time::Instant::now);
+        // A caller that gave up drops its receiver. An unresponsive server
+        // cannot grow the map without bound.
+        pending.retain(|call, rpc| {
+            let waiting = !rpc.response.is_closed();
+            if !waiting {
+                wire.forget(*call);
+            }
+            waiting
+        });
         tokio::select! {
-            _ = heartbeat.tick(), if heartbeat_interval.is_some() => {
-                if pending_ping.is_none() {
-                    let nonce = client.next_id();
-                    if let Err(error) = client.send_ping(nonce).await {
-                        log::warn!(
-                            target: "inline_sdk::realtime",
-                            "failed to send realtime heartbeat: {error}"
-                        );
-                        break;
+            biased;
+            event = link.next() => match event {
+                Some(LinkEvent::Heard) => {
+                    if let (Some(at), Some(heartbeat)) = (&mut dead_at, heartbeat) {
+                        *at = Instant::now() + heartbeat.timeout;
                     }
-                    pending_ping = Some((nonce, tokio::time::Instant::now() + heartbeat_timeout));
                 }
-            }
-            _ = tokio::time::sleep_until(heartbeat_deadline), if pending_ping.is_some() => {
-                let nonce = pending_ping.map(|(nonce, _)| nonce).unwrap_or_default();
-                log::warn!(
-                    target: "inline_sdk::realtime",
-                    "realtime heartbeat timed out nonce={nonce} timeout={heartbeat_timeout:?}"
-                );
-                break;
-            }
-            command = commands.recv() => {
-                let Some(command) = command else {
+                Some(LinkEvent::Pong) => {
+                    dead_at = None;
+                    ping_at = heartbeat.map(|heartbeat| Instant::now() + heartbeat.interval);
+                }
+                Some(LinkEvent::Acked(_)) => {}
+                Some(LinkEvent::Answered(call, answer)) => {
+                    if let Some(rpc) = pending.remove(&call)
+                        && !rpc.answered(*answer)
+                    {
+                        // Requests and results no longer match up.
+                        wire.close();
+                    }
+                }
+                Some(LinkEvent::Refused(call)) => {
+                    if let Some(rpc) = pending.remove(&call) {
+                        let _ = rpc.response.send(Err(rejected_before_execution()));
+                    }
+                }
+                Some(LinkEvent::Released { call, .. }) => {
+                    if let Some(rpc) = pending.remove(&call) {
+                        let _ = rpc.response.send(Err(if revoked {
+                            RealtimeError::AuthenticationInvalidated
+                        } else if *closed.borrow() {
+                            RealtimeError::ConnectionClosed
+                        } else {
+                            RealtimeError::CommitOutcomeUnknown
+                        }));
+                    }
+                }
+                Some(LinkEvent::Updates(updates)) => {
+                    let _ = events.send(RealtimeEvent::Updates(updates));
+                }
+                Some(LinkEvent::Grid(event)) => {
+                    let _ = events.send(RealtimeEvent::Grid(*event));
+                }
+                Some(LinkEvent::Bot(event)) => {
+                    let _ = events.send(RealtimeEvent::Bot(*event));
+                }
+                Some(LinkEvent::Closed(end)) => {
+                    log::debug!(target: "inline_sdk::realtime", "realtime session ended: {end:?}");
+                    if end == LinkEnd::Revoked {
+                        revoked = true;
+                        let _ = events.send(RealtimeEvent::AuthenticationInvalidated);
+                    }
+                    let _ = closed.send(true);
+                }
+                None => break,
+            },
+            command = commands.recv(), if !*closed.borrow() => {
+                let Some(SessionCommand::Invoke { method, input, admission, attempted, response }) =
+                    command
+                else {
                     break;
                 };
-                match command {
-                    SessionCommand::Invoke { method, input, admission, attempted, response } => {
-                        if !admit_session_command(&admission) {
-                            continue;
-                        }
-                        match client.send_rpc_call(method, input).await {
-                            Ok(message_id) => {
-                                attempted.store(true, Ordering::Release);
-                                pending.insert(message_id, response);
-                            }
-                            Err(error) => {
-                                let _ = response.send(Err(error));
-                                break;
-                            }
-                        }
-                    }
+                if !admit_session_command(&admission) {
+                    continue;
                 }
+                next_call += 1;
+                attempted.store(true, Ordering::Release);
+                pending.insert(next_call, PendingRpc { method, response });
+                wire.send(next_call, proto::RpcCall {
+                    method: method as i32,
+                    input: Some(input),
+                });
             }
-            message = client.read_server_message() => {
-                let message = match message {
-                    Ok(message) => message,
-                    Err(error) => {
-                        log::warn!(
-                            target: "inline_sdk::realtime",
-                            "multiplexed realtime session stopped: {error}"
-                        );
-                        break;
-                    }
-                };
-                match message.body {
-                    Some(proto::server_protocol_message::Body::RpcResult(result)) => {
-                        if let Some(response) = pending.remove(&result.req_msg_id) {
-                            let value = result.result.ok_or(RealtimeError::MissingResult);
-                            let _ = response.send(value);
-                        } else {
-                            log::debug!(
-                                target: "inline_sdk::realtime",
-                                "received result for unknown or timed-out rpc msg_id={}",
-                                result.req_msg_id
-                            );
-                        }
-                    }
-                    Some(proto::server_protocol_message::Body::RpcError(error)) => {
-                        if let Some(response) = pending.remove(&error.req_msg_id) {
-                            let _ = response.send(Err(rpc_error_from_proto(error)));
-                        } else {
-                            log::debug!(
-                                target: "inline_sdk::realtime",
-                                "received error for unknown or timed-out rpc msg_id={}",
-                                error.req_msg_id
-                            );
-                        }
-                    }
-                    Some(proto::server_protocol_message::Body::Message(server_message)) => {
-                        match client.server_payload_event(message.id, server_message).await {
-                            Ok(Some(event)) => {
-                                let _ = events.send(event);
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                log::warn!(
-                                    target: "inline_sdk::realtime",
-                                    "failed to route pushed realtime event: {error}"
-                                );
-                                break;
-                            }
-                        }
-                    }
-                    Some(proto::server_protocol_message::Body::Ack(ack)) => {
-                        let _ = events.send(RealtimeEvent::Ack { msg_id: ack.msg_id });
-                    }
-                    Some(proto::server_protocol_message::Body::Pong(pong)) => {
-                        if pending_ping.is_some_and(|(nonce, _)| nonce == pong.nonce) {
-                            pending_ping = None;
-                        }
-                        let _ = events.send(RealtimeEvent::Pong { nonce: pong.nonce });
-                    }
-                    Some(proto::server_protocol_message::Body::ConnectionError(error)) => {
-                        let error = connection_error_from_proto(error);
-                        if matches!(error, RealtimeError::AuthenticationInvalidated) {
-                            authentication_invalidated = true;
-                            let _ = events.send(RealtimeEvent::AuthenticationInvalidated);
-                        }
-                        log::warn!(
-                            target: "inline_sdk::realtime",
-                            "multiplexed realtime session rejected: {error}"
-                        );
-                        break;
-                    }
-                    Some(proto::server_protocol_message::Body::ConnectionOpen(_)) | None => {}
-                }
+            _ = sleep_until_some(ping_at) => {
+                wire.ping();
+                ping_at = None;
+                dead_at = heartbeat.map(|heartbeat| Instant::now() + heartbeat.timeout);
+            }
+            _ = sleep_until_some(dead_at) => {
+                log::warn!(target: "inline_sdk::realtime", "realtime heartbeat timed out");
+                dead_at = None;
+                wire.close();
             }
         }
     }
-
-    for (_, response) in pending {
-        let error = if authentication_invalidated {
-            RealtimeError::AuthenticationInvalidated
-        } else {
-            RealtimeError::ConnectionClosed
-        };
-        let _ = response.send(Err(error));
-    }
     let _ = closed.send(true);
+}
+
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn rejected_before_execution() -> RealtimeError {
+    RealtimeError::RpcError {
+        code: 503,
+        error_code: proto::rpc_error::Code::Unknown as i32,
+        error_name: "REJECTED_BEFORE_EXECUTION".into(),
+        message: "Realtime application rejected before execution".into(),
+        friendly: "Realtime application rejected before execution (status 503)".into(),
+    }
 }
 
 macro_rules! rpc_requests {
@@ -2368,29 +2369,34 @@ where
     }
 }
 
-struct IdGenerator {
+/// Numbers this connection's messages. IDs are unique and increasing: seconds
+/// above a counter, and never lower when the clock steps back.
+#[derive(Default)]
+pub(crate) struct MessageIds {
     last_timestamp: u64,
     sequence: u32,
+    seq: u32,
 }
 
-impl IdGenerator {
-    fn new() -> Self {
-        Self {
-            last_timestamp: 0,
-            sequence: 0,
-        }
-    }
-
-    fn next_id(&mut self) -> u64 {
+impl MessageIds {
+    pub(crate) fn next_id(&mut self) -> u64 {
         let timestamp = current_epoch_seconds().saturating_sub(EPOCH_SECONDS);
-        if timestamp == self.last_timestamp {
-            self.sequence = self.sequence.wrapping_add(1);
-        } else {
+        if timestamp > self.last_timestamp {
             self.sequence = 0;
             self.last_timestamp = timestamp;
+        } else {
+            self.sequence = self.sequence.wrapping_add(1);
         }
+        (self.last_timestamp << 32) | u64::from(self.sequence)
+    }
 
-        (timestamp << 32) | self.sequence as u64
+    pub(crate) fn wrap(&mut self, body: proto::client_message::Body) -> proto::ClientMessage {
+        self.seq = self.seq.wrapping_add(1);
+        proto::ClientMessage {
+            id: self.next_id(),
+            seq: self.seq,
+            body: Some(body),
+        }
     }
 }
 
