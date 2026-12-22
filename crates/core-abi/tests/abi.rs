@@ -100,6 +100,14 @@ fn outputs_can_wait_for_the_next_step() {
 }
 
 #[test]
+fn a_seed_may_be_text() {
+    for seed in [json!(u64::MAX), json!(u64::MAX.to_string())] {
+        let host = Host::open(&json!({"seed": seed, "start": 0}));
+        assert_eq!(host.output(), json!({}));
+    }
+}
+
+#[test]
 fn a_core_that_did_not_open_says_so() {
     let mut host = Host::open(&json!({"seed": "seven"}));
     assert_eq!(host.output()["broken"], true);

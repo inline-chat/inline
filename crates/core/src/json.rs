@@ -28,8 +28,9 @@ impl JsonCore {
     /// A core for one account and one run.
     ///
     /// `start` is `{"config": {...}, "seed": 7, "start": 0, "restored": {...}}`:
-    /// the settings that differ from the defaults, a random number of at most
-    /// 53 bits, the time now, and what the account's store holds.
+    /// the settings that differ from the defaults, a random 64-bit number (as
+    /// text where numbers are not that big), the time now, and what the
+    /// account's store holds.
     pub fn open(start: &Value) -> Result<Self, String> {
         let restored = &start["restored"];
         let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
@@ -47,7 +48,7 @@ impl JsonCore {
                     .collect::<Decoded<_>>()?,
             },
             at(&start["start"])?,
-            Box::new(SeededRng::new(uint(&start["seed"])?)),
+            Box::new(SeededRng::new(seed(&start["seed"])?)),
         )))
     }
 
@@ -224,6 +225,12 @@ fn int(value: &Value) -> Decoded<i64> {
 
 fn uint(value: &Value) -> Decoded<u64> {
     value.as_u64().ok_or_else(|| wrong("a number", value))
+}
+
+fn seed(value: &Value) -> Decoded<u64> {
+    let text = value.as_str().and_then(|text| text.parse().ok());
+    text.or(value.as_u64())
+        .ok_or_else(|| wrong("a seed", value))
 }
 
 fn at(value: &Value) -> Decoded<Instant> {
