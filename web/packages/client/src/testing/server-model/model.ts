@@ -296,6 +296,8 @@ export class ServerModel {
       if (message && message.fromId !== this.selfUserId && id > dialog.readMaxId) {
         this.unreadStaleChats.add(chatId)
       }
+      // The server deletes the row, random ID included: a send still being retried makes a new message.
+      if (message?.randomId != null) this.sentByRandomId.delete(message.randomId)
       chat.messages.delete(id)
     }
     const ids = messageIds.slice()
@@ -542,6 +544,15 @@ export class ServerModel {
       if (message.fromId !== this.selfUserId && message.id > dialog.readMaxId) count += 1
     }
     return count
+  }
+
+  /** An answer was lost on its way: the client knows these counts no better than before it. */
+  answerLost(staleBefore: ReadonlySet<bigint>) {
+    for (const chatId of staleBefore) this.unreadStaleChats.add(chatId)
+  }
+
+  get staleUnread(): ReadonlySet<bigint> {
+    return new Set(this.unreadStaleChats)
   }
 
   /**

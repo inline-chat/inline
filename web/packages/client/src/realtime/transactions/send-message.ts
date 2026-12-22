@@ -7,6 +7,7 @@ import type { AuthStore } from "../../auth"
 import { applySentUpdates } from "../updates"
 import { Mutation, type Transaction } from "./transaction"
 import { generateTempId, randomPositiveInt64, toBigInt } from "./helpers"
+import type { OutgoingSend } from "./send-order"
 
 export type SendMessageContext = {
   text?: string
@@ -34,11 +35,14 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
   }
   readonly messageWindowIntent
   readonly context: SendMessageContext
+  readonly outgoing: OutgoingSend
 
   constructor(context: SendMessageContext) {
+    const randomId = context.randomId ?? randomPositiveInt64()
+    this.outgoing = { chatId: context.chatId, randomId }
     this.context = {
       ...context,
-      randomId: context.randomId ?? randomPositiveInt64(),
+      randomId,
       temporaryMessageId: context.temporaryMessageId ?? generateTempId(),
       temporarySendDate:
         context.temporarySendDate ?? Math.floor(Date.now() / 1000),

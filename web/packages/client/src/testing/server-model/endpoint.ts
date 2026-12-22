@@ -61,6 +61,12 @@ export type ModelServerEndpointOptions = {
    * sends the core waits for its end. Default none (tests drive the time).
    */
   turn?: () => Promise<void>
+  /**
+   * Answer the calls that are here at the same time last first. The server
+   * runs a connection's calls side by side, so which of them it stores first
+   * is open: a client that needs an order waits for the answer in between.
+   */
+  sideBySide?: boolean
 }
 
 export class ModelServerEndpoint {
@@ -69,6 +75,7 @@ export class ModelServerEndpoint {
   autoOpen: boolean
   ackRpcs: boolean
   rejectWith: ConnectionError_Reason | undefined
+  sideBySide: boolean
   /** Frames the interceptor dropped, for reports. */
   readonly dropped: OutgoingFrame[] = []
 
@@ -77,6 +84,8 @@ export class ModelServerEndpoint {
   private readonly detach: () => void
   private readonly turn: (() => Promise<void>) | undefined
   private queue: Promise<void> = Promise.resolve()
+  /** Calls here at the same time (`sideBySide`), with the connection each came on. */
+  private together: { message: ClientMessage; connection: number }[] = []
 
   constructor(
     readonly model: ServerModel,
@@ -89,7 +98,13 @@ export class ModelServerEndpoint {
     this.interceptor = options.interceptor ?? (() => "deliver")
     this.beforeRpc = options.beforeRpc
     this.turn = options.turn
+    this.sideBySide = options.sideBySide ?? false
     const unsubscribe = transport.onClientMessage((message) => {
+      if (this.sideBySide && message.body.oneofKind === "rpcCall") {
+        this.together.push({ message, connection: transport.connection })
+        if (this.together.length === 1) setTimeout(() => this.answerTogether(), 1)
+        return
+      }
       this.enqueue(() => this.handle(message))
     })
     this.detach = () => {
@@ -105,7 +120,14 @@ export class ModelServerEndpoint {
 
   /** Wait for frames already accepted from the client to be answered. */
   idle() {
+    this.answerTogether()
     return this.queue
+  }
+
+  private answerTogether() {
+    for (const { message, connection } of this.together.splice(0).reverse()) {
+      if (connection === this.transport.connection) this.enqueue(() => this.handle(message))
+    }
   }
 
   dispose() {
@@ -148,6 +170,8 @@ export class ModelServerEndpoint {
           method: message.body.rpcCall.method,
           input: message.body.rpcCall.input,
         })
+        const staleUnread = this.model.staleUnread
+        const lost = this.transport.lost.length
         const outcome: RpcOutcome = this.model.handleRpc(
           session.id,
           message.body.rpcCall.method,
@@ -174,6 +198,7 @@ export class ModelServerEndpoint {
                   },
                 }),
         })
+        if (this.transport.lost.length > lost) this.model.answerLost(staleUnread)
         return
       }
       default:

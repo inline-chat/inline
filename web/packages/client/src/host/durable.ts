@@ -100,6 +100,7 @@ export const hostSend = (
   method: inner.method,
   kind: inner.kind,
   context: inner.context,
+  ...(inner.outgoing ? { outgoing: inner.outgoing } : {}),
   input: (context) => inner.input(context),
   apply: (result, db) => {
     inner.apply(result, db)

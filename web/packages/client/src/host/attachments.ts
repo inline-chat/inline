@@ -60,6 +60,7 @@ import { consumeDraft } from "./drafts"
 import { hasErrorNamed } from "./errors"
 import type { IntentReport, MediaSendIntents } from "./intents"
 import type { MessageIdentity } from "./message-identity"
+import type { OutgoingSend } from "../realtime/transactions/send-order"
 import { nameForType, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
 
@@ -93,8 +94,16 @@ export type AttachmentCoordinatorOptions = {
   /** An attachment's info or upload state changed (resources and rows). */
   onChange: (attachmentId: string, messageKeys: readonly string[]) => void
   track: <T>(task: Promise<T>) => Promise<T>
-  serialize: <T>(chain: string, task: () => Promise<T>) => Promise<T>
   log: Log
+}
+
+/** The media sends an earlier session accepted and did not finish, with when: they keep their places in their chats. */
+export function* pendingMediaSends(db: Db): Iterable<{ send: OutgoingSend; at: number }> {
+  for (const record of hostRecords(db)) {
+    const payload = hostRecordPayload(record)
+    if (payload?.kind !== "mediaSend" || (payload.state as SendState | undefined)?.stage === "failed") continue
+    yield { send: payload.context as SendContext, at: record.createdAt }
+  }
 }
 
 const result = (tx: TxId, status: IntentResult["status"], extra: Partial<IntentResult> = {}): IntentResult => ({
@@ -371,7 +380,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
   }
 
   private async send(tx: TxId, intent: Extract<Intent, { kind: "sendMedia" }>, report: IntentReport, now: number) {
-    const { db, auth, userId } = this.options
+    const { db, auth, realtime, userId } = this.options
     if (
       !isClientKey(intent.clientKey) ||
       !isAttachmentId(intent.attachmentId) ||
@@ -418,12 +427,14 @@ export class AttachmentCoordinator implements MediaSendIntents {
     this.txs.set(context.randomId.toString(), tx)
     try {
       await db.commit(() => {
+        realtime.admitSend(context)
         writeHostRecord(db, record.id, { kind: "mediaSend", tx, context, state: record.state }, now)
         this.insertOptimistic(db, context, auth.getState().currentUserId ?? userId)
         // The composer's draft goes with the send, in the same commit.
         if (intent.draftRevision != null) consumeDraft(db, intent.chatId, intent.draftRevision)
       })
     } catch (error) {
+      realtime.settleSend(context)
       this.uploads.delete(context.randomId.toString())
       this.txs.delete(context.randomId.toString())
       report(rejection(tx, error))
@@ -479,7 +490,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
   private async cancelRecord(record: SendRecord): Promise<"cancelled" | MessageID | "unknown"> {
     const running = this.running.get(record.id)
     const job = this.options.media.uploads.get(record.context.attachmentId)
-    if (running && job?.state === "complete") {
+    if (running && job?.state === "complete" && !this.options.realtime.cancelUnsent(record.context)) {
       // The message may be on the wire: let it land, then delete it there.
       const outcome = await running
       const landed = this.options.identity.serverKeyFor(record.context.clientKey)
@@ -547,16 +558,19 @@ export class AttachmentCoordinator implements MediaSendIntents {
     return result(tx, "uncertain", { rows })
   }
 
-  /** Upload, then send, once; in acceptance order per chat. */
+  /** Upload, then send, once. The message keeps the place in its chat it has, or takes one (a retry) at the end. */
   private drive(recordId: string) {
     if (this.running.has(recordId)) return
     const record = this.sends.get(recordId)
     if (!record) return
-    const task = this.options.serialize(`media-send:${record.context.chatId}`, () => this.deliver(record))
-    const settled = task.catch((error: unknown): "stopped" => {
-      this.options.log.warn("media.send.failed", { error })
-      return "stopped"
-    })
+    const { realtime } = this.options
+    realtime.admitSend(record.context)
+    const settled = this.deliver(record)
+      .catch((error: unknown): "stopped" => {
+        this.options.log.warn("media.send.failed", { error })
+        return "stopped"
+      })
+      .finally(() => realtime.settleSend(record.context))
     this.running.set(recordId, settled)
     void this.options.track(settled.finally(() => this.running.delete(recordId)))
   }

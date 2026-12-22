@@ -70,6 +70,7 @@ import type {
   MessageActionAnswer,
 } from "./realtime-service"
 import { ReservedChatIDPool } from "./reserved-chat-id-pool"
+import type { OutgoingSend } from "./transactions/send-order"
 
 export type RealtimeClientOptions = {
   auth: AuthStore
@@ -91,6 +92,12 @@ export type RealtimeClientOptions = {
   sync?: SyncEngine | false
   /** How long a connected `query` waits for its answer. Default `QUERY_TIMEOUT_MS`. */
   queryTimeoutMs?: number
+  /**
+   * Messages the owner sends itself (media, which upload first) and accepted
+   * before this start, with when: they keep their places in their chats among
+   * the outbox's. Read once the pending transactions are loaded.
+   */
+  pendingSends?: () => Iterable<{ readonly send: OutgoingSend; readonly at: number }>
   connection?: {
     authTimeoutMs?: number
     backgroundGraceMs?: number
@@ -235,6 +242,7 @@ export class RealtimeClient {
   private restoredTransactions = false
   private readonly identity: ClientIdentity | undefined
   private readonly v3KeyStore: InlineProtocolKeyStore | undefined
+  private readonly pendingSends: RealtimeClientOptions["pendingSends"]
   private lastPendingTransactionCreatedAt = 0
 
   constructor(options: RealtimeClientOptions) {
@@ -313,6 +321,7 @@ export class RealtimeClient {
     }
 
     this.queryTimeoutMs = options.queryTimeoutMs ?? QUERY_TIMEOUT_MS
+    this.pendingSends = options.pendingSends
     this.client = new ProtocolClient({
       transport: this.transport,
       getConnectionInit: () => this.getConnectionInit(),
@@ -685,6 +694,7 @@ export class RealtimeClient {
     try {
       if (transaction.persistence || transaction.optimistic) {
         await this.db.commit(() => {
+          if (transaction.outgoing) this.transactions.admitSend(transaction.outgoing)
           transaction.prepare?.(this.db, this.auth)
           if (transaction.persistence) {
             this.db.insert({
@@ -702,6 +712,7 @@ export class RealtimeClient {
         })
       }
     } catch (error) {
+      this.transactions.settleSend(transaction.outgoing)
       await transaction.failed?.(
         TransactionErrors.invalid(),
         this.db,
@@ -731,6 +742,26 @@ export class RealtimeClient {
         void this.flushQueue()
       }
     })
+  }
+
+  /** Take a message's place in its chat now; it is executed later (media, once uploaded). */
+  admitSend(send: OutgoingSend) {
+    this.transactions.admitSend(send)
+  }
+
+  /** An admitted message ended without being answered here: the next one in its chat may go. */
+  settleSend(send: OutgoingSend) {
+    this.transactions.settleSend(send)
+  }
+
+  /** Take back a message that waits its turn. False once the server may have it. */
+  cancelUnsent(send: OutgoingSend): boolean {
+    const wrapper = this.transactions.cancelUnsent(send)
+    if (!wrapper) return false
+    const continuation = this.transactionContinuations.get(wrapper.id)
+    this.transactionContinuations.delete(wrapper.id)
+    continuation?.reject(new TransactionFailure(TransactionErrors.stopped()))
+    return true
   }
 
   /**
@@ -1373,8 +1404,10 @@ export class RealtimeClient {
         })
         restored.push({ record, transaction })
       }
+      for (const { send, at } of this.pendingSends?.() ?? []) this.transactions.admitSend(send, at)
       for (const { record, transaction } of restored) {
         this.prepareAcceptedMessageWindow(transaction)
+        if (transaction.outgoing) this.transactions.admitSend(transaction.outgoing, record.createdAt)
         this.transactions.enqueue(transaction, {
           id: record.id,
           date: new Date(record.createdAt),

@@ -60,7 +60,7 @@ import {
   type MediaRpcCall,
   type MediaSettings,
 } from "../media"
-import { AttachmentCoordinator } from "./attachments"
+import { AttachmentCoordinator, pendingMediaSends } from "./attachments"
 import { defaultByteStore } from "./erase"
 import { ComposeActivityStore } from "./compose"
 import { HostMedia, nameForType } from "./media"
@@ -262,6 +262,7 @@ export class AccountCore implements QueryAccount {
       auth: this.auth,
       db: this.db,
       logger: options.logger.withScope("Realtime"),
+      pendingSends: () => pendingMediaSends(this.db),
       ...(options.transport ? { transport: options.transport } : {}),
     })
     this.compose = new ComposeActivityStore({
@@ -545,7 +546,6 @@ export class AccountCore implements QueryAccount {
       now: this.options.now ?? Date.now,
       onChange: (attachmentId) => this.media?.attachmentChanged(attachmentId),
       track: this.options.track,
-      serialize: (chain, task) => this.serialize(chain, task),
       log: this.options.logger.withScope("Attachments"),
     })
     this.media = new HostMedia({

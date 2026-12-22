@@ -4,6 +4,7 @@ import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applySentUpdates } from "../updates"
 import { toBigInt } from "./helpers"
+import type { OutgoingSend } from "./send-order"
 import { Mutation, type Transaction } from "./transaction"
 
 export type SendMediaMessageContext = {
@@ -33,8 +34,10 @@ export class SendMediaMessageTransaction implements Transaction<SendMediaMessage
   readonly method = Method.SEND_MESSAGE
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
   readonly messageWindowIntent
+  readonly outgoing: OutgoingSend
 
   constructor(readonly context: SendMediaMessageContext) {
+    this.outgoing = { chatId: context.chatId, randomId: context.randomId }
     this.messageWindowIntent = { type: "promote-latest" as const, chatId: context.chatId }
   }
 

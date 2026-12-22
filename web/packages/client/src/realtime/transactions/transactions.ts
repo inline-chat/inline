@@ -1,5 +1,6 @@
 import { Log } from "@inline/log"
 import { AsyncChannel } from "../../utils/async-channel"
+import { SendOrder, type OutgoingSend } from "./send-order"
 import type {
   Transaction,
   TransactionBlocker,
@@ -9,6 +10,13 @@ import type { TransactionId } from "./transaction-id"
 import { TransactionId as TransactionIdFactory } from "./transaction-id"
 import type { TransactionWrapper } from "./transaction-wrapper"
 import { wrapTransaction } from "./transaction-wrapper"
+
+/**
+ * How long a message that went out holds up the next one in its chat without
+ * an answer. The server may have lost the call: the rest goes then, in order
+ * as far as anyone can tell.
+ */
+export const SEND_ANSWER_WAIT_MS = 10_000
 
 export class Transactions {
   readonly queueStream = new AsyncChannel<void>()
@@ -24,12 +32,15 @@ export class Transactions {
   /**
    * Enqueue order. A transaction that goes back to the queue (its write
    * failed, or the connection dropped) returns to its place, ahead of work
-   * queued after it: the server numbers messages in the order it receives
-   * them (Telegram chains a chat's sends with `invokeAfterMsg` for the same
-   * reason).
+   * queued after it.
    */
   private order = new Map<TransactionId, number>()
   private nextOrder = 0
+  /** Messages go out one after the other in each chat (Telegram chains them with `invokeAfterMsg`). */
+  private readonly sendOrder = new SendOrder()
+  /** Messages handed to the transport at least once: the server may have them. */
+  private readonly wentOut = new Set<TransactionId>()
+  private readonly answerTimers = new Map<TransactionId, ReturnType<typeof setTimeout>>()
 
   private readonly log: Log
 
@@ -44,9 +55,36 @@ export class Transactions {
     const id = options.id ?? TransactionIdFactory.generate()
     const wrapper = wrapTransaction(transaction, id, options.date)
     this.order.set(id, this.nextOrder++)
+    if (transaction.outgoing) this.sendOrder.admit(transaction.outgoing)
     this.queue.set(id, wrapper)
     void this.queueStream.send(undefined)
     return id
+  }
+
+  /**
+   * Take a message's place in its chat before it is queued: when it is
+   * accepted. `at` is when an earlier session accepted it.
+   */
+  admitSend(send: OutgoingSend, at?: number) {
+    this.sendOrder.admit(send, at)
+  }
+
+  /** The message will not go out, or has been answered: the next one in its chat may go. */
+  settleSend(send: OutgoingSend | undefined) {
+    if (send && this.sendOrder.settle(send.randomId)) this.pump()
+  }
+
+  /** A transaction left for good. */
+  private forget(id: TransactionId, transaction: Transaction | undefined) {
+    this.order.delete(id)
+    this.wentOut.delete(id)
+    this.stopWaitingForAnswer(id)
+    this.settleSend(transaction?.outgoing)
+  }
+
+  private stopWaitingForAnswer(id: TransactionId) {
+    clearTimeout(this.answerTimers.get(id))
+    this.answerTimers.delete(id)
   }
 
   dequeue(
@@ -59,6 +97,8 @@ export class Transactions {
     | null {
     for (const wrapper of this.queue.values()) {
       if (this.heldQueueIds.has(wrapper.id)) continue
+      const { outgoing } = wrapper.transaction
+      if (outgoing && !this.sendOrder.isNext(outgoing.randomId)) continue
       const state = this.blockerState(
         wrapper.transaction,
         resolveBlocker,
@@ -66,7 +106,7 @@ export class Transactions {
       if (state === "blocked") continue
       this.queue.delete(wrapper.id)
       if (state === "failed") {
-        this.order.delete(wrapper.id)
+        this.forget(wrapper.id, wrapper.transaction)
         return { state, wrapper }
       }
       this.inFlight.set(wrapper.id, wrapper)
@@ -93,6 +133,17 @@ export class Transactions {
       return
     }
     this.rpcMap.set(rpcMsgId, transactionId)
+    const { outgoing } = wrapper.transaction
+    if (!outgoing) return
+    this.wentOut.add(transactionId)
+    this.stopWaitingForAnswer(transactionId)
+    this.answerTimers.set(
+      transactionId,
+      setTimeout(() => {
+        this.answerTimers.delete(transactionId)
+        this.settleSend(outgoing)
+      }, SEND_ANSWER_WAIT_MS),
+    )
   }
 
   ack(rpcMsgId: bigint) {
@@ -121,7 +172,7 @@ export class Transactions {
     this.sent.delete(transactionId)
     this.inFlight.delete(transactionId)
     this.rpcMap.delete(rpcMsgId)
-    this.order.delete(transactionId)
+    this.forget(transactionId, wrapper?.transaction)
     this.abandoned.delete(transactionId)
     this.pump()
 
@@ -133,6 +184,7 @@ export class Transactions {
     if (!wrapper) return
     this.inFlight.delete(transactionId)
     this.sent.delete(transactionId)
+    this.stopWaitingForAnswer(transactionId)
     this.queue.set(transactionId, wrapper)
     this.restoreOrder()
     void this.queueStream.send(undefined)
@@ -175,19 +227,21 @@ export class Transactions {
     for (const [id, wrapper] of this.inFlight) {
       affectedIds.add(id)
       if (!this.abandoned.has(id) && this.shouldRetryAfterTransportLoss(wrapper.transaction)) {
+        this.stopWaitingForAnswer(id)
         this.queue.set(id, wrapper)
       } else {
         dropped.push(wrapper)
-        this.order.delete(id)
+        this.forget(id, wrapper.transaction)
       }
     }
     for (const [id, wrapper] of this.sent) {
       affectedIds.add(id)
       if (!this.abandoned.has(id) && this.shouldRetryAfterAck(wrapper.transaction)) {
+        this.stopWaitingForAnswer(id)
         this.queue.set(id, wrapper)
       } else {
         dropped.push(wrapper)
-        this.order.delete(id)
+        this.forget(id, wrapper.transaction)
       }
     }
     this.inFlight.clear()
@@ -229,7 +283,7 @@ export class Transactions {
       cancelledIds.add(id)
       this.sent.delete(id)
     }
-    for (const id of cancelledIds) this.order.delete(id)
+    for (const wrapper of cancelled) this.forget(wrapper.id, wrapper.transaction)
     if (cancelledIds.size > 0) {
       for (const [rpcId, transactionId] of this.rpcMap) {
         if (cancelledIds.has(transactionId)) {
@@ -250,9 +304,16 @@ export class Transactions {
       cancelled.push(wrapper)
       this.queue.delete(id)
       this.heldQueueIds.delete(id)
-      this.order.delete(id)
+      this.forget(id, wrapper.transaction)
     }
     return cancelled
+  }
+
+  /** Cancel a message that never went out; nothing once the server may have it. */
+  cancelUnsent(send: OutgoingSend): TransactionWrapper | undefined {
+    return this.cancelQueued(
+      ({ id, transaction }) => transaction.outgoing?.randomId === send.randomId && !this.wentOut.has(id),
+    )[0]
   }
 
   /** Reserve queued work while its durable cancellation is committing. */
@@ -273,7 +334,7 @@ export class Transactions {
     const wrapper = this.queue.get(id)
     if (!wrapper) return null
     this.queue.delete(id)
-    this.order.delete(id)
+    this.forget(id, wrapper.transaction)
     return wrapper
   }
 
@@ -294,6 +355,10 @@ export class Transactions {
     this.satisfiedBlockers.clear()
     this.heldQueueIds.clear()
     this.order.clear()
+    this.sendOrder.clear()
+    this.wentOut.clear()
+    for (const timer of this.answerTimers.values()) clearTimeout(timer)
+    this.answerTimers.clear()
     return wrappers
   }
 

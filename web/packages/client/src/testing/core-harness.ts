@@ -69,6 +69,8 @@ export type CoreHarnessOptions = {
   backoffMs?: number
   /** Wrap the sync storage, for instance to plant a bug. */
   wrapSyncStorage?: (storage: SyncStorage) => SyncStorage
+  /** Answer the calls that are here at the same time last first (`ModelServerEndpointOptions.sideBySide`). */
+  sideBySide?: boolean
   /** Keep the last N core log records for failure reports. Default 400. */
   logLimit?: number
 }
@@ -159,7 +161,7 @@ export class CoreHarness {
     await this.settleUntil(db.ready)
     const auth = new AuthStore()
     const transport = new ScriptedTransport({ connectPolicy: options.connectPolicy ?? "accept" })
-    const endpoint = new ModelServerEndpoint(this.model, transport)
+    const endpoint = new ModelServerEndpoint(this.model, transport, { sideBySide: this.options.sideBySide ?? false })
     let realtime: RealtimeClient | undefined
     const baseStorage: SyncStorage = new DbSyncStorage(db)
     const sync = new SyncEngine({
