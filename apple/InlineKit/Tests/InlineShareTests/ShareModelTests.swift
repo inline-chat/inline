@@ -16,7 +16,7 @@ struct ShareModelTests {
     let (transport, preparer) = (transport, preparer)
     return ShareModel(
       uploadsBeforeSend: true,
-      makeTransport: { transport },
+      makeTransport: { _ in transport },
       makePreparer: { _ in preparer },
       signIn: { signedIn }
     )
@@ -105,7 +105,7 @@ struct ShareModelTests {
     let (transport, preparer) = (transport, preparer)
     let model = ShareModel(
       uploadsBeforeSend: true,
-      makeTransport: { transport },
+      makeTransport: { _ in transport },
       makePreparer: { _ in preparer },
       makeWorkspace: {
         let fails = failures.withLock { count in count -= 1; return count >= 0 }
