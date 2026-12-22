@@ -4,8 +4,8 @@
  */
 export const deliveryLimits = {
   /**
-   * The message waits this long for its thread to be followed: longer than one lock timeout. A bot looks
-   * up whether it follows the thread when the message arrives, and stays silent if it doesn't yet.
+   * The message waits this long for its thread to be followed: longer than one lock timeout. Past that only
+   * the bots that don't follow yet keep waiting.
    */
   followBeforeMessage: 6_000,
   /** Recipients' pushes wait this long for the chat to open on their side first. */

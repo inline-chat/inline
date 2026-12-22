@@ -12,6 +12,7 @@ import { UsersModel } from "@in/server/db/models/users"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import * as subthreads from "@in/server/modules/subthreads"
+import * as threadAutoFollow from "@in/server/modules/threadAutoFollow"
 import * as threadTitles from "@in/server/modules/threadTitles"
 import { deliveryLimits } from "@in/server/modules/message/delivery/limits"
 import { RealtimeUpdates } from "@in/server/realtime/message"
@@ -80,6 +81,17 @@ function recordPushes() {
   const pushed = (userId: number, kind: Update["update"]["oneofKind"]) =>
     pushes.filter((push) => push.userId === userId && push.updates.some((update) => update.update.oneofKind === kind))
   return { pushed, received: (userId: number, kind: Update["update"]["oneofKind"]) => pushed(userId, kind).length > 0 }
+}
+
+/** What a bot does when a message arrives: look up whether it follows the thread. */
+function recordFollowModeOnArrival(chat: DbChat, bot: DbUser) {
+  const arrival: { followMode?: string | null } = {}
+  spyOn(RealtimeUpdates, "pushToUser").mockImplementation(async (userId, updates) => {
+    if (userId !== bot.id || !updates.some((update) => update.update.oneofKind === "newMessage")) return
+    const [dialog] = await db.select().from(dialogs).where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, bot.id)))
+    arrival.followMode = dialog?.followMode ?? null
+  })
+  return arrival
 }
 
 /** A stored link preview whose author has a picture. */
@@ -217,14 +229,7 @@ describe("a committed send", () => {
     spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
     const { chat, sender, other: bot, send } = await thread()
     await db.update(users).set({ bot: true }).where(eq(users.id, bot.id))
-
-    // What a bot does when a message arrives: look up whether it follows the thread.
-    let followModeOnArrival: string | null | undefined
-    spyOn(RealtimeUpdates, "pushToUser").mockImplementation(async (userId, updates) => {
-      if (userId !== bot.id || !updates.some((update) => update.update.oneofKind === "newMessage")) return
-      const [dialog] = await db.select().from(dialogs).where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, bot.id)))
-      followModeOnArrival = dialog?.followMode ?? null
-    })
+    const arrival = recordFollowModeOnArrival(chat, bot)
 
     let sending: Promise<unknown> | undefined
     await holdingUserRow(bot.id, async () => {
@@ -233,8 +238,57 @@ describe("a committed send", () => {
     })
     await sending
     expect(sender.id).not.toBe(bot.id)
-    expect(followModeOnArrival).toBe("following")
+    expect(arrival.followMode).toBe("following")
   }, 30_000)
+
+  test("a bot that can't follow a thread in time gets its first message once it does, and holds up nobody else", async () => {
+    spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+    const projected = spyOn(BotUpdateProjector, "messageCreated")
+    const { chat, sender, other: bot, send } = await thread()
+    await db.update(users).set({ bot: true }).where(eq(users.id, bot.id))
+    const { received } = recordPushes()
+
+    let arrival: { followMode?: string | null } = {}
+    await holdingUserRow(bot.id, async () => {
+      // Answers past the limit, and past the lock timeout of the first try.
+      await send("find flights")
+      expect(received(sender.id, "newMessage")).toBe(true)
+      expect(received(bot.id, "newMessage")).toBe(false)
+      expect(projected).not.toHaveBeenCalled()
+      arrival = recordFollowModeOnArrival(chat, bot)
+    })
+    await applicationBackgroundWork.waitForIdle()
+    expect(arrival.followMode).toBe("following")
+    expect(projected).toHaveBeenCalledTimes(1)
+  }, 30_000)
+
+  test("a bot also waits while the thread's new followers are still being looked up", async () => {
+    spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)
+    const { chat, sender, other: bot, send } = await thread()
+    await db.update(users).set({ bot: true }).where(eq(users.id, bot.id))
+    const { received } = recordPushes()
+    const lookUp = threadAutoFollow.resolveThreadAutoFollowUserIds
+    const slow = Promise.withResolvers<void>()
+    spyOn(threadAutoFollow, "resolveThreadAutoFollowUserIds").mockImplementation(async (input) => {
+      await slow.promise
+      return lookUp(input)
+    })
+
+    const { followBeforeMessage } = deliveryLimits
+    deliveryLimits.followBeforeMessage = 100
+    try {
+      await send("find flights")
+    } finally {
+      deliveryLimits.followBeforeMessage = followBeforeMessage
+    }
+    expect(received(sender.id, "newMessage")).toBe(true)
+    expect(received(bot.id, "newMessage")).toBe(false)
+
+    const arrival = recordFollowModeOnArrival(chat, bot)
+    slow.resolve()
+    await applicationBackgroundWork.waitForIdle()
+    expect(arrival.followMode).toBe("following")
+  }, 20_000)
 
   test("tells the recipient a thread left their archive even when showing it in the list fails at first", async () => {
     spyOn(threadTitles, "maybeScheduleThreadTitleGeneration").mockImplementation(() => undefined)

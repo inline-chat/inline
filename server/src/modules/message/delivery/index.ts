@@ -41,7 +41,7 @@ import {
   loadSentAttachments,
   messageIdUpdate,
   newMessageUpdateFor,
-  pushToAudience,
+  pushToUsers,
   type Addressing,
   type MessageInfo,
 } from "./updates"
@@ -136,15 +136,15 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
   const { chat, message, update } = sent
   const { senderUserId } = addressing
   const sendingSessionId = sent.context.currentSessionId
-  const push = (name: string, updatesFor: (userId: number) => Update[], toSendingSession = false) =>
-    pushToAudience(steps, name, audience, updatesFor, {
+  const push = (name: string, userIds: number[], updatesFor: (userId: number) => Update[], toSendingSession = false) =>
+    pushToUsers(steps, name, userIds, updatesFor, {
       userId: senderUserId,
       skipSessionId: toSendingSession ? undefined : sendingSessionId,
     })
 
   if (sent.agentContext) {
     const chatInfo = agentContextUpdate(chat.id, sent.agentContext)
-    void push("push the chat's agent", () => [chatInfo])
+    void push("push the chat's agent", audience.userIds, () => [chatInfo])
   }
   // Recorded before anyone can answer, so an answer already finds the sender at their desktop.
   const participation = steps.run("record chat participation", () => recordChatParticipation(sent.context, chat.id))
@@ -161,38 +161,61 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
   }
   const following = followThread(dialogs, steps)
   await steps.waitAtMost(deliveryLimits.followBeforeMessage, "follow the thread", async () => {
-    await following
+    await following.finished
   })
   await steps.waitAtMost(deliveryLimits.dialogsBeforeMessage, "update recipients' chat lists", async () => {
-    await Promise.all([participation, following.then((followed) => openRecipientDialogs(dialogs, followed, steps))])
+    await Promise.all([
+      participation,
+      following.finished.then((followed) => openRecipientDialogs(dialogs, followed, steps)),
+    ])
   })
 
-  await push(
-    "push the message",
-    (userId) => {
-      const newMessage = newMessageUpdateFor(userId, messageInfo, update, addressing)
-      return userId === senderUserId ? [messageIdUpdate(messageInfo), newMessage] : [newMessage]
-    },
-    sent.pushToSendingSession,
-  )
-  steps.start("tell other servers about the message", () =>
-    publishDurableReference({
-      bucket: { kind: "chat", chatId: chat.id },
-      frontier: update.seq,
-      senderUserId,
-      ...(sent.pushToSendingSession ? {} : { excludeSessionId: sendingSessionId }),
-    }),
-  )
-  startFollowUps(audience, delivery)
-
-  if (attachments) {
+  const pushMessage = (userIds: number[]) =>
+    push(
+      "push the message",
+      userIds,
+      (userId) => {
+        const newMessage = newMessageUpdateFor(userId, messageInfo, update, addressing)
+        return userId === senderUserId ? [messageIdUpdate(messageInfo), newMessage] : [newMessage]
+      },
+      sent.pushToSendingSession,
+    )
+  const pushAttachments = async (userIds: number[]) => {
     const encoded = (await attachments)?.encoded ?? []
-    if (encoded.length > 0) {
-      await push("push the message's attachments", (userId) =>
-        encoded.map((attachment) => attachmentUpdateFor(userId, attachment, messageInfo, addressing)),
-      )
-    }
+    if (encoded.length === 0) return
+    await push("push the message's attachments", userIds, (userId) =>
+      encoded.map((attachment) => attachmentUpdateFor(userId, attachment, messageInfo, addressing)),
+    )
   }
+  const startTheRest = () => {
+    steps.start("tell other servers about the message", () =>
+      publishDurableReference({
+        bucket: { kind: "chat", chatId: chat.id },
+        frontier: update.seq,
+        senderUserId,
+        ...(sent.pushToSendingSession ? {} : { excludeSessionId: sendingSessionId }),
+      }),
+    )
+    startFollowUps(audience, delivery)
+  }
+
+  // A bot looks up whether it follows the thread when the message arrives, and stays silent if it doesn't
+  // yet. Whatever else changes the chat waits with it: the bot would fetch the message on hearing of that.
+  const waitingBotIds = (await steps.run("find the bots still to follow", following.waitingBotIds)) ?? []
+  const promptUserIds = audience.userIds.filter((userId) => !waitingBotIds.includes(userId))
+  await pushMessage(promptUserIds)
+  notifyRecipients(audience, delivery)
+  if (waitingBotIds.length === 0) {
+    startTheRest()
+  } else {
+    steps.background("deliver the message to bots that follow late", async () => {
+      await following.finished
+      await pushMessage(waitingBotIds)
+      startTheRest()
+      await pushAttachments(waitingBotIds)
+    })
+  }
+  await pushAttachments(promptUserIds)
 
   if (isReplyThread(chat)) {
     await steps.waitAtMost(deliveryLimits.parentCardBeforeReturn, "update the reply thread's card", async () => {
@@ -205,9 +228,25 @@ async function deliverTo(audience: UpdateGroup, delivery: Delivery): Promise<voi
   }
 }
 
+function notifyRecipients(audience: UpdateGroup, { sent, steps, messageInfo, addressing }: Delivery) {
+  steps.background("notify recipients", () =>
+    sendNotifications({
+      updateGroup: audience,
+      messageInfo,
+      currentUserId: addressing.senderUserId,
+      chat: sent.chat,
+      unencryptedText: sent.text,
+      unencryptedEntities: sent.entities,
+      mentionedUserIds: sent.mentionedUserIds,
+      inputPeer: addressing.inputPeer,
+      sendMode: sent.sendMode,
+    }),
+  )
+}
+
 /** Work the sender doesn't wait for: each one runs, and fails, on its own. */
-function startFollowUps(audience: UpdateGroup, { sent, steps, messageInfo, addressing, attachments }: Delivery) {
-  const { chat, message, text, entities, mentionedUserIds, context } = sent
+function startFollowUps(audience: UpdateGroup, { sent, steps, addressing, attachments }: Delivery) {
+  const { chat, message, text, entities, context } = sent
   const { senderUserId, inputPeer } = addressing
   const { voice } = sent.media
   const titleAttachments = documentTitleContext(sent.media.document)
@@ -222,20 +261,6 @@ function startFollowUps(audience: UpdateGroup, { sent, steps, messageInfo, addre
     }),
   )
   steps.start("push activity", () => pushActivityChanges(sent.activityChanges))
-  steps.background("notify recipients", () =>
-    sendNotifications({
-      updateGroup: audience,
-      messageInfo,
-      currentUserId: senderUserId,
-      chat,
-      unencryptedText: text,
-      unencryptedEntities: entities,
-      mentionedUserIds,
-      inputPeer,
-      sendMode: sent.sendMode,
-    }),
-  )
-
   if (sent.previewRoutes.length > 0) {
     // Also titles the thread, once it knows what the links are.
     steps.background("preview the message's links", () =>

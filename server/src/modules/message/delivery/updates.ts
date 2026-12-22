@@ -1,7 +1,6 @@
 import type { AgentThreadContext, InputPeer, MessageAttachment, Update } from "@inline-chat/protocol/core"
 import { MessageModel } from "@in/server/db/models/messages"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
-import type { UpdateGroup } from "@in/server/modules/updates"
 import { encodeMessageAttachment, encodeMessageAttachmentUpdate } from "@in/server/realtime/encoders/encodeMessageAttachment"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
@@ -78,16 +77,16 @@ export async function loadSentAttachments(messageGlobalId: bigint) {
   return { stored, encoded: stored.map(encodeMessageAttachment).filter((attachment) => attachment !== null) }
 }
 
-/** Pushes to everyone at once. One recipient's failure is theirs alone. */
-export async function pushToAudience(
+/** Pushes to all of them at once. One recipient's failure is theirs alone. */
+export async function pushToUsers(
   steps: DeliverySteps,
   name: string,
-  audience: UpdateGroup,
+  userIds: number[],
   updatesFor: (userId: number) => Update[],
   sender: { userId: number; skipSessionId: number | undefined },
 ): Promise<void> {
   await Promise.all(
-    audience.userIds.map((userId) =>
+    userIds.map((userId) =>
       steps.run(name, () =>
         RealtimeUpdates.pushToUser(
           userId,
