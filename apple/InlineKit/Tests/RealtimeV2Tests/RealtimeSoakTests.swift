@@ -86,9 +86,13 @@ private actor SoakApp {
     )
   }
 
-  func createChat(with users: [Int64]) async throws -> Int64 {
+  private func waitUntilOnline() async throws {
     let isOnline = { @Sendable [realtime] in await realtime.session?.isOnline == true }
     guard await eventually(within: .seconds(30), isOnline) else { throw TransactionError.timeout }
+  }
+
+  func createChat(with users: [Int64]) async throws -> Int64 {
+    try await waitUntilOnline()
     let input = CreateChatInput.with {
       $0.title = "Soak"
       $0.participants = users.map { id in .with { $0.userID = id } }
@@ -128,6 +132,7 @@ private actor SoakApp {
   }
 
   func history(of chat: Int64) async throws -> [(id: Int64, text: String)] {
+    try await waitUntilOnline()
     var all: [Int64: String] = [:]
     while true {
       let before = all.keys.min()

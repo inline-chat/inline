@@ -154,11 +154,14 @@ extension AccountSession {
         guard await persist(part) != nil else { return .failed(permanent: false) }
       }
     }
+    // Chats and spaces that go beyond the checkpoint are followed up to here.
+    let replayThrough = replacesCatalog ? try await capturePosition(atLeast: Cursor(checkpoint)) : nil
     let snapshot = UserRepairSnapshot(
       chats: chats,
       me: me,
       settings: settings,
       checkpointState: checkpoint,
+      replayThroughState: replayThrough,
       targetState: BucketState(target),
       mutationToken: token,
       bootstrapCatalogPersistence: catalog,

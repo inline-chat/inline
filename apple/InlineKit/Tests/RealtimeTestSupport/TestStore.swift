@@ -68,6 +68,13 @@ public actor TestStore: ApplyUpdates, SyncStorage {
   }
 
   public func repairUser(_ snapshot: UserRepairSnapshot) -> UserRepairOutcome? {
+    // The app's store refuses anything else.
+    let window = snapshot.replayThroughState
+    guard snapshot.checkpointState.date > 0,
+          snapshot.replacesActiveCatalog
+            ? window.map({ $0.date > 0 && $0.seq >= snapshot.checkpointState.seq }) ?? false
+            : window == nil
+    else { return nil }
     repairs.append("user")
     cursors[.user] = snapshot.checkpointState
     return .applied(state: snapshot.checkpointState, seededStates: [:], replayThroughState: nil, retiredBucketKeys: [])
