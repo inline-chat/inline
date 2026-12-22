@@ -59,6 +59,7 @@ import {
   bindAccountUser,
   deferredMessageKeysFromRpcResult,
   deferredMessageKeysFromUpdates,
+  hydrateNamedMessages,
 } from "./updates"
 import { SyncEngine } from "./sync"
 import {
@@ -1225,6 +1226,9 @@ export class RealtimeClient {
       await this.db.hydrateDeferredUpdatesForMessageKeys(
         deferredMessageKeysFromRpcResult(rpcResult),
       )
+      if (rpcResult.oneofKind === "sendMessage") {
+        await hydrateNamedMessages(this.db, rpcResult.sendMessage.updates)
+      }
       await this.db.commit(() => {
         transaction.apply(rpcResult, this.db)
         this.removePendingTransaction(

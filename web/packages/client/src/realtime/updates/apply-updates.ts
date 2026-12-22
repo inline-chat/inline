@@ -480,14 +480,19 @@ const applyUpdate = (
       if (existing.messageId === messageId) return "applied"
 
       const nextMessageKey = messageKey(existing.chatId, messageId)
+      // The answer to a retry only names the message, and the catch-up may have brought it first: that copy is
+      // the newer one (edits, reactions), so it stays.
+      const stored = db.get(db.ref(DbObjectKind.Message, nextMessageKey))
       db.delete(db.ref(DbObjectKind.Message, existing.id))
-      db.insert({
-        ...existing,
-        id: nextMessageKey,
-        messageId,
-        randomId: undefined,
-        status: MessageSendingStatus.Sent,
-      })
+      if (!stored) {
+        db.insert({
+          ...existing,
+          id: nextMessageKey,
+          messageId,
+          randomId: undefined,
+          status: MessageSendingStatus.Sent,
+        })
+      }
       db.migrateResidentMessageWindowKey(
         existing.chatId,
         existing.id,
@@ -1124,6 +1129,24 @@ export const hydrateNewLastMessages = async (db: Db, updates: readonly Update[])
     if (!chatId || last == null || !messageIds.some((id) => String(id) === last)) continue
     await db.hydrateNewestMessages(chatId, messageIds.length + 1)
   }
+}
+
+/**
+ * Before a send's answer applies: a retry's answer names the message without
+ * bringing it. Read the copy the catch-up may have stored, which wins over the
+ * one typed here.
+ */
+export const hydrateNamedMessages = async (db: Db, updates: readonly Update[]) => {
+  const brought = new Set(
+    updates.flatMap(({ update }) => (update.oneofKind === "newMessage" && update.newMessage.message ? [update.newMessage.message.id] : [])),
+  )
+  const keys = updates.flatMap(({ update }) => {
+    if (update.oneofKind !== "updateMessageId" || brought.has(update.updateMessageId.messageId)) return []
+    const { messageId, randomId } = update.updateMessageId
+    const [local] = db.queryCollection(DbQueryPlanType.Objects, DbObjectKind.Message, (message) => message.randomId === randomId)
+    return local ? [messageKey(local.chatId, makeMessageId(messageId))] : []
+  })
+  if (keys.length > 0) await db.hydrateObjects(DbObjectKind.Message, keys)
 }
 
 /**
