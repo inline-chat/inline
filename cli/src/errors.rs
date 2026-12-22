@@ -819,6 +819,7 @@ fn json_cli_error_from_realtime_error(error: &RealtimeError) -> JsonCliError {
             error_name,
             message,
             friendly,
+            ..
         } => {
             let mut payload = JsonCliError::new("rpc_error", friendly.clone());
             if (100..=599).contains(code) {
@@ -1416,6 +1417,7 @@ mod tests {
             error_name: "PEER_ID_INVALID".to_string(),
             message: "chat id is invalid".to_string(),
             friendly: "Invalid peer (chat/user id): chat id is invalid (HTTP 400)".to_string(),
+            retry_after_seconds: None,
         };
 
         let payload = json_cli_error_from_error(&err);

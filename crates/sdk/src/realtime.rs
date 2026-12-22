@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use url::Url;
 
 use crate::client_info::{self, ClientIdentity};
-use crate::realtime_link::{LinkEnd, LinkEvent, Protocol, RealtimeLink, V2};
+use crate::realtime_link::{LinkAnswer, LinkEnd, LinkEvent, Protocol, RealtimeLink, V2};
 use inline_protocol::proto;
 
 /// Default timeout for opening a realtime connection.
@@ -128,6 +128,8 @@ pub enum RealtimeError {
         message: String,
         /// Human-readable formatted error.
         friendly: String,
+        /// How long the server asks to wait before trying again.
+        retry_after_seconds: Option<u64>,
     },
 }
 
@@ -190,6 +192,7 @@ impl fmt::Debug for RealtimeError {
                 error_name,
                 message,
                 friendly,
+                retry_after_seconds,
             } => f
                 .debug_struct("RpcError")
                 .field("code", code)
@@ -197,6 +200,7 @@ impl fmt::Debug for RealtimeError {
                 .field("error_name", error_name)
                 .field("message", message)
                 .field("friendly", friendly)
+                .field("retry_after_seconds", retry_after_seconds)
                 .finish(),
         }
     }
@@ -376,7 +380,8 @@ pub trait RpcRequest: Sized {
     ) -> Result<Self::Response, RealtimeError>;
 }
 
-pub(crate) fn rpc_method_is_read_only(method: proto::Method) -> bool {
+/// Whether running this method twice changes nothing.
+pub fn rpc_method_is_read_only(method: proto::Method) -> bool {
     matches!(
         method,
         proto::Method::GetMe
@@ -423,6 +428,16 @@ pub(crate) fn rpc_method_is_read_only(method: proto::Method) -> bool {
             | proto::Method::GetAgentSessionStates
             | proto::Method::ListAgentGrants
             | proto::Method::GetAgentParticipations
+            | proto::Method::GetAgentSettings
+            | proto::Method::GetAgentAccess
+            | proto::Method::GetBotSkills
+            | proto::Method::GetBotConfigurationCatalog
+            | proto::Method::ListGridTranscripts
+            | proto::Method::GetSpaceInviteLink
+            | proto::Method::GetContacts
+            | proto::Method::GetUnreadActivity
+            | proto::Method::GetSpaces
+            | proto::Method::SearchMessagesGlobal
     )
 }
 
@@ -1069,27 +1084,53 @@ struct PendingRpc {
 
 impl PendingRpc {
     /// Whether the server's answer has the shape this method promises.
-    fn answered(self, answer: crate::realtime_link::LinkAnswer) -> bool {
-        let (answer, sound) = match answer {
-            Err(error) => (Err(rpc_error_from_proto(error)), true),
-            Ok(result) => {
-                match result
-                    .result
-                    .ok_or(RealtimeError::MissingResult)
-                    .and_then(|result| {
-                        validate_rpc_result_for_method(self.method, &result).map(|()| result)
-                    }) {
-                    Ok(result) => (Ok(result), true),
-                    // The server ran it, whatever it did.
-                    Err(_) if !rpc_method_is_read_only(self.method) => {
-                        (Err(RealtimeError::CommitOutcomeUnknown), false)
-                    }
-                    Err(error) => (Err(error), false),
-                }
-            }
-        };
-        let _ = self.response.send(answer);
+    fn answered(self, answer: LinkAnswer) -> bool {
+        let refused = answer.is_err();
+        let result = rpc_result_from_answer(self.method, answer);
+        let sound = refused || result.is_ok();
+        let _ = self.response.send(result);
         sound
+    }
+}
+
+/// What the server's answer means to whoever called `method`. An answer of the
+/// wrong shape to a change is [`RealtimeError::CommitOutcomeUnknown`]: the
+/// server ran it, whatever it did.
+pub fn rpc_result_from_answer(
+    method: proto::Method,
+    answer: LinkAnswer,
+) -> Result<proto::rpc_result::Result, RealtimeError> {
+    let result = answer.map_err(rpc_error_from_proto)?;
+    result
+        .result
+        .ok_or(RealtimeError::MissingResult)
+        .and_then(|result| validate_rpc_result_for_method(method, &result).map(|()| result))
+        .map_err(|error| {
+            if rpc_method_is_read_only(method) {
+                error
+            } else {
+                RealtimeError::CommitOutcomeUnknown
+            }
+        })
+}
+
+/// Carries any number of calls at once.
+pub trait RpcChannel: Clone + Send + Sync {
+    /// Runs one call and waits for its result.
+    fn invoke_rpc(
+        &self,
+        method: proto::Method,
+        input: proto::rpc_call::Input,
+    ) -> impl Future<Output = Result<proto::rpc_result::Result, RealtimeError>> + Send;
+}
+
+impl RpcChannel for RealtimeSession {
+    async fn invoke_rpc(
+        &self,
+        method: proto::Method,
+        input: proto::rpc_call::Input,
+    ) -> Result<proto::rpc_result::Result, RealtimeError> {
+        self.invoke(method, input).await
     }
 }
 
@@ -1191,11 +1232,15 @@ async fn run_realtime_session(
                 }
                 next_call += 1;
                 attempted.store(true, Ordering::Release);
-                pending.insert(next_call, PendingRpc { method, response });
-                wire.send(next_call, proto::RpcCall {
+                let request = proto::RpcCall {
                     method: method as i32,
                     input: Some(input),
-                });
+                };
+                if wire.send(next_call, request) {
+                    pending.insert(next_call, PendingRpc { method, response });
+                } else {
+                    let _ = response.send(Err(RealtimeError::ConnectionClosed));
+                }
             }
             _ = sleep_until_some(ping_at) => {
                 wire.ping();
@@ -1219,13 +1264,15 @@ async fn sleep_until_some(at: Option<tokio::time::Instant>) {
     }
 }
 
-fn rejected_before_execution() -> RealtimeError {
+/// The server refused the call before running it: trying again is safe.
+pub fn rejected_before_execution() -> RealtimeError {
     RealtimeError::RpcError {
         code: 503,
         error_code: proto::rpc_error::Code::Unknown as i32,
         error_name: "REJECTED_BEFORE_EXECUTION".into(),
         message: "Realtime application rejected before execution".into(),
         friendly: "Realtime application rejected before execution (status 503)".into(),
+        retry_after_seconds: None,
     }
 }
 
@@ -2201,6 +2248,8 @@ fn rpc_error_from_proto(error: proto::RpcError) -> RealtimeError {
         error_name,
         message: error.message,
         friendly,
+        retry_after_seconds: (error.retry_after_seconds > 0)
+            .then_some(u64::from(error.retry_after_seconds)),
     }
 }
 

@@ -183,6 +183,54 @@ impl RealtimeLink {
     }
 }
 
+/// The other side of a [`RealtimeLink`] without a socket, for tests of hosts.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct LinkPeer {
+    commands: mpsc::UnboundedReceiver<Command>,
+    /// What the link says. Say [`LinkEvent::Closed`], then release open calls,
+    /// then drop it.
+    pub events: mpsc::UnboundedSender<LinkEvent>,
+}
+
+/// What a host asked a [`LinkPeer`] to do.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum LinkRequest {
+    Send(u64, Box<proto::RpcCall>),
+    Forget(u64),
+    Ping,
+    Close,
+}
+
+impl LinkPeer {
+    /// A link and the test's side of it.
+    pub fn pair() -> (RealtimeLink, Self) {
+        let (command_tx, commands) = mpsc::unbounded_channel();
+        let (event_tx, events) = mpsc::unbounded_channel();
+        (
+            RealtimeLink {
+                handle: LinkHandle(command_tx),
+                events,
+            },
+            Self {
+                commands,
+                events: event_tx,
+            },
+        )
+    }
+
+    /// The next request, or `None` once the host dropped the link.
+    pub async fn next(&mut self) -> Option<LinkRequest> {
+        Some(match self.commands.recv().await? {
+            Command::Send(call, request) => LinkRequest::Send(call, request),
+            Command::Forget(call) => LinkRequest::Forget(call),
+            Command::Ping => LinkRequest::Ping,
+            Command::Close => LinkRequest::Close,
+        })
+    }
+}
+
 // ---- the task -------------------------------------------------------------
 
 struct Frame {
@@ -285,6 +333,20 @@ async fn run<S>(
         }
     };
 
+    // Calls the host handed over while the link was ending. From here on
+    // `LinkHandle::send` says no.
+    commands.close();
+    while let Ok(command) = commands.try_recv() {
+        match command {
+            Command::Send(call, _) => {
+                open.insert(call, None);
+            }
+            Command::Forget(call) => {
+                open.remove(&call);
+            }
+            Command::Ping | Command::Close => {}
+        }
+    }
     let started = {
         let mut gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
         gate.closed = true;

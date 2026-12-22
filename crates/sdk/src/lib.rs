@@ -59,9 +59,12 @@ pub use realtime::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_HEARTBEAT_INTERVAL, DEFAULT_HEARTBEAT_TIMEOUT,
     DEFAULT_RPC_TIMEOUT, DEFAULT_SESSION_COMMAND_CAPACITY, DEFAULT_SESSION_EVENT_CAPACITY,
     DEFAULT_SESSION_MAX_IN_FLIGHT_RPCS, RealtimeClient, RealtimeClientBuilder, RealtimeError,
-    RealtimeEvent, RealtimeEventReceiver, RealtimeSession, RpcRequest,
+    RealtimeEvent, RealtimeEventReceiver, RealtimeSession, RpcChannel, RpcRequest,
+    rejected_before_execution, rpc_method_is_read_only, rpc_result_from_answer,
 };
 pub use realtime_link::{LinkAnswer, LinkEnd, LinkEvent, LinkHandle, RealtimeLink};
+#[doc(hidden)]
+pub use realtime_link::{LinkPeer, LinkRequest};
 pub use realtime_v3::{
     INLINE_PROTOCOL_PRODUCTION_PUBLIC_RING_JSON, InlineProtocolAuthorization,
     InlineProtocolPublicKey, InlineProtocolV3Connection, InlineProtocolV3Error,
