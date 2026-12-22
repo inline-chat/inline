@@ -1,5 +1,9 @@
 import Foundation
+import InlineKit
+import InlineProtocol
 import InlineSharedSnapshot
+import os
+import RealtimeV2
 import Testing
 import UniformTypeIdentifiers
 @testable import InlineShare
@@ -159,15 +163,77 @@ struct ShareContentTests {
   func workspace() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
-    let abandoned = try ShareWorkspace(root: root)
-    let recent = try ShareWorkspace(root: root)
+    let old = try ShareWorkspace(root: root)
+    let dead = try ShareWorkspace(root: root, processID: Self.deadProcess)
+    let open = try ShareWorkspace(root: root, processID: getppid())
     try FileManager.default.setAttributes(
-      [.modificationDate: Date().addingTimeInterval(-2 * 24 * 60 * 60)], ofItemAtPath: abandoned.directory.path
+      [.modificationDate: Date().addingTimeInterval(-2 * 24 * 60 * 60)], ofItemAtPath: old.directory.path
     )
     let current = try ShareWorkspace(root: root)
-    #expect(!FileManager.default.fileExists(atPath: abandoned.directory.path))
-    #expect(FileManager.default.fileExists(atPath: recent.directory.path))
+    #expect(!FileManager.default.fileExists(atPath: old.directory.path))
+    #expect(!FileManager.default.fileExists(atPath: dead.directory.path))
+    #expect(FileManager.default.fileExists(atPath: open.directory.path))
     current.remove()
     #expect(!FileManager.default.fileExists(atPath: current.directory.path))
+  }
+
+  @Test("takes over the unfinished uploads of a share iOS ended, until the server drops them")
+  func abandonedUploads() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let ids = (0 ..< 4).map { Data(repeating: UInt8(0xFB + $0), count: 16) }
+    let server = FakeUploads()
+
+    // Still open, so nobody else's to drop.
+    let open = try ShareWorkspace(root: root, processID: getppid())
+    open.noteUpload(Data(repeating: 1, count: 16))
+
+    // Creates four, finishes one, and dies.
+    let dead = try ShareWorkspace(root: root, processID: Self.deadProcess)
+    let first = NotedUploadTransport(base: server, workspace: dead)
+    for id in ids {
+      _ = try await first.callUploadRPC(method: .createUpload, input: .createUpload(.with { $0.uploadID = id }), timeout: nil)
+    }
+    _ = try await first.callUploadRPC(method: .finishUpload, input: .finishUpload(.with { $0.uploadID = ids[0] }), timeout: nil)
+
+    // The next one is offline for one of them, and ends; the one after that gets the last.
+    let second = try ShareWorkspace(root: root)
+    #expect(Set(second.abandonedUploads) == Set(ids[1...]))
+    server.failures.withLock { $0 = [ids[1]: 404, ids[2]: 500] }
+    await NotedUploadTransport(base: server, workspace: second).cancelAbandoned()
+    #expect(server.canceled.withLock { $0 } == [ids[3]])
+    _ = try second.write(Data([1]), name: "a.jpg")
+    second.remove()
+    let third = try ShareWorkspace(root: root)
+    #expect(third.abandonedUploads == [ids[2]])
+    server.failures.withLock { $0 = [:] }
+    await NotedUploadTransport(base: server, workspace: third).cancelAbandoned()
+    third.remove()
+    #expect(try ShareWorkspace(root: root).abandonedUploads.isEmpty)
+  }
+
+  /// Above the highest process ID there is.
+  private static let deadProcess: Int32 = 999_999
+}
+
+/// Answers creates, finishes and cancels as the server does.
+private final class FakeUploads: NativeUploadRPCTransport {
+  let canceled = OSAllocatedUnfairLock<Set<Data>>(initialState: [])
+  let failures = OSAllocatedUnfairLock<[Data: Int]>(initialState: [:])
+
+  func callUploadRPC(
+    method _: InlineProtocol.Method, input: RpcCall.OneOf_Input?, timeout _: Duration?
+  ) async throws -> RpcResult.OneOf_Result? {
+    switch input {
+    case let .createUpload(create)?: return .createUpload(.with { $0.uploadID = create.uploadID })
+    case .finishUpload?: return .finishUpload(.with { $0.complete = .init() })
+    case let .cancelUpload(cancel)?:
+      if let code = failures.withLock({ $0[cancel.uploadID] }) {
+        throw RealtimeDirectRpcError.rpcError(errorCode: .internalError, message: nil, code: code)
+      }
+      canceled.withLock { _ = $0.insert(cancel.uploadID) }
+      return .cancelUpload(.with { $0.canceled = true })
+    default: return nil
+    }
   }
 }

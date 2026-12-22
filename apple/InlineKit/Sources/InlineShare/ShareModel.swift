@@ -45,7 +45,7 @@ public final class ShareModel {
   public var notices: [String] { readingNotices + files.compactMap(\.problem) }
 
   @ObservationIgnored private let uploadsBeforeSend: Bool
-  @ObservationIgnored private let makeTransport: @Sendable () -> any ShareTransport
+  @ObservationIgnored private let makeTransport: @Sendable (ShareWorkspace) -> any ShareTransport
   @ObservationIgnored private let makePreparer: @Sendable (ShareWorkspace) -> any ShareFilePreparing
   @ObservationIgnored private let makeWorkspace: @Sendable () throws -> ShareWorkspace
   @ObservationIgnored private let signIn: @Sendable () async -> Bool
@@ -63,7 +63,7 @@ public final class ShareModel {
   public convenience init(uploadsBeforeSend: Bool) {
     self.init(
       uploadsBeforeSend: uploadsBeforeSend,
-      makeTransport: { RealtimeShareTransport() },
+      makeTransport: { RealtimeShareTransport(workspace: $0) },
       makePreparer: { ShareFilePreparer(workspace: $0) },
       signIn: {
         // The app may have signed in since this process last read the keychain.
@@ -75,7 +75,7 @@ public final class ShareModel {
 
   init(
     uploadsBeforeSend: Bool,
-    makeTransport: @escaping @Sendable () -> any ShareTransport,
+    makeTransport: @escaping @Sendable (ShareWorkspace) -> any ShareTransport,
     makePreparer: @escaping @Sendable (ShareWorkspace) -> any ShareFilePreparing,
     makeWorkspace: @escaping @Sendable () throws -> ShareWorkspace = { try ShareWorkspace() },
     signIn: @escaping @Sendable () async -> Bool
@@ -122,7 +122,7 @@ public final class ShareModel {
     let workspace = try makeWorkspace()
     let delivery = ShareDelivery(
       files: content.files,
-      transport: makeTransport(),
+      transport: makeTransport(workspace),
       preparer: makePreparer(workspace),
       uploadsBeforeSend: uploadsBeforeSend,
       onPreview: { [weak self] preview in
