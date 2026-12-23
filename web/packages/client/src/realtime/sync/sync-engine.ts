@@ -631,7 +631,7 @@ export class SyncEngine {
       const lost = state.seq === 0 && wasPurgedSince(this.db, syncBucketId(work.key), 0)
       const contiguous = lost ? [] : this.takeContiguousUpdates(work, state.seq)
       if (contiguous.length > 0) {
-        state = await this.commitBucketPage(
+        const page = await this.commitBucketPage(
           work.key,
           state,
           contiguous,
@@ -641,6 +641,7 @@ export class SyncEngine {
           "realtime",
           since,
         )
+        state = page.state
         if (work.targetSeq != null && work.targetSeq <= state.seq) work.targetSeq = undefined
         continue
       }
@@ -693,7 +694,7 @@ export class SyncEngine {
 
     while (this.connected && !this.stopped) {
       const since = changeRevision(this.db)
-      let state = await this.storage.getBucketState(key)
+      const state = await this.storage.getBucketState(key)
       const input: RpcCall["input"] = {
         oneofKind: "getUpdates",
         getUpdates: {
@@ -767,7 +768,7 @@ export class SyncEngine {
         continue
       }
       reads = 1
-      state = await this.commitBucketPage(
+      const page = await this.commitBucketPage(
         key,
         state,
         payload.updates.slice().sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0)),
@@ -779,7 +780,8 @@ export class SyncEngine {
       )
 
       if (payload.final === false) continue
-      if (sliceEnd == null) return state
+      // What overtook a page taken all the same is recorded after its end.
+      if (sliceEnd == null && !page.overtaken) return page.state
       sliceEnd = undefined
     }
 
@@ -864,7 +866,7 @@ export class SyncEngine {
     date: number,
     source: "realtime" | "syncCatchup",
     since: number,
-  ): Promise<SyncBucketCursor> {
+  ): Promise<{ state: SyncBucketCursor; overtaken: boolean }> {
     const next = {
       seq,
       date: Math.max(previous.date, date, maxUpdateDate(updates)),
@@ -873,7 +875,9 @@ export class SyncEngine {
       deferredMessageKeysFromUpdates(updates),
     )
     await hydrateDeletedMessages(this.db, updates)
+    let overtaken = false
     const fence = this.fencedApply(key, since, () => {
+      overtaken = key.kind === "user" && isOvertaken(this.db, updates, since)
       this.db.batch(() => {
         applyUpdateSidecars(this.db, sidecars, since)
         this.certifyNewMessages(key, updates)
@@ -902,7 +906,7 @@ export class SyncEngine {
       previousSeq: previous.seq,
       nextSeq: next.seq,
     })
-    return next
+    return { state: next, overtaken }
   }
 
   /**

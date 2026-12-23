@@ -349,6 +349,20 @@ describe("a page of the account's history that is asked for before a change made
     await settled(page, () => expect(shown().archived).toBe(true))
   })
 
+  it("nor when every read of the page is overtaken by the next change", async () => {
+    await start(() => (mh.model.requireDialog(10n).archived = true))
+    let page = await back(() => mh.model.setArchived(10n, false))
+    for (const archived of [true, false]) {
+      await change(archive(archived))
+      const next = latePage()
+      await page.arrive()
+      await mh.until(next.held, "read again")
+      page = next
+    }
+    await change(archive(true))
+    await settled(page, () => expect(shown().archived).toBe(true))
+  })
+
   it("nor when it was all done in one go, and the page is the one that tells the order", async () => {
     await start()
     const page = latePage()

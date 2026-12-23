@@ -110,6 +110,10 @@ Also: `intercept(fn)`, `settle()`, `settleUntil(promise)`, `crash()` (no clean s
 - `MODEL_SYNC_STRICT=1` also fails on divergences labeled as a known bug.
 - The planted-bug test (`plantBug: "cursor-ahead-of-projection"`) proves the test can see a divergence.
 
+### One person's changes
+
+`host/__tests__/own-changes.test.ts` is its smaller sibling for the real host: at random and quickly, somebody archives a chat, closes it, marks it as unread, mutes it, writes in it and does the opposite, while the connection drops or dies silently, the disk is slow and the app restarts. What was done last has to stand on the server and on the device. `OWN_CHANGES_SEED=<n>` replays one, `OWN_CHANGES_SEEDS=<count>` explores new ones (500 take about a minute). In December 2026 one seed in twenty failed.
+
 ## Fault matrix
 
 ```ts
