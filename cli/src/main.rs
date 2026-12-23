@@ -4030,10 +4030,8 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                             (provider, Some((user_id, false)))
                         }
                     };
-                    let bots = bridge::agent_bot_user_ids(&config, provider.as_deref())
-                        .map_err(crate::errors::widen)?;
                     Box::pin(bots::handle_bridge_operators(
-                        bots, change, &config, &auth_store, cli.json, json_format,
+                        provider.as_deref(), change, &config, &auth_store, cli.json, json_format,
                     ))
                     .await?;
                 }

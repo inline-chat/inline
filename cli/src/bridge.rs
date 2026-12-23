@@ -88,9 +88,9 @@ use supervisor::{
 mod recovery;
 use recovery::*;
 mod user_config;
-pub(crate) use user_config::agent_bot_user_ids;
 pub(crate) use user_config::{
-    AgentSetupInstallation, agent_setup_installation, upsert_agent_setup_installation,
+    AgentSetupInstallation, agent_bot_user_ids, agent_setup_installation, forget_operator,
+    upsert_agent_setup_installation,
 };
 use user_config::{
     ensure_operator_user_config, operator_policy_for_provider, set_provider_operator_ids,

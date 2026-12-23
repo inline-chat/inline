@@ -522,6 +522,61 @@ pub(super) fn operator_policy_for_provider(
     )?)
 }
 
+/// Takes a person off the allowed list an agent without any grants yet starts
+/// from, so someone removed from the agents here is not on the next one. For
+/// one agent, the others keep the list they had.
+pub(crate) fn forget_operator(
+    config: &Config,
+    provider_id: Option<&str>,
+    user_id: i64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let account = load_installation(config)?.account;
+    forget_operator_at(&inline_user_config_path()?, &account, provider_id, user_id)
+}
+
+fn forget_operator_at(
+    path: &Path,
+    account: &AccountBridgeConfig,
+    provider_id: Option<&str>,
+    user_id: i64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _config_lock = acquire_user_config_lock(path)?;
+    let mut config = load_user_config_for_write(path, account.owner_user_id)?.unwrap_or_default();
+    let agent_bridge = config
+        .agent_bridge
+        .get_or_insert_with(|| initial_agent_bridge_config(account));
+    if let Some(provider_id) = provider_id
+        && agent_bridge.allowed_user_ids.contains(&user_id)
+    {
+        // The agent follows the shared list until it has its own.
+        agent_bridge
+            .providers
+            .entry(provider_id.to_string())
+            .or_insert_with(|| ProviderPolicyConfig {
+                allowed_user_ids: agent_bridge.allowed_user_ids.clone(),
+                reply_threads: agent_bridge.reply_threads,
+            });
+    }
+    let mut changed = false;
+    let mut forget = |allowed_user_ids: &mut Vec<i64>| {
+        let before = allowed_user_ids.len();
+        allowed_user_ids.retain(|allowed| *allowed != user_id);
+        changed |= allowed_user_ids.len() != before;
+    };
+    if provider_id.is_none() {
+        forget(&mut agent_bridge.allowed_user_ids);
+    }
+    for (id, provider) in &mut agent_bridge.providers {
+        if provider_id.is_none_or(|only| only == id) {
+            forget(&mut provider.allowed_user_ids);
+        }
+    }
+    if changed {
+        write_private_toml(path, &config)?;
+    }
+    Ok(())
+}
+
 /// The bots behind the agents set up on this machine, or behind one of them.
 pub(crate) fn agent_bot_user_ids(
     config: &Config,
@@ -579,6 +634,83 @@ mod tests {
         assert_eq!(codex_source, "global_default");
         assert_eq!(claude, [60]);
         assert_eq!(claude_source, "provider_override");
+    }
+
+    /// The people an agent set up now would start with.
+    fn starting_people(path: &Path, account: &AccountBridgeConfig, provider_id: &str) -> Vec<i64> {
+        ensure_operator_user_config_at(path, account).expect("set up an agent");
+        let config = load_user_config(path).expect("load config");
+        effective_operator_ids(account, provider_id, config.as_ref())
+            .0
+            .to_vec()
+    }
+
+    #[test]
+    fn someone_removed_is_not_on_an_agent_added_later() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let account = account();
+        fs::write(
+            &path,
+            "theme = \"system\"\n\n[agent_bridge]\nallowed_user_ids = [50, 60]\n\n\
+             [agent_bridge.providers.claude]\nallowed_user_ids = [50, 70]\n",
+        )
+        .expect("seed config");
+
+        forget_operator_at(&path, &account, None, 50).expect("remove from every agent");
+
+        assert_eq!(starting_people(&path, &account, "opencode"), [60]);
+        assert_eq!(starting_people(&path, &account, "claude"), [70]);
+        let config = load_user_config(&path).expect("load").expect("config");
+        assert_eq!(config.other["theme"].as_str(), Some("system"));
+    }
+
+    #[test]
+    fn someone_removed_from_one_agent_stays_on_the_others() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let account = account();
+        fs::write(
+            &path,
+            "[agent_bridge]\nallowed_user_ids = [50, 60]\n\n\
+             [agent_bridge.providers.claude]\nallowed_user_ids = [50, 70]\n",
+        )
+        .expect("seed config");
+
+        forget_operator_at(&path, &account, Some("codex"), 50).expect("remove from Codex");
+        assert_eq!(starting_people(&path, &account, "codex"), [60]);
+        assert_eq!(starting_people(&path, &account, "claude"), [50, 70]);
+        assert_eq!(starting_people(&path, &account, "opencode"), [50, 60]);
+
+        forget_operator_at(&path, &account, Some("claude"), 50).expect("remove from Claude");
+        assert_eq!(starting_people(&path, &account, "claude"), [70]);
+        assert_eq!(starting_people(&path, &account, "opencode"), [50, 60]);
+    }
+
+    #[test]
+    fn removing_someone_known_only_to_the_older_account_file_lasts() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let mut account = account();
+        account.operator_user_ids = vec![account.owner_user_id, 50, 60];
+
+        forget_operator_at(&path, &account, None, 50).expect("remove");
+
+        assert_eq!(starting_people(&path, &account, "opencode"), [60]);
+    }
+
+    #[test]
+    fn removing_someone_the_list_does_not_name_leaves_the_file_alone() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let account = account();
+        let written = "# mine\n[agent_bridge]\nallowed_user_ids = [60]\n";
+        fs::write(&path, written).expect("seed config");
+
+        forget_operator_at(&path, &account, None, 50).expect("remove");
+        forget_operator_at(&path, &account, Some("codex"), 50).expect("remove from Codex");
+
+        assert_eq!(fs::read_to_string(&path).expect("read config"), written);
     }
 
     #[test]

@@ -111,7 +111,9 @@ for a parked provider, with the reason it needs setup.
   decides anything.
 - `inline bridge operators list|add|remove <user_id> [--provider <id>]` reads
   and changes the grants of the bots this machine runs, like
-  `inline bots access`.
+  `inline bots access`. `remove` also takes the person off the
+  `allowed_user_ids` above, so an agent set up later does not start with them;
+  with `--provider` only that agent's list changes.
 
 ## Who the agent answers
 

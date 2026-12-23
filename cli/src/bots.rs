@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::attachments::prepare_photo_upload;
 use crate::auth::AuthStore;
+use crate::bridge;
 use crate::config::Config;
 use crate::errors::{CliError, ReportedExit};
 use crate::output::{self, JsonFormat, terminal_text, user_display_name};
@@ -1244,7 +1245,7 @@ fn operator_lines(bot: &BotOperators) -> Vec<String> {
 /// `inline bridge operators`: who can use the agents this machine runs. Access
 /// belongs to the bots, so this reads and changes the grants the apps show.
 pub(crate) async fn handle_bridge_operators(
-    bot_user_ids: Vec<i64>,
+    provider: Option<&str>,
     change: Option<(i64, bool)>,
     config: &Config,
     auth_store: &AuthStore,
@@ -1252,7 +1253,7 @@ pub(crate) async fn handle_bridge_operators(
     json_format: JsonFormat,
 ) -> CliResult {
     let selection = BotSelectionArgs {
-        bot_user_ids,
+        bot_user_ids: bridge::agent_bot_user_ids(config, provider).map_err(crate::errors::widen)?,
         ..Default::default()
     };
     let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
@@ -1270,6 +1271,12 @@ pub(crate) async fn handle_bridge_operators(
     };
     let operations = grant_operations(&[]);
     let bots = Box::pin(resolve_bulk_targets(&mut realtime, &selection, json)).await?;
+    // A config file that can't be read must not keep anyone's access in place.
+    let forgotten = if add {
+        Ok(())
+    } else {
+        bridge::forget_operator(config, provider, user_id)
+    };
     let results = Box::pin(bulk_grant(
         &mut realtime,
         &bots,
@@ -1279,7 +1286,7 @@ pub(crate) async fn handle_bridge_operators(
         false,
     ))
     .await;
-    finish_bulk(
+    let finished = finish_bulk(
         if add { "grant" } else { "revoke" },
         format!(
             "{} {} access",
@@ -1290,7 +1297,14 @@ pub(crate) async fn handle_bridge_operators(
         results,
         json,
         json_format,
-    )
+    );
+    forgotten.map_err(|error| {
+        format!(
+            "Could not take them off the list in ~/.inline/config.toml, so an agent set up later \
+             may start with them: {error}"
+        )
+    })?;
+    finished
 }
 
 /// Handles every bots subcommand except list, create, and reveal-token.
