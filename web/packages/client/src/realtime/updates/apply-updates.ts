@@ -1007,6 +1007,8 @@ const applyUpdate = (
     case "messageActionInvoked":
     case "messageActionAnswered":
     case "botPresence":
+    // The web app has no sticker library yet.
+    case "stickers":
       return "ephemeral"
 
     case "chatSkipPts":
