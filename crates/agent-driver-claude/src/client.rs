@@ -574,6 +574,11 @@ impl ClaudeClient {
         self.request(request::get_usage(), timeout).await
     }
 
+    /// The settings the CLI runs with.
+    pub async fn get_settings(&self, timeout: Duration) -> Result<Value, ControlError> {
+        self.request(request::get_settings(), timeout).await
+    }
+
     pub async fn mcp_status(&self) -> Result<Value, ControlError> {
         self.request(request::mcp_status(), self.timeout()).await
     }

@@ -361,6 +361,22 @@ impl ClaudeHarness {
         parse_permission_modes(&self.help())
     }
 
+    /// Names Claude's default in `catalog`, unless a model set for Claude Code
+    /// runs instead: its list doesn't show that.
+    async fn name_default(
+        &self,
+        client: &ClaudeClient,
+        init: &InitializeResponse,
+        catalog: &mut Catalog,
+    ) {
+        if self.config.model.is_none()
+            && std::env::var_os("ANTHROPIC_MODEL").is_none()
+            && let Ok(settings) = client.get_settings(USAGE_TIMEOUT).await
+        {
+            name_default(init, &settings, catalog);
+        }
+    }
+
     /// Launch options with the flags this CLI lacks dropped.
     fn launch(&self, cwd: PathBuf, session: SessionStart) -> LaunchOptions {
         let mut options = self.config.launch(cwd, session);
@@ -581,6 +597,7 @@ impl HarnessDriver for ClaudeHarness {
                 && let Some(init) = session.initialize.as_ref()
             {
                 let mut catalog = catalog_from(init, &self.permission_modes());
+                self.name_default(&session.client, init, &mut catalog).await;
                 if let Ok(usage) = session.client.get_usage(USAGE_TIMEOUT).await {
                     catalog.usage = super::mapper::plan_usage(&usage);
                 }
@@ -597,12 +614,13 @@ impl HarnessDriver for ClaudeHarness {
             .map_err(|error| DriverError::Unavailable(error.to_string()))?;
             // Best effort: API-key accounts and older CLIs have no plan usage.
             let usage = client.get_usage(USAGE_TIMEOUT).await;
+            let mut catalog = catalog_from(&init, &self.permission_modes());
+            self.name_default(&client, &init, &mut catalog).await;
             // The listing doesn't wait for the process to exit (up to 17 s
             // with its grace periods).
             tokio::spawn(async move {
                 client.close().await;
             });
-            let mut catalog = catalog_from(&init, &self.permission_modes());
             self.state().catalogs.insert(
                 folder,
                 CachedCatalog {
@@ -1055,6 +1073,33 @@ fn held_by(live: &LiveSession) -> HeldBy {
             .collect::<Vec<_>>()
             .join(" · "),
         ),
+    }
+}
+
+/// Labels Claude's "Default (recommended)" entry with the model it runs
+/// ("Opus 5.6"). Its value stays, so picking it works the same. A model the
+/// person set shows in `settings`; one picked in a thread doesn't.
+fn name_default(init: &InitializeResponse, settings: &Value, catalog: &mut Catalog) {
+    let set = ["/effective/model", "/effective/env/ANTHROPIC_MODEL"]
+        .iter()
+        .any(|at| settings.pointer(at).is_some_and(|model| !model.is_null()));
+    let runs = init
+        .models
+        .iter()
+        .find(|model| model.value == "default")
+        .and_then(|model| model.resolved_model.as_ref());
+    let name = init
+        .models
+        .iter()
+        .find(|model| model.value != "default" && model.resolved_model.as_ref() == runs)
+        .and_then(|model| model.display_name.clone());
+    if !set
+        && runs.is_some()
+        && let Some(name) = name
+        && let Some(entry) = catalog.models.iter_mut().find(|model| model.is_default)
+    {
+        entry.label = name;
+        entry.description = Some("Default".to_owned());
     }
 }
 
@@ -2091,6 +2136,47 @@ mod launch_tests {
             .cli_arguments();
         assert!(!args.contains(&"--chrome".to_owned()));
         assert!(!args.iter().any(|arg| arg.starts_with("--mcp-config")));
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    /// The answers of Claude Code 2.1.356.
+    #[test]
+    fn the_default_is_named_only_when_a_thread_without_a_pick_runs_it() {
+        let init: InitializeResponse = serde_json::from_value(json!({"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-6",
+             "displayName": "Default (recommended)",
+             "description": "Opus 5.6 · For complex work and everyday tasks"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6"}
+        ]}))
+        .unwrap();
+        for (settings, label) in [
+            (json!({"effective": {}}), "Opus 5.6"),
+            // Picked in the thread that answered, so not a default.
+            (
+                json!({"effective": {}, "applied": {"model": "claude-sonnet-5-6"}}),
+                "Opus 5.6",
+            ),
+            (
+                json!({"effective": {"model": "sonnet"}}),
+                "Default (recommended)",
+            ),
+            (
+                json!({"effective": {"env": {"ANTHROPIC_MODEL": "haiku"}}}),
+                "Default (recommended)",
+            ),
+        ] {
+            let mut catalog = catalog_from(&init, &[]);
+            name_default(&init, &settings, &mut catalog);
+            assert_eq!(catalog.models[0].label, label, "{settings}");
+            // Picking it still goes back to Claude's default.
+            assert_eq!(catalog.models[0].value, "default");
+            assert!(catalog.models[0].is_default);
+        }
     }
 }
 
