@@ -12,6 +12,7 @@ import MacTheme
 import RealtimeV2
 import Sentry
 import SwiftUI
+import TextProcessing
 import UserNotifications
 
 #if DEVBUILD_REQUIRES_SCRIPT && !DEBUG_BUILD
@@ -1149,6 +1150,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate {
   func setupNotifications() {
     notifications.setup()
+    // Reply needs its category registered before a notification is shown.
+    Task { await NotificationButtonRunner.registerReplyCategory() }
     notifications.onNotificationReceived { response in
       self.handleNotification(response)
     }
@@ -1156,7 +1159,6 @@ extension AppDelegate {
   }
 
   @MainActor func handleNotification(_ response: UNNotificationResponse) {
-    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
 #if DEBUG || DEBUG_BUILD
     // Playground notifications exercise system rendering without fixture navigation.
     if let userInfo = response.notification.request.content.userInfo as? [String: Any],
@@ -1165,6 +1167,16 @@ extension AppDelegate {
       return
     }
 #endif
+    if let buttonID = NotificationButtonRunner.buttonID(fromActionIdentifier: response.actionIdentifier) {
+      runNotificationButton(buttonID, notification: response.notification)
+      return
+    }
+    if response.actionIdentifier == NotificationButtonRunner.replyActionIdentifier {
+      guard let response = response as? UNTextInputNotificationResponse else { return }
+      sendNotificationReply(response.userText, notification: response.notification)
+      return
+    }
+    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
     // Reserve tap order before any chat lookup, including encrypted fallbacks.
     notificationNavigationTask?.cancel()
     notificationNavigationTask = nil
@@ -1196,6 +1208,52 @@ extension AppDelegate {
       }
     } else {
       log.warning("Failed to resolve peer from notification userInfo")
+    }
+  }
+
+  /// A bot button pressed on a notification: sent without opening the chat.
+  @MainActor private func runNotificationButton(_ buttonID: String, notification: UNNotification) {
+    let content = notification.request.content
+    guard let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
+          let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
+    else { return }
+    let failure = NotificationButtonRunner.FailureNotice(
+      buttonID: buttonID,
+      original: content,
+      requestIdentifier: notification.request.identifier
+    )
+    Task {
+      let sent = await NotificationButtonRunner.run(buttonID: buttonID, target: target, account: account)
+      guard !sent, MessageNotificationAccount.isCurrent(account) else { return }
+      await NotificationButtonRunner.notifyFailure(failure)
+    }
+  }
+
+  /// A reply typed into a notification: sent without opening the chat.
+  @MainActor private func sendNotificationReply(_ typed: String, notification: UNNotification) {
+    let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !typed.isEmpty else { return }
+    let content = notification.request.content
+    let failure = NotificationButtonRunner.FailureNotice(
+      unsent: typed,
+      original: content,
+      requestIdentifier: notification.request.identifier
+    )
+    guard let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
+          let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
+    else {
+      Task { await NotificationButtonRunner.notifyFailure(failure) }
+      return
+    }
+    // Links and Markdown become entities, as when the composer sends the same text.
+    let (text, entities) = ProcessEntities.fromAttributedString(NSAttributedString(string: typed))
+    Task {
+      let sent = await NotificationButtonRunner.sendReply(text: text, entities: entities, target: target, account: account)
+      if sent {
+        if let peer = target.peer { SidebarState.shared.keepInSidebar(peer) }
+      } else {
+        await NotificationButtonRunner.notifyFailure(failure)
+      }
     }
   }
 
