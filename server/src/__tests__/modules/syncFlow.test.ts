@@ -15,8 +15,11 @@ import {
   chatParticipantGroups,
   dialogs,
   externalTasks,
+  files,
   messageAttachments,
   messages,
+  photos,
+  photoSizes,
   userGroups,
   users as usersTable,
   urlPreview,
@@ -311,6 +314,9 @@ describe("Sync core flow", () => {
     const encryptedDescription = encryptMessage("A short link preview")
     const encryptedAuthor = encryptMessage("Inline")
     const encryptedEmbedUrl = encryptMessage("https://example.com/embed/article")
+    const [authorFile] = await db.insert(files).values({ fileUniqueId: `INP_sync_author_${user.id}`, userId: user.id }).returning()
+    const [authorPhoto] = await db.insert(photos).values({ format: "jpeg" }).returning()
+    await db.insert(photoSizes).values({ photoId: authorPhoto!.id, fileId: authorFile!.id, size: "f" })
     const [preview] = await db
       .insert(urlPreview)
       .values({
@@ -339,6 +345,7 @@ describe("Sync core flow", () => {
         embedDuration: 42,
         hasLargeMedia: true,
         showLargeMedia: true,
+        authorPhotoId: authorPhoto!.id,
         date: new Date(),
       })
       .returning()
@@ -404,6 +411,7 @@ describe("Sync core flow", () => {
     expect(protoAttachment.attachment.urlPreview.title).toBe("Example article")
     expect(protoAttachment.attachment.urlPreview.description).toBe("A short link preview")
     expect(protoAttachment.attachment.urlPreview.author).toBe("Inline")
+    expect(protoAttachment.attachment.urlPreview.authorPhoto?.id).toBe(BigInt(authorPhoto!.id))
     expect(protoAttachment.attachment.urlPreview.mediaType).toBe(UrlPreview_MediaType.VIDEO)
     expect(protoAttachment.attachment.urlPreview.media?.media.oneofKind).toBe("embed")
     if (protoAttachment.attachment.urlPreview.media?.media.oneofKind !== "embed") {
