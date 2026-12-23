@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use inline_agent_bridge::AgentChild;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// Longest stdout record accepted. `agent_end` repeats a run's messages, so
@@ -86,7 +87,7 @@ pub(crate) struct PiProcess {
     pending: Pending,
     next_id: AtomicU64,
     exit: watch::Receiver<Option<Exit>>,
-    child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    child: Arc<tokio::sync::Mutex<Option<AgentChild>>>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     pid: Option<u32>,
 }
@@ -125,7 +126,7 @@ impl PiProcess {
         let (records_tx, records_rx) = mpsc::unbounded_channel();
         let (writer_tx, writer_rx) = mpsc::unbounded_channel();
         let (exit_tx, exit_rx) = watch::channel(None);
-        let child = Arc::new(tokio::sync::Mutex::new(Some(child)));
+        let child = Arc::new(tokio::sync::Mutex::new(Some(AgentChild::from(child))));
 
         tokio::spawn(write_loop(stdin, writer_rx));
         tokio::spawn(stderr_loop(stderr, tail.clone()));
@@ -289,7 +290,7 @@ async fn read_loop(
     stdout: tokio::process::ChildStdout,
     pending: Pending,
     records: mpsc::UnboundedSender<Value>,
-    child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    child: Arc<tokio::sync::Mutex<Option<AgentChild>>>,
     tail: Arc<Mutex<VecDeque<String>>>,
     exit: watch::Sender<Option<Exit>>,
 ) {
@@ -345,7 +346,7 @@ async fn read_loop(
     let code = loop {
         {
             let mut guard = child.lock().await;
-            match guard.as_mut().map(Child::try_wait) {
+            match guard.as_mut().map(|child| child.try_wait()) {
                 Some(Ok(Some(status))) => break status.code(),
                 Some(Ok(None)) => {}
                 Some(Err(_)) | None => break None,
