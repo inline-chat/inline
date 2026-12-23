@@ -2095,10 +2095,14 @@ fn open_to_driver(error: OpenError) -> DriverError {
 fn open_error(error: PeerError) -> OpenError {
     if let PeerError::Remote(remote) = &error {
         let message = remote.message.to_ascii_lowercase();
-        if message.contains("conflict") || message.contains("live local writer") {
+        // "thread … already has an active writer": another Codex has it open.
+        if ["active writer", "live local writer", "conflict"]
+            .iter()
+            .any(|held| message.contains(held))
+        {
             return OpenError::HeldElsewhere(inline_agent_bridge::harness::HeldBy {
                 surface: inline_agent_bridge::harness::HeldSurface::Unknown,
-                detail: Some(remote.message.clone()),
+                detail: None,
             });
         }
         if message.contains("not found") || message.contains("no rollout") {
@@ -3218,5 +3222,15 @@ done
             profile(":danger-full-access", None),
         ]);
         assert!(modes.iter().all(|mode| mode.value != "auto"));
+    }
+
+    /// What Codex answers when the thread is open in its terminal or app.
+    #[test]
+    fn a_thread_another_codex_writes_is_open_elsewhere() {
+        let error = open_error(PeerError::Remote(crate::peer::RemoteError {
+            code: Some(-32600),
+            message: "thread 01a2a4f7 already has an active writer".to_owned(),
+        }));
+        assert!(matches!(error, OpenError::HeldElsewhere(_)), "{error}");
     }
 }
