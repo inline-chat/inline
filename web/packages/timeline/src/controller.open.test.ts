@@ -266,6 +266,21 @@ describe("saved places", () => {
     expect(h.reads.some((read) => read.kind === "readAll")).toBe(false)
   })
 
+  it("puts such a place back exactly where it was, in the frame its rows arrive", () => {
+    const h = createHarness()
+    h.open({ kind: "place", place: { messageId: mid(30), offset: -17 } }, history(150, 200), LATEST_PAGE)
+    h.update(history(1, 80), { hasOlder: false, hasNewer: true, atLatest: false, loading: "none" })
+    near(h.top(key(30)), -17)
+    h.frame()
+    expect(h.controller.hidden.peek()).toBe(false)
+    near(h.top(key(30)), -17)
+    // The other rows of the window come in around it, and rows above it still change size.
+    h.advance(500)
+    h.resize(key(25), 300)
+    h.frame()
+    near(h.top(key(30)), -17)
+  })
+
   it("opens at latest when the saved message is gone", () => {
     const h = createHarness()
     h.open({ kind: "place", place: { messageId: mid(9999), offset: 10 } }, history(1, 200))
@@ -305,6 +320,32 @@ describe("opening at a message", () => {
     const rect = h.fake.host.rowRect(key(50))!
     near((rect.top + rect.bottom) / 2, 300)
     expect(h.controller.highlight.peek()?.key).toBe(key(50))
+  })
+
+  it("shows it in the frame its rows arrive: nobody would see the list travel there", () => {
+    const h = createHarness()
+    h.open({ kind: "message", messageId: mid(50) }, history(150, 200), LATEST_PAGE)
+    h.update(history(20, 80), AROUND)
+    const middle = () => {
+      const rect = h.fake.host.rowRect(key(50))!
+      return (rect.top + rect.bottom) / 2
+    }
+    near(middle(), 300)
+    h.frame()
+    expect(h.controller.hidden.peek()).toBe(false)
+    near(middle(), 300)
+    h.advance(1000)
+    near(middle(), 300)
+  })
+
+  it("shows the nearest message as soon when the target is gone", () => {
+    const h = createHarness()
+    h.open({ kind: "message", messageId: mid(50) }, history(150, 200), LATEST_PAGE)
+    h.update([...history(20, 49), ...history(51, 80)], AROUND)
+    h.frame()
+    expect(h.controller.hidden.peek()).toBe(false)
+    expect(h.fake.host.visibleKeys()).toContain(key(51))
+    expect(h.controller.highlight.peek()).toBeNull()
   })
 
   const openAway = () => {
@@ -362,7 +403,6 @@ describe("opening at a message", () => {
     const h = createHarness()
     h.open({ kind: "message", messageId: mid(50) }, history(150, 200), LATEST_PAGE)
     h.update(history(20, 80), AROUND)
-    h.advance(100)
     expect(h.controller.hidden.peek()).toBe(true)
     h.resize(key(45), 400)
     h.advance(600)

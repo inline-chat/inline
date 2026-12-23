@@ -183,6 +183,8 @@ type PendingJump = {
   goal: Goal
   /** For a message not loaded yet. */
   messageId?: MessageID
+  /** A saved place: where the message goes, from the top, when the list opens there. */
+  offset?: number
   highlight: boolean
   travel: "up" | "down"
   sawLoading: boolean
@@ -1482,6 +1484,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       placement = null
       hidden.set(true)
       jumpToMessage(target.place.messageId, { highlight: false })
+      if (jump) jump.offset = target.place.offset
       return
     }
     // A resident chat whose rows are already rendered places now.
@@ -1554,14 +1557,35 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (id === undefined) return
     const key = keyByMessageId.get(id)
     if (key !== undefined) {
-      setRange(aroundRange(indexByKey.get(key)!, pageSize(), pageSize()))
-      pending.goal = { kind: "message", key, highlight: pending.highlight }
-      pending.stage = "land"
-      stopJumpWait()
+      landOn(pending, key, pending.highlight, pending.offset)
       return
     }
     const settled = win.loading === "none" && (pending.sawLoading || firstMessageKey(items) !== pending.headKey)
     if (settled) settleJumpWithoutTarget(id)
+  }
+
+  /**
+   * The rows around a jump's target are loaded: travel there. A list that is
+   * not shown yet opens there instead, as at a message that was loaded.
+   */
+  const landOn = (pending: PendingJump, key: ItemKey, highlightTarget: boolean, offset?: number) => {
+    stopJumpWait()
+    const index = indexByKey.get(key)!
+    const around = aroundRange(index, pageSize(), pageSize())
+    if (!hidden.peek()) {
+      setRange(around)
+      pending.goal = { kind: "message", key, highlight: highlightTarget }
+      pending.stage = "land"
+      return
+    }
+    jump = null
+    if (offset === undefined) {
+      openAround(index, around)
+      placement = { kind: "center", key, highlight: highlightTarget }
+    } else {
+      openBelow(index, around)
+      placement = { kind: "hold", key, offset }
+    }
   }
 
   /** The rows a jump waited for are not coming: the message is gone, or could not be reached. */
@@ -1609,9 +1633,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       }
       return
     }
-    setRange(aroundRange(indexByKey.get(nearest)!, pageSize(), pageSize()))
-    pending.goal = { kind: "message", key: nearest, highlight: false }
-    pending.stage = "land"
+    landOn(pending, nearest, false)
   }
 
   const updateInflight = (previous: readonly TimelineItem[]) => {
@@ -1696,7 +1718,6 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
         animateTo({ kind: "message", key, highlight: highlightTarget })
         return
       }
-      setRange(aroundRange(index, pageSize(), pageSize()))
       jump = {
         stage: "land",
         goal: { kind: "message", key, highlight: highlightTarget },
@@ -1705,7 +1726,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
         sawLoading: false,
         headKey: firstMessageKey(items),
       }
-      tryLand()
+      landOn(jump, key, highlightTarget)
+      if (placement) tryPlace()
+      else tryLand()
       return
     }
     jump = {
