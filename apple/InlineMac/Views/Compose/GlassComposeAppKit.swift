@@ -876,7 +876,7 @@ class GlassComposeAppKit: NSView {
       textEditor.showPlaceholder(true)
     }
     initializedDraft = true
-    if state.lostSavedEdit {
+    if case .chat = usage, state.lostSavedEdit {
       draftBeforeEdit.resume()
       restoreDraftAfterEdit(keepsTextWithoutDraft: true)
     }
@@ -4697,8 +4697,9 @@ extension GlassComposeAppKit: ComposeImplementation, ComposeAttachmentOwner {
       attachmentEscUnsubscribe = dependencies.keyMonitor?.addEscapeHandler(
         key: "compose_attachments_\(composeSessionKey)",
         handler: { [weak self] _ in
+          guard let self, !textInputOutsideHasFocus() else { return false }
           // Escape cancels an edit first: the attachments belong to the draft it interrupted.
-          guard let self, state.editingMsgId == nil, !textInputOutsideHasFocus() else { return false }
+          if case .chat = usage, state.editingMsgId != nil { return false }
           attachments.removeLastAttachment()
           return true
         }
