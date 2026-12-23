@@ -232,24 +232,20 @@ impl Ledger {
         })
     }
 
-    /// Drops an input that was recorded but never written anywhere, so its
-    /// message can be taken again.
-    pub(crate) fn forget_received(&self, input_id: &str) -> rusqlite::Result<()> {
+    /// Forgets a message recorded but never written anywhere, and its command
+    /// marked done on arrival, so it can be taken again.
+    pub(crate) fn forget(&self, input_id: &str, command_id: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute(
-            "DELETE FROM v2_inputs WHERE input_id = ?1 AND state = ?2",
-            params![input_id, InputState::Received.as_str()],
-        )?;
-        Ok(())
-    }
-
-    /// Forgets a command marked done before its work existed, so the held
-    /// delivery that brings the message back runs it.
-    pub(crate) fn forget_consumed(&self, input_id: &str) -> rusqlite::Result<()> {
-        let connection = self.connection.lock().expect("ledger poisoned");
-        connection.execute(
-            "DELETE FROM v2_inputs WHERE input_id = ?1 AND state = ?2",
-            params![input_id, InputState::Consumed.as_str()],
+            "DELETE FROM v2_inputs WHERE (input_id = ?1 AND state IN (?2, ?3))
+             OR (input_id = ?4 AND state = ?5)",
+            params![
+                input_id,
+                InputState::Received.as_str(),
+                InputState::Pending.as_str(),
+                command_id,
+                InputState::Consumed.as_str(),
+            ],
         )?;
         Ok(())
     }

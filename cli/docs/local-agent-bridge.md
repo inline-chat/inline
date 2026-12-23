@@ -325,11 +325,13 @@ Implemented in `bridge/update_supervisor.rs` and `bridge/update_activity.rs`.
   pending updates. The binary in the bridge `bin` directory is the supervisor's.
 - Restarts keep session bindings, thread settings and durable delivery records.
   A message that never reached the agent runs after the restart, read again
-  from Inline, so an edit counts and a deleted one does not run; while Inline
-  can't answer, it is tried again every minute. Waiting messages do not hold an
-  update. One that may have reached the agent is settled with the session and
-  never sent twice. A `/new` task or a widget press can't be read back: its
-  sender is asked to repeat it.
+  from Inline, so an edit counts and a deleted one does not run. Until Inline
+  answers it waits like any message whose thread can't be looked up
+  (`Runtime::hold`): newer ones in its chat go after it, its sender hears about
+  it, and `/stop` drops it. Waiting messages do not hold an update. One that may
+  have reached the agent is settled with the session and never sent twice. A
+  `/new` task or a widget press can't be read back: its sender is asked to
+  repeat it.
 - Before a store schema migration, a sibling backup of the bridge database is
   written. Stop every bridge process before restoring one.
 
