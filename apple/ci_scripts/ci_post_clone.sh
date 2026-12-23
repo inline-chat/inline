@@ -14,6 +14,15 @@ fi
 
 "$source_contracts_script"
 
+# Stamp the iOS build with its commit so Sentry reports can be told apart by
+# build (the Mac release scripts write the same InlineCommit key). Release.xcconfig
+# includes this file when present; local builds leave InlineCommit empty.
+if [[ -n "${CI_COMMIT:-}" ]]; then
+  short_commit="$(git -C "$repo_root" rev-parse --short=9 "$CI_COMMIT" 2>/dev/null || printf '%s' "${CI_COMMIT:0:9}")"
+  printf 'INLINE_COMMIT = %s\n' "$short_commit" > "$repo_root/apple/Commit.generated.xcconfig"
+  echo "Stamped InlineCommit $short_commit."
+fi
+
 if [[ "${CI_XCODE_CLOUD:-FALSE}" != "TRUE" || "${CI_WORKFLOW:-}" != "$package_checks_workflow" ]]; then
   echo "Skipping Apple package checks for workflow '${CI_WORKFLOW:-local}'."
   exit 0
