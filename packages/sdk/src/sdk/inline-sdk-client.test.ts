@@ -1510,6 +1510,33 @@ describe("InlineSdkClient", () => {
     await outcome
   })
 
+  it("uploadFile() sends a photo without its metadata and a document as it is", async () => {
+    const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xda, 0, 2, 9, 0xff, 0xd9)
+    const comment = Uint8Array.of(0xff, 0xfe, 0, 6, 71, 80, 83, 33)
+    const file = Uint8Array.of(...jpeg.subarray(0, 2), ...comment, ...jpeg.subarray(2))
+    for (const [type, input, sent] of [
+      ["photo", file, jpeg],
+      ["photo", new Blob([file]), jpeg],
+      ["photo", file.buffer, jpeg],
+      ["document", file, file],
+    ] as const) {
+      const transport = new MockTransport()
+      const client = new InlineSdkClient({ token: "test-token", baseUrl: "https://api.inline.chat", transport })
+      await connectAndOpen(client, transport)
+      const outcome = client.uploadFile({ type, file: input, fileName: "photo.jpg", contentType: "image/jpeg" })
+        .catch(() => undefined)
+      const uploads = () => transport.sent.flatMap((message) =>
+        message.body.oneofKind === "rpcCall" && message.body.rpcCall.input.oneofKind === "createUpload"
+          ? [message.body.rpcCall.input.createUpload]
+          : [])
+      await waitFor(() => uploads().length > 0)
+      expect(uploads()[0]?.byteCount).toBe(BigInt(sent.length))
+      expect(uploads()[0]?.inlineData).toEqual(sent)
+      await client.close()
+      await outcome
+    }
+  })
+
   it("uploadFile() uses native resumable RPCs and returns typed media", async () => {
     const transport = new MockTransport()
     const client = new InlineSdkClient({
