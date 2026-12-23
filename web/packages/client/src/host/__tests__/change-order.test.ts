@@ -156,6 +156,17 @@ describe("two changes of the same thing", () => {
     expect(done).toEqual(["10 archive", "10 open"])
   })
 
+  it("keep their order when the connection they went out on was dead", async () => {
+    await boot()
+    mh.transport.silence()
+    mh.intent("archive", archived(true))
+    await mh.time.advance(1_000)
+    mh.intent("unarchive", archived(false))
+    await mh.until(() => mh.ui.core(1)?.connection !== "connected", "noticed")
+    await mh.until(() => done.length === 2, "both done")
+    expect(done).toEqual(["10 archive", "10 unarchive"])
+  })
+
   it("wait a moment only for one the server never answers", async () => {
     await boot()
     let lose = true

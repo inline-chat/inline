@@ -107,6 +107,8 @@ export class ScriptedTransport implements Transport {
   connection = 0
 
   private holding = false
+  /** The connection that is dead, with neither side told (`silence`). */
+  private silent: number | undefined
   private readonly outbound: OutboundFrame[] = []
   private readonly answered = new Set<bigint>()
   private readonly listeners = new Set<ClientMessageListener>()
@@ -151,6 +153,7 @@ export class ScriptedTransport implements Transport {
     const dropIndex = this.dropClientFrames.findIndex((matches) => matches(decoded))
     this.frameCounter += 1
     this.sent.push(decoded)
+    if (this.silent === this.connection) return
     if (dropIndex >= 0) {
       // Lost before reaching the server: recorded as sent, never seen.
       this.dropClientFrames.splice(dropIndex, 1)
@@ -188,6 +191,14 @@ export class ScriptedTransport implements Transport {
     this.state = "idle"
     this.frameCounter += 1
     await this.events.send({ type: "disconnected", reason })
+  }
+
+  /**
+   * The live connection dies and nobody is told, as when the network goes
+   * away: what either side sends on it is lost, until the client gives it up.
+   */
+  silence() {
+    this.silent = this.connection
   }
 
   /**
@@ -247,7 +258,7 @@ export class ScriptedTransport implements Transport {
    * queue. A frame for a connection that has ended is lost.
    */
   async deliver(message: ServerProtocolMessage) {
-    if (this.state !== "connected") {
+    if (this.state !== "connected" || this.silent === this.connection) {
       this.lost.push({ message, connection: this.connection })
       return
     }

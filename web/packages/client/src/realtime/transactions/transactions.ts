@@ -100,6 +100,14 @@ export class Transactions {
     this.answerTimers.delete(id)
   }
 
+  /** It is to go out again, in its place: ahead of what was queued after it. */
+  private takeBack(id: TransactionId, wrapper: TransactionWrapper) {
+    this.stopWaitingForAnswer(id)
+    const place = placeOf(id, wrapper.transaction)
+    if (place) this.lanes.setPassed(place.holder, false)
+    this.queue.set(id, wrapper)
+  }
+
   dequeue(
     resolveBlocker: (
       blocker: TransactionBlocker,
@@ -154,7 +162,8 @@ export class Transactions {
       transactionId,
       setTimeout(() => {
         this.answerTimers.delete(transactionId)
-        this.leaveLane(place.holder)
+        this.lanes.setPassed(place.holder, true)
+        this.pump()
       }, LANE_ANSWER_WAIT_MS),
     )
   }
@@ -197,8 +206,7 @@ export class Transactions {
     if (!wrapper) return
     this.inFlight.delete(transactionId)
     this.sent.delete(transactionId)
-    this.stopWaitingForAnswer(transactionId)
-    this.queue.set(transactionId, wrapper)
+    this.takeBack(transactionId, wrapper)
     this.restoreOrder()
     void this.queueStream.send(undefined)
   }
@@ -240,8 +248,7 @@ export class Transactions {
     for (const [id, wrapper] of this.inFlight) {
       affectedIds.add(id)
       if (!this.abandoned.has(id) && this.shouldRetryAfterTransportLoss(wrapper.transaction)) {
-        this.stopWaitingForAnswer(id)
-        this.queue.set(id, wrapper)
+        this.takeBack(id, wrapper)
       } else {
         dropped.push(wrapper)
         this.forget(id, wrapper.transaction)
@@ -250,8 +257,7 @@ export class Transactions {
     for (const [id, wrapper] of this.sent) {
       affectedIds.add(id)
       if (!this.abandoned.has(id) && this.shouldRetryAfterAck(wrapper.transaction)) {
-        this.stopWaitingForAnswer(id)
-        this.queue.set(id, wrapper)
+        this.takeBack(id, wrapper)
       } else {
         dropped.push(wrapper)
         this.forget(id, wrapper.transaction)

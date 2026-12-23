@@ -52,8 +52,8 @@ export const placeOf = (id: TransactionId, { outgoing, lane }: Transaction): Pla
  * every earlier one there is answered, refused or cancelled.
  */
 export class Lanes {
-  /** Who waits in each lane, first to go first. */
-  private readonly lanes = new Map<string, { readonly holder: string; readonly at: number }[]>()
+  /** Who waits in each lane, first to go first. The ones after a `passed` place do not wait for it. */
+  private readonly lanes = new Map<string, { readonly holder: string; readonly at: number; passed: boolean }[]>()
   private readonly laneOf = new Map<string, string>()
 
   /**
@@ -65,7 +65,7 @@ export class Lanes {
     if (this.laneOf.has(holder)) return
     const waiting = this.lanes.get(lane) ?? []
     const later = waiting.findIndex((place) => place.at > at)
-    waiting.splice(later === -1 ? waiting.length : later, 0, { holder, at })
+    waiting.splice(later === -1 ? waiting.length : later, 0, { holder, at, passed: false })
     this.lanes.set(lane, waiting)
     this.laneOf.set(holder, lane)
   }
@@ -81,10 +81,20 @@ export class Lanes {
     return true
   }
 
-  /** Whether everything before it is settled. One without a place waits for nothing. */
+  /**
+   * Whether the ones after it are to wait for it. No more once it went out and
+   * got no answer for a while. It keeps its place: when it has to go out again,
+   * they wait again.
+   */
+  setPassed(holder: string, passed: boolean) {
+    const place = this.lanes.get(this.laneOf.get(holder) ?? "")?.find((one) => one.holder === holder)
+    if (place) place.passed = passed
+  }
+
+  /** Whether everything before it is settled, or passed. One without a place waits for nothing. */
   isNext(holder: string): boolean {
     const lane = this.laneOf.get(holder)
-    return lane === undefined || this.lanes.get(lane)![0]!.holder === holder
+    return lane === undefined || this.lanes.get(lane)!.find((place) => !place.passed || place.holder === holder)!.holder === holder
   }
 
   clear() {

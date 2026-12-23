@@ -110,6 +110,15 @@ describe("messages of one chat", () => {
     expect((await host.final("two")).status).toBe("confirmed")
   })
 
+  it("sent on a connection that was dead land in the order they were sent", async () => {
+    const host = await boot(new ModelHost())
+    host.transport.silence()
+    for (const text of ["one", "two", "three"]) say(host, text)
+    await host.until(() => host.ui.core(1)?.connection !== "connected", "noticed")
+    for (const text of ["one", "two", "three"]) expect((await host.final(text)).status).toBe("confirmed")
+    expect(landed(host)).toEqual(["one", "two", "three"])
+  })
+
   it("a connection lost with one unanswered sends it again first", async () => {
     const host = await boot(new ModelHost())
     let lose = true
