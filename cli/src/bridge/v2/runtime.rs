@@ -2077,8 +2077,11 @@ impl Runtime {
         if self.bound_configs.get(&chat_id) == Some(&seen) {
             return;
         }
-        self.bound_configs.insert(chat_id, seen);
+        let before = self.bound_configs.insert(chat_id, seen);
         let catalog = self.catalog_for_chat(chat_id).await;
+        // From another model to none is a tap on the default model's row.
+        let had_model = before.is_some_and(|(model, _)| model.is_some());
+        let model = model.or_else(|| settings::default_model(&catalog).filter(|_| had_model));
         let change = settings::pick(model, effort, &catalog);
         let current = self
             .thread_settings

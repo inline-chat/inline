@@ -624,7 +624,10 @@ pub(crate) fn invocation(
     let chosen = (value != DEFAULT_VALUE).then(|| value.to_owned());
     let mut change = SettingsChange::default();
     match item_id {
-        ITEM_MODEL => change = pick(chosen, None, catalog),
+        ITEM_MODEL => {
+            let model = chosen.or_else(|| default_model(catalog));
+            change = pick(model, None, catalog);
+        }
         ITEM_REASONING => change.effort = chosen,
         ITEM_PERMISSIONS => {
             if let Some(mode) = &chosen
@@ -645,6 +648,12 @@ pub(crate) fn invocation(
         _ => return Err("This setting is not available for this agent."),
     }
     Ok(Invocation::Change(change))
+}
+
+/// The model the apps' default row names. A tap on it arrives as no model.
+pub(crate) fn default_model(catalog: &Catalog) -> Option<String> {
+    let default = catalog.models.iter().find(|model| model.is_default);
+    default.map(|model| model.value.clone())
 }
 
 /// A picked model and level as a change. A model picked alone comes with the
@@ -1306,6 +1315,15 @@ mod tests {
             invocation(ITEM_MODEL, Some(&value("luna")), &catalog),
             Ok(Invocation::Change(SettingsChange {
                 model: Some("luna".to_owned()),
+                ..SettingsChange::default()
+            }))
+        );
+        // The row the apps name after the default model.
+        assert_eq!(
+            invocation(ITEM_MODEL, Some(&value(DEFAULT_VALUE)), &catalog),
+            Ok(Invocation::Change(SettingsChange {
+                model: Some("sol".to_owned()),
+                effort: Some("low".to_owned()),
                 ..SettingsChange::default()
             }))
         );

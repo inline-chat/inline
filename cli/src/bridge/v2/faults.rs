@@ -3012,6 +3012,33 @@ async fn a_model_picked_in_the_composer_reaches_the_agent_listed_or_not() {
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
+/// The apps show "Sol · Default", and send that row as no model.
+#[tokio::test]
+async fn the_default_models_row_picks_that_model() {
+    let (mut runtime, _harness, _cleanup) = session_fixture(false, false, true);
+    let sol = inline_agent_bridge::DriverModelOption {
+        value: "sol".into(),
+        label: "Sol".into(),
+        description: None,
+        reasoning: Vec::new(),
+        default_reasoning: Some("low".into()),
+        is_default: true,
+    };
+    let catalog = Catalog {
+        models: vec![sol],
+        ..Catalog::default()
+    };
+    runtime.catalog = Some((tokio::time::Instant::now(), catalog));
+    // A new thread without a pick stays on the person's own default.
+    runtime.bound_settings(9, None, None).await;
+    assert!(!runtime.thread_settings.contains_key(&9));
+    runtime.bound_settings(9, Some("luna".into()), None).await;
+    runtime.bound_settings(9, None, None).await;
+    let settings = &runtime.thread_settings[&9];
+    assert_eq!(settings.model.as_deref(), Some("sol"));
+    assert_eq!(settings.effort.as_deref(), Some("low"));
+}
+
 #[tokio::test]
 async fn a_session_inline_knows_keeps_its_folder_with_no_work_here() {
     // The default owner knows a session for every thread.
