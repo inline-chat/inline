@@ -240,17 +240,20 @@ fn add_context(params: &mut Value, input: &Input) {
         "inline.message".to_owned(),
         json!({"value": input.sender_note(), "kind": "application"}),
     );
+    // Codex 0.146 leaves out a value it was already given, even once compaction
+    // has taken it out of the thread. Naming the input makes each one new.
+    let sent_with = |value: &str| format!("Sent with input {}.\n\n{value}", input.id);
     if let Some(turn_context) = &input.content.context {
         if !turn_context.instructions.trim().is_empty() {
             context.insert(
                 "inline.instructions".to_owned(),
-                json!({"value": turn_context.instructions, "kind": "application"}),
+                json!({"value": sent_with(&turn_context.instructions), "kind": "application"}),
             );
         }
         if !turn_context.conversation.trim().is_empty() {
             context.insert(
                 "inline.conversation".to_owned(),
-                json!({"value": turn_context.conversation, "kind": "untrusted"}),
+                json!({"value": sent_with(&turn_context.conversation), "kind": "untrusted"}),
             );
         }
     }
@@ -643,6 +646,20 @@ mod tests {
             request.params["input"],
             json!([{"type": "text", "text": "fix it"}])
         );
+
+        // The same words with another input are not the same value, or Codex
+        // would leave them out.
+        let mut next = agent.clone();
+        next.id = InputId::new("another-input").unwrap();
+        let (_, request) = input_request("t1", &next);
+        for (name, words) in [
+            ("inline.instructions", "You are Mo's Codex in Inline."),
+            ("inline.conversation", "[alice] ship it"),
+        ] {
+            let again = &request.params["additionalContext"][name]["value"];
+            assert_ne!(again, &context[name]["value"]);
+            assert!(again.as_str().unwrap().ends_with(words));
+        }
     }
 
     #[test]
