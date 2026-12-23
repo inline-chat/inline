@@ -12,7 +12,7 @@ import { FileModel } from "@in/server/db/models/files"
 import { MessageModel } from "@in/server/db/models/messages"
 import { db } from "@in/server/db"
 import { urlPreview } from "@in/server/db/schema/attachments"
-import { messages } from "@in/server/db/schema"
+import { messages, subthreadParentMessages } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -234,6 +234,7 @@ export const forwardMessages = async (input: Input, context: FunctionContext): P
   const sources = await db
     .select({
       messageId: messages.messageId,
+      globalId: messages.globalId,
       fromId: messages.fromId,
       groupedId: messages.groupedId,
       mediaType: messages.mediaType,
@@ -252,6 +253,28 @@ export const forwardMessages = async (input: Input, context: FunctionContext): P
   // Media only a later server knows: its copy would be stored empty. Refused before any of them is forwarded.
   if (sources.some(({ mediaType }) => mediaType !== null && !messages.mediaType.enumValues.includes(mediaType))) {
     throw RealtimeRpcError.BadRequest()
+  }
+
+  // Every message is checked before the first one is stored. A refusal part of the way through leaves the
+  // earlier copies in the chat, and a caller that asks again adds them once more.
+  const cards =
+    sources.length === 0
+      ? []
+      : await db
+          .select({ globalId: subthreadParentMessages.parentMessageGlobalId })
+          .from(subthreadParentMessages)
+          .where(
+            inArray(
+              subthreadParentMessages.parentMessageGlobalId,
+              sources.map(({ globalId }) => globalId),
+            ),
+          )
+  const cardGlobalIds = new Set(cards.map(({ globalId }) => globalId))
+  const sourceGlobalIds = new Map(sources.map(({ messageId, globalId }) => [messageId, globalId]))
+  for (const messageId of input.messageIds) {
+    const globalId = sourceGlobalIds.get(Number(messageId))
+    if (globalId === undefined) throw RealtimeRpcError.MessageIdInvalid()
+    if (cardGlobalIds.has(globalId)) throw RealtimeRpcError.BadRequest()
   }
 
   // Album members forwarded together stay one album in the destination, under a new id.
