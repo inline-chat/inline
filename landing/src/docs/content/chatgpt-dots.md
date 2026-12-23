@@ -98,9 +98,8 @@ and `/share` alone lists who has access. `/allowlist` does the same thing.
 - Their message reaches your Dot labelled with their name and chat. Because
   your Dot sees it in your own ChatGPT conversation, it acts with your account,
   so only share it with people you trust with that.
-- Answers go back to them when your Dot replies to their message, or answers
-  within 15 minutes and before you write to it again. Anything else stays in
-  your DM.
+- Answers go back to them when your Dot replies to their message. Anything
+  else stays in your DM.
 - Confirmations, tasks, and files stay with you. Guests send text only.
 - Add the bot to a thread and mention it yourself to bring your Dot in there
   too; its answer goes to the thread.

@@ -93,6 +93,9 @@ or mention it in any chat the bot is in. `/unshare @name` stops it, and
 
 - Each Inline chat gets its own side chat in your Muse, so conversations
   don't mix, and answers go back to the chat they came from.
+- If you write in one of those side chats yourself, it becomes yours: Muse's
+  answers there stay in Muse, and the next message from that Inline chat opens
+  a new one.
 - Because the bot acts with your Muse account, only share it with people you
   trust with that.
 
