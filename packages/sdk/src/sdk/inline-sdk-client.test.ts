@@ -1537,6 +1537,20 @@ describe("InlineSdkClient", () => {
     }
   })
 
+  it("uploadFile() refuses a photo over the limit before reading it", async () => {
+    const transport = new MockTransport()
+    const client = new InlineSdkClient({ token: "test-token", baseUrl: "https://api.inline.chat", transport })
+    await connectAndOpen(client, transport)
+    const file = new Blob([Uint8Array.of(0xff, 0xd8)])
+    Object.defineProperty(file, "size", { value: 40_000_001 })
+    const read = vi.spyOn(file, "arrayBuffer")
+
+    await expect(client.uploadFile({ type: "photo", file, fileName: "photo.jpg" })).rejects.toThrow("up to 40 MB")
+    expect(read).not.toHaveBeenCalled()
+
+    await client.close()
+  })
+
   it("uploadFile() uses native resumable RPCs and returns typed media", async () => {
     const transport = new MockTransport()
     const client = new InlineSdkClient({

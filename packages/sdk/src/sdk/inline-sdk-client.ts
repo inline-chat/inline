@@ -26,6 +26,7 @@ import {
   UpdateComposeAction_ComposeAction,
   UploadKind,
 } from "@inline-chat/protocol/core"
+import { INLINE_MEDIA_UPLOAD_MAX_BYTES } from "@inline-chat/protocol/transfers"
 import {
   NativeUploadClient,
   rpcUploadTransport,
@@ -3375,6 +3376,10 @@ function uploadKind(type: "photo" | "video" | "document" | "voice"): UploadKind 
 
 /** A photo goes up without its place, time and camera; a document keeps the file as it is. */
 async function toPhotoSource(input: InlineSdkUploadFileParams["file"]): Promise<UploadByteSource> {
+  // It is read whole, so a file the server would refuse is refused before that.
+  if (input instanceof Blob && input.size > INLINE_MEDIA_UPLOAD_MAX_BYTES.photo) {
+    throw new Error("uploadFile: a photo can be up to 40 MB; send a larger one as a document")
+  }
   const bytes = input instanceof Uint8Array
     ? input
     : new Uint8Array(input instanceof Blob ? await input.arrayBuffer() : input)
