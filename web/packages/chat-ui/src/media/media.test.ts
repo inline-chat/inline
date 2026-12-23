@@ -1,7 +1,9 @@
 import type { MediaContent, MessageRow, PhotoInfo } from "@inline/core-protocol"
 import type { FileID, PhotoID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { fileIcon, formatDuration, formatFileSize, waveformBars } from "./files"
+import { fileIcon, waveformBars } from "./file-details"
+import { formatDuration, formatFileSize } from "./files"
+import { mediaFrame } from "./frame"
 import { fitMedia, singleMediaBox } from "./layout"
 import { mediaModel } from "./model"
 import { albumLayout, groupedMediaLayout, richImageBox } from "./rich-layout"
@@ -162,12 +164,24 @@ describe("media model", () => {
         row({ kind: "document", document: { id: "3" as FileID, fileName: "plan.pdf", mimeType: "application/pdf", size: 52_000 } }),
         { locale: "en" },
       ),
-    ).toMatchObject({ kind: "document", name: "plan.pdf", extension: "pdf", icon: "pdf", sizeText: "52 KB", height: 36 })
+    ).toMatchObject({ kind: "document", name: "plan.pdf", icon: "pdf", sizeText: "52 KB", height: 36 })
     expect(
       mediaModel(row({ kind: "voice", voice: { id: "4" as FileID, duration: 12, size: 30_000, mimeType: "audio/ogg" } }), { locale: "en" }),
     ).toMatchObject({ kind: "voice", durationText: "0:12", width: 216, height: 44 })
     expect(mediaModel(row({ kind: "nudge" }, "👋"))).toEqual({ kind: "nudge", key: "nudge" })
     expect(mediaModel({ text: "" })).toBeUndefined()
+  })
+
+  it("draws the same row in the first frame as when the content is loaded", () => {
+    const rows = [
+      row({ kind: "photo", photo: photo(1600, 1200, { stripped }) }),
+      row({ kind: "document", document: { id: "3" as FileID, fileName: "plan.pdf", mimeType: "application/pdf", size: 52_000 } }),
+      row({ kind: "document", document: { id: "3" as FileID, fileName: " ", mimeType: "image/png", size: 1, thumbnail: photo(90, 90) } }),
+      row({ kind: "voice", voice: { id: "4" as FileID, duration: 12, size: 30_000, mimeType: "audio/ogg", waveform: new Uint8Array([1, 9]) } }),
+      row({ kind: "nudge" }, "👋"),
+    ]
+    for (const each of rows) expect(mediaModel(each)).toMatchObject(mediaFrame(each)!)
+    expect(mediaFrame({ text: "" })).toBeUndefined()
   })
 
   it("lays out grouped media messages as an album strip", () => {

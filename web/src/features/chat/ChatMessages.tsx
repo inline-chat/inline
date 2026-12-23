@@ -13,7 +13,7 @@
  * slot keeps its final box, and other slots stay empty.
  */
 
-import { albumGridMosaic, createTimeFormatter, mediaModel, type TimeFormatter } from "@inline/chat-ui"
+import { albumGridMosaic, createTimeFormatter, mediaFrame, type TimeFormatter } from "@inline/chat-ui"
 import type { DaySeparatorItem, MessageItem, TimelineItem } from "@inline/timeline"
 import { attach } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
@@ -432,12 +432,12 @@ function AlbumPlaceholder(props: { rows: readonly MessageRow[] }) {
 
 /**
  * A photo's or video's box with its blurred preview, from the row alone
- * (`mediaModel`, as the content view sizes and paints it), so the first
+ * (`mediaFrame`, as the content view sizes and paints it), so the first
  * frame a row is on shows the preview whether or not the content chunk is
  * there yet; the preview's object URL is the one the content view reuses.
  */
 function MediaPlaceholder(props: { message: MessageRow; previews: ChatContent["previews"] }) {
-  const model = createMemo(() => mediaModel(props.message))
+  const model = createMemo(() => mediaFrame(props.message))
   const media = () => {
     const current = model()
     return current && (current.kind === "photo" || current.kind === "video" || current.kind === "gif") ? current : undefined

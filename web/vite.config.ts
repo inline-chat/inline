@@ -172,7 +172,7 @@ const shellOnly = [
   ...["context-menu/kit.ts", "context-menu/trigger.ts", "foundations/lazy.ts", "foundations/normalize-text.ts"].map((path) => `ui/src/${path}`),
   ...["direction", "local-time", "format/time", "service/replies"].map((path) => `chat-ui/src/${path}.ts`),
   ...["build", "detect-links", "reuse", "types"].map((name) => `chat-ui/src/text/${name}.ts`),
-  ...["files", "layout", "model", "mosaic", "stripped", "variants"].map((name) => `chat-ui/src/media/${name}.ts`),
+  ...["files", "frame", "layout", "mosaic", "stripped", "variants"].map((name) => `chat-ui/src/media/${name}.ts`),
   "view/src/features/pinned-bar.ts",
 ].map((path) => new URL(`./packages/${path}`, import.meta.url).pathname)
 

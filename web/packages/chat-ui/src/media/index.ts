@@ -1,4 +1,6 @@
 export * from "./files"
+export * from "./file-details"
+export * from "./frame"
 export * from "./layout"
 export * from "./rich-layout"
 export * from "./model"
