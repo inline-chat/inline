@@ -12,7 +12,7 @@ type SpaceJoinFetch = (
 const publicHandlePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/
 const inviteTokenPattern = /^iv1_[A-Za-z0-9_-]{43}$/
 
-const responseHeaders = {
+export const linkPageHeaders = {
   "cache-control": "private, no-store",
   "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'",
   "content-type": "text/html; charset=utf-8",
@@ -21,7 +21,7 @@ const responseHeaders = {
   "x-robots-tag": "noindex, nofollow, noarchive, nosnippet",
 } as const
 
-const escapeHtml = (value: string): string => value
+export const escapeHtml = (value: string): string => value
   .replaceAll("&", "&amp;")
   .replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;")
@@ -77,7 +77,8 @@ export const resolveSpaceJoinName = async (
   }
 }
 
-const document = ({
+/** A page whose only job is to open a link in the app. */
+export const linkPage = ({
   body,
   description,
   title,
@@ -112,7 +113,7 @@ p{margin:20px 0 0}p a{background:none;color:inherit;font-weight:500;padding:0;te
 <body>${body}</body>
 </html>`
 
-const unavailableDocument = (): string => document({
+const unavailableDocument = (): string => linkPage({
   title: "Invite unavailable · Inline",
   description: "This Inline invite is invalid, expired, or unavailable.",
   body: "<main><h1>Invite unavailable</h1></main>",
@@ -127,7 +128,7 @@ export const spaceJoinPageResponse = async (
   if (!reference || !name) {
     return new Response(includeBody ? unavailableDocument() : null, {
       status: 404,
-      headers: responseHeaders,
+      headers: linkPageHeaders,
     })
   }
 
@@ -135,7 +136,7 @@ export const spaceJoinPageResponse = async (
   const description = `You’re invited to join ${name} on Inline.`
   const deepLink = spaceJoinDeepLink(reference)
   const body = `<main><h1>${escapeHtml(title)}</h1><a href="${escapeHtml(deepLink)}">Open Inline</a><p><a href="/docs/downloads">Get Inline</a></p></main>`
-  return new Response(includeBody ? document({ body, description, title }) : null, {
-    headers: responseHeaders,
+  return new Response(includeBody ? linkPage({ body, description, title }) : null, {
+    headers: linkPageHeaders,
   })
 }
