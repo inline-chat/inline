@@ -319,8 +319,8 @@ export class ChatWindows {
       .reverse()
       .find((message) => isServerMessageId(message.messageId))
     const run = newestServer ? certifiedRangeAt(ranges, BigInt(newestServer.messageId)) : undefined
-    if (run && BigInt(oldestServer.messageId) < run[0]) {
-      await this.fetch(chatId, "older", {
+    if (newestServer && run && BigInt(oldestServer.messageId) < run[0]) {
+      await this.prove(chatId, "older", BigInt(newestServer.messageId), {
         mode: GetChatHistoryMode.HISTORY_MODE_OLDER,
         beforeId: makeMessageId(run[0]),
         limit: pageSize,
@@ -365,6 +365,26 @@ export class ChatWindows {
     })
   }
 
+  /**
+   * The server page next to the certified run at `inRun`, over rows already
+   * shown. It may prove those and bring nothing new, and a reader at that end
+   * has nothing left to scroll to ask again: the load goes on, while each
+   * page proves more, until there are messages to show or none are left.
+   */
+  private async prove(chatId: ChatID, edge: "older" | "newer", inRun: bigint, page: Omit<GetChatHistoryContext, "peerId">) {
+    const bound = () => certifiedRangeAt(this.options.db.historyCoverage(chatId), inRun)?.[edge === "older" ? 0 : 1]
+    const from = bound()
+    const shown = this.edgeRow(chatId, edge)
+    const done = this.begin(chatId, edge)
+    try {
+      if (!(await this.fetch(chatId, edge, page))) return
+      if (this.edgeRow(chatId, edge) !== shown || bound() === from) return
+      await (edge === "older" ? this.loadOlder(chatId) : this.loadNewer(chatId))
+    } finally {
+      done()
+    }
+  }
+
   /** Whether messages are missing somewhere after the window's first one. */
   private endsAtHole(chatId: ChatID, messages: readonly Message[]) {
     const ranges = this.options.db.historyCoverage(chatId)
@@ -392,8 +412,8 @@ export class ChatWindows {
     const ranges = db.historyCoverage(chatId)
     const oldestServer = messages.find((message) => isServerMessageId(message.messageId))
     const run = oldestServer ? certifiedRangeAt(ranges, BigInt(oldestServer.messageId)) : undefined
-    if (run && run[1] < HISTORY_TOP && BigInt(newestServer.messageId) > run[1]) {
-      await this.fetch(chatId, "newer", {
+    if (oldestServer && run && run[1] < HISTORY_TOP && BigInt(newestServer.messageId) > run[1]) {
+      await this.prove(chatId, "newer", BigInt(oldestServer.messageId), {
         mode: GetChatHistoryMode.HISTORY_MODE_NEWER,
         afterId: makeMessageId(run[1]),
         limit: pageSize,

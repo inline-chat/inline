@@ -458,6 +458,69 @@ describe("invariant 5: chat windows follow certified history", () => {
     expect(transport.sent.slice(sent).filter(older)).toHaveLength(1)
   })
 
+  // Rows paged in from the disk while offline are shown before the server has proved them. A reader at that end has
+  // nothing left to scroll, so nobody asks a second time.
+  for (const { range, anchor, first, stored, proves, brings, end } of [
+    { range: "older", anchor: "latest", first: [81, 100], stored: [61, 80], proves: [61, 80], brings: [41, 60], end: "m41" },
+    { range: "newer", anchor: { around: messageId(50) }, first: [40, 60], stored: [61, 80], proves: [61, 80], brings: [81, 100], end: "m100" },
+  ] as const) {
+    it(`one request for ${range} messages goes on past a page that only proved the rows already shown`, async () => {
+      const rows = [...seed().filter(({ kind }) => kind !== DbObjectKind.Message && kind !== DbObjectKind.HistoryCoverage), ...ids(1, 100).map(row)]
+      const { transport, ui } = await start(20, () => 0, rows, anchor)
+      const paged = historyRequest((input) => input.beforeId != null || input.afterId != null)
+      await ui.until(() => ui.list(2).length >= 20, "rows from the disk")
+      const shown = ui.list(2).length
+      await transport.reply(await transport.rpc("getChatHistory", (message) => !paged(message)), page(first[0], first[1]))
+      await ui.until(() => ui.window(2)?.certifiedThrough !== undefined && ui.window(2)?.loading === "none", "proved")
+      await transport.disconnect()
+      await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
+      ui.post({ kind: "ensure", sub: 2, range })
+      await ui.until(() => ui.list(2).length === shown + 20, `${stored.join("-")} from the disk`)
+      const sent = await reconnect(transport, ui)
+      const requests = () => transport.sent.slice(sent).filter(paged)
+
+      const loading: (string | undefined)[] = []
+      const stop = ui.observe(() => loading.push(ui.window(2)?.loading))
+      ui.post({ kind: "ensure", sub: 2, range })
+      await ui.until(() => requests().length === 1, "the page that proves")
+      await transport.reply(requests()[0]!, page(proves[0], proves[1]))
+      await ui.until(() => requests().length === 2, "the page that was asked for")
+      await transport.reply(requests()[1]!, page(brings[0], brings[1]))
+      await ui.until(() => ui.list(2).length === shown + 40 && ui.window(2)?.loading === "none", "there")
+      stop()
+      expect(texts(ui, 2).at(range === "older" ? 0 : -1)).toBe(end)
+      // One load from start to end: it never looks finished in between.
+      expect(loading.join(" ").trim()).toMatch(new RegExp(`^(none )*(${range} )+none( none)*$`))
+    })
+  }
+
+  it("answers a request for older messages made on the first frame, before the window was open", async () => {
+    const disk = new FakeDisk()
+    await disk.seed(seed())
+    const transport = new ScriptedTransport()
+    const host = new CoreHost({
+      sessionCatalog: false,
+      pageSize: 20,
+      buildId: "2026-11-17T00:00:00Z-test",
+      openStorage: () => disk.storage(),
+      createTransport: () => transport,
+      realtime: { sync: false },
+      now: () => 1_000_000,
+    })
+    hosts.push(host)
+    const ui = new TestContext(host)
+    // The rows of the last visit show at once; their reader is at the top before the core has started.
+    ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+    ui.post({ kind: "ensure", sub: 2, range: "older" })
+    ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
+    ui.subscribeTo(3, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+    await ui.until(() => ui.list(2).length === 40, "an older page from the disk")
+    expect(texts(ui, 2).at(0)).toBe("m55")
+    // Kept for the window that asked, and once.
+    await host.idle()
+    expect(ui.list(2).length).toBe(40)
+  })
+
   it("leaves the reader at the unread line on a new connection when its page came late", async () => {
     const empty = seed()
       .filter((model) => model.kind !== DbObjectKind.Message && model.kind !== DbObjectKind.HistoryCoverage)

@@ -207,6 +207,11 @@ export class CoreHost implements CoreEndpoint {
   private flushScheduled = false
   private readonly tasks = new Set<Promise<unknown>>()
   private readonly leases = new Map<string, WindowLease>()
+  /**
+   * The last `ensure` of a window that was not open yet, by lease key: the
+   * first frame shows rows, and can be scrolled, before the core is ready.
+   */
+  private readonly wanted = new Map<string, EnsureRange>()
   private readonly intents = new Map<TxId, IntentEntry>()
   /** Handled subscriptions (media, search): lease key to handle, and handle to owner. */
   private readonly handles = new Map<string, number>()
@@ -830,6 +835,10 @@ export class CoreHost implements CoreEndpoint {
         }
         context.queries.setReady(sub, true, facts)
         this.scheduleFlush()
+        const key = this.leaseKey(context, sub)
+        const wanted = this.wanted.get(key)
+        this.wanted.delete(key)
+        if (wanted !== undefined) this.ensure(context, sub, wanted)
       })().catch((error: unknown) => {
         this.log.error("window.open.failed", { error })
         if (!lease.cancelled) {
@@ -846,6 +855,7 @@ export class CoreHost implements CoreEndpoint {
 
   private releaseLease(context: HostContext, sub: SubId) {
     const key = this.leaseKey(context, sub)
+    this.wanted.delete(key)
     const handle = this.handles.get(key)
     if (handle != null) {
       this.handles.delete(key)
@@ -880,8 +890,7 @@ export class CoreHost implements CoreEndpoint {
       if (range === "older" && handle != null) account.chatMedia.older(handle)
       return
     }
-    if (query?.kind !== "chatWindow" || !account || this.phase !== "ready") return
-    if (!this.leases.get(this.leaseKey(context, sub))?.opened) return
+    if (query?.kind !== "chatWindow") return
     const valid =
       range === "older" ||
       range === "newer" ||
@@ -890,6 +899,11 @@ export class CoreHost implements CoreEndpoint {
         typeof range === "object" &&
         isPositiveId((range as { around?: unknown }).around))
     if (!valid) return
+    const key = this.leaseKey(context, sub)
+    if (!account || this.phase !== "ready" || !this.leases.get(key)?.opened) {
+      this.wanted.set(key, range as EnsureRange)
+      return
+    }
     void this.track(
       account.windows.ensure(query.chatId, range as EnsureRange).catch((error: unknown) => {
         this.log.warn("window.ensure.failed", { error })
