@@ -1129,7 +1129,9 @@ async fn restart_accepts_positive_receipts_and_settles_unconfirmed_input() {
 async fn a_sender_who_could_not_be_told_hears_at_the_next_start() {
     let backend = inline_client::InMemoryBackend::new();
     let (mut runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
-    let (waiting, _) = input(&runtime, 17);
+    // The task of a `/new`, whose text no message holds.
+    let waiting = input_id(2, 8, 17, "new");
+    runtime.agent.ledger.begin(&waiting, 9, 17, 1).unwrap();
     let (lost, _) = input(&runtime, 18);
     runtime.agent.ledger.set(&lost, InputState::Sent).unwrap();
     runtime.recover().await;
@@ -1151,6 +1153,96 @@ async fn a_sender_who_could_not_be_told_hears_at_the_next_start() {
         posted.containing("Fault could not confirm whether this ran"),
         1
     );
+}
+
+/// A message in the DM, as Inline has it.
+fn dm_message(message_id: i64, text: &str) -> MessageRecord {
+    let mut message = voice_message(message_id, 0, None);
+    message.content = inline_client::MessageContent::Text { text: text.into() };
+    message
+}
+
+async fn connect(runtime: &Runtime) {
+    let credential = inline_client::AuthCredential::AccessToken {
+        token: inline_client::AuthToken::try_new("lab").unwrap(),
+    };
+    let bot = &runtime.agent.bot;
+    bot.connect(inline_client::ConnectRequest::new(credential))
+        .await
+        .unwrap();
+}
+
+/// Messages a bridge took and never sent before it stopped run after the
+/// restart, in order and as Inline has them now. One that may have run
+/// already is never sent again, and one deleted meanwhile does not run.
+#[tokio::test]
+async fn messages_waiting_at_a_restart_run() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    let (second, _) = input(&runtime, 21);
+    let (first, _) = input(&runtime, 20);
+    runtime
+        .agent
+        .ledger
+        .set(&second, InputState::Pending)
+        .unwrap();
+    let (maybe, _) = input(&runtime, 22);
+    runtime.agent.ledger.set(&maybe, InputState::Sent).unwrap();
+    let (deleted, _) = input(&runtime, 23);
+    for (id, text) in [(20, "one, edited"), (21, "two"), (22, "maybe ran")] {
+        backend.insert_message(dm_message(id, text));
+    }
+
+    // Inline does not answer yet: they wait for it.
+    runtime.recover().await;
+    runtime.run_unsent().await;
+    assert_eq!(state(&runtime, &first), Some(InputState::Received));
+    assert_eq!(state(&runtime, &deleted), Some(InputState::Received));
+
+    connect(&runtime).await;
+    runtime.run_unsent().await;
+    until(|| state(&runtime, &second) == Some(InputState::Accepted)).await;
+    let sent = |harness: &FakeHarness| -> Vec<String> {
+        let received = harness.session.received.lock().unwrap();
+        received
+            .iter()
+            .map(|input| input.content.text.clone())
+            .collect()
+    };
+    assert_eq!(sent(&harness), ["one, edited", "two"]);
+    assert_eq!(state(&runtime, &deleted), Some(InputState::Discarded));
+
+    // An edit, a replay or another start does not run them twice.
+    runtime
+        .on_message(&dm_message(20, "one, edited again"))
+        .await
+        .unwrap();
+    runtime.recover().await;
+    runtime.run_unsent().await;
+    assert_eq!(sent(&harness), ["one, edited", "two"]);
+    assert_eq!(
+        posted
+            .lock()
+            .unwrap()
+            .containing("restarted before this ran"),
+        0
+    );
+}
+
+/// `/stop` before Inline answers drops them.
+#[tokio::test]
+async fn a_stop_drops_messages_waiting_at_a_restart() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    let (waiting, _) = input(&runtime, 20);
+    backend.insert_message(dm_message(20, "one"));
+    runtime.recover().await;
+    assert_eq!(runtime.cancel_held(9).await, 1);
+    connect(&runtime).await;
+    runtime.run_unsent().await;
+    assert_eq!(state(&runtime, &waiting), Some(InputState::Discarded));
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
 }
 
 /// Inline never takes a reply in a chat the bot can no longer write to, so

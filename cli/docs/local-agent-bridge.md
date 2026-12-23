@@ -318,6 +318,10 @@ Implemented in `bridge/update_supervisor.rs` and `bridge/update_activity.rs`.
 - `status` and `doctor` show the running version, the supervisor's version and
   pending updates. The binary in the bridge `bin` directory is the supervisor's.
 - Restarts keep session bindings, thread settings and durable delivery records.
+  A message that never reached the agent runs after the restart, read again
+  from Inline, so an edit counts and a deleted one does not run. One that may
+  have reached it is settled with the session and never sent twice. A `/new`
+  task or a widget press can't be read back: its sender is asked to repeat it.
 - Before a store schema migration, a sibling backup of the bridge database is
   written. Stop every bridge process before restoring one.
 

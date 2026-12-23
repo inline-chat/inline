@@ -5,7 +5,7 @@
 //! records direct input in the ledger before acknowledging the delivery, and
 //! hands it to the thread's work actor (`work.rs`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -453,6 +453,9 @@ pub(crate) struct Runtime {
     /// Chat → its messages waiting, in order, for a lookup of its work that
     /// failed. They stay unacknowledged, so a restart takes them again.
     held: HashMap<i64, HeldChat>,
+    /// Messages (chat, message) a previous run took and never sent to the
+    /// agent. Each is taken once more.
+    unsent: BTreeSet<(i64, i64)>,
     /// A held chat's work, once looked up, for the messages it held.
     looked_up: HashMap<i64, Result<proto::GetAgentSessionResult, LookupError>>,
     lookup_tx: mpsc::UnboundedSender<HeldLookup>,
@@ -683,6 +686,7 @@ impl Runtime {
             works: HashMap::new(),
             downloads: HashMap::new(),
             held: HashMap::new(),
+            unsent: BTreeSet::new(),
             looked_up: HashMap::new(),
             lookup_tx,
             lookup_rx: Some(lookup_rx),
@@ -876,7 +880,14 @@ impl Runtime {
                     }
                     note_slow("connection", started);
                 }
-                _ = heartbeat.tick() => self.beat(true),
+                _ = heartbeat.tick() => {
+                    self.beat(true);
+                    if !self.unsent.is_empty()
+                        && let Some(_activity) = crate::bridge::update_activity::global().enter()
+                    {
+                        self.run_unsent().await;
+                    }
+                }
                 Some((chat, result)) = lookups.recv(),
                     if !crate::bridge::update_activity::global().draining() =>
                 {
@@ -909,8 +920,7 @@ impl Runtime {
         // Inline may not answer, and the steps below matter more.
         let offline = self.report_status(proto::AgentRuntimeStatus::Offline, None);
         let _ = tokio::time::timeout(OFFLINE_REPORT_TIMEOUT, offline).await;
-        // Input still downloading stays received, so the next start says it
-        // did not run.
+        // Input still downloading stays received, so the next start runs it.
         for (_, queue) in self.downloads.drain() {
             queue.cancel();
         }
@@ -963,14 +973,8 @@ impl Runtime {
                 return Ok(());
             }
             log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
-            // Never silently: tell the sender this message was not taken.
             if let Some((chat_id, message_id)) = message {
-                self.reply(
-                    chat_id,
-                    message_id,
-                    &format!("{} could not take this: {error}", self.config.agent_name),
-                )
-                .await;
+                self.not_taken(chat_id, message_id, &*error).await;
             }
         }
         // The input is in the ledger (or was refused visibly), so the
@@ -979,6 +983,17 @@ impl Runtime {
         delivery.ack().await.map_err(|error| error.to_string())?;
         note_slow("ack", acked);
         Ok(())
+    }
+
+    /// Never silently: tells the sender this message was not taken.
+    async fn not_taken(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        error: &(dyn std::error::Error + Send + Sync),
+    ) {
+        let text = format!("{} could not take this: {error}", self.config.agent_name);
+        self.reply(chat_id, message_id, &text).await;
     }
 
     /// Keeps a message, and the chat's next ones, until its work is known.
@@ -1044,10 +1059,18 @@ impl Runtime {
     /// Drops a chat's messages still waiting for its work (`/stop`,
     /// `/release`), returning how many there were.
     async fn cancel_held(&mut self, chat_id: i64) -> usize {
-        let Some(held) = self.held.remove(&chat_id) else {
-            return 0;
-        };
         let mut dropped = HashSet::new();
+        self.unsent.retain(|&(chat, message)| {
+            if chat == chat_id {
+                let id = input_id(self.config.bot_user_id, chat, message, "direct");
+                let _ = self.agent.ledger.set(&id, InputState::Discarded);
+                dropped.insert(InlineId::new(message));
+            }
+            chat != chat_id
+        });
+        let Some(held) = self.held.remove(&chat_id) else {
+            return dropped.len();
+        };
         for delivery in held.deliveries {
             if let ClientEvent::MessageStored { message } = delivery.event()
                 && !message.is_outgoing
@@ -1083,8 +1106,48 @@ impl Runtime {
         Ok(())
     }
 
-    /// Input a previous run recorded but never confirmed is reported to its
-    /// sender, never resent: it may already have reached the harness.
+    /// Takes the messages a previous run never sent once more, as Inline has
+    /// them now: one deleted since does not run. What Inline can't answer for
+    /// waits for the next heartbeat.
+    async fn run_unsent(&mut self) {
+        for (chat_id, message_id) in self.unsent.clone() {
+            let page = self
+                .agent
+                .bot
+                .history(inline_client::HistoryRequest {
+                    chat_id: InlineId::new(chat_id),
+                    limit: Some(1),
+                    before_message_id: Some(InlineId::new(message_id + 1)),
+                    after_message_id: None,
+                })
+                .await
+                .map_err(api::ApiError::from);
+            let message = match page {
+                Ok(page) => page
+                    .messages
+                    .into_iter()
+                    .find(|message| message.message_id.get() == message_id),
+                Err(error) if matches!(error.failure(), api::Failure::Retry(_)) => continue,
+                Err(_) => None,
+            };
+            if let Some(message) = message
+                && let Err(error) = self.on_message(&message).await
+            {
+                if matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
+                    continue;
+                }
+                self.not_taken(chat_id, message_id, &*error).await;
+            }
+            // Deleted, or not for the agent any more.
+            if self.unsent.remove(&(chat_id, message_id)) {
+                let id = input_id(self.config.bot_user_id, chat_id, message_id, "direct");
+                let _ = self.agent.ledger.set(&id, InputState::Discarded);
+            }
+        }
+    }
+
+    /// Input a previous run may have sent is settled with its session and
+    /// never sent again; input it certainly never sent runs now.
     async fn recover(&mut self) {
         let unresolved = match self.agent.ledger.unresolved() {
             Ok(records) => records,
@@ -1117,8 +1180,14 @@ impl Runtime {
                     .push((input, record.chat_id, record.message_id));
                 continue;
             }
-            // Never written: it never ran. Until its sender knows, the next
-            // start says it.
+            // Never written, so it never ran: its message is taken again.
+            let (chat_id, message_id) = (record.chat_id, record.message_id);
+            if record.input_id == input_id(self.config.bot_user_id, chat_id, message_id, "direct") {
+                self.unsent.insert((chat_id, message_id));
+                continue;
+            }
+            // A `/new` task, a lead's direction or a widget press can't be
+            // read back. Until its sender knows, the next start says it.
             let settled = self
                 .reply(
                     record.chat_id,
@@ -3336,6 +3405,9 @@ impl Runtime {
         // another loop hop or replaying a command/mention.
         let agent_message = (message.chat_id.get(), message.message_id.get());
         let already_handled = || -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+            if self.unsent.contains(&agent_message) {
+                return Ok(false);
+            }
             if self.acted_agent_messages.contains(agent_message) {
                 return Ok(true);
             }
@@ -3644,6 +3716,7 @@ impl Runtime {
                 self.agent
                     .ledger
                     .begin(&id, chat_id, group.message_id, group.author.user_id)?
+                && !self.unsent.contains(&(chat_id, group.message_id))
             {
                 return Ok(());
             }
@@ -3892,13 +3965,14 @@ impl Runtime {
         };
         // Recorded before any download: an edit or a replay of a message
         // already taken never fetches its media again.
-        match self
-            .agent
-            .ledger
-            .begin(&id, chat_id, group.message_id, group.author.user_id)?
+        let unsent = self.unsent.remove(&(chat_id, group.message_id));
+        if let Begin::Seen(_) =
+            self.agent
+                .ledger
+                .begin(&id, chat_id, group.message_id, group.author.user_id)?
+            && !unsent
         {
-            Begin::Seen(_) => return Ok(()),
-            Begin::New { .. } => {}
+            return Ok(());
         }
         let agent_id = if group.command().is_none() {
             match self.agent_profile(message, chat_id).await {
@@ -3933,7 +4007,11 @@ impl Runtime {
             Err(error) => Err(error.into()),
         };
         if let Err(error) = opened {
-            if matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
+            if !matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
+                self.agent.ledger.set(&id, InputState::Failed)?;
+            } else if unsent {
+                self.unsent.insert((chat_id, group.message_id));
+            } else {
                 // Never written anywhere: the held delivery takes it again.
                 self.agent.ledger.forget_received(&id)?;
                 // A forwarded or skill command was marked done on arrival;
@@ -3946,8 +4024,6 @@ impl Runtime {
                         "command",
                     ))?;
                 }
-            } else {
-                self.agent.ledger.set(&id, InputState::Failed)?;
             }
             return Err(error);
         }

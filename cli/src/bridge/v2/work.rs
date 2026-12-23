@@ -1075,8 +1075,7 @@ impl Actor {
                 }
             }
             Command::Finish(done) => {
-                // Held input keeps its ledger record: the next start tells
-                // its sender that it did not run.
+                // Held input keeps its ledger record: the next start runs it.
                 self.held.clear();
                 self.finish_output().await;
                 // The agent is still at work until the bridge exits; nothing
