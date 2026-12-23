@@ -1104,7 +1104,6 @@ async fn codex_round_trip_through_inline() {
         matches!(outcome, Ok(Ok(Ok(())))),
         "runtime ended cleanly: {outcome:?}"
     );
-    bot.shutdown().await.unwrap();
     drop(bot);
     // While it is down, a run whose Codex went missing reports what to fix.
     let (broken_stop, broken, broken_bot) =
@@ -1148,7 +1147,6 @@ async fn codex_round_trip_through_inline() {
         matches!(outcome, Ok(Ok(Ok(())))),
         "the broken run ended cleanly: {outcome:?}"
     );
-    broken_bot.shutdown().await.unwrap();
     drop(broken_bot);
     // Sent while the bridge is down: the restarted bridge catches up.
     send(&owner, chat_id, "Back after the restart").await;
@@ -3645,7 +3643,6 @@ async fn claude_round_trip_through_inline() {
         matches!(outcome, Ok(Ok(Ok(())))),
         "runtime ended cleanly: {outcome:?}"
     );
-    bot.shutdown().await.unwrap();
     drop(bot);
     send(&owner, chat_id, "Back again\n@text E2E_CLAUDE_RESTARTED").await;
     let (stop, running, _bot) = bridge.start().await;
