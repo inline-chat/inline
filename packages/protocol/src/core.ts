@@ -3359,6 +3359,16 @@ export interface Message {
      * @generated from protobuf field: optional Sticker sticker = 32;
      */
     sticker?: Sticker;
+    /**
+     * The video on another site this message shows. `media` and `block_content` are absent, and
+     * media filters don't find it.
+     * `message` always ends with the video's link, on a line of its own after any text the sender wrote:
+     * its `page_url`, or its `url` without one. Older clients show that link. Clients that show the video
+     * leave it out, and the server drops it from text it is sent.
+     *
+     * @generated from protobuf field: optional RemoteVideo remote_video = 33;
+     */
+    remoteVideo?: RemoteVideo;
 }
 /**
  * Who sent a message for its sender, shown as "Sent via <name>". Set by the
@@ -5871,6 +5881,72 @@ export interface MessageMedia {
     };
 }
 /**
+ * A video that stays on another site. Inline keeps its address, not a copy. It is what the message
+ * shows; for a video found behind a link in its text, see UrlPreviewExternalVideo.
+ *
+ * @generated from protobuf message RemoteVideo
+ */
+export interface RemoteVideo {
+    /**
+     * HTTPS address of an MP4 file, on a site Inline allows.
+     *
+     * @generated from protobuf field: string url = 1;
+     */
+    url: string;
+    /**
+     * In pixels
+     *
+     * @generated from protobuf field: int32 w = 2;
+     */
+    w: number;
+    /**
+     * @generated from protobuf field: int32 h = 3;
+     */
+    h: number;
+    /**
+     * In seconds
+     *
+     * @generated from protobuf field: optional int32 duration = 4;
+     */
+    duration?: number;
+    /**
+     * Plays silently and loops, like Video.is_animated.
+     *
+     * @generated from protobuf field: bool is_animated = 5;
+     */
+    isAnimated: boolean;
+    /**
+     * HTTPS address of a still picture of it, on the same site.
+     *
+     * @generated from protobuf field: optional string still_url = 6;
+     */
+    stillUrl?: string;
+    /**
+     * The page people can open it on.
+     *
+     * @generated from protobuf field: optional string page_url = 7;
+     */
+    pageUrl?: string;
+    /**
+     * What the site calls it.
+     *
+     * @generated from protobuf field: optional string title = 8;
+     */
+    title?: string;
+    /**
+     * The site, such as "klipy".
+     *
+     * @generated from protobuf field: string provider = 9;
+     */
+    provider: string;
+    /**
+     * The site's own ID for it.
+     *
+     * @generated from protobuf field: optional string provider_id = 10;
+     */
+    providerId?: string;
+}
+/**
  * @generated from protobuf message MessagePhoto
  */
 export interface MessagePhoto {
@@ -7447,6 +7523,36 @@ export interface RpcCall {
          */
         reportStickerPack: ReportStickerPackInput;
     } | {
+        oneofKind: "getSavedGifs";
+        /**
+         * @generated from protobuf field: GetSavedGifsInput getSavedGifs = 196;
+         */
+        getSavedGifs: GetSavedGifsInput;
+    } | {
+        oneofKind: "updateSavedGifs";
+        /**
+         * @generated from protobuf field: UpdateSavedGifsInput updateSavedGifs = 197;
+         */
+        updateSavedGifs: UpdateSavedGifsInput;
+    } | {
+        oneofKind: "searchGifs";
+        /**
+         * @generated from protobuf field: SearchGifsInput searchGifs = 198;
+         */
+        searchGifs: SearchGifsInput;
+    } | {
+        oneofKind: "getGifSearchConfig";
+        /**
+         * @generated from protobuf field: GetGifSearchConfigInput getGifSearchConfig = 199;
+         */
+        getGifSearchConfig: GetGifSearchConfigInput;
+    } | {
+        oneofKind: "updateGifLibrary";
+        /**
+         * @generated from protobuf field: UpdateGifLibraryInput updateGifLibrary = 200;
+         */
+        updateGifLibrary: UpdateGifLibraryInput;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -8565,6 +8671,36 @@ export interface RpcResult {
          * @generated from protobuf field: ReportStickerPackResult reportStickerPack = 195;
          */
         reportStickerPack: ReportStickerPackResult;
+    } | {
+        oneofKind: "getSavedGifs";
+        /**
+         * @generated from protobuf field: GetSavedGifsResult getSavedGifs = 196;
+         */
+        getSavedGifs: GetSavedGifsResult;
+    } | {
+        oneofKind: "updateSavedGifs";
+        /**
+         * @generated from protobuf field: UpdateSavedGifsResult updateSavedGifs = 197;
+         */
+        updateSavedGifs: UpdateSavedGifsResult;
+    } | {
+        oneofKind: "searchGifs";
+        /**
+         * @generated from protobuf field: SearchGifsResult searchGifs = 198;
+         */
+        searchGifs: SearchGifsResult;
+    } | {
+        oneofKind: "getGifSearchConfig";
+        /**
+         * @generated from protobuf field: GetGifSearchConfigResult getGifSearchConfig = 199;
+         */
+        getGifSearchConfig: GetGifSearchConfigResult;
+    } | {
+        oneofKind: "updateGifLibrary";
+        /**
+         * @generated from protobuf field: UpdateGifLibraryResult updateGifLibrary = 200;
+         */
+        updateGifLibrary: UpdateGifLibraryResult;
     } | {
         oneofKind: undefined;
     };
@@ -12734,6 +12870,18 @@ export interface InputMedia {
          */
         sticker: InputMediaSticker;
     } | {
+        oneofKind: "gif";
+        /**
+         * @generated from protobuf field: InputMediaGif gif = 7;
+         */
+        gif: InputMediaGif;
+    } | {
+        oneofKind: "remoteVideo";
+        /**
+         * @generated from protobuf field: InputMediaRemoteVideo remote_video = 8;
+         */
+        remoteVideo: InputMediaRemoteVideo;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -12747,6 +12895,71 @@ export interface InputMediaSticker {
      * @generated from protobuf field: int64 sticker_id = 1;
      */
     stickerId: bigint;
+}
+/**
+ * A GIF Inline already stores. Nothing is uploaded, and anyone who has the ID can send it. The message
+ * holds its video.
+ *
+ * @generated from protobuf message InputMediaGif
+ */
+export interface InputMediaGif {
+    /**
+     * @generated from protobuf field: int64 gif_id = 1;
+     */
+    gifId: bigint;
+}
+/**
+ * The server works out the site and the page from these.
+ *
+ * @generated from protobuf message InputMediaRemoteVideo
+ */
+export interface InputMediaRemoteVideo {
+    /**
+     * HTTPS address of an MP4 file, on a site Inline allows.
+     *
+     * @generated from protobuf field: string url = 1;
+     */
+    url: string;
+    /**
+     * In pixels
+     *
+     * @generated from protobuf field: int32 w = 2;
+     */
+    w: number;
+    /**
+     * @generated from protobuf field: int32 h = 3;
+     */
+    h: number;
+    /**
+     * In seconds
+     *
+     * @generated from protobuf field: optional int32 duration = 4;
+     */
+    duration?: number;
+    /**
+     * Plays silently and loops, like Video.is_animated.
+     *
+     * @generated from protobuf field: bool is_animated = 5;
+     */
+    isAnimated: boolean;
+    /**
+     * HTTPS address of a still picture of it, on the same site.
+     *
+     * @generated from protobuf field: optional string still_url = 6;
+     */
+    stillUrl?: string;
+    /**
+     * What the site calls it.
+     *
+     * @generated from protobuf field: optional string title = 7;
+     */
+    title?: string;
+    /**
+     * The site's own ID for it. Some sites need it, KLIPY among them.
+     *
+     * @generated from protobuf field: optional string provider_id = 8;
+     */
+    providerId?: string;
 }
 /**
  * @generated from protobuf message InputMediaPhoto
@@ -14784,6 +14997,12 @@ export interface Update {
          */
         stickers: UpdateStickers;
     } | {
+        oneofKind: "savedGifs";
+        /**
+         * @generated from protobuf field: UpdateSavedGifs saved_gifs = 62;
+         */
+        savedGifs: UpdateSavedGifs;
+    } | {
         oneofKind: undefined;
     };
 }
@@ -14794,6 +15013,13 @@ export interface Update {
  * @generated from protobuf message UpdateStickers
  */
 export interface UpdateStickers {
+}
+/**
+ * The user's saved GIFs changed. Sent like UpdateStickers.
+ *
+ * @generated from protobuf message UpdateSavedGifs
+ */
+export interface UpdateSavedGifs {
 }
 /**
  * @generated from protobuf message UpdateDialogFolder
@@ -18266,11 +18492,22 @@ export interface FileStickerLocation {
     still: boolean;
 }
 /**
+ * A GIF's video, or its still picture when file_unique_id names one of its sizes. They never change.
+ *
+ * @generated from protobuf message FileGifLocation
+ */
+export interface FileGifLocation {
+    /**
+     * @generated from protobuf field: int64 gif_id = 1;
+     */
+    gifId: bigint;
+}
+/**
  * @generated from protobuf message GetFilePartInput
  */
 export interface GetFilePartInput {
     /**
-     * Empty with peer_photo or sticker, which name the file themselves.
+     * Empty with peer_photo, sticker or gif, which name the file themselves.
      *
      * @generated from protobuf field: string file_unique_id = 1;
      */
@@ -18286,7 +18523,8 @@ export interface GetFilePartInput {
      */
     limit: number;
     /**
-     * Required for files the authenticated user does not own. Set one of message, peer_photo or sticker.
+     * Required for files the authenticated user does not own. Set one of message, peer_photo,
+     * sticker or gif.
      *
      * @generated from protobuf field: optional FileMessageLocation message = 4;
      */
@@ -18299,6 +18537,10 @@ export interface GetFilePartInput {
      * @generated from protobuf field: optional FileStickerLocation sticker = 6;
      */
     sticker?: FileStickerLocation;
+    /**
+     * @generated from protobuf field: optional FileGifLocation gif = 7;
+     */
+    gif?: FileGifLocation;
 }
 /**
  * @generated from protobuf message GetFilePartResult
@@ -19099,6 +19341,254 @@ export interface ReportStickerPackInput {
  * @generated from protobuf message ReportStickerPackResult
  */
 export interface ReportStickerPackResult {
+}
+// GIFs
+
+/**
+ * A silent, looping video Inline stores.
+ *
+ * @generated from protobuf message Gif
+ */
+export interface Gif {
+    /**
+     * Random and never reused. Whoever has it can send the GIF and load its files, with FileGifLocation.
+     *
+     * @generated from protobuf field: int64 id = 1;
+     */
+    id: bigint;
+    /**
+     * Its files come without a cdn_url.
+     *
+     * @generated from protobuf field: Video video = 2;
+     */
+    video?: Video;
+    /**
+     * What it shows. Only for GIFs in the Inline library.
+     *
+     * @generated from protobuf field: optional string title = 3;
+     */
+    title?: string;
+    /**
+     * Other words it can be found by. Only for GIFs in the Inline library.
+     *
+     * @generated from protobuf field: repeated string keywords = 4;
+     */
+    keywords: string[];
+}
+/**
+ * The GIFs a user saved or sent.
+ *
+ * @generated from protobuf message SavedGifs
+ */
+export interface SavedGifs {
+    /**
+     * @generated from protobuf field: int64 hash = 1;
+     */
+    hash: bigint;
+    /**
+     * Last saved or sent first; at most 200. The oldest drops off.
+     *
+     * @generated from protobuf field: repeated Gif gifs = 2;
+     */
+    gifs: Gif[];
+}
+/**
+ * @generated from protobuf message GetSavedGifsInput
+ */
+export interface GetSavedGifsInput {
+    /**
+     * The hash of the list the client has.
+     *
+     * @generated from protobuf field: optional int64 hash = 1;
+     */
+    hash?: bigint;
+}
+/**
+ * @generated from protobuf message GetSavedGifsResult
+ */
+export interface GetSavedGifsResult {
+    /**
+     * Absent when the client's hash is current.
+     *
+     * @generated from protobuf field: optional SavedGifs saved = 1;
+     */
+    saved?: SavedGifs;
+}
+/**
+ * @generated from protobuf message UpdateSavedGifsInput
+ */
+export interface UpdateSavedGifsInput {
+    /**
+     * @generated from protobuf oneof: change
+     */
+    change: {
+        oneofKind: "addMessage";
+        /**
+         * The GIF in a message the user can read. Goes to the top, also when it was already there.
+         *
+         * @generated from protobuf field: FileMessageLocation add_message = 1;
+         */
+        addMessage: FileMessageLocation;
+    } | {
+        oneofKind: "addGif";
+        /**
+         * @generated from protobuf field: int64 add_gif = 2;
+         */
+        addGif: bigint;
+    } | {
+        oneofKind: "addUpload";
+        /**
+         * @generated from protobuf field: UploadedGif add_upload = 3;
+         */
+        addUpload: UploadedGif;
+    } | {
+        oneofKind: "remove";
+        /**
+         * @generated from protobuf field: int64 remove = 4;
+         */
+        remove: bigint;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * A silent, looping video the user uploaded.
+ *
+ * @generated from protobuf message UploadedGif
+ */
+export interface UploadedGif {
+    /**
+     * @generated from protobuf field: int64 video_id = 1;
+     */
+    videoId: bigint;
+    /**
+     * The video on another site it was copied from. Absent for the user's own file.
+     *
+     * @generated from protobuf field: optional InputMediaRemoteVideo copied_from = 2;
+     */
+    copiedFrom?: InputMediaRemoteVideo;
+}
+/**
+ * @generated from protobuf message UpdateSavedGifsResult
+ */
+export interface UpdateSavedGifsResult {
+    /**
+     * @generated from protobuf field: SavedGifs saved = 1;
+     */
+    saved?: SavedGifs;
+}
+/**
+ * Searches the Inline library: the GIFs Inline publishes to everyone.
+ *
+ * @generated from protobuf message SearchGifsInput
+ */
+export interface SearchGifsInput {
+    /**
+     * Empty for all of them.
+     *
+     * @generated from protobuf field: string query = 1;
+     */
+    query: string;
+    /**
+     * `next_cursor` of the page before.
+     *
+     * @generated from protobuf field: optional string cursor = 2;
+     */
+    cursor?: string;
+}
+/**
+ * @generated from protobuf message SearchGifsResult
+ */
+export interface SearchGifsResult {
+    /**
+     * Last published first.
+     *
+     * @generated from protobuf field: repeated Gif gifs = 1;
+     */
+    gifs: Gif[];
+    /**
+     * Continues after the last of these. Absent on the last page. Clients may keep it.
+     *
+     * @generated from protobuf field: optional string next_cursor = 2;
+     */
+    nextCursor?: string;
+}
+/**
+ * @generated from protobuf message GetGifSearchConfigInput
+ */
+export interface GetGifSearchConfigInput {
+}
+/**
+ * @generated from protobuf message GetGifSearchConfigResult
+ */
+export interface GetGifSearchConfigResult {
+    /**
+     * The key for KLIPY's API, which clients call themselves. Absent while Inline doesn't offer it.
+     *
+     * @generated from protobuf field: optional string klipy_app_key = 1;
+     */
+    klipyAppKey?: string;
+    /**
+     * The user may change the Inline library.
+     *
+     * @generated from protobuf field: bool can_edit_library = 2;
+     */
+    canEditLibrary: boolean;
+}
+/**
+ * Changes the Inline library. For Inline's own team.
+ *
+ * @generated from protobuf message UpdateGifLibraryInput
+ */
+export interface UpdateGifLibraryInput {
+    /**
+     * @generated from protobuf oneof: change
+     */
+    change: {
+        oneofKind: "put";
+        /**
+         * @generated from protobuf field: LibraryGif put = 1;
+         */
+        put: LibraryGif;
+    } | {
+        oneofKind: "remove";
+        /**
+         * Takes it out of the library. Messages and saved lists keep it.
+         *
+         * @generated from protobuf field: int64 remove = 2;
+         */
+        remove: bigint;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * A GIF as it is published. Replaces what the library has for it.
+ *
+ * @generated from protobuf message LibraryGif
+ */
+export interface LibraryGif {
+    /**
+     * @generated from protobuf field: int64 gif_id = 1;
+     */
+    gifId: bigint;
+    /**
+     * 1 to 100 characters.
+     *
+     * @generated from protobuf field: string title = 2;
+     */
+    title: string;
+    /**
+     * At most 30.
+     *
+     * @generated from protobuf field: repeated string keywords = 3;
+     */
+    keywords: string[];
+}
+/**
+ * @generated from protobuf message UpdateGifLibraryResult
+ */
+export interface UpdateGifLibraryResult {
 }
 /**
  * @generated from protobuf enum TransportPreference
@@ -20472,7 +20962,27 @@ export enum Method {
     /**
      * @generated from protobuf enum value: REPORT_STICKER_PACK = 194;
      */
-    REPORT_STICKER_PACK = 194
+    REPORT_STICKER_PACK = 194,
+    /**
+     * @generated from protobuf enum value: GET_SAVED_GIFS = 195;
+     */
+    GET_SAVED_GIFS = 195,
+    /**
+     * @generated from protobuf enum value: UPDATE_SAVED_GIFS = 196;
+     */
+    UPDATE_SAVED_GIFS = 196,
+    /**
+     * @generated from protobuf enum value: SEARCH_GIFS = 197;
+     */
+    SEARCH_GIFS = 197,
+    /**
+     * @generated from protobuf enum value: GET_GIF_SEARCH_CONFIG = 198;
+     */
+    GET_GIF_SEARCH_CONFIG = 198,
+    /**
+     * @generated from protobuf enum value: UPDATE_GIF_LIBRARY = 199;
+     */
+    UPDATE_GIF_LIBRARY = 199
 }
 /**
  * @generated from protobuf enum GridTranscriptionState
@@ -28100,7 +28610,8 @@ class Message$Type extends MessageType<Message> {
             { no: 28, name: "unread_mention", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 29, name: "unread_reactions", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 30, name: "via", kind: "message", T: () => MessageVia },
-            { no: 32, name: "sticker", kind: "message", T: () => Sticker }
+            { no: 32, name: "sticker", kind: "message", T: () => Sticker },
+            { no: 33, name: "remote_video", kind: "message", T: () => RemoteVideo }
         ]);
     }
     create(value?: PartialMessage<Message>): Message {
@@ -28215,6 +28726,9 @@ class Message$Type extends MessageType<Message> {
                 case /* optional Sticker sticker */ 32:
                     message.sticker = Sticker.internalBinaryRead(reader, reader.uint32(), options, message.sticker);
                     break;
+                case /* optional RemoteVideo remote_video */ 33:
+                    message.remoteVideo = RemoteVideo.internalBinaryRead(reader, reader.uint32(), options, message.remoteVideo);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -28323,6 +28837,9 @@ class Message$Type extends MessageType<Message> {
         /* optional Sticker sticker = 32; */
         if (message.sticker)
             Sticker.internalBinaryWrite(message.sticker, writer.tag(32, WireType.LengthDelimited).fork(), options).join();
+        /* optional RemoteVideo remote_video = 33; */
+        if (message.remoteVideo)
+            RemoteVideo.internalBinaryWrite(message.remoteVideo, writer.tag(33, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -34569,6 +35086,120 @@ class MessageMedia$Type extends MessageType<MessageMedia> {
  */
 export const MessageMedia = new MessageMedia$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class RemoteVideo$Type extends MessageType<RemoteVideo> {
+    constructor() {
+        super("RemoteVideo", [
+            { no: 1, name: "url", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "w", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 3, name: "h", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 4, name: "duration", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 5, name: "is_animated", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 6, name: "still_url", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 7, name: "page_url", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 8, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 9, name: "provider", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 10, name: "provider_id", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<RemoteVideo>): RemoteVideo {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.url = "";
+        message.w = 0;
+        message.h = 0;
+        message.isAnimated = false;
+        message.provider = "";
+        if (value !== undefined)
+            reflectionMergePartial<RemoteVideo>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RemoteVideo): RemoteVideo {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string url */ 1:
+                    message.url = reader.string();
+                    break;
+                case /* int32 w */ 2:
+                    message.w = reader.int32();
+                    break;
+                case /* int32 h */ 3:
+                    message.h = reader.int32();
+                    break;
+                case /* optional int32 duration */ 4:
+                    message.duration = reader.int32();
+                    break;
+                case /* bool is_animated */ 5:
+                    message.isAnimated = reader.bool();
+                    break;
+                case /* optional string still_url */ 6:
+                    message.stillUrl = reader.string();
+                    break;
+                case /* optional string page_url */ 7:
+                    message.pageUrl = reader.string();
+                    break;
+                case /* optional string title */ 8:
+                    message.title = reader.string();
+                    break;
+                case /* string provider */ 9:
+                    message.provider = reader.string();
+                    break;
+                case /* optional string provider_id */ 10:
+                    message.providerId = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RemoteVideo, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string url = 1; */
+        if (message.url !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.url);
+        /* int32 w = 2; */
+        if (message.w !== 0)
+            writer.tag(2, WireType.Varint).int32(message.w);
+        /* int32 h = 3; */
+        if (message.h !== 0)
+            writer.tag(3, WireType.Varint).int32(message.h);
+        /* optional int32 duration = 4; */
+        if (message.duration !== undefined)
+            writer.tag(4, WireType.Varint).int32(message.duration);
+        /* bool is_animated = 5; */
+        if (message.isAnimated !== false)
+            writer.tag(5, WireType.Varint).bool(message.isAnimated);
+        /* optional string still_url = 6; */
+        if (message.stillUrl !== undefined)
+            writer.tag(6, WireType.LengthDelimited).string(message.stillUrl);
+        /* optional string page_url = 7; */
+        if (message.pageUrl !== undefined)
+            writer.tag(7, WireType.LengthDelimited).string(message.pageUrl);
+        /* optional string title = 8; */
+        if (message.title !== undefined)
+            writer.tag(8, WireType.LengthDelimited).string(message.title);
+        /* string provider = 9; */
+        if (message.provider !== "")
+            writer.tag(9, WireType.LengthDelimited).string(message.provider);
+        /* optional string provider_id = 10; */
+        if (message.providerId !== undefined)
+            writer.tag(10, WireType.LengthDelimited).string(message.providerId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message RemoteVideo
+ */
+export const RemoteVideo = new RemoteVideo$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class MessagePhoto$Type extends MessageType<MessagePhoto> {
     constructor() {
         super("MessagePhoto", [
@@ -35544,7 +36175,12 @@ class RpcCall$Type extends MessageType<RpcCall> {
             { no: 192, name: "importStickerPack", kind: "message", oneof: "input", T: () => ImportStickerPackInput },
             { no: 193, name: "saveStickerPack", kind: "message", oneof: "input", T: () => SaveStickerPackInput },
             { no: 194, name: "deleteStickerPack", kind: "message", oneof: "input", T: () => DeleteStickerPackInput },
-            { no: 195, name: "reportStickerPack", kind: "message", oneof: "input", T: () => ReportStickerPackInput }
+            { no: 195, name: "reportStickerPack", kind: "message", oneof: "input", T: () => ReportStickerPackInput },
+            { no: 196, name: "getSavedGifs", kind: "message", oneof: "input", T: () => GetSavedGifsInput },
+            { no: 197, name: "updateSavedGifs", kind: "message", oneof: "input", T: () => UpdateSavedGifsInput },
+            { no: 198, name: "searchGifs", kind: "message", oneof: "input", T: () => SearchGifsInput },
+            { no: 199, name: "getGifSearchConfig", kind: "message", oneof: "input", T: () => GetGifSearchConfigInput },
+            { no: 200, name: "updateGifLibrary", kind: "message", oneof: "input", T: () => UpdateGifLibraryInput }
         ]);
     }
     create(value?: PartialMessage<RpcCall>): RpcCall {
@@ -36667,6 +37303,36 @@ class RpcCall$Type extends MessageType<RpcCall> {
                         reportStickerPack: ReportStickerPackInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).reportStickerPack)
                     };
                     break;
+                case /* GetSavedGifsInput getSavedGifs */ 196:
+                    message.input = {
+                        oneofKind: "getSavedGifs",
+                        getSavedGifs: GetSavedGifsInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).getSavedGifs)
+                    };
+                    break;
+                case /* UpdateSavedGifsInput updateSavedGifs */ 197:
+                    message.input = {
+                        oneofKind: "updateSavedGifs",
+                        updateSavedGifs: UpdateSavedGifsInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).updateSavedGifs)
+                    };
+                    break;
+                case /* SearchGifsInput searchGifs */ 198:
+                    message.input = {
+                        oneofKind: "searchGifs",
+                        searchGifs: SearchGifsInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).searchGifs)
+                    };
+                    break;
+                case /* GetGifSearchConfigInput getGifSearchConfig */ 199:
+                    message.input = {
+                        oneofKind: "getGifSearchConfig",
+                        getGifSearchConfig: GetGifSearchConfigInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).getGifSearchConfig)
+                    };
+                    break;
+                case /* UpdateGifLibraryInput updateGifLibrary */ 200:
+                    message.input = {
+                        oneofKind: "updateGifLibrary",
+                        updateGifLibrary: UpdateGifLibraryInput.internalBinaryRead(reader, reader.uint32(), options, (message.input as any).updateGifLibrary)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -37234,6 +37900,21 @@ class RpcCall$Type extends MessageType<RpcCall> {
         /* ReportStickerPackInput reportStickerPack = 195; */
         if (message.input.oneofKind === "reportStickerPack")
             ReportStickerPackInput.internalBinaryWrite(message.input.reportStickerPack, writer.tag(195, WireType.LengthDelimited).fork(), options).join();
+        /* GetSavedGifsInput getSavedGifs = 196; */
+        if (message.input.oneofKind === "getSavedGifs")
+            GetSavedGifsInput.internalBinaryWrite(message.input.getSavedGifs, writer.tag(196, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateSavedGifsInput updateSavedGifs = 197; */
+        if (message.input.oneofKind === "updateSavedGifs")
+            UpdateSavedGifsInput.internalBinaryWrite(message.input.updateSavedGifs, writer.tag(197, WireType.LengthDelimited).fork(), options).join();
+        /* SearchGifsInput searchGifs = 198; */
+        if (message.input.oneofKind === "searchGifs")
+            SearchGifsInput.internalBinaryWrite(message.input.searchGifs, writer.tag(198, WireType.LengthDelimited).fork(), options).join();
+        /* GetGifSearchConfigInput getGifSearchConfig = 199; */
+        if (message.input.oneofKind === "getGifSearchConfig")
+            GetGifSearchConfigInput.internalBinaryWrite(message.input.getGifSearchConfig, writer.tag(199, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateGifLibraryInput updateGifLibrary = 200; */
+        if (message.input.oneofKind === "updateGifLibrary")
+            UpdateGifLibraryInput.internalBinaryWrite(message.input.updateGifLibrary, writer.tag(200, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -37432,7 +38113,12 @@ class RpcResult$Type extends MessageType<RpcResult> {
             { no: 192, name: "importStickerPack", kind: "message", oneof: "result", T: () => ImportStickerPackResult },
             { no: 193, name: "saveStickerPack", kind: "message", oneof: "result", T: () => SaveStickerPackResult },
             { no: 194, name: "deleteStickerPack", kind: "message", oneof: "result", T: () => DeleteStickerPackResult },
-            { no: 195, name: "reportStickerPack", kind: "message", oneof: "result", T: () => ReportStickerPackResult }
+            { no: 195, name: "reportStickerPack", kind: "message", oneof: "result", T: () => ReportStickerPackResult },
+            { no: 196, name: "getSavedGifs", kind: "message", oneof: "result", T: () => GetSavedGifsResult },
+            { no: 197, name: "updateSavedGifs", kind: "message", oneof: "result", T: () => UpdateSavedGifsResult },
+            { no: 198, name: "searchGifs", kind: "message", oneof: "result", T: () => SearchGifsResult },
+            { no: 199, name: "getGifSearchConfig", kind: "message", oneof: "result", T: () => GetGifSearchConfigResult },
+            { no: 200, name: "updateGifLibrary", kind: "message", oneof: "result", T: () => UpdateGifLibraryResult }
         ]);
     }
     create(value?: PartialMessage<RpcResult>): RpcResult {
@@ -38555,6 +39241,36 @@ class RpcResult$Type extends MessageType<RpcResult> {
                         reportStickerPack: ReportStickerPackResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).reportStickerPack)
                     };
                     break;
+                case /* GetSavedGifsResult getSavedGifs */ 196:
+                    message.result = {
+                        oneofKind: "getSavedGifs",
+                        getSavedGifs: GetSavedGifsResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).getSavedGifs)
+                    };
+                    break;
+                case /* UpdateSavedGifsResult updateSavedGifs */ 197:
+                    message.result = {
+                        oneofKind: "updateSavedGifs",
+                        updateSavedGifs: UpdateSavedGifsResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).updateSavedGifs)
+                    };
+                    break;
+                case /* SearchGifsResult searchGifs */ 198:
+                    message.result = {
+                        oneofKind: "searchGifs",
+                        searchGifs: SearchGifsResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).searchGifs)
+                    };
+                    break;
+                case /* GetGifSearchConfigResult getGifSearchConfig */ 199:
+                    message.result = {
+                        oneofKind: "getGifSearchConfig",
+                        getGifSearchConfig: GetGifSearchConfigResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).getGifSearchConfig)
+                    };
+                    break;
+                case /* UpdateGifLibraryResult updateGifLibrary */ 200:
+                    message.result = {
+                        oneofKind: "updateGifLibrary",
+                        updateGifLibrary: UpdateGifLibraryResult.internalBinaryRead(reader, reader.uint32(), options, (message.result as any).updateGifLibrary)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -39122,6 +39838,21 @@ class RpcResult$Type extends MessageType<RpcResult> {
         /* ReportStickerPackResult reportStickerPack = 195; */
         if (message.result.oneofKind === "reportStickerPack")
             ReportStickerPackResult.internalBinaryWrite(message.result.reportStickerPack, writer.tag(195, WireType.LengthDelimited).fork(), options).join();
+        /* GetSavedGifsResult getSavedGifs = 196; */
+        if (message.result.oneofKind === "getSavedGifs")
+            GetSavedGifsResult.internalBinaryWrite(message.result.getSavedGifs, writer.tag(196, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateSavedGifsResult updateSavedGifs = 197; */
+        if (message.result.oneofKind === "updateSavedGifs")
+            UpdateSavedGifsResult.internalBinaryWrite(message.result.updateSavedGifs, writer.tag(197, WireType.LengthDelimited).fork(), options).join();
+        /* SearchGifsResult searchGifs = 198; */
+        if (message.result.oneofKind === "searchGifs")
+            SearchGifsResult.internalBinaryWrite(message.result.searchGifs, writer.tag(198, WireType.LengthDelimited).fork(), options).join();
+        /* GetGifSearchConfigResult getGifSearchConfig = 199; */
+        if (message.result.oneofKind === "getGifSearchConfig")
+            GetGifSearchConfigResult.internalBinaryWrite(message.result.getGifSearchConfig, writer.tag(199, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateGifLibraryResult updateGifLibrary = 200; */
+        if (message.result.oneofKind === "updateGifLibrary")
+            UpdateGifLibraryResult.internalBinaryWrite(message.result.updateGifLibrary, writer.tag(200, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -52307,7 +53038,9 @@ class InputMedia$Type extends MessageType<InputMedia> {
             { no: 3, name: "document", kind: "message", oneof: "media", T: () => InputMediaDocument },
             { no: 4, name: "nudge", kind: "message", oneof: "media", T: () => InputMediaNudge },
             { no: 5, name: "voice", kind: "message", oneof: "media", T: () => InputMediaVoice },
-            { no: 6, name: "sticker", kind: "message", oneof: "media", T: () => InputMediaSticker }
+            { no: 6, name: "sticker", kind: "message", oneof: "media", T: () => InputMediaSticker },
+            { no: 7, name: "gif", kind: "message", oneof: "media", T: () => InputMediaGif },
+            { no: 8, name: "remote_video", kind: "message", oneof: "media", T: () => InputMediaRemoteVideo }
         ]);
     }
     create(value?: PartialMessage<InputMedia>): InputMedia {
@@ -52358,6 +53091,18 @@ class InputMedia$Type extends MessageType<InputMedia> {
                         sticker: InputMediaSticker.internalBinaryRead(reader, reader.uint32(), options, (message.media as any).sticker)
                     };
                     break;
+                case /* InputMediaGif gif */ 7:
+                    message.media = {
+                        oneofKind: "gif",
+                        gif: InputMediaGif.internalBinaryRead(reader, reader.uint32(), options, (message.media as any).gif)
+                    };
+                    break;
+                case /* InputMediaRemoteVideo remote_video */ 8:
+                    message.media = {
+                        oneofKind: "remoteVideo",
+                        remoteVideo: InputMediaRemoteVideo.internalBinaryRead(reader, reader.uint32(), options, (message.media as any).remoteVideo)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -52388,6 +53133,12 @@ class InputMedia$Type extends MessageType<InputMedia> {
         /* InputMediaSticker sticker = 6; */
         if (message.media.oneofKind === "sticker")
             InputMediaSticker.internalBinaryWrite(message.media.sticker, writer.tag(6, WireType.LengthDelimited).fork(), options).join();
+        /* InputMediaGif gif = 7; */
+        if (message.media.oneofKind === "gif")
+            InputMediaGif.internalBinaryWrite(message.media.gif, writer.tag(7, WireType.LengthDelimited).fork(), options).join();
+        /* InputMediaRemoteVideo remote_video = 8; */
+        if (message.media.oneofKind === "remoteVideo")
+            InputMediaRemoteVideo.internalBinaryWrite(message.media.remoteVideo, writer.tag(8, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -52445,6 +53196,152 @@ class InputMediaSticker$Type extends MessageType<InputMediaSticker> {
  * @generated MessageType for protobuf message InputMediaSticker
  */
 export const InputMediaSticker = new InputMediaSticker$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class InputMediaGif$Type extends MessageType<InputMediaGif> {
+    constructor() {
+        super("InputMediaGif", [
+            { no: 1, name: "gif_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<InputMediaGif>): InputMediaGif {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.gifId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<InputMediaGif>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: InputMediaGif): InputMediaGif {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 gif_id */ 1:
+                    message.gifId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: InputMediaGif, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 gif_id = 1; */
+        if (message.gifId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.gifId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message InputMediaGif
+ */
+export const InputMediaGif = new InputMediaGif$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class InputMediaRemoteVideo$Type extends MessageType<InputMediaRemoteVideo> {
+    constructor() {
+        super("InputMediaRemoteVideo", [
+            { no: 1, name: "url", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "w", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 3, name: "h", kind: "scalar", T: 5 /*ScalarType.INT32*/ },
+            { no: 4, name: "duration", kind: "scalar", opt: true, T: 5 /*ScalarType.INT32*/ },
+            { no: 5, name: "is_animated", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 6, name: "still_url", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 7, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 8, name: "provider_id", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<InputMediaRemoteVideo>): InputMediaRemoteVideo {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.url = "";
+        message.w = 0;
+        message.h = 0;
+        message.isAnimated = false;
+        if (value !== undefined)
+            reflectionMergePartial<InputMediaRemoteVideo>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: InputMediaRemoteVideo): InputMediaRemoteVideo {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string url */ 1:
+                    message.url = reader.string();
+                    break;
+                case /* int32 w */ 2:
+                    message.w = reader.int32();
+                    break;
+                case /* int32 h */ 3:
+                    message.h = reader.int32();
+                    break;
+                case /* optional int32 duration */ 4:
+                    message.duration = reader.int32();
+                    break;
+                case /* bool is_animated */ 5:
+                    message.isAnimated = reader.bool();
+                    break;
+                case /* optional string still_url */ 6:
+                    message.stillUrl = reader.string();
+                    break;
+                case /* optional string title */ 7:
+                    message.title = reader.string();
+                    break;
+                case /* optional string provider_id */ 8:
+                    message.providerId = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: InputMediaRemoteVideo, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string url = 1; */
+        if (message.url !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.url);
+        /* int32 w = 2; */
+        if (message.w !== 0)
+            writer.tag(2, WireType.Varint).int32(message.w);
+        /* int32 h = 3; */
+        if (message.h !== 0)
+            writer.tag(3, WireType.Varint).int32(message.h);
+        /* optional int32 duration = 4; */
+        if (message.duration !== undefined)
+            writer.tag(4, WireType.Varint).int32(message.duration);
+        /* bool is_animated = 5; */
+        if (message.isAnimated !== false)
+            writer.tag(5, WireType.Varint).bool(message.isAnimated);
+        /* optional string still_url = 6; */
+        if (message.stillUrl !== undefined)
+            writer.tag(6, WireType.LengthDelimited).string(message.stillUrl);
+        /* optional string title = 7; */
+        if (message.title !== undefined)
+            writer.tag(7, WireType.LengthDelimited).string(message.title);
+        /* optional string provider_id = 8; */
+        if (message.providerId !== undefined)
+            writer.tag(8, WireType.LengthDelimited).string(message.providerId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message InputMediaRemoteVideo
+ */
+export const InputMediaRemoteVideo = new InputMediaRemoteVideo$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class InputMediaPhoto$Type extends MessageType<InputMediaPhoto> {
     constructor() {
@@ -57385,7 +58282,8 @@ class Update$Type extends MessageType<Update> {
             { no: 58, name: "agent_settings", kind: "message", oneof: "update", T: () => UpdateAgentSettings },
             { no: 59, name: "unread_activity", kind: "message", oneof: "update", T: () => UpdateUnreadActivity },
             { no: 60, name: "compose_suggestion", kind: "message", oneof: "update", T: () => UpdateComposeSuggestion },
-            { no: 61, name: "stickers", kind: "message", oneof: "update", T: () => UpdateStickers }
+            { no: 61, name: "stickers", kind: "message", oneof: "update", T: () => UpdateStickers },
+            { no: 62, name: "saved_gifs", kind: "message", oneof: "update", T: () => UpdateSavedGifs }
         ]);
     }
     create(value?: PartialMessage<Update>): Update {
@@ -57754,6 +58652,12 @@ class Update$Type extends MessageType<Update> {
                         stickers: UpdateStickers.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).stickers)
                     };
                     break;
+                case /* UpdateSavedGifs saved_gifs */ 62:
+                    message.update = {
+                        oneofKind: "savedGifs",
+                        savedGifs: UpdateSavedGifs.internalBinaryRead(reader, reader.uint32(), options, (message.update as any).savedGifs)
+                    };
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -57946,6 +58850,9 @@ class Update$Type extends MessageType<Update> {
         /* UpdateStickers stickers = 61; */
         if (message.update.oneofKind === "stickers")
             UpdateStickers.internalBinaryWrite(message.update.stickers, writer.tag(61, WireType.LengthDelimited).fork(), options).join();
+        /* UpdateSavedGifs saved_gifs = 62; */
+        if (message.update.oneofKind === "savedGifs")
+            UpdateSavedGifs.internalBinaryWrite(message.update.savedGifs, writer.tag(62, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -57981,6 +58888,31 @@ class UpdateStickers$Type extends MessageType<UpdateStickers> {
  * @generated MessageType for protobuf message UpdateStickers
  */
 export const UpdateStickers = new UpdateStickers$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateSavedGifs$Type extends MessageType<UpdateSavedGifs> {
+    constructor() {
+        super("UpdateSavedGifs", []);
+    }
+    create(value?: PartialMessage<UpdateSavedGifs>): UpdateSavedGifs {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<UpdateSavedGifs>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateSavedGifs): UpdateSavedGifs {
+        return target ?? this.create();
+    }
+    internalBinaryWrite(message: UpdateSavedGifs, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateSavedGifs
+ */
+export const UpdateSavedGifs = new UpdateSavedGifs$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class UpdateDialogFolder$Type extends MessageType<UpdateDialogFolder> {
     constructor() {
@@ -68306,6 +69238,53 @@ class FileStickerLocation$Type extends MessageType<FileStickerLocation> {
  */
 export const FileStickerLocation = new FileStickerLocation$Type();
 // @generated message type with reflection information, may provide speed optimized methods
+class FileGifLocation$Type extends MessageType<FileGifLocation> {
+    constructor() {
+        super("FileGifLocation", [
+            { no: 1, name: "gif_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<FileGifLocation>): FileGifLocation {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.gifId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<FileGifLocation>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: FileGifLocation): FileGifLocation {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 gif_id */ 1:
+                    message.gifId = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: FileGifLocation, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 gif_id = 1; */
+        if (message.gifId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.gifId);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message FileGifLocation
+ */
+export const FileGifLocation = new FileGifLocation$Type();
+// @generated message type with reflection information, may provide speed optimized methods
 class GetFilePartInput$Type extends MessageType<GetFilePartInput> {
     constructor() {
         super("GetFilePartInput", [
@@ -68314,7 +69293,8 @@ class GetFilePartInput$Type extends MessageType<GetFilePartInput> {
             { no: 3, name: "limit", kind: "scalar", T: 13 /*ScalarType.UINT32*/ },
             { no: 4, name: "message", kind: "message", T: () => FileMessageLocation },
             { no: 5, name: "peer_photo", kind: "message", T: () => FilePeerPhotoLocation },
-            { no: 6, name: "sticker", kind: "message", T: () => FileStickerLocation }
+            { no: 6, name: "sticker", kind: "message", T: () => FileStickerLocation },
+            { no: 7, name: "gif", kind: "message", T: () => FileGifLocation }
         ]);
     }
     create(value?: PartialMessage<GetFilePartInput>): GetFilePartInput {
@@ -68349,6 +69329,9 @@ class GetFilePartInput$Type extends MessageType<GetFilePartInput> {
                 case /* optional FileStickerLocation sticker */ 6:
                     message.sticker = FileStickerLocation.internalBinaryRead(reader, reader.uint32(), options, message.sticker);
                     break;
+                case /* optional FileGifLocation gif */ 7:
+                    message.gif = FileGifLocation.internalBinaryRead(reader, reader.uint32(), options, message.gif);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -68379,6 +69362,9 @@ class GetFilePartInput$Type extends MessageType<GetFilePartInput> {
         /* optional FileStickerLocation sticker = 6; */
         if (message.sticker)
             FileStickerLocation.internalBinaryWrite(message.sticker, writer.tag(6, WireType.LengthDelimited).fork(), options).join();
+        /* optional FileGifLocation gif = 7; */
+        if (message.gif)
+            FileGifLocation.internalBinaryWrite(message.gif, writer.tag(7, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -70524,3 +71510,734 @@ class ReportStickerPackResult$Type extends MessageType<ReportStickerPackResult> 
  * @generated MessageType for protobuf message ReportStickerPackResult
  */
 export const ReportStickerPackResult = new ReportStickerPackResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class Gif$Type extends MessageType<Gif> {
+    constructor() {
+        super("Gif", [
+            { no: 1, name: "id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "video", kind: "message", T: () => Video },
+            { no: 3, name: "title", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 4, name: "keywords", kind: "scalar", repeat: 2 /*RepeatType.UNPACKED*/, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<Gif>): Gif {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.id = 0n;
+        message.keywords = [];
+        if (value !== undefined)
+            reflectionMergePartial<Gif>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: Gif): Gif {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 id */ 1:
+                    message.id = reader.int64().toBigInt();
+                    break;
+                case /* Video video */ 2:
+                    message.video = Video.internalBinaryRead(reader, reader.uint32(), options, message.video);
+                    break;
+                case /* optional string title */ 3:
+                    message.title = reader.string();
+                    break;
+                case /* repeated string keywords */ 4:
+                    message.keywords.push(reader.string());
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: Gif, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 id = 1; */
+        if (message.id !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.id);
+        /* Video video = 2; */
+        if (message.video)
+            Video.internalBinaryWrite(message.video, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* optional string title = 3; */
+        if (message.title !== undefined)
+            writer.tag(3, WireType.LengthDelimited).string(message.title);
+        /* repeated string keywords = 4; */
+        for (let i = 0; i < message.keywords.length; i++)
+            writer.tag(4, WireType.LengthDelimited).string(message.keywords[i]);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message Gif
+ */
+export const Gif = new Gif$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class SavedGifs$Type extends MessageType<SavedGifs> {
+    constructor() {
+        super("SavedGifs", [
+            { no: 1, name: "hash", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "gifs", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => Gif }
+        ]);
+    }
+    create(value?: PartialMessage<SavedGifs>): SavedGifs {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.hash = 0n;
+        message.gifs = [];
+        if (value !== undefined)
+            reflectionMergePartial<SavedGifs>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: SavedGifs): SavedGifs {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 hash */ 1:
+                    message.hash = reader.int64().toBigInt();
+                    break;
+                case /* repeated Gif gifs */ 2:
+                    message.gifs.push(Gif.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: SavedGifs, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 hash = 1; */
+        if (message.hash !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.hash);
+        /* repeated Gif gifs = 2; */
+        for (let i = 0; i < message.gifs.length; i++)
+            Gif.internalBinaryWrite(message.gifs[i], writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message SavedGifs
+ */
+export const SavedGifs = new SavedGifs$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetSavedGifsInput$Type extends MessageType<GetSavedGifsInput> {
+    constructor() {
+        super("GetSavedGifsInput", [
+            { no: 1, name: "hash", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<GetSavedGifsInput>): GetSavedGifsInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<GetSavedGifsInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetSavedGifsInput): GetSavedGifsInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* optional int64 hash */ 1:
+                    message.hash = reader.int64().toBigInt();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetSavedGifsInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* optional int64 hash = 1; */
+        if (message.hash !== undefined)
+            writer.tag(1, WireType.Varint).int64(message.hash);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetSavedGifsInput
+ */
+export const GetSavedGifsInput = new GetSavedGifsInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetSavedGifsResult$Type extends MessageType<GetSavedGifsResult> {
+    constructor() {
+        super("GetSavedGifsResult", [
+            { no: 1, name: "saved", kind: "message", T: () => SavedGifs }
+        ]);
+    }
+    create(value?: PartialMessage<GetSavedGifsResult>): GetSavedGifsResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<GetSavedGifsResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetSavedGifsResult): GetSavedGifsResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* optional SavedGifs saved */ 1:
+                    message.saved = SavedGifs.internalBinaryRead(reader, reader.uint32(), options, message.saved);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetSavedGifsResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* optional SavedGifs saved = 1; */
+        if (message.saved)
+            SavedGifs.internalBinaryWrite(message.saved, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetSavedGifsResult
+ */
+export const GetSavedGifsResult = new GetSavedGifsResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateSavedGifsInput$Type extends MessageType<UpdateSavedGifsInput> {
+    constructor() {
+        super("UpdateSavedGifsInput", [
+            { no: 1, name: "add_message", kind: "message", oneof: "change", T: () => FileMessageLocation },
+            { no: 2, name: "add_gif", kind: "scalar", oneof: "change", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "add_upload", kind: "message", oneof: "change", T: () => UploadedGif },
+            { no: 4, name: "remove", kind: "scalar", oneof: "change", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateSavedGifsInput>): UpdateSavedGifsInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.change = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<UpdateSavedGifsInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateSavedGifsInput): UpdateSavedGifsInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* FileMessageLocation add_message */ 1:
+                    message.change = {
+                        oneofKind: "addMessage",
+                        addMessage: FileMessageLocation.internalBinaryRead(reader, reader.uint32(), options, (message.change as any).addMessage)
+                    };
+                    break;
+                case /* int64 add_gif */ 2:
+                    message.change = {
+                        oneofKind: "addGif",
+                        addGif: reader.int64().toBigInt()
+                    };
+                    break;
+                case /* UploadedGif add_upload */ 3:
+                    message.change = {
+                        oneofKind: "addUpload",
+                        addUpload: UploadedGif.internalBinaryRead(reader, reader.uint32(), options, (message.change as any).addUpload)
+                    };
+                    break;
+                case /* int64 remove */ 4:
+                    message.change = {
+                        oneofKind: "remove",
+                        remove: reader.int64().toBigInt()
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateSavedGifsInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* FileMessageLocation add_message = 1; */
+        if (message.change.oneofKind === "addMessage")
+            FileMessageLocation.internalBinaryWrite(message.change.addMessage, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* int64 add_gif = 2; */
+        if (message.change.oneofKind === "addGif")
+            writer.tag(2, WireType.Varint).int64(message.change.addGif);
+        /* UploadedGif add_upload = 3; */
+        if (message.change.oneofKind === "addUpload")
+            UploadedGif.internalBinaryWrite(message.change.addUpload, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        /* int64 remove = 4; */
+        if (message.change.oneofKind === "remove")
+            writer.tag(4, WireType.Varint).int64(message.change.remove);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateSavedGifsInput
+ */
+export const UpdateSavedGifsInput = new UpdateSavedGifsInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UploadedGif$Type extends MessageType<UploadedGif> {
+    constructor() {
+        super("UploadedGif", [
+            { no: 1, name: "video_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "copied_from", kind: "message", T: () => InputMediaRemoteVideo }
+        ]);
+    }
+    create(value?: PartialMessage<UploadedGif>): UploadedGif {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.videoId = 0n;
+        if (value !== undefined)
+            reflectionMergePartial<UploadedGif>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UploadedGif): UploadedGif {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 video_id */ 1:
+                    message.videoId = reader.int64().toBigInt();
+                    break;
+                case /* optional InputMediaRemoteVideo copied_from */ 2:
+                    message.copiedFrom = InputMediaRemoteVideo.internalBinaryRead(reader, reader.uint32(), options, message.copiedFrom);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UploadedGif, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 video_id = 1; */
+        if (message.videoId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.videoId);
+        /* optional InputMediaRemoteVideo copied_from = 2; */
+        if (message.copiedFrom)
+            InputMediaRemoteVideo.internalBinaryWrite(message.copiedFrom, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UploadedGif
+ */
+export const UploadedGif = new UploadedGif$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateSavedGifsResult$Type extends MessageType<UpdateSavedGifsResult> {
+    constructor() {
+        super("UpdateSavedGifsResult", [
+            { no: 1, name: "saved", kind: "message", T: () => SavedGifs }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateSavedGifsResult>): UpdateSavedGifsResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<UpdateSavedGifsResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateSavedGifsResult): UpdateSavedGifsResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* SavedGifs saved */ 1:
+                    message.saved = SavedGifs.internalBinaryRead(reader, reader.uint32(), options, message.saved);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateSavedGifsResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* SavedGifs saved = 1; */
+        if (message.saved)
+            SavedGifs.internalBinaryWrite(message.saved, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateSavedGifsResult
+ */
+export const UpdateSavedGifsResult = new UpdateSavedGifsResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class SearchGifsInput$Type extends MessageType<SearchGifsInput> {
+    constructor() {
+        super("SearchGifsInput", [
+            { no: 1, name: "query", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<SearchGifsInput>): SearchGifsInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.query = "";
+        if (value !== undefined)
+            reflectionMergePartial<SearchGifsInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: SearchGifsInput): SearchGifsInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string query */ 1:
+                    message.query = reader.string();
+                    break;
+                case /* optional string cursor */ 2:
+                    message.cursor = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: SearchGifsInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string query = 1; */
+        if (message.query !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.query);
+        /* optional string cursor = 2; */
+        if (message.cursor !== undefined)
+            writer.tag(2, WireType.LengthDelimited).string(message.cursor);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message SearchGifsInput
+ */
+export const SearchGifsInput = new SearchGifsInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class SearchGifsResult$Type extends MessageType<SearchGifsResult> {
+    constructor() {
+        super("SearchGifsResult", [
+            { no: 1, name: "gifs", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => Gif },
+            { no: 2, name: "next_cursor", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<SearchGifsResult>): SearchGifsResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.gifs = [];
+        if (value !== undefined)
+            reflectionMergePartial<SearchGifsResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: SearchGifsResult): SearchGifsResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated Gif gifs */ 1:
+                    message.gifs.push(Gif.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                case /* optional string next_cursor */ 2:
+                    message.nextCursor = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: SearchGifsResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated Gif gifs = 1; */
+        for (let i = 0; i < message.gifs.length; i++)
+            Gif.internalBinaryWrite(message.gifs[i], writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* optional string next_cursor = 2; */
+        if (message.nextCursor !== undefined)
+            writer.tag(2, WireType.LengthDelimited).string(message.nextCursor);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message SearchGifsResult
+ */
+export const SearchGifsResult = new SearchGifsResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetGifSearchConfigInput$Type extends MessageType<GetGifSearchConfigInput> {
+    constructor() {
+        super("GetGifSearchConfigInput", []);
+    }
+    create(value?: PartialMessage<GetGifSearchConfigInput>): GetGifSearchConfigInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<GetGifSearchConfigInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetGifSearchConfigInput): GetGifSearchConfigInput {
+        return target ?? this.create();
+    }
+    internalBinaryWrite(message: GetGifSearchConfigInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetGifSearchConfigInput
+ */
+export const GetGifSearchConfigInput = new GetGifSearchConfigInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class GetGifSearchConfigResult$Type extends MessageType<GetGifSearchConfigResult> {
+    constructor() {
+        super("GetGifSearchConfigResult", [
+            { no: 1, name: "klipy_app_key", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "can_edit_library", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+    create(value?: PartialMessage<GetGifSearchConfigResult>): GetGifSearchConfigResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.canEditLibrary = false;
+        if (value !== undefined)
+            reflectionMergePartial<GetGifSearchConfigResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: GetGifSearchConfigResult): GetGifSearchConfigResult {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* optional string klipy_app_key */ 1:
+                    message.klipyAppKey = reader.string();
+                    break;
+                case /* bool can_edit_library */ 2:
+                    message.canEditLibrary = reader.bool();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: GetGifSearchConfigResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* optional string klipy_app_key = 1; */
+        if (message.klipyAppKey !== undefined)
+            writer.tag(1, WireType.LengthDelimited).string(message.klipyAppKey);
+        /* bool can_edit_library = 2; */
+        if (message.canEditLibrary !== false)
+            writer.tag(2, WireType.Varint).bool(message.canEditLibrary);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message GetGifSearchConfigResult
+ */
+export const GetGifSearchConfigResult = new GetGifSearchConfigResult$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateGifLibraryInput$Type extends MessageType<UpdateGifLibraryInput> {
+    constructor() {
+        super("UpdateGifLibraryInput", [
+            { no: 1, name: "put", kind: "message", oneof: "change", T: () => LibraryGif },
+            { no: 2, name: "remove", kind: "scalar", oneof: "change", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateGifLibraryInput>): UpdateGifLibraryInput {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.change = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<UpdateGifLibraryInput>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateGifLibraryInput): UpdateGifLibraryInput {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* LibraryGif put */ 1:
+                    message.change = {
+                        oneofKind: "put",
+                        put: LibraryGif.internalBinaryRead(reader, reader.uint32(), options, (message.change as any).put)
+                    };
+                    break;
+                case /* int64 remove */ 2:
+                    message.change = {
+                        oneofKind: "remove",
+                        remove: reader.int64().toBigInt()
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateGifLibraryInput, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* LibraryGif put = 1; */
+        if (message.change.oneofKind === "put")
+            LibraryGif.internalBinaryWrite(message.change.put, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* int64 remove = 2; */
+        if (message.change.oneofKind === "remove")
+            writer.tag(2, WireType.Varint).int64(message.change.remove);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateGifLibraryInput
+ */
+export const UpdateGifLibraryInput = new UpdateGifLibraryInput$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class LibraryGif$Type extends MessageType<LibraryGif> {
+    constructor() {
+        super("LibraryGif", [
+            { no: 1, name: "gif_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "title", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 3, name: "keywords", kind: "scalar", repeat: 2 /*RepeatType.UNPACKED*/, T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<LibraryGif>): LibraryGif {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.gifId = 0n;
+        message.title = "";
+        message.keywords = [];
+        if (value !== undefined)
+            reflectionMergePartial<LibraryGif>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: LibraryGif): LibraryGif {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 gif_id */ 1:
+                    message.gifId = reader.int64().toBigInt();
+                    break;
+                case /* string title */ 2:
+                    message.title = reader.string();
+                    break;
+                case /* repeated string keywords */ 3:
+                    message.keywords.push(reader.string());
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: LibraryGif, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 gif_id = 1; */
+        if (message.gifId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.gifId);
+        /* string title = 2; */
+        if (message.title !== "")
+            writer.tag(2, WireType.LengthDelimited).string(message.title);
+        /* repeated string keywords = 3; */
+        for (let i = 0; i < message.keywords.length; i++)
+            writer.tag(3, WireType.LengthDelimited).string(message.keywords[i]);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message LibraryGif
+ */
+export const LibraryGif = new LibraryGif$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateGifLibraryResult$Type extends MessageType<UpdateGifLibraryResult> {
+    constructor() {
+        super("UpdateGifLibraryResult", []);
+    }
+    create(value?: PartialMessage<UpdateGifLibraryResult>): UpdateGifLibraryResult {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<UpdateGifLibraryResult>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateGifLibraryResult): UpdateGifLibraryResult {
+        return target ?? this.create();
+    }
+    internalBinaryWrite(message: UpdateGifLibraryResult, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message UpdateGifLibraryResult
+ */
+export const UpdateGifLibraryResult = new UpdateGifLibraryResult$Type();
