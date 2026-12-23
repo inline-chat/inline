@@ -5,6 +5,7 @@ use std::io::{self, IsTerminal};
 use inline_agent_bridge::ProcessHostError;
 use inline_sdk::InlineProtocolV3Error;
 use inline_sdk::api::ApiError;
+use inline_sdk::proto;
 use inline_sdk::realtime::RealtimeError;
 
 #[derive(Debug, Serialize)]
@@ -830,11 +831,23 @@ fn json_cli_error_from_api_error(error: &ApiError) -> JsonCliError {
     }
 }
 
+/// Inline does not know the chat or person, or no direct chat exists yet.
+pub(crate) fn is_invalid_peer(error: &(dyn std::error::Error + 'static)) -> bool {
+    let invalid = proto::rpc_error::Code::PeerIdInvalid as i32;
+    matches!(
+        error.downcast_ref::<RealtimeError>(),
+        Some(RealtimeError::RpcError { error_code, .. }) if *error_code == invalid
+    ) || matches!(
+        error.downcast_ref::<InlineProtocolV3Error>(),
+        Some(InlineProtocolV3Error::Rpc { error_code, .. }) if *error_code == invalid
+    )
+}
+
 /// What to try next, for server errors that name a wrong or missing chat.
 fn rpc_error_hint(api_error: &str) -> Option<String> {
     let hint = match api_error {
         "PEER_ID_INVALID" | "CHAT_ID_INVALID" => {
-            "Check the id. `inline chats list` and `inline users list` show the ones you can use."
+            "Check the id. `inline chats list` and `inline users list` show the ones you can use. A first direct chat opens with `inline chats create-dm`."
         }
         _ => return None,
     };
@@ -1552,6 +1565,25 @@ mod tests {
                 .as_deref()
                 .is_some_and(|hint| hint.contains("Sign in again"))
         );
+    }
+
+    #[test]
+    fn an_invalid_peer_is_known_on_both_transports() {
+        let v3 = |error_code| InlineProtocolV3Error::Rpc {
+            status: 400,
+            error_code,
+            message: String::new(),
+        };
+        let v2 = RealtimeError::RpcError {
+            code: 400,
+            error_code: 5,
+            error_name: "PEER_ID_INVALID".to_string(),
+            message: String::new(),
+            friendly: String::new(),
+        };
+        assert!(is_invalid_peer(&v2));
+        assert!(is_invalid_peer(&v3(5)));
+        assert!(!is_invalid_peer(&v3(4)));
     }
 
     #[test]
