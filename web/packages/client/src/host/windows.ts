@@ -34,7 +34,7 @@ import {
   GetChatHistoryMode,
   type GetChatHistoryContext,
 } from "../realtime/transactions"
-import { isServerMessageId } from "../queries/rows"
+import { isServerMessageId, keepMessages } from "../queries/rows"
 import { isRefused } from "../realtime/refused"
 import { purgeRevision, wasPurgedSince } from "../realtime/updates/account-context"
 import { chatBucketId } from "../realtime/updates/membership"
@@ -261,40 +261,34 @@ export class ChatWindows {
     }
   }
 
+  /** Whether more than one subscription (a second browser window) shows the chat. */
+  shared(chatId: ChatID) {
+    return (this.windows.get(chatId)?.refs ?? 0) > 1
+  }
+
   /**
-   * Release the window's rows outside `keep` (inclusive message IDs, a
-   * missing end keeps everything there) from memory, as the UI trims what it
-   * renders. Local sends stay. The rows stay
-   * on disk and coverage is untouched: trimming memory is not losing
-   * history, and a later page reads them back.
+   * Release the window's rows outside `keep` (`keepMessages`) from memory, as
+   * the UI trims what it renders. The rows stay on disk and coverage is
+   * untouched: trimming memory is not losing history, and a later page reads
+   * them back.
    */
   trim(chatId: ChatID, keep: { from?: MessageID; to?: MessageID }) {
-    if (!this.windows.has(chatId)) return
+    const entry = this.windows.get(chatId)
+    if (!entry) return
     const { db } = this.options
-    const from = keep.from === undefined ? 1n : BigInt(keep.from)
-    const to = keep.to === undefined ? HISTORY_TOP : BigInt(keep.to)
-    if (from > to) return
     const members = this.windowMessages(chatId)
-    const kept = members.filter((message) => {
-      if (!isServerMessageId(message.messageId)) return true
-      const id = BigInt(message.messageId)
-      return id >= from && id <= to
-    })
-    if (kept.length === members.length) return
-    const droppedNewer = members.some(
-      (message) => isServerMessageId(message.messageId) && BigInt(message.messageId) > to,
-    )
-    const droppedOlder = members.some(
-      (message) => isServerMessageId(message.messageId) && BigInt(message.messageId) < from,
-    )
+    const kept = keepMessages(members, keep)
+    if (!kept || kept.length === members.length) return
+    const dropped = (outside: (id: MessageID) => boolean) =>
+      members.some(({ messageId: id }) => isServerMessageId(id) && outside(id))
+    const newer = dropped((id) => keep.to !== undefined && compareInlineIds(id, keep.to) > 0)
     db.replaceResidentMessageWindow(
       chatId,
       kept.map((message) => message.id),
-      db.fullChatWindows.isAtLatest(chatId) && !droppedNewer,
+      db.fullChatWindows.isAtLatest(chatId) && !newer,
     )
     db.reconcileResidentMessageWindow(chatId)
-    const entry = this.windows.get(chatId)
-    if (entry && droppedOlder) entry.olderExhausted = false
+    if (dropped((id) => keep.from !== undefined && compareInlineIds(id, keep.from) < 0)) entry.olderExhausted = false
     this.options.onChange(chatId)
   }
 

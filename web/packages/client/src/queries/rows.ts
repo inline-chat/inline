@@ -29,6 +29,7 @@ import {
 } from "@inline/core-protocol"
 import {
   chatId as makeChatId,
+  compareInlineIds,
   parseInlineId,
   spaceId as makeSpaceId,
   userId as makeUserId,
@@ -52,6 +53,24 @@ import { messageContent, type StoredMessageExtras } from "./content"
 /** True for an ID the server assigned. Local sends use negative temporary IDs. */
 export const isServerMessageId = (id: MessageID | undefined): id is MessageID =>
   id != null && parseInlineId<"message">(id, { positive: true }) != null
+
+/**
+ * The messages from `from` to `to` (inclusive, a missing end is open) and
+ * this device's sends. Undefined when no message of the server's is among
+ * them: such a range was named before its sender heard that the window moved,
+ * and following it would leave the chat blank.
+ */
+export const keepMessages = (
+  messages: readonly Message[],
+  { from, to }: { from?: MessageID; to?: MessageID },
+): Message[] | undefined => {
+  const kept = messages.filter(
+    ({ messageId: id }) =>
+      !isServerMessageId(id) ||
+      ((from === undefined || compareInlineIds(id, from) >= 0) && (to === undefined || compareInlineIds(id, to) <= 0)),
+  )
+  return kept.some((message) => isServerMessageId(message.messageId)) ? kept : undefined
+}
 
 export const userRow = (user: User): UserRow => ({
   kind: "user",

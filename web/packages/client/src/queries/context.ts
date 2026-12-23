@@ -20,6 +20,7 @@ import {
   type SubId,
   type TxId,
 } from "@inline/core-protocol"
+import { compareInlineIds } from "@inline/ids"
 import type { DbResidentChange } from "../database"
 import {
   affects,
@@ -125,6 +126,17 @@ export class QueryContext {
   invalidateSub(sub: SubId) {
     const state = this.subs.get(sub)
     if (state) state.stale = true
+  }
+
+  /** Cut a window's list, or undo all cuts. An end left out stays as it was, unless that would leave nothing. */
+  keep(sub: SubId, keep: SubscriptionFacts["keep"]) {
+    const state = this.subs.get(sub)
+    if (!state || (!keep && !state.facts.keep)) return
+    const { keep: before, ...facts } = state.facts
+    const both = { ...before, ...keep }
+    const nothing = both.from !== undefined && both.to !== undefined && compareInlineIds(both.from, both.to) > 0
+    state.facts = keep ? { ...facts, keep: nothing ? keep : both } : facts
+    state.stale = true
   }
 
   /** The facts a subscription was made ready with. */

@@ -909,6 +909,8 @@ export class CoreHost implements CoreEndpoint {
       this.wanted.set(key, range as EnsureRange)
       return
     }
+    context.queries.keep(sub, undefined)
+    this.scheduleFlush()
     void this.track(
       account.windows.ensure(query.chatId, range as EnsureRange).catch((error: unknown) => {
         this.log.warn("window.ensure.failed", { error })
@@ -925,10 +927,15 @@ export class CoreHost implements CoreEndpoint {
     if (!range) return
     const { from, to } = range
     if ((from !== undefined && !isPositiveId(from)) || (to !== undefined && !isPositiveId(to))) return
-    account.windows.trim(query.chatId, {
+    const bounds = {
       ...(from !== undefined ? { from: from as MessageID } : {}),
       ...(to !== undefined ? { to: to as MessageID } : {}),
-    })
+    }
+    // Another window's reader may be among the rows this one lets go of.
+    if (account.windows.shared(query.chatId)) {
+      context.queries.keep(sub, bounds)
+      this.scheduleFlush()
+    } else account.windows.trim(query.chatId, bounds)
   }
 
   // -------------------------------------------------------------------------

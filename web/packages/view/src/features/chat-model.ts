@@ -40,6 +40,7 @@ import {
   effect,
   plainEqual,
   scoped,
+  signal,
   StoreDisposedError,
   untracked,
   type Clock,
@@ -240,8 +241,14 @@ export class ChatModel {
   readonly #uncertain = new Map<string, string>()
   /** The last `request` was for the newest messages. */
   #headingToLatest = false
-  /** The last range sent with `trimWindow`; a repeat is not sent again until the window moves. */
-  #lastTrim: WindowKeep | undefined
+  /**
+   * The rows a trim left, from the moment it is sent. The core drops the
+   * others, so until its next word on the window they are gone here too: a
+   * jump to the newest messages then loads them, where it would go to rows
+   * about to vanish.
+   */
+  readonly #trimmed = signal<{ list: readonly RowKey[]; value: unknown; rows: readonly RowKey[]; older: boolean; newer: boolean } | undefined>(undefined)
+  readonly #left: ReadSignal<{ rows: readonly RowKey[]; older: boolean; newer: boolean } | undefined>
   #users = 0
   #disposed = false
 
@@ -260,19 +267,24 @@ export class ChatModel {
     this.#chatSub = subscribe({ kind: "chat", chatId })
     this.#draftSub = subscribe({ kind: "draft", chatId })
 
-    this.rowKeys = this.#window.list
-    const windowResource = this.#window.resource
+    const { list, resource: windowResource } = this.#window
+    this.#left = computed(() => {
+      const trimmed = this.#trimmed.get()
+      return trimmed && trimmed.list === list.get() && trimmed.value === windowResource.get() ? trimmed : undefined
+    })
+    this.rowKeys = computed(() => this.#left.get()?.rows ?? list.get())
     this.window = computed(
       () => {
         const value = windowResource.get()
+        const left = this.#left.get()
         if (!value || value.kind !== "window") {
           return { ready: false, hasOlder: false, hasNewer: false, atLatest: true, loading: "initial" }
         }
         return {
           ready: true,
-          hasOlder: value.hasOlder,
-          hasNewer: value.hasNewer,
-          atLatest: value.atLatest,
+          hasOlder: value.hasOlder || left?.older === true,
+          hasNewer: value.hasNewer || left?.newer === true,
+          atLatest: value.atLatest && !left?.newer,
           loading: value.loading,
           ...(value.failed ? { failed: true as const } : {}),
           ...(value.noAccess ? { noAccess: true as const } : {}),
@@ -417,17 +429,15 @@ export class ChatModel {
   /** The timeline controller's `request`, mapped onto `ensure`. */
   request(range: "older" | "newer" | "latest" | { around: MessageID }): void {
     this.#headingToLatest = range === "latest"
-    // The window grows or moves: a later trim to the same range releases rows again.
-    this.#lastTrim = undefined
     this.#window.ensure(range)
   }
 
   /**
    * Tell the core the window only needs the messages from `keep.from` to
    * `keep.to` (inclusive): the timeline trimmed its rendered range. The core
-   * releases the rows outside it (it may keep more). Not sent when it would
-   * release nothing, or when it repeats the last range sent before the window
-   * moved. Returns whether a command was posted.
+   * releases the rows outside it, and they leave this model at once. Not sent
+   * when it would release nothing, or everything. Returns whether a command
+   * was posted.
    *
    * The core may be ahead of this window: a message just sent, or a page just
    * loaded. So an end that keeps the last row known here is left open, and
@@ -436,22 +446,34 @@ export class ChatModel {
    */
   trimWindow(keep: WindowKeep): boolean {
     const post = this.#options.post
-    if (this.#disposed || !post || compareMessageIds(keep.from, keep.to) > 0) return false
-    const last = this.#lastTrim
-    if (last && last.from === keep.from && last.to === keep.to) return false
-    const bounds = this.#windowBounds()
-    if (!bounds || (compareMessageIds(keep.from, bounds.from) <= 0 && compareMessageIds(keep.to, bounds.to) >= 0)) {
-      return false
-    }
+    if (this.#disposed || !post) return false
+    let kept = false
+    let older = false
+    let newer = false
+    const rows = this.rowKeys.peek().filter((key) => {
+      const id = this.#serverId(key)
+      if (id === undefined) return true
+      const before = compareMessageIds(id, keep.from) < 0
+      const after = compareMessageIds(id, keep.to) > 0
+      older ||= before
+      newer ||= after
+      kept ||= !before && !after
+      return !before && !after
+    })
+    if (!kept || !(older || newer)) return false
     if (this.#headingToLatest && !this.window.peek().atLatest) return false
-    this.#lastTrim = { from: keep.from, to: keep.to }
     post({
       kind: "trimWindow",
       sub: this.#window.sub,
-      keep: {
-        ...(compareMessageIds(keep.from, bounds.from) > 0 ? { from: keep.from } : {}),
-        ...(compareMessageIds(keep.to, bounds.to) < 0 ? { to: keep.to } : {}),
-      },
+      keep: { ...(older ? { from: keep.from } : {}), ...(newer ? { to: keep.to } : {}) },
+    })
+    const left = this.#left.peek()
+    this.#trimmed.set({
+      list: this.#window.list.peek(),
+      value: this.#window.resource.peek(),
+      rows,
+      older: older || left?.older === true,
+      newer: newer || left?.newer === true,
     })
     return true
   }
@@ -465,7 +487,7 @@ export class ChatModel {
     let from: MessageID | undefined
     let to: MessageID | undefined
     for (const key of keys) {
-      const id = (this.#client.store.peekRow(key) as MessageRow | undefined)?.messageId
+      const id = this.#serverId(key)
       if (id === undefined) continue
       if (from === undefined || compareMessageIds(id, from) < 0) from = id
       if (to === undefined || compareMessageIds(id, to) > 0) to = id
@@ -473,17 +495,8 @@ export class ChatModel {
     return from !== undefined && to !== undefined ? this.trimWindow({ from, to }) : false
   }
 
-  /** The oldest and newest server message IDs in the window. */
-  #windowBounds(): WindowKeep | undefined {
-    let from: MessageID | undefined
-    let to: MessageID | undefined
-    for (const key of this.#window.list.peek()) {
-      const id = (this.#client.store.peekRow(key) as MessageRow | undefined)?.messageId
-      if (id === undefined) continue
-      if (from === undefined || compareMessageIds(id, from) < 0) from = id
-      if (to === undefined || compareMessageIds(id, to) > 0) to = id
-    }
-    return from !== undefined && to !== undefined ? { from, to } : undefined
+  #serverId(key: RowKey): MessageID | undefined {
+    return (this.#client.store.peekRow(key) as MessageRow | undefined)?.messageId
   }
 
   // MARK: - Send

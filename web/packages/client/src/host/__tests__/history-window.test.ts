@@ -168,6 +168,73 @@ describe("invariant 5: chat windows follow certified history", () => {
     expect(transport.sent.filter(historyRequest((input) => input.beforeId != null))).toHaveLength(1)
   })
 
+  it("cuts only the list that trims, when another window shows the same chat", async () => {
+    const { host, transport, ui } = await start()
+    const other = new TestContext(host.openContext())
+    other.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+    await ui.until(() => ui.list(2).length === 15 && other.list(2).length === 15, "latest certified run in both")
+
+    ui.post({ kind: "trimWindow", sub: 2, keep: { to: messageId(90) } } as Command)
+    await ui.until(() => ui.list(2).length !== 15, "trimmed")
+    await transport.emitMessage(
+      ServerProtocolMessage.create({
+        id: 9_001n,
+        body: {
+          oneofKind: "message",
+          message: { payload: { oneofKind: "update", update: { updates: [newMessageUpdate({ ...wire(101), date: 1_101n } as never)] } } },
+        },
+      }),
+    )
+    await other.until(() => other.list(2).length === 16, "a new message")
+    expect(texts(other, 2)).toEqual(ids(86, 101).map((id) => `m${id}`))
+    expect(other.window(2)).toMatchObject({ hasNewer: false, atLatest: true })
+    expect(texts(ui, 2)).toEqual(ids(86, 90).map((id) => `m${id}`))
+    expect(ui.window(2)).toMatchObject({ hasNewer: true, atLatest: false })
+
+    // Its older end goes too. A range with nothing of the last one replaces it.
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(88) } } as Command)
+    await ui.until(() => ui.list(2).length === 3, "trimmed again")
+    expect(texts(ui, 2)).toEqual(["m88", "m89", "m90"])
+    expect(ui.window(2)).toMatchObject({ hasOlder: true, hasNewer: true })
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(100) } } as Command)
+    await ui.until(() => ui.list(2).length === 2, "the newest")
+    expect(texts(ui, 2)).toEqual(["m100", "m101"])
+    // And one with nothing of the window's cuts nothing.
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(200) } } as Command)
+    await ui.until(() => ui.list(2).length !== 2, "all of it")
+    expect(texts(ui, 2)).toEqual(texts(other, 2))
+
+    ui.post({ kind: "trimWindow", sub: 2, keep: { to: messageId(95) } } as Command)
+    await ui.until(() => ui.window(2)?.atLatest === false, "trimmed once more")
+    ui.post({ kind: "ensure", sub: 2, range: "latest" })
+    await ui.until(() => ui.window(2)?.atLatest === true, "latest")
+    expect(texts(ui, 2)).toEqual(texts(other, 2))
+  })
+
+  it("keeps its rows when told to keep others it has let go of", async () => {
+    const { host, transport, ui } = await start()
+    await ui.until(() => ui.list(2).length === 15, "latest certified run")
+    ui.post({ kind: "ensure", sub: 2, range: "older" })
+    const older = await transport.rpc("getChatHistory", historyRequest((input) => input.beforeId === 86n))
+    await transport.reply(older, {
+      oneofKind: "getChatHistory",
+      getChatHistory: { messages: ids(66, 85).reverse().map(wire) },
+    } as never)
+    await ui.until(() => ui.list(2).length === 35, "one page")
+
+    // Sent one after the other, the second before the first one's patch: the reader jumped to the newest messages.
+    ui.post({ kind: "trimWindow", sub: 2, keep: { to: messageId(80) } } as Command)
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(95) } } as Command)
+    await ui.until(() => ui.list(2).length !== 35, "trimmed")
+    await host.idle()
+    expect(texts(ui, 2)).toEqual(ids(66, 80).map((id) => `m${id}`))
+    expect(ui.window(2)).toMatchObject({ hasNewer: true, atLatest: false })
+
+    ui.post({ kind: "ensure", sub: 2, range: "latest" })
+    await ui.until(() => texts(ui, 2).at(-1) === "m100", "latest")
+    expect(ui.window(2)).toMatchObject({ atLatest: true })
+  })
+
   it("invariant 5: an older page joins the window's certified run, so rows already shown below it are re-proven (sparse IDs)", async () => {
     // Messages 1..114 and two newer ones with much larger IDs. The replica
     // holds 65..114 and the two newest, with no coverage.

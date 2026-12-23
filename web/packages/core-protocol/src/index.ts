@@ -985,11 +985,12 @@ export type Command =
   /** Ask for a full snapshot of every subscription this context holds. */
   | { kind: "resync" }
   /**
-   * Release rows of this subscription's window outside the inclusive range;
-   * the core may keep more. A core that does not implement it ignores it.
-   * An end left out is open: a context keeping the last row it knows at an
-   * end leaves it out, since the core may already have rows past it (a send
-   * just confirmed) that the context has not heard of.
+   * Release rows of this subscription's window outside the inclusive range:
+   * its list ends there from now on, until an `ensure`. A range with none of
+   * the window's messages releases nothing. An end left out is open: a
+   * context keeping the last row it knows at an end leaves it out, since the
+   * core may already have rows past it (a send just confirmed) that the
+   * context has not heard of.
    */
   | { kind: "trimWindow"; sub: SubId; keep: { from?: MessageID; to?: MessageID } }
 

@@ -43,6 +43,7 @@ import {
   dialogRow,
   draftRow,
   isServerMessageId,
+  keepMessages,
   messageRow,
   spaceRow,
   userRow,
@@ -127,6 +128,8 @@ export type QueryEnv = {
 export type SubscriptionFacts = {
   /** The read boundary at open time, for `chatWindow`. */
   unreadBoundary?: MessageID
+  /** The messages this `chatWindow` still wants, when its rows are also another window's and stay in memory. */
+  keep?: { from?: MessageID; to?: MessageID }
   /** The descriptor failed validation; the subscription stays empty. */
   invalid?: boolean
   /** For `newMessages`: the feed sequence the subscription started at. */
@@ -730,12 +733,14 @@ const chatWindow = (
   const chat = collect.chat(chatId)
   collect.needs(DbObjectKind.HistoryCoverage, chatId)
   const coverage = account.view.get(DbObjectKind.HistoryCoverage, chatId)
-  const messages: Message[] = []
+  let messages: Message[] = []
   for (const key of account.windowKeys(chatId)) {
     // A key whose message has not committed yet is left out until it has.
     const message = account.view.get(DbObjectKind.Message, key)
     if (message) messages.push(message)
   }
+  const kept = facts.keep && keepMessages(messages, facts.keep)
+  if (kept) messages = kept
   messages.sort(compareWindowRows)
   const keys: RowKey[] = []
   for (const message of messages) {
@@ -755,7 +760,7 @@ const chatWindow = (
         }
       : {}),
     ...(chat?.lastMsgId != null ? { lastMsgId: BigInt(chat.lastMsgId) } : {}),
-    ...(state.olderExhausted ? { olderExhausted: true } : {}),
+    ...(state.olderExhausted && !(kept && facts.keep?.from) ? { olderExhausted: true } : {}),
   })
   const oldestId = serverIds.length > 0 ? serverIds.reduce((a, b) => (a < b ? a : b)) : undefined
   const newestId = serverIds.length > 0 ? serverIds.reduce((a, b) => (a > b ? a : b)) : undefined
