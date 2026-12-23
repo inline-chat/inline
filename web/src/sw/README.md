@@ -99,7 +99,7 @@ This lines up with the version-skew rule in `docs/architecture.md`: the newest b
 
 ## Sign-out
 
-The security guide's sign-out list includes the service worker caches. Call `clearServiceWorkerCaches(globalThis.caches)`, or `controller.clearCaches()`, from the `eraseAccountData` hook of `@inline/auth` `signOut`. It deletes every `inline-sw-*` cache from the page, whether or not a worker runs, and touches no other cache. The shell holds no account data, so the worker refills it on the next online navigation.
+The security guide's sign-out list includes the service worker caches. Call `clearServiceWorkerCaches(globalThis.caches)`, or `controller.clearCaches()`, from the `eraseAccountData` hook of `@inline/auth` `signOut`. It deletes every `inline-sw-*` cache from the page, whether or not a worker runs, and touches no other cache. The shell holds no account data, so the worker refills it on the next online navigation. In a tab older than the host's build these caches may be the only place its sign-in screen still is: the app loads that code first (`boot.ts`, for at most 5 s), and Try Again reloads the page when the code stays missing (`App.tsx`).
 
 ## Kill switch
 

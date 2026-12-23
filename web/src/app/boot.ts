@@ -66,6 +66,9 @@ export const AUTH_STORAGE_KEY = "inline-web-session"
 /** The server's sign-in codes are 6 digits; the screen submits as soon as they are typed. */
 const CODE_LENGTH = 6
 
+/** How long the end of an account waits for the sign-in screen's code before it clears the caches the code is in. */
+const SIGN_IN_WAIT_MS = 5_000
+
 /** Keys the notifications channel by server, as link keys its locks. */
 const notifyOrigin = (): string => {
   try {
@@ -298,6 +301,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       eraseAccountEmoji(browserStorage, userId)
       // The replica is erased by the core (session signOut); the workspace by the app model;
       // the layout and the boot snapshot by the runtime, before this runs.
+      // The caches hold no account data, but maybe the last copy of this build's sign-in screen: it is loaded first.
+      await Promise.race([
+        Promise.all(firstPaint.signedOut.map((name) => firstPaintLoads[name]?.())),
+        new Promise((resolve) => setTimeout(resolve, SIGN_IN_WAIT_MS)),
+      ])
       await clearServiceWorkerCaches()
     },
     signOut,

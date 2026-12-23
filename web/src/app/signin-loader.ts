@@ -97,14 +97,14 @@ export class LazySignIn<M extends HoldableSignInModel = SignInModel> {
     this.model = { get: () => this.#model.get(), peek: () => this.#model.peek() }
     this.error = { get: () => this.#error.get(), peek: () => this.#error.peek() }
     this.held = computed(() => this.#retired.get() && !this.#disposed && this.#model.get()?.step.get() === "setup")
-    this.retry()
+    void this.retry()
   }
 
-  /** Load again after a failure. */
-  retry(): void {
+  /** Load again after a failure. Resolves once it did or failed (`error`). */
+  async retry(): Promise<void> {
     if (this.#disposed || this.#model.peek()) return
     this.#error.set(undefined)
-    this.#create().then(
+    await this.#create().then(
       (model) => {
         if (this.#disposed || this.#retired.peek()) {
           model.dispose()
