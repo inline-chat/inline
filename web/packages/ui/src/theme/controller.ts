@@ -70,7 +70,7 @@ export interface AppearanceBinding {
   readonly messageFont: Record<MessageFont, string>
   readonly vars: {
     readonly messageFontSize: string
-    readonly messageLineHeight: string
+    readonly messageLineSpacing: string
     readonly emojiLarge: string
     readonly emojiMedium: string
     readonly emojiSmall: string
@@ -85,14 +85,6 @@ export const ROOT_ATTRIBUTES = {
   boot: "data-appearance-boot",
 } as const
 
-/**
- * The natural line height of the system UI font at line spacing 1. The Mac
- * app multiplies the font's own line height (ascender, descender and leading:
- * about 1.2 for SF at 13pt); CSS cannot read font metrics, so this is the
- * kit's `font.lineHeightTight`.
- */
-export const NATURAL_LINE_HEIGHT = 1.2
-
 /** `ChatTypography` emoji sizes at the system size, scaled with the text size. */
 export const EMOJI_SIZES = { large: 64, medium: 42, small: 18 } as const
 
@@ -101,7 +93,7 @@ const DARK_QUERY = "(prefers-color-scheme: dark)"
 /** The CSS variable values for a text size and line spacing; `undefined` means the token default. */
 export function typographyVariables(textSize: number, lineSpacing: number): {
   messageFontSize?: string
-  messageLineHeight?: string
+  messageLineSpacing?: string
   emojiLarge?: string
   emojiMedium?: string
   emojiSmall?: string
@@ -111,7 +103,7 @@ export function typographyVariables(textSize: number, lineSpacing: number): {
   const scaleEmoji = (base: number) => (sized ? `${round((base * textSize) / DEFAULT_TEXT_SIZE)}px` : undefined)
   return {
     messageFontSize: sized ? `${textSize}px` : undefined,
-    messageLineHeight: lineSpacing !== 1 ? String(round(NATURAL_LINE_HEIGHT * lineSpacing)) : undefined,
+    messageLineSpacing: lineSpacing !== 1 ? String(lineSpacing) : undefined,
     emojiLarge: scaleEmoji(EMOJI_SIZES.large),
     emojiMedium: scaleEmoji(EMOJI_SIZES.medium),
     emojiSmall: scaleEmoji(EMOJI_SIZES.small),

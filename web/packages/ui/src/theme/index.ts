@@ -37,7 +37,6 @@ export {
   EMOJI_SIZES,
   type MatchMedia,
   type MediaQueryListLike,
-  NATURAL_LINE_HEIGHT,
   ROOT_ATTRIBUTES,
   typographyVariables,
 } from "./controller"

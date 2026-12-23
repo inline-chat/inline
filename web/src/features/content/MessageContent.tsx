@@ -17,6 +17,7 @@ import * as stylex from "@stylexjs/stylex"
 import type { MediaContent, MessageRow } from "@inline/core-protocol"
 import type { MediaModel } from "@inline/chat-ui"
 import { createDerivedModel } from "@inline/reactive/solid"
+import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
@@ -86,7 +87,7 @@ export function MessageContent(props: MessageContentProps) {
         return (
           <Show when={blocks()}>
             {(blocks) => (
-              <div data-blocks="" {...stylex.attrs(styles.blocks)}>
+              <div data-blocks="" {...stylex.attrs(styles.blocks, contentText.body)}>
                 <RichBlocks blocks={blocks()} ctx={ctx} />
               </div>
             )}
@@ -108,7 +109,7 @@ export function MessageContent(props: MessageContentProps) {
       {/* Keyed on the row content: every view below may treat `ctx` as fixed. */}
       <Show when={row()} keyed>
         {(ctx) => (
-          <div data-message-content={rowId()} {...stylex.attrs(styles.root, contentText.body)}>
+          <div data-message-content={rowId()} {...stylex.attrs(styles.root)}>
             <For each={props.sections ?? allSections}>{(name) => section(name, ctx)}</For>
           </div>
         )}
@@ -160,6 +161,17 @@ export const contentRenderer =
     messageHasContent(message) ? <MessageContent message={message} env={env} sections={sections} /> : null
 
 const styles = stylex.create({
-  root: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space.sm, minInlineSize: 0, maxInlineSize: "100%" },
+  root: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: space.sm,
+    minInlineSize: 0,
+    maxInlineSize: "100%",
+    // File names, link previews and buttons are not message text: its settings change the blocks only.
+    fontFamily: font.familySystem,
+    fontSize: font.sizeBody,
+    lineHeight: font.lineHeightTight,
+  },
   blocks: { alignSelf: "stretch", minInlineSize: 0 },
 })

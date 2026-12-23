@@ -25,6 +25,7 @@ import type {
 import type { BlockStatus } from "@inline/core-protocol"
 import { createDerivedModel, createModel } from "@inline/reactive/solid"
 import { IconButton, sx } from "@inline/ui/solid"
+import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -484,6 +485,9 @@ function WidgetPlaceholder(props: { block: WidgetBlock; ctx: RowContent }) {
 // ---------------------------------------------------------------------------
 // Styles
 
+/** 12 px at the default text size, wherever it is nested. */
+const SMALL_TEXT = `calc(${chatText.messageFontSize} * 12 / 13)`
+
 const shimmer = stylex.keyframes({
   "0%": { opacity: 1 },
   "50%": { opacity: 0.45 },
@@ -495,11 +499,11 @@ const styles = stylex.create({
     minInlineSize: 0,
     marginBlockStart: { default: space.md, ":first-child": 0 },
   },
-  heading: { fontWeight: font.weightSemibold, lineHeight: font.lineHeightTight },
+  heading: { fontWeight: font.weightSemibold },
   math: {
     display: "block",
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
   },
@@ -536,7 +540,7 @@ const styles = stylex.create({
     paddingInlineStart: space.md,
     paddingInlineEnd: space.xxs,
     paddingBlock: space.xxs,
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     color: color.secondaryLabel,
   },
   codeLanguage: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
@@ -546,7 +550,7 @@ const styles = stylex.create({
     paddingInline: space.md,
     overflowX: "auto",
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     lineHeight: 1.45,
     whiteSpace: "pre",
     textAlign: "left",
@@ -568,7 +572,7 @@ const styles = stylex.create({
     minInlineSize: 0,
     cursor: "pointer",
     listStyleType: "none",
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     borderRadius: radius.small,
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     "::-webkit-details-marker": { display: "none" },
@@ -605,7 +609,7 @@ const styles = stylex.create({
     borderRadius: radius.small,
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
   },
-  table: { borderCollapse: "collapse", fontSize: font.sizeCallout, minInlineSize: "100%" },
+  table: { borderCollapse: "collapse", fontSize: SMALL_TEXT, minInlineSize: "100%" },
   cell: {
     paddingBlock: space.xs,
     paddingInline: space.md,
@@ -630,10 +634,10 @@ const styles = stylex.create({
   diffDelete: { color: color.red },
   diffBody: { paddingInline: 0 },
   diffLine: { display: "block", paddingInline: space.md, minInlineSize: "max-content" },
-  diffFooter: { paddingBlock: space.xs, paddingInline: space.md, fontSize: font.sizeCallout, color: color.secondaryLabel },
+  diffFooter: { paddingBlock: space.xs, paddingInline: space.md, fontSize: SMALL_TEXT, color: color.secondaryLabel },
   fields: { display: "grid", gridTemplateColumns: "minmax(min-content, max-content) 1fr", columnGap: space.lg, rowGap: space.xs, margin: 0 },
   field: { display: "contents" },
-  fieldLabel: { fontSize: font.sizeCallout, minInlineSize: 0 },
+  fieldLabel: { fontSize: SMALL_TEXT, minInlineSize: 0 },
   fieldValue: { margin: 0, minInlineSize: 0, overflowWrap: "anywhere" },
   fieldCode: { overflowWrap: "anywhere" },
   steps: { margin: 0, padding: 0, listStyleType: "none", display: "flex", flexDirection: "column", gap: space.xs },
@@ -687,16 +691,16 @@ const styles = stylex.create({
     overflow: "hidden",
   },
   widgetTitle: { fontWeight: font.weightSemibold },
-  widgetNote: { margin: 0, fontSize: font.sizeCallout, color: color.secondaryLabel },
+  widgetNote: { margin: 0, fontSize: SMALL_TEXT, color: color.secondaryLabel },
 })
 
 const headingSizes = stylex.create({
-  h1: { fontSize: font.sizeTitle2 },
-  h2: { fontSize: font.sizeTitle3 },
-  h3: { fontSize: font.sizeHeadline },
-  h4: { fontSize: font.sizeBody },
-  h5: { fontSize: font.sizeCallout },
-  h6: { fontSize: font.sizeCallout, color: color.secondaryLabel },
+  h1: { fontSize: `calc(${chatText.messageFontSize} * 17 / 13)` },
+  h2: { fontSize: `calc(${chatText.messageFontSize} * 15 / 13)` },
+  h3: { fontSize: chatText.messageFontSize },
+  h4: { fontSize: chatText.messageFontSize },
+  h5: { fontSize: SMALL_TEXT },
+  h6: { fontSize: SMALL_TEXT, color: color.secondaryLabel },
 })
 
 const alignStyles = stylex.create({

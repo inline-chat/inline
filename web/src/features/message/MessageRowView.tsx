@@ -17,6 +17,7 @@ import type { TextDocument } from "@inline/chat-ui"
 import { type MessageTextClassNames, type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
 import { Avatar, sx } from "@inline/ui/solid"
 import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
+import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -623,11 +624,15 @@ const styles = stylex.create({
     minInlineSize: 0,
   },
   bodyPlain: { flexDirection: "column", alignItems: "flex-end" },
+  // What Settings › Message Text changes; the name, the time and the chips keep their sizes.
   text: {
     flexGrow: 1,
     flexShrink: 1,
     flexBasis: "auto",
     minInlineSize: 0,
+    fontFamily: chatText.messageFontFamily,
+    fontSize: chatText.messageFontSize,
+    lineHeight: `calc(${font.lineHeightBody} * ${chatText.messageLineSpacing})`,
   },
   meta: {
     display: "inline-flex",
@@ -793,10 +798,9 @@ const metaTones = stylex.create({
 
 const emojiStyles = stylex.create({
   none: {},
-  // MessageTextTypography.fontSize: 64, 42 and 18 pt.
-  single: { fontSize: "64px", lineHeight: 1.15 },
-  few: { fontSize: "42px", lineHeight: 1.15 },
-  many: { fontSize: "18px", lineHeight: 1.3 },
+  single: { fontSize: chatText.emojiLarge, lineHeight: 1.15 },
+  few: { fontSize: chatText.emojiMedium, lineHeight: 1.15 },
+  many: { fontSize: chatText.emojiSmall, lineHeight: 1.3 },
 })
 
 const dynamic = stylex.create({
@@ -832,7 +836,7 @@ const text = stylex.create({
     borderRadius: radius.control,
     backgroundColor: "light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07))",
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: "calc(12em / 13)",
     lineHeight: 1.45,
     whiteSpace: "pre",
     overflowWrap: "normal",
@@ -851,7 +855,7 @@ const text = stylex.create({
     display: "block",
     marginBlockStart: { default: "0.5em", ":first-child": 0 },
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: "calc(12em / 13)",
     whiteSpace: "pre-wrap",
   },
   link: {

@@ -84,7 +84,7 @@ describe("AppearanceController: applying to the root", () => {
     expect(root.properties.get("--message-font-size")).toBe("15px")
     expect(root.properties.get("--emoji-large")).toBe(`${Math.round((64 * 15 * 1000) / 13) / 1000}px`)
     controller.setLineSpacing(1.5)
-    expect(root.properties.get("--message-line-height")).toBe("1.8")
+    expect(root.properties.get("--message-line-spacing")).toBe("1.5")
     controller.resetTextSize()
     controller.setLineSpacing(1)
     expect(root.properties.size).toBe(0)
@@ -322,7 +322,7 @@ describe("typographyVariables", () => {
 
   it("scales emoji with the text size like ChatTypography", () => {
     expect(typographyVariables(26, 1)).toMatchObject({ messageFontSize: "26px", emojiLarge: "128px", emojiMedium: "84px", emojiSmall: "36px" })
-    expect(typographyVariables(13, 1.15).messageLineHeight).toBe("1.38")
+    expect(typographyVariables(13, 1.15)).toMatchObject({ messageFontSize: undefined, messageLineSpacing: "1.15" })
   })
 })
 

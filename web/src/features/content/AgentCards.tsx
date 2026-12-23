@@ -19,6 +19,7 @@ import {
   type TaskSuggestionBlock,
 } from "@inline/chat-ui"
 import type { DecisionState } from "@inline/core-protocol"
+import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -355,6 +356,9 @@ function PromptChips(props: { block: PromptSuggestionsBlock; ctx: RowContent }) 
   )
 }
 
+/** 12 px at the default text size, wherever it is nested. */
+const SMALL_TEXT = `calc(${chatText.messageFontSize} * 12 / 13)`
+
 const styles = stylex.create({
   card: {
     display: "flex",
@@ -392,13 +396,13 @@ const styles = stylex.create({
     backgroundColor: "transparent",
     color: color.link,
     fontFamily: "inherit",
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     cursor: "pointer",
     borderRadius: radius.small,
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
   },
   footer: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: space.md },
-  note: { margin: 0, fontSize: font.sizeCallout, color: color.secondaryLabel },
+  note: { margin: 0, fontSize: SMALL_TEXT, color: color.secondaryLabel },
   command: {
     margin: 0,
     paddingBlock: space.sm,
@@ -407,7 +411,7 @@ const styles = stylex.create({
     borderRadius: radius.control,
     backgroundColor: `color-mix(in srgb, ${color.label} 6%, transparent)`,
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     whiteSpace: "pre",
     textAlign: "left",
     scrollbarWidth: "thin",
@@ -448,7 +452,7 @@ const styles = stylex.create({
     backgroundColor: { default: color.control, ":hover": color.controlHover },
     color: color.controlText,
     fontFamily: "inherit",
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     textAlign: "start",
     cursor: { default: "pointer", ":disabled": "default" },
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
