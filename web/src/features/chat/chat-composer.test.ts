@@ -32,6 +32,7 @@ const setup = () => {
     messageRow: () => undefined,
     draftSent: (revision: number) => log.push(`sent ${revision}`),
     keepUnfinishedEdit: (edit: unknown) => void (left = edit),
+    keepLeftReply: (messageId: MessageID) => void drafts.leftReplies.set("5" as ChatID, messageId),
     takeUnfinishedEdit: () => {
       const edit = left
       left = undefined

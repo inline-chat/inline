@@ -277,7 +277,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
           chat.model.keepUnfinishedEdit({ messageId: request.edit.messageId, text: request.text, entities: request.entities })
         } else if (request.replyTo && !shown.has(chat.model) && !leftReplies.has(chat.chatId)) {
           // The text becomes the draft again. A composer that shows the chat takes both back itself (`heir`).
-          leftReplies.set(chat.chatId, request.replyTo.messageId)
+          chat.model.keepLeftReply(request.replyTo.messageId)
         }
       }
       if (outcome.status === "accepted" && request.kind === "send") {
@@ -325,7 +325,7 @@ export const createChatComposer = (deps: ChatComposerDeps): ChatComposer => {
       }
       // Not one on its way with files: the send keeps it if it is refused.
       const replyTo = reply.peek()
-      if (replyTo && (edit || !sending.peek())) leftReplies.set(chat.chatId, replyTo.messageId)
+      if (replyTo && (edit || !sending.peek())) chat.model.keepLeftReply(replyTo.messageId)
       for (const dispose of disposers.splice(0).reverse()) dispose()
       model.dispose()
     },

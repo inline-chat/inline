@@ -815,9 +815,14 @@ export class ChatModel {
     this.#drafts.save(this.chatId, text, entities, revision, unseen)
   }
 
-  /** Keep the edit the composer is closing with. It outlives this model, as a draft does. */
+  /** Keep the edit the composer is closing with. It outlives this model, as a draft does, but not the chat. */
   keepUnfinishedEdit(edit: UnfinishedEdit): void {
-    this.#drafts.unfinishedEdits.set(this.chatId, edit)
+    if (!this.window.peek().noAccess) this.#drafts.unfinishedEdits.set(this.chatId, edit)
+  }
+
+  /** Keep the message being replied to, in the same way. */
+  keepLeftReply(messageId: MessageID): void {
+    if (!this.window.peek().noAccess) this.#drafts.leftReplies.set(this.chatId, messageId)
   }
 
   /** The edit the chat was left with, once: the composer has it from here. */

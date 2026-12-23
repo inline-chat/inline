@@ -304,6 +304,16 @@ describe("AccountSession", () => {
       expect(s.shown()).toEqual(["empty", "empty", "chat"])
     })
 
+    it("lets go of a reply and an edit left in it earlier, and of no other chat's", async () => {
+      const s = await open()
+      s.session.drafts.leftReplies.set(cid(3), mid(1)).set(cid(1), mid(2))
+      s.session.drafts.unfinishedEdits.set(cid(3), { messageId: mid(1), text: "one, and", entities: [] })
+      s.session.exitChat(cid(3), "delete")
+      s.endpoint.patch({ rows: [{ op: "remove", kind: "chat", id: s.row.id }] })
+      await s.flush()
+      expect([...s.session.drafts.leftReplies.keys(), ...s.session.drafts.unfinishedEdits.keys()]).toEqual([cid(1)])
+    })
+
     it("closes them with the answer when nothing was heard before", async () => {
       const s = await open()
       const handle = s.session.exitChat(cid(3), "leave")

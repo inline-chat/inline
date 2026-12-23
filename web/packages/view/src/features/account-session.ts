@@ -475,6 +475,7 @@ export class AccountSession {
 
   #closeChat(chatId: ChatID): void {
     if (this.#disposed) return
+    this.drafts.forget(chatId)
     for (const pane of this.workspace.panes.peek()) {
       const entry = pane.entries[pane.index]
       if (entry && destinationChatId(entry.destination) === chatId) this.workspace.replace({ kind: "empty" }, pane.id)

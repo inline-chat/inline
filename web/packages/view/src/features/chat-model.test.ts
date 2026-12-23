@@ -252,6 +252,23 @@ describe("ChatModel", () => {
     expect(s.drafts.unsaved).toBe(false)
   })
 
+  it("keeps nothing unfinished of a chat that is gone: a hidden tab would wait for it for ever", async () => {
+    const s = setup()
+    const window = { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none" } as const
+    const sub = s.model.windowSubscription.sub
+    s.endpoint.patch({ resources: [{ sub, value: window }] })
+    await s.flush()
+    s.model.keepLeftReply(mid(2))
+    expect(s.drafts.unsaved).toBe(true)
+    s.drafts.forget(cid(5))
+    expect(s.drafts.unsaved).toBe(false)
+    s.endpoint.patch({ resources: [{ sub, value: { ...window, noAccess: true } }] })
+    await s.flush()
+    s.model.keepLeftReply(mid(2))
+    s.model.keepUnfinishedEdit({ messageId: mid(2), text: "two, and", entities: [] })
+    expect(s.drafts.unsaved).toBe(false)
+  })
+
   it("keeps a draft the core could not store as the chat's draft, until a save or a send of it commits", async () => {
     const s = setup()
     const refuse = async () => {

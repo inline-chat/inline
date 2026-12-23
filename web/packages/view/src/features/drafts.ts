@@ -85,6 +85,12 @@ export class DraftSaves {
     return silent
   }
 
+  /** The chat is gone: the edit and the reply it was left with go too. */
+  forget(chatId: ChatID): void {
+    this.unfinishedEdits.delete(chatId)
+    this.leftReplies.delete(chatId)
+  }
+
   /** Whether some chat's draft, or an edit or reply it was left with, exists only in this window. */
   get unsaved(): boolean {
     if (this.unfinishedEdits.size > 0 || this.leftReplies.size > 0) return true
