@@ -621,7 +621,8 @@ struct StorageItemsView: View {
           StorageItemRow(item: item, chatTitle: showsChat ? item.chatId.flatMap { storage.chat($0)?.title } : nil)
             .contentShape(Rectangle())
             .onTapGesture {
-              guard !isEditing else { return }
+              // Stickers and GIFs are folders, with nothing to preview.
+              guard !isEditing, item.folder != nil else { return }
               previewURL = item.url
             }
             .swipeActions {
