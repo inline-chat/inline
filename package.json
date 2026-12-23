@@ -77,6 +77,7 @@
     "effect@4.0.0-beta.98>toml": "5.0.1",
     "expo-server-sdk>undici": "7.30.1",
     "express-rate-limit>ip-address": "10.3.1",
+    "htmlparser2@8.0.2>domutils": "4.1.2",
     "node-forge": "github:digitalbazaar/forge#ceba34402e329f0365134f23fe19898756527d65"
   },
   "devDependencies": {
