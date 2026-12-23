@@ -137,7 +137,7 @@ export function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowCont
                   <span {...stylex.attrs(styles.avatar)}>
                     <Avatar
                       name={person()?.name ?? "User"}
-                      seed={person()?.seed ?? userId}
+                      seed={person()?.seed}
                       src={person()?.photoUrl}
                       transparent={person()?.photoTransparent}
                       size="small"
