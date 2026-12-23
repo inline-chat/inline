@@ -77,6 +77,7 @@ for configuration in "${configurations[@]}"; do
     -configuration "$configuration" \
     -destination "$destination" \
     -derivedDataPath "$derived_data" \
+    -disableAutomaticPackageResolution \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     ${settings[@]+"${settings[@]}"} \

@@ -6,6 +6,7 @@ import { reportOpenClawPluginError } from "../telemetry.js"
 import { mkdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { createHash } from "node:crypto"
+import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime"
 import { InlineInboundInbox, InlineInboxCapacityError } from "./inbound-inbox.js"
 import { beginInlineActiveThreadRoute, type ActiveInlineThreadRoute } from "./active-thread-route.js"
 import {
@@ -81,6 +82,7 @@ import {
 } from "./config-schema.js"
 import { isInlineExecApprovalHandlerConfigured } from "./exec-approvals.js"
 import { buildInlineSystemPrompt, isInlineHostNoReplyFallback, sanitizeInlineOutgoingText } from "./message-formatting.js"
+import { answerInlineQuestion, decodeInlineQuestionAction, registerInlineQuestionDelivery } from "./question-actions.js"
 import { beginInlineQuietHandBack } from "./quiet-hand-backs.js"
 import {
   resolveInlineGroupAllowFrom,
@@ -92,7 +94,7 @@ import {
   resolveInlineGroupSystemPrompt,
 } from "./policy.js"
 import { getInlineRuntime } from "../runtime.js"
-import { uploadInlineMediaFromUrl } from "./media.js"
+import { inlineMediaFallbackText, uploadInlineMediaFromUrl } from "./media.js"
 import {
   summarizeInlineMessageContent,
 } from "./message-content.js"
@@ -227,6 +229,7 @@ import {
   rememberInlineBotDelivery,
   loadInlineJoinWindowMessages,
   findChatMessageById,
+  hasBotMessageId,
   isReactionTargetBotMessage,
   normalizeHistoryText,
   buildInlineReplyThreadLabel,
@@ -472,6 +475,8 @@ type InlineParsedInboundEvent = {
   receiptIds?: string[] | undefined
   beforeDispatch?: () => Promise<void>
   onDeferred?: () => void
+  /** Typed by the person a still-running turn is waiting on. */
+  answersQuestion?: boolean
   messageIds?: string[]
   rawBodyOverride?: string | null
   callbackActionEvent?: {
@@ -483,7 +488,7 @@ type InlineParsedInboundEvent = {
   } | null
 }
 
-type InlineStoredInbound = Omit<InlineParsedInboundEvent, "receiptIds" | "beforeDispatch" | "onDeferred">
+type InlineStoredInbound = Omit<InlineParsedInboundEvent, "receiptIds" | "beforeDispatch" | "onDeferred" | "answersQuestion">
 
 function inboundRecoverySummary(input: InlineStoredInbound): InlineStoredInbound {
   return {
@@ -575,6 +580,35 @@ function isInlineCommitOutcomeUnknown(error: unknown): boolean {
 
 function isInlineSendOutcomeUnknown(error: unknown): boolean {
   return isInlineCommitOutcomeUnknown(error) || inlineErrorChainHasCode(error, "timeout")
+}
+
+// RpcError codes for a chat that is gone or that this bot can no longer read:
+// PEER_ID_INVALID, SPACE_ID_INVALID and CHAT_ID_INVALID. Retrying cannot help.
+const INLINE_CHAT_UNAVAILABLE_RPC_CODES = new Set([5, 9, 10])
+
+function isInlineChatUnavailableError(error: unknown): boolean {
+  const visited = new Set<unknown>()
+  let current: unknown = error
+  while (current && typeof current === "object" && !visited.has(current)) {
+    visited.add(current)
+    const { code, rpcCode } = current as { code?: unknown; rpcCode?: unknown }
+    if (code === "rpc-error" && INLINE_CHAT_UNAVAILABLE_RPC_CODES.has(Number(rpcCode))) return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
+/** How long saved input keeps retrying before the chat behind it moves on. */
+const INLINE_SAVED_INPUT_RETRY_MS = 10 * 60_000
+const INLINE_SAVED_INPUT_GAVE_UP_TEXT = "I couldn't start this request. Please try again."
+
+/** The most a reply waits for the progress message above it to catch up. */
+const INLINE_PROGRESS_FLUSH_DEADLINE_MS = 3_000
+
+function waitAtMost(work: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout>
+  const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, ms) })
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer))
 }
 
 const INLINE_EDIT_STREAM_MIN_INTERVAL_MS = 250
@@ -1108,6 +1142,8 @@ export async function monitorInlineProvider(params: {
   try {
     inboundInbox = await InlineInboundInbox.open<InlineStoredInbound>(stateDir, {
       baseUrl: account.baseUrl, accountId: account.accountId, botUserId: meId,
+    }, (movedTo) => {
+      runtime.error?.(`inline: saved input was damaged and could not be read; moved it to ${movedTo} and started fresh`)
     })
   } catch (error) {
     // Sends must not keep reaching for a client that is about to close.
@@ -1153,6 +1189,8 @@ export async function monitorInlineProvider(params: {
   // Each turn's open Detailed progress, by the chat it renders in: a person's
   // new message there ends the message so later work starts below theirs.
   const openProgressByChat = new Map<string, Set<() => void>>()
+  // People an unfinished turn is waiting on for an answer, one entry per question.
+  const awaitedAnswers = new Set<{ chatId: bigint; senderId: string }>()
   const connectedAt = Date.now()
   pushDiagnostics({
     ...createConnectedChannelStatusPatch(connectedAt),
@@ -1828,7 +1866,15 @@ export async function monitorInlineProvider(params: {
         channel: CHANNEL_ID,
         accountId: account.accountId,
       })
-      .catch(() => [])
+      .catch((error) => {
+        // Without the store a paired person looks like a stranger. Saved input
+        // retries, so fail here unless the answer doesn't depend on it.
+        const decidesAccess = !isGroup && (dmPolicy === "pairing" || dmPolicy === "allowlist") &&
+          !allowlistMatch({ allowFrom: configAllowFrom.filter(Boolean), senderId })
+        if (decidesAccess) throw error
+        runtime.error?.(`inline pairing store read failed: ${String(error)}`)
+        return []
+      })
     const storeAllowList = normalizeAllowlist(storeAllowFrom)
 
     const effectiveAllowFrom = [...configAllowFrom, ...storeAllowList].filter(Boolean)
@@ -1854,7 +1900,9 @@ export async function monitorInlineProvider(params: {
       await answerInlineMessageAction(client, callbackActionEvent.interactionId, callbackResponseUi)
       callbackActionAnswered = true
     }
-    if (callbackActionEvent) {
+    // A question's answer is reported on the press itself, once access is checked below.
+    const questionAction = callbackActionEvent ? decodeInlineQuestionAction(callbackActionEvent) : null
+    if (callbackActionEvent && !questionAction) {
       await input.beforeDispatch?.()
       await answerCallbackIfNeeded().catch((error) => {
         runtime.error?.(`inline callback answer failed: ${String(error)}`)
@@ -2088,6 +2136,17 @@ export async function monitorInlineProvider(params: {
         target: senderId,
       })
       await answerCallbackIfNeeded().catch((error) => {
+        runtime.error?.(`inline callback answer failed: ${String(error)}`)
+      })
+      return
+    }
+
+    if (callbackActionEvent && questionAction) {
+      await input.beforeDispatch?.()
+      const text = await answerInlineQuestion({ action: questionAction, cfg, accountId: account.accountId, senderId })
+      await answerInlineMessageAction(client, callbackActionEvent.interactionId, {
+        kind: { oneofKind: "toast", toast: { text } },
+      }).catch((error) => {
         runtime.error?.(`inline callback answer failed: ${String(error)}`)
       })
       return
@@ -3242,21 +3301,21 @@ export async function monitorInlineProvider(params: {
       })
     }
     /**
-     * Applies `boundary`, waits until the progress message shows it, and
+     * Applies `boundary`, waits briefly for the progress message to show it, and
      * holds later progress until the returned release: the visible send in
      * between lands below "Worked for" and above any later work.
      */
     const holdProgressAt = async (boundary: ActivityEvent, at = Date.now()): Promise<() => void> => {
       if (!progressStream) {
         // Friendly updates still queued land above this reply.
-        await drainActivityOperations()
+        await waitAtMost(drainActivityOperations(), INLINE_PROGRESS_FLUSH_DEADLINE_MS)
         return () => {}
       }
       let release!: () => void
       const held = new Promise<void>((resolve) => { release = resolve })
       const ready = enqueueActivityOperation(async () => {
         progressStream?.apply(boundary, at)
-        await progressStream?.flush()
+        if (progressStream) await waitAtMost(progressStream.flush(), INLINE_PROGRESS_FLUSH_DEADLINE_MS)
       })
       void enqueueActivityOperation(() => held)
       await ready
@@ -3484,7 +3543,7 @@ export async function monitorInlineProvider(params: {
       try {
         const sent = await sendMessage({
           chatId: deliveryChatId,
-          text: `Attachment: ${params.mediaUrl}`,
+          text: inlineMediaFallbackText(params.mediaUrl),
           ...(params.isFirstMediaForAnswer && params.replyToMsgId != null
             ? { replyToMsgId: params.replyToMsgId }
             : {}),
@@ -3596,6 +3655,9 @@ export async function monitorInlineProvider(params: {
     ): void => {
       for (const mediaUrl of resolveInlinePayloadMediaUrls(payload)) {
         if (partialMediaDeliveries.has(mediaUrl)) continue
+        // The host renames local files before the final reply, so an early copy
+        // could not be matched to it and the file would show up twice.
+        if (!/^https?:\/\//i.test(mediaUrl)) continue
         const isFirstMediaForAnswer = !partialMediaReplyClaimed
         partialMediaReplyClaimed = true
         const attachActions = isFirstMediaForAnswer && !hasVisibleText && actions !== undefined
@@ -3713,6 +3775,13 @@ export async function monitorInlineProvider(params: {
       )
     }
     let delivered = false
+    const awaitedByThisTurn = new Set<{ chatId: bigint; senderId: string }>()
+    const awaitAnswer = (questionChatId: bigint): (() => void) => {
+      const awaited = { chatId: questionChatId, senderId }
+      awaitedAnswers.add(awaited)
+      awaitedByThisTurn.add(awaited)
+      return () => { awaitedAnswers.delete(awaited) }
+    }
     const activeThreadRoute: ActiveInlineThreadRoute = {
       accountId: account.accountId,
       sessionKey: deliverySessionKey,
@@ -3724,6 +3793,7 @@ export async function monitorInlineProvider(params: {
         id: isGroup ? String(effectiveChatId) : senderId,
       },
       threadId: deliveryReplyThreadContext?.childChatId,
+      onQuestionAsked: awaitAnswer,
       ...(detailedProgress ? { runVisibleReply: async <T>(send: () => Promise<T>) => {
         // A visible reply mid-turn ends the progress message; later work starts below it.
         const release = await holdProgressAt({ type: "split" })
@@ -4061,10 +4131,16 @@ export async function monitorInlineProvider(params: {
                 const suppliedOutboundActions = resolveInlineReplyActions(
                   visiblePayload as Record<string, unknown>,
                 )
-                if (suppliedOutboundActions !== undefined) {
+                // A question is its own message with its own buttons: the answer
+                // that follows must neither replace it nor inherit them.
+                const questionId = questionGatewayRuntime.readAskUserQuestionId(
+                  visiblePayload.channelData ? { channelData: visiblePayload.channelData } : {},
+                )
+                if (suppliedOutboundActions !== undefined && !questionId) {
                   editStreamState.latestActions = suppliedOutboundActions
                 }
-                const outboundActions = suppliedOutboundActions ?? editStreamState.latestActions
+                const outboundActions = suppliedOutboundActions ??
+                  (questionId ? undefined : editStreamState.latestActions)
                 const infoKind = typeof info?.kind === "string" ? info.kind : undefined
 
                 let replyToMsgId: bigint | undefined
@@ -4091,9 +4167,9 @@ export async function monitorInlineProvider(params: {
                   text: string,
                   includeReplyTo: boolean,
                   includeActions: boolean,
-                ): Promise<void> => {
+                ): Promise<bigint | null | undefined> => {
                   const outbound = sanitizeInlineDeliveryText(text)
-                  if (!outbound.trim()) return
+                  if (!outbound.trim()) return undefined
                   try {
                     const sent = await sendMessage({
                       chatId: deliveryChatId,
@@ -4108,12 +4184,14 @@ export async function monitorInlineProvider(params: {
                     } catch (error) {
                       runtime.error?.(`inline text delivery bookkeeping failed: ${String(error)}`)
                     }
+                    return sent.messageId
                   } catch (error) {
                     if (!isInlineSendOutcomeUnknown(error)) throw error
                     markPayloadVisible()
                     runtime.error?.(
                       `inline text delivery outcome is unknown; suppressing duplicate (${String(error)})`,
                     )
+                    return undefined
                   }
                 }
 
@@ -4171,6 +4249,28 @@ export async function monitorInlineProvider(params: {
 
                 if (streamViaEditMessage) {
                   await settleEditStream(true)
+                }
+
+                if (questionId && mediaList.length === 0) {
+                  // The answer to a pressed button still replaces that button's message.
+                  if (!shouldEditCallbackTargetInPlace) await resetEditStreamForAssistantMessage()
+                  const onSettled = awaitAnswer(deliveryChatId)
+                  const messageId = await sendTextFallback(outboundText, true, true)
+                  if (messageId != null) {
+                    registerInlineQuestionDelivery({
+                      questionId,
+                      accountId: account.accountId,
+                      chatId: deliveryChatId,
+                      messageId,
+                      text: sanitizeInlineDeliveryText(outboundText),
+                      parseMarkdown,
+                      hasButtons: Boolean(outboundActions?.rows.length),
+                      onSettled,
+                      withClient: (edit) => edit(client),
+                    })
+                  }
+                  publishStatus({ lastOutboundAt: Date.now() })
+                  return finishPayload()
                 }
 
                 if (mediaList.length === 0) {
@@ -4251,8 +4351,8 @@ export async function monitorInlineProvider(params: {
                       }
                       const mediaText = result.usedUrlFallback
                         ? caption
-                          ? `${caption}\n\nAttachment: ${mediaUrl}`
-                          : `Attachment: ${mediaUrl}`
+                          ? `${caption}\n\n${inlineMediaFallbackText(mediaUrl)}`
+                          : inlineMediaFallbackText(mediaUrl)
                         : caption
                       const shouldUpdateEarlyMedia =
                         isFirst &&
@@ -4283,7 +4383,7 @@ export async function monitorInlineProvider(params: {
                           )
                           if (!isInlineCommitOutcomeUnknown(error)) {
                             await sendTextFallback(
-                              caption || `Attachment: ${mediaUrl}`,
+                              caption || inlineMediaFallbackText(mediaUrl),
                               false,
                               shouldAttachActionsToMedia,
                             )
@@ -4291,7 +4391,7 @@ export async function monitorInlineProvider(params: {
                         }
                       } else if (shouldUpdateEarlyMedia) {
                         await sendTextFallback(
-                          caption || `Attachment: ${mediaUrl}`,
+                          caption || inlineMediaFallbackText(mediaUrl),
                           false,
                           shouldAttachActionsToMedia,
                         )
@@ -4306,12 +4406,13 @@ export async function monitorInlineProvider(params: {
                       cfg,
                       accountId: account.accountId,
                       mediaUrl,
+                      ...(visiblePayload.audioAsVoice ? { asVoice: true } : {}),
                     })
                   } catch (error) {
                     runtime.error?.(`inline media upload failed; falling back to url text (${String(error)})`)
                     const fallbackText = caption
-                      ? `${caption}\n\nAttachment: ${mediaUrl}`
-                      : `Attachment: ${mediaUrl}`
+                      ? `${caption}\n\n${inlineMediaFallbackText(mediaUrl)}`
+                      : inlineMediaFallbackText(mediaUrl)
                     await sendTextFallback(fallbackText, isFirst, isFirst)
                     continue
                   }
@@ -4343,8 +4444,8 @@ export async function monitorInlineProvider(params: {
                     }
                     runtime.error?.(`inline media send failed; falling back to url text (${String(error)})`)
                     const fallbackText = caption
-                      ? `${caption}\n\nAttachment: ${mediaUrl}`
-                      : `Attachment: ${mediaUrl}`
+                      ? `${caption}\n\n${inlineMediaFallbackText(mediaUrl)}`
+                      : inlineMediaFallbackText(mediaUrl)
                     await sendTextFallback(fallbackText, isFirst, isFirst)
                   }
                 }
@@ -4424,7 +4525,10 @@ export async function monitorInlineProvider(params: {
       )
       const hostHandledTurn = hasFinalInboundReplyDispatch(dispatchResult) || hostDeliveredReply
       const deferredToActiveRun = dispatchResult.deferredToActiveRun != null
-      if (deferredToActiveRun) input.onDeferred?.()
+      // The host reports a typed answer as a steer only after the question took
+      // it, so it is finished. Other hand-offs live only in the host's memory.
+      const answerTaken = input.answersQuestion === true && dispatchResult.deferredToActiveRun === "steer"
+      if (deferredToActiveRun && !answerTaken) input.onDeferred?.()
       const deliberateSilence =
         skippedSilently || dispatchResult.deliberateSilentTerminalReply === true
       const skipFallbackSuppressed =
@@ -4465,6 +4569,7 @@ export async function monitorInlineProvider(params: {
       }
       activityTurnCompleted = true
     } finally {
+      for (const awaited of awaitedByThisTurn) awaitedAnswers.delete(awaited)
       unsubscribeActivity?.()
       endActiveThreadRoute()
       unregisterProgressSplit?.()
@@ -4542,6 +4647,74 @@ export async function monitorInlineProvider(params: {
     }
   }
 
+  const gaveUpNoticeChats = new Set<string>()
+  const giveUpOnInbound = async (ids: readonly string[], input: InlineParsedInboundEvent, error: unknown): Promise<void> => {
+    await inboundInbox.complete(ids)
+    const message = `Inline input ${String(input.msg.id)} in chat ${String(input.chatId)} was dropped: ${String(error)}`
+    publishStatus({ lastError: message })
+    runtime.error?.(message)
+    const chat = String(input.chatId)
+    // A reply thread follows the rules of the chat it hangs under.
+    const thread = await lookupInlineReplyThreadRouteByThreadId({
+      accountId: account.accountId,
+      threadId: input.chatId,
+    }).catch(() => null)
+    const ruleChatId = thread?.parentChatId ?? chat
+    const repliesToBot = (account.config.replyToBotWithoutMention ?? true) &&
+      input.msg.replyToMsgId != null &&
+      hasBotMessageId(botMessageIdsByChat, input.chatId, input.msg.replyToMsgId)
+    // The bot stays silent in groups, and to people, its policies leave out.
+    const groupPolicyAllows = async (): Promise<boolean> => {
+      const groupPolicy = account.config.groupPolicy ?? cfg.channels?.defaults?.groupPolicy ?? INLINE_DEFAULT_GROUP_POLICY
+      if (groupPolicy !== "allowlist") return groupPolicy !== "disabled"
+      const senderId = String(input.msg.fromId)
+      const senders = await resolveInlineGroupSenderAllowlist({ cfg, account, groupId: ruleChatId, senderId })
+      return resolveInlineGroupAccessPolicy({
+        cfg,
+        accountId: account.accountId,
+        groupId: ruleChatId,
+        hasGroupAllowFrom: senders.raw.length > 0,
+        groupPolicy,
+      }).allowed && (senders.raw.length === 0 || allowlistMatch({ allowFrom: senders.expanded, senderId }))
+    }
+    // Someone still waiting to be paired may hear; one the policy leaves out may not.
+    const dmPolicyAllows = async (): Promise<boolean> => {
+      const dmPolicy = account.config.dmPolicy ?? "pairing"
+      if (dmPolicy !== "allowlist") return dmPolicy !== "disabled"
+      const senderId = String(input.msg.fromId)
+      const [listed, paired] = await Promise.all([
+        resolveInlineAllowlist({ cfg, accountId: account.accountId, entries: account.config.allowFrom, senderId }),
+        core.channel.pairing.readAllowFromStore({ channel: CHANNEL_ID, accountId: account.accountId }).catch(() => []),
+      ])
+      return allowlistMatch({ allowFrom: [...listed, ...normalizeAllowlist(paired)], senderId })
+    }
+    const isDirect = input.msg.peerId?.type.oneofKind === "user" || chatCache.get(BigInt(ruleChatId))?.kind === "direct"
+    // Group chatter that never addressed the bot must not make it speak up,
+    // and a backlog in one broken chat needs only one notice.
+    const addressed = isDirect || Boolean(input.callbackActionEvent) || input.msg.mentioned === true || repliesToBot ||
+      !resolveInlineGroupRequireMention({
+        cfg,
+        groupId: ruleChatId,
+        accountId: account.accountId,
+        requireMentionDefault: account.config.requireMention ?? INLINE_DEFAULT_REQUIRE_MENTION,
+      })
+    if (!addressed || !(await (isDirect ? dmPolicyAllows() : groupPolicyAllows())) || gaveUpNoticeChats.has(chat)) return
+    gaveUpNoticeChats.add(chat)
+    scheduleInboundTask("dropped input notice", async () => {
+      try {
+        await client.sendMessage({
+          chatId: input.chatId,
+          replyToMsgId: input.msg.id,
+          text: INLINE_SAVED_INPUT_GAVE_UP_TEXT,
+          parseMarkdown: false,
+        })
+      } catch (error) {
+        gaveUpNoticeChats.delete(chat)
+        throw error
+      }
+    })
+  }
+
   const runDurableInbound = async (initialInput: InlineParsedInboundEvent): Promise<void> => {
     const allIds = initialInput.receiptIds ?? []
     if (allIds.length === 0) return handleInboundNow(initialInput)
@@ -4561,6 +4734,7 @@ export async function monitorInlineProvider(params: {
     let input = initialInput
     let ids = allIds
     let attempt = 0
+    let failingSince = 0
     try {
       while (!abortSignal.aborted) {
         const pendingIds = allIds.filter((id) => inboundInbox.state(id) === "pending")
@@ -4588,6 +4762,7 @@ export async function monitorInlineProvider(params: {
           // An old host's steer/followup queue is only memory, not durable
           // completion. Keep custody without automatically repeating the turn.
           if (!abortSignal.aborted && !deferred) await inboundInbox.complete(ids)
+          gaveUpNoticeChats.delete(String(input.chatId))
           return
         } catch (error) {
           const uncertain = ids.find((id) => inboundInbox.state(id) === "dispatching")
@@ -4597,6 +4772,16 @@ export async function monitorInlineProvider(params: {
           }
           if (abortSignal.aborted) return
           if (ids.some((id) => inboundInbox.state(id) !== "pending")) continue
+          // Only failures while connected count: time spent queued or offline
+          // says nothing about whether this input can still start.
+          failingSince = client.getDiagnostics().protocol.state === "open" ? failingSince || Date.now() : 0
+          if (
+            isInlineChatUnavailableError(error) ||
+            (failingSince > 0 && Date.now() - failingSince >= INLINE_SAVED_INPUT_RETRY_MS)
+          ) {
+            await giveUpOnInbound(ids, input, error)
+            return
+          }
           publishStatus({ lastError: `Inline input is saved and waiting for admission: ${String(error)}` })
           runtime.error?.(`inline saved input dispatch failed: ${String(error)}`)
           attempt++
@@ -4746,7 +4931,10 @@ export async function monitorInlineProvider(params: {
         channel: CHANNEL_ID,
         accountId: account.accountId,
       })
-      .catch(() => [])
+      .catch((error) => {
+        runtime.error?.(`inline pairing store read failed: ${String(error)}`)
+        return []
+      })
     const effectiveAllowFrom = [...configAllowFrom, ...normalizeAllowlist(storeAllowFrom)].filter(Boolean)
 
     if (!isGroup) {
@@ -5456,6 +5644,14 @@ export async function monitorInlineProvider(params: {
     void tracked
   }
 
+  /** Buttons that act on the run already going in the chat, so must not queue behind it. */
+  const isFastLaneAction = (event: { actionId: string; data: Uint8Array }): boolean =>
+    decodeInlineQuestionAction(event) != null ||
+    isInlineOutOfBandCommandText(resolveCallbackCommandBodyFromActionData({
+      data: event.data,
+      ...(botUsername ? { botUsername } : {}),
+    }))
+
   const enqueueInboundMessage = async (entry: InlineDebounceEntry): Promise<void> => {
     await inboundDebouncer.enqueue(entry)
   }
@@ -5465,6 +5661,12 @@ export async function monitorInlineProvider(params: {
     // Queued behind it, an approval waits for the very run it would unblock.
     if (isInlineOutOfBandCommandText(entry.msg.message)) {
       scheduleImmediateInboundMessage(entry, "inline control command dispatch")
+      return
+    }
+    // A typed answer to a question that run is waiting on cannot queue either.
+    if (Array.from(awaitedAnswers).some((awaited) =>
+      awaited.chatId === entry.chatId && awaited.senderId === String(entry.msg.fromId))) {
+      scheduleImmediateInboundMessage({ ...entry, answersQuestion: true }, "inline question answer dispatch")
       return
     }
     scheduleInboundTask(
@@ -5648,14 +5850,12 @@ export async function monitorInlineProvider(params: {
   }
 
   const acceptInbound = async (input: InlineStoredInbound, savedId?: string): Promise<InlineParsedInboundEvent | null> => {
-    const media = input.msg.media as { media?: { oneofKind?: string }; oneofKind?: string } | undefined
+    // Replayed after a restart, a message carries its latest text, so the id
+    // must not depend on the text or an edited message would run twice.
+    const messageId = `message:${String(input.chatId)}:${String(input.msg.id)}:${String(input.msg.date)}`
     const id = savedId ?? (input.callbackActionEvent
       ? `action:${String(input.callbackActionEvent.interactionId)}`
-      : `message:${String(input.chatId)}:${String(input.msg.id)}:${String(input.msg.date)}:${createHash("sha256").update([
-          String(input.msg.fromId), input.msg.message ?? "", String(input.msg.replyToMsgId ?? 0n),
-          media?.media?.oneofKind ?? media?.oneofKind ?? "",
-          String(input.msg.entities?.entities.length ?? 0),
-        ].join("\u0000")).digest("hex")}`)
+      : inboundInbox.existingId(messageId) ?? messageId)
     try { await inboundInbox.accept(id, input) } catch (error) {
       if (!(error instanceof InlineInboxCapacityError)) throw error
       // Old hosts cannot prove completion of deferred in-memory work. If that
@@ -5682,8 +5882,13 @@ export async function monitorInlineProvider(params: {
     if (!entry) continue
     if (isInlineAbortRequestMessage(entry.msg, botUsername, meId)) {
       scheduleImmediateInboundMessage(entry, "saved stop recovery")
-    } else if (entry.callbackActionEvent) scheduleImmediateInboundMessage(entry, "saved action recovery", { serializeWithChat: true })
-    else if (voiceTranscriptWaitMs > 0 && shouldWaitForInlineVoiceTranscript(entry.msg)) holdInlineVoiceMessage(entry)
+    } else if (entry.callbackActionEvent) {
+      scheduleImmediateInboundMessage(
+        entry,
+        "saved action recovery",
+        isFastLaneAction(entry.callbackActionEvent) ? undefined : { serializeWithChat: true },
+      )
+    } else if (voiceTranscriptWaitMs > 0 && shouldWaitForInlineVoiceTranscript(entry.msg)) holdInlineVoiceMessage(entry)
     else if (isInlineOutOfBandCommandText(entry.msg.message)) scheduleImmediateInboundMessage(entry, "saved control recovery")
     else scheduleImmediateInboundMessage(entry, "saved inbound recovery", { serializeWithChat: true })
   }
@@ -5896,8 +6101,7 @@ export async function monitorInlineProvider(params: {
           scheduleImmediateInboundMessage(
             entry,
             "inline action dispatch",
-            isInlineOutOfBandCommandText(resolveCallbackCommandBodyFromActionData({ data, ...(botUsername ? { botUsername } : {}) }))
-              ? undefined : { serializeWithChat: true },
+            isFastLaneAction({ actionId, data }) ? undefined : { serializeWithChat: true },
           )
           return
         }

@@ -169,7 +169,7 @@ public struct GetChatTransaction: Transaction2 {
     try Self.clearMissingOptionalReferences(in: &chat, db: db)
     try chat.saveWithValidLastMsg(db, keepingLocalLastMessage: isRecheck)
     try Acknowledgement.save(db, cursors: response.chat.acknowledgements.cursors, chatId: chat.id, publishChanges: true)
-    var dialog = try response.dialog.saveFull(db)
+    var dialog = try response.dialog.saveFull(db, unreadCountIsOrdered: true)
     if isRecheck {
       // Other reads keep what is set here when the server has nothing for it.
       let (serverChat, serverDialog) = (Chat(from: response.chat), Dialog(from: response.dialog))

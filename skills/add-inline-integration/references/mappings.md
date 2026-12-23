@@ -85,7 +85,8 @@ Apply the fallback, note it in the report, and continue.
 | Private slash-command arguments | Have the person DM the bot, or collect on the web. |
 | Native token streaming, task/status cards | Send then edit; typing indicator while working. |
 | Suggested prompts, app home, pinned assistant pane | Omit, or use an ordinary message with buttons. |
-| List channels, list or look up users, lookup by email | Persist chats and users from updates; configure destinations by ID. |
+| List channels, lookup by email | Persist chats from updates; configure destinations by ID. |
+| List or look up all users | `getContacts` with `query` finds the bot's and its owner's contacts by name or username. Persist anyone else from updates. |
 | User email in events | The host's own account-linking flow, keyed on the Inline user ID. |
 | OAuth install, scopes, admin consent, uninstall webhook | Global bot. Keep tenant and consent records in the host; record chats from the first authorized message; use `bot_participation` as a hint; treat a refused call as loss of access. |
 | Send idempotency key | Treat a timed-out send as unknown rather than failed. See delivery facts. |

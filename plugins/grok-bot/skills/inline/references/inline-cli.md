@@ -90,7 +90,7 @@ inline capabilities messages send --compact
 
 `inline cli search "<task>"` ranks the installed commands against a plain-language task and returns up to five `{command, summary}` JSON matches (`--limit 1-20`). It runs offline without signing in. Start there instead of chaining nested `--help` calls, pick the best match, then read that command's help or capabilities. If an older CLI reports `cli` as an unknown command, fall back to `inline --help`.
 
-`inline capabilities [COMMAND...]` and `inline schema commands [COMMAND...]` emit the live public command metadata, conflicts, argument groups, and command examples as JSON without loading authentication, checking for updates, or connecting to Inline. Query the narrowest relevant command instead of loading the entire protobuf schema. Core command groups are `chats`, `messages`, `users`, `spaces`, `notifications`, `bots`, `typing`, `tasks`, and `schema`. Useful read workflows include:
+`inline capabilities [COMMAND...]` and `inline schema commands [COMMAND...]` emit the live public command metadata, conflicts, argument groups, and command examples as JSON without loading authentication, checking for updates, or connecting to Inline. Query the narrowest relevant command instead of loading the entire protobuf schema. Core command groups are `chats`, `messages`, `users`, `spaces`, `sidebar`, `notifications`, `bots`, `typing`, `tasks`, and `schema`; `inline listen` streams new messages to wake on (`--addressed-to-me`, `--notifying`). Useful read workflows include:
 
 ```bash
 inline chats list --type thread --filter "launch" --limit 20 --json --compact  # --unread, --pinned, --type, --space-id and --limit are applied by the server
@@ -102,10 +102,15 @@ inline chats list --type thread --filter "launch" --limit 20 --json --compact  #
 inline messages list --chat-id CHAT_ID --limit 50 --json --compact
 inline messages list --chat-id CHAT_ID --limit 50 --include-threads --json --compact  # adds reply-thread replies (threadReplies[]) for the 20 newest threads; threadsSkipped counts the rest
 inline messages list --chat-id CHAT_ID --thread MESSAGE_ID --json --compact  # one message's reply thread
+inline messages search "launch" --json --compact  # every chat the user can see; narrow with --space-id, --sender-id, --since, --until; continue with --cursor
 inline messages search --chat-id CHAT_ID --query "launch" --json --compact
 inline messages get --chat-id CHAT_ID --message-id 91,92,100 --json --compact
 inline auth sessions --json --compact
 ```
+
+Search across chats applies its filters to all results, returns `nextCursor` instead of `page`, and needs a sign-in from `inline login --browser` or from `--send-code` and `--code`; it does not work with `INLINE_TOKEN`, approval in the Mac app, or a code typed at the prompt.
+
+A chat link such as `https://inline.chat/c/123` works anywhere a chat id does. Times take `2h`, `3d`, `yesterday`, `monday`, or a date, and always mean the past. `inline transcript` and `inline messages export` with `--since` read the whole period unless `--limit` caps it.
 
 Resolve and verify the exact target before any write. Send only when the user explicitly requests it:
 
@@ -157,7 +162,7 @@ Run it in the background and treat each stdout line as a wake-up, or pass `--onc
 
 ## Select and forward messages
 
-`--user-id` chooses a DM with a person; `--sender-id` selects an author inside that conversation. Message IDs belong to the source chat, so resolve source and destination separately. List/search time and sender filters apply to the fetched page after its limit, not to all history. JSON includes `page.fetchedCount`, `page.returnedCount`, `page.nextOffsetId`, and `page.filtersAppliedToPage`; continue with `--offset-id` even after an empty filtered page. Named days and date-only boundaries use UTC.
+`--user-id` chooses a DM with a person; `--sender-id` selects an author inside that conversation. Message IDs belong to the source chat, so resolve source and destination separately. In `messages list` and one-chat search, time and sender filters apply to the fetched page after its limit, not to all history. JSON includes `page.fetchedCount`, `page.returnedCount`, `page.nextOffsetId`, and `page.filtersAppliedToPage`; continue with `--offset-id` even after an empty filtered page. `nextOffsetId` is null once the start of the chat is reached. A limited `chats list` reports `hasMore`; continue with `--offset`. Named days and date-only boundaries use UTC.
 
 ```bash
 inline messages search --chat-id SOURCE --query 'TOPIC' --sender-id AUTHOR --limit 50 --json --compact
@@ -231,7 +236,8 @@ inline agents setup --target TARGET --dry-run --non-interactive --json
 inline agents setup --target TARGET --non-interactive --json
 ```
 
-Targets are `codex`, `claude`, `opencode`, `amp`, `hermes`, and `openclaw`. Use
+Targets are `codex`, `claude`, `opencode`, `amp`, `antigravity`, `pi`, `grok`
+(Grok Build), `hermes`, `openclaw`, and `dots` (ChatGPT Dot). Use
 `--folder PATH` for a project folder; otherwise the agent works in the home
 folder. Setup is ready when it returns `status: "ready"`, then ask the user to
 message the bot and verify a reply.

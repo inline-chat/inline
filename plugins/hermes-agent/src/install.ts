@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { constants as fsConstants, existsSync, realpathSync } from "node:fs"
-import { access, chown, cp, lchown, lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink } from "node:fs/promises"
+import { access, chown, cp, lchown, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink } from "node:fs/promises"
 import http from "node:http"
 import { createHash, randomBytes } from "node:crypto"
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process"
@@ -194,17 +194,36 @@ async function installPlugin(params: {
         ],
       }
     }
-    await rm(params.target, { recursive: true, force: true })
   }
 
-  if (params.opts.link) {
-    await symlink(params.source, params.target, "dir")
-  } else {
-    await cp(params.source, params.target, {
-      recursive: true,
-      force: true,
-      filter: shouldCopyPluginFile,
-    })
+  // Build the new plugin beside the old one and swap, so a full disk or an interrupted copy
+  // leaves the installed plugin in place.
+  const work = await mkdtemp(path.join(path.dirname(params.target), ".inline-install-"))
+  // One folder deeper than Hermes looks for plugins, so a copy left by an interruption never loads.
+  const stage = path.join(work, "stage")
+  const staged = path.join(stage, "new")
+  const previous = path.join(stage, "previous")
+  try {
+    await mkdir(stage)
+    if (params.opts.link) {
+      await symlink(params.source, staged, "dir")
+    } else {
+      await cp(params.source, staged, {
+        recursive: true,
+        force: true,
+        filter: shouldCopyPluginFile,
+      })
+    }
+    if (before.targetExists) await rename(params.target, previous)
+    try {
+      await rename(staged, params.target)
+    } catch (error) {
+      if (before.targetExists) await rename(previous, params.target)
+      throw error
+    }
+  } finally {
+    // Without a target, "previous" is the only copy left of the old plugin.
+    if (!before.targetExists || await exists(params.target)) await rm(work, { recursive: true, force: true })
   }
   await alignInstallOwnership(params.opts.hermesHome, params.target, params.opts.link)
 

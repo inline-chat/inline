@@ -58,6 +58,7 @@ import {
   type Json,
   type Target,
 } from "./contract.js"
+import { SendRetryIds } from "./send-retry.js"
 import { InlineUserDirectory } from "./user-directory.js"
 import {
   ActivityHub,
@@ -79,12 +80,16 @@ const port = normalizeSidecarPort(process.env.INLINE_SIDECAR_PORT)
 const bind = normalizeSidecarBind(process.env.INLINE_SIDECAR_BIND)
 const statePath = process.env.INLINE_STATE_PATH || path.join(process.cwd(), "inline-sdk-state.json")
 const rpcTimeoutMs = parseOptionalInt(process.env.INLINE_RPC_TIMEOUT_MS)
+/** A one-shot sender: it must never receive the bot's messages, which belong to the gateway. */
+const sendOnly = process.env.INLINE_SIDECAR_SEND_ONLY === "1"
 const uploadMaxBytes = Math.floor(normalizePositiveMb(process.env.INLINE_UPLOAD_MAX_MB, 300, "INLINE_UPLOAD_MAX_MB") * 1024 * 1024)
 const connectRetryInitialMs = clampRetryMs(parseOptionalInt(process.env.INLINE_CONNECT_RETRY_INITIAL_MS), 1_000)
 const connectRetryMaxMs = Math.max(
   connectRetryInitialMs,
   clampRetryMs(parseOptionalInt(process.env.INLINE_CONNECT_RETRY_MAX_MS), 15_000),
 )
+
+const BOT_API_TIMEOUT_MS = 30_000
 
 type RawChat = {
   id?: bigint | number | string | null
@@ -165,7 +170,7 @@ async function connectClientLoop() {
       if (me?.id == null) throw new Error("getMe: missing user")
       meId = String(me.id)
       meUsername = normalizeOwnUsername(me.username)
-      void registerBotCapabilitiesWithRetry({
+      if (!sendOnly) void registerBotCapabilitiesWithRetry({
         register: () => client.setMyBotCapabilities({
           capabilities: [
             { kind: BotCapability_Kind.CHAT_SETTINGS, version: 1 },
@@ -386,6 +391,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+const sendRetryIds = new SendRetryIds(randomMessageId)
+
 async function endpointSend(res: ServerResponse, body: unknown) {
   const record = asRecord(body)
   const target = parseTarget(record)
@@ -407,9 +414,10 @@ async function endpointSend(res: ServerResponse, body: unknown) {
     ...(actions ? { actions } : {}),
     ...(sendMode === "silent" ? { sendMode: "silent" as const } : {}),
   }
-  const result = "chatId" in target
-    ? await client.sendMessage({ chatId: target.chatId, ...params })
-    : await client.sendMessage({ userId: target.userId, ...params })
+  const result = await sendRetryIds.send(JSON.stringify(safeJson({ target, params })), (randomId) =>
+    "chatId" in target
+      ? client.sendMessage({ chatId: target.chatId, ...params, randomId })
+      : client.sendMessage({ userId: target.userId, ...params, randomId }))
   writeJson(res, 200, { ok: true, result: { messageId: result.messageId?.toString() ?? null } })
 }
 
@@ -592,6 +600,10 @@ async function endpointSendAttachment(res: ServerResponse, body: unknown) {
   const replyToMsgId = readOptionalInlineId(record, "replyToMsgId")
   const fileName = readOptionalString(record, "fileName") || path.basename(filePath)
   const contentType = readOptionalString(record, "mimeType")
+  const width = readOptionalNumber(record, "width")
+  const height = readOptionalNumber(record, "height")
+  const duration = readOptionalNumber(record, "duration")
+  const waveform = readOptionalString(record, "waveform")
   const info = await statAttachment(filePath)
   if (info.size > uploadMaxBytes) {
     throw new SidecarError(`attachment exceeds Inline upload cap (${info.size} > ${uploadMaxBytes} bytes)`, "too_long")
@@ -601,6 +613,10 @@ async function endpointSendAttachment(res: ServerResponse, body: unknown) {
     file: await readFile(filePath),
     fileName,
     ...(contentType ? { contentType } : {}),
+    ...(width ? { width } : {}),
+    ...(height ? { height } : {}),
+    ...(duration ? { duration } : {}),
+    ...(waveform ? { waveform: new Uint8Array(Buffer.from(waveform, "base64")) } : {}),
   })
   const media =
     kind === "photo" && upload.photoId != null
@@ -1007,15 +1023,33 @@ async function callBotApi(
 ): Promise<Record<string, unknown>> {
   const url = new URL(`/bot/${methodName}`, baseUrl)
   for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value)
-  const response = await fetch(url, {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`,
-      ...(body ? { "content-type": "application/json" } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  })
-  const payload = asOptionalRecord(await response.json().catch(() => null))
+  const signal = AbortSignal.timeout(BOT_API_TIMEOUT_MS)
+  let response: Response
+  let payload: Record<string, unknown> | null
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal,
+    })
+    payload = asOptionalRecord(await response.json().catch((error) => {
+      if (signal.aborted) throw error
+      return null
+    }))
+  } catch (error) {
+    // Inline may have made the change already, so this must not read as safe to retry.
+    if (method === "POST" && signal.aborted) {
+      throw new SidecarError(
+        "Inline didn't answer in time; the action may still have gone through. Check before retrying.",
+        "unknown",
+      )
+    }
+    throw error
+  }
   if (!response.ok || payload?.ok !== true) {
     throw new SidecarError(String(payload?.description ?? `Bot API HTTP ${response.status}`), "unknown")
   }
@@ -1391,6 +1425,7 @@ class MockInlineClient implements SidecarClient {
   }
 
   async consumeEvents(handler: (event: GenericInboundEvent) => Promise<void>): Promise<void> {
+    this.record("consumeEvents")
     for await (const event of this.events()) await handler(event)
   }
 
@@ -1470,6 +1505,10 @@ class MockInlineClient implements SidecarClient {
       fileName: params.fileName,
       contentType: params.contentType,
       size: binarySize(params.file),
+      width: params.width,
+      height: params.height,
+      duration: params.duration,
+      waveform: params.waveform ? [...params.waveform] : undefined,
     })
     this.uploadId += 1n
     const fileUniqueId = `mock-file-${this.uploadId.toString()}`
@@ -1736,7 +1775,7 @@ const userDirectory = new InlineUserDirectory(client, {
 })
 
 void connectClientLoop()
-void consumeEvents()
+if (!sendOnly) void consumeEvents()
 
 const server = http.createServer((req, res) => {
   void handleRequest(req, res).catch((error) => {

@@ -29,7 +29,7 @@ struct PeerInfoHarnessRootView: View {
       .environmentObject(nav)
     } else if let launchItem {
       NavigationStack {
-        ChatInfoView(chatItem: launchItem, isPresentedModally: true)
+        ChatInfoView(chatItem: launchItem, isPresentedModally: true, searchPresentingChat: {})
       }
       .environment(router)
       .environmentObject(nav)
@@ -59,7 +59,7 @@ struct PeerInfoHarnessRootView: View {
     }
     .sheet(item: $presented) { item in
       NavigationStack {
-        ChatInfoView(chatItem: item, isPresentedModally: true)
+        ChatInfoView(chatItem: item, isPresentedModally: true, searchPresentingChat: {})
       }
       .environment(router)
       .environmentObject(nav)

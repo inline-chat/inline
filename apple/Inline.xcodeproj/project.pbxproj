@@ -24,6 +24,7 @@
 		B1D6E7000000000100000011 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000010 /* InlineSharedSnapshot */; };
 		B1D6E7000000000100000013 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000012 /* InlineSharedSnapshot */; };
 		B1D6E7000000000100000015 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000014 /* InlineSharedSnapshot */; };
+		E5A1E7000000000100000001 /* InlineShare in Frameworks */ = {isa = PBXBuildFile; productRef = E5A1E7000000000100000000 /* InlineShare */; };
 		B1D6E7000000000100000017 /* InlineWidgetUI in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000016 /* InlineWidgetUI */; };
 		B1D6E7000000000100000019 /* InlineSharedSnapshot in Frameworks */ = {isa = PBXBuildFile; productRef = B1D6E7000000000100000018 /* InlineSharedSnapshot */; };
 		F0C05E000000000100000008 /* InlineFocusExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F0C05E000000000100000002 /* InlineFocusExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -339,6 +340,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B1D6E7000000000100000015 /* InlineSharedSnapshot in Frameworks */,
+				E5A1E7000000000100000001 /* InlineShare in Frameworks */,
 				E12407240000000100000001 /* InlineIntents in Frameworks */,
 				B7020C582DCE157F007099D9 /* InlineProtocol in Frameworks */,
 				B7020C5C2DCE1585007099D9 /* GRDB in Frameworks */,
@@ -580,6 +582,7 @@
 			packageProductDependencies = (
 				E12407240000000100000000 /* InlineIntents */,
 				B1D6E7000000000100000014 /* InlineSharedSnapshot */,
+				E5A1E7000000000100000000 /* InlineShare */,
 				B7020C532DCE157F007099D9 /* InlineConfig */,
 				B7020C552DCE157F007099D9 /* InlineKit */,
 				B7020C572DCE157F007099D9 /* InlineProtocol */,
@@ -2591,6 +2594,10 @@
 		B1D6E7000000000100000014 /* InlineSharedSnapshot */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InlineSharedSnapshot;
+		};
+		E5A1E7000000000100000000 /* InlineShare */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = InlineShare;
 		};
 		B1D6E7000000000100000016 /* InlineWidgetUI */ = {
 			isa = XCSwiftPackageProductDependency;

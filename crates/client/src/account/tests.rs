@@ -12,8 +12,8 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::{
-    ClientEventDelivery, InMemoryStore, InlineId, MessageContent, MessageMetadata, MessageRecord,
-    PendingSyncBatch, SyncBucketKey, SyncBucketState, SyncState,
+    ClientEventDelivery, ClientStore, InMemoryStore, InlineId, MessageContent, MessageMetadata,
+    MessageRecord, PendingSyncBatch, SqliteStore, SyncBucketKey, SyncBucketState, SyncState,
     sync::{SyncBucketRepair, SyncWrites, encode_pending_payload, sync_bucket_key},
 };
 use inline_core::sync::ChatPeer;
@@ -60,6 +60,8 @@ struct World {
 #[derive(Clone, Default)]
 struct Host {
     world: Arc<StdMutex<World>>,
+    /// Where a connection attempt reads the session, as the real one does.
+    store: Option<Arc<dyn ClientStore>>,
     /// Lets a repair's or a direct chat's fetch end. One permit each.
     gate: Option<Arc<Notify>>,
     account: Option<Account>,
@@ -279,6 +281,9 @@ impl AccountHost for Host {
         let host = self.clone();
         Box::pin(async move {
             progress.step();
+            if let Some(store) = &host.store {
+                store.load_session().await.unwrap();
+            }
             let (link, peer) = LinkPeer::pair();
             {
                 let mut world = host.world();
@@ -302,7 +307,7 @@ impl AccountHost for Host {
 }
 
 struct Lab {
-    store: Arc<InMemoryStore>,
+    store: Arc<dyn ClientStore>,
     host: Host,
     account: Account,
 }
@@ -322,7 +327,8 @@ impl Lab {
         Self::over(store, host, start)
     }
 
-    fn over(store: Arc<InMemoryStore>, mut host: Host, start: Start) -> Self {
+    fn over(store: Arc<dyn ClientStore>, mut host: Host, start: Start) -> Self {
+        host.store = Some(store.clone());
         let inner = host.clone();
         let account = Account::start(store.clone(), SyncConfig::default(), start, |handle| Host {
             account: Some(handle),
@@ -1026,4 +1032,149 @@ async fn an_account_starts_from_every_stored_cursor() {
     lab.rest().await;
     assert_eq!(lab.cursor(CHAT).await, 4);
     assert_eq!(lab.host.world().fetches, fetches, "no refetch");
+}
+
+/// A button press as the server pushes it: numbered in the bot's bucket.
+fn press(host: &Host) -> proto::Update {
+    let mut update = host.write(BucketKey::User);
+    update.update = Some(proto::update::Update::MessageActionInvoked(
+        proto::UpdateMessageActionInvoked {
+            interaction_id: i64::from(update.seq.unwrap()),
+            chat_id: 7,
+            message_id: 3,
+            actor_user_id: 1600,
+            action_id: "open".to_owned(),
+            ..Default::default()
+        },
+    ));
+    update
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_press_runs_once_across_a_restart() {
+    let lab = Lab::new().await;
+    lab.account.wait_for(|status| status.settled).await.unwrap();
+    lab.host.push(vec![press(&lab.host)]);
+    lab.rest().await;
+    assert_eq!(lab.host.world().applied, [(BucketKey::User, 1)]);
+    let Lab {
+        store,
+        host,
+        account,
+    } = lab;
+    drop(account);
+    let lab = Lab::over(store, host, Start::default());
+    lab.account.wait_for(|status| status.settled).await.unwrap();
+    assert_eq!(lab.host.world().applied, [(BucketKey::User, 1)]);
+    assert_eq!(lab.cursor(BucketKey::User).await, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_button_press_does_not_run_again_with_the_next_update() {
+    let lab = Lab::new().await;
+    lab.account.wait_for(|status| status.settled).await.unwrap();
+    lab.host.push(vec![press(&lab.host)]);
+    lab.rest().await;
+    lab.host.write(BucketKey::User);
+    lab.host.push(vec![hint_for(BucketKey::User, 2)]);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        lab.host.world().applied,
+        [(BucketKey::User, 1), (BucketKey::User, 2)]
+    );
+}
+
+// ---- waiting for the store ------------------------------------------------
+
+/// Another task's write holds the store for a while.
+async fn hold_store(store: &Arc<dyn ClientStore>, time: Duration) {
+    store
+        .save_pending_sync_batch(PendingSyncBatch {
+            key: SyncBucketKey::User,
+            committed_state: SyncBucketState::default(),
+            payload: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let store = store.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(time).await;
+        store.abandon_sync_batch();
+    });
+}
+
+/// An account over a store that serves its waiters in order.
+async fn over_sqlite() -> Lab {
+    let store: Arc<dyn ClientStore> = Arc::new(SqliteStore::open_in_memory().unwrap());
+    store
+        .save_sync_state(SyncState {
+            last_sync_date: EPOCH - 10,
+        })
+        .await
+        .unwrap();
+    let lab = Lab::over(store, Host::default(), Start::default());
+    lab.account.wait_for(|status| status.settled).await.unwrap();
+    lab
+}
+
+/// Everything that asks the store for something waits in one queue. Whoever
+/// has the next place has to take it, or the account hangs for good.
+#[tokio::test(start_paused = true)]
+async fn a_connection_and_a_page_that_wait_for_the_store_let_each_other_through() {
+    let lab = over_sqlite().await;
+    let live = lab.host.write(CHAT);
+    // After the last checkpoint, so the next connection is told of it.
+    lab.host.world().server.write(OTHER, EPOCH + 200);
+    hold_store(&lab.store, Duration::from_millis(60)).await;
+    // The first waits to be written, the next connection to read the session.
+    lab.host.push(vec![live]);
+    lab.host.cut(LinkEnd::Error);
+    let caught_up = async {
+        while lab.cursor(CHAT).await < 1 || lab.cursor(OTHER).await < 1 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), caught_up)
+        .await
+        .expect("catch-up hung");
+    let mut applied = lab.host.world().applied.clone();
+    applied.sort_unstable();
+    assert_eq!(applied, [(CHAT, 1), (OTHER, 1)]);
+    tokio::time::timeout(Duration::from_secs(1), lab.store.load_session())
+        .await
+        .expect("the store stayed locked")
+        .unwrap();
+}
+
+/// An account that ends while its write waits for the store leaves the next
+/// one nothing to repeat and nothing to miss.
+#[tokio::test(start_paused = true)]
+async fn an_account_that_ends_while_it_waits_for_the_store_is_made_up_once() {
+    let lab = over_sqlite().await;
+    let live = lab.host.write(CHAT);
+    // After the last checkpoint, so the next connection is told of it.
+    lab.host.world().server.write(OTHER, EPOCH + 200);
+    hold_store(&lab.store, Duration::from_millis(60)).await;
+    lab.host.push(vec![live]);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(lab.host.world().applied.is_empty());
+    let Lab {
+        store,
+        host,
+        account,
+    } = lab;
+    drop(account);
+    let lab = Lab::over(store, host, Start::default());
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        lab.account.wait_for(|status| status.settled),
+    )
+    .await
+    .expect("the next account hung")
+    .unwrap();
+    let mut applied = lab.host.world().applied.clone();
+    applied.sort_unstable();
+    assert_eq!(applied, [(CHAT, 1), (OTHER, 1)]);
+    assert_eq!(lab.cursor(CHAT).await, 1);
+    assert_eq!(lab.cursor(OTHER).await, 1);
 }

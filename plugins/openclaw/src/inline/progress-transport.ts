@@ -1,5 +1,5 @@
 import { Method, MessageSendMode, type InlineSdkClient, type Update } from "@inline-chat/realtime-sdk"
-import type { ProgressTransport } from "../vendor/agent-activity/index.js"
+import type { Doc, ProgressTransport } from "../vendor/agent-activity/index.js"
 import { buildChatPeer } from "./monitor-shared.js"
 
 function randomInlineMessageId(): bigint {
@@ -28,6 +28,7 @@ export function createInlineProgressTransport(params: {
   onSent: (messageId: bigint) => void
 }): ProgressTransport {
   const peerId = buildChatPeer(params.chatId)
+  let failedEdit: { doc: Doc; error: unknown } | undefined
   return {
     async send(doc) {
       const result = await params.client.invokeRaw(Method.SEND_MESSAGE, {
@@ -50,8 +51,9 @@ export function createInlineProgressTransport(params: {
       return messageId
     },
     async edit(messageId, doc) {
-      // An edit replaces the whole message, so one retry is safe. After a
-      // second failure the presenter stops editing this message.
+      // An edit replaces the whole message, so one retry is safe. The presenter
+      // also retries a last edit with the same doc; one layer of retries is enough.
+      if (failedEdit?.doc === doc) throw failedEdit.error
       for (let attempt = 0; ; attempt++) {
         try {
           const result = await params.client.invokeRaw(Method.EDIT_MESSAGE, {
@@ -63,7 +65,9 @@ export function createInlineProgressTransport(params: {
           }
           return
         } catch (error) {
-          if (attempt >= 1) throw error
+          if (attempt < 1) continue
+          failedEdit = { doc, error }
+          throw error
         }
       }
     },

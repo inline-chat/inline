@@ -39,12 +39,35 @@ public struct MessageHistoryCoverageProjection: Sendable, Equatable {
     olderCandidateMessageID: Int64?,
     newerCandidateMessageID: Int64?
   ) {
+    self.init(
+      serverMessageIDs: Self.serverMessageIDs(in: messages), holes: holes,
+      olderCandidateMessageID: olderCandidateMessageID, newerCandidateMessageID: newerCandidateMessageID
+    )
+  }
+
+  /// The lowest and highest server ID among the rows. A send without one has no place in history yet.
+  static func serverMessageIDs(in messages: [FullMessage]) -> ClosedRange<Int64>? {
+    var lowest = Int64.max
+    var highest = Int64.min
+    for index in messages.indices {
+      let id = messages[index].message.messageId
+      guard id > 0 else { continue }
+      lowest = min(lowest, id)
+      highest = max(highest, id)
+    }
+    return lowest <= highest ? lowest ... highest : nil
+  }
+
+  fileprivate init(
+    serverMessageIDs: ClosedRange<Int64>?,
+    holes: [MessageHistoryHole],
+    olderCandidateMessageID: Int64?,
+    newerCandidateMessageID: Int64?
+  ) {
     let unknownRanges = Self.normalizedRanges(holes)
     self.unknownRanges = unknownRanges
 
-    let positiveMessageIDs = messages.lazy.map(\.message.messageId).filter { $0 > 0 }
-    let messageIDs = Array(Set(positiveMessageIDs)).sorted()
-    guard let oldestMessageID = messageIDs.first, let newestMessageID = messageIDs.last else {
+    guard let oldestMessageID = serverMessageIDs?.lowerBound, let newestMessageID = serverMessageIDs?.upperBound else {
       hasCertifiedOlderEdge = unknownRanges.isEmpty && olderCandidateMessageID == nil
       hasCertifiedNewerEdge = unknownRanges.isEmpty && newerCandidateMessageID == nil
       isAtCertifiedLiveEnd = hasCertifiedNewerEdge
@@ -199,13 +222,13 @@ public class MessagesProgressiveViewModel {
   public var messagesByID: [Int64: FullMessage] = [:]
   public var messages: [FullMessage] = [] {
     didSet {
-      // `replaceRow` updates its one entry itself.
-      guard !isReplacingRowInPlace else { return }
+      // `changeRows` updates the entries it changes itself.
+      guard !isChangingRowsInPlace else { return }
       messagesByID = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
     }
   }
 
-  private var isReplacingRowInPlace = false
+  private var isChangingRowsInPlace = false
   /// The window `trimWindow` is reading coverage for; its row publications wait for that read.
   /// A replacement window (a jump, a reload into another place) publishes as usual.
   private var trimmingEpoch: UInt64?
@@ -216,15 +239,20 @@ public class MessagesProgressiveViewModel {
   // Used to ignore range when reloading if at bottom
   private var atBottom: Bool = true
   private var historyAnchorID: Int64?
-  private var hasNewerLocalMessages = false
   // note: using date is most reliable as our sorting is based on date
   private var minDate: Date = .init()
   private var maxDate: Date = .init()
-  public private(set) var oldestLoadedMessageId: Int64?
-  public private(set) var newestLoadedMessageId: Int64?
-  public private(set) var canLoadOlderFromLocal: Bool = false
-  public private(set) var canLoadNewerFromLocal: Bool = false
-  public private(set) var historyCoverage: MessageHistoryCoverageProjection = .unknown
+  /// The edges of the loaded window: what is loaded, and what can be loaded past it. Nil until a
+  /// first window is read. Every paging answer below comes from this one value.
+  private(set) var windowMetadata: LoadedWindowMetadata?
+  public var oldestLoadedMessageId: Int64? { windowMetadata?.oldestLoadedMessageId }
+  public var newestLoadedMessageId: Int64? { windowMetadata?.newestLoadedMessageId }
+  public var canLoadOlderFromLocal: Bool { windowMetadata?.canLoadOlderFromLocal ?? false }
+  public var canLoadNewerFromLocal: Bool { windowMetadata?.canLoadNewerFromLocal ?? false }
+  public var historyCoverage: MessageHistoryCoverageProjection { windowMetadata?.historyCoverage ?? .unknown }
+  private var hasNewerLocalMessages: Bool { windowMetadata?.hasNewerLocalMessages ?? false }
+  /// Live changes that had to read the window's edges from the database on the main thread, for tests.
+  private(set) var liveMetadataDatabaseReads = 0
   public var needsNewerHistoryRepair: Bool {
     !canLoadNewerFromLocal && !historyCoverage.isAtCertifiedLiveEnd
   }
@@ -323,10 +351,9 @@ public class MessagesProgressiveViewModel {
   private var cancellable = Set<AnyCancellable>()
   private var callback: ((_ changeSet: MessagesChangeSet) -> Void)?
   private var loadedWindowMetadataGeneration: UInt64 = 0
+  /// Advances with every reload that starts, and names it.
   private(set) var reloadGeneration: UInt64 = 0
-  private var reloadTask: Task<Void, Never>?
-  /// The window `reloadTask` reads.
-  private var reloadTaskMode: PublisherReloadMode?
+  private var pendingReload: PendingReload?
   /// Advances when a caller asks for a different window (latest, unread line, jump), so a
   /// request that finishes after a newer one is dropped. Live publications never advance it:
   /// they change rows, not which window was asked for.
@@ -335,24 +362,24 @@ public class MessagesProgressiveViewModel {
   /// a page read for the earlier one is dropped. Edits, new messages, scroll anchors and
   /// reloads of the same window leave it alone; `pageStillAdjoins` checks the edge instead.
   private var windowEpoch: UInt64 = 0
-  private var pinChangesDuringReload: [MessagesPublisher.PinnedMessagesChange] = []
-  /// Incremental publications may reach the visible window before a page's older database
-  /// snapshot returns. Retain them until that page has been reconciled, including off-window rows.
-  private var pageReadChanges: [UUID: PageReadChanges] = [:]
+  /// What was published while each page now being read was read.
+  private var publicationsDuringPages: [UUID: PublicationsDuringRead] = [:]
 
-  private struct PageReadChanges {
-    var updates: [Int64: FullMessage] = [:]
-    var deletedMessageIDs: Set<Int64> = []
-    var pins: [MessagesPublisher.PinnedMessagesChange] = []
+  /// A reload reading the database. Live changes don't disturb it: they reach the rows on screen, and
+  /// the rows it returns, through `published`.
+  private struct PendingReload {
+    let generation: UInt64
+    /// The window it reads.
+    let mode: PublisherReloadMode
+    var task: Task<Void, Never>?
+    var published = PublicationsDuringRead()
+    /// Another reload was asked for after this one may have read. It starts when this one has landed,
+    /// so a chat that keeps asking still shows each result.
+    var next: ReloadRequest?
+  }
 
-    func applying(to messages: [FullMessage]) -> [FullMessage] {
-      messages.compactMap { snapshot in
-        guard !deletedMessageIDs.contains(snapshot.message.messageId) else { return nil }
-        var message = updates[snapshot.id] ?? snapshot
-        for change in pins { change.apply(to: &message) }
-        return message
-      }
-    }
+  private struct ReloadRequest {
+    let animated: Bool?
   }
 
   deinit {
@@ -395,7 +422,7 @@ public class MessagesProgressiveViewModel {
       .sink { [weak self] update in
         guard let self else { return }
         Log.shared.trace("Received update \(update)")
-        let hadPendingReload = reloadTask != nil
+        recordForReadsInFlight(update)
         let rowsBefore = messages
         let changeset = applyChanges(update: update)
         if let changeset {
@@ -403,18 +430,13 @@ public class MessagesProgressiveViewModel {
           loadLatestIfTailUnknown()
         }
         publishRows(after: update, previous: rowsBefore, changed: changeset != nil)
-        // An incremental publication supersedes the snapshot being read, but
-        // not the database changes that reload was asked to pick up.
-        if hadPendingReload, reloadTask == nil {
-          scheduleReload(animated: false)
-        }
       }
       .store(in: &cancellable)
 
     // A send confirmed or failed, or a message added, edited, deleted or pinned after the
     // prepared read was published before this subscription. The database has it; read it again.
     if let revision = initialState?.publicationRevision, revision != publisher.publicationRevision(for: peer) {
-      scheduleReload(animated: false)
+      startReload(animated: false)
     }
     loadLatestIfTailUnknown()
     publishInitialRows(
@@ -435,7 +457,7 @@ public class MessagesProgressiveViewModel {
   }
 
   /// A reload is reading the database, for tests of when one is scheduled.
-  var hasPendingReload: Bool { reloadTask != nil }
+  var hasPendingReload: Bool { pendingReload != nil }
 
   private func applyInitialState(_ state: InitialState, around anchorID: Int64? = nil) {
     windowEpoch &+= 1
@@ -448,12 +470,7 @@ public class MessagesProgressiveViewModel {
     } else {
       updateRange()
     }
-    oldestLoadedMessageId = projected.metadata.oldestLoadedMessageId
-    newestLoadedMessageId = projected.metadata.newestLoadedMessageId
-    canLoadOlderFromLocal = projected.metadata.canLoadOlderFromLocal
-    canLoadNewerFromLocal = projected.metadata.canLoadNewerFromLocal
-    hasNewerLocalMessages = projected.metadata.hasNewerLocalMessages
-    historyCoverage = projected.metadata.historyCoverage
+    windowMetadata = projected.metadata
     atBottom = projected.metadata.historyCoverage.isAtCertifiedLiveEnd
   }
 
@@ -651,8 +668,8 @@ public class MessagesProgressiveViewModel {
     atBottom = false
     // Scrolling between rows leaves a reload reading. One that chose a different window from
     // the earlier position (the latest rows, read before the user scrolled up) reads again.
-    if reloadTask != nil, let reloadTaskMode, !reloadTaskMode.readsSameWindow(as: reloadMode()) {
-      scheduleReload(animated: false)
+    if let pendingReload, !pendingReload.mode.readsSameWindow(as: reloadMode()) {
+      startReload(animated: false)
     }
   }
 
@@ -661,7 +678,7 @@ public class MessagesProgressiveViewModel {
   /// False, leaving the window alone, when the cache still cannot show the line.
   @discardableResult
   public func loadUnreadOpeningWindowAsync(boundary: Int64) async throws -> Bool {
-    invalidatePendingReload()
+    cancelReload()
     windowRequestGeneration &+= 1
     let request = windowRequestGeneration
     let revision = publisher.publicationRevision(for: peer)
@@ -696,14 +713,14 @@ public class MessagesProgressiveViewModel {
   /// Updates published while a replacement window was being read reached the old rows, and a
   /// reload scheduled meanwhile chose its window from the old position. Read again from here.
   private func reloadAfterWindowReplacement(readAt revision: UInt64) {
-    if reloadTask != nil || revision != publisher.publicationRevision(for: peer) {
-      scheduleReload(animated: false)
+    if pendingReload != nil || revision != publisher.publicationRevision(for: peer) {
+      startReload(animated: false)
     }
   }
 
   @discardableResult
   public func loadLatestWindowAsync() async throws -> Bool {
-    invalidatePendingReload()
+    cancelReload()
     windowRequestGeneration &+= 1
     let request = windowRequestGeneration
     let revision = publisher.publicationRevision(for: peer)
@@ -852,7 +869,6 @@ public class MessagesProgressiveViewModel {
   }
 
   private func applyChanges(update: MessagesPublisher.UpdateType) -> MessagesChangeSet? {
-    retainChangesForInFlightPages(update)
     let updateLabel = update.traceLabel
     let beforeCount = messages.count
     let startedAt = Date()
@@ -883,7 +899,6 @@ public class MessagesProgressiveViewModel {
     switch update {
       case let .add(messageAdd):
         if messageAdd.peer == peer {
-          invalidatePendingReload()
           // A message older than every row, while older history exists, is not this window's: as its
           // oldest row it would become the older page's cursor, and the page would skip the messages
           // between it and the row that was oldest. Paging brings it in at its place. A send still
@@ -924,10 +939,10 @@ public class MessagesProgressiveViewModel {
           // the window for one that reached us after newer ones (publications hop through separate
           // tasks, and a sync batch can deliver history late). Rows already shown keep their order.
           let next = Self.insertingInTimelineOrder(newMessages, into: messages, reversed: reversed)
-          messages = next.messages
+          changeRows(to: next.messages, setting: newMessages)
 
           updateRange()
-          refreshLoadedWindowMetadata()
+          refreshLoadedWindowMetadata(addedMessageIDs: newMessages.map(\.message.messageId))
 
           return MessagesChangeSet.added(next.inserted.map { messages[$0] }, indexSet: next.inserted)
         }
@@ -943,7 +958,6 @@ public class MessagesProgressiveViewModel {
         }
 
         if messageDelete.peer == peer {
-          invalidatePendingReload()
           let deletedIndices = messages.enumerated()
             .filter { messageDelete.messageIds.contains($0.element.message.messageId) }
             .map(\.offset)
@@ -952,10 +966,10 @@ public class MessagesProgressiveViewModel {
           // Store indices in reverse order to safely remove items
           let sortedIndices = deletedIndices.sorted(by: >)
 
-          // Remove messages
-          sortedIndices.forEach { messages.remove(at: $0) }
+          var remaining = messages
+          sortedIndices.forEach { remaining.remove(at: $0) }
+          changeRows(to: remaining, removing: deletedGlobalIds)
 
-          // Update ange
           updateRange()
           refreshLoadedWindowMetadata()
 
@@ -974,7 +988,6 @@ public class MessagesProgressiveViewModel {
         }
 
         if messageUpdate.peer == peer {
-          invalidatePendingReload()
           let id = messageUpdate.message.id
           // Streaming edits land on the newest rows, so search from that end.
           guard messagesByID[id] != nil,
@@ -993,10 +1006,8 @@ public class MessagesProgressiveViewModel {
 
           let message = reapplyingPendingAcknowledgements(to: messageUpdate.message)
           let previous = messages[index]
-          // Each update publication reads the row in its own task, so a read taken before a send
-          // was acknowledged can be published after the acknowledgement. The server's ID never
-          // goes away again: applying that read would put the row back at its local date.
-          if previous.message.messageId > 0, message.message.messageId <= 0 {
+          // Applying a read taken before a send was acknowledged would put the row back at its local date.
+          if PublicationsDuringRead.isStale(message, comparedTo: previous) {
             return nil
           }
           if previous != message,
@@ -1012,9 +1023,13 @@ public class MessagesProgressiveViewModel {
             // stamped by the server, a clock ahead of it): it moves there, and lists
             // diff the order of `messages` to move it on screen.
             let moved = Self.replacingInTimelineOrder(at: index, with: message, in: messages, reversed: reversed)
-            messages = moved.messages
+            changeRows(to: moved.messages, setting: [message])
             updateRange()
-            refreshLoadedWindowMetadata()
+            // A send gaining its server ID puts that ID into the window. Anything else reads.
+            let confirmedID = message.message.messageId
+            refreshLoadedWindowMetadata(
+              addedMessageIDs: previous.message.messageId <= 0 && confirmedID > 0 ? [confirmedID] : nil
+            )
             return MessagesChangeSet.updated(
               [messageUpdate.message], indexSet: [moved.index], animated: messageUpdate.animated
             )
@@ -1024,10 +1039,6 @@ public class MessagesProgressiveViewModel {
 
       case let .pinnedMessages(change):
         guard pinChangeCanAffectThisChat(change.chatId) else { return nil }
-        // Keep an already requested snapshot coherent without cancelling it or fetching again.
-        if reloadTask != nil {
-          pinChangesDuringReload.append(change)
-        }
         var updated: [FullMessage] = []
         var indices: [Int] = []
         for index in messages.indices {
@@ -1047,25 +1058,23 @@ public class MessagesProgressiveViewModel {
 
       case let .acknowledgements(change):
         guard change.peer == peer else { return nil }
-        invalidatePendingReload()
-        var nextMessages = messages
         var updated: [FullMessage] = []
         var indices: [Int] = []
-        for index in nextMessages.indices {
-          let previous = nextMessages[index]
+        for index in messages.indices {
+          let previous = messages[index]
+          var next = previous
           for projection in change.projections {
-            nextMessages[index].applyAcknowledgement(projection, currentUserId: currentUserId)
+            next.applyAcknowledgement(projection, currentUserId: currentUserId)
           }
-          let next = nextMessages[index]
           if previous.acknowledgements != next.acknowledgements
             || previous.acknowledgementAction(currentUserId: currentUserId)
             != next.acknowledgementAction(currentUserId: currentUserId)
           {
+            replaceRow(at: index, with: next)
             updated.append(next)
             indices.append(index)
           }
         }
-        messages = nextMessages
         guard !updated.isEmpty else { return nil }
         return .updated(updated, indexSet: indices, animated: change.animated)
 
@@ -1079,29 +1088,25 @@ public class MessagesProgressiveViewModel {
         }
 
         if reloadPeer == peer {
-          scheduleReload(animated: animated)
+          requestReload(animated: animated)
           return nil
         }
+
+      case let .historyCoverageChanged(changedPeer):
+        // The rows on screen are still right. What lies past them may not be known any more.
+        guard changedPeer == peer else { return nil }
+        refreshLoadedWindowMetadata()
+        loadLatestIfTailUnknown()
     }
 
     return nil
   }
 
-  private func retainChangesForInFlightPages(_ update: MessagesPublisher.UpdateType) {
-    guard !pageReadChanges.isEmpty else { return }
-    for id in Array(pageReadChanges.keys) {
-      switch update {
-        case let .update(change) where change.peer == peer:
-          pageReadChanges[id]?.updates[change.message.id] = change.message
-        case let .add(change) where change.peer == peer:
-          for message in change.messages { pageReadChanges[id]?.updates[message.id] = message }
-        case let .delete(change) where change.peer == peer:
-          pageReadChanges[id]?.deletedMessageIDs.formUnion(change.messageIds)
-        case let .pinnedMessages(change):
-          pageReadChanges[id]?.pins.append(change)
-        default:
-          break
-      }
+  /// Before the change reaches the rows on screen, so a read that lands because of it has it too.
+  private func recordForReadsInFlight(_ update: MessagesPublisher.UpdateType) {
+    pendingReload?.published.record(update, for: peer)
+    for id in Array(publicationsDuringPages.keys) {
+      publicationsDuringPages[id]?.record(update, for: peer)
     }
   }
 
@@ -1132,16 +1137,23 @@ public class MessagesProgressiveViewModel {
     let metadata: LoadedWindowMetadata
   }
 
-  /// Publisher-driven reloads originate on MainActor, but their GRDB snapshot
-  /// must not. A generation fence prevents a delayed snapshot from overwriting
-  /// a newer incremental publication, pagination result, or reload request.
-  private func scheduleReload(animated: Bool?) {
-    let mode = reloadMode()
-    reloadTaskMode = mode
+  /// The database changed in a way only a read can tell. A reload already reading may have read before
+  /// that, so another follows it; one reading a window the reader has since left starts over.
+  private func requestReload(animated: Bool?) {
+    if let pendingReload, pendingReload.mode.readsSameWindow(as: reloadMode()) {
+      self.pendingReload?.next = ReloadRequest(animated: animated)
+    } else {
+      startReload(animated: animated)
+    }
+  }
+
+  /// Reads the window from the database, off the main thread, in place of any reload still reading.
+  private func startReload(animated: Bool?) {
+    pendingReload?.task?.cancel()
     reloadGeneration &+= 1
     let generation = reloadGeneration
-    reloadTask?.cancel()
-    pinChangesDuringReload.removeAll()
+    let mode = reloadMode()
+    pendingReload = PendingReload(generation: generation, mode: mode)
     let database = db
     let peer = peer
     let chatId = chatId
@@ -1149,7 +1161,7 @@ public class MessagesProgressiveViewModel {
     let reversed = reversed
     let existingMessages = messages
 
-    reloadTask = Task { [weak self] in
+    pendingReload?.task = Task { [weak self] in
       do {
         let snapshot = try await Self.publisherReloadSnapshot(
           database: database,
@@ -1160,35 +1172,72 @@ public class MessagesProgressiveViewModel {
           existingMessages: existingMessages,
           mode: mode
         )
-        guard !Task.isCancelled, let self, reloadGeneration == generation else { return }
-
-        var reloadedMessages = snapshot.messages
-        for change in pinChangesDuringReload {
-          for index in reloadedMessages.indices {
-            change.apply(to: &reloadedMessages[index])
-          }
-        }
-        pinChangesDuringReload.removeAll()
-        messages = reapplyingPendingAcknowledgements(to: reloadedMessages)
-        updateRange()
-        let metadataRequest = beginLoadedWindowMetadataRequest()
+        guard !Task.isCancelled, let self, let reload = pendingReload, reload.generation == generation else { return }
+        pendingReload = nil
         // Rows on the far side of a gap give way to the window being read.
         // A send still waiting for its server ID always stays.
-        let retained = Set(existingMessages.lazy.filter { $0.message.messageId <= 0 }.map(\.id))
-        _ = applyLoadedWindowMetadata(snapshot.metadata, for: metadataRequest, retainingMessageIDs: retained)
-        reloadTask = nil
+        let waitingToSend = Set(existingMessages.lazy.filter { $0.message.messageId <= 0 }.map(\.id))
+        let isSettled = installReload(snapshot, published: reload.published, retainingMessageIDs: waitingToSend)
         callback?(.reload(animated: animated))
         publishRows(.refresh)
         loadLatestIfTailUnknown()
+        // Unless showing the rows started one, which reads later still.
+        if let next = reload.next ?? (isSettled ? nil : ReloadRequest(animated: false)), pendingReload == nil {
+          startReload(animated: next.animated)
+        }
       } catch is CancellationError {
         return
       } catch {
-        guard !Task.isCancelled, let self, reloadGeneration == generation else { return }
-        reloadTask = nil
-        pinChangesDuringReload.removeAll()
+        guard !Task.isCancelled, let self, let reload = pendingReload, reload.generation == generation else { return }
+        pendingReload = nil
         Log.shared.error("Failed to reload messages", error: error)
+        if let next = reload.next { startReload(animated: next.animated) }
       }
     }
+  }
+
+  /// Puts the rows a reload read on screen, as they are after everything published since it began.
+  /// False when the two disagree about a row. A publication reads its row in a task of its own, so it can
+  /// arrive after the reload read something newer: a message since cleared, a reaction since removed.
+  /// What was published is shown, and another read has the last word.
+  private func installReload(
+    _ snapshot: PublisherReloadSnapshot, published: PublicationsDuringRead, retainingMessageIDs: Set<Int64>
+  ) -> Bool {
+    // New rows the window took while the reload was reading are right as they are. It may not have seen them.
+    let addedSince = messages.filter { published.addedIDs.contains($0.id) }
+
+    messages = reapplyingPendingAcknowledgements(to: snapshot.messages)
+    updateRange()
+    let metadataRequest = beginLoadedWindowMetadataRequest()
+    _ = applyLoadedWindowMetadata(snapshot.metadata, for: metadataRequest, retainingMessageIDs: retainingMessageIDs)
+
+    let read = messages
+    let current = reapplyingPendingAcknowledgements(to: published.applying(to: read, currentUserId: currentUserId))
+    let missing = addedSince.filter { messagesByID[$0.id] == nil }
+    let joining = missing.filter { joinsWindow($0.message.messageId) }
+    if !joining.isEmpty || current != read {
+      messages = Self.stableSortedMessages(current + joining, reversed: reversed)
+      updateRange()
+    }
+
+    // The edges the reload read are from before these changes, like its rows.
+    if published.coverageChanged || published.touchesRows(outside: messagesByID) {
+      refreshLoadedWindowMetadata()
+    } else {
+      let readIDs = Set(read.lazy.map(\.message.messageId))
+      let newIDs = messages.lazy.map(\.message.messageId).filter { $0 > 0 && !readIDs.contains($0) }
+      if !newIDs.isEmpty { refreshLoadedWindowMetadata(addedMessageIDs: Array(newIDs)) }
+    }
+    return !missing.contains { $0.message.messageId > 0 } && !published.disagrees(with: read)
+  }
+
+  /// Whether a message belongs in the window as it is, with none missing in between: inside it, or after
+  /// its newest row when the window ends at the newest message. A send without a server ID always does.
+  private func joinsWindow(_ messageID: Int64) -> Bool {
+    guard messageID > 0 else { return true }
+    if let oldestLoadedMessageId, messageID < oldestLoadedMessageId { return false }
+    if let newestLoadedMessageId, messageID < newestLoadedMessageId { return true }
+    return atBottom || historyCoverage.isAtCertifiedLiveEnd
   }
 
   /// The window a reload reads from the current position.
@@ -1221,11 +1270,10 @@ public class MessagesProgressiveViewModel {
     return .keepLatest(fromMessageID: oldestSentID, limit: initialLimit, maximum: sentCount + initialLimit)
   }
 
-  private func invalidatePendingReload() {
-    reloadGeneration &+= 1
-    reloadTask?.cancel()
-    reloadTask = nil
-    pinChangesDuringReload.removeAll()
+  /// A window about to replace this one makes the reload's rows useless.
+  private func cancelReload() {
+    pendingReload?.task?.cancel()
+    pendingReload = nil
   }
 
   /// A pin change is relevant when it names the loaded rows' chat, the parent
@@ -1401,24 +1449,34 @@ public class MessagesProgressiveViewModel {
       olderCandidateMessageID: Int64? = nil,
       newerCandidateMessageID: Int64? = nil
     ) {
+      self.init(
+        serverMessageIDs: MessageHistoryCoverageProjection.serverMessageIDs(in: messages), holes: holes,
+        olderCandidateMessageID: olderCandidateMessageID, newerCandidateMessageID: newerCandidateMessageID
+      )
+    }
+
+    private init(
+      serverMessageIDs: ClosedRange<Int64>?,
+      holes: [MessageHistoryHole],
+      olderCandidateMessageID: Int64?,
+      newerCandidateMessageID: Int64?
+    ) {
       self.holes = holes
       self.olderCandidateMessageID = olderCandidateMessageID
       self.newerCandidateMessageID = newerCandidateMessageID
-      let positiveMessages = messages.filter { $0.message.messageId > 0 }
-      let bounds = MessagesProgressiveViewModel.loadedWindowBounds(for: positiveMessages)
       let coverage = MessageHistoryCoverageProjection(
-        messages: positiveMessages,
+        serverMessageIDs: serverMessageIDs,
         holes: holes,
         olderCandidateMessageID: olderCandidateMessageID,
         newerCandidateMessageID: newerCandidateMessageID
       )
 
-      oldestLoadedMessageId = bounds?.oldestMessageId
-      newestLoadedMessageId = bounds?.newestMessageId
-      canLoadOlderFromLocal = bounds != nil
+      oldestLoadedMessageId = serverMessageIDs?.lowerBound
+      newestLoadedMessageId = serverMessageIDs?.upperBound
+      canLoadOlderFromLocal = serverMessageIDs != nil
         && olderCandidateMessageID != nil
         && coverage.hasCertifiedOlderEdge
-      canLoadNewerFromLocal = bounds != nil
+      canLoadNewerFromLocal = serverMessageIDs != nil
         && newerCandidateMessageID != nil
         && coverage.hasCertifiedNewerEdge
       historyCoverage = coverage
@@ -1426,6 +1484,38 @@ public class MessagesProgressiveViewModel {
 
     var hasNewerLocalMessages: Bool {
       newerCandidateMessageID != nil
+    }
+
+    /// The edges after a live change put rows with `addedMessageIDs` into the window this value
+    /// describes, without reading the database. Nil when only a read can tell.
+    ///
+    /// The edges depend on the oldest and newest server IDs in the window, the saved holes and the
+    /// nearest saved rows past each side. Live sends, confirmations and new messages change no hole
+    /// (pages, invalidations and clears do, and publish a reload), and a message saved past the newest
+    /// row is published as an add. So:
+    /// - a row without a server ID (a send still waiting for one) changes nothing;
+    /// - at the certified live end, IDs newer than the oldest row leave the older side as it was, and
+    ///   nothing saved lies past the newest row.
+    func addingLiveRows(withMessageIDs addedMessageIDs: [Int64], to messages: [FullMessage]) -> Self? {
+      let added = Set(addedMessageIDs.lazy.filter { $0 > 0 })
+      var previousOldest: Int64?
+      var previousNewest: Int64?
+      for index in messages.indices {
+        let id = messages[index].message.messageId
+        guard id > 0, !added.contains(id) else { continue }
+        previousOldest = min(previousOldest ?? id, id)
+        previousNewest = max(previousNewest ?? id, id)
+      }
+      // The window changed in some other way since this value was read.
+      guard previousOldest == oldestLoadedMessageId, previousNewest == newestLoadedMessageId else { return nil }
+      guard let lowestAdded = added.min(), let highestAdded = added.max() else { return self }
+      guard historyCoverage.isAtCertifiedLiveEnd,
+            let oldest = oldestLoadedMessageId, let newest = newestLoadedMessageId, lowestAdded > oldest
+      else { return nil }
+      return LoadedWindowMetadata(
+        serverMessageIDs: oldest ... max(newest, highestAdded), holes: holes,
+        olderCandidateMessageID: olderCandidateMessageID, newerCandidateMessageID: nil
+      )
     }
 
     fileprivate func projecting(
@@ -1684,10 +1774,20 @@ public class MessagesProgressiveViewModel {
   /// entry instead of being rebuilt for the whole window.
   private func replaceRow(at index: Int, with message: FullMessage) {
     assert(messages[index].id == message.id)
-    isReplacingRowInPlace = true
+    isChangingRowsInPlace = true
     messages[index] = message
-    isReplacingRowInPlace = false
+    isChangingRowsInPlace = false
     messagesByID[message.id] = message
+  }
+
+  /// For a change of a few rows: `rows` differs from the window only by the rows named.
+  private func changeRows(to rows: [FullMessage], setting changed: [FullMessage] = [], removing removed: [Int64] = []) {
+    isChangingRowsInPlace = true
+    messages = rows
+    isChangingRowsInPlace = false
+    for message in changed { messagesByID[message.id] = message }
+    for id in removed { messagesByID[id] = nil }
+    assert(messagesByID.count == messages.count)
   }
 
   // TODO: make it O(1) instead of O(n)
@@ -1699,7 +1799,19 @@ public class MessagesProgressiveViewModel {
 
   /// Live publications change rows the view already shows. They refresh the
   /// paging edges for those rows and never decide which rows stay loaded.
-  private func refreshLoadedWindowMetadata() {
+  ///
+  /// `addedMessageIDs` names the server IDs the change put into the window (a new row, or a send gaining
+  /// its ID). When the edges follow from them alone (`LoadedWindowMetadata.addingLiveRows`), nothing is
+  /// read on the main thread.
+  private func refreshLoadedWindowMetadata(addedMessageIDs: [Int64]? = nil) {
+    loadedWindowMetadataGeneration &+= 1
+    if let addedMessageIDs,
+       let derived = windowMetadata?.addingLiveRows(withMessageIDs: addedMessageIDs, to: messages)
+    {
+      windowMetadata = derived
+      return
+    }
+    liveMetadataDatabaseReads += 1
     let metadata: LoadedWindowMetadata
     do {
       metadata = try db.reader.read { db in
@@ -1709,13 +1821,7 @@ public class MessagesProgressiveViewModel {
       Log.shared.error("Failed to update loaded window metadata", error: error)
       metadata = Self.unknownLoadedWindowMetadata(for: messages)
     }
-    loadedWindowMetadataGeneration &+= 1
-    oldestLoadedMessageId = metadata.oldestLoadedMessageId
-    newestLoadedMessageId = metadata.newestLoadedMessageId
-    canLoadOlderFromLocal = metadata.canLoadOlderFromLocal
-    canLoadNewerFromLocal = metadata.canLoadNewerFromLocal
-    hasNewerLocalMessages = metadata.hasNewerLocalMessages
-    historyCoverage = metadata.historyCoverage
+    windowMetadata = metadata
   }
 
   /// Rows render as they scroll into view. Loading the users their reply-thread
@@ -1795,12 +1901,7 @@ public class MessagesProgressiveViewModel {
     // optimistic insertion after the view has received its incremental index.
     messages = projection.messages
     updateRange()
-    oldestLoadedMessageId = projection.metadata.oldestLoadedMessageId
-    newestLoadedMessageId = projection.metadata.newestLoadedMessageId
-    canLoadOlderFromLocal = projection.metadata.canLoadOlderFromLocal
-    canLoadNewerFromLocal = projection.metadata.canLoadNewerFromLocal
-    hasNewerLocalMessages = projection.metadata.hasNewerLocalMessages
-    historyCoverage = projection.metadata.historyCoverage
+    windowMetadata = projection.metadata
     return true
   }
 
@@ -1897,7 +1998,7 @@ public class MessagesProgressiveViewModel {
       aroundBatch = sort(batch: aroundBatch)
       // A reload queued before this jump (often by saving the target's history)
       // read the old window; finishing later, it would replace this one.
-      invalidatePendingReload()
+      cancelReload()
       // A latest or unread window still being read was asked for before this jump.
       windowRequestGeneration &+= 1
       windowEpoch &+= 1
@@ -2244,10 +2345,9 @@ public class MessagesProgressiveViewModel {
     let peer = peer
     let epoch = windowEpoch
     let previousIDs = messages.map(\.id)
-    let publicationRevision = publisher.publicationRevision(for: peer)
     let readID = UUID()
-    pageReadChanges[readID] = PageReadChanges()
-    defer { pageReadChanges[readID] = nil }
+    publicationsDuringPages[readID] = PublicationsDuringRead()
+    defer { publicationsDuringPages[readID] = nil }
 
     log
       .debug(
@@ -2260,7 +2360,11 @@ public class MessagesProgressiveViewModel {
       )
       let rawCount = messagesBatch.count
       guard !Task.isCancelled, epoch == windowEpoch, pageStillAdjoins(request) else { return false }
-      messagesBatch = pageReadChanges[readID]?.applying(to: messagesBatch) ?? messagesBatch
+      let published = publicationsDuringPages[readID] ?? PublicationsDuringRead()
+      // A reload that overtook this page emptied the window: the page is from before the history was cleared.
+      if published.reloadWasRequested, oldestLoadedMessageId == nil { return false }
+      let isSettled = !published.reloadWasRequested && !published.disagrees(with: messagesBatch)
+      messagesBatch = published.applying(to: messagesBatch, currentUserId: currentUserId)
 
       log.trace("loaded additional messages async: \(rawCount)")
 
@@ -2283,9 +2387,11 @@ public class MessagesProgressiveViewModel {
       )
 
       updateRange()
-      // A reload still reading was sized for the rows before this page.
-      if reloadTask != nil || publicationRevision != publisher.publicationRevision(for: peer) {
-        scheduleReload(animated: false)
+      // A reload still reading was sized for the rows before this page. One that already landed read
+      // later than the page did, so the page may show what it corrected. And a message that arrived
+      // while the page was read may belong inside it: the window left it to paging, which missed it.
+      if pendingReload != nil || !isSettled || published.addedIDs.contains(where: { messagesByID[$0] == nil }) {
+        startReload(animated: false)
       }
       await updateLoadedWindowMetadataAsync(retainingMessageIDs: Set(previousIDs))
       guard !Task.isCancelled else { return false }
@@ -2426,6 +2532,8 @@ public final class MessagesPublisher {
     case pinnedMessages(PinnedMessagesChange)
     case delete(MessageDelete)
     case reload(peer: Peer, animated: Bool?)
+    /// Which stretches of the chat's history are known to be complete changed. Its messages did not.
+    case historyCoverageChanged(peer: Peer)
   }
 
   private let db: AppDatabase
@@ -2450,6 +2558,7 @@ public final class MessagesPublisher {
         case let .acknowledgements(change): publicationCounts[change.peer, default: 0] &+= 1
         case let .delete(change): publicationCounts[change.peer, default: 0] &+= 1
         case let .reload(peer, _): publicationCounts[peer, default: 0] &+= 1
+        case let .historyCoverageChanged(peer): publicationCounts[peer, default: 0] &+= 1
         case .pinnedMessages: pinPublicationCount &+= 1
       }
     }
@@ -2840,6 +2949,11 @@ public final class MessagesPublisher {
     publisher.send(.reload(peer: peer, animated: animated))
   }
 
+  func historyCoverageChanged(peer: Peer) {
+    guard shouldPublish(peer: peer) else { return }
+    publisher.send(.historyCoverageChanged(peer: peer))
+  }
+
   public func messageUpdatedWithId(messageId: Int64, chatId: Int64, peer: Peer, animated: Bool?) {
     guard shouldPublish(peer: peer) else { return }
 
@@ -2898,6 +3012,8 @@ private extension MessagesPublisher.UpdateType {
         "delete"
       case .reload:
         "reload"
+      case .historyCoverageChanged:
+        "coverage"
     }
   }
 }

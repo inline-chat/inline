@@ -29,7 +29,7 @@ struct MessagePagePublicationTests {
     #expect(model.messages.contains { $0.message.messageId == 229 })
     #expect(!model.messages.contains { $0.message.messageId == 230 })
 
-    // The delete crossed the page's read, so a reload of the paged window follows. It keeps the page.
+    // Whatever still follows keeps the page, and the message stays deleted.
     try await model.waitForReloadToSettle()
     #expect(model.messages.contains { $0.message.messageId == 229 })
     #expect(!model.messages.contains { $0.message.messageId == 230 })
@@ -63,6 +63,62 @@ struct MessagePagePublicationTests {
     try await model.waitForReloadToSettle()
     #expect(model.messages.first { $0.message.messageId == 230 }?.message.text == "Edited while paging")
     #expect(model.messagesByID[edited.id]?.message.text == "Edited while paging")
+  }
+
+  /// The page read its rows, the history was cleared, and the clear's reload landed first.
+  @Test @MainActor
+  func olderPageDoesNotBringBackAClearedHistory() async throws {
+    let fixture = try await PageFixture()
+    defer { fixture.close() }
+    let model = try await fixture.model()
+    defer { model.dispose() }
+    model.leaveBottomForOlderPages()
+    fixture.gate.arm()
+    let page = Task { @MainActor in await model.loadBatchAsync(at: .older) }
+    defer { fixture.gate.release() }
+    try await fixture.gate.waitUntilSnapshotWasRead()
+
+    try await fixture.database.dbWriter.write { db in
+      try db.execute(sql: "UPDATE chat SET lastMsgId = NULL")
+      try Message.filter(Message.Columns.chatId == 1).deleteAll(db)
+    }
+    fixture.publisher.publisher.send(.reload(peer: .thread(id: 1), animated: false))
+    try await model.waitForReloadToSettle()
+    #expect(model.messages.isEmpty)
+    fixture.gate.release()
+
+    #expect(await page.value == false)
+    #expect(model.messages.isEmpty)
+    try await model.waitForReloadToSettle()
+    #expect(model.messages.isEmpty)
+  }
+
+  /// Catch-up saves its changes without naming them, and asks for a reload. Here it lands before the page.
+  @Test @MainActor
+  func olderPageIsReadAgainAfterAReloadOvertookIt() async throws {
+    let fixture = try await PageFixture()
+    defer { fixture.close() }
+    let model = try await fixture.model()
+    defer { model.dispose() }
+    model.leaveBottomForOlderPages()
+    fixture.gate.arm()
+    let page = Task { @MainActor in await model.loadBatchAsync(at: .older) }
+    defer { fixture.gate.release() }
+    try await fixture.gate.waitUntilSnapshotWasRead()
+
+    try await fixture.database.dbWriter.write { db in
+      try Message.filter(Message.Columns.chatId == 1 && Message.Columns.messageId == 230).deleteAll(db)
+      try db.execute(sql: "UPDATE message SET text = 'Caught up' WHERE chatId = 1 AND messageId = 229")
+    }
+    fixture.publisher.publisher.send(.reload(peer: .thread(id: 1), animated: false))
+    try await model.waitForReloadToSettle()
+    fixture.gate.release()
+
+    #expect(await page.value)
+    try await model.waitForReloadToSettle()
+    #expect(model.messages.first { $0.message.messageId == 229 }?.message.text == "Caught up")
+    #expect(!model.messages.contains { $0.message.messageId == 230 })
+    #expect(model.messages.contains { $0.message.messageId == 228 })
   }
 
   @Test @MainActor

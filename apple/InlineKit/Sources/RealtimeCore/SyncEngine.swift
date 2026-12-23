@@ -867,15 +867,21 @@ struct SyncEngine {
         target: Cursor(seq: through, date: max(start.date, date)),
         reason: reason
       )
-    case let .apply(content):
+    case var .apply(content):
       // The page is the authority: live copies it covers are dropped, and one
-      // that contradicts it is reported.
-      var fetched = content.updates[...]
-      let conflict = buckets[key]!.buffer.updates.contains { live in
-        guard live.seq > start.seq, live.seq <= content.through else { return false }
-        if content.skipped.contains(Int64(live.seq)) { return true }
-        fetched = fetched.drop { $0.seq < live.seq }
-        return fetched.first.map { $0.seq == live.seq && $0.contradicts(live) } ?? false
+      // that contradicts it is reported. Only a live copy that says more than the
+      // server stored takes its place.
+      var conflict = false
+      var index = 0
+      for live in buckets[key]!.buffer.updates where live.seq > start.seq && live.seq <= content.through {
+        if content.skipped.contains(Int64(live.seq)) { conflict = true }
+        while index < content.updates.count, content.updates[index].seq < live.seq { index += 1 }
+        guard index < content.updates.count, content.updates[index].seq == live.seq else { continue }
+        if content.updates[index].contradicts(live) {
+          conflict = true
+        } else if live.isStoredWithoutSecrets {
+          content.updates[index] = live
+        }
       }
       buckets[key]!.buffer.remove(through: content.through)
       if conflict { queue.append(.problem(key, .liveConflict)) }

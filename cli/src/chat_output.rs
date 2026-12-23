@@ -7,6 +7,7 @@ use crate::output::{
 };
 use crate::peer::{MessageKey, PeerKey, peer_key_from_peer};
 use inline_protocol::proto;
+use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub(crate) enum ChatKind {
@@ -175,15 +176,16 @@ pub(crate) trait ChatPageSource {
 }
 
 /// Walks server pages until `want` chats survive the local filters, or the end.
+/// Also says whether the server has pages this walk did not read.
 pub(crate) async fn fetch_chat_pages(
     request: &PagedChatList,
     scope: &ChatListScope,
     text_filter: Option<&str>,
     source: &mut impl ChatPageSource,
-) -> Result<proto::GetChatsResult, Box<dyn std::error::Error>> {
+) -> Result<(proto::GetChatsResult, bool), Box<dyn std::error::Error>> {
     let mut merged = proto::GetChatsResult::default();
     if request.empty || request.want == Some(0) {
-        return Ok(merged);
+        return Ok((merged, false));
     }
     let mut offset = None;
     loop {
@@ -223,7 +225,17 @@ pub(crate) async fn fetch_chat_pages(
     if request.hide_subthreads_without_dialog {
         merged = hide_subthreads_without_dialog(merged);
     }
-    Ok(merged)
+    Ok((merged, offset.is_some()))
+}
+
+/// A limited chat list as JSON. The server's cursor is not a chat offset, so
+/// it says only whether a larger `--offset` would find more.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatPageOutput {
+    #[serde(flatten)]
+    pub payload: proto::GetChatsResult,
+    pub has_more: bool,
 }
 
 fn count_listed_chats(
@@ -425,15 +437,9 @@ pub(crate) fn build_chat_list(
     current_user: Option<&proto::User>,
     limit: Option<usize>,
     offset: Option<usize>,
-    filter: Option<&str>,
 ) -> Result<ChatListOutput, Box<dyn std::error::Error>> {
     let now = current_epoch_seconds() as i64;
     let current_user_id = current_user.map(|user| user.id);
-
-    let needle = filter
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_lowercase());
 
     let mut users_by_id: HashMap<i64, proto::User> = HashMap::new();
     for user in &result.users {
@@ -524,19 +530,6 @@ pub(crate) fn build_chat_list(
                 peer_type: "unknown".to_string(),
                 id: chat.id,
             });
-
-        if let Some(needle) = needle.as_deref() {
-            let mut haystacks = Vec::with_capacity(5);
-            haystacks.push(display_name.to_lowercase());
-            if let Some(space_name) = space_name.as_deref() {
-                haystacks.push(space_name.to_lowercase());
-            }
-            haystacks.push(chat.id.to_string());
-            haystacks.push(peer.id.to_string());
-            if !haystacks.iter().any(|value| value.contains(needle)) {
-                continue;
-            }
-        }
 
         drafts.push(DraftItem {
             chat,
@@ -843,7 +836,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let output = build_chat_list(payload, None, None, None, None).unwrap();
+        let output = build_chat_list(payload, None, None, None).unwrap();
         assert_eq!(output.items[0].last_message.as_ref().unwrap().message.id, 2);
     }
 
@@ -1266,12 +1259,13 @@ mod tests {
             ]),
             requests: Vec::new(),
         };
-        let merged = fetch_chat_pages(&request, &scope, None, &mut source)
+        let (merged, more) = fetch_chat_pages(&request, &scope, None, &mut source)
             .await
             .unwrap();
 
         let ids: Vec<i64> = merged.chats.iter().map(|chat| chat.id).collect();
         assert_eq!(ids, vec![1, 3, 4]);
+        assert!(more, "the last page read names another one");
         assert_eq!(merged.next_offset, None);
         let sizes: Vec<_> = source.requests.iter().map(|input| input.limit).collect();
         assert_eq!(sizes, vec![Some(3), Some(25)]);
@@ -1306,11 +1300,12 @@ mod tests {
             ]),
             requests: Vec::new(),
         };
-        let merged = fetch_chat_pages(&request, &scope, None, &mut source)
+        let (merged, more) = fetch_chat_pages(&request, &scope, None, &mut source)
             .await
             .unwrap();
         let ids: Vec<i64> = merged.chats.iter().map(|chat| chat.id).collect();
         assert_eq!(ids, vec![1, 3]);
+        assert!(!more);
         assert!(merged.dialogs.is_empty());
         assert_eq!(source.requests.len(), 2);
         assert!(source.requests.iter().all(|input| input.limit == Some(100)));

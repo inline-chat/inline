@@ -112,6 +112,7 @@ Prefer YAML for behaviour and env vars for secrets.
 | --- | --- | --- |
 | `INLINE_ALLOWED_USERS` / `allow_from`, `allowed_users` | | User ids allowed to DM the bot; setting it makes DMs allowlisted. |
 | `INLINE_ALLOW_ALL_USERS` / `allow_all_users` | `false` | Allow any sender. Trusted or dev setups only. |
+| `INLINE_ALLOW_BOTS` / `allow_bots` | `none` | `mentions` or `all` lets other bots in without listing their ids. Either way a bot must mention this bot or reply to it. |
 | `INLINE_DM_POLICY` / `dm_policy` | `open` | `open`, `allowlist`, or `disabled`. |
 | `INLINE_GROUP_POLICY` / `group_policy` | `open` | `open`, `allowlist` (needs `group_allow_from`), or `disabled`. |
 | `INLINE_GROUP_ALLOW_FROM` / `group_allow_from` | | User ids allowed to invoke the bot in groups. |
@@ -202,7 +203,8 @@ those get no prefix
 
 - **Messaging**: realtime inbound with catch-up, replies, edits, deletes,
   typing, Markdown, long-message splitting, and photo, video, voice and
-  document uploads and downloads. Token streaming is opt-in
+  document uploads and downloads. Voice messages need `ffmpeg` on the Hermes
+  machine; without it they arrive as audio files. Token streaming is opt-in
   (`streaming.enabled` plus `display.platforms.inline.streaming`).
 - **Output**: each bot's Output setting in Inline (per-chat override) picks
   **Detailed**, a collapsible live progress message per turn, or **Friendly**,

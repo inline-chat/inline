@@ -405,6 +405,7 @@ public struct GetChatsTransaction: Transaction2 {
           ) {
             case let .seeded(state):
               seededStates[pending.bucketKey] = state
+              countOrderedChatIDs.insert(pending.chat.id)
               continue
             case .cursorRejected:
               // Cursor admission owns the whole cold snapshot savepoint.
@@ -471,6 +472,13 @@ public struct GetChatsTransaction: Transaction2 {
           // Root repair loses continuity for every tag space, so none may inherit
           // coverage from this partial collection of message coordinates.
           try MessageHistoryCoverageStore.invalidateAll(db, chatId: chat.id)
+        }
+        // An open chat may now have a gap past the rows it shows. It keeps them, and fetches what is missing.
+        let peers = result.dialogs.filter(\.hasKnownPeer).map { $0.peer.toPeer() }
+        db.afterNextTransaction { _ in
+          Task(priority: .userInitiated) { @MainActor in
+            for peer in peers { MessagesPublisher.shared.historyCoverageChanged(peer: peer) }
+          }
         }
       }
     }

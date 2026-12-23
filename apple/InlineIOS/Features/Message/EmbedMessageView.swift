@@ -31,6 +31,9 @@ class EmbedMessageView: UIView {
     case compose
   }
 
+  /// How many messages a forward in the composer holds.
+  var forwardCount = 1
+
   // Existing header/compose consumers retain their own sizing policy.
   static let height: CGFloat = ceil(Constants.verticalPadding * 2
     + UIFont.systemFont(ofSize: 14, weight: .medium).lineHeight
@@ -463,7 +466,7 @@ private extension EmbedMessageView {
       case .editingInCompose:
         String(localized: "Editing message")
       case .forwardingInCompose:
-        String(localized: "Forward Message")
+        forwardCount == 1 ? String(localized: "Forward Message") : String(localized: "Forward \(forwardCount) Messages")
       case .pinnedInHeader:
         pinnedHeaderTitle
     }

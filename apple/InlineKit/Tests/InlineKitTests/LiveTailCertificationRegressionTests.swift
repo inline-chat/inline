@@ -70,7 +70,7 @@ struct LiveTailCertificationRegressionTests {
         publishChanges: false,
         suppressNotifications: true,
         materializeMissingReferences: true,
-        incrementUnreadCount: false
+        counting: .none
       )
 
       #expect(try Message.fetchOne(db, key: ["messageId": 41, "chatId": 7]) != nil)

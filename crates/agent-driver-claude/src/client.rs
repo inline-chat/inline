@@ -654,6 +654,9 @@ impl ClaudeClient {
     }
 }
 
+/// How long after Claude exits its last output may still arrive.
+const EXIT_DRAIN: Duration = Duration::from_secs(2);
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -771,8 +774,25 @@ async fn read_loop(inner: Arc<Inner>, mut reader: BoxReader, mut sink: EventSink
     let mut line = Vec::new();
     let mut last_error_result: Option<ResultMessage> = None;
     let mut read_error = None;
+    // Something Claude started can hold its stdout open after it died. What
+    // Claude wrote is read by then, so the session ends without waiting.
+    let mut exited = inner.reaped.subscribe();
+    let abandoned = async {
+        // Plain streams have no process that could die.
+        if inner.pid.is_some() && exited.wait_for(Option::is_some).await.is_ok() {
+            tokio::time::sleep(EXIT_DRAIN).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(abandoned);
     loop {
-        match transport::read_line(&mut reader, &mut line).await {
+        let read = tokio::select! {
+            biased;
+            read = transport::read_line(&mut reader, &mut line) => read,
+            () = &mut abandoned => break,
+        };
+        match read {
             Ok(false) => break,
             Ok(true) => {}
             Err(error) => {
@@ -986,6 +1006,15 @@ mod tests {
         .await;
         let receipt = interrupt.await.unwrap().unwrap();
         assert_eq!(receipt.cancelled.unwrap(), ["l1"]);
+    }
+
+    #[tokio::test]
+    async fn streams_without_a_process_stay_open_while_quiet() {
+        let (_client, mut events, mut cli) = harness(ClientConfig::default());
+        tokio::time::sleep(EXIT_DRAIN + Duration::from_millis(200)).await;
+        cli.write(json!({"type": "system", "subtype": "later"}))
+            .await;
+        assert!(matches!(events.recv().await, Some(ClientEvent::Message(_))));
     }
 
     #[tokio::test]
@@ -1209,6 +1238,28 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         false
+    }
+
+    #[tokio::test]
+    async fn a_descendant_holding_stdout_does_not_keep_a_dead_session_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = fake_cli(
+            dir.path(),
+            "sleep 30 &\necho $! > \"$PID_FILE.child\"\nexit 3",
+        );
+        let (client, _events) = ClaudeClient::spawn(&options, fast()).unwrap();
+        let report = client
+            .wait_exit(Duration::from_secs(10))
+            .await
+            .expect("the exit should be reported while the child runs");
+        assert_eq!(report.status.and_then(|status| status.code()), Some(3));
+        let child: libc::pid_t = std::fs::read_to_string(dir.path().join("pid.child"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(alive(child as u32), "the child should still hold stdout");
+        unsafe { libc::kill(child, libc::SIGKILL) };
     }
 
     #[tokio::test]

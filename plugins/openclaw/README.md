@@ -31,7 +31,7 @@ openclaw plugins inspect inline --json
 openclaw channels status --channel inline --probe --json
 ```
 
-- An exact install keeps its version pin. Preview with `openclaw plugins update inline --dry-run`; move to stable with `openclaw plugins update @inline-openclaw/inline@latest --accept-capabilities`.
+- An exact install keeps its version pin. Preview with `openclaw plugins update inline --dry-run`; move a `1.0` install to the newest `1.0` build with `openclaw plugins update @inline-openclaw/inline@alpha --accept-capabilities`. `@latest` is the older `0.0.x` line and would downgrade it.
 - Pass the same `--profile <name>` to every command when using a named profile.
 - An OpenClaw owner can also run `/inline_update` in Inline.
 

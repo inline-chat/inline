@@ -15,8 +15,9 @@ pub const CORE_FLOOR: Version = Version::new(2, 2, 0);
 pub const JOB_LIST: Version = Version::new(2, 2, 6);
 
 /// First release that cancels a background job
-/// (`POST /api/experimental/job/{id}/cancel`). A cancelled job sends no
-/// completion notice, and cancelling a sub-agent's job interrupts the child.
+/// (`POST /api/experimental/job/{id}/cancel`). Cancelling a sub-agent's job
+/// interrupts the child. By 2.6 a cancelled job sends a completion notice
+/// unless `quiet=true`, which older releases ignore.
 pub const JOB_CANCEL: Version = Version::new(2, 4, 0);
 
 /// Parses what `opencode --version` or `/api/info` reports.

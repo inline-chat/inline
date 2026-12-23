@@ -15,6 +15,8 @@ pub use session::{
     ClaudeHarness, ClaudeHarnessConfig, ClaudeSession, availability, parse_permission_modes,
 };
 
+use std::path::Path;
+
 use inline_agent_bridge::harness::SetupReason;
 
 use crate::version::ClaudeVersion;
@@ -24,16 +26,19 @@ use crate::version::ClaudeVersion;
 pub const CORE_FLOOR: ClaudeVersion = ClaudeVersion::new(2, 0, 32);
 
 /// A typed Claude startup failure as a setup state with its fix.
-pub fn setup_reason(reason: &str, message: &str) -> SetupReason {
+pub fn setup_reason(reason: &str, message: &str, folder: Option<&Path>) -> SetupReason {
     match reason {
         "cli_version_too_old" => SetupReason::UpdateRuntime {
-            min_version: "the minimum Anthropic requires".into(),
+            // The CLI doesn't name the version it needs.
+            min_version: String::new(),
             found: None,
         },
         "cwd_unavailable" => SetupReason::FolderUnavailable {
-            path: String::new(),
+            path: folder.map_or_else(String::new, |folder| folder.display().to_string()),
         },
-        "gateway_signin_required" | "org_config_refused" => SetupReason::SignIn,
+        "gateway_signin_required" | "org_config_refused" | "org_signin_ended" => {
+            SetupReason::SignIn
+        }
         _ => SetupReason::Harness {
             code: reason.to_string(),
             message: message.to_string(),

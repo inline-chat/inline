@@ -90,22 +90,31 @@ inline message wait -c 123                            # block until new messages
 
 Message text is Markdown; see `inline message send --help` for the supported
 syntax. Messages sent from a detected coding agent show "Sent via <agent>";
-pass `--as-me` to omit it.
+pass `--as-me` to omit it. JPEG, PNG and WebP photos are sent without their
+location and camera data; `--force-file` sends the file exactly as it is.
 
 ### Search
 
 ```bash
-inline search "release checklist" -c 123 -L 50
+inline search "release checklist"                     # every chat you can see
+inline search "release checklist" -c 123 -L 50        # one chat; -c also takes a chat link
 inline search -c 123 -q deploy -q rollback            # repeated -q are ORed
 inline search -c 123 --filter documents               # photos|videos|photo-video|documents|links|voice-memos
 ```
 
-Continue paging with `--offset-id`. Time and sender filters apply to the fetched
-page; JSON includes `page.nextOffsetId`.
+Searching every chat needs a sign-in from `inline login --browser` or from
+`--send-code` and `--code`. `INLINE_TOKEN`, approval in the Mac app and a code
+typed at the prompt aren't enough. Searching one chat works with any of them.
+
+Across chats, filters cover all results; continue with `--cursor` (JSON
+`nextCursor`). In one chat, continue with `--offset-id`; time and sender filters
+apply to the fetched page, and JSON includes `page.nextOffsetId`, which is `null`
+when nothing older is left. `inline chats list -L 50` pages with `--offset`; its JSON says `hasMore`.
 
 ### Transcripts, export, and media
 
 ```bash
+inline transcript -c 123 --since 7d --output week.md   # everything from the last 7 days
 inline transcript -c 123 -L 500 --output feedback.md
 inline transcript -c 123 -L 500 --download-media --output ./feedback-bundle
 inline message export -c 123 -L 500 --format jsonl --output feedback.jsonl   # json|jsonl|markdown|csv
@@ -188,7 +197,7 @@ inline bridge status
 Targets: `codex`, `claude`, `opencode`, `amp`, `antigravity`, `pi`, `grok` (Grok Build), `openclaw`, `hermes`, and `dots`
 (ChatGPT Dot). `inline setup grok-bot` bridges each of your Grok bots
 (experimental, unofficial). Bots answer only their owner by default; see `--access`,
-`--allow-user`, and `inline bridge operators add USER_ID`. Manage the service
+`--allow-user`, and `inline bots access grant`. Manage the service
 with `inline bridge start | stop | restart | logs | doctor | uninstall`.
 
 See [Local coding-agent bridge](docs/local-agent-bridge.md) for providers,

@@ -52,7 +52,8 @@ impl OwnerCalls for Owner {
     fn lookup(
         &self,
         _: proto::GetAgentSessionInput,
-    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
         Box::pin(async {
             Ok(proto::GetAgentSessionResult {
                 connection: Some(proto::AgentSessionConnection {
@@ -91,6 +92,12 @@ struct FakeSession {
     children: Mutex<Vec<inline_agent_bridge::harness::ChildRef>>,
     /// Stops that reached the session: `interrupt` or the stopped child.
     stops: Mutex<Vec<String>>,
+    /// Closes itself when interrupted, as Pi does when it is stuck.
+    closes_on_stop: std::sync::atomic::AtomicBool,
+    /// Never confirms that a child stopped.
+    children_hang: std::sync::atomic::AtomicBool,
+    /// Lets the session go when asked, after writing this.
+    last_words: Mutex<Option<String>>,
 }
 
 impl FakeSession {
@@ -187,12 +194,23 @@ impl Session for FakeSession {
             self.modes.lock().unwrap().push(mode.as_str().to_owned());
         }
         match &op {
-            Op::Interrupt { .. } => self.stops.lock().unwrap().push("interrupt".to_owned()),
+            Op::Interrupt { .. } => {
+                self.stops.lock().unwrap().push("interrupt".to_owned());
+                if self.closes_on_stop.load(Ordering::SeqCst) {
+                    self.live.lock().unwrap().take();
+                    self.hub.emit(Event::State {
+                        state: inline_agent_bridge::harness::RunState::Released,
+                    });
+                }
+            }
             Op::StopChild { child } => {
                 self.stops
                     .lock()
                     .unwrap()
                     .push(child.id.as_str().to_owned());
+                if self.children_hang.load(Ordering::SeqCst) {
+                    return Box::pin(std::future::pending());
+                }
                 self.children
                     .lock()
                     .unwrap()
@@ -232,8 +250,142 @@ impl Session for FakeSession {
     }
 
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError> {
-        Box::pin(async { Err(OpError::Rejected("not in these tests".into())) })
+        Box::pin(async {
+            let Some(text) = self.last_words.lock().unwrap().take() else {
+                return Err(OpError::Rejected("not in these tests".into()));
+            };
+            self.live.lock().unwrap().take();
+            self.hub.emit(said("last-words", &text));
+            Ok(Released {
+                key: self.key.clone(),
+                outcome: inline_agent_bridge::harness::ReleaseOutcome::NativeReleased,
+                cancelled_interactions: Vec::new(),
+                pending_inputs: Vec::new(),
+                stopped_children: Vec::new(),
+            })
+        })
     }
+}
+
+/// A finished text of the main agent.
+fn said(id: &str, text: &str) -> Event {
+    use inline_agent_bridge::harness::{Item, ItemBody, ItemId, ItemStatus, ItemUpdate};
+    Event::Item(Item::new(
+        ItemId::new(id).unwrap(),
+        None,
+        ItemUpdate::Completed {
+            body: ItemBody::Message {
+                role: inline_agent_bridge::harness::MessageRole::Assistant,
+                text: text.to_owned(),
+                input: None,
+            },
+            status: ItemStatus::Completed,
+        },
+        serde_json::Value::Null,
+    ))
+}
+
+/// A command of the main agent that starts.
+fn runs(id: &str, command: &str) -> Event {
+    use inline_agent_bridge::harness::{Item, ItemBody, ItemId, ItemUpdate};
+    Event::Item(Item::new(
+        ItemId::new(id).unwrap(),
+        None,
+        ItemUpdate::Started {
+            body: ItemBody::Command {
+                command: command.to_owned(),
+                cwd: None,
+                actions: Vec::new(),
+                output: None,
+                exit_code: None,
+                duration_ms: None,
+            },
+        },
+        serde_json::Value::Null,
+    ))
+}
+
+/// More output of a command that runs.
+fn prints(id: &str, text: &str) -> Event {
+    use inline_agent_bridge::harness::{DeltaStream, Item, ItemDelta, ItemId, ItemUpdate};
+    Event::Item(
+        Item::new(
+            ItemId::new(id).unwrap(),
+            None,
+            ItemUpdate::Delta {
+                delta: ItemDelta {
+                    stream: DeltaStream::Output,
+                    index: None,
+                    text: text.to_owned(),
+                },
+            },
+            serde_json::Value::Null,
+        )
+        .with_kind(inline_agent_bridge::harness::ItemKind::Command),
+    )
+}
+
+/// What the bot posted: each message's text as last edited, by ID, and
+/// every edit in order.
+#[derive(Default)]
+struct Posted {
+    messages: std::collections::BTreeMap<i64, String>,
+    edits: Vec<String>,
+}
+
+impl Posted {
+    fn containing(&self, text: &str) -> usize {
+        self.messages
+            .values()
+            .filter(|message| message.contains(text))
+            .count()
+    }
+}
+
+/// Takes every message the bot posts, edits or deletes, as Inline does.
+fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> {
+    let posted = Arc::new(Mutex::new(Posted::default()));
+    let kept = posted.clone();
+    backend.handle_rpc(move |_, input| {
+        let mut posted = kept.lock().unwrap();
+        let result = match input {
+            proto::rpc_call::Input::SendMessage(send) => {
+                let id = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
+                posted.messages.insert(id, send.message.unwrap_or_default());
+                Ok(proto::rpc_result::Result::SendMessage(
+                    proto::SendMessageResult {
+                        updates: vec![proto::Update {
+                            update: Some(proto::update::Update::UpdateMessageId(
+                                proto::UpdateMessageId {
+                                    message_id: id,
+                                    random_id: send.random_id.unwrap_or_default(),
+                                },
+                            )),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))
+            }
+            proto::rpc_call::Input::EditMessage(edit) => {
+                posted.edits.push(edit.text.clone());
+                posted.messages.insert(edit.message_id, edit.text);
+                Ok(proto::rpc_result::Result::EditMessage(Default::default()))
+            }
+            proto::rpc_call::Input::DeleteMessages(delete) => {
+                for id in delete.message_ids {
+                    posted.messages.remove(&id);
+                }
+                Ok(proto::rpc_result::Result::DeleteMessages(Default::default()))
+            }
+            _ => Err(inline_client::BackendError::new(
+                inline_client::ClientErrorCategory::Network,
+                "offline",
+            )),
+        };
+        Box::pin(async move { result })
+    });
+    posted
 }
 
 struct FakeHarness {
@@ -398,6 +550,9 @@ fn session_fixture_on(
         answers: Mutex::new(Vec::new()),
         children: Mutex::new(Vec::new()),
         stops: Mutex::new(Vec::new()),
+        closes_on_stop: Default::default(),
+        children_hang: Default::default(),
+        last_words: Mutex::new(None),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -869,8 +1024,9 @@ async fn an_unknown_delivery_is_settled_by_the_session_never_resent() {
 }
 
 #[tokio::test]
-async fn restart_accepts_positive_receipts_and_keeps_unconfirmed_input_unknown() {
-    let (mut runtime, harness, _cleanup) = fixture(false);
+async fn restart_accepts_positive_receipts_and_settles_unconfirmed_input() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
     let (ran, _) = input(&runtime, 13);
     let (lost, _) = input(&runtime, 14);
     runtime.agent.ledger.set(&ran, InputState::Unknown).unwrap();
@@ -882,10 +1038,11 @@ async fn restart_accepts_positive_receipts_and_keeps_unconfirmed_input_unknown()
             turn: TurnId::new("turn-9").unwrap(),
         },
     });
+    let _posted = record_posts(&backend);
     runtime.recover().await;
     until(|| {
         state(&runtime, &ran) == Some(InputState::Consumed)
-            && state(&runtime, &lost) == Some(InputState::Unknown)
+            && state(&runtime, &lost) == Some(InputState::Failed)
     })
     .await;
     assert!(matches!(
@@ -893,6 +1050,57 @@ async fn restart_accepts_positive_receipts_and_keeps_unconfirmed_input_unknown()
         OpenMode::Resume { .. }
     ));
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+}
+
+/// Inline can be out of reach as the bridge starts. Whoever could not be
+/// told that a message did not run hears at the next start.
+#[tokio::test]
+async fn a_sender_who_could_not_be_told_hears_at_the_next_start() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    let (waiting, _) = input(&runtime, 17);
+    let (lost, _) = input(&runtime, 18);
+    runtime.agent.ledger.set(&lost, InputState::Sent).unwrap();
+    runtime.recover().await;
+    // The session settles what it can as it opens, before any new input.
+    let (next, command) = input(&runtime, 19);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
+    assert_eq!(runtime.agent.ledger.unresolved().unwrap().len(), 2);
+
+    let posted = record_posts(&backend);
+    runtime.recover().await;
+    until(|| runtime.agent.ledger.unresolved().unwrap().is_empty()).await;
+    for id in [&waiting, &lost] {
+        assert_eq!(state(&runtime, id), Some(InputState::Failed));
+    }
+    let posted = posted.lock().unwrap();
+    assert_eq!(posted.containing("Fault restarted before this ran."), 1);
+    assert_eq!(
+        posted.containing("Fault could not confirm whether this ran"),
+        1
+    );
+}
+
+/// Inline never takes a reply in a chat the bot can no longer write to, so
+/// the next start does not try again.
+#[tokio::test]
+async fn a_sender_the_bot_cannot_write_to_is_not_tried_again() {
+    let backend = inline_client::InMemoryBackend::new();
+    backend.handle_rpc(|_, _| {
+        Box::pin(async {
+            Err(inline_client::BackendError::new(
+                inline_client::ClientErrorCategory::InvalidInput,
+                "PEER_ID_INVALID",
+            ))
+        })
+    });
+    let (mut runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend);
+    let _ = input(&runtime, 17);
+    let (lost, _) = input(&runtime, 18);
+    runtime.agent.ledger.set(&lost, InputState::Sent).unwrap();
+    runtime.recover().await;
+    until(|| runtime.agent.ledger.unresolved().unwrap().is_empty()).await;
 }
 
 #[tokio::test]
@@ -1068,7 +1276,9 @@ async fn a_forbidden_mode_cannot_be_picked() {
 
 #[tokio::test]
 async fn a_stream_gap_is_not_proof_of_non_delivery() {
-    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let backend = inline_client::InMemoryBackend::new();
+    let _posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
     let (ran, _) = input(&runtime, 81);
     runtime.agent.ledger.set(&ran, InputState::Unknown).unwrap();
     harness.session.hub.emit(Event::Input {
@@ -1084,9 +1294,9 @@ async fn a_stream_gap_is_not_proof_of_non_delivery() {
         });
     }
     runtime.recover().await;
-    until(|| !harness.opened.lock().unwrap().is_empty()).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(state(&runtime, &ran), Some(InputState::Unknown));
+    // Its sender is told, once: the next start finds nothing to settle.
+    until(|| state(&runtime, &ran) == Some(InputState::Failed)).await;
+    assert!(runtime.agent.ledger.unresolved().unwrap().is_empty());
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
@@ -1229,6 +1439,12 @@ async fn a_thread_with_its_own_settings_preset_or_session_keeps_them() {
 async fn pending_final_and_closed_card_recover_after_actor_restart() {
     let (runtime, _, _cleanup) = fixture(false);
     work::recovery_tests::pending_output_survives_restart(runtime.agent.clone()).await;
+}
+
+#[tokio::test]
+async fn mid_turn_messages_inline_does_not_take_yet_are_kept_in_order() {
+    let (runtime, _, _cleanup) = fixture(false);
+    work::recovery_tests::mid_turn_messages_wait_in_order(runtime.agent.clone()).await;
 }
 
 #[tokio::test]
@@ -1635,7 +1851,10 @@ async fn a_skill_command_whose_work_cannot_be_looked_up_runs_on_redelivery() {
         )
         .await
         .unwrap_err();
-    assert!(error.downcast_ref::<WorkUnavailable>().is_some(), "{error}");
+    assert!(
+        matches!(error.downcast_ref(), Some(LookupError::Passing(_))),
+        "{error}"
+    );
     // It is back; the held delivery brings the same command again.
     failures.store(0, Ordering::SeqCst);
     runtime
@@ -1693,8 +1912,9 @@ impl OwnerCalls for UnreachableOwner {
     fn lookup(
         &self,
         _: proto::GetAgentSessionInput,
-    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>> {
-        Box::pin(async { Err("owner connection unavailable".into()) })
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        Box::pin(async { Err(LookupError::Passing("owner connection unavailable".into())) })
     }
 }
 #[tokio::test]
@@ -1717,7 +1937,8 @@ impl OwnerCalls for FlakyOwner {
     fn lookup(
         &self,
         input: proto::GetAgentSessionInput,
-    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
         let failing = self
             .0
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
@@ -1725,7 +1946,7 @@ impl OwnerCalls for FlakyOwner {
             })
             .is_ok();
         if failing {
-            return Box::pin(async { Err("connection closed".into()) });
+            return Box::pin(async { Err(LookupError::Passing("connection closed".into())) });
         }
         Owner.lookup(input)
     }
@@ -1760,21 +1981,590 @@ fn mention_from_agent(message_id: i64) -> MessageRecord {
     }
 }
 
-#[tokio::test]
-async fn a_lookup_that_fails_while_reconnecting_is_asked_again() {
-    let (mut runtime, harness, mut cleanup) = fixture(false);
-    let failures = Arc::new(AtomicUsize::new(WORK_LOOKUP_RETRIES.len()));
-    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(FlakyOwner(failures.clone()));
+/// Fails chat 9's lookups until opened, as an owner connection that is
+/// reconnecting; other chats' answer.
+struct OwnerAwayFor9(Arc<std::sync::atomic::AtomicBool>);
+impl OwnerCalls for OwnerAwayFor9 {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        Owner.connect(input)
+    }
+    fn lookup(
+        &self,
+        input: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        if input.peer_id == Some(api::chat_peer(9)) && !self.0.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(LookupError::Passing("connection closed".into())) });
+        }
+        Owner.lookup(input)
+    }
+}
+
+fn typed(chat_id: i64, message_id: i64, text: &str) -> ClientEvent {
+    ClientEvent::MessageStored {
+        message: MessageRecord {
+            chat_id: InlineId::new(chat_id),
+            message_id: InlineId::new(message_id),
+            sender_id: InlineId::new(1),
+            timestamp: 1,
+            is_outgoing: false,
+            reply_to_message_id: None,
+            transaction: None,
+            content: inline_client::MessageContent::Text { text: text.into() },
+            metadata: inline_client::MessageMetadata {
+                sender_is_bot: Some(false),
+                entities: text
+                    .starts_with('/')
+                    .then(|| inline_client::MessageEntityRecord {
+                        kind: "TYPE_BOT_COMMAND".into(),
+                        offset: 0,
+                        length: text.len() as i64,
+                        user_id: None,
+                        agent_id: None,
+                        group_id: None,
+                        chat_id: None,
+                        value: None,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+        },
+    }
+}
+
+/// A runtime on its run loop with chat 9 (the DM) and thread 10, whose
+/// chat 9 lookups fail until the flag is set.
+async fn running_with_owner_away() -> (
+    Arc<std::sync::atomic::AtomicBool>,
+    inline_client::InMemoryBackend,
+    Arc<FakeHarness>,
+    oneshot::Sender<()>,
+    Cleanup,
+) {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    let back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(OwnerAwayFor9(back.clone()));
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.own_threads.insert(10, true);
     runtime
-        .agent
-        .names
-        .remember(1, "Allowed agent".into())
-        .await;
+        .follows
+        .insert(10, (Some(true), std::time::Instant::now()));
+    for chat_id in [9, 10] {
+        runtime.loop_roots.insert(chat_id, chat_id);
+    }
+    let bot = runtime.agent.bot.clone();
+    let mut events = bot.take_lossless_events().unwrap();
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    cleanup.tasks.push(tokio::spawn(async move {
+        let _ = runtime
+            .run(&mut events, async {
+                let _ = stopped.await;
+            })
+            .await;
+    }));
+    (back, backend, harness, stop, cleanup)
+}
+
+fn texts(harness: &FakeHarness) -> Vec<String> {
+    let received = harness.session.received.lock().unwrap();
+    received
+        .iter()
+        .map(|input| input.content.text.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_chat_whose_work_cannot_be_looked_up_waits_alone_and_in_order() {
+    let (back, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    backend.push_event_batch(vec![
+        typed(9, 501, "first"),
+        typed(9, 502, "second"),
+        typed(10, 503, "elsewhere"),
+    ]);
+    // The other thread's message does not wait for chat 9's lookup.
+    until(|| texts(&harness) == ["elsewhere"]).await;
+    back.store(true, Ordering::SeqCst);
+    until(|| texts(&harness).len() == 3).await;
+    assert_eq!(texts(&harness), ["elsewhere", "first", "second"]);
+}
+
+#[tokio::test]
+async fn stop_drops_messages_waiting_for_their_work_lookup() {
+    let (back, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    backend.push_event_batch(vec![typed(9, 511, "do it"), typed(9, 512, "/stop")]);
+    // The stop was handled once a later message of another thread ran.
+    backend.push_event_batch(vec![typed(10, 513, "elsewhere")]);
+    until(|| texts(&harness) == ["elsewhere"]).await;
+    back.store(true, Ordering::SeqCst);
+    backend.push_event_batch(vec![typed(9, 514, "something new")]);
+    until(|| texts(&harness).len() == 2).await;
+    // Inline sends a message again when someone edits it or opens a reply
+    // thread on it: what was dropped stays dropped.
+    backend.push_event_batch(vec![typed(9, 511, "do it")]);
+    backend.push_event_batch(vec![typed(9, 515, "and more")]);
+    until(|| texts(&harness).len() == 3).await;
+    assert_eq!(texts(&harness), ["elsewhere", "something new", "and more"]);
+}
+
+/// The sender hears once that a held message still waits, not after
+/// minutes of silence.
+#[tokio::test]
+async fn a_sender_hears_that_a_held_message_still_waits() {
+    let (back, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let posted = record_posts(&backend);
+    backend.push_event_batch(vec![typed(9, 521, "first"), typed(9, 522, "second")]);
+    let waits = "Fault can't start this yet because Inline isn't answering.";
+    until(|| posted.lock().unwrap().containing(waits) == 1).await;
+    back.store(true, Ordering::SeqCst);
+    until(|| texts(&harness) == ["first", "second"]).await;
+    assert_eq!(posted.lock().unwrap().containing(waits), 1);
+}
+
+/// Deliveries of `events` to a connected bot, as the run loop gets them.
+async fn deliveries(
+    runtime: &Runtime,
+    backend: &inline_client::InMemoryBackend,
+    events: Vec<ClientEvent>,
+) -> (LosslessEventReceiver, Vec<LosslessEventDelivery>) {
+    let bot = runtime.agent.bot.clone();
+    let mut receiver = bot.take_lossless_events().unwrap();
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    let count = events.len();
+    backend.push_event_batch(events);
+    let mut deliveries = Vec::new();
+    while deliveries.len() < count {
+        let delivery = receiver.recv_delivery().await.unwrap();
+        if matches!(delivery.event(), ClientEvent::MessageStored { .. }) {
+            deliveries.push(delivery);
+        } else {
+            delivery.ack().await.unwrap();
+        }
+    }
+    (receiver, deliveries)
+}
+
+/// Another bot's message, which is for this agent only with a mention.
+fn from_agent(message_id: i64, mentioned: bool) -> ClientEvent {
+    let mut message = mention_from_agent(message_id);
+    if !mentioned {
+        message.metadata.entities.clear();
+    }
+    ClientEvent::MessageStored { message }
+}
+
+/// Giving up on a held chat answers what was meant for the agent, once per
+/// message, and stays out of what others said to each other meanwhile.
+#[tokio::test]
+async fn a_held_chat_given_up_answers_only_what_was_for_the_agent() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    let failures = Arc::new(AtomicUsize::new(usize::MAX));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(FlakyOwner(failures.clone()));
+    runtime.agent.names.remember(1, "Helper".into()).await;
     runtime.loop_roots.insert(9, 9);
-    runtime.on_message(&mention_from_agent(37)).await.unwrap();
+    let (_events, held) = deliveries(
+        &runtime,
+        &backend,
+        vec![
+            from_agent(601, true),
+            from_agent(602, false),
+            // Edited while it waits.
+            from_agent(601, true),
+            from_agent(603, true),
+        ],
+    )
+    .await;
+    for delivery in held {
+        runtime.deliver(delivery).await.unwrap();
+    }
+    assert_eq!(runtime.held[&9].deliveries.len(), 4);
+    runtime
+        .take_held(9, Err(LookupError::Passing("connection closed".into())))
+        .await
+        .unwrap();
+    assert_eq!(
+        posted
+            .lock()
+            .unwrap()
+            .containing("Fault could not take this: connection closed"),
+        2
+    );
+    assert!(runtime.held.is_empty() && runtime.looked_up.is_empty());
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    // The next message is looked up afresh.
+    failures.store(0, Ordering::SeqCst);
+    runtime.on_message(&mention_from_agent(604)).await.unwrap();
     until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
-    assert_eq!(failures.load(Ordering::SeqCst), 0);
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Refuses to name a thread's work, as Inline does for a chat the owner
+/// cannot open.
+struct RefusingOwner;
+impl OwnerCalls for RefusingOwner {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        Owner.connect(input)
+    }
+    fn lookup(
+        &self,
+        _: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        Box::pin(async { Err(LookupError::Final("PEER_ID_INVALID".into())) })
+    }
+}
+
+/// Asking again would not help, so the sender hears at once and the chat's
+/// next messages are not held behind this one.
+#[tokio::test]
+async fn a_chat_the_owner_cannot_open_is_answered_at_once() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(RefusingOwner);
+    runtime.agent.names.remember(1, "Helper".into()).await;
+    runtime.loop_roots.insert(9, 9);
+    let (_events, taken) = deliveries(&runtime, &backend, vec![from_agent(611, true)]).await;
+    for delivery in taken {
+        runtime.deliver(delivery).await.unwrap();
+    }
+    assert!(runtime.held.is_empty());
+    let posted = posted.lock().unwrap();
+    assert_eq!(
+        posted.containing("Fault could not take this: Inline doesn't let it work in this chat."),
+        1,
+        "{:?}",
+        posted.messages
+    );
+}
+
+/// A session that closed on Stop (a stuck Pi) opens again for a message
+/// that was already on its way.
+#[tokio::test]
+async fn a_session_closed_by_stop_opens_again_for_the_next_message() {
+    let (runtime, harness, mut cleanup) = session_fixture(false, true, true);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (_, command) = input(&runtime, 700);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    harness.session.closes_on_stop.store(true, Ordering::SeqCst);
+    let (reply, answer) = oneshot::channel();
+    tx.send(Command::Control {
+        control: Control::Stop,
+        actor: 1,
+        reply,
+    })
+    .await
+    .unwrap();
+    let (next, command) = input(&runtime, 701);
+    tx.send(command).await.unwrap();
+    assert_eq!(answer.await.unwrap(), None);
+    until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
+    assert_eq!(harness.opened.lock().unwrap().len(), 2);
+}
+
+/// An agent that exits ends its turn and then says it is gone. A message
+/// that waited for the turn is not sent to it: it waits for the next start.
+#[tokio::test]
+async fn a_message_held_as_its_agent_exits_is_kept() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, false, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (_, command) = input(&runtime, 705);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    let (held, command) = input(&runtime, 706);
+    tx.send(command).await.unwrap();
+    until(|| posted.lock().unwrap().containing("Queued: ") == 1).await;
+    finish(&harness, inline_agent_bridge::TurnOutcome::ConnectionLost);
+    harness.session.hub.emit(Event::State {
+        state: inline_agent_bridge::harness::RunState::Offline,
+    });
+    until(|| {
+        posted
+            .lock()
+            .unwrap()
+            .containing("Fault stopped unexpectedly.")
+            == 1
+    })
+    .await;
+    assert_eq!(
+        posted
+            .lock()
+            .unwrap()
+            .containing("1 held message(s) stay pending in Inline"),
+        1
+    );
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 1);
+    assert_eq!(state(&runtime, &held), Some(InputState::Pending));
+    let (next, command) = input(&runtime, 707);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
+    assert_eq!(harness.opened.lock().unwrap().len(), 2);
+}
+
+/// A saved model the agent no longer offers: the thread hears once what the
+/// turns run on, and `/status` names it.
+#[tokio::test]
+async fn a_saved_model_that_is_gone_is_told_once_and_shown_in_status() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, true, false, backend);
+    let saved = SettingsChange {
+        model: Some("terra".to_owned()),
+        ..SettingsChange::default()
+    };
+    runtime.thread_settings.insert(9, saved.clone());
+    let handle = work::spawn(
+        runtime.agent.clone(),
+        9,
+        Known {
+            agent_session_id: Some(1),
+            native: Some(ProviderSessionId::new("fault-session").unwrap()),
+            from_v1: false,
+            fork_from: None,
+            fork_at: None,
+        },
+        OutputMode::Detailed,
+        saved.clone(),
+    );
+    let tx = handle.tx.clone();
+    runtime.works.insert(9, handle);
+    for message in [730, 731] {
+        let (id, command) = input(&runtime, message);
+        tx.send(command).await.unwrap();
+        until(|| live(&harness)).await;
+        harness.session.hub.emit(Event::Turn {
+            turn: harness.session.live.lock().unwrap().clone().unwrap(),
+            phase: inline_agent_bridge::harness::TurnPhase::Started {
+                inputs: vec![InputId::new(id).unwrap()],
+            },
+        });
+        harness.session.hub.emit(Event::Settings {
+            effective: inline_agent_bridge::harness::EffectiveSettings {
+                model: Some(DriverSettingOption {
+                    value: "sol".into(),
+                    label: "Sol".into(),
+                    description: None,
+                    disabled: false,
+                }),
+                not_offered: saved.clone(),
+                ..Default::default()
+            },
+        });
+        let answer = format!("answer {message}");
+        harness.session.hub.emit(said(&answer, &answer));
+        finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
+        until(|| posted.lock().unwrap().containing(&answer) == 1).await;
+    }
+    assert_eq!(
+        posted
+            .lock()
+            .unwrap()
+            .containing("The saved model terra isn't offered now, so sol is used."),
+        1
+    );
+    let status = runtime.status(9, 1).await;
+    assert!(
+        status.contains("Model: sol (terra was not offered). Reasoning: default."),
+        "{status}"
+    );
+}
+
+/// Starts a turn that runs a command, and waits for its progress.
+async fn working_turn(
+    runtime: &Runtime,
+    harness: &FakeHarness,
+    tx: &work::CommandSender,
+    posted: &Mutex<Posted>,
+) {
+    let (id, command) = input(runtime, 710);
+    tx.send(command).await.unwrap();
+    until(|| live(harness)).await;
+    harness.session.hub.emit(Event::Turn {
+        turn: harness.session.live.lock().unwrap().clone().unwrap(),
+        phase: inline_agent_bridge::harness::TurnPhase::Started {
+            inputs: vec![InputId::new(id).unwrap()],
+        },
+    });
+    harness.session.hub.emit(runs("c1", "sleep 600"));
+    until(|| posted.lock().unwrap().containing("Working") == 1).await;
+}
+
+/// `/release` in the middle of a turn: what the agent wrote last is posted
+/// and its progress ends.
+#[tokio::test]
+async fn a_release_during_a_turn_ends_what_it_shows() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    working_turn(&runtime, &harness, &tx, &posted).await;
+    *harness.session.last_words.lock().unwrap() = Some("Half an answer".to_owned());
+    let (reply, answer) = oneshot::channel();
+    tx.send(Command::Control {
+        control: Control::Release(ReleaseCause::Command),
+        actor: 1,
+        reply,
+    })
+    .await
+    .unwrap();
+    answer.await.unwrap();
+    let posted = posted.lock().unwrap();
+    let shown = &posted.messages;
+    assert_eq!(posted.containing("Working"), 0, "{shown:?}");
+    assert_eq!(posted.containing("Stopped after"), 1, "{shown:?}");
+    assert_eq!(posted.containing("Half an answer"), 1, "{shown:?}");
+    assert_eq!(posted.containing("Fault is released."), 1, "{shown:?}");
+}
+
+/// A bridge that stops in the middle of a turn ends the turn's progress
+/// before it goes: nothing could edit the message after a restart.
+#[tokio::test]
+async fn a_stopping_bridge_ends_what_it_shows() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    let bot = runtime.agent.bot.clone();
+    let mut events = bot.take_lossless_events().unwrap();
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    runtime.ensure_work(9, None).await.unwrap();
+    let tx = runtime.works[&9].tx.clone();
+    working_turn(&runtime, &harness, &tx, &posted).await;
+    let (stop, stopped) = oneshot::channel::<()>();
+    let run = tokio::spawn(async move {
+        let _ = runtime
+            .run(&mut events, async {
+                let _ = stopped.await;
+            })
+            .await;
+    });
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), run)
+        .await
+        .expect("it stops")
+        .unwrap();
+    let posted = posted.lock().unwrap();
+    assert_eq!(posted.containing("Working"), 0, "{:?}", posted.messages);
+    assert_eq!(posted.containing("Stopped after"), 1);
+    cleanup.tasks.clear();
+}
+
+/// The bridge waits for every chat before it exits, while the agents still
+/// work: a chat that is done shows no more of it.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_shown_after_a_chat_finished_for_the_exit() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    working_turn(&runtime, &harness, &tx, &posted).await;
+    tx.finish().await;
+    let shown = posted.lock().unwrap().messages.clone();
+    harness.session.hub.emit(said("late", "Still writing"));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(posted.lock().unwrap().messages, shown);
+}
+
+/// Output that streams in while an edit waits goes out with it, as one
+/// edit with everything printed so far.
+#[tokio::test(start_paused = true)]
+async fn streamed_output_goes_out_in_one_edit() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    working_turn(&runtime, &harness, &tx, &posted).await;
+    let edits = posted.lock().unwrap().edits.len();
+    for line in ["compiling a\n", "compiling b\n", "compiling c\n"] {
+        harness.session.hub.emit(prints("c1", line));
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let posted = posted.lock().unwrap();
+    assert_eq!(posted.edits.len(), edits + 1, "{:?}", posted.edits);
+    let last = posted.edits.last().unwrap();
+    assert!(
+        ["compiling a", "compiling b", "compiling c"]
+            .iter()
+            .all(|line| last.contains(line)),
+        "{last}"
+    );
+}
+
+/// An agent that never confirms its background work stopped: the asker is
+/// told it is busy after 5 seconds, and the chat hears how it ended.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_is_never_confirmed_is_reported_to_the_chat() {
+    use inline_agent_bridge::harness::{ChildId, ChildKind, ChildRef};
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (first, command) = input(&runtime, 720);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &first) == Some(InputState::Accepted)).await;
+    *harness.session.children.lock().unwrap() = ["shell-1", "shell-2"]
+        .map(|id| ChildRef {
+            id: ChildId::new(id).unwrap(),
+            kind: ChildKind::BackgroundTask,
+        })
+        .to_vec();
+    harness.session.children_hang.store(true, Ordering::SeqCst);
+    let (reply, answer) = oneshot::channel();
+    tx.send(Command::Control {
+        control: Control::Stop,
+        actor: 1,
+        reply,
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(WORK_ANSWER_TIMEOUT, answer)
+            .await
+            .is_err()
+    );
+    // Both are asked at once, so one limit covers them.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert_eq!(harness.session.stops.lock().unwrap().len(), 2);
+    assert_eq!(
+        posted
+            .lock()
+            .unwrap()
+            .containing("Could not stop: it did not confirm that its background work stopped"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -1790,7 +2580,10 @@ async fn a_message_whose_work_cannot_be_looked_up_is_taken_on_redelivery() {
     runtime.loop_roots.insert(9, 9);
     let message = mention_from_agent(38);
     let error = runtime.on_message(&message).await.unwrap_err();
-    assert!(error.downcast_ref::<WorkUnavailable>().is_some(), "{error}");
+    assert!(
+        matches!(error.downcast_ref(), Some(LookupError::Passing(_))),
+        "{error}"
+    );
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
     // The connection is back; the same delivery comes again and runs once.
     failures.store(0, Ordering::SeqCst);
@@ -1813,7 +2606,8 @@ impl OwnerCalls for NoSessionYet {
     fn lookup(
         &self,
         _: proto::GetAgentSessionInput,
-    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
         Box::pin(async { Ok(proto::GetAgentSessionResult::default()) })
     }
 }

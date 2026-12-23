@@ -23,7 +23,8 @@
 //! `<mode>.waiting[-n].txt`. `INLINE_LIVE_STEPS=answers` runs a plain
 //! answer and a one-command turn; `features` a rich-text answer, a
 //! forwarded `/compact`, a turn after a resume, a settings change and a
-//! stop mid-command. Each mode also writes
+//! stop mid-command; `agents` a sub-agent that finishes and one stopped
+//! mid-command. Each mode also writes
 //! `<mode>.messages.json`, the messages as Inline would store them (text,
 //! entities and blocks, base64 protobuf), for the iOS chat harness
 //! (`--chatlist-harness --timeline-harness-bridge <file>`) to draw.
@@ -187,6 +188,30 @@ const SETTINGS: &str = "::settings ";
 /// the bridge does after a restart.
 const RESUME: &str = "::resume";
 
+/// A sub-agent that finishes and is waited for, then one stopped while its
+/// command runs: its row settles with the turn, and the next turn is clean.
+fn agents() -> Vec<Step> {
+    vec![
+        Step {
+            mode: None,
+            prompt: "Start one sub-agent with your sub-agent tool and have it run `ls src` and report what it printed. \
+                     Wait for it to finish, then reply with its report in one line. Don't run the command yourself."
+                .to_owned(),
+        },
+        Step {
+            mode: None,
+            prompt: format!(
+                "Start one sub-agent with your sub-agent tool and have it run `sleep 40 && echo done`. \
+                 Wait for it, then reply with its output. Don't run the command yourself.\n::steer-late {STOP}"
+            ),
+        },
+        Step {
+            mode: None,
+            prompt: "Reply with only the word OK.".to_owned(),
+        },
+    ]
+}
+
 /// Rich text, a forwarded provider command, then a resume: the answer
 /// carries every Markdown form and links, and the session still knows what
 /// came before it.
@@ -241,6 +266,7 @@ fn steps(provider: &str) -> Vec<Step> {
         Ok("picks") => return picks(provider),
         Ok("answers") => return answers(),
         Ok("steer") => return steers(),
+        Ok("agents") => return agents(),
         _ => {}
     }
     let explore = format!(
@@ -608,6 +634,7 @@ fn messages(ops: Vec<RenderOp>) -> Vec<(String, Doc)> {
                     }
                 }
             }
+            RenderOp::ProgressGrew { .. } => {}
             RenderOp::DeleteProgress { slot } => {
                 if let Some(index) = slots.remove(&slot) {
                     out[index] = (format!("progress {slot} (deleted)"), Doc::default());
@@ -889,7 +916,7 @@ async fn live_render() {
         };
         note(start, &ops);
         for envelope in &envelopes {
-            let applied = renderer.apply(envelope);
+            let applied = renderer.apply_built(envelope);
             note(envelope.at_ms, &applied);
             ops.extend(applied);
         }

@@ -38,8 +38,8 @@ struct InlineShortcuts: AppShortcutsProvider {
 
   @MainActor
   private static func findComposer(in view: UIView, peer: InlineKit.Peer) -> ComposeView? {
+    if let composer = view as? ComposeView, composer.peerId == peer { return composer.takePlace() ? composer : nil }
     guard !view.isHidden else { return nil }
-    if let composer = view as? ComposeView, composer.peerId == peer { return composer }
     for child in view.subviews {
       if let composer = findComposer(in: child, peer: peer) { return composer }
     }

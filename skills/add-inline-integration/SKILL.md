@@ -18,7 +18,7 @@ Most of the integration can be built in one pass with what Inline ships today. A
 - **Threads are chats.** A reply thread is its own conversation with its own `chat_id` and a pointer to its parent. Quoting a message in the same chat (`reply_to_message_id`) and opening a child thread (`createReplyThread`) are different operations.
 - **Message IDs are per chat.** A message is `(chat_id, message_id)`. Include the platform and bot ID in session, lock, and dedupe keys.
 - **Everything in a chat is visible to the chat.** There are no ephemeral messages, and a command is an ordinary message. Anything the host would show to one person goes by DM or is dropped; it is never posted to the shared chat as a fallback.
-- **A token identifies a bot, not a person.** The bot sees each sender's Inline user ID, username, and name, and no email. An Inline sender gets another identity's credentials, memory, or entitlements only after the host's own linking or pairing step. This includes the owner of a bring-your-own bot, since anyone can message it.
+- **A token identifies a bot, not a person.** The bot sees each sender's Inline user ID, username, and name, and no email. An Inline sender gets another identity's credentials, memory, or entitlements only after the host's own linking or pairing step. For a bring-your-own bot, `getMe` names the owner in `owner_id`; anyone can message the bot, and other senders are not the owner.
 - **Sends have no idempotency key.** A timed-out send may have been delivered.
 
 ## Workflow

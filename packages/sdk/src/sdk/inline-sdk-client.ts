@@ -26,6 +26,7 @@ import {
   UpdateComposeAction_ComposeAction,
   UploadKind,
 } from "@inline-chat/protocol/core"
+import { INLINE_MEDIA_UPLOAD_MAX_BYTES } from "@inline-chat/protocol/transfers"
 import {
   NativeUploadClient,
   rpcUploadTransport,
@@ -73,6 +74,7 @@ import type {
 } from "./types.js"
 import { rpcInputKindByMethod, rpcResultKindByMethod } from "./types.js"
 import { noopLogger, type InlineSdkLogger } from "./logger.js"
+import { withoutPhotoMetadata } from "./photo-metadata.js"
 import { getSdkVersion } from "./sdk-version.js"
 import type { InlineSdkAuthenticationError } from "./errors.js"
 
@@ -721,7 +723,7 @@ export class InlineSdkClient {
         throw new Error("uploadFile: thumbnails are only valid for video or document uploads")
       }
       const thumbnail = await this.uploads.upload({
-        source: toUploadSource(params.thumbnail),
+        source: await toPhotoSource(params.thumbnail),
         fileName: normalizeUploadFileName(params.thumbnailFileName, "photo"),
         mimeType: resolveUploadContentType("photo", params.thumbnailContentType),
         kind: UploadKind.PHOTO,
@@ -750,7 +752,7 @@ export class InlineSdkClient {
           }
         : undefined
     const complete = await this.uploads.upload({
-      source: toUploadSource(params.file),
+      source: params.type === "photo" ? await toPhotoSource(params.file) : toUploadSource(params.file),
       fileName,
       mimeType: fileContentType,
       kind: uploadKind(params.type),
@@ -3370,6 +3372,21 @@ function uploadKind(type: "photo" | "video" | "document" | "voice"): UploadKind 
     case "document": return UploadKind.DOCUMENT
     case "voice": return UploadKind.VOICE
   }
+}
+
+/** A photo goes up without its place, time and camera; a document keeps the file as it is. */
+async function toPhotoSource(input: InlineSdkUploadFileParams["file"]): Promise<UploadByteSource> {
+  // It is read whole, so its size is checked first, by the server's limit for what is uploaded:
+  // a file that only its metadata or an attached video takes over it is refused too.
+  if (input instanceof Blob && input.size > INLINE_MEDIA_UPLOAD_MAX_BYTES.photo) {
+    throw new Error("uploadFile: a photo can be up to 40 MB; send a larger one as a document")
+  }
+  const bytes = input instanceof Uint8Array
+    ? input
+    : new Uint8Array(input instanceof Blob ? await input.arrayBuffer() : input)
+  const photo = withoutPhotoMetadata(bytes)
+  if (!photo) throw new Error("uploadFile: there is no picture in this photo")
+  return uploadByteSource(photo)
 }
 
 function toUploadSource(input: InlineSdkUploadFileParams["file"]): UploadByteSource {

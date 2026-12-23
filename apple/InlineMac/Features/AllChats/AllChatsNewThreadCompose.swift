@@ -342,9 +342,13 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
     agentCatalog?.modelTitle(forModelID: effectiveModelID) ?? selectedModelID
   }
 
-  var reasoningTitle: String? {
+  /// The level the thread will run at; nil while the harness picks one it hasn't named.
+  var reasoningLevelTitle: String? {
     selectedLabel(effectiveReasoningID, in: availableReasoningOptions)
-      ?? (automaticReasoningTitle != nil ? String(localized: "Automatic") : nil)
+  }
+
+  var reasoningTitle: String? {
+    reasoningLevelTitle ?? (automaticReasoningTitle != nil ? String(localized: "Automatic") : nil)
   }
 
   var automaticProjectTitle: String? {
@@ -1700,6 +1704,8 @@ private struct AllChatsComposeAccessoryView: View {
         tooltipTitle: "Reasoning",
         tooltipDescription: "Choose reasoning effort for this thread only.",
         tooltipPlacement: tooltipPlacement,
+        systemImage: model.reasoningLevelTitle == nil ? "brain" : nil,
+        showsTitle: model.reasoningLevelTitle != nil,
         select: model.selectReasoning
       )
     }
@@ -1769,6 +1775,8 @@ struct AgentConfigurationMenu: View {
   let tooltipPlacement: InlineTooltipPlacement
   /// A small leading glyph, such as a folder for projects.
   var systemImage: String?
+  /// Off for a glyph alone, such as a reasoning level that isn't known.
+  var showsTitle = true
   let select: (String?) -> Void
 
   var body: some View {
@@ -1797,13 +1805,15 @@ struct AgentConfigurationMenu: View {
         }
       }
     } label: {
-      AllChatsComposePillLabel(title: title, systemImage: systemImage)
+      AllChatsComposePillLabel(title: showsTitle ? title : nil, systemImage: systemImage)
     }
     .menuStyle(.button)
     .buttonStyle(.plain)
     .menuIndicator(.hidden)
     .fixedSize(horizontal: true, vertical: true)
     .disabled(isDisabled)
+    .accessibilityLabel(tooltipTitle)
+    .accessibilityValue(title)
     .inlineTooltip(
       verbatim: tooltipTitle,
       description: tooltipDescription,
@@ -1895,7 +1905,7 @@ struct AgentConfigurationOptionMenuLabel: View {
 
 @available(macOS 26.0, *)
 struct AllChatsComposePillLabel: View {
-  let title: String
+  let title: String?
   var systemImage: String?
   @State private var isHovering = false
 
@@ -1906,7 +1916,9 @@ struct AllChatsComposePillLabel: View {
           .font(.system(size: 10.5, weight: .medium))
           .accessibilityHidden(true)
       }
-      Text(title)
+      if let title {
+        Text(title)
+      }
     }
       .font(.system(size: 11.5, weight: .medium))
       .foregroundStyle(.secondary)

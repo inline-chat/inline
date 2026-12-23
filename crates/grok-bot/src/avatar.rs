@@ -862,7 +862,7 @@ fn css_hex(text: &str) -> Option<String> {
 }
 
 fn parse_hex(text: &str) -> Option<[u8; 3]> {
-    let hex = text.strip_prefix('#')?;
+    let hex = text.strip_prefix('#').filter(|hex| hex.is_ascii())?;
     let byte = |s: &str| u8::from_str_radix(s, 16).ok();
     match hex.len() {
         3 => {

@@ -9,8 +9,6 @@ use crate::AcpLaunchDescriptor;
 pub enum AcpDistribution {
     /// ACP is built into the provider's own executable.
     Native,
-    /// ACP is supplied by a separately installed npm adapter.
-    NpmAdapter(NpmAdapterDistribution),
     /// ACP is supplied by a source-pinned adapter artifact embedded by Inline.
     EmbeddedAdapter(EmbeddedAdapterDistribution),
 }
@@ -26,26 +24,6 @@ pub struct EmbeddedAdapterDistribution {
     pub checksum: &'static str,
 }
 
-/// Locally verified npm adapter metadata.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NpmAdapterDistribution {
-    pub package: &'static str,
-    /// Version recorded by the pinned local ACP Registry snapshot.
-    pub registry_version: &'static str,
-    /// Package integrity from locally pinned package or lock metadata.
-    ///
-    /// `None` deliberately prevents treating a registry version as a verified
-    /// automatic-install pin.
-    pub integrity: Option<&'static str>,
-}
-
-impl NpmAdapterDistribution {
-    /// Whether the locally pinned evidence is sufficient for unattended install.
-    pub const fn is_verified_install_pin(self) -> bool {
-        self.integrity.is_some()
-    }
-}
-
 /// Where setup can obtain a provider version without parsing startup logs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VersionDiscovery {
@@ -53,13 +31,6 @@ pub enum VersionDiscovery {
     Command(&'static [&'static str]),
     /// Read `agentInfo.version` from the negotiated ACP initialize response.
     InitializeAgentInfo,
-}
-
-/// A non-interactive command that reports whether the underlying CLI is logged in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AuthProbe {
-    pub program: &'static str,
-    pub arguments: &'static [&'static str],
 }
 
 /// Provider-owned environment that may survive the bridge's secret scrubber.
@@ -98,8 +69,6 @@ impl SensitiveEnvironmentPolicy {
 pub struct AcpCapabilityExpectations {
     pub authentication: bool,
     pub load_session: Option<bool>,
-    /// Whether durable sessions are reliable across adapter process epochs.
-    pub durable_session_resume: bool,
     pub permission_requests: Option<bool>,
     pub session_config_options: Option<bool>,
 }
@@ -116,7 +85,6 @@ pub struct AcpProviderSupport {
     pub version_discovery: VersionDiscovery,
     pub login_program: &'static str,
     pub login_arguments: &'static [&'static str],
-    pub auth_probe: Option<AuthProbe>,
     pub environment: SensitiveEnvironmentPolicy,
     pub expected_mode_ids: &'static [&'static str],
     pub capabilities: AcpCapabilityExpectations,
@@ -134,15 +102,6 @@ impl AcpProviderSupport {
             .map(|arg| (*arg).to_string())
             .collect();
         match self.distribution {
-            AcpDistribution::NpmAdapter(adapter) => AcpLaunchDescriptor {
-                provider_id,
-                program,
-                arguments,
-                provider_runtime: None,
-                process_host: None,
-                adapter_version: Some(adapter.registry_version.to_string()),
-                adapter_checksum: adapter.integrity.map(str::to_string),
-            },
             AcpDistribution::EmbeddedAdapter(adapter) => AcpLaunchDescriptor {
                 provider_id,
                 program,
@@ -175,7 +134,6 @@ const OPENCODE: AcpProviderSupport = AcpProviderSupport {
     version_discovery: VersionDiscovery::Command(&["--version"]),
     login_program: "opencode",
     login_arguments: &["auth", "login"],
-    auth_probe: None,
     environment: SensitiveEnvironmentPolicy {
         allowed_prefixes: &["OPENCODE_"],
         allowed_exact: &[],
@@ -187,51 +145,6 @@ const OPENCODE: AcpProviderSupport = AcpProviderSupport {
     capabilities: AcpCapabilityExpectations {
         authentication: true,
         load_session: Some(true),
-        durable_session_resume: true,
-        permission_requests: Some(true),
-        session_config_options: Some(true),
-    },
-};
-
-const CLAUDE: AcpProviderSupport = AcpProviderSupport {
-    provider_id: "claude",
-    display_name: "Claude",
-    executable: "claude-agent-acp",
-    executable_aliases: &["claude-code-acp"],
-    arguments: &[],
-    distribution: AcpDistribution::NpmAdapter(NpmAdapterDistribution {
-        package: "@agentclientprotocol/claude-agent-acp",
-        registry_version: "0.73.0",
-        integrity: Some(
-            "sha512-xKnGIntdBbr2dDS2NEsVGdjoLH62EaWjfYlp/U7TYdxUJzERlApe2gliYW3rVFTeWGjG0dUyPszhG9TWhsqGlA==",
-        ),
-    }),
-    version_discovery: VersionDiscovery::InitializeAgentInfo,
-    login_program: "claude",
-    login_arguments: &[],
-    auth_probe: Some(AuthProbe {
-        program: "claude",
-        arguments: &["auth", "status"],
-    }),
-    environment: SensitiveEnvironmentPolicy {
-        allowed_prefixes: &["ANTHROPIC_", "CLAUDE_"],
-        allowed_exact: &[],
-        // The adapter wraps Claude Code and otherwise rejects nested sessions.
-        removed_exact: &["CLAUDECODE"],
-        // The adapter source is not among the pinned local references.
-        evidence_complete: false,
-    },
-    expected_mode_ids: &[
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions",
-    ],
-    capabilities: AcpCapabilityExpectations {
-        authentication: true,
-        load_session: None,
-        durable_session_resume: false,
         permission_requests: Some(true),
         session_config_options: Some(true),
     },
@@ -251,7 +164,6 @@ const AMP: AcpProviderSupport = AcpProviderSupport {
     version_discovery: VersionDiscovery::InitializeAgentInfo,
     login_program: "amp",
     login_arguments: &[],
-    auth_probe: None,
     environment: SensitiveEnvironmentPolicy {
         allowed_prefixes: &[],
         allowed_exact: &["AMP_API_KEY"],
@@ -264,7 +176,6 @@ const AMP: AcpProviderSupport = AcpProviderSupport {
     capabilities: AcpCapabilityExpectations {
         authentication: true,
         load_session: Some(true),
-        durable_session_resume: true,
         permission_requests: Some(true),
         session_config_options: Some(true),
     },
@@ -283,7 +194,6 @@ const ANTIGRAVITY: AcpProviderSupport = AcpProviderSupport {
     // `agy` has no non-interactive status command, and a signed-out CLI
     // doesn't answer with ACP AuthRequired: it replies with a `⚠` line, which
     // the driver turns into a login step (`antigravity::failure_reply`).
-    auth_probe: None,
     environment: SensitiveEnvironmentPolicy {
         allowed_prefixes: &[],
         // API-key sign-in and Application Default Credentials for
@@ -297,7 +207,6 @@ const ANTIGRAVITY: AcpProviderSupport = AcpProviderSupport {
     capabilities: AcpCapabilityExpectations {
         authentication: true,
         load_session: Some(true),
-        durable_session_resume: true,
         permission_requests: Some(true),
         session_config_options: Some(true),
     },
@@ -316,7 +225,6 @@ const GROK: AcpProviderSupport = AcpProviderSupport {
     // `grok whoami` exits 0 even when signed out, so setup reads its output
     // instead (`grok_signed_out`). A signed-out CLI answers `session/new`
     // with ACP AuthRequired, which the driver reports as a login step.
-    auth_probe: None,
     environment: SensitiveEnvironmentPolicy {
         allowed_prefixes: &["GROK_"],
         // API-key sign-in. Browser and device-code sign-in are cached by
@@ -332,13 +240,12 @@ const GROK: AcpProviderSupport = AcpProviderSupport {
     capabilities: AcpCapabilityExpectations {
         authentication: true,
         load_session: Some(true),
-        durable_session_resume: true,
         permission_requests: Some(true),
         session_config_options: Some(true),
     },
 };
 
-const PROVIDERS: &[AcpProviderSupport] = &[OPENCODE, CLAUDE, AMP, ANTIGRAVITY, GROK];
+const PROVIDERS: &[AcpProviderSupport] = &[OPENCODE, AMP, ANTIGRAVITY, GROK];
 
 /// Returns all ACP providers Inline knows how to set up.
 pub const fn provider_support_catalog() -> &'static [AcpProviderSupport] {
@@ -361,12 +268,6 @@ mod tests {
         let opencode = provider_support("opencode").expect("opencode support");
         assert_eq!(opencode.arguments, ["acp"]);
         assert_eq!(opencode.distribution, AcpDistribution::Native);
-        assert!(opencode.capabilities.durable_session_resume);
-
-        let claude = provider_support("claude").expect("claude support");
-        assert_eq!(claude.executable, "claude-agent-acp");
-        assert_eq!(claude.arguments, [] as [&str; 0]);
-        assert!(!claude.capabilities.durable_session_resume);
 
         let amp = provider_support("amp").expect("amp support");
         assert_eq!(amp.executable, "amp-acp");
@@ -377,7 +278,6 @@ mod tests {
         assert_eq!(antigravity.arguments, ["acp"]);
         assert_eq!(antigravity.distribution, AcpDistribution::Native);
         assert_eq!(antigravity.login_arguments, ["acp", "--login"]);
-        assert!(antigravity.capabilities.durable_session_resume);
         let descriptor = antigravity.launch_descriptor(None);
         assert_eq!(descriptor.adapter_version, None);
         assert_eq!(descriptor.validate(), Ok(()));
@@ -387,7 +287,6 @@ mod tests {
         assert_eq!(grok.arguments, ["agent", "stdio"]);
         assert_eq!(grok.distribution, AcpDistribution::Native);
         assert_eq!(grok.login_arguments, ["login"]);
-        assert!(grok.capabilities.durable_session_resume);
         let descriptor = grok.launch_descriptor(None);
         assert_eq!(descriptor.adapter_version, None);
         assert_eq!(descriptor.validate(), Ok(()));
@@ -395,12 +294,6 @@ mod tests {
 
     #[test]
     fn curated_adapters_have_complete_install_pins() {
-        let claude = provider_support("claude").expect("Claude support");
-        let AcpDistribution::NpmAdapter(adapter) = claude.distribution else {
-            panic!("expected npm adapter");
-        };
-        assert!(adapter.is_verified_install_pin());
-
         let amp = provider_support("amp").expect("Amp support");
         let AcpDistribution::EmbeddedAdapter(adapter) = amp.distribution else {
             panic!("expected embedded adapter");
@@ -410,15 +303,10 @@ mod tests {
     }
 
     #[test]
-    fn provider_environment_policy_preserves_auth_without_nested_claude_state() {
+    fn provider_environment_policy_preserves_only_the_providers_own_auth() {
         let opencode = provider_support("opencode").expect("opencode support");
         assert!(opencode.environment.allows("OPENCODE_AUTH_CONTENT"));
         assert!(!opencode.environment.allows("INLINE_TOKEN"));
-
-        let claude = provider_support("claude").expect("claude support");
-        assert!(claude.environment.allows("ANTHROPIC_API_KEY"));
-        assert!(claude.environment.allows("CLAUDE_CODE_EXECUTABLE"));
-        assert!(!claude.environment.allows("CLAUDECODE"));
 
         let amp = provider_support("amp").expect("amp support");
         assert!(amp.environment.evidence_complete);
@@ -444,30 +332,17 @@ mod tests {
 
     #[test]
     fn launch_descriptors_preserve_verified_adapter_pins() {
-        let support = provider_support("claude").expect("claude support");
-        let descriptor = support.launch_descriptor(None);
-        assert_eq!(descriptor.provider_id.as_str(), "claude");
-        assert_eq!(descriptor.program, PathBuf::from("claude-agent-acp"));
-        assert_eq!(descriptor.adapter_version.as_deref(), Some("0.73.0"));
+        let descriptor = provider_support("amp")
+            .expect("amp support")
+            .launch_descriptor(None);
+        assert_eq!(descriptor.provider_id.as_str(), "amp");
+        assert_eq!(descriptor.program, PathBuf::from("amp-acp"));
         assert!(
             descriptor
                 .adapter_checksum
                 .as_deref()
-                .is_some_and(|checksum| checksum.starts_with("sha512-"))
+                .is_some_and(|checksum| checksum.starts_with("sha256-"))
         );
         assert_eq!(descriptor.validate(), Ok(()));
-        assert_eq!(
-            support.expected_mode_ids,
-            [
-                "default",
-                "acceptEdits",
-                "plan",
-                "auto",
-                "bypassPermissions"
-            ]
-        );
-        let auth = support.auth_probe.expect("Claude auth probe");
-        assert_eq!(auth.program, "claude");
-        assert_eq!(auth.arguments, ["auth", "status"]);
     }
 }

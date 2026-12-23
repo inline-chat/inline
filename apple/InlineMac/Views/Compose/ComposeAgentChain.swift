@@ -78,6 +78,9 @@ struct ComposeAgentChainBar: View {
             tooltipTitle: "Reasoning",
             tooltipDescription: "Choose reasoning effort for this thread from the next message on.",
             tooltipPlacement: .above,
+            // A level that isn't known has no word to show, only its glyph.
+            systemImage: model.reasoningLevelTitle == nil ? "brain" : nil,
+            showsTitle: model.reasoningLevelTitle != nil,
             select: model.selectReasoning
           )
         }

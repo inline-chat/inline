@@ -196,6 +196,8 @@ public final class TimelineListView<ID: Hashable & Sendable>: UIView {
   public var onDragBegan: (() -> Void)?
   /// The list came to rest after a drag or a fling.
   public var onScrollEnded: (() -> Void)?
+  /// Whether a pin lifted out of its row still takes touches; off, they reach the row under it.
+  public var pinsTakeTouches = true
   /// The finger's release velocity can be replaced (zero when another gesture consumed the drag).
   public var releaseVelocityFilter: ((CGFloat) -> CGFloat)?
   /// The status bar was tapped. Setting it makes the list take the tap, as a scroll view with
@@ -903,7 +905,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: UIView {
     if flight != nil, isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) {
       return self
     }
-    if isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) {
+    if pinsTakeTouches, isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) {
       for slot in slots.values {
         guard let pin = slot.pin, pin.lift > 0.5, !pin.view.isHidden, pin.view.alpha > 0.01,
               pin.view.isUserInteractionEnabled else { continue }

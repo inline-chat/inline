@@ -37,6 +37,7 @@
 pub mod api;
 pub mod client_info;
 pub mod native_upload;
+mod photo_metadata;
 pub mod realtime;
 pub mod realtime_link;
 pub mod realtime_v3;

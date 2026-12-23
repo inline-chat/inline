@@ -26,7 +26,7 @@ The part size is currently 524,288 bytes, with at most 1,000 parts. The media li
 
 ## Upload a document with TypeScript
 
-This example uses Bun `1.4.0` and `@inline-chat/realtime-sdk` `0.0.19-alpha.0`. [Install the SDK](/docs/realtime-api#install) and supply `INLINE_TOKEN` for the [V2 compatibility connection](/docs/realtime-api#v2-quick-start). V2 protects these calls with WSS; an existing V3 application can use its key-based client for the same `uploadFile()` call.
+This example uses Bun `1.4.0` and `@inline-chat/realtime-sdk`. [Install the SDK](/docs/realtime-api#install) and supply `INLINE_TOKEN` for the [V2 compatibility connection](/docs/realtime-api#v2-quick-start). V2 protects these calls with WSS; an existing V3 application can use its key-based client for the same `uploadFile()` call.
 
 The sample uploads a small document and prints its completed media identity. It does not send a message. Save it as `upload-document.ts`:
 

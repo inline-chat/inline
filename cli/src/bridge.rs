@@ -89,9 +89,9 @@ mod recovery;
 use recovery::*;
 mod user_config;
 pub(crate) use user_config::{
-    AgentSetupInstallation, agent_setup_installation, upsert_agent_setup_installation,
+    AgentSetupInstallation, agent_bot_user_ids, agent_setup_installation, forget_operator,
+    upsert_agent_setup_installation,
 };
-pub use user_config::{OperatorMutation, operators_list, operators_mutate};
 use user_config::{
     ensure_operator_user_config, operator_policy_for_provider, set_provider_operator_ids,
 };
@@ -335,7 +335,12 @@ where
         set_provider_operator_ids(&provisioned.account, provider_id, operator_user_ids)?;
     }
     let bot_user_id = provisioned.installation.bot_user_id;
-    for grant in options.sharing.grants(bot_user_id)? {
+    let sharing = sharing_with_operators(
+        options.sharing,
+        options.operator_user_ids.unwrap_or_default(),
+        provisioned.account.owner_user_id,
+    );
+    for grant in sharing.grants(bot_user_id)? {
         owner.call(grant).await?;
     }
     if is_relay_bot(provider_id) {
@@ -394,6 +399,22 @@ where
         background_service,
         config_path: provisioned.paths.config.clone(),
     })
+}
+
+/// The bridge imports the allowed people from its config only into a bot that
+/// never had a grant, so setup shares the bot with them itself. The server takes
+/// no grant for the owner.
+fn sharing_with_operators(
+    mut sharing: crate::bot_sharing::BotSharingArgs,
+    operator_user_ids: Vec<i64>,
+    owner_user_id: i64,
+) -> crate::bot_sharing::BotSharingArgs {
+    sharing.share_users.extend(
+        operator_user_ids
+            .into_iter()
+            .filter(|user_id| *user_id != owner_user_id),
+    );
+    sharing
 }
 
 fn install_bridge_logger(trace: bool) {
@@ -1723,7 +1744,15 @@ fn select_workspace_provider<'a>(
         None if account.providers.len() == 1 => Ok(&account.providers[0]),
         None => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "multiple agents are configured; choose one with --provider <codex|opencode|claude|amp>",
+            format!(
+                "several agents are set up; choose one with --provider <{}>",
+                account
+                    .providers
+                    .iter()
+                    .map(|provider| provider.provider_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ),
         )
         .into()),
     }

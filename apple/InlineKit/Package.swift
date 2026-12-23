@@ -33,6 +33,10 @@ let package = Package(
       targets: ["InlineWidgetUI"]
     ),
     .library(
+      name: "InlineShare",
+      targets: ["InlineShare"]
+    ),
+    .library(
       name: "InlineKit",
       targets: ["InlineKit"]
     ),
@@ -326,6 +330,14 @@ let package = Package(
       swiftSettings: swiftSettings
     ),
 
+    // The share extension without its views: reads what an app shares, prepares and uploads it,
+    // and sends it. A package target so its rules can be tested without an extension.
+    .target(
+      name: "InlineShare",
+      dependencies: ["InlineKit", "InlineSharedSnapshot", "InlineProtocol", "RealtimeV2", "Auth", "Logger"],
+      swiftSettings: swiftSettings
+    ),
+
     .target(
       name: "InlineSearch",
       dependencies: [
@@ -444,6 +456,12 @@ let package = Package(
     .testTarget(
       name: "InlineDotVoiceTests",
       dependencies: ["InlineDotVoice"],
+      swiftSettings: swiftSettings
+    ),
+
+    .testTarget(
+      name: "InlineShareTests",
+      dependencies: ["InlineShare", "InlineKit", "InlineSharedSnapshot", "InlineProtocol", "RealtimeV2"],
       swiftSettings: swiftSettings
     ),
 

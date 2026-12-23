@@ -1,55 +1,49 @@
 # Inline Codex Agent Driver
 
-Structured integration with `codex app-server` (JSONL over private stdio) for Inline's
-local coding-agent bridge. Owns process supervision, protocol compatibility and event
-normalization, not Inline presentation. `CodexAppServerDriver` serves the legacy v1
-bridge (the sections below describe it); `harness::CodexHarness` implements the bridge
-v2 session contract over the same peer and protocol.
+Runs `codex app-server` (JSONL over private stdio) for Inline's local coding-agent
+bridge. `harness::CodexHarness` implements the bridge's session contract; the crate
+also finds the Codex to run (`runtime_discovery`) and supervises its process. It does
+not own Inline presentation.
 
 ## Instructions and context
 
-- User text stays in turn `input`. The stable delivery guide is set with
-  `with_application_instructions`; the driver appends it to the workspace's effective
-  developer instructions via thread-local config on start/resume, so it survives
-  compaction and leaves existing instructions intact.
-- Sender metadata and conversation excerpts go in native `additionalContext` with kind
-  `untrusted`, refreshed on every input (Codex dedupes by value even after compaction),
-  for both `turn/start` and `turn/steer`.
-- Without a configured guide, per-input instructions use kind `application`; those do
-  not survive mid-turn compaction.
+- Inline's guide goes in the thread's `developerInstructions` on start, resume and
+  fork, so it survives compaction. Codex takes that value *instead of* the person's own
+  `developer_instructions`, so the driver reads theirs with `config/read` and sends
+  both. Project settings count once Codex trusts the folder, so the first session in a
+  new folder has only the person's own.
+- User text stays in the turn's `input`. Who sent it, and the conversation around it,
+  go in native `additionalContext`: the sender as `application`, quoted conversation as
+  `untrusted`. Both are sent with every `turn/start` and `turn/steer`.
 
 ## Sessions
 
-- `CodexSessionConnection` (observation-only) shares the driver's JSON-RPC reader. It
-  attaches before `thread/resume` and treats that response as the snapshot boundary;
-  gaps, slow consumers or disconnects close the observer and need a new snapshot
-  (Codex has no replay cursor).
-- Approvals, questions and tool calls on an attached thread are claimed but left
-  unanswered; shared mutations are disabled. It stays out of product capabilities.
-- Sequential continuation uses private stdio: selecting a session hydrates a bounded
-  snapshot; `/resume` runs `thread/resume` and syncs history before accepting prompts.
-  A provider active-writer rejection shows as **active elsewhere**. Idle `/stop` or
-  `/close` ends Inline's epoch so another Codex client can resume.
-- Do not run the same session concurrently in another Codex client.
+- One app-server process per bot. A session ends by unsubscribing, and Codex then
+  frees the thread for another client.
+- A thread another client holds is reported as held elsewhere. Don't run the same
+  session in two Codex clients at once.
+- A Codex that stops while starting reports the last line it wrote to stderr.
 
 ## Compatibility
 
-- Minimum Codex 0.146.0; no upper bound or exact-version allowlist.
-- Launch probes only bounded read-only list/read shapes. History prefers summary turn
-  pages plus item pages, falls back to full turn pages, then legacy full reads.
-- Additive fields/enums are tolerated; unknown session states are not adoptable and
-  incompatible operations fail closed.
+- Minimum Codex 0.146.0; no upper bound. Newer methods are gated by a manifest built
+  from the schema the installed binary generates (`harness/manifest.rs`).
+- Approvals offer the decisions Codex advertises, with Codex's labels.
 
 ## Tests
 
 ```sh
 cargo test -p inline-agent-driver-codex
 
-# Real Codex, two model turns (authenticated Codex required)
-INLINE_CODEX_SMOKE_EXECUTABLE=/path/to/codex \
-  cargo test -p inline-agent-driver-codex --test release_smoke -- --ignored --nocapture
-
-# Native context survives compaction (real Codex against a localhost-only provider)
+# Real Codex against a localhost-only model server: no account, no model usage
 INLINE_CODEX_CONTEXT_EXECUTABLE=/path/to/codex \
   cargo test -p inline-agent-driver-codex native_context -- --ignored --nocapture
+
+# Every parameter the driver sends exists in the installed Codex
+codex app-server generate-json-schema --experimental --out /tmp/codex-schema
+INLINE_CODEX_SCHEMA_DIR=/tmp/codex-schema \
+  cargo test -p inline-agent-driver-codex request_params -- --ignored
 ```
+
+Harness compatibility CI (`.github/workflows/harness-compat.yml`) runs the last two on
+the latest, alpha and minimum Codex.

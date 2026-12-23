@@ -21,16 +21,17 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::{
     Catalog, CatalogScope, Delivery, HarnessDriver, Input, InputContent, InputId, OpKind,
-    OutputMode, RuntimeHealth, SettingsChange, SetupReason, UserId,
+    OutputMode, RuntimeHealth, SettingsChange, SetupReason, UnavailableMcpServer, UserId,
 };
 use inline_agent_bridge::harness::{SessionQuery, SessionSummary};
 use inline_agent_bridge::{ProviderSessionId, SessionPageCursor, TurnId};
 use inline_client::store::ClientStore;
 use inline_client::{
-    AnswerBotChatSettingsRequest, AnswerMessageActionRequest, BotCapability,
+    AnswerBotChatSettingsRequest, AnswerMessageActionRequest, BackendError, BotCapability,
     BotChatSettingsDocument, BotChatSettingsProblemCode, BotChatSettingsResponse,
-    BotInteractionEvent, BotSettingsValue, ClientEvent, ClientStatus, CreateReplyThreadRequest,
-    InlineClient, InlineId, LosslessEventReceiver, MessageRecord, SqliteStore,
+    BotInteractionEvent, BotSettingsValue, ClientErrorCategory, ClientEvent, ClientRequestError,
+    ClientStatus, CreateReplyThreadRequest, InlineClient, InlineId, LosslessEventDelivery,
+    LosslessEventReceiver, MessageRecord, SqliteStore,
 };
 use inline_protocol::proto;
 use serde_json::{Value, json};
@@ -55,8 +56,8 @@ use super::settings;
 use super::skills::{self, Skill, SkillPublisher};
 use super::tools::Tools;
 use super::work::{
-    AccessSource, ActionData, Agent, Command, CommandSender, Control, Known, OwnerCalls, SessionOp,
-    WorkHandle, button_rows, paragraph,
+    AccessSource, ActionData, Agent, Command, CommandSender, Control, Known, LookupError,
+    OwnerCalls, SessionOp, WorkHandle, button_rows, paragraph,
 };
 use super::workspaces::{self, NO_PROJECT_ID};
 
@@ -67,20 +68,30 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(60);
 const WORK_LOOKUP_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 #[cfg(test)]
 const WORK_LOOKUP_RETRIES: [Duration; 2] = [Duration::from_millis(10), Duration::from_millis(10)];
-/// A message whose work could not be looked up is held unacknowledged and
-/// taken again after these waits; then its sender is told.
+/// How long the run loop itself waits for a message's work. Past it, or when
+/// the lookup fails, the chat's messages are held and the lookup is asked
+/// again beside the loop, so no other chat waits.
+const WORK_LOOKUP_PATIENCE: Duration = Duration::from_secs(5);
+/// Waits before asking again for a held chat's work, about five minutes in
+/// all; then the senders are told.
 #[cfg(not(test))]
-const HELD_DELIVERY_RETRIES: [Duration; 3] = [
+const HELD_LOOKUP_RETRIES: [Duration; 9] = [
+    Duration::from_millis(500),
     Duration::from_secs(2),
     Duration::from_secs(5),
     Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
+    Duration::from_secs(60),
 ];
+/// Longer than a test waits, so none is given up on under it.
 #[cfg(test)]
-const HELD_DELIVERY_RETRIES: [Duration; 3] = [
-    Duration::from_millis(10),
-    Duration::from_millis(10),
-    Duration::from_millis(10),
-];
+const HELD_LOOKUP_RETRIES: [Duration; 200] = [Duration::from_millis(20); 200];
+/// Lookups that may fail (about 22 seconds) before the first sender hears
+/// that the message still waits.
+const HELD_LOOKUPS_BEFORE_NOTICE: usize = 4;
 /// How long the harness's pickers are reused.
 const CATALOG_TTL: Duration = Duration::from_secs(60);
 /// How often idle imported threads catch up with their native sessions.
@@ -110,8 +121,10 @@ const JOIN_CONTEXT_MESSAGES: u32 = 40;
 const JOIN_CONTEXT_BYTES: usize = 24 * 1024;
 /// Ancestors of the trigger's reply chain read into the join context.
 const JOIN_REPLY_CHAIN: usize = 5;
-/// Settled ledger records are kept this long for replay detection.
-const LEDGER_RETENTION_SECS: i64 = 14 * 24 * 3600;
+/// Settled ledger records are kept this long for replay detection: a reaction
+/// or a reply thread brings an old message back, and it must not run again.
+/// A record is a few ids, so a year of them stays small.
+const LEDGER_RETENTION_SECS: i64 = 365 * 24 * 3600;
 /// Parents followed to find a thread tree's root, the loop cap's scope.
 const LOOP_SCOPE_DEPTH: usize = 8;
 /// The first wait before a listing that failed is asked for again; it
@@ -126,6 +139,10 @@ const CATALOG_WAIT: Duration = Duration::from_secs(3);
 /// How long the runtime waits for a work's answer. A work opening its
 /// session or running a command must not hold every other chat.
 const WORK_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a stopping bridge waits for its works to end what they show.
+const WORK_FINISH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long `/status` waits for the work to name its MCP servers.
+const MCP_SERVERS_TIMEOUT: Duration = Duration::from_secs(1);
 /// A runtime step slower than this is logged by name.
 const SLOW_STEP: Duration = Duration::from_secs(2);
 
@@ -353,18 +370,6 @@ impl AccessSource for Access {
     }
 }
 
-/// Inline could not say which work a thread has; nothing was started.
-#[derive(Debug)]
-pub(crate) struct WorkUnavailable(String);
-
-impl std::fmt::Display for WorkUnavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for WorkUnavailable {}
-
 /// Owner-authenticated session calls through the bridge's owner connection.
 pub(crate) struct OwnerConnection(pub Arc<crate::bridge::owner_control::OwnerControl>);
 
@@ -384,12 +389,28 @@ impl OwnerCalls for OwnerConnection {
     fn lookup(
         &self,
         input: proto::GetAgentSessionInput,
-    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>> {
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
         Box::pin(async move {
-            self.0
-                .get_agent_session(input)
-                .await
-                .map_err(|error| error.to_string())
+            self.0.get_agent_session(input).await.map_err(|error| {
+                // The owner cannot open the chat, or it is public: the same
+                // answer every time. "Permission denied" may pass: it is also
+                // how a connection still signing in is refused.
+                let refused = matches!(
+                    error.downcast_ref(),
+                    Some(ClientRequestError::Backend(BackendError {
+                        category: ClientErrorCategory::NotFound
+                            | ClientErrorCategory::InvalidInput
+                            | ClientErrorCategory::Unsupported,
+                        ..
+                    }))
+                );
+                if refused {
+                    LookupError::Final(error.to_string())
+                } else {
+                    LookupError::Passing(error.to_string())
+                }
+            })
         })
     }
 }
@@ -405,6 +426,13 @@ pub(crate) struct Runtime {
     /// Chat → input waiting on a file download, handed to the work in order
     /// off the run loop.
     downloads: HashMap<i64, DownloadQueue>,
+    /// Chat → its messages waiting, in order, for a lookup of its work that
+    /// failed. They stay unacknowledged, so a restart takes them again.
+    held: HashMap<i64, HeldChat>,
+    /// A held chat's work, once looked up, for the messages it held.
+    looked_up: HashMap<i64, Result<proto::GetAgentSessionResult, LookupError>>,
+    lookup_tx: mpsc::UnboundedSender<HeldLookup>,
+    lookup_rx: Option<mpsc::UnboundedReceiver<HeldLookup>>,
     /// A chat a work moved out of → where it went, so cards left behind still
     /// reach it. Messages there never do: the parent may start its own work.
     moved: HashMap<i64, i64>,
@@ -514,6 +542,16 @@ pub(crate) struct Runtime {
     voice_stops_before_handoff: bool,
 }
 
+/// Messages of one chat waiting for its work to be looked up.
+struct HeldChat {
+    deliveries: VecDeque<LosslessEventDelivery>,
+    /// Asks Inline again, beside the run loop.
+    _lookup: skills::AbortOnDrop,
+}
+
+/// A held chat's lookup: its work, or why it could not be asked.
+type HeldLookup = (i64, Result<proto::GetAgentSessionResult, LookupError>);
+
 /// Recent (chat, message) IDs, bounded so a long-lived bridge doesn't grow.
 #[derive(Default)]
 struct RecentMessages {
@@ -556,6 +594,7 @@ impl Runtime {
         let (lead_tx, lead) = mpsc::unbounded_channel();
         let (catalog_tx, catalog_rx) = mpsc::unbounded_channel();
         let (beat_tx, beat_rx) = mpsc::unbounded_channel();
+        let (lookup_tx, lookup_rx) = mpsc::unbounded_channel();
         if let Some(tools) = &tools {
             tools.set_lead(lead_tx.clone(), config.dm_chat_id);
         }
@@ -617,6 +656,10 @@ impl Runtime {
             access,
             works: HashMap::new(),
             downloads: HashMap::new(),
+            held: HashMap::new(),
+            looked_up: HashMap::new(),
+            lookup_tx,
+            lookup_rx: Some(lookup_rx),
             moved,
             moves: Some(moves),
             lead: Some(lead),
@@ -760,8 +803,7 @@ impl Runtime {
         let mut lead = self.lead.take().expect("run once");
         let mut connection = tokio::time::interval(CONNECTION_CHECK);
         connection.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // (chat, message) → how often its delivery was held.
-        let mut held: HashMap<(i64, i64), usize> = HashMap::new();
+        let mut lookups = self.lookup_rx.take().expect("run once");
         let result = loop {
             if self.publish_pending && !self.beating {
                 self.publish_pending = false;
@@ -808,69 +850,29 @@ impl Runtime {
                     note_slow("connection", started);
                 }
                 _ = heartbeat.tick() => self.beat(true),
+                Some((chat, result)) = lookups.recv(),
+                    if !crate::bridge::update_activity::global().draining() =>
+                {
+                    let Some(_delivery_activity) = crate::bridge::update_activity::global().enter() else {
+                        // An update is starting. Put the answer back: an update
+                        // that gives up leaves this run loop going.
+                        let _ = self.lookup_tx.send((chat, result));
+                        continue;
+                    };
+                    let started = Instant::now();
+                    if let Err(error) = self.take_held(chat, result).await {
+                        break Err(error);
+                    }
+                    note_slow("held", started);
+                }
                 delivery = events.recv_delivery(), if !crate::bridge::update_activity::global().draining() => {
                     let Some(_delivery_activity) = crate::bridge::update_activity::global().enter() else { continue; };
                     let Some(delivery) = delivery else {
                         break Err("Inline bot event stream closed".to_owned());
                     };
-                    let started = Instant::now();
-                    // (message, whether the work could not be looked up)
-                    let failure = self.handle(delivery.event()).await.err().map(|error| {
-                        (error.to_string(), error.downcast_ref::<WorkUnavailable>().is_some())
-                    });
-                    note_slow(event_step(delivery.event()), started);
-                    let key = match delivery.event() {
-                        ClientEvent::MessageStored { message } => {
-                            Some((message.chat_id.get(), message.message_id.get()))
-                        }
-                        _ => None,
-                    };
-                    // Inline could not say which work this thread has (a
-                    // reconnect): the message is not taken yet, so it stays
-                    // unacknowledged and comes back after a wait.
-                    if let Some((error, true)) = &failure
-                        && let Some(key) = key
-                    {
-                        let attempt = held.get(&key).copied().unwrap_or(0);
-                        if let Some(wait) = HELD_DELIVERY_RETRIES.get(attempt) {
-                            log::warn!(
-                                target: "inline::bridge::v2",
-                                "chat={} message={} held for {wait:?}: {error}",
-                                key.0,
-                                key.1
-                            );
-                            held.insert(key, attempt + 1);
-                            drop(delivery);
-                            tokio::select! {
-                                biased;
-                                _ = &mut shutdown => break Ok(()),
-                                _ = tokio::time::sleep(*wait) => {}
-                            }
-                            continue;
-                        }
+                    if let Err(error) = self.deliver(delivery).await {
+                        break Err(error);
                     }
-                    if let Some(key) = key {
-                        held.remove(&key);
-                    }
-                    if let Some((error, _)) = failure {
-                        log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
-                        // Never silently: tell the sender this message was not taken.
-                        if let ClientEvent::MessageStored { message } = delivery.event() {
-                            self.reply(
-                                message.chat_id.get(),
-                                message.message_id.get(),
-                                &format!("{} could not take this: {error}", self.config.agent_name),
-                            )
-                            .await;
-                        }
-                    }
-                    // The input is in the ledger (or was refused visibly), so
-                    // the delivery can be acknowledged.
-                    let acked = Instant::now();
-                    if let Err(error) = delivery.ack().await {
-                        break Err(error.to_string());
-                    }
-                    note_slow("ack", acked);
                 }
             }
         };
@@ -879,16 +881,174 @@ impl Runtime {
         }
         self.report_status(proto::AgentRuntimeStatus::Offline, None)
             .await;
-        for (_, work) in self.works.drain() {
-            work.task.abort();
-        }
-        // Their input stays received, so the next start says it did not run.
+        // Input still downloading stays received, so the next start says it
+        // did not run.
         for (_, queue) in self.downloads.drain() {
             queue.cancel();
+        }
+        // A restart must not leave "Working" behind. A work stuck in a call
+        // is let go without it.
+        let works: Vec<WorkHandle> = self.works.drain().map(|(_, work)| work).collect();
+        let finished = futures_util::future::join_all(works.iter().map(|work| work.tx.finish()));
+        let _ = tokio::time::timeout(WORK_FINISH_TIMEOUT, finished).await;
+        for work in works {
+            work.task.abort();
         }
         result.map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::ConnectionAborted, error).into()
         })
+    }
+
+    /// Handles one delivery and acknowledges it, or holds it with its chat.
+    /// An error means the acknowledgement failed and the run must end.
+    async fn deliver(&mut self, delivery: LosslessEventDelivery) -> Result<(), String> {
+        let message = match delivery.event() {
+            ClientEvent::MessageStored { message } => {
+                Some((message.chat_id.get(), message.message_id.get()))
+            }
+            _ => None,
+        };
+        // Behind a held message the chat's later ones wait too, so the agent
+        // reads them in order. A stop goes ahead and drops them.
+        if let Some((chat_id, _)) = message
+            && !stops_work(delivery.event())
+            && let Some(held) = self.held.get_mut(&chat_id)
+        {
+            held.deliveries.push_back(delivery);
+            return Ok(());
+        }
+        let started = Instant::now();
+        let failure = self.handle(delivery.event()).await.err();
+        note_slow(event_step(delivery.event()), started);
+        if let Some(error) = failure {
+            // Inline could not say which work this thread has (a reconnect):
+            // the message is not taken yet, so it waits with its chat.
+            if let Some((chat_id, message_id)) = message
+                && matches!(error.downcast_ref(), Some(LookupError::Passing(_)))
+            {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} message={message_id} held: {error}");
+                self.hold(chat_id, message_id, delivery);
+                return Ok(());
+            }
+            log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
+            // Never silently: tell the sender this message was not taken.
+            if let Some((chat_id, message_id)) = message {
+                self.reply(
+                    chat_id,
+                    message_id,
+                    &format!("{} could not take this: {error}", self.config.agent_name),
+                )
+                .await;
+            }
+        }
+        // The input is in the ledger (or was refused visibly), so the
+        // delivery can be acknowledged.
+        let acked = Instant::now();
+        delivery.ack().await.map_err(|error| error.to_string())?;
+        note_slow("ack", acked);
+        Ok(())
+    }
+
+    /// Keeps a message, and the chat's next ones, until its work is known.
+    fn hold(&mut self, chat_id: i64, message_id: i64, delivery: LosslessEventDelivery) {
+        if let Some(held) = self.held.get_mut(&chat_id) {
+            held.deliveries.push_back(delivery);
+            return;
+        }
+        let (agent, tx) = (self.agent.clone(), self.lookup_tx.clone());
+        let input = self.work_query(chat_id);
+        let lookup = skills::AbortOnDrop::spawn(async move {
+            let mut result = Err(LookupError::Passing(String::new()));
+            for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().enumerate() {
+                tokio::time::sleep(wait).await;
+                result = look_up(agent.owner.as_ref(), input.clone()).await;
+                if !matches!(result, Err(LookupError::Passing(_))) {
+                    break;
+                }
+                if index + 1 == HELD_LOOKUPS_BEFORE_NOTICE {
+                    let text = format!(
+                        "{} can't start this yet because Inline isn't answering. It keeps trying for a few minutes; /stop drops the message.",
+                        agent.agent_name
+                    );
+                    reply_as(&agent, chat_id, message_id, &text).await;
+                }
+            }
+            let _ = tx.send((chat_id, result));
+        });
+        self.held.insert(
+            chat_id,
+            HeldChat {
+                deliveries: VecDeque::from([delivery]),
+                _lookup: lookup,
+            },
+        );
+    }
+
+    /// Takes a chat's held messages now that its work is known. When it
+    /// could not be looked up, those meant for the agent are refused as they
+    /// are taken: the queue also holds what people said to each other.
+    async fn take_held(
+        &mut self,
+        chat_id: i64,
+        result: Result<proto::GetAgentSessionResult, LookupError>,
+    ) -> Result<(), String> {
+        let Some(held) = self.held.remove(&chat_id) else {
+            return Ok(());
+        };
+        let known = result.map_err(|error| {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
+            // Final, so none of them is held again.
+            LookupError::Final(error.to_string())
+        });
+        self.looked_up.insert(chat_id, known);
+        for delivery in held.deliveries {
+            self.deliver(delivery).await?;
+        }
+        // Still there when it failed, or when none was for the agent.
+        self.looked_up.remove(&chat_id);
+        Ok(())
+    }
+
+    /// Drops a chat's messages still waiting for its work (`/stop`,
+    /// `/release`), returning how many there were.
+    async fn cancel_held(&mut self, chat_id: i64) -> usize {
+        let Some(held) = self.held.remove(&chat_id) else {
+            return 0;
+        };
+        let mut dropped = HashSet::new();
+        for delivery in held.deliveries {
+            if let ClientEvent::MessageStored { message } = delivery.event()
+                && !message.is_outgoing
+                && !message.metadata.is_service
+            {
+                dropped.insert(message.message_id);
+                if let Err(error) = self.discard(message) {
+                    log::warn!(target: "inline::bridge::v2", "chat={chat_id} dropped message not recorded: {error}");
+                }
+            }
+            // One that can't be acknowledged comes back after a restart.
+            if let Err(error) = delivery.ack().await {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} dropped message not acknowledged: {error}");
+            }
+        }
+        dropped.len()
+    }
+
+    /// Records a message as dropped before it was ever taken, so an edit of
+    /// it, or a reply thread opened on it, does not run it after all.
+    fn discard(&self, message: &MessageRecord) -> rusqlite::Result<()> {
+        let (chat_id, message_id) = (message.chat_id.get(), message.message_id.get());
+        for kind in ["direct", "command"] {
+            let id = input_id(self.config.bot_user_id, chat_id, message_id, kind);
+            let new = self
+                .agent
+                .ledger
+                .begin(&id, chat_id, message_id, message.sender_id.get())?;
+            if matches!(new, Begin::New { .. }) {
+                self.agent.ledger.set(&id, InputState::Discarded)?;
+            }
+        }
+        Ok(())
     }
 
     /// Input a previous run recorded but never confirmed is reported to its
@@ -925,17 +1085,21 @@ impl Runtime {
                     .push((input, record.chat_id, record.message_id));
                 continue;
             }
-            // Never written: it never ran.
-            self.reply(
-                record.chat_id,
-                record.message_id,
-                &format!(
-                    "{} restarted before this ran. Reply again if it still needs doing.",
-                    self.config.agent_name
-                ),
-            )
-            .await;
-            let _ = self.agent.ledger.set(&record.input_id, InputState::Failed);
+            // Never written: it never ran. Until its sender knows, the next
+            // start says it.
+            let settled = self
+                .reply(
+                    record.chat_id,
+                    record.message_id,
+                    &format!(
+                        "{} restarted before this ran. Reply again if it still needs doing.",
+                        self.config.agent_name
+                    ),
+                )
+                .await;
+            if settled {
+                let _ = self.agent.ledger.set(&record.input_id, InputState::Failed);
+            }
         }
         for (chat_id, inputs) in uncertain {
             let opened = self
@@ -945,7 +1109,7 @@ impl Runtime {
             if let Err(error) = opened {
                 log::warn!(target: "inline::bridge::v2", "chat={chat_id} cannot settle inputs: {error}");
                 for (input, request_chat_id, message_id) in inputs {
-                    self.reply(
+                    let settled = self.reply(
                         request_chat_id,
                         message_id,
                         &format!(
@@ -954,7 +1118,9 @@ impl Runtime {
                         ),
                     )
                     .await;
-                    let _ = self.agent.ledger.set(input.as_str(), InputState::Unknown);
+                    if settled {
+                        let _ = self.agent.ledger.set(input.as_str(), InputState::Failed);
+                    }
                 }
                 continue;
             }
@@ -2272,15 +2438,11 @@ impl Runtime {
         if let Some(known) = self.known_sessions.get(&chat_id) {
             return Ok(*known);
         }
-        let result = self
-            .agent
-            .owner
-            .lookup(proto::GetAgentSessionInput {
-                peer_id: Some(chat_peer(chat_id)),
-                bot_user_id: self.config.bot_user_id,
-                ..Default::default()
-            })
-            .await?;
+        let result = match self.looked_up.get(&chat_id) {
+            Some(known) => known.clone(),
+            None => look_up(self.agent.owner.as_ref(), self.work_query(chat_id)).await,
+        }
+        .map_err(|error| error.to_string())?;
         let known = result
             .connection
             .is_some_and(|connection| !connection.session_ref.is_empty())
@@ -2866,13 +3028,35 @@ impl Runtime {
             .cloned()
             .unwrap_or_default();
         let label = |value: &Option<String>| value.clone().unwrap_or_else(|| "default".to_owned());
+        let in_use = self
+            .works
+            .get(&chat_id)
+            .map(WorkHandle::in_use)
+            .unwrap_or_default();
+        let used = super::settings::model_in_use(&in_use);
+        let mut model = super::settings::in_use(&settings.model, &in_use.not_offered.model, used);
+        // No turn has said yet, so the agent's list is all there is to go by.
+        if self.config.acp
+            && used.is_none()
+            && in_use.not_offered.model.is_none()
+            && let Some(saved) = &settings.model
+            && !catalog.models.is_empty()
+            && !catalog.models.iter().any(|offered| offered.value == *saved)
+        {
+            model.push_str(" (not offered now, so the agent uses its own)");
+        }
         let info = self.agent.harness.describe();
+        let mcp_servers = self.unavailable_mcp_servers(chat_id).await;
         format!(
-            "{} on {}: {state}\nModel: {}. Reasoning: {}. Permissions: {}.\nFolder: {}. {} {}.{}",
+            "{} on {}: {state}\nModel: {}. Reasoning: {}. Permissions: {}.\nFolder: {}. {} {}.{}{}",
             self.config.agent_name,
             self.config.machine_label,
-            label(&settings.model),
-            label(&settings.effort),
+            model,
+            super::settings::in_use(
+                &settings.effort,
+                &in_use.not_offered.effort,
+                in_use.effort.as_deref()
+            ),
             label(&settings.permission_mode),
             folder_label(&self.thread_folder(chat_id)),
             match self.config.vocabulary {
@@ -2892,8 +3076,29 @@ impl Runtime {
                 ""
             } else {
                 " Models: /model."
-            }
+            },
+            mcp_server_lines(
+                self.config.vocabulary,
+                &self.config.machine_label,
+                &mcp_servers
+            )
         )
+    }
+
+    /// The MCP servers the thread's open session works without.
+    async fn unavailable_mcp_servers(&self, chat_id: i64) -> Vec<UnavailableMcpServer> {
+        let Some(work) = self.works.get(&chat_id) else {
+            return Vec::new();
+        };
+        let (reply, answer) = oneshot::channel();
+        if work.tx.send(Command::McpServers(reply)).await.is_err() {
+            return Vec::new();
+        }
+        // A session still opening has nothing to say yet.
+        match tokio::time::timeout(MCP_SERVERS_TIMEOUT, answer).await {
+            Ok(Ok(servers)) => servers,
+            _ => Vec::new(),
+        }
     }
 
     /// A work moved into a subthread: it is that chat's work from now on.
@@ -2968,8 +3173,9 @@ impl Runtime {
         }
     }
 
-    async fn reply(&self, chat_id: i64, message_id: i64, text: &str) {
-        reply_as(&self.agent, chat_id, message_id, text).await;
+    /// Whether the reply is settled: posted, or refused for good.
+    async fn reply(&self, chat_id: i64, message_id: i64, text: &str) -> bool {
+        reply_as(&self.agent, chat_id, message_id, text).await
     }
 
     async fn participation_of(
@@ -3532,6 +3738,13 @@ impl Runtime {
             } else {
                 0
             };
+            let stopped_held = if matches!(control, Control::Stop | Control::Release(_))
+                && grants.permits(Operation::Stop)
+            {
+                self.cancel_held(chat_id).await
+            } else {
+                0
+            };
             let toast = if self.works.contains_key(&chat_id) {
                 self.ask(chat_id, |reply| Command::Control {
                     control,
@@ -3563,6 +3776,14 @@ impl Runtime {
                 }
                 (count, Some(toast)) => Some(format!("{toast} {}", downloads_stopped(count))),
                 (count, None) => Some(downloads_stopped(count)),
+            };
+            let toast = match (stopped_held, toast) {
+                (0, toast) => toast,
+                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                    Some(held_dropped(count))
+                }
+                (count, Some(toast)) => Some(format!("{toast} {}", held_dropped(count))),
+                (count, None) => Some(held_dropped(count)),
             };
             let toast = match (stopped_tasks, toast) {
                 (0, toast) => toast,
@@ -3678,8 +3899,12 @@ impl Runtime {
                 input.content.text = content.text;
             }
         }
-        if let Err(error) = self.ensure_work(chat_id, participation.as_ref()).await {
-            if error.downcast_ref::<WorkUnavailable>().is_some() {
+        let opened = match self.look_up_for_message(chat_id).await {
+            Ok(()) => self.ensure_work(chat_id, participation.as_ref()).await,
+            Err(error) => Err(error.into()),
+        };
+        if let Err(error) = opened {
+            if matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
                 // Never written anywhere: the held delivery takes it again.
                 self.agent.ledger.forget_received(&id)?;
                 // A forwarded or skill command was marked done on arrival;
@@ -4083,18 +4308,18 @@ impl Runtime {
     /// The session Inline knows for a thread, asked again after a short
     /// wait when the lookup fails.
     async fn lookup_work(
-        &self,
+        &mut self,
         chat_id: i64,
-    ) -> Result<proto::GetAgentSessionResult, WorkUnavailable> {
-        let input = proto::GetAgentSessionInput {
-            peer_id: Some(chat_peer(chat_id)),
-            bot_user_id: self.config.bot_user_id,
-            ..Default::default()
-        };
+    ) -> Result<proto::GetAgentSessionResult, LookupError> {
+        if let Some(known) = self.looked_up.remove(&chat_id) {
+            return known;
+        }
+        let input = self.work_query(chat_id);
         let mut waits = WORK_LOOKUP_RETRIES.iter();
         loop {
-            match self.agent.owner.lookup(input.clone()).await {
+            match look_up(self.agent.owner.as_ref(), input.clone()).await {
                 Ok(result) => return Ok(result),
+                Err(error @ LookupError::Final(_)) => return Err(error),
                 Err(error) => match waits.next() {
                     Some(wait) => {
                         log::info!(
@@ -4103,14 +4328,38 @@ impl Runtime {
                         );
                         tokio::time::sleep(*wait).await;
                     }
-                    None => {
-                        return Err(WorkUnavailable(format!(
-                            "could not look up this thread's work: {error}"
-                        )));
-                    }
+                    None => return Err(error),
                 },
             }
         }
+    }
+
+    fn work_query(&self, chat_id: i64) -> proto::GetAgentSessionInput {
+        proto::GetAgentSessionInput {
+            peer_id: Some(chat_peer(chat_id)),
+            bot_user_id: self.config.bot_user_id,
+            ..Default::default()
+        }
+    }
+
+    /// Asks once for the work a message needs, so `ensure_work` finds it: a
+    /// message has its delivery to come back with, the run loop has other
+    /// chats to serve.
+    async fn look_up_for_message(&mut self, chat_id: i64) -> Result<(), LookupError> {
+        let running = self
+            .works
+            .get(&chat_id)
+            .is_some_and(|work| !work.task.is_finished());
+        if running {
+            return Ok(());
+        }
+        // The failure of a held chat stays, for its next messages.
+        if let Some(known) = self.looked_up.get(&chat_id) {
+            return known.as_ref().map(drop).map_err(Clone::clone);
+        }
+        let work = look_up(self.agent.owner.as_ref(), self.work_query(chat_id)).await?;
+        self.looked_up.insert(chat_id, Ok(work));
+        Ok(())
     }
 
     /// Spawns the work actor for a thread, resuming the session the server
@@ -6227,8 +6476,52 @@ fn downloads_stopped(count: usize) -> String {
     }
 }
 
+fn held_dropped(count: usize) -> String {
+    if count == 1 {
+        "Dropped the message that was still waiting.".to_owned()
+    } else {
+        // What people said to each other waited too, so no number.
+        "Dropped the messages that were still waiting.".to_owned()
+    }
+}
+
+/// Whether a stored message is a command that ends work. Who may send it is
+/// checked when it is handled.
+fn stops_work(event: &ClientEvent) -> bool {
+    let ClientEvent::MessageStored { message } = event else {
+        return false;
+    };
+    matches!(
+        super::intake::command_name(message).as_deref(),
+        Some("stop" | "release" | "close")
+    )
+}
+
+/// One lookup of a thread's work, bounded.
+async fn look_up(
+    owner: &dyn OwnerCalls,
+    input: proto::GetAgentSessionInput,
+) -> Result<proto::GetAgentSessionResult, LookupError> {
+    let error = match tokio::time::timeout(WORK_LOOKUP_PATIENCE, owner.lookup(input)).await {
+        Ok(Ok(result)) => return Ok(result),
+        Ok(Err(LookupError::Final(error))) => {
+            log::warn!(target: "inline::bridge::v2", "work lookup refused: {error}");
+            return Err(LookupError::Final(
+                "Inline doesn't let it work in this chat. Its owner may not have access here."
+                    .to_owned(),
+            ));
+        }
+        Ok(Err(LookupError::Passing(error))) => error,
+        Err(_) => "Inline did not answer in time".to_owned(),
+    };
+    Err(LookupError::Passing(format!(
+        "could not look up this thread's work: {error}"
+    )))
+}
+
 /// A short reply from the agent to one message.
-async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) {
+/// Whether the reply is settled: posted, or refused for good.
+async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) -> bool {
     let mut builder = DocBuilder::new();
     builder.paragraph(text);
     match api::send_doc(
@@ -6243,8 +6536,12 @@ async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) {
     {
         Ok(id) => {
             agent.sent.lock().expect("sent").insert(id);
+            true
         }
-        Err(error) => log::warn!(target: "inline::bridge::v2", "reply failed: {error}"),
+        Err(error) => {
+            log::warn!(target: "inline::bridge::v2", "reply failed: {error}");
+            !matches!(error.failure(), api::Failure::Retry(_))
+        }
     }
 }
 
@@ -6501,9 +6798,12 @@ fn runtime_status(
                 Some(found) => {
                     format!("Update {agent_name} to {min_version} or later (found {found}).")
                 }
+                None if min_version.is_empty() => {
+                    format!("Update {agent_name} to its latest version.")
+                }
                 None => format!("Update {agent_name} to {min_version} or later."),
             },
-            Some(min_version.clone()),
+            Some(min_version.clone()).filter(|version| !version.is_empty()),
         ),
         SetupReason::UpdateInline { detail } => (
             Reason::UpdateInline,
@@ -6542,9 +6842,73 @@ fn runtime_status(
     )
 }
 
+/// Why an agent might say it has no access to something it is set up with, and
+/// what brings it back.
+fn mcp_server_lines(
+    vocabulary: Vocabulary,
+    machine: &str,
+    servers: &[UnavailableMcpServer],
+) -> String {
+    let names = |needs_sign_in: bool| {
+        servers
+            .iter()
+            .filter(|server| server.needs_sign_in == needs_sign_in)
+            .map(|server| server.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    let mut lines = String::new();
+    let sign_in = names(true);
+    if let Some(first) = sign_in.first() {
+        lines.push_str(&format!(
+            "\nMCP servers that need sign-in: {}.",
+            sign_in.join(", ")
+        ));
+        match vocabulary {
+            Vocabulary::Claude => {
+                lines.push_str(&format!(" Run /mcp in Claude Code on {machine}."));
+            }
+            Vocabulary::Codex => {
+                lines.push_str(&format!(" Run `codex mcp login {first}` on {machine}."));
+            }
+            _ => {}
+        }
+    }
+    let failed = names(false);
+    if !failed.is_empty() {
+        lines.push_str(&format!(
+            "\nMCP servers that didn't start: {}.",
+            failed.join(", ")
+        ));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_names_the_mcp_servers_an_agent_works_without() {
+        let server = |name: &str, needs_sign_in| UnavailableMcpServer {
+            name: name.to_owned(),
+            needs_sign_in,
+        };
+        let servers = [
+            server("fly", true),
+            server("coolify", false),
+            server("sentry", true),
+        ];
+        assert_eq!(
+            mcp_server_lines(Vocabulary::Claude, "Studio", &servers),
+            "\nMCP servers that need sign-in: fly, sentry. Run /mcp in Claude Code on Studio.\
+             \nMCP servers that didn't start: coolify."
+        );
+        assert_eq!(
+            mcp_server_lines(Vocabulary::Codex, "Studio", &servers[..1]),
+            "\nMCP servers that need sign-in: fly. Run `codex mcp login fly` on Studio."
+        );
+        assert_eq!(mcp_server_lines(Vocabulary::Claude, "Studio", &[]), "");
+    }
 
     #[test]
     fn harness_commands_go_to_the_harness_as_typed_without_the_bot_suffix() {

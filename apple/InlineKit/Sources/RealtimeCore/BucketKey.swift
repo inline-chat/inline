@@ -251,8 +251,21 @@ extension Update {
       return left.hasMessage && right.hasMessage && same(left.message, right.message)
     case let (.deleteMessages(left), .deleteMessages(right)):
       return !left.messageIds.isEmpty && left.messageIds == right.messageIds
+    case let (.messageActionInvoked(left), .messageActionInvoked(right)):
+      return left.interactionID == right.interactionID
+    case let (.messageActionAnswered(left), .messageActionAnswered(right)):
+      return left.interactionID == right.interactionID
     default:
       return false
+    }
+  }
+
+  /// Whether the server's stored copy of this update can lack something the live
+  /// one has: it never keeps a form's secret answers or an answer's private link.
+  var isStoredWithoutSecrets: Bool {
+    switch update {
+    case .messageActionInvoked, .messageActionAnswered: true
+    default: false
     }
   }
 

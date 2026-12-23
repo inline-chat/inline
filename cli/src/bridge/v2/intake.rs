@@ -71,15 +71,7 @@ pub(crate) fn group_message(message: &MessageRecord, facts: MessageFacts<'_>) ->
                     target: Mention::Group,
                 }),
                 "TYPE_BOT_COMMAND" => {
-                    let start = offset as usize;
-                    // A pasted transcript can carry command entities far
-                    // inside its tool output. Only a command at the start,
-                    // optionally after structured mentions, is an action.
-                    if !has_command_prefix(message, &units, start) {
-                        return None;
-                    }
-                    let end = start.checked_add(length as usize)?.min(units.len());
-                    let raw = String::from_utf16_lossy(units.get(start..end)?);
+                    let raw = command_text(message, &units, offset, length)?;
                     let (name, text_target) =
                         command_parts(&raw, facts.bot_user_id, facts.bot_username);
                     // Apps insert a bare `/cmd` when one bot offers it and carry
@@ -147,6 +139,41 @@ pub(crate) fn group_message(message: &MessageRecord, facts: MessageFacts<'_>) ->
         ),
         sent_at: message.timestamp,
     }
+}
+
+/// The command a message starts with ("stop"), whichever bot it is for.
+pub(crate) fn command_name(message: &MessageRecord) -> Option<String> {
+    let units = message_text(&message.content)
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    message
+        .metadata
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == "TYPE_BOT_COMMAND")
+        .find_map(|entity| {
+            let offset = u32::try_from(entity.offset).ok()?;
+            let length = u32::try_from(entity.length).ok()?;
+            command_text(message, &units, offset, length)
+        })
+        .map(|raw| command_parts(&raw, 0, "").0)
+}
+
+/// A command entity's text. A pasted transcript can carry command entities
+/// far inside its tool output: only a command at the start, optionally after
+/// structured mentions, is an action.
+fn command_text(
+    message: &MessageRecord,
+    units: &[u16],
+    offset: u32,
+    length: u32,
+) -> Option<String> {
+    let start = offset as usize;
+    if !has_command_prefix(message, units, start) {
+        return None;
+    }
+    let end = start.checked_add(length as usize)?.min(units.len());
+    Some(String::from_utf16_lossy(units.get(start..end)?))
 }
 
 fn has_command_prefix(message: &MessageRecord, units: &[u16], start: usize) -> bool {
@@ -335,6 +362,27 @@ mod tests {
             author_owner: None,
             author_name: "Mo".into(),
         }
+    }
+
+    #[test]
+    fn a_message_names_the_command_it_starts_with() {
+        let command = |offset, length| entity("TYPE_BOT_COMMAND", offset, length, None);
+        let name = |text: &str, entities| command_name(&record(text, entities));
+        assert_eq!(name("/Stop", vec![command(0, 5)]).as_deref(), Some("stop"));
+        assert_eq!(
+            name("/stop@codex_bot now", vec![command(0, 15)]).as_deref(),
+            Some("stop")
+        );
+        assert_eq!(
+            name(
+                "@Codex /stop",
+                vec![entity("TYPE_MENTION", 0, 6, Some(BOT)), command(7, 5)]
+            )
+            .as_deref(),
+            Some("stop")
+        );
+        assert_eq!(name("please /stop", vec![command(7, 5)]), None);
+        assert_eq!(name("stop", Vec::new()), None);
     }
 
     #[test]

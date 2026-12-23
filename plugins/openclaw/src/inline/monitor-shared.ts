@@ -8,6 +8,7 @@ export type InlineReplyPayload = {
   replyToId?: string | undefined
   channelData?: Record<string, unknown> | undefined
   isReasoning?: boolean | undefined
+  audioAsVoice?: boolean | undefined
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

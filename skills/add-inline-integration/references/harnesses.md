@@ -25,7 +25,7 @@ One token and one update stream serve every customer.
 Each connection is a user-supplied token.
 
 - Validate with `getMe` and store the bot ID with the connection.
-- The token does not identify its owner. Pair the owner's Inline user ID before privileged work; see the adapter guide.
+- `getMe` also returns `user.owner_id`, the person the bot acts for. Require `from.id` to match it before privileged work; anyone else who messages the bot is not the owner. See the adapter guide.
 - A bot has exactly one update queue. Keep one consumer per bot ID across the host, even if two connections present the same bot.
 - With webhooks, use a secret and URL per bot so an update is attributed before its body is trusted.
 - `setWebhook` and polling take over the bot's delivery from any other program using the token.

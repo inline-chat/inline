@@ -2,15 +2,21 @@ import Auth
 import Foundation
 @testable import InlineKit
 import Testing
+#if os(macOS)
+import SystemConfiguration
+#endif
 
 @Suite("ApiClient release safety", .serialized)
 struct ApiClientReleaseSafetyTests {
-  @Test("macOS session metadata uses the process host name")
+  @Test("macOS session metadata uses the computer name, which needs no network lookup")
   @MainActor
-  func macOSSessionMetadataUsesProcessHostName() throws {
+  func macOSSessionMetadataUsesComputerName() throws {
     #if os(macOS)
       let sessionInfo = try #require(SessionInfo.get())
-      #expect(sessionInfo.deviceName == ProcessInfo.processInfo.hostName)
+      let name = try #require(sessionInfo.deviceName)
+      #expect(!name.isEmpty)
+      #expect(!name.hasSuffix(".local"))
+      #expect(name == SCDynamicStoreCopyComputerName(nil, nil) as String?)
     #endif
   }
 

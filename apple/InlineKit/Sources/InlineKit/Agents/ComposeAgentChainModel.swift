@@ -418,17 +418,27 @@ public final class ComposeAgentChainModel: ObservableObject {
     }
   }
 
+  /// The level this thread runs at; nil while the harness picks one it hasn't
+  /// named. Compose shows only this, never a word for "not known".
+  public var reasoningLevelTitle: String? {
+    switch source {
+    case .agentThread:
+      return threadModel.reasoningLevelTitle
+    case .agentSettings:
+      if let title = selectedLabel(ComposeAgentSettingsItem.reasoning) { return title }
+      guard let id = catalog?.defaultReasoningEffortID(forModelID: effectiveSettingsModelID) else { return nil }
+      return catalog?.reasoning?.first(where: { $0.id == id })?.label
+    case nil:
+      return nil
+    }
+  }
+
   public var reasoningTitle: String? {
     switch source {
     case .agentThread:
       return threadModel.reasoningTitle
     case .agentSettings:
-      if let title = selectedLabel(ComposeAgentSettingsItem.reasoning) { return title }
-      if let catalog, let id = catalog.defaultReasoningEffortID(forModelID: effectiveSettingsModelID),
-         let title = catalog.reasoning?.first(where: { $0.id == id })?.label {
-        return title
-      }
-      return reasoningOptions.isEmpty ? nil : String(localized: "Default")
+      return reasoningLevelTitle ?? (reasoningOptions.isEmpty ? nil : String(localized: "Default"))
     case nil:
       return nil
     }

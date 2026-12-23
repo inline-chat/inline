@@ -97,7 +97,9 @@ fn signal_process_group(process_group: i32, signal: i32) -> io::Result<()> {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
+    // macOS answers EPERM for a group whose last members have exited and are
+    // not reaped yet.
+    if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) {
         Ok(())
     } else {
         Err(error)
@@ -161,26 +163,64 @@ pub async fn reap_stale_process_host(_path: &Path) -> io::Result<bool> {
 static PROCESS_HOST_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 #[cfg(unix)]
+static PROCESS_HOST_WAKE: AtomicI32 = AtomicI32::new(-1);
+
+/// Runs on whichever thread the signal lands on, so it wakes the supervisor
+/// through a pipe instead of counting on interrupting its wait.
+#[cfg(unix)]
 extern "C" fn record_process_host_signal(signal: i32) {
-    PROCESS_HOST_SIGNAL.store(signal, Ordering::Relaxed);
+    if signal != libc::SIGCHLD {
+        PROCESS_HOST_SIGNAL.store(signal, Ordering::Relaxed);
+    }
+    unsafe {
+        libc::write(
+            PROCESS_HOST_WAKE.load(Ordering::Relaxed),
+            [0_u8].as_ptr().cast(),
+            1,
+        )
+    };
 }
 
+/// Returns the end of the pipe that reads ready after a signal.
 #[cfg(unix)]
-fn install_process_host_signal_handlers() -> io::Result<()> {
+fn install_process_host_signal_handlers() -> io::Result<std::io::PipeReader> {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+
+    let (wake, waker) = std::io::pipe()?;
+    for end in [wake.as_raw_fd(), waker.as_raw_fd()] {
+        if unsafe { libc::fcntl(end, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    PROCESS_HOST_WAKE.store(waker.into_raw_fd(), Ordering::Relaxed);
     PROCESS_HOST_SIGNAL.store(0, Ordering::Relaxed);
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGCHLD] {
         let handler = record_process_host_signal as *const () as libc::sighandler_t;
         let previous = unsafe { libc::signal(signal, handler) };
         if previous == libc::SIG_ERR {
             return Err(io::Error::last_os_error());
         }
     }
-    Ok(())
+    Ok(wake)
+}
+
+/// Waits until the provider exits or a signal arrives, at most `limit`.
+#[cfg(unix)]
+fn wait_for_wake(wake: &mut std::io::PipeReader, limit: Duration) {
+    use std::os::fd::AsRawFd;
+
+    let mut ready = libc::pollfd {
+        fd: wake.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut ready, 1, limit.as_millis() as i32) };
+    let _ = wake.read(&mut [0; 64]);
 }
 
 #[cfg(unix)]
 fn reset_provider_signal_handlers() -> io::Result<()> {
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGCHLD] {
         if unsafe { libc::signal(signal, libc::SIG_DFL) } == libc::SIG_ERR {
             return Err(io::Error::last_os_error());
         }
@@ -221,6 +261,7 @@ fn cleanup_provider_group(process_group: i32) -> io::Result<()> {
 fn supervise_provider_process(
     child: &mut std::process::Child,
     process_group: i32,
+    wake: &mut std::io::PipeReader,
 ) -> io::Result<std::process::ExitStatus> {
     let mut termination_deadline = None;
     let mut forced = false;
@@ -239,7 +280,16 @@ fn supervise_provider_process(
             signal_process_group(process_group, libc::SIGKILL)?;
             forced = true;
         }
-        std::thread::sleep(Duration::from_millis(25));
+        // Nothing to do while the provider runs. The limit only bounds a wake
+        // that never came.
+        wait_for_wake(
+            wake,
+            if termination_deadline.is_some() && !forced {
+                Duration::from_millis(25)
+            } else {
+                Duration::from_secs(1)
+            },
+        );
     };
     cleanup_provider_group(process_group)?;
     Ok(status)
@@ -273,7 +323,7 @@ pub fn run_process_host(lock_file: &Path, command: &[OsString]) -> Result<(), Pr
         )
         .into());
     }
-    install_process_host_signal_handlers()?;
+    let mut wake = install_process_host_signal_handlers()?;
     lock.set_len(0)?;
     lock.seek(SeekFrom::Start(0))?;
     writeln!(lock, "{process_id}")?;
@@ -287,7 +337,7 @@ pub fn run_process_host(lock_file: &Path, command: &[OsString]) -> Result<(), Pr
     let mut child = provider.spawn()?;
     let provider_group = i32::try_from(child.id())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "provider process id overflow"))?;
-    let status = supervise_provider_process(&mut child, provider_group)?;
+    let status = supervise_provider_process(&mut child, provider_group, &mut wake)?;
     lock.set_len(0)?;
     unlock(&lock);
     if status.success() {

@@ -8,7 +8,7 @@ const read = (relative: string) => readFileSync(path.join(root, relative), "utf8
 const workflow = (name: string) => parse(read(`.github/workflows/${name}`)) as {
   on: Record<string, unknown>
   permissions: Record<string, string>
-  jobs: Record<string, { runs_on?: string; needs?: string | string[]; steps?: Array<{ run?: string }> }>
+  jobs: Record<string, { runs_on?: string; permissions?: Record<string, string>; needs?: string | string[]; steps?: Array<{ run?: string }> }>
 }
 
 describe("public CI contracts", () => {
@@ -54,8 +54,12 @@ describe("public CI contracts", () => {
     // Each lane runs only when selected, and its validated marker is saved by the required job.
     for (const lane of ["contracts", "swift-main", "swift-utilities", "macos-app", "ios-app"]) {
       expect(String((apple.jobs[lane] as { if?: string }).if), lane).toContain(`'${lane}')`)
-      expect(source, lane).toContain(`if: needs.${lane}.result == 'success'`)
+      const saves = ((apple.jobs.required.steps ?? []) as Array<{ if?: string; with?: { name?: string } }>).filter((step) => step.if === `needs.${lane}.result == 'success'`)
+      expect(saves.map((step) => step.with?.name), lane).toEqual([`\${{ needs.changes.outputs.marker_${lane.replaceAll("-", "_")} }}`])
     }
+    // Only the selector may read other runs, and nothing in this workflow may write.
+    expect(apple.permissions).toEqual({ contents: "read" })
+    expect(Object.entries(apple.jobs).flatMap(([job, { permissions }]) => permissions ? [[job, permissions]] : [])).toEqual([["changes", { contents: "read", actions: "read" }]])
     expect(source).toContain("APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}")
     const integrations = workflow("integrations.yml")
     for (const job of ["rust-workspace", "rust-lint", "shared-packages", "candidate-packages", "packed-consumers", "workflow-and-release-contracts"]) {

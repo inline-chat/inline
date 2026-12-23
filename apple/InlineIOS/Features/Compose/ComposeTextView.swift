@@ -39,6 +39,11 @@ class ComposeTextView: UITextView {
     didSet { resetPastedLinks() }
   }
 
+  /// UIKit hands focus back here after a menu or a sheet; not while something else has the composer's place.
+  override var canBecomeFirstResponder: Bool {
+    composeView?.isHidden != true && super.canBecomeFirstResponder
+  }
+
   override var keyCommands: [UIKeyCommand]? {
     var commands = super.keyCommands ?? []
     if canHandleHardwareReturn {

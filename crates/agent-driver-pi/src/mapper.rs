@@ -55,6 +55,11 @@ struct ActiveTurn {
     consumed: Vec<InputId>,
     started: Instant,
     messages: u32,
+    /// Pi began a run in it, which ends the turn when it settles.
+    running: bool,
+    /// Pi reads messages in it. A compaction and an extension command have no
+    /// agent loop, so a message queued into one would stay unread.
+    reads_messages: bool,
     /// Last assistant stop reason and error in this turn.
     last_stop: Option<(String, Option<String>)>,
 }
@@ -81,10 +86,21 @@ pub(crate) struct Dialog {
     pub method: String,
 }
 
+/// A prompt Pi has not answered yet. Pi answers an extension command only
+/// once its handler finished, and the handler can ask something meanwhile.
+#[derive(Debug)]
+struct OpenPrompt {
+    /// The turn's start, until something shows the turn. A prompt Pi refuses
+    /// before that leaves no trace.
+    start: Option<Event>,
+}
+
 /// Translation state for one session.
 #[derive(Debug)]
 pub(crate) struct Mapper {
     turn: Option<ActiveTurn>,
+    /// The prompt Pi has not answered yet.
+    prompt: Option<OpenPrompt>,
     pending: VecDeque<PendingInput>,
     assistant: Option<AssistantMessage>,
     tools: HashMap<String, ToolCall>,
@@ -99,6 +115,7 @@ impl Mapper {
     pub fn new(folder: Option<PathBuf>) -> Self {
         Self {
             turn: None,
+            prompt: None,
             pending: VecDeque::new(),
             assistant: None,
             tools: HashMap::new(),
@@ -149,9 +166,122 @@ impl Mapper {
         });
     }
 
-    /// Drops a pending input Pi no longer holds (cleared queue).
-    pub fn forget(&mut self, id: &InputId) {
+    /// Drops a pending input Pi no longer holds (cleared queue). Whether it
+    /// was still pending.
+    pub fn forget(&mut self, id: &InputId) -> bool {
+        let before = self.pending.len();
         self.pending.retain(|pending| &pending.id != id);
+        self.pending.len() < before
+    }
+
+    /// The place of a follow-up in the queue.
+    pub fn queue_entry(&self, id: &InputId) -> Option<QueueEntryId> {
+        self.queued_inputs()
+            .into_iter()
+            .find(|queued| queued.input.as_ref() == Some(id))
+            .map(|queued| queued.entry)
+    }
+
+    /// Takes out the steers and follow-ups Pi has not read.
+    pub fn take_unread(&mut self) -> Vec<InputId> {
+        let unread = self
+            .pending
+            .iter()
+            .filter(|pending| pending.sent != Sent::Prompt)
+            .map(|pending| pending.id.clone())
+            .collect();
+        self.pending.retain(|pending| pending.sent == Sent::Prompt);
+        unread
+    }
+
+    /// Pi queued a prompt behind a run of its own.
+    pub fn requeue(&mut self, id: &InputId) {
+        for pending in &mut self.pending {
+            if &pending.id == id {
+                pending.sent = Sent::FollowUp;
+            }
+        }
+    }
+
+    /// Starts the turn of a prompt about to be sent, not shown yet. A
+    /// `command` may be an extension's, which runs without the agent.
+    pub fn open_prompt(&mut self, input: InputId, command: bool) -> TurnId {
+        let (turn, start) = self.start_turn(vec![input]);
+        self.set_reads_messages(!command);
+        self.prompt = Some(OpenPrompt { start: Some(start) });
+        turn
+    }
+
+    /// Starts the turn of a compaction.
+    pub fn start_compaction(&mut self) -> (TurnId, Event) {
+        let started = self.start_turn(Vec::new());
+        self.set_reads_messages(false);
+        started
+    }
+
+    /// Pi took the prompt of this turn and starts a run for it.
+    pub fn prompt_started(&mut self, turn: &TurnId) {
+        if self.active_turn().as_ref() == Some(turn) {
+            self.set_reads_messages(true);
+        }
+    }
+
+    fn set_reads_messages(&mut self, reads: bool) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.reads_messages = reads;
+        }
+    }
+
+    /// Whether a message sent now would stay unread until another prompt.
+    pub fn reads_no_messages(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| !turn.reads_messages)
+    }
+
+    /// Whether Pi still owes the answer to a prompt.
+    pub fn prompt_open(&self) -> bool {
+        self.prompt.is_some()
+    }
+
+    /// Whether nothing showed the open prompt's turn yet.
+    pub fn prompt_unseen(&self) -> bool {
+        self.prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.start.is_some())
+    }
+
+    /// The start of the open prompt's turn, if nothing showed it yet.
+    pub fn show_prompt(&mut self) -> Option<Event> {
+        self.prompt.as_mut()?.start.take()
+    }
+
+    /// Pi answered the prompt. Its turn's start, if nothing showed it yet.
+    pub fn answer_prompt(&mut self) -> Option<Event> {
+        self.prompt.take()?.start
+    }
+
+    /// Takes back a turn nothing showed.
+    pub fn withdraw_turn(&mut self) {
+        self.turn = None;
+    }
+
+    /// Whether Pi runs in the active turn, so `agent_settled` will end it.
+    pub fn running(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.running)
+    }
+
+    /// Marks an input Pi took without echoing it.
+    pub fn consume(&mut self, id: &InputId) -> Option<Event> {
+        if !self.forget(id) {
+            return None;
+        }
+        let turn = self.turn.as_mut()?;
+        turn.consumed.push(id.clone());
+        Some(Event::Input {
+            id: id.clone(),
+            fact: InputFact::Consumed {
+                turn: turn.id.clone(),
+            },
+        })
     }
 
     /// Follow-ups still waiting, in order.
@@ -172,6 +302,8 @@ impl Mapper {
             consumed: Vec::new(),
             started: Instant::now(),
             messages: 0,
+            running: false,
+            reads_messages: true,
             last_stop: None,
         });
         self.assistant = None;
@@ -225,19 +357,35 @@ impl Mapper {
 
     /// Maps one Pi record.
     pub fn map(&mut self, record: &Value) -> Vec<Event> {
+        let mut events = self.map_record(record);
+        if !events.is_empty()
+            && let Some(start) = self.show_prompt()
+        {
+            events.insert(0, start);
+        }
+        events
+    }
+
+    fn map_record(&mut self, record: &Value) -> Vec<Event> {
         let kind = record
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
         match kind {
             "agent_start" => {
-                if self.turn.is_some() {
-                    return Vec::new();
+                // Without a turn it is a run nobody here asked for: an
+                // extension, or a follow-up that outlived the turn that
+                // queued it.
+                let started = if self.turn.is_none() {
+                    vec![self.start_turn(Vec::new()).1]
+                } else {
+                    Vec::new()
+                };
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.running = true;
+                    turn.reads_messages = true;
                 }
-                // A run nobody here asked for: an extension, or a follow-up
-                // that outlived the turn that queued it.
-                let (_, event) = self.start_turn(Vec::new());
-                vec![event]
+                started
             }
             "agent_settled" => {
                 let aborted = record.get("aborted").and_then(Value::as_bool) == Some(true);
@@ -245,12 +393,7 @@ impl Mapper {
                     match self.turn.as_ref().and_then(|turn| turn.last_stop.clone()) {
                         _ if aborted => (TurnOutcome::Interrupted, None),
                         Some((reason, error)) if reason == "error" => {
-                            let outcome = if error.as_deref().is_some_and(looks_like_auth) {
-                                TurnOutcome::AuthenticationRequired
-                            } else {
-                                TurnOutcome::Failed
-                            };
-                            (outcome, error)
+                            (failure(error.as_deref()), error)
                         }
                         Some((reason, _)) if reason == "length" => (TurnOutcome::TokenLimit, None),
                         Some((reason, _)) if reason == "aborted" => {
@@ -849,6 +992,15 @@ impl Mapper {
             kind,
             native: record.clone(),
         })]
+    }
+}
+
+/// How a turn that ended with an error is reported.
+pub(crate) fn failure(error: Option<&str>) -> TurnOutcome {
+    if error.is_some_and(looks_like_auth) {
+        TurnOutcome::AuthenticationRequired
+    } else {
+        TurnOutcome::Failed
     }
 }
 

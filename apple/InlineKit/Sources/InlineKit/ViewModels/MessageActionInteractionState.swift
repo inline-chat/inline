@@ -90,6 +90,8 @@ public final class MessageActionInteractionState {
 
   public func attachInteractionId(_ interactionId: Int64, for key: LoadingKey) {
     guard interactionId > 0 else {
+      // Nobody got this press, so no answer will come to stop the spinner.
+      fail(key: key)
       return
     }
 

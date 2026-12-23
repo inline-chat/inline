@@ -141,11 +141,11 @@ struct ComposeAgentSettingsChip: View {
     .accessibilityValue([titles.primary, titles.secondary].compactMap { $0 }.joined(separator: ", "))
   }
 
-  /// The model's short name, then reasoning unless it is left automatic.
+  /// The model's short name, then its reasoning level when it is known.
   /// Without a model the reasoning leads; with neither, the Agent's name.
   static func titles(_ model: ComposeAgentChainModel) -> (primary: String, secondary: String?) {
     let modelTitle = model.modelTitle.map(shortTitle)
-    let reasoning = model.reasoningTitle.flatMap { isAutomatic($0) ? nil : $0 }
+    let reasoning = model.reasoningLevelTitle
     if let modelTitle { return (modelTitle, reasoning) }
     if let reasoning { return (reasoning, nil) }
     return (model.agentName, nil)
@@ -156,10 +156,6 @@ struct ComposeAgentSettingsChip: View {
     guard title.hasSuffix(")"), let open = title.range(of: " (", options: .backwards) else { return title }
     let short = title[..<open.lowerBound].trimmingCharacters(in: .whitespaces)
     return short.isEmpty ? title : short
-  }
-
-  private static func isAutomatic(_ title: String) -> Bool {
-    title == String(localized: "Automatic") || title == String(localized: "Default")
   }
 }
 

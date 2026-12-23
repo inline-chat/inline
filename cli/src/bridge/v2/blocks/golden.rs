@@ -117,7 +117,7 @@ pub(super) fn rendered(input: &Value) -> Vec<Message> {
             at_ms: 1_000 * (index as u64 + 1),
             event,
         };
-        for op in renderer.apply(&envelope) {
+        for op in renderer.apply_built(&envelope) {
             if matches!(op, RenderOp::Image { .. }) {
                 continue;
             }
@@ -127,7 +127,9 @@ pub(super) fn rendered(input: &Value) -> Vec<Message> {
                 continue;
             }
             let (label, doc, buttons) = match op {
-                RenderOp::DeleteProgress { .. } | RenderOp::Image { .. } => {
+                RenderOp::DeleteProgress { .. }
+                | RenderOp::Image { .. }
+                | RenderOp::ProgressGrew { .. } => {
                     unreachable!("handled above")
                 }
                 RenderOp::Progress { slot, doc } => (format!("progress {slot}"), doc, Vec::new()),

@@ -226,24 +226,40 @@ async fn plugin_install_spec(package: &str, channel: Option<UpdateChannel>) -> S
     if channel != Some(UpdateChannel::Alpha) {
         return package.to_string();
     }
-    let Some(npm) = discovery::find_executable("npm") else {
-        return package.to_string();
-    };
-    let args = ["view", package, "dist-tags", "--json"];
-    match process::run(&npm, &[], &args, None, NPM_VIEW_TIMEOUT).await {
-        Ok(output) if output.success => newest_channel_version(&output.stdout).map_or_else(
+    published_plugin_version(package, channel)
+        .await
+        .map_or_else(
             || package.to_string(),
             |version| format!("{package}@{version}"),
-        ),
-        _ => package.to_string(),
-    }
+        )
 }
 
-fn newest_channel_version(dist_tags: &str) -> Option<semver::Version> {
+/// The version `plugin_install_spec` would install; `None` when the registry
+/// can't be reached.
+async fn published_plugin_version(
+    package: &str,
+    channel: Option<UpdateChannel>,
+) -> Option<semver::Version> {
+    let npm = discovery::find_executable("npm")?;
+    let args = ["view", package, "dist-tags", "--json"];
+    let output = process::run(&npm, &[], &args, None, NPM_VIEW_TIMEOUT)
+        .await
+        .ok()?;
+    output
+        .success
+        .then(|| channel_version(&output.stdout, channel))
+        .flatten()
+}
+
+fn channel_version(dist_tags: &str, channel: Option<UpdateChannel>) -> Option<semver::Version> {
     let tags = serde_json::from_str::<serde_json::Value>(dist_tags).ok()?;
-    ["alpha", "latest"]
-        .into_iter()
-        .filter_map(|tag| tags.get(tag)?.as_str())
+    let followed: &[&str] = match channel {
+        Some(UpdateChannel::Alpha) => &["alpha", "latest"],
+        _ => &["latest"],
+    };
+    followed
+        .iter()
+        .filter_map(|tag| tags.get(*tag)?.as_str())
         .filter_map(|version| semver::Version::parse(version).ok())
         .max()
 }
@@ -600,11 +616,16 @@ fn access_name(access: AccessMode) -> &'static str {
 pub(crate) async fn setup(
     config: &Config,
     owner_auth: Option<inline_client::AuthCredential>,
-    resolved: ResolvedSetup,
+    mut resolved: ResolvedSetup,
     json: bool,
     json_format: JsonFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let target = resolved.installed.descriptor.target;
+    if target == AgentTarget::Hermes && resolved.args.profile.is_none() {
+        // Hermes runs commands in the profile chosen with `hermes profile use`,
+        // so the plugin and the bot belong there too.
+        resolved.args.profile = hermes::active_profile(&resolved.installed).await;
+    }
     let app_protocol = resolved.args.app_protocol;
     let mut progress = SetupProgressReporter::new(app_protocol, !json);
     progress.retry = setup_retry_command(&resolved.args);
@@ -1304,7 +1325,9 @@ mod app_protocol_tests {
 
     #[test]
     fn alpha_channel_installs_the_newest_of_alpha_and_latest() {
-        let version = |tags: &str| newest_channel_version(tags).map(|version| version.to_string());
+        let version = |tags: &str| {
+            channel_version(tags, Some(UpdateChannel::Alpha)).map(|version| version.to_string())
+        };
         assert_eq!(
             version(r#"{"latest":"0.0.22","alpha":"1.0.0-alpha.2"}"#).as_deref(),
             Some("1.0.0-alpha.2")
@@ -1315,6 +1338,11 @@ mod app_protocol_tests {
         );
         assert_eq!(version(r#"{"latest":"0.0.72"}"#).as_deref(), Some("0.0.72"));
         assert_eq!(version("not json"), None);
+        let tags = r#"{"latest":"0.0.22","alpha":"1.0.0-alpha.2"}"#;
+        assert_eq!(
+            channel_version(tags, None).map(|version| version.to_string()),
+            Some("0.0.22".to_string())
+        );
     }
 
     #[test]

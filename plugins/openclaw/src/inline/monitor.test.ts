@@ -1,9 +1,11 @@
 import os from "node:os"
 import path from "node:path"
-import { readdir, writeFile } from "node:fs/promises"
+import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { InlineInboundInbox } from "./inbound-inbox.js"
-import { describe, expect, it, onTestFinished, vi } from "vitest"
+import { noteInlineQuestionAsked } from "./active-thread-route.js"
+import { clearInlineReplyThreadRouteCacheForTest, rememberInlineReplyThreadRoute } from "./thread-routes.js"
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import {
   INLINE_ACTION_CALLBACK_DATA_MAX_BYTES,
   INLINE_ACTION_LABEL_MAX_LENGTH,
@@ -355,7 +357,7 @@ type MonitorSetup = {
   partialReplyDelayMs?: number
   runtimeConfig?: Record<string, unknown>
   createSubthreadError?: string
-  getChatErrors?: Record<string, string>
+  getChatErrors?: Record<string, string | Error>
   followModeError?: string
   getMeError?: Error
   connectAuthenticationError?: "UNAUTHORIZED" | "INVALID_AUTH" | "SESSION_REVOKED"
@@ -789,7 +791,7 @@ async function setupMonitorHarness(setup: MonitorSetup): Promise<MonitorHarness>
     if (method === 25 && input?.oneofKind === "getChat") {
       const chatId = String(input.getChat?.peerId?.type?.chat?.chatId ?? "")
       const getChatError = setup.getChatErrors?.[chatId]
-      if (getChatError) throw new Error(getChatError)
+      if (getChatError) throw typeof getChatError === "string" ? new Error(getChatError) : getChatError
       const info = setup.chats[chatId]
       if (!info) {
         return {
@@ -1097,7 +1099,7 @@ async function setupMonitorHarness(setup: MonitorSetup): Promise<MonitorHarness>
         getChat = vi.fn(async ({ chatId }: { chatId: bigint }) => {
           const key = String(chatId)
           const getChatError = setup.getChatErrors?.[key]
-          if (getChatError) throw new Error(getChatError)
+          if (getChatError) throw typeof getChatError === "string" ? new Error(getChatError) : getChatError
           const info = setup.chats[key] ?? { kind: "group", title: `chat-${key}` }
           if (info.kind === "direct") {
             return {
@@ -2293,7 +2295,10 @@ describe("inline/monitor", () => {
     const identity = { baseUrl: "https://api.inline.chat", accountId: "default", botUserId: 777n }
     await (await InlineInboundInbox.open(stateDir, identity)).accept("saved", { chatId: 7n })
     const inboxDir = path.join(stateDir, "channels", "inline", "inbox")
-    for (const file of await readdir(inboxDir)) await writeFile(path.join(inboxDir, file), "not json")
+    for (const file of await readdir(inboxDir)) {
+      unlinkSync(path.join(inboxDir, file))
+      await mkdir(path.join(inboxDir, file))
+    }
     const harness = await setupMonitorHarness({ events: [], chats: {}, stateDir })
 
     await expect(
@@ -2304,7 +2309,7 @@ describe("inline/monitor", () => {
         abortSignal: new AbortController().signal,
         log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       }),
-    ).rejects.toThrow("Invalid Inline inbound inbox")
+    ).rejects.toThrow("EISDIR")
 
     expect(harness.calls.closeClient).toHaveBeenCalledTimes(1)
     const { getSharedInlineAccountClient } = await import("./client-registry")
@@ -5162,6 +5167,141 @@ describe("inline/monitor", () => {
       release()
       await handle.stop()
     }
+  })
+
+  describe("ask_user questions", () => {
+    const questionId = `ask_${"a1".repeat(16)}`
+    const question = {
+      text: "Which one?",
+      presentationTextMode: "fallback",
+      presentation: { blocks: [{ type: "buttons", buttons: ["Red", "Blue"].map((label) => ({
+        label, action: { type: "question", questionId, optionValue: label },
+      })) }] },
+      channelData: { askUser: { questionId, optionValues: ["Red", "Blue"] } },
+    }
+    const resolveOption = vi.fn(async (_params: Record<string, unknown>) => ({ status: "answered", questionId, optionValue: "Blue" }))
+    const registerChannelDelivery = vi.fn((_params: { finalize: (status: string) => Promise<void> }) => {})
+    beforeEach(() => {
+      resolveOption.mockClear()
+      registerChannelDelivery.mockClear()
+      vi.doMock("openclaw/plugin-sdk/question-gateway-runtime", () => ({
+        questionGatewayRuntime: {
+          resolveOption,
+          registerChannelDelivery,
+          readAskUserQuestionId: (payload: { channelData?: { askUser?: { questionId?: string } } }) => payload.channelData?.askUser?.questionId,
+        },
+      }))
+    })
+    afterEach(() => { vi.doUnmock("openclaw/plugin-sdk/question-gateway-runtime") })
+
+    const ask = async (kind: "direct" | "group", extra: (asked: Promise<void>) => MonitorSetup["events"], account = {},
+      sendQuestion?: () => void) => {
+      const asked = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const seen: string[] = []
+      const harness = await setupMonitorHarness({
+        agentOutputMode: OUTPUT_FRIENDLY,
+        events: [
+          { kind: "message.new", chatId: 7n, message: { id: 10n, date: 1_700_000_010n, fromId: 42n, mentioned: true, message: "pick a color" } },
+          ...extra(asked.promise),
+        ],
+        chats: { "7": { kind, title: "Colors", ...(kind === "direct" ? { peerUserId: 42n } : {}) } },
+        // What the host reports for an answer the question took.
+        dispatchReplyResult: { deferredToActiveRun: "steer" },
+        dispatchReplyBlocker: async ({ ctx, dispatcherOptions }) => {
+          const body = String((ctx as { RawBody?: string }).RawBody)
+          seen.push(body)
+          if (body !== "pick a color") return
+          if (sendQuestion) sendQuestion()
+          else await dispatcherOptions.deliver(question, { kind: "tool" })
+          asked.resolve()
+          await release.promise
+          await dispatcherOptions.deliver({ text: "Painted it blue." }, { kind: "final" })
+        },
+      })
+      const handle = await harness.monitorInlineProvider({
+        cfg: {} as any,
+        account: buildAccount({ dmPolicy: "open", groupPolicy: "open", debounceMs: 0, ...account }),
+        runtime: { log: vi.fn(), error: vi.fn() } as any,
+        abortSignal: new AbortController().signal,
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      })
+      return { harness, handle, release: release.resolve, asked: asked.promise, seen }
+    }
+    // The first event after the question waits for it, so the press meets a run still going.
+    const press = (interactionId: bigint, actorUserId: bigint) => ({
+      kind: "message.action.invoke" as const, chatId: 7n, interactionId, messageId: 1n, actorUserId,
+      actionId: "system:1:2", data: new TextEncoder().encode(`inlq1:${questionId}:1`),
+    })
+    const gateway = (asked: Promise<void>) => ({
+      kind: "message.new" as const, chatId: 8n, waitFor: () => asked,
+      message: { id: 1n, date: 1_700_000_011n, fromId: 777n, out: true, message: "" },
+    })
+
+    it("answers a pressed choice while the run that asked is still going, then settles the message", async () => {
+      const { harness, handle, release, asked } = await ask("direct", (asked) => [gateway(asked), press(50n, 42n)])
+      try {
+        await asked
+        const sent = harness.calls.sendMessage.mock.calls[0]![0]
+        expect(sent.text).toBe("Which one?")
+        expect(sent.actions.rows[0].actions.map((action: any) => [action.actionId, action.text, new TextDecoder().decode(action.action.callback.data)])).toEqual([
+          ["system:1:1", "Red", `inlq1:${questionId}:0`],
+          ["system:1:2", "Blue", `inlq1:${questionId}:1`],
+        ])
+        await waitFor(() => expect(harness.calls.answerMessageAction).toHaveBeenCalledWith({
+          interactionId: 50n, ui: { kind: { oneofKind: "toast", toast: { text: "Answer submitted." } } },
+        }))
+        expect(resolveOption).toHaveBeenCalledWith(expect.objectContaining({
+          questionId, optionIndex: 1, senderId: "42", caller: { channelId: "inline", accountId: "default", senderId: "42" },
+        }))
+        expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1)
+        await registerChannelDelivery.mock.calls[0]![0].finalize("Answered: Blue")
+        expect(harness.calls.invokeRaw).toHaveBeenCalledWith(8, { oneofKind: "editMessage", editMessage: expect.objectContaining({
+          messageId: 1n, text: "Which one?\n\nAnswered: Blue", actions: { rows: [] },
+        }) })
+        release()
+        await waitFor(() => expect(harness.calls.sendMessage).toHaveBeenCalledTimes(2))
+        const final = harness.calls.sendMessage.mock.calls[1]![0]
+        expect(final.text).toBe("Painted it blue.")
+        expect(final.actions).toBeUndefined()
+      } finally { release(); await handle.stop() }
+    })
+
+    it("refuses a press from someone who may not talk to the agent", async () => {
+      const { harness, handle, release } = await ask("group", (asked) => [gateway(asked), press(51n, 99n)], {
+        groupPolicy: "allowlist", groupAllowFrom: ["42"],
+      })
+      try {
+        await waitFor(() => expect(harness.calls.answerMessageAction).toHaveBeenCalledWith({ interactionId: 51n }))
+        expect(resolveOption).not.toHaveBeenCalled()
+      } finally { release(); await handle.stop() }
+    })
+
+    const typedAnswer = (asked: Promise<void>) => [{
+      kind: "message.new" as const, chatId: 7n, waitFor: () => asked,
+      message: { id: 11n, date: 1_700_000_012n, fromId: 42n, message: "green, actually" },
+    }]
+
+    it("lets the person who was asked type the answer while the run waits, and counts it as finished", async () => {
+      const { harness, handle, release, seen } = await ask("direct", typedAnswer)
+      try {
+        await waitFor(() => expect(seen).toEqual(["pick a color", "green, actually"]))
+        release()
+        await handle.done
+        const inbox = await InlineInboundInbox.open(harness.stateDir, {
+          baseUrl: "https://api.inline.chat", accountId: "default", botUserId: 777n,
+        })
+        // An answer left unfinished here would be reported as unconfirmed at the next start.
+        expect(inbox.state("message:7:11:1700000012")).toBe("completed")
+      } finally { release(); await handle.stop() }
+    })
+
+    it("takes a typed answer to a question that was sent outside the turn's own replies", async () => {
+      const { handle, release, seen } = await ask("direct", typedAnswer, {}, () => { noteInlineQuestionAsked({ accountId: "default", chatId: 7n }) })
+      try {
+        await waitFor(() => expect(seen).toEqual(["pick a color", "green, actually"]))
+      } finally { release(); await handle.stop() }
+    })
   })
 
   it("applies a thread mode changed in chat to the next message without a restart", async () => {
@@ -9093,6 +9233,50 @@ describe("inline/monitor", () => {
     } finally { await handle.stop() }
   })
 
+  it("sends the answer without waiting for a progress edit that hangs", async () => {
+    const harness = await setupMonitorHarness({
+      events: [{ kind: "message.new", chatId: 773n, message: { id: 5558n, date: 1_700_000_004n, fromId: 42n, message: "check" } }],
+      chats: { "773": { kind: "direct", title: "Alice" } },
+      editMessageDelayMs: 9_000,
+      dispatchReplyBlocker: async ({ replyOptions, dispatcherOptions }) => {
+        replyOptions.onPreparedAgentRunStart({ runId: "run-1", transcriptStart: null })
+        await replyOptions.onToolStart({ toolCallId: "exec-1", name: "exec", args: { command: "ls" } })
+        await dispatcherOptions.deliver({ text: "Finished." })
+      },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: {} as any,
+      account: buildAccount({ dmPolicy: "open" }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+    })
+    try {
+      await vi.waitFor(() => expect(harness.calls.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ text: "Finished." })), { timeout: 6_000 })
+    } finally { await handle.stop() }
+  }, 20_000)
+
+  it("tries a failing last progress edit twice, not four times", async () => {
+    const harness = await setupMonitorHarness({
+      events: [{ kind: "message.new", chatId: 773n, message: { id: 5558n, date: 1_700_000_004n, fromId: 42n, message: "check" } }],
+      chats: { "773": { kind: "direct", title: "Alice" } },
+      editMessageErrors: Array.from({ length: 8 }, () => new Error("edit failed")),
+      dispatchReplyBlocker: async ({ replyOptions, dispatcherOptions }) => {
+        replyOptions.onPreparedAgentRunStart({ runId: "run-1", transcriptStart: null })
+        await dispatcherOptions.deliver({ text: "Finished." })
+      },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: {} as any,
+      account: buildAccount({ dmPolicy: "open" }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+    })
+    try {
+      await waitFor(() => expect(harness.calls.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ text: "Finished." })))
+      expect(harness.calls.invokeRaw.mock.calls.filter((call) => call[0] === 8)).toHaveLength(2)
+    } finally { await handle.stop() }
+  })
+
   it("posts the agent's complete updates as quiet messages above the answer in Friendly", async () => {
     const harness = await setupMonitorHarness({
       agentOutputMode: OUTPUT_FRIENDLY,
@@ -9886,6 +10070,32 @@ describe("inline/monitor", () => {
     })
 
     await handle.stop()
+  })
+
+  it("leaves a local file in partial replies to the final reply, and never names its folder", async () => {
+    const staged = "/Users/owner/.openclaw/media/outbound/clip.mov"
+    const harness = await setupMonitorHarness({
+      agentOutputMode: OUTPUT_FRIENDLY,
+      events: [{ kind: "message.new", chatId: 6723n, message: { id: 5723n, date: 1_700_000_007n, fromId: 42n, message: "dm" } }],
+      chats: { "6723": { kind: "direct", title: "Alice" } },
+      mediaLoadErrors: { [staged]: new Error("disk error") },
+      partialReplies: [{ text: "Here", mediaUrls: ["./clip.mov"] }],
+      dispatchReplyPayload: { text: "Here", mediaUrls: [staged, "/tmp/chart.png"] },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: {} as any,
+      account: buildAccount({ dmPolicy: "open", streamViaEditMessage: true }),
+      runtime: { log: vi.fn(), error: vi.fn() } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+    try {
+      await waitFor(() => expect(harness.calls.sendMessage).toHaveBeenCalledTimes(3))
+      expect(harness.calls.uploadFile).toHaveBeenCalledTimes(1)
+      expect(harness.calls.sendMessage.mock.calls.map(([input]) => input.text)).toEqual([
+        "Here", "I couldn't attach clip.mov", undefined,
+      ])
+    } finally { await handle.stop() }
   })
 
   it("uses a partial media payload's explicit reply target", async () => {
@@ -15907,10 +16117,10 @@ it("the real SDK delivers a different chat through the monitor while a reaction 
 describe("inline/monitor durable inbound recovery", () => {
   const identity = { baseUrl: "https://api.inline.chat", accountId: "default", botUserId: 777n }
   const request = { chatId: 7n, msg: { id: 991n, chatId: 7n, date: 1_700_000_016n, fromId: 42n, message: "saved request" } }
-  const start = (harness: MonitorHarness, config: Parameters<typeof buildAccount>[0] = {}) => harness.monitorInlineProvider({
+  const start = (harness: MonitorHarness, config: Parameters<typeof buildAccount>[0] = {}, error = vi.fn()) => harness.monitorInlineProvider({
     cfg: {} as any,
     account: buildAccount({ dmPolicy: "open", debounceMs: 0, ...config }),
-    runtime: { log: vi.fn(), error: vi.fn() } as any,
+    runtime: { log: vi.fn(), error } as any,
     abortSignal: new AbortController().signal,
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   })
@@ -15944,6 +16154,237 @@ describe("inline/monitor durable inbound recovery", () => {
       await waitFor(() => expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1))
       await handle.done
       expect((await InlineInboundInbox.open(harness.stateDir, identity)).state("message:7:991")).toBe("completed")
+    } finally { await handle.stop() }
+  })
+
+  const chatGone = () => Object.assign(new Error("Chat not found"), { code: "rpc-error", rpcCode: 10 })
+
+  it("drops input for a chat it can no longer open, says so once, and takes the next message", async () => {
+    const errors: Record<string, string | Error> = { "7": chatGone() }
+    const runtimeError = vi.fn()
+    const next = Promise.withResolvers<void>()
+    const mention = { ...request.msg, mentioned: true }
+    const harness = await setupMonitorHarness({
+      events: [
+        { kind: "message.new", chatId: 7n, message: mention },
+        { kind: "message.new", chatId: 7n, message: { ...mention, id: 992n } },
+        { kind: "message.new", chatId: 7n, message: { ...mention, id: 993n }, waitFor: () => next.promise },
+      ],
+      chats: { "7": { kind: "group", title: "Work" } },
+      getChatErrors: errors,
+      dispatchReplyPayload: { text: "Back again." },
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: {} as any, account: buildAccount({ groupPolicy: "open", requireMention: true, debounceMs: 0 }),
+      runtime: { log: vi.fn(), error: runtimeError } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+    try {
+      await waitFor(() => expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("Inline input 992 in chat 7 was dropped")))
+      expect(harness.calls.sendMessage.mock.calls.map(([input]) => [input.replyToMsgId, input.text])).toEqual([
+        [991n, "I couldn't start this request. Please try again."],
+      ])
+      delete errors["7"]
+      next.resolve()
+      await waitFor(() => expect(harness.calls.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ text: "Back again." })))
+      await handle.done
+      expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1)
+      expect((await InlineInboundInbox.open(harness.stateDir, identity)).entries()).toEqual([])
+    } finally { await handle.stop() }
+  })
+
+  it("speaks up about dropped input in a no-mention group, a DM's thread and a reply to the bot, but not in group chatter or where the bot is not allowed", async () => {
+    const errors: Record<string, string | Error> = {}
+    const answered = (count: number) => waitFor(() => expect(harness.calls.sendMessage).toHaveBeenCalledTimes(count))
+    const ready = Promise.withResolvers<void>()
+    const runtimeError = vi.fn()
+    const message = (chatId: bigint, id: bigint, extra = {}) => ({
+      kind: "message.new" as const, chatId, message: { ...request.msg, chatId, id, ...extra },
+    })
+    const harness: MonitorHarness = await setupMonitorHarness({
+      events: [
+        message(10n, 991n, { mentioned: true }),
+        { ...message(7n, 992n), waitFor: () => answered(1) },
+        { ...message(8n, 993n), waitFor: () => ready.promise },
+        message(9n, 994n),
+        message(10n, 995n, { replyToMsgId: 1n }),
+        message(11n, 996n),
+        message(12n, 997n),
+        message(13n, 998n),
+        message(14n, 999n),
+        message(13n, 1000n, { mentioned: true }),
+        message(14n, 1001n, { mentioned: true }),
+      ],
+      chats: {
+        "7": { kind: "direct", title: "Alice", peerUserId: 42n },
+        "10": { kind: "group", title: "Work" },
+      },
+      getChatErrors: errors,
+      dispatchReplyBlocker: async ({ dispatcherOptions }) => { await dispatcherOptions.deliver({ text: "Hi." }, { kind: "final" }) },
+    })
+    onTestFinished(clearInlineReplyThreadRouteCacheForTest)
+    rememberInlineReplyThreadRoute({ accountId: "default", parentChatId: 7n, threadId: 8n })
+    rememberInlineReplyThreadRoute({ accountId: "default", parentChatId: 10n, threadId: 12n })
+    const handle = await harness.monitorInlineProvider({
+      // Chat 13 is not listed, and chat 14 listens to someone else only.
+      cfg: { channels: { inline: { groups: {
+        "9": {}, "10": { requireMention: true }, "11": { requireMention: true }, "14": { allowFrom: ["77"] },
+      } } } } as any,
+      account: buildAccount({ dmPolicy: "open", groupPolicy: "allowlist", requireMention: false, debounceMs: 0 }),
+      runtime: { log: vi.fn(), error: runtimeError } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+    try {
+      await answered(2)
+      for (const chatId of ["8", "9", "10", "11", "12", "13", "14"]) errors[chatId] = chatGone()
+      ready.resolve()
+      await handle.done
+      const notices = harness.calls.sendMessage.mock.calls.map(([input]) => input)
+        .filter((input) => input.text === "I couldn't start this request. Please try again.")
+      expect(new Set(notices.map((input) => input.chatId))).toEqual(new Set([8n, 9n, 10n]))
+      expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("Inline input 996 in chat 11 was dropped"))
+      expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("Inline input 997 in chat 12 was dropped"))
+      expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("Inline input 998 in chat 13 was dropped"))
+      expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("Inline input 999 in chat 14 was dropped"))
+    } finally { ready.resolve(); await handle.stop() }
+  })
+
+  it.each([["open", [], 1], ["pairing", [], 1], ["allowlist", ["42"], 1], ["allowlist", ["77"], 0], ["disabled", ["42"], 0]] as const)(
+    "speaks up about dropped input in a DM only to people its policy lets in: %s %j", async (dmPolicy, allowFrom, notices) => {
+      const runtimeError = vi.fn()
+      const peerId = { type: { oneofKind: "user" as const, user: { userId: 42n } } }
+      const harness = await setupMonitorHarness({
+        events: [{ kind: "message.new", chatId: 7n, message: { ...request.msg, fromId: 42n, peerId } as any }],
+        chats: { "7": { kind: "direct", title: "Alice", peerUserId: 42n } },
+        getChatErrors: { "7": chatGone() },
+      })
+      const handle = await harness.monitorInlineProvider({
+        cfg: {} as any, account: buildAccount({ dmPolicy, allowFrom: [...allowFrom], groupPolicy: "open", debounceMs: 0 }),
+        runtime: { log: vi.fn(), error: runtimeError } as any,
+        abortSignal: new AbortController().signal,
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      })
+      try {
+        await waitFor(() => expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("in chat 7 was dropped")))
+        await handle.done
+        expect(harness.calls.sendMessage).toHaveBeenCalledTimes(notices)
+      } finally { await handle.stop() }
+    })
+
+  it("tells the person about the next dropped input when the first notice could not be sent", async () => {
+    const runtimeError = vi.fn()
+    const next = Promise.withResolvers<void>()
+    const mention = { ...request.msg, mentioned: true }
+    const harness = await setupMonitorHarness({
+      events: [
+        { kind: "message.new", chatId: 7n, message: mention },
+        { kind: "message.new", chatId: 7n, message: { ...mention, id: 992n }, waitFor: () => next.promise },
+      ],
+      chats: { "7": { kind: "group", title: "Work" } },
+      getChatErrors: { "7": chatGone() },
+      sendMessageErrors: [new Error("connection lost")],
+    })
+    const handle = await harness.monitorInlineProvider({
+      cfg: {} as any, account: buildAccount({ groupPolicy: "open", requireMention: true, debounceMs: 0 }),
+      runtime: { log: vi.fn(), error: runtimeError } as any,
+      abortSignal: new AbortController().signal,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+    try {
+      await waitFor(() => expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("dropped input notice failed")))
+      next.resolve()
+      await handle.done
+      expect(harness.calls.sendMessage.mock.calls.map(([input]) => input.replyToMsgId)).toEqual([991n, 992n])
+    } finally { next.resolve(); await handle.stop() }
+  })
+
+  /** Moves the clock forward without waiting. */
+  const skipTime = (ms: number) => {
+    const now = Date.now
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + ms)
+    onTestFinished(() => { clock.mockRestore() })
+  }
+  const failures = (lastErrors: ReturnType<typeof vi.fn>) =>
+    lastErrors.mock.calls.filter(([message]) => String(message).includes("saved input dispatch failed")).length
+
+  it("gives up on saved input only after it has failed for ten minutes, however long it waited first", async () => {
+    const runtimeError = vi.fn()
+    const harness = await setupMonitorHarness({
+      events: [], chats: { "7": { kind: "group", title: "Work" }, "8": { kind: "group", title: "Other" } },
+      getChatErrors: { "7": "metadata down", "8": "metadata down" },
+    })
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 11 * 60_000)
+    const inbox = await InlineInboundInbox.open(harness.stateDir, identity)
+    await inbox.accept("message:7:991", { ...request, msg: { ...request.msg, mentioned: true } })
+    await inbox.accept("message:8:991", { chatId: 8n, msg: { ...request.msg, chatId: 8n } })
+    now.mockRestore()
+    const handle = await start(harness, {}, runtimeError)
+    try {
+      await waitFor(() => expect(failures(runtimeError)).toBe(2))
+      expect((await InlineInboundInbox.open(harness.stateDir, identity)).entries()).toHaveLength(2)
+      skipTime(11 * 60_000)
+      await handle.done
+      expect(harness.calls.dispatchReply).not.toHaveBeenCalled()
+      // The other group's message never addressed the bot.
+      expect(harness.calls.sendMessage.mock.calls.map(([input]) => input.chatId)).toEqual([7n])
+      expect((await InlineInboundInbox.open(harness.stateDir, identity)).entries()).toEqual([])
+    } finally { await handle.stop() }
+  })
+
+  it("keeps saved input through a long outage and runs it once the connection is back", async () => {
+    const runtimeError = vi.fn()
+    const errors: Record<string, string> = { "7": "timeout" }
+    let state = "connecting"
+    const harness = await setupMonitorHarness({
+      events: [], chats: { "7": { kind: "group", title: "Work" } }, getChatErrors: errors,
+      getDiagnostics: () => ({ protocol: { state, ping: { lastPongAt: Date.now() } } }),
+      dispatchReplyPayload: { text: "Done." },
+    })
+    const inbox = await InlineInboundInbox.open(harness.stateDir, identity)
+    await inbox.accept("message:7:991", { ...request, msg: { ...request.msg, mentioned: true } })
+    const handle = await start(harness, {}, runtimeError)
+    try {
+      await waitFor(() => expect(failures(runtimeError)).toBe(1))
+      skipTime(11 * 60_000)
+      await waitFor(() => expect(failures(runtimeError)).toBe(2), 30_000)
+      state = "open"
+      delete errors["7"]
+      await handle.done
+      expect(harness.calls.sendMessage.mock.calls.map(([input]) => input.text)).toEqual(["Done."])
+    } finally { await handle.stop() }
+  })
+
+  it.each([
+    ["this version", "message:7:991:1700000016"],
+    ["an older version", `message:7:991:1700000016:${"a".repeat(64)}`],
+  ])("does not run a message again when it was edited before the replay, after %s ran it", async (_label, id) => {
+    const harness = await setupMonitorHarness({
+      events: [{ kind: "message.new", chatId: 7n, message: { ...request.msg, message: "edited request" } }],
+      chats: { "7": { kind: "direct", title: "Alice", peerUserId: 42n } },
+    })
+    const inbox = await InlineInboundInbox.open(harness.stateDir, identity)
+    await inbox.accept(id, request)
+    await inbox.complete([id])
+    const handle = await start(harness)
+    try {
+      await handle.done
+      expect(harness.calls.dispatchReply).not.toHaveBeenCalled()
+    } finally { await handle.stop() }
+  })
+
+  it("retries a paired person's message when the pairing store can't be read", async () => {
+    const harness = await setupMonitorHarness({
+      events: [{ kind: "message.new", chatId: 7n, message: request.msg }],
+      chats: { "7": { kind: "direct", title: "Alice", peerUserId: 42n } },
+    })
+    harness.calls.readAllowFromStore.mockRejectedValueOnce(new Error("store busy")).mockResolvedValue(["42"])
+    const handle = await start(harness, { dmPolicy: "pairing" })
+    try {
+      await handle.done
+      expect(harness.calls.dispatchReply).toHaveBeenCalledTimes(1)
+      expect(harness.calls.upsertPairingRequest).not.toHaveBeenCalled()
     } finally { await handle.stop() }
   })
 

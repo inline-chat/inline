@@ -8,10 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use futures_util::future::join_all;
 use inline_agent_bridge::harness::{
     Availability, AvailabilityMatrix, CapabilityManifest, Catalog, CatalogMode, CatalogScope,
     CompatTier, DEFAULT_HUB_CAPACITY, Delivery, DeliveryKind, Event, EventHub, EventStream,
@@ -20,7 +21,7 @@ use inline_agent_bridge::harness::{
     OpOutcome, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QueueEntryId, ReleaseOutcome,
     Released, RunState, RunStateTracker, RuntimeHealth, RuntimeInfo, SendError, Session,
     SessionKey, SessionPage, SessionQuery, SessionSummary, SettingsScope, SetupReason,
-    SteerPriority, TakeOverError, TurnPhase,
+    SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer,
 };
 use inline_agent_bridge::{
     DriverCommand, DriverCommandInput, DriverError, DriverFuture, DriverModelOption,
@@ -29,6 +30,7 @@ use inline_agent_bridge::{
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::delivery::{OpPlan, input_messages, op_plan};
 use super::mapper::{ClaudeMapper, RequestMapped};
@@ -54,6 +56,12 @@ const PROVIDER: &str = "claude";
 const CATALOG_TTL: Duration = Duration::from_secs(300);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_PAGE_SIZE: usize = 50;
+/// Sent inputs a reopened session reports as consumed, the latest ones: well
+/// under what the event stream keeps for a reader that is behind.
+const RESTORED_INPUTS: usize = 2_000;
+/// How long a release waits for Claude to drop its queue and stop its tasks
+/// before it closes the process anyway.
+const RELEASE_REQUESTS: Duration = Duration::from_secs(5);
 
 /// How this machine's Claude is run.
 #[derive(Clone)]
@@ -774,16 +782,22 @@ impl HarnessDriver for ClaudeHarness {
                         // A turn is named by its prompt; the fork keeps the
                         // whole turn, so it is cut at the turn's last entry.
                         Some(ForkPoint::Turn { turn }) => {
-                            let entries = self
-                                .store()
-                                .ok_or(OpenError::NotFound)?
-                                .transcript(session.as_str(), None)
-                                .map_err(|error| match error.kind() {
-                                    std::io::ErrorKind::NotFound => OpenError::NotFound,
-                                    _ => OpenError::Driver(DriverError::Unavailable(
-                                        error.to_string(),
-                                    )),
-                                })?;
+                            let store = self.store().ok_or(OpenError::NotFound)?;
+                            let id = session.as_str().to_string();
+                            let entries =
+                                tokio::task::spawn_blocking(move || store.transcript(&id, None))
+                                    .await
+                                    .map_err(|error| {
+                                        OpenError::Driver(DriverError::Unavailable(
+                                            error.to_string(),
+                                        ))
+                                    })?
+                                    .map_err(|error| match error.kind() {
+                                        std::io::ErrorKind::NotFound => OpenError::NotFound,
+                                        _ => OpenError::Driver(DriverError::Unavailable(
+                                            error.to_string(),
+                                        )),
+                                    })?;
                             let end = crate::history::turn_end(&entries, turn.as_str())
                                 .ok_or_else(|| {
                                     OpenError::Unavailable(Availability::unavailable(
@@ -868,21 +882,25 @@ impl HarnessDriver for ClaudeHarness {
             // Restore positive consumption facts from the available transcript;
             // the bridge preserves uncertainty when that history cannot be read.
             if let (Some(resumed), Some(store)) = (&resumed, self.store()) {
-                let consumed: Vec<Event> = store
-                    .messages(resumed.as_str(), Some(&spec.folder), 0, None)
-                    .unwrap_or_else(|error| {
-                        log::warn!(target: "inline::claude", "input history unavailable during resume: {error}");
-                        Vec::new()
-                    })
+                let (id, folder) = (resumed.as_str().to_string(), spec.folder.clone());
+                let inputs = tokio::task::spawn_blocking(move || {
+                    store.sent_inputs(&id, Some(&folder), RESTORED_INPUTS)
+                })
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|read| read)
+                .unwrap_or_else(|error| {
+                    log::warn!(target: "inline::claude", "input history unavailable during resume: {error}");
+                    Vec::new()
+                });
+                let consumed: Vec<Event> = inputs
                     .into_iter()
                     .rev()
-                    .filter(|message| message.message_type == "user")
-                    .filter_map(|message| {
+                    .filter_map(|uuid| {
                         Some(Event::Input {
-                            id: inline_agent_bridge::harness::InputId::new(message.uuid.as_str())
-                                .ok()?,
+                            id: inline_agent_bridge::harness::InputId::new(uuid.as_str()).ok()?,
                             fact: inline_agent_bridge::harness::InputFact::Consumed {
-                                turn: TurnId::new(message.uuid.as_str()).ok()?,
+                                turn: TurnId::new(uuid.as_str()).ok()?,
                             },
                         })
                     })
@@ -1402,10 +1420,11 @@ impl ClaudeSession {
             Err(error) => {
                 let exit = client.wait_exit(Duration::from_secs(3)).await;
                 client.close().await;
-                return Err(open_error(ConnectError::Initialize {
+                let error = ConnectError::Initialize {
                     error,
                     exit: exit.map(Box::new),
-                }));
+                };
+                return Err(open_error(error, &cwd));
             }
         };
         let inner = Arc::new(SessionInner {
@@ -1617,7 +1636,11 @@ fn pump_event(inner: &SessionInner, event: ClientEvent) {
             let state = match report.startup_failure() {
                 Some(failure) => RunState::Waiting {
                     on: inline_agent_bridge::harness::WaitingOn::Setup {
-                        reason: setup_reason(failure.reason(), &report.describe()),
+                        reason: setup_reason(
+                            failure.reason(),
+                            &report.describe(),
+                            Some(&inner.cwd),
+                        ),
                     },
                 },
                 None => RunState::Offline,
@@ -1933,33 +1956,37 @@ impl Session for ClaudeSession {
             children: mapper.live_children(),
             interactions: mapper.pending_interactions(),
             queued: mapper.queue().to_vec(),
-            wakeups: Vec::new(),
+            wakeups: mapper.live_wakeups(chrono::Utc::now().timestamp_millis()),
         }
+    }
+
+    fn unavailable_mcp_servers(&self) -> Vec<UnavailableMcpServer> {
+        self.inner.mapper().unavailable_mcp_servers().to_vec()
     }
 
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError> {
         Box::pin(async move {
             let live = self.live_work();
             // Queued input stays pending in Inline instead of running unattended.
-            let mut pending_inputs = Vec::new();
-            for queued in &live.queued {
-                if self
-                    .inner
-                    .client
-                    .cancel_async_message(queued.entry.as_str())
-                    .await
-                    .is_ok()
-                    && let Some(input) = &queued.input
-                {
-                    pending_inputs.push(input.clone());
-                }
-            }
-            let mut stopped_children = Vec::new();
-            for child in &live.children {
-                if self.inner.client.stop_task(child.id.as_str()).await.is_ok() {
-                    stopped_children.push(child.clone());
-                }
-            }
+            // All at once and with one deadline: closing ends whatever a
+            // stuck CLI does not answer for.
+            let client = &self.inner.client;
+            let queued = join_all(live.queued.iter().map(|queued| async {
+                let cancelled = timeout(
+                    RELEASE_REQUESTS,
+                    client.cancel_async_message(queued.entry.as_str()),
+                );
+                matches!(cancelled.await, Ok(Ok(_)))
+                    .then(|| queued.input.clone())
+                    .flatten()
+            }));
+            let children = join_all(live.children.iter().map(|child| async {
+                let stopped = timeout(RELEASE_REQUESTS, client.stop_task(child.id.as_str()));
+                matches!(stopped.await, Ok(Ok(_))).then(|| child.clone())
+            }));
+            let (pending_inputs, stopped_children) = tokio::join!(queued, children);
+            let pending_inputs = pending_inputs.into_iter().flatten().collect();
+            let stopped_children = stopped_children.into_iter().flatten().collect();
             self.inner.emit(Event::State {
                 state: RunState::Releasing,
             });
@@ -1996,7 +2023,7 @@ fn op_error(error: ControlError) -> OpError {
     }
 }
 
-fn open_error(error: ConnectError) -> OpenError {
+fn open_error(error: ConnectError, folder: &Path) -> OpenError {
     if let Some(failure) = error.startup_failure() {
         return match failure {
             crate::wire::StartupFailure::SessionHeldByBackground => {
@@ -2005,7 +2032,11 @@ fn open_error(error: ConnectError) -> OpenError {
                     detail: Some("running as a background session".into()),
                 })
             }
-            other => OpenError::NeedsSetup(setup_reason(other.reason(), &error.to_string())),
+            other => OpenError::NeedsSetup(setup_reason(
+                other.reason(),
+                &error.to_string(),
+                Some(folder),
+            )),
         };
     }
     OpenError::Driver(DriverError::Unavailable(error.to_string()))

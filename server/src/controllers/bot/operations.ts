@@ -66,6 +66,7 @@ import {
   MessageActions,
   MessageActionToast,
   MessageEntities,
+  MessageMedia,
   MessageSendMode,
   Member_Role,
   Peer,
@@ -806,9 +807,12 @@ const toBotMessageLiteFromProto = (
     readonly blockContent?: DbFullMessage["blockContent"] | undefined
     readonly peerId?: Peer | undefined
     readonly replyToMsgId?: number | bigint | undefined
+    readonly media?: MessageMedia | undefined
+    readonly actions?: MessageActions | undefined
   },
   inputPeer: InputPeer,
   usersById?: Map<number, BotUserJson>,
+  stored?: BotMessageSource,
 ): BotMessageReference => {
   const fromId = Number(message.fromId)
   const richMessage = encodeBotRichMessage({
@@ -833,6 +837,8 @@ const toBotMessageLiteFromProto = (
     text: message.message ?? undefined,
     entities: richMessage ? undefined : encodeBotEntities(message.entities, { usersById }),
     rich_message: richMessage,
+    media: stored ? encodeBotMedia(stored as DbFullMessage) : undefined,
+    actions: encodeBotActions(message.actions),
   }
 }
 
@@ -917,12 +923,15 @@ const encodeBotMessagesFromProto = async (
       (id): id is number =>
         typeof id === "number" && Number.isFinite(id) && id > 0,
     )
-  const replyRows = await MessageModel.getMessagesByIds(
+  // Bot file IDs come from the stored rows. One query covers the replies and the messages with
+  // media, all in the chat the caller was just allowed to read.
+  const mediaIds = messages.flatMap((message) => (message.media ? [Number(message.id)] : []))
+  const storedRows = await MessageModel.getMessagesByIds(
     chatId,
-    Array.from(new Set(replyIds)).map((id) => BigInt(id)),
+    Array.from(new Set([...replyIds, ...mediaIds])).map((id) => BigInt(id)),
   )
-  const replyById = new Map<number, BotMessageSource>(
-    replyRows.map((message) => [Number(message.messageId), message]),
+  const storedById = new Map<number, BotMessageSource>(
+    storedRows.map((message) => [Number(message.messageId), message]),
   )
   const userIds: number[] = []
   for (const message of messages) {
@@ -933,7 +942,7 @@ const encodeBotMessagesFromProto = async (
     const replyId = message.replyToMsgId
       ? Number(message.replyToMsgId)
       : undefined
-    const reply = replyId ? replyById.get(replyId) : undefined
+    const reply = replyId ? storedById.get(replyId) : undefined
     if (reply) {
       userIds.push(
         Number(reply.fromId),
@@ -947,9 +956,14 @@ const encodeBotMessagesFromProto = async (
     const replyId = message.replyToMsgId
       ? Number(message.replyToMsgId)
       : undefined
-    const reply = replyId ? replyById.get(replyId) : undefined
+    const reply = replyId ? storedById.get(replyId) : undefined
     return {
-      ...toBotMessageLiteFromProto(message, peerId, usersById),
+      ...toBotMessageLiteFromProto(
+        message,
+        peerId,
+        usersById,
+        message.media ? storedById.get(Number(message.id)) : undefined,
+      ),
       reply_to_message: reply
         ? toBotMessageLiteFromDb(reply, peerId, usersById)
         : undefined,

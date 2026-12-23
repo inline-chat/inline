@@ -11,6 +11,7 @@ import {
   BOT_UPDATE_QUEUE_LIMITS,
   BotUpdatesModel,
   botUpdateChatId,
+  botWebhookWork,
   takeUpdatesWithinResponseLimit,
 } from "./botUpdates"
 
@@ -121,6 +122,30 @@ describe("BotUpdatesModel", () => {
     const [later] = await BotUpdatesModel.claimWebhookDeliveries(1)
     expect(later?.update.update_id).toBeGreaterThan(claims[1]!.update.update_id)
     expect((await streamFor(botUserId)).pendingUpdateCount).toBe(2)
+  })
+
+  test("leaves the updates of a bot that is still being delivered to for a later claim", async () => {
+    await BotUpdatesModel.setWebhook(botUserId, { url: "https://example.com/busy" })
+    const update = await queueParticipation(botUserId, chatId, "busy")
+    expect(await BotUpdatesModel.claimWebhookDeliveries(25, [botUserId])).toEqual([])
+    const [claim] = await BotUpdatesModel.claimWebhookDeliveries(25, [botUserId + 1])
+    expect(claim?.update.update_id).toBe(update?.update_id)
+  })
+
+  test("wakes webhook delivery only for bots with a webhook", async () => {
+    let wakes = 0
+    const unsubscribe = botWebhookWork.onWake(() => { wakes += 1 })
+    try {
+      await queueParticipation(botUserId, chatId, "polling")
+      await BotUpdatesModel.getUpdates(botUserId, { timeout: 0 })
+      expect(wakes).toBe(0)
+      await BotUpdatesModel.setWebhook(botUserId, { url: "https://example.com/wake" })
+      expect(wakes).toBe(1)
+      await queueParticipation(botUserId, chatId, "webhook")
+      expect(wakes).toBe(2)
+    } finally {
+      unsubscribe()
+    }
   })
 
   test("fences a stale webhook acknowledgement after replacement", async () => {

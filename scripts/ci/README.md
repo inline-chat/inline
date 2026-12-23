@@ -16,6 +16,10 @@ Helper scripts and contract tests for `.github/workflows`.
 - Each lane hashes its own inputs; a lane whose inputs already passed is skipped. Main
   needs a full (Debug + Release) marker; PRs accept either and build apps in Debug only.
   Manual dispatch runs every lane.
+- A marker is a small workflow artifact, kept 14 days, that `main` and pull requests both
+  read. It counts only when it came from this workflow on a branch of this repository and
+  the lane's job succeeded there; markers from forks never count. If the lookup fails, the
+  lane runs.
 - PRs from `claude/` and `codex/` branches skip Apple lanes (they validate with
   `bun run check` and on main) unless labelled `apple-ci`.
 - The selector writes its plan to the Actions summary.

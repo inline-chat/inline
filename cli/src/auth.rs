@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use inline_sdk::InlineProtocolAuthorization;
@@ -33,6 +34,9 @@ struct SecretsFile {
     device_id: Option<String>,
     inline_protocol_permanent: Option<StoredInlineProtocolAuthorization>,
     inline_protocol_temporary: Option<StoredInlineProtocolAuthorization>,
+    /// The key of a sign-in still waiting for its code. The current sign-in
+    /// keeps working until the new one completes.
+    inline_protocol_pending_permanent: Option<StoredInlineProtocolAuthorization>,
     inline_protocol_pending_challenge: Option<String>,
     /// Server time minus this machine's clock, saved with the keys so each CLI run starts from
     /// server time instead of a wrong device clock.
@@ -90,15 +94,68 @@ impl TryFrom<StoredInlineProtocolAuthorization> for InlineProtocolAuthorization 
     }
 }
 
+impl SecretsFile {
+    /// Which sign-in these credentials are.
+    fn sign_in(&self) -> Option<String> {
+        self.inline_protocol_permanent
+            .as_ref()
+            .map(|permanent| permanent.key_id.clone())
+            .or_else(|| self.token.clone())
+    }
+
+    fn set_inline_protocol(
+        &mut self,
+        permanent: &InlineProtocolAuthorization,
+        temporary: &InlineProtocolAuthorization,
+    ) {
+        self.inline_protocol_permanent = Some(permanent.into());
+        self.inline_protocol_temporary = Some(temporary.into());
+        if let Some(offset) = inline_sdk::inline_protocol_server_time_offset_millis() {
+            self.inline_protocol_server_time_offset_ms = Some(offset);
+        }
+    }
+
+    fn clear_sign_in(&mut self) {
+        self.token = None;
+        self.inline_protocol_permanent = None;
+        self.inline_protocol_temporary = None;
+    }
+
+    fn clear_authority(&mut self) {
+        self.clear_sign_in();
+        self.inline_protocol_pending_permanent = None;
+        self.inline_protocol_pending_challenge = None;
+    }
+}
+
 #[derive(Clone)]
 pub struct AuthStore {
     path: PathBuf,
     api_base_url: String,
+    /// The sign-in this process is using. Another terminal can sign in again
+    /// while a command runs; what the server says about the old sign-in must
+    /// not touch the new one.
+    in_use: Arc<Mutex<Option<String>>>,
 }
 
 impl AuthStore {
     pub fn new(path: PathBuf, api_base_url: String) -> Self {
-        Self { path, api_base_url }
+        Self {
+            path,
+            api_base_url,
+            in_use: Arc::default(),
+        }
+    }
+
+    fn set_in_use(&self, sign_in: Option<String>) {
+        *self.in_use.lock().unwrap_or_else(PoisonError::into_inner) = sign_in;
+    }
+
+    fn in_use(&self) -> Option<String> {
+        self.in_use
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn load_token(&self) -> Result<Option<String>, AuthError> {
@@ -127,7 +184,11 @@ impl AuthStore {
         if secrets.inline_protocol_temporary.is_some() {
             return Ok(None);
         }
-        Ok(secrets.token.filter(|token| !token.trim().is_empty()))
+        let token = secrets.token.filter(|token| !token.trim().is_empty());
+        if token.is_some() {
+            self.set_in_use(token.clone());
+        }
+        Ok(token)
     }
 
     pub fn device_id(&self) -> Result<String, AuthError> {
@@ -138,7 +199,7 @@ impl AuthStore {
             }
         }
 
-        let mut secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
+        let secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
         if let Some(device_id) = secrets
             .device_id
             .as_deref()
@@ -148,24 +209,24 @@ impl AuthStore {
             return Ok(device_id.to_string());
         }
 
-        let device_id = generate_device_id();
-        secrets.device_id = Some(device_id.clone());
-        secrets.api_base_url = Some(self.api_base_url.clone());
-        secrets.updated_at = Some(current_epoch_seconds() as i64);
-        self.write_secrets(&secrets)?;
-        Ok(device_id)
+        self.update(|secrets| {
+            // Another command may have just made one.
+            let saved = secrets.device_id.take().filter(|id| !id.trim().is_empty());
+            secrets
+                .device_id
+                .insert(saved.unwrap_or_else(generate_device_id))
+                .clone()
+        })
     }
 
     pub fn store_token(&self, token: &str) -> Result<(), AuthError> {
-        let mut secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
-        secrets.token = Some(token.to_string());
-        secrets.inline_protocol_permanent = None;
-        secrets.inline_protocol_temporary = None;
-        secrets.inline_protocol_pending_challenge = None;
-        secrets.logout_in_progress = false;
-        secrets.api_base_url = Some(self.api_base_url.clone());
-        secrets.updated_at = Some(current_epoch_seconds() as i64);
-        self.write_secrets(&secrets)
+        self.update(|secrets| {
+            secrets.clear_authority();
+            secrets.token = Some(token.to_string());
+            secrets.logout_in_progress = false;
+        })?;
+        self.set_in_use(Some(token.to_string()));
+        Ok(())
     }
 
     pub fn store_inline_protocol_pending(
@@ -174,13 +235,11 @@ impl AuthStore {
         challenge_id: &[u8],
     ) -> Result<(), AuthError> {
         validate_permanent_authorization(permanent)?;
-        let mut secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
-        secrets.inline_protocol_permanent = Some(permanent.into());
-        secrets.inline_protocol_pending_challenge = Some(URL_SAFE_NO_PAD.encode(challenge_id));
-        secrets.logout_in_progress = false;
-        secrets.api_base_url = Some(self.api_base_url.clone());
-        secrets.updated_at = Some(current_epoch_seconds() as i64);
-        self.write_secrets(&secrets)
+        self.update(|secrets| {
+            secrets.inline_protocol_pending_permanent = Some(permanent.into());
+            secrets.inline_protocol_pending_challenge = Some(URL_SAFE_NO_PAD.encode(challenge_id));
+            secrets.logout_in_progress = false;
+        })
     }
 
     pub fn load_inline_protocol_pending(
@@ -193,7 +252,7 @@ impl AuthStore {
             return Ok(None);
         }
         let (Some(permanent), Some(challenge)) = (
-            secrets.inline_protocol_permanent,
+            secrets.inline_protocol_pending_permanent,
             secrets.inline_protocol_pending_challenge,
         ) else {
             return Ok(None);
@@ -212,18 +271,29 @@ impl AuthStore {
         temporary: &InlineProtocolAuthorization,
     ) -> Result<(), AuthError> {
         validate_inline_protocol_authorizations(permanent, temporary)?;
-        let mut secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
-        secrets.token = None;
-        secrets.inline_protocol_permanent = Some(permanent.into());
-        secrets.inline_protocol_temporary = Some(temporary.into());
-        secrets.inline_protocol_pending_challenge = None;
-        if let Some(offset) = inline_sdk::inline_protocol_server_time_offset_millis() {
-            secrets.inline_protocol_server_time_offset_ms = Some(offset);
-        }
-        secrets.logout_in_progress = false;
-        secrets.api_base_url = Some(self.api_base_url.clone());
-        secrets.updated_at = Some(current_epoch_seconds() as i64);
-        self.write_secrets(&secrets)
+        self.update(|secrets| {
+            secrets.clear_authority();
+            secrets.set_inline_protocol(permanent, temporary);
+            secrets.logout_in_progress = false;
+        })?;
+        self.set_in_use(Some(URL_SAFE_NO_PAD.encode(permanent.key_id)));
+        Ok(())
+    }
+
+    /// Saves a new temporary key for the sign-in in use. A newer sign-in, or a
+    /// sign-out, that landed meanwhile stays as it is.
+    pub fn refresh_inline_protocol_temporary(
+        &self,
+        permanent: &InlineProtocolAuthorization,
+        temporary: &InlineProtocolAuthorization,
+    ) -> Result<(), AuthError> {
+        validate_inline_protocol_authorizations(permanent, temporary)?;
+        let sign_in = URL_SAFE_NO_PAD.encode(permanent.key_id);
+        self.update(|secrets| {
+            if secrets.sign_in().as_deref() == Some(&sign_in) {
+                secrets.set_inline_protocol(permanent, temporary);
+            }
+        })
     }
 
     /// Saves the learned server-time offset when it moved by more than a few seconds since the
@@ -232,7 +302,7 @@ impl AuthStore {
         let Some(offset) = inline_sdk::inline_protocol_server_time_offset_millis() else {
             return Ok(());
         };
-        let Some(mut secrets) = self.read_secrets_for_current_api()? else {
+        let Some(secrets) = self.read_secrets_for_current_api()? else {
             return Ok(());
         };
         if secrets.logout_in_progress || secrets.inline_protocol_temporary.is_none() {
@@ -244,8 +314,7 @@ impl AuthStore {
         {
             return Ok(());
         }
-        secrets.inline_protocol_server_time_offset_ms = Some(offset);
-        self.write_secrets(&secrets)
+        self.update(|secrets| secrets.inline_protocol_server_time_offset_ms = Some(offset))
     }
 
     pub fn load_inline_protocol_authorizations(
@@ -276,26 +345,24 @@ impl AuthStore {
         let permanent = permanent.try_into()?;
         let temporary = temporary.try_into()?;
         validate_inline_protocol_authorizations(&permanent, &temporary)?;
+        self.set_in_use(Some(URL_SAFE_NO_PAD.encode(permanent.key_id)));
         Ok(Some((permanent, temporary)))
     }
 
+    /// Forgets the sign-in in use, which the server refused. One made
+    /// meanwhile in another terminal stays, and so does one waiting for its
+    /// code.
     pub fn clear_account_authority(&self) -> Result<(), AuthError> {
-        let mut secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
-        secrets.token = None;
-        secrets.inline_protocol_permanent = None;
-        secrets.inline_protocol_temporary = None;
-        secrets.inline_protocol_pending_challenge = None;
-        secrets.api_base_url = Some(self.api_base_url.clone());
-        secrets.updated_at = Some(current_epoch_seconds() as i64);
-        self.write_secrets(&secrets)
+        let refused = self.in_use();
+        self.update(|secrets| {
+            if refused.is_none() || secrets.sign_in() == refused {
+                secrets.clear_sign_in();
+            }
+        })
     }
 
     pub fn begin_logout(&self) -> Result<(), AuthError> {
-        let mut secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
-        secrets.logout_in_progress = true;
-        secrets.api_base_url = Some(self.api_base_url.clone());
-        secrets.updated_at = Some(current_epoch_seconds() as i64);
-        self.write_secrets(&secrets)
+        self.update(|secrets| secrets.logout_in_progress = true)
     }
 
     pub fn logout_pending(&self) -> Result<bool, AuthError> {
@@ -309,19 +376,13 @@ impl AuthStore {
     }
 
     pub fn clear_token(&self) -> Result<(), AuthError> {
-        let mut secrets = match self.read_secrets_for_current_api()? {
-            Some(secrets) => secrets,
-            None => return Ok(()),
-        };
-
-        secrets.token = None;
-        secrets.inline_protocol_permanent = None;
-        secrets.inline_protocol_temporary = None;
-        secrets.inline_protocol_pending_challenge = None;
-        secrets.logout_in_progress = false;
-        secrets.api_base_url = Some(self.api_base_url.clone());
-        secrets.updated_at = Some(current_epoch_seconds() as i64);
-        self.write_secrets_with_policy(&secrets, true)
+        if self.read_secrets_for_current_api()?.is_none() {
+            return Ok(());
+        }
+        self.update_with_policy(true, |secrets| {
+            secrets.clear_authority();
+            secrets.logout_in_progress = false;
+        })
     }
 
     fn read_secrets_for_current_api(&self) -> Result<Option<SecretsFile>, AuthError> {
@@ -351,31 +412,37 @@ impl AuthStore {
         Ok(Some(serde_json::from_str(&contents)?))
     }
 
-    fn write_secrets(&self, secrets: &SecretsFile) -> Result<(), AuthError> {
-        self.write_secrets_with_policy(secrets, false)
+    /// Changes the saved credentials. The file is read under the lock, so a
+    /// change never puts back what another command replaced.
+    fn update<R>(&self, change: impl FnOnce(&mut SecretsFile) -> R) -> Result<R, AuthError> {
+        self.update_with_policy(false, change)
     }
 
-    fn write_secrets_with_policy(
+    fn update_with_policy<R>(
         &self,
-        secrets: &SecretsFile,
         completes_logout: bool,
-    ) -> Result<(), AuthError> {
+        change: impl FnOnce(&mut SecretsFile) -> R,
+    ) -> Result<R, AuthError> {
         if let Some(parent) = self.path.parent() {
             ensure_dir(parent)?;
         }
 
         let _lock = lock_credentials_file(&self.path)?;
-        let current = self.read_secrets()?;
-        if current.is_some_and(|value| value.logout_in_progress)
-            && !secrets.logout_in_progress
-            && !completes_logout
-        {
+        // Credentials for another server are replaced, but a sign-out that
+        // still has to finish there is not forgotten.
+        let logging_out = self
+            .read_secrets()?
+            .is_some_and(|secrets| secrets.logout_in_progress);
+        let mut secrets = self.read_secrets_for_current_api()?.unwrap_or_default();
+        let result = change(&mut secrets);
+        if logging_out && !secrets.logout_in_progress && !completes_logout {
             return Err(AuthError::LogoutInProgress);
         }
-
-        let payload = serde_json::to_string_pretty(secrets)?;
+        secrets.api_base_url = Some(self.api_base_url.clone());
+        secrets.updated_at = Some(current_epoch_seconds() as i64);
+        let payload = serde_json::to_string_pretty(&secrets)?;
         atomic_replace(&self.path, payload.as_bytes())?;
-        Ok(())
+        Ok(result)
     }
 }
 
@@ -672,26 +739,120 @@ mod tests {
     }
 
     #[test]
-    fn stale_credential_writer_cannot_clear_a_logout_marker() {
+    fn a_late_credential_write_cannot_clear_a_logout_marker() {
         let (_directory, store) = store();
         store
             .store_inline_protocol_authorizations(&authorization(1, false), &authorization(2, true))
             .expect("store V3 authority");
-        let mut stale = store
-            .read_secrets_for_current_api()
-            .expect("read authority")
-            .expect("stored authority");
 
         store.begin_logout().expect("begin logout");
-        stale.logout_in_progress = false;
-        stale.updated_at = Some(current_epoch_seconds() as i64 + 1);
         assert!(matches!(
-            store.write_secrets(&stale),
+            store.store_token("late"),
             Err(AuthError::LogoutInProgress)
         ));
         assert!(store.logout_pending().expect("marker remains durable"));
 
         store.complete_logout().expect("complete logout");
         assert!(!store.logout_pending().expect("marker cleared after purge"));
+    }
+
+    #[test]
+    fn a_code_sign_in_leaves_the_current_one_alone_until_it_completes() {
+        let (_directory, store) = store();
+        let current = authorization(1, false);
+        let renewed = authorization(3, true);
+        let new = authorization(4, false);
+        store
+            .store_inline_protocol_authorizations(&current, &authorization(2, true))
+            .unwrap();
+        store.store_inline_protocol_pending(&new, b"code").unwrap();
+
+        // The current sign-in renews its temporary key while the code is awaited.
+        let (permanent, _) = store
+            .load_inline_protocol_authorizations()
+            .unwrap()
+            .expect("the current sign-in still works");
+        assert_eq!(permanent.key_id, current.key_id);
+        store
+            .refresh_inline_protocol_temporary(&permanent, &renewed)
+            .unwrap();
+        let (_, temporary) = store
+            .load_inline_protocol_authorizations()
+            .unwrap()
+            .unwrap();
+        assert_eq!(temporary.key_id, renewed.key_id);
+
+        // Then the server refuses it, which says nothing about the new one.
+        store.clear_account_authority().unwrap();
+        assert!(
+            store
+                .load_inline_protocol_authorizations()
+                .unwrap()
+                .is_none()
+        );
+
+        let (pending, challenge) = store
+            .load_inline_protocol_pending()
+            .unwrap()
+            .expect("the code can still be used");
+        assert_eq!(pending.key_id, new.key_id);
+        assert_eq!(challenge, b"code");
+        store
+            .store_inline_protocol_authorizations(&pending, &authorization(5, true))
+            .unwrap();
+        let (permanent, _) = store
+            .load_inline_protocol_authorizations()
+            .unwrap()
+            .unwrap();
+        assert_eq!(permanent.key_id, new.key_id);
+        assert!(store.load_inline_protocol_pending().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_file_from_before_pending_keys_were_kept_apart_still_loads() {
+        let (_directory, store) = store();
+        store
+            .store_inline_protocol_authorizations(&authorization(1, false), &authorization(2, true))
+            .unwrap();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
+        let fields = saved.as_object_mut().unwrap();
+        assert!(fields.remove("inlineProtocolPendingPermanent").is_some());
+        fields.insert("inlineProtocolPendingChallenge".into(), "Y29kZQ".into());
+        fs::write(&store.path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        assert!(
+            store
+                .load_inline_protocol_authorizations()
+                .unwrap()
+                .is_some()
+        );
+        // The code's key isn't named in such a file, so a new code is needed.
+        assert!(store.load_inline_protocol_pending().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_running_command_leaves_a_newer_sign_in_alone() {
+        let (_directory, running) = store();
+        running
+            .store_inline_protocol_authorizations(&authorization(1, false), &authorization(2, true))
+            .unwrap();
+        let elsewhere = AuthStore::new(running.path.clone(), running.api_base_url.clone());
+        elsewhere
+            .store_inline_protocol_authorizations(&authorization(3, false), &authorization(4, true))
+            .unwrap();
+
+        // The server refuses the old sign-in, and its temporary key is renewed late.
+        running.clear_account_authority().unwrap();
+        running
+            .refresh_inline_protocol_temporary(&authorization(1, false), &authorization(5, true))
+            .unwrap();
+
+        let (permanent, temporary) = elsewhere
+            .load_inline_protocol_authorizations()
+            .unwrap()
+            .expect("the newer sign-in is still there");
+        assert_eq!(permanent.key_id, authorization(3, false).key_id);
+        assert_eq!(temporary.key_id, authorization(4, true).key_id);
     }
 }

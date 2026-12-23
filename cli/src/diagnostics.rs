@@ -213,7 +213,9 @@ pub(crate) fn error_payload(error: &(dyn Error + 'static)) -> JsonCliError {
     let detail = error_chain(error);
     payload.message = safe_text(&payload.message);
     // Preserve the actionable outer context and underlying transport cause.
+    // A server's answer is already whole: its message, status and code.
     if !error.is::<crate::errors::CliError>()
+        && payload.api_error.is_none()
         && payload.body.is_none()
         && !detail.is_empty()
         && !payload.message.contains(&detail)
@@ -256,6 +258,28 @@ mod tests {
             !safe_text("invalid 123:INabcdefghijklmno credential").contains("INabcdefghijklmno")
         );
         assert!(safe_text(&"x".repeat(10_000)).len() < 4_100);
+    }
+
+    #[test]
+    fn a_server_error_is_said_once() {
+        let error = inline_sdk::InlineProtocolV3Error::Rpc {
+            status: 400,
+            error_code: 5,
+            message: "Peer ID is invalid".to_string(),
+        };
+        let payload = error_payload(&error);
+        assert_eq!(payload.message, "Peer ID is invalid");
+        assert!(payload.hint.unwrap().contains("inline chats list"));
+    }
+
+    #[test]
+    fn a_missing_attachment_is_named_without_its_folder() {
+        let path = std::path::PathBuf::from("/Users/someone/private/missing.png");
+        let error = crate::validation::validate_attachment_inputs(&[path], 1).unwrap_err();
+        assert_eq!(
+            error_payload(error.as_ref()).message,
+            "Attachment not found: missing.png"
+        );
     }
 
     #[test]

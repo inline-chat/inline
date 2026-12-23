@@ -719,6 +719,8 @@ public actor DurableUploadCoordinator: MediaUploading {
   /// Whether this server takes a video's size at finish, so it can upload while it encodes.
   public nonisolated var acceptsSizeAtFinish: Bool { serverTraits.withLock { $0.takesSizeAtFinish } }
   private var retryingPendingCancellations = false
+  /// The server's upload per logical ID, from its create until it completes or is canceled.
+  private var unfinishedUploadIDs: [String: Data] = [:]
   private struct PartTransferWaiter: Sendable {
     let id: UUID
     let continuation: CheckedContinuation<Bool, Never>
@@ -887,6 +889,7 @@ public actor DurableUploadCoordinator: MediaUploading {
 
       let createdResult: RpcResult.OneOf_Result?
       hasAttemptedCreate = true
+      unfinishedUploadIDs[ownerScopedLogicalID] = proposedUploadID
       do {
         defer { if holdsInlineSlot { releasePartTransferSlot() } }
         createdResult = try await callUploadRPC(
@@ -953,6 +956,7 @@ public actor DurableUploadCoordinator: MediaUploading {
         }
         throw NativeMediaUploadError.invalidGeometry
       }
+      unfinishedUploadIDs[ownerScopedLogicalID] = created.uploadID
 
       do {
         try Task.checkCancellation()
@@ -968,6 +972,7 @@ public actor DurableUploadCoordinator: MediaUploading {
       if created.hasComplete {
         try validateAccount(accountToken)
         progress(byteCount, byteCount)
+        unfinishedUploadIDs[ownerScopedLogicalID] = nil
         await staging.discard(logicalID: ownerScopedLogicalID)
         try validateAccount(accountToken)
         return created.complete
@@ -1205,6 +1210,7 @@ public actor DurableUploadCoordinator: MediaUploading {
               meter.complete()
             }
             try validateAccount(accountToken)
+            unfinishedUploadIDs[ownerScopedLogicalID] = nil
             await staging.discard(logicalID: ownerScopedLogicalID)
             try validateAccount(accountToken)
             return complete
@@ -1264,11 +1270,23 @@ public actor DurableUploadCoordinator: MediaUploading {
     }
   }
 
+  /// Drops what a failed upload keeps for another attempt, on the server and in staging, for a
+  /// caller that won't try again. Does nothing once the upload completed or was canceled.
+  public func discard(logicalID: String) async {
+    guard let owner = ownerScope() else { return }
+    let ownerScopedLogicalID = "\(owner):\(logicalID)"
+    guard let uploadID = unfinishedUploadIDs[ownerScopedLogicalID] else { return }
+    let accountToken: AuthAccountMutationToken?
+    do { accountToken = try accountFence?.beginUploadAccountFence() } catch { return }
+    await cancelAndDiscard(uploadID: uploadID, logicalID: ownerScopedLogicalID, accountToken: accountToken)
+  }
+
   private func cancelAndDiscard(
     uploadID: Data,
     logicalID: String,
     accountToken: AuthAccountMutationToken?
   ) async {
+    unfinishedUploadIDs[logicalID] = nil
     var cancel = CancelUploadInput()
     cancel.uploadID = uploadID
     let transport = transport

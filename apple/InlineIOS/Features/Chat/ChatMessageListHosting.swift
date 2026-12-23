@@ -10,6 +10,9 @@ protocol ChatMessageListHosting: UIView {
   var highestPositiveMessageId: Int64? { get }
   var isContextMenuInteractionActive: Bool { get }
   var isReactionPickerPresented: Bool { get }
+  /// Something hides the whole list, such as the matches of a search: nothing in it is seen, so nothing is
+  /// read. What it shows is read once it is uncovered.
+  var isCovered: Bool { get set }
 
   func updatePinnedHeaderHeight(_ height: CGFloat)
   func scrollToMessageWhenAvailable(_ messageID: Int64, requiresExactMessage: Bool)

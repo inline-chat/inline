@@ -1,5 +1,6 @@
 //! Durable, resumable native upload support shared by Realtime V2 and V3.
 
+use crate::photo_metadata::without_metadata;
 use crate::{
     InlineProtocolV3Connection, InlineProtocolV3Error, RealtimeClient, RealtimeError, RpcChannel,
     RpcRequest,
@@ -11,7 +12,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 
 const HASH_READ_SIZE: usize = 1024 * 1024;
 const NEGOTIATED_PART_SIZE: u32 = 512 * 1024;
@@ -27,6 +28,11 @@ const PARALLEL_PARTS: usize = 4;
 /// A file that fits in one part goes whole inside its create, which stores and finishes it in one
 /// round trip. Servers that predate `inline_data` ignore it and the part uploads as usual.
 const INLINE_MAX_BYTES: u64 = NEGOTIATED_PART_SIZE as u64;
+/// The largest photo file this reads. A photo is read whole, so the size of
+/// the file is checked first, by the server's limit for what is uploaded
+/// (`INLINE_MEDIA_UPLOAD_MAX_BYTES` in `packages/protocol`): a file that only
+/// its metadata or an attached video takes over it is refused too.
+const PHOTO_MAX_BYTES: u64 = 40_000_000;
 
 /// What earlier creates showed about the server, as Apple's `DurableUploadCoordinator` remembers
 /// it. Process-wide; every create corrects it.
@@ -118,6 +124,9 @@ fn valid_upload_geometry(created: &proto::CreateUploadResult, byte_count: u64) -
 }
 
 /// High-level file input for a native Inline upload.
+///
+/// A photo goes up without its place, time and camera. Upload it as a document
+/// to keep the file as it is.
 #[derive(Clone, Debug)]
 pub struct NativeUploadInput {
     /// Local file to read in bounded chunks.
@@ -638,8 +647,7 @@ async fn upload_with_processing_timeout(
     traits: &ServerTraits,
     choice: &mut UploadChoice,
 ) -> Result<proto::UploadComplete, NativeUploadError> {
-    let mut file = tokio::fs::File::open(&input.path).await?;
-    let byte_count = file.metadata().await?.len();
+    let (mut file, byte_count) = open_source(&input).await?;
     if byte_count == 0 {
         return Err(NativeUploadError::Protocol);
     }
@@ -931,8 +939,42 @@ async fn upload_with_processing_timeout(
     }
 }
 
+/// What an upload reads its bytes from.
+trait UploadSource: AsyncRead + AsyncSeek + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncSeek + Send + Unpin> UploadSource for T {}
+
+/// The bytes to upload and how many there are: the file, or for a photo what
+/// is left of it without its metadata.
+async fn open_source(
+    input: &NativeUploadInput,
+) -> Result<(Box<dyn UploadSource>, u64), NativeUploadError> {
+    let mut file = tokio::fs::File::open(&input.path).await?;
+    let byte_count = file.metadata().await?.len();
+    if input.kind != proto::UploadKind::Photo {
+        return Ok((Box::new(file), byte_count));
+    }
+    if byte_count > PHOTO_MAX_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a photo can be up to 40 MB; send a larger one as a document",
+        )
+        .into());
+    }
+    let mut photo = Vec::new();
+    file.read_to_end(&mut photo).await?;
+    let photo = without_metadata(photo).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "there is no picture in this photo",
+        )
+    })?;
+    let byte_count = photo.len() as u64;
+    Ok((Box::new(std::io::Cursor::new(photo)), byte_count))
+}
+
 async fn file_sha256(
-    file: &mut tokio::fs::File,
+    file: &mut impl UploadSource,
     whole: Option<&[u8]>,
 ) -> Result<Vec<u8>, NativeUploadError> {
     if let Some(bytes) = whole {
@@ -952,7 +994,7 @@ async fn file_sha256(
 }
 
 async fn read_part(
-    file: &mut tokio::fs::File,
+    file: &mut impl UploadSource,
     index: u32,
     part_size: u32,
     byte_count: u64,
@@ -2216,6 +2258,69 @@ mod tests {
         assert_eq!(state.creates[0].sha256, Sha256::digest(&bytes).to_vec());
         assert!(state.saves.is_empty());
         assert_eq!(state.events, ["create", "created"]);
+    }
+
+    #[tokio::test]
+    async fn a_photo_goes_without_its_metadata_and_a_document_as_it_is() {
+        let picture = [&[0xFF, 0xD8][..], &[0xFF, 0xDA, 0, 2, 9, 0xFF, 0xD9]].concat();
+        let comment = [&[0xFF, 0xFE, 0, 5][..], b"GPS"].concat();
+        let photo = [&picture[..2], &comment, &picture[2..]].concat();
+        let path = std::env::temp_dir().join(format!("inline-photo-{}", uuid::Uuid::new_v4()));
+        tokio::fs::write(&path, &photo).await.unwrap();
+
+        for (kind, sent) in [
+            (proto::UploadKind::Photo, &picture),
+            (proto::UploadKind::Document, &photo),
+        ] {
+            let transport = FastPathTransport::default();
+            transport.0.lock().unwrap().current = true;
+            upload_with_processing_timeout(
+                transport.clone(),
+                NativeUploadInput::new(&path, "photo.jpg", "image/jpeg", kind),
+                &mut |_| {},
+                Duration::from_secs(5),
+                &ServerTraits::new(),
+                &mut UploadChoice::default(),
+            )
+            .await
+            .unwrap();
+            let state = transport.0.lock().unwrap();
+            assert_eq!(state.creates[0].byte_count, sent.len() as u64);
+            assert_eq!(state.creates[0].inline_data.as_ref(), Some(sent));
+            assert_eq!(state.creates[0].sha256, Sha256::digest(sent).to_vec());
+        }
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), photo);
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_photo_over_the_limit_is_refused_before_it_is_read() {
+        let path = std::env::temp_dir().join(format!("inline-photo-{}", uuid::Uuid::new_v4()));
+        // Starts like a photo and holds nothing: reading it finds no picture.
+        tokio::fs::write(&path, [0xFF, 0xD8]).await.unwrap();
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .await
+            .unwrap();
+        let mut refusals = Vec::new();
+        for length in [PHOTO_MAX_BYTES, PHOTO_MAX_BYTES + 1] {
+            file.set_len(length).await.unwrap();
+            let photo =
+                NativeUploadInput::new(&path, "photo.jpg", "image/jpeg", proto::UploadKind::Photo);
+            refusals.push(
+                open_source(&photo)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            );
+        }
+        tokio::fs::remove_file(path).await.unwrap();
+        let [Err(read), Err(refused)] = &refusals[..] else {
+            panic!("{refusals:?}");
+        };
+        assert!(read.contains("there is no picture"), "{read}");
+        assert!(refused.contains("up to 40 MB"), "{refused}");
     }
 }
 

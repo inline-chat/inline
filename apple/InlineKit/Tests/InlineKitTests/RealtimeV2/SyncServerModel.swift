@@ -13,6 +13,8 @@ import InlineProtocol
 /// - a non-empty page carries sidecars with the chat's current sequence and unread count, even when
 ///   the page itself ends earlier;
 /// - a dialog that was never read has no `readMaxID` (`encodeDialog.ts`);
+/// - `getChat` gives the chat's current unread count and sequence, which the client asks for when it can't
+///   tell the count from its own rows;
 /// - discovery pushes its hints before its result, for buckets changed at or after the given date;
 /// - a read on another device is pushed without a sequence and journaled in the user bucket with the
 ///   unread count at that moment.
@@ -76,10 +78,6 @@ actor SyncServerModel: Transport {
     }
 
     let body: Body
-    /// When the server built it, on the model's own clock of changes.
-    let version: Int
-    /// Chats whose current unread count this frame states in a form the client can order.
-    let toldChats: [Int64]
 
     var isPush: Bool {
       if case .push = body { true } else { false }
@@ -101,8 +99,6 @@ actor SyncServerModel: Transport {
     let heads: [Bucket: (seq: Int64, date: Int64)]
     /// Sequence of each message's `newMessage` record, per chat.
     let messageSequences: [Int64: [Int64: Int64]]
-    /// Chats where a deletion lowered the unread count and no later frame has stated it to the client.
-    let unknowableUnread: Set<Int64>
     let unexpectedCalls: [String]
   }
 
@@ -119,9 +115,6 @@ actor SyncServerModel: Transport {
   private var messageID: UInt64 = 0
   private var chats: [Int64: Chat] = [:]
   private var journals: [Bucket: [Entry]] = [:]
-  private var version = 0
-  private var unreadChangedSilentlyAt: [Int64: Int] = [:]
-  private var unreadToldAt: [Int64: Int] = [:]
   private var calls: [UInt64: Call] = [:]
   private var inbox: [UInt64] = []
   private var wire: [Frame] = []
@@ -167,16 +160,8 @@ actor SyncServerModel: Transport {
   }
 
   func delete(chatID: Int64, messageIDs: [Int64]) {
-    let chat = chats[chatID]!
-    let removesUnread = messageIDs.contains { id in
-      guard let message = chat.messages[id] else { return false }
-      return message.fromID != selfID && id > chat.readMaxID
-    }
     for id in messageIDs { chats[chatID]!.messages[id] = nil }
     journalAndPush(.deleteMessages(messageIDs), in: .chat(chatID))
-    // The push does not say that the unread count fell, and the client does not lower it itself
-    // (`UnreadDrift.deletedUnreadMessage`).
-    if removesUnread { unreadChangedSilentlyAt[chatID] = version }
   }
 
   func rename(chatID: Int64, title: String) {
@@ -193,7 +178,7 @@ actor SyncServerModel: Transport {
     var live = update(for: entry, in: .user)!
     live.clearSeq()
     live.clearDate()
-    push([live], toldChats: [chatID])
+    push([live])
     return true
   }
 
@@ -216,11 +201,7 @@ actor SyncServerModel: Transport {
         if case let .newMessage(id) = entry.record { sequences[chatID, default: [:]][id] = entry.seq }
       }
     }
-    let unknowable = unreadChangedSilentlyAt.filter { $0.value > unreadToldAt[$0.key, default: 0] }.keys
-    return State(
-      chats: chats, heads: heads, messageSequences: sequences,
-      unknowableUnread: Set(unknowable), unexpectedCalls: unexpectedCalls
-    )
+    return State(chats: chats, heads: heads, messageSequences: sequences, unexpectedCalls: unexpectedCalls)
   }
 
   // MARK: - Connection
@@ -251,14 +232,12 @@ actor SyncServerModel: Transport {
     guard !inbox.isEmpty else { return nil }
     let id = inbox.remove(at: Int(pick % UInt64(inbox.count)))
     guard let call = calls[id] else { return nil }
-    version += 1
-    var told: [Int64] = []
-    guard let result = answer(call, toldChats: &told) else {
+    guard let result = answer(call) else {
       unexpectedCalls.append(call.label)
       fail(id)
       return "unexpected \(call.label)"
     }
-    wire.append(Frame(body: .result(callID: id, result), version: version, toldChats: told))
+    wire.append(Frame(body: .result(callID: id, result)))
     return call.label
   }
 
@@ -299,9 +278,6 @@ actor SyncServerModel: Transport {
 
   /// Sends the frame, or a push twice, as a server that is not sure it arrived does.
   func deliver(_ frame: Frame, twice: Bool = false) {
-    for chatID in frame.toldChats {
-      unreadToldAt[chatID] = max(unreadToldAt[chatID, default: 0], frame.version)
-    }
     switch frame.body {
       case let .push(updates):
         for _ in 0 ..< (twice ? 2 : 1) {
@@ -374,12 +350,19 @@ actor SyncServerModel: Transport {
 
   // MARK: - Answers
 
-  private func answer(_ call: Call, toldChats: inout [Int64]) -> InlineProtocol.RpcResult.OneOf_Result? {
+  private func answer(_ call: Call) -> InlineProtocol.RpcResult.OneOf_Result? {
     switch call.input {
       case let .getUpdatesState(input)?:
         return .getUpdatesState(discover(since: input.hasDate ? input.date : 0))
       case let .getUpdates(input)?:
-        return getUpdates(input, toldChats: &toldChats).map { .getUpdates($0) }
+        return getUpdates(input).map { .getUpdates($0) }
+      case let .getChat(input)?:
+        let chatID = input.peerID.chat.chatID
+        guard chats[chatID] != nil else { return nil }
+        return .getChat(.with {
+          $0.chat = encodeChat(chatID)
+          $0.dialog = encodeDialog(chatID)
+        })
       default:
         return nil
     }
@@ -398,7 +381,7 @@ actor SyncServerModel: Transport {
         })
       }
     }
-    if !hints.isEmpty { push(hints, toldChats: []) }
+    if !hints.isEmpty { push(hints) }
     return .with {
       $0.date = now
       $0.seq = Int32(journals[.user]?.last?.seq ?? 0)
@@ -406,10 +389,7 @@ actor SyncServerModel: Transport {
     }
   }
 
-  private func getUpdates(
-    _ input: InlineProtocol.GetUpdatesInput,
-    toldChats: inout [Int64]
-  ) -> InlineProtocol.GetUpdatesResult? {
+  private func getUpdates(_ input: InlineProtocol.GetUpdatesInput) -> InlineProtocol.GetUpdatesResult? {
     guard let bucket = Self.bucket(input.bucket) else { return nil }
     let journal = journals[bucket] ?? []
     let head = Int64(journal.count)
@@ -440,7 +420,6 @@ actor SyncServerModel: Transport {
       }
     }
     let pageEnd = entries.last?.seq ?? start
-    if case let .chat(chatID) = bucket, !updates.isEmpty, pageEnd == head { toldChats.append(chatID) }
 
     return .with {
       $0.updates = updates
@@ -461,7 +440,6 @@ actor SyncServerModel: Transport {
   // MARK: - Journal
 
   private func journal(_ record: Record, in bucket: Bucket) -> Entry {
-    version += 1
     let entry = Entry(seq: Int64(journals[bucket]?.count ?? 0) + 1, date: now, record: record)
     journals[bucket, default: []].append(entry)
     return entry
@@ -469,12 +447,12 @@ actor SyncServerModel: Transport {
 
   private func journalAndPush(_ record: Record, in bucket: Bucket) {
     let entry = journal(record, in: bucket)
-    if let update = update(for: entry, in: bucket) { push([update], toldChats: []) }
+    if let update = update(for: entry, in: bucket) { push([update]) }
   }
 
-  private func push(_ updates: [InlineProtocol.Update], toldChats: [Int64]) {
+  private func push(_ updates: [InlineProtocol.Update]) {
     guard isConnected else { return }
-    wire.append(Frame(body: .push(updates), version: version, toldChats: toldChats))
+    wire.append(Frame(body: .push(updates)))
   }
 
   /// The update a record is served as right now, or nil when the bucket skips it.

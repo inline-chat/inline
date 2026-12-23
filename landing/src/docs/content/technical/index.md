@@ -14,14 +14,14 @@ This suite documents the repository interfaces listed below. Package versions an
 | Surface | Documentation baseline | Status and environment |
 | --- | --- | --- |
 | HTTP Bot API | API `0.1` | HTTPS; bot token; polling or webhook delivery. |
-| TypeScript Bot client | `@inline-chat/bot-client` `0.1.2-alpha.0`; API types `0.1.3-alpha.0` | Prerelease package baseline; examples use Bun `1.4.0`. |
-| TypeScript Realtime SDK | `@inline-chat/realtime-sdk` `0.0.19-alpha.0` | Prerelease package baseline; examples use Bun `1.4.0`. |
-| Protocol package | `@inline-chat/protocol` `0.0.11-alpha.0` | Generated application types and transfer helpers; examples use Bun `1.4.0`. |
+| TypeScript Bot client | `@inline-chat/bot-client` and `@inline-chat/bot-api-types`, current npm releases | Examples use Bun `1.4.0`. |
+| TypeScript Realtime SDK | `@inline-chat/realtime-sdk`, current npm release | Examples use Bun `1.4.0`. |
+| Protocol package | `@inline-chat/protocol`, current npm release | Generated application types and transfer helpers; examples use Bun `1.4.0`. |
 | Realtime V3 | Inline Protocol v1; application layer `3` | Current key-based transport. |
 | Realtime V2 | `/realtime` | Bearer-token compatibility transport. |
 | Rust and Apple implementations | Linked repository source | Source-level behavior; consult each package or app release before assuming availability in an installed build. |
 
-Code listings are checked against these repository package versions. Local serialization examples need no credentials; network examples need the credentials and access named on their page. Algorithms labeled pseudocode specify host obligations and require integration with your storage and event handlers. These pages do not define a third-party compatibility or support-lifetime guarantee.
+Code listings are checked against the packages in this repository. Local serialization examples need no credentials; network examples need the credentials and access named on their page. Algorithms labeled pseudocode specify host obligations and require integration with your storage and event handlers. These pages do not define a third-party compatibility or support-lifetime guarantee.
 
 ## Choose a Reading Path
 

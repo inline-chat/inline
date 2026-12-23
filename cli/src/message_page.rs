@@ -19,10 +19,19 @@ impl MessagePage {
             next_offset_id: messages
                 .iter()
                 .map(|message| message.id)
-                .filter(|id| *id > 0)
-                .min(),
+                .min()
+                // Nothing is older than a chat's first message.
+                .filter(|id| *id > 1),
             filters_applied_to_page,
         }
+    }
+
+    /// Fewer messages than were asked for means the chat's start was reached.
+    pub fn ends_when_shorter_than(mut self, requested: usize) -> Self {
+        if self.fetched_count < requested {
+            self.next_offset_id = None;
+        }
+        self
     }
 }
 
@@ -36,6 +45,20 @@ pub(crate) struct MessagePageOutput<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_page_has_nothing_older() {
+        let messages = [7, 9].map(|id| proto::Message {
+            id,
+            ..Default::default()
+        });
+        let page = MessagePage::new(&messages, false);
+        assert_eq!(
+            page.clone().ends_when_shorter_than(2).next_offset_id,
+            Some(7)
+        );
+        assert_eq!(page.ends_when_shorter_than(3).next_offset_id, None);
+    }
 
     #[test]
     fn filtered_empty_page_retains_the_scanned_cursor_and_existing_fields() {

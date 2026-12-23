@@ -31,7 +31,7 @@ pub use page::Malformed;
 use inline_protocol::proto;
 use inline_session::{Instant, Rng};
 use keys::{Aliases, Routing, route};
-use page::{Page, contradicts, max_date, same_effect};
+use page::{Page, contradicts, max_date, same_effect, stored_without_secrets};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
@@ -1158,17 +1158,23 @@ impl Sync {
                 final_page,
             } => {
                 // The page is the authority: live copies it covers are dropped,
-                // and one that contradicts it is reported.
+                // and one that contradicts it is reported. Only a live copy
+                // that says more than the server stored takes its place.
                 let covered = (through > start.seq)
                     .then(|| bucket.buffer.range(start.seq + 1..=through))
                     .into_iter()
                     .flatten();
-                let conflict = covered.into_iter().any(|(seq, live)| {
-                    skipped.contains(seq)
-                        || updates
-                            .get(seq)
-                            .is_some_and(|fetched| contradicts(fetched, live))
-                });
+                let mut conflict = false;
+                for (seq, live) in covered {
+                    conflict |= skipped.contains(seq);
+                    if let Some(fetched) = updates.get_mut(seq) {
+                        if contradicts(fetched, live) {
+                            conflict = true;
+                        } else if stored_without_secrets(live) {
+                            fetched.clone_from(live);
+                        }
+                    }
+                }
                 bucket.buffer.retain(|seq, _| *seq > through);
                 if conflict {
                     self.queue.push_back(Output::Event(Event::Problem {

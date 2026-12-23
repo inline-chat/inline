@@ -23,11 +23,12 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
-    Acceptance, Delivery, DeliveryKind, Event, EventStream, FieldAnswer, FieldId, FieldInput,
-    HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact, InputId, InteractionId,
-    InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode,
-    QuestionForm, QueueOp, RunState, SendError, Session, SettingsChange, SteerPriority,
-    TakeOverError, TurnPhase, UsageUpdate, UserId, WaitingOn,
+    Acceptance, Delivery, DeliveryKind, EffectiveSettings, Envelope, Event, EventStream,
+    FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition,
+    InputFact, InputId, InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError,
+    OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth,
+    SendError, Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase,
+    UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -89,8 +90,26 @@ pub(crate) trait OwnerCalls: Send + Sync {
     fn lookup(
         &self,
         input: proto::GetAgentSessionInput,
-    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, String>>;
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>;
 }
+
+/// Why Inline gave no work for a thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LookupError {
+    /// The connection, a time limit or the server: asking again may work.
+    Passing(String),
+    /// Asking again gives the same answer, or enough was asked.
+    Final(String),
+}
+
+impl std::fmt::Display for LookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Passing(text) | Self::Final(text)) = self;
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for LookupError {}
 
 /// The sender grants the runtime knows, shared by every work.
 pub(crate) trait AccessSource: Send + Sync {
@@ -342,12 +361,16 @@ pub(crate) enum Command {
         folder: PathBuf,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// The MCP servers the open session works without, for `/status`.
+    McpServers(oneshot::Sender<Vec<UnavailableMcpServer>>),
     /// Inputs a previous run left unconfirmed (input, message): the session
     /// opens to settle them.
     Reconcile {
         inputs: Vec<(InputId, i64, i64)>,
     },
     /// A tool that acts through the work (spec §4.8).
+    /// The bridge stops: what still shows as running ends, then this answers.
+    Finish(oneshot::Sender<()>),
     Tool {
         tool: WorkTool,
         reply: oneshot::Sender<HostToolResult>,
@@ -377,7 +400,7 @@ pub(crate) enum SessionOp {
 
 struct AdmittedCommand {
     command: Command,
-    _lease: crate::bridge::update_activity::Lease,
+    _lease: Option<crate::bridge::update_activity::Lease>,
 }
 #[derive(Clone)]
 pub(crate) struct CommandSender(mpsc::Sender<AdmittedCommand>);
@@ -394,7 +417,7 @@ impl CommandSender {
         self.0
             .send(AdmittedCommand {
                 command,
-                _lease: lease,
+                _lease: Some(lease),
             })
             .await
             .map_err(|error| mpsc::error::SendError(error.0.command))
@@ -409,10 +432,22 @@ impl CommandSender {
         self.0
             .send(AdmittedCommand {
                 command,
-                _lease: lease,
+                _lease: Some(lease),
             })
             .await
             .map_err(|error| mpsc::error::SendError(error.0.command))
+    }
+    /// Ends what the work shows, as the bridge stops. This is no new work, so
+    /// it also reaches one that an update no longer waits for.
+    pub(crate) async fn finish(&self) {
+        let (done, finished) = oneshot::channel();
+        let command = AdmittedCommand {
+            command: Command::Finish(done),
+            _lease: None,
+        };
+        if self.0.send(command).await.is_ok() {
+            let _ = finished.await;
+        }
     }
     fn downgrade(&self) -> WeakCommandSender {
         WeakCommandSender(self.0.downgrade())
@@ -434,6 +469,8 @@ pub(crate) struct WorkHandle {
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     /// The session's last completed turn, where a task forks it.
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
+    /// What the last turn ran with, for `/status`.
+    in_use: Arc<std::sync::Mutex<EffectiveSettings>>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -457,8 +494,16 @@ impl WorkHandle {
             agent_session_id: Arc::new(AtomicI64::new(0)),
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
+            in_use: Arc::default(),
             task,
         }
+    }
+
+    /// What the last turn ran with, as its harness reported it.
+    pub(crate) fn in_use(&self) -> EffectiveSettings {
+        self.in_use
+            .lock()
+            .map_or_else(|_| EffectiveSettings::default(), |in_use| in_use.clone())
     }
 
     pub(crate) fn catalog_session(&self) -> Option<ProviderSessionId> {
@@ -514,6 +559,7 @@ pub(crate) fn spawn(
     let agent_session_id = Arc::new(AtomicI64::new(known.agent_session_id.unwrap_or(0)));
     let catalog_session = Arc::new(std::sync::Mutex::new(None));
     let last_turn = Arc::new(std::sync::Mutex::new(None));
+    let in_use = Arc::<std::sync::Mutex<EffectiveSettings>>::default();
     let outbox = agent
         .ledger
         .outputs(chat_id)
@@ -543,6 +589,7 @@ pub(crate) fn spawn(
         native: known.native,
         catalog_session: catalog_session.clone(),
         last_turn: last_turn.clone(),
+        in_use: in_use.clone(),
         native_from_v1: known.from_v1,
         fork_from: known.fork_from.clone(),
         fork_at: known.fork_at.clone(),
@@ -608,6 +655,7 @@ pub(crate) fn spawn(
         agent_session_id,
         catalog_session,
         last_turn,
+        in_use,
         task,
     }
 }
@@ -632,8 +680,8 @@ fn text_digest(text: &str) -> String {
         .collect()
 }
 
-/// An answer or card waiting to be posted.
-#[derive(Clone, Serialize, Deserialize)]
+/// An answer, mid-turn message, notice or card waiting to be posted.
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Outgoing {
     chat: i64,
     doc: Doc,
@@ -651,6 +699,9 @@ struct Outgoing {
     /// one before it is superseded.
     #[serde(default)]
     plan: bool,
+    /// Posted without a notification: the turn goes on after it.
+    #[serde(default)]
+    silent: bool,
     /// When Inline first failed to take it (unix seconds). One it has not
     /// taken for `OUTBOX_GIVE_UP` (the bot left the chat, a lasting refusal)
     /// is dropped, so later output in the chat is not stuck behind it.
@@ -686,7 +737,9 @@ struct Uncertain {
 }
 
 struct PendingEdit {
-    doc: Doc,
+    /// `None` when only output streamed in since: the document is built once
+    /// the edit is due, not for every chunk.
+    doc: Option<Doc>,
     due: tokio::time::Instant,
     /// Replaces the message's buttons; `None` leaves them.
     actions: Option<proto::MessageActions>,
@@ -709,6 +762,7 @@ struct Actor {
     native: Option<ProviderSessionId>,
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
+    in_use: Arc<std::sync::Mutex<EffectiveSettings>>,
     /// `native` came from v1 and Inline does not know it yet.
     native_from_v1: bool,
     /// The session the first open forks, for a task forked from its lead.
@@ -848,18 +902,12 @@ impl Actor {
                         self.publish_phase();
                         drop(lease);
                     },
-                    None => {
-                        // The stream ended: the process exited or the
-                        // connection closed.
-                        self.events = None;
-                        self.session = None;
-                        *self.catalog_session.lock().unwrap_or_else(|error| error.into_inner()) = None;
-                        self.event(HoldEvent::Detached).await;
-                    }
+                    None => self.stream_ended().await,
                 },
                 _ = tick.tick() => {
                     let Some(_tick_activity) = crate::bridge::update_activity::global().maintenance() else { continue; };
                     self.flush_outbox().await;
+                    self.refresh_wakeups().await;
                     self.event(HoldEvent::Tick).await;
                     self.consider_now().await;
                     self.wrap_up_for_update().await;
@@ -936,6 +984,8 @@ impl Actor {
                 }
                 self.inputs
                     .insert(input.id.clone(), (*input, pending.clone(), message_id));
+                // A session that just closed opens again for this.
+                self.read_ready().await;
                 self.event(HoldEvent::AcquireRequested {
                     input: Some(pending),
                 })
@@ -948,7 +998,11 @@ impl Actor {
                 reply,
             } => {
                 let toast = self.control(control, actor).await;
-                let _ = reply.send(toast);
+                // Whoever asked was told it was busy and stopped waiting:
+                // the outcome still reaches the chat.
+                if let Err(Some(toast)) = reply.send(toast) {
+                    self.notice(&toast).await;
+                }
             }
             Command::Action {
                 message_id,
@@ -980,6 +1034,13 @@ impl Actor {
             Command::Folder { folder, reply } => {
                 let _ = reply.send(self.set_folder(folder));
             }
+            Command::McpServers(reply) => {
+                let servers = self
+                    .session
+                    .as_ref()
+                    .map(|session| session.unavailable_mcp_servers());
+                let _ = reply.send(servers.unwrap_or_default());
+            }
             Command::Title(title) => {
                 if self.title.as_deref() != Some(title.as_str()) {
                     self.title = Some(title);
@@ -1005,6 +1066,17 @@ impl Actor {
                     self.event(HoldEvent::AcquireRequested { input: None })
                         .await;
                 }
+            }
+            Command::Finish(done) => {
+                // Held input keeps its ledger record: the next start tells
+                // its sender that it did not run.
+                self.held.clear();
+                self.finish_output().await;
+                // The agent is still at work until the bridge exits; nothing
+                // could end a message that shows more of it.
+                self.events = None;
+                self.flush_edits(true).await;
+                let _ = done.send(());
             }
             Command::Tool { tool, reply } => {
                 let result = self.work_tool(tool).await;
@@ -1294,7 +1366,8 @@ impl Actor {
                             self.report().await;
                         }
                         return Some(format!(
-                            "Could not hold queued input, so the agent was not paused: {error}"
+                            "Could not hold queued input, so the agent was not paused: {}",
+                            error.reason()
                         ));
                     }
                 }
@@ -1312,17 +1385,20 @@ impl Actor {
             {
                 self.stopping = false;
                 self.report().await;
-                return Some(format!("Could not stop: {error}"));
+                return Some(format!("Could not stop: {}", error.reason()));
             }
         } else if !pause && !live.children.is_empty() {
             // Only background work is left running (a shell or a sub-agent
             // the turn started): Stop ends that too.
             if let Err(error) = stop_background(&session, &live.children).await {
-                return Some(format!("Could not stop: {error}"));
+                return Some(format!("Could not stop: {}", error.reason()));
             }
         } else if !pause {
             return Some(NOTHING_RUNNING.to_owned());
         }
+        // The next message may already wait: it must find the session as this
+        // stop left it, which can be closed.
+        self.read_ready().await;
         self.report().await;
         None
     }
@@ -1357,7 +1433,7 @@ impl Actor {
                 // Taken already: it runs.
                 && !matches!(error, OpError::NotQueued)
             {
-                return Some(format!("Could not resume the queue: {error}"));
+                return Some(format!("Could not resume the queue: {}", error.reason()));
             }
             self.report().await;
             return None;
@@ -1654,20 +1730,39 @@ impl Actor {
                         },
                     };
                     if let Err(error) = session.send(input).await {
-                        return Some(format!("The answer was recorded but not sent: {error}"));
+                        return Some(format!(
+                            "The answer was recorded but not sent: {}",
+                            error.reason()
+                        ));
                     }
                 }
                 None
             }
             Ok(_) => None,
             Err(OpError::InteractionNotPending) => Some(NOT_PENDING.to_owned()),
-            Err(error) => Some(format!("Could not send the answer: {error}")),
+            Err(error) => Some(format!("Could not send the answer: {}", error.reason())),
         }
     }
 
     // ---------------------------------------------------------------
     // Hold machine
     // ---------------------------------------------------------------
+
+    /// A scheduled turn keeps its session. One whose time passed, or that
+    /// was cancelled, stops counting without an event of its own.
+    async fn refresh_wakeups(&mut self) {
+        if self.live.wakeups.is_empty() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let live = session.live_work();
+        if live.wakeups != self.live.wakeups {
+            self.live = live.clone();
+            self.event(HoldEvent::Activity { live }).await;
+        }
+    }
 
     async fn event(&mut self, event: HoldEvent) {
         let mut queue = VecDeque::from([event]);
@@ -1772,6 +1867,9 @@ impl Actor {
                 if !live.children.is_empty() {
                     parts.push(format!("stop {} background task(s)", live.children.len()));
                 }
+                if !live.wakeups.is_empty() {
+                    parts.push(format!("drop {} scheduled run(s)", live.wakeups.len()));
+                }
                 let text = format!(
                     "Releasing {} will {}.",
                     self.agent.agent_name,
@@ -1820,13 +1918,14 @@ impl Actor {
                 match session.release().await {
                     Ok(released) => release_event(&released),
                     Err(error) => {
-                        self.notice(&format!("The release did not complete: {error}"))
+                        self.notice(&format!("The release did not complete: {}", error.reason()))
                             .await;
                         None
                     }
                 }
             }
             HoldEffect::Kill => {
+                self.finish_output().await;
                 // Dropping the last handle stops the process (its supervisor
                 // closes stdin, then kills and reaps it).
                 self.session = None;
@@ -2233,9 +2332,7 @@ impl Actor {
             return;
         }
         // What the session reported while opening is already buffered.
-        while let Some(Some(envelope)) = next_envelope(&mut self.events).now_or_never() {
-            Box::pin(self.envelope(envelope)).await;
-        }
+        self.read_ready().await;
         let queued: Vec<InputId> = self
             .session
             .as_ref()
@@ -2245,27 +2342,77 @@ impl Actor {
             .filter_map(|queued| queued.input)
             .collect();
         for (input, uncertain) in std::mem::take(&mut self.uncertain) {
-            let (state, text) = if queued.contains(&input) {
-                (InputState::Accepted, None)
-            } else {
-                (
-                    InputState::Unknown,
-                    Some(format!(
-                        "{} could not confirm whether this ran{}. It may already have run; check its native session before retrying.",
-                        self.agent.agent_name,
-                        if fresh {
-                            ": its previous session is gone"
-                        } else {
-                            ""
-                        }
-                    )),
-                )
-            };
-            self.mark(&input, state);
-            if let Some(text) = text {
-                self.reply_in(uncertain.chat_id, uncertain.message_id, &text)
-                    .await;
+            if queued.contains(&input) {
+                self.mark(&input, InputState::Accepted);
+                continue;
             }
+            let text = format!(
+                "{} could not confirm whether this ran{}. It may already have run; check its native session before retrying.",
+                self.agent.agent_name,
+                if fresh {
+                    ": its previous session is gone"
+                } else {
+                    ""
+                }
+            );
+            let settled = self
+                .reply_in(uncertain.chat_id, uncertain.message_id, &text)
+                .await;
+            // Until its sender knows, the next start says it.
+            if settled {
+                self.mark(&input, InputState::Failed);
+            }
+        }
+    }
+
+    /// Handles what the session has already reported.
+    async fn read_ready(&mut self) {
+        while let Some(next) = next_envelope(&mut self.events).now_or_never() {
+            match next {
+                Some(envelope) => Box::pin(self.envelope(envelope)).await,
+                None => Box::pin(self.stream_ended()).await,
+            }
+        }
+    }
+
+    /// The process exited or the connection closed.
+    async fn stream_ended(&mut self) {
+        self.events = None;
+        self.session = None;
+        *self
+            .catalog_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        self.event(HoldEvent::Detached).await;
+    }
+
+    /// Shows the rest of what a session reported before it is let go, and
+    /// ends a turn that did not get to say so itself, so nothing stays
+    /// "Working". Whether the session runs is already settled, so its state
+    /// events are left out.
+    async fn finish_output(&mut self) {
+        while let Some(Some(envelope)) = next_envelope(&mut self.events).now_or_never() {
+            if !matches!(envelope.event, Event::State { .. } | Event::Held { .. }) {
+                Box::pin(self.envelope(envelope)).await;
+            }
+        }
+        if let (Some(turn), Some(session)) = (self.turn.clone(), &self.session) {
+            let stopped = Envelope {
+                session: session.key().clone(),
+                seq: 0,
+                checkpoint: None,
+                at_ms: now_ms(),
+                event: Event::Turn {
+                    turn,
+                    phase: TurnPhase::Completed {
+                        outcome: inline_agent_bridge::TurnOutcome::Interrupted,
+                        inputs_consumed: Vec::new(),
+                        error: None,
+                        duration_ms: None,
+                    },
+                },
+            };
+            Box::pin(self.envelope(stopped)).await;
         }
     }
 
@@ -2354,7 +2501,20 @@ impl Actor {
         opened.map_err(|error| match error {
             OpenError::HeldElsewhere(by) => OpenFailure::HeldElsewhere(by),
             OpenError::NotFound => OpenFailure::Other(NOT_FOUND.to_owned()),
-            other => OpenFailure::Other(other.to_string()),
+            OpenError::NeedsSetup(reason) => OpenFailure::Other(
+                super::runtime::setup_text(
+                    &RuntimeHealth::NeedsSetup {
+                        reason: reason.clone(),
+                    },
+                    &self.agent.agent_name,
+                )
+                .unwrap_or_else(|| format!("{reason:?}")),
+            ),
+            OpenError::Unavailable(availability) => OpenFailure::Other(availability.to_string()),
+            // It can carry the process's last words, for everyone in the chat.
+            OpenError::Driver(error) => OpenFailure::Other(
+                inline_agent_bridge::sanitize_shared_output(error.reason()).unwrap_or_default(),
+            ),
         })
     }
 
@@ -2651,7 +2811,11 @@ impl Actor {
                 self.mark(&pending.id, InputState::Failed);
                 self.reply(
                     message_id,
-                    &format!("{} could not take this: {error}", self.agent.agent_name),
+                    &format!(
+                        "{} could not take this: {}",
+                        self.agent.agent_name,
+                        error.reason()
+                    ),
                 )
                 .await;
             }
@@ -2718,6 +2882,8 @@ impl Actor {
     /// input each starts its own turn, so the rest wait for that one to
     /// end. Pause keeps them all.
     async fn release_held(&mut self) {
+        // An agent that exits ends its turn first, then says it is gone.
+        self.read_ready().await;
         while !self.paused {
             let Some(id) = self.held.front().cloned() else {
                 return;
@@ -2908,6 +3074,7 @@ impl Actor {
 
     async fn released(&mut self, cause: ReleaseCause, receipts: &[ReleaseReceipt]) {
         self.keep_held_pending().await;
+        self.finish_output().await;
         self.session = None;
         *self
             .catalog_session
@@ -3103,7 +3270,7 @@ impl Actor {
         };
         match session.control(op).await {
             Ok(_) => Some(done.to_owned()),
-            Err(error) => Some(format!("Not available: {error}")),
+            Err(error) => Some(format!("Not available: {}", error.reason())),
         }
     }
 
@@ -3133,7 +3300,8 @@ impl Actor {
             Err(error) => {
                 log::debug!(target: "inline::bridge::v2", "settings not applied: {error}");
                 Some(format!(
-                    "Applies when this thread's session next opens ({error})."
+                    "Applies when this thread's session next opens ({}).",
+                    error.reason()
                 ))
             }
         }
@@ -3377,7 +3545,7 @@ impl Actor {
     // Session events
     // ---------------------------------------------------------------
 
-    async fn envelope(&mut self, envelope: inline_agent_bridge::harness::Envelope) {
+    async fn envelope(&mut self, envelope: Envelope) {
         let unblocks = matches!(
             &envelope.event,
             Event::Turn {
@@ -3499,6 +3667,7 @@ impl Actor {
                 self.event(HoldEvent::AcquireConflict { by: by.clone() })
                     .await;
             }
+            Event::Settings { effective } => self.settings_in_use(effective).await,
             Event::PromptSuggestion { turn, text } => {
                 self.suggest(turn.as_ref(), text).await;
             }
@@ -3563,6 +3732,21 @@ impl Actor {
         }
     }
 
+    /// A saved model or level the agent no longer offers: the turn runs
+    /// without it, and the thread hears once what it runs on instead.
+    async fn settings_in_use(&self, effective: &EffectiveSettings) {
+        let Ok(before) = self
+            .in_use
+            .lock()
+            .map(|mut in_use| std::mem::replace(&mut *in_use, effective.clone()))
+        else {
+            return;
+        };
+        for text in settings::not_offered(&self.settings, &before, effective) {
+            self.send(&paragraph(&text), None, Notify::Silent).await;
+        }
+    }
+
     /// Out of usage: one notice says when it resets, and the work's attention
     /// points the owner at it until a turn runs again.
     async fn limit_reached(&mut self, resets_at: Option<i64>) {
@@ -3570,11 +3754,12 @@ impl Actor {
             return;
         }
         let text = limit_notice(&self.agent.agent_name, resets_at, now_ms() as i64 / 1000);
-        let notice = self
-            .send(&paragraph(&text), None, Notify::Normal)
-            .await
-            .unwrap_or(0);
-        self.waiting = Some((proto::AgentWaitingReason::Limit, notice));
+        let notice = self.send(&paragraph(&text), None, Notify::Normal).await;
+        // Without a reset time the agent's own error says more than this.
+        if notice.is_some() && resets_at.is_some() {
+            self.renderer.limit_told();
+        }
+        self.waiting = Some((proto::AgentWaitingReason::Limit, notice.unwrap_or(0)));
         self.report().await;
     }
 
@@ -3589,6 +3774,14 @@ impl Actor {
             .get(),
             _ => rand::random::<i64>().abs().max(1),
         }
+    }
+
+    /// What names a text of the current turn: the turn and the text itself.
+    fn text_token(&self, doc: &Doc) -> Option<String> {
+        self.turn
+            .as_ref()
+            .or(self.rendering_turn.as_ref())
+            .map(|turn| format!("{turn}:{}", text_digest(&doc.text)))
     }
 
     /// Posts an answer or card; one Inline does not take yet is retried with
@@ -3754,7 +3947,11 @@ impl Actor {
                     outgoing.reply_to,
                     &outgoing.doc,
                     outgoing.actions.clone(),
-                    Notify::Normal,
+                    if outgoing.silent {
+                        Notify::Silent
+                    } else {
+                        Notify::Normal
+                    },
                     outgoing.random_id,
                 ),
             )
@@ -3863,17 +4060,9 @@ impl Actor {
             match op {
                 RenderOp::Progress { slot, doc } => {
                     if self.slots.contains_key(&slot) || self.resend.contains(&slot) {
-                        let due = tokio::time::Instant::now() + EDIT_INTERVAL;
-                        self.edits
-                            .entry(slot)
-                            .and_modify(|edit| edit.doc = doc.clone())
-                            .or_insert(PendingEdit {
-                                doc,
-                                due,
-                                actions: None,
-                                closing: false,
-                            });
+                        self.edit_later(slot, Some(doc));
                     } else {
+                        self.edits.remove(&slot);
                         // The turn and slot name the message, so a retry after
                         // a lost reply finds the one already posted instead of
                         // leaving it "Working" beside a second one.
@@ -3888,6 +4077,7 @@ impl Actor {
                         }
                     }
                 }
+                RenderOp::ProgressGrew { slot } => self.edit_later(slot, None),
                 RenderOp::EndProgress { slot, doc } => {
                     self.edits.remove(&slot);
                     self.resend.remove(&slot);
@@ -3899,7 +4089,7 @@ impl Actor {
                                     self.edits.insert(
                                         slot,
                                         PendingEdit {
-                                            doc,
+                                            doc: Some(doc),
                                             due: tokio::time::Instant::now()
                                                 + after.unwrap_or(EDIT_INTERVAL),
                                             actions: None,
@@ -3935,8 +4125,21 @@ impl Actor {
                     self.flush_edits(true).await;
                     self.send_image(&id, &path).await;
                 }
+                // Kept until Inline takes it, as the answer is: the agent
+                // does not say it again.
+                RenderOp::Update { doc } if doc.is_empty() => {}
                 RenderOp::Update { doc } => {
-                    self.send(&doc, None, Notify::Silent).await;
+                    // Its own ID, saved with it: the agent may say the same
+                    // thing twice in one turn.
+                    let random_id = self.output_id("update", None);
+                    self.publish(Outgoing {
+                        chat: self.chat_id,
+                        doc,
+                        random_id,
+                        silent: true,
+                        ..Outgoing::default()
+                    })
+                    .await;
                 }
                 RenderOp::Final { doc } => {
                     self.final_text = Some(doc.text.clone());
@@ -3945,11 +4148,7 @@ impl Actor {
                     let reply_to = self.answer_to.take();
                     // The turn and the text: a retry or a re-render of this
                     // answer is the same message, another answer is not.
-                    let token = self
-                        .turn
-                        .as_ref()
-                        .or(self.rendering_turn.as_ref())
-                        .map(|turn| format!("{turn}:{}", text_digest(&doc.text)));
+                    let token = self.text_token(&doc);
                     // An answer over Inline's limit, or with more than one
                     // widget, goes out in parts.
                     let parts = if limits::Size::of(&doc).fits()
@@ -3975,40 +4174,34 @@ impl Actor {
                             chat: self.chat_id,
                             doc,
                             reply_to: if index == 0 { reply_to } else { None },
-                            actions: None,
                             random_id,
-                            card: None,
-                            closed: false,
-                            fallback: false,
-                            plan: false,
-                            retrying_since: None,
+                            ..Outgoing::default()
                         })
                         .await;
                     }
                 }
                 RenderOp::Notice { doc } => {
                     self.flush_edits(true).await;
-                    self.send(&doc, None, Notify::Normal).await;
+                    let random_id = self.output_id("notice", None);
+                    self.publish(Outgoing {
+                        chat: self.chat_id,
+                        doc,
+                        random_id,
+                        ..Outgoing::default()
+                    })
+                    .await;
                 }
                 RenderOp::PlanProposal { doc } => {
                     self.flush_edits(true).await;
-                    let token = self
-                        .turn
-                        .as_ref()
-                        .or(self.rendering_turn.as_ref())
-                        .map(|turn| format!("{turn}:{}", text_digest(&doc.text)));
+                    let token = self.text_token(&doc);
                     let random_id = self.output_id("plan", token.as_deref());
                     self.publish(Outgoing {
                         chat: self.chat_id,
                         doc,
-                        reply_to: None,
                         actions: plan_actions(),
                         random_id,
-                        card: None,
-                        closed: false,
-                        fallback: false,
                         plan: true,
-                        retrying_since: None,
+                        ..Outgoing::default()
                     })
                     .await;
                 }
@@ -4039,14 +4232,10 @@ impl Actor {
                     self.publish(Outgoing {
                         chat: self.chat_id,
                         doc,
-                        reply_to: None,
                         actions: buttons,
                         random_id,
                         card: Some((interaction, form)),
-                        closed: false,
-                        fallback: false,
-                        plan: false,
-                        retrying_since: None,
+                        ..Outgoing::default()
                     })
                     .await;
                 }
@@ -4072,14 +4261,10 @@ impl Actor {
                     self.publish(Outgoing {
                         chat,
                         doc,
-                        reply_to: None,
                         actions: Some(proto::MessageActions::default()),
                         random_id,
-                        card: None,
                         closed: true,
-                        fallback: false,
-                        plan: false,
-                        retrying_since: None,
+                        ..Outgoing::default()
                     })
                     .await;
                 }
@@ -4087,8 +4272,29 @@ impl Actor {
         }
     }
 
+    /// Edits a progress message at most once per `EDIT_INTERVAL`.
+    fn edit_later(&mut self, slot: u32, doc: Option<Doc>) {
+        self.edits
+            .entry(slot)
+            .or_insert_with(|| PendingEdit {
+                doc: None,
+                due: tokio::time::Instant::now() + EDIT_INTERVAL,
+                actions: None,
+                closing: false,
+            })
+            .doc = doc;
+    }
+
     async fn flush_edits(&mut self, all: bool) {
         let now = tokio::time::Instant::now();
+        let grew = self
+            .edits
+            .values()
+            .any(|edit| edit.doc.is_none() && (all || edit.due <= now));
+        if grew {
+            let ops = self.renderer.progress();
+            Box::pin(self.render(ops)).await;
+        }
         let due: Vec<u32> = self
             .edits
             .iter()
@@ -4099,9 +4305,12 @@ impl Actor {
             let Some(edit) = self.edits.remove(&slot) else {
                 continue;
             };
+            let Some(doc) = &edit.doc else {
+                continue;
+            };
             let Some(message_id) = self.slots.get(&slot).copied() else {
                 if self.resend.contains(&slot)
-                    && let Some(id) = self.send(&edit.doc, None, Notify::Silent).await
+                    && let Some(id) = self.send(doc, None, Notify::Silent).await
                 {
                     self.resend.remove(&slot);
                     self.slots.insert(slot, id);
@@ -4109,7 +4318,7 @@ impl Actor {
                 continue;
             };
             match self
-                .try_edit(self.chat_id, message_id, &edit.doc, edit.actions.clone())
+                .try_edit(self.chat_id, message_id, doc, edit.actions.clone())
                 .await
             {
                 Ok(()) => {
@@ -4130,7 +4339,7 @@ impl Actor {
                 Err(Failure::Refused | Failure::Gone) => {
                     self.slots.remove(&slot);
                     if edit.closing {
-                        self.send(&edit.doc, None, Notify::Silent).await;
+                        self.send(doc, None, Notify::Silent).await;
                     } else {
                         self.resend.insert(slot);
                     }
@@ -4420,7 +4629,8 @@ impl Actor {
         self.reply_in(self.chat_id, message_id, text).await;
     }
 
-    async fn reply_in(&self, chat_id: i64, message_id: i64, text: &str) {
+    /// Whether the reply is settled: posted, or refused for good.
+    async fn reply_in(&self, chat_id: i64, message_id: i64, text: &str) -> bool {
         match api::send_doc(
             &self.agent.bot,
             chat_id,
@@ -4431,8 +4641,14 @@ impl Actor {
         )
         .await
         {
-            Ok(id) => self.remember(id),
-            Err(error) => log::warn!(target: "inline::bridge::v2", "reply failed: {error}"),
+            Ok(id) => {
+                self.remember(id);
+                true
+            }
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "reply failed: {error}");
+                !matches!(error.failure(), api::Failure::Retry(_))
+            }
         }
     }
 
@@ -4723,9 +4939,7 @@ impl std::fmt::Display for OpenFailure {
 
 const NOT_FOUND: &str = "the native session was not found";
 
-async fn next_envelope(
-    events: &mut Option<std::sync::Mutex<EventStream>>,
-) -> Option<inline_agent_bridge::harness::Envelope> {
+async fn next_envelope(events: &mut Option<std::sync::Mutex<EventStream>>) -> Option<Envelope> {
     match events {
         Some(stream) => {
             stream
@@ -4771,18 +4985,22 @@ async fn stop_background(
             ),
         ));
     }
-    let mut failed = None;
-    for child in children {
-        if let Err(error) = session
-            .control(Op::StopChild {
-                child: child.clone(),
-            })
-            .await
-        {
-            failed = Some(error);
-        }
+    // Together, under one limit: an agent that stopped answering would
+    // otherwise hold Stop for a minute per task.
+    let stops = futures_util::future::join_all(children.iter().map(|child| {
+        session.control(Op::StopChild {
+            child: child.clone(),
+        })
+    }));
+    match tokio::time::timeout(inline_agent_bridge::group::RELEASE_STEP_TIMEOUT, stops).await {
+        Ok(stopped) => stopped
+            .into_iter()
+            .find_map(Result::err)
+            .map_or(Ok(()), Err),
+        Err(_) => Err(OpError::Unknown(
+            "it did not confirm that its background work stopped".to_owned(),
+        )),
     }
-    failed.map_or(Ok(()), Err)
 }
 
 /// Whether the session can take this delivery while a turn runs. A direct
@@ -4842,6 +5060,7 @@ fn event_kind(event: &Event) -> &'static str {
 fn render_kind(op: &RenderOp) -> &'static str {
     match op {
         RenderOp::Progress { .. } => "progress",
+        RenderOp::ProgressGrew { .. } => "progress_grew",
         RenderOp::EndProgress { .. } => "end_progress",
         RenderOp::DeleteProgress { .. } => "delete_progress",
         RenderOp::Image { .. } => "image",
@@ -5792,6 +6011,7 @@ pub(crate) mod recovery_tests {
             native: known.native,
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
+            in_use: Arc::default(),
             native_from_v1: known.from_v1,
             fork_from: known.fork_from.clone(),
             fork_at: known.fork_at.clone(),
@@ -6554,6 +6774,52 @@ pub(crate) mod recovery_tests {
         assert!(closed.card.is_none());
         assert_eq!(closed.doc.text, "Cancelled");
         assert!(work.waiting.is_none());
+    }
+
+    pub(crate) async fn mid_turn_messages_wait_in_order(agent: Arc<Agent>) {
+        let mut work = actor(agent.clone());
+        work.render(vec![
+            RenderOp::Update {
+                doc: paragraph("Running the tests."),
+            },
+            // Said twice, so shown twice.
+            RenderOp::Update {
+                doc: paragraph("Running the tests."),
+            },
+            RenderOp::Update {
+                doc: Doc::default(),
+            },
+            RenderOp::Notice {
+                doc: paragraph("The login expired"),
+            },
+            RenderOp::Final {
+                doc: paragraph("All pass."),
+            },
+        ])
+        .await;
+        let waiting = |work: &Actor| -> Vec<(i64, String, bool)> {
+            work.outbox
+                .iter()
+                .map(|out| (out.random_id, out.doc.text.clone(), out.silent))
+                .collect()
+        };
+        let before = waiting(&work);
+        assert_eq!(
+            before
+                .iter()
+                .map(|(_, text, silent)| (text.as_str(), *silent))
+                .collect::<Vec<_>>(),
+            [
+                ("Running the tests.", true),
+                ("Running the tests.", true),
+                ("The login expired", false),
+                ("All pass.", false),
+            ]
+        );
+        assert_ne!(before[0].0, before[1].0);
+        drop(work);
+        // The same messages, under the same IDs, after a restart.
+        assert_eq!(waiting(&actor(agent)), before);
     }
 
     pub(crate) async fn unavailable_move_lookup_keeps_publication_fenced(agent: Arc<Agent>) {

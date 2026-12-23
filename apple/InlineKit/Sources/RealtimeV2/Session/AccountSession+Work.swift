@@ -187,7 +187,10 @@ extension AccountSession {
     let new = Set(submissions.map(\.id))
     for record in await loadRecords().sorted(by: { $0.date < $1.date }) where !new.contains(record.id) {
       guard !hasEnded else { return }
-      if record.isTooOld {
+      if !record.transaction.isSaved {
+        // Saved by a version that still kept this kind of work. It is made again when needed.
+        removeRecord(record.id)
+      } else if record.isTooOld {
         await expire(record)
       } else {
         submit(record, caller: nil)

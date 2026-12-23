@@ -125,6 +125,7 @@ pub(crate) struct ListenArgs {
         long = "chat-id",
         short = 'c',
         value_delimiter = ',',
+        value_parser = crate::validation::chat_id_arg,
         value_name = "CHAT_ID",
         help = "Only these chats"
     )]
@@ -933,8 +934,9 @@ impl Directory {
     }
 
     /// Whether you belong to any of these groups of a space, from one
-    /// GetUserGroups read per space every few minutes. A failed read counts
-    /// as not a member and is retried on the next group mention.
+    /// GetUserGroups read per space every few minutes. When it can't be read,
+    /// the last known list answers; without one the mention counts as yours,
+    /// since a missed mention is worse than an extra one.
     async fn in_any_group(&mut self, space_id: i64, group_ids: &[i64]) -> bool {
         let fresh = self
             .groups
@@ -948,23 +950,20 @@ impl Directory {
                     proto::rpc_call::Input::GetUserGroups(proto::GetUserGroupsInput { space_id }),
                 )
                 .await;
-            match result {
-                Ok(proto::rpc_result::Result::GetUserGroups(result)) => {
-                    let mine = result
-                        .groups
-                        .iter()
-                        .filter(|group| group.current_user_is_member)
-                        .map(|group| group.id)
-                        .collect();
-                    self.groups
-                        .insert(space_id, (tokio::time::Instant::now(), mine));
-                }
-                _ => return false,
+            if let Ok(proto::rpc_result::Result::GetUserGroups(result)) = result {
+                let mine = result
+                    .groups
+                    .iter()
+                    .filter(|group| group.current_user_is_member)
+                    .map(|group| group.id)
+                    .collect();
+                self.groups
+                    .insert(space_id, (tokio::time::Instant::now(), mine));
             }
         }
         self.groups
             .get(&space_id)
-            .is_some_and(|(_, mine)| group_ids.iter().any(|group| mine.contains(group)))
+            .is_none_or(|(_, mine)| group_ids.iter().any(|group| mine.contains(group)))
     }
 
     /// Reads the global notification mode from the server.
