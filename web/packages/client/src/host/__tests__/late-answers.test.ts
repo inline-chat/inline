@@ -239,8 +239,9 @@ describe("a page of the account's history, and a notice that came before it", ()
 })
 
 describe("a chat marked as read", () => {
-  it("stays read as far as another device has read it, past what has come here", async () => {
-    await boot()
+  const post = (text: string) => void mh.model.postMessage({ chatId: 10n, fromId: 2n, text })
+  /** The messages pushed from now on wait until this is called. */
+  const holdMessages = () => {
     const late: ServerProtocolMessage[] = []
     mh.endpoint.interceptor = ({ kind, message }) => {
       if (kind !== "push" || message.body.oneofKind !== "message" || message.body.message.payload.oneofKind !== "update") return "deliver"
@@ -248,8 +249,16 @@ describe("a chat marked as read", () => {
       late.push(message)
       return "drop"
     }
-    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "two" })
-    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "three" })
+    return async () => {
+      for (const message of late) await mh.transport.deliver(message)
+    }
+  }
+
+  it("stays read as far as another device has read it, past what has come here", async () => {
+    await boot()
+    const messages = holdMessages()
+    post("two")
+    post("three")
     mh.model.readOnOtherDevice(10n, 3n)
     await mh.time.advance(20)
     expect(dialog().readMaxId).toBe("3")
@@ -257,11 +266,53 @@ describe("a chat marked as read", () => {
     mh.intent("read", { kind: "readAll", chatId: plan })
     await mh.until(answer.held, "asked")
     expect(dialog()).toMatchObject({ readMaxId: "3", unreadCount: 0 })
-    for (const message of late) await mh.transport.deliver(message)
+    await messages()
     await answer.arrive()
     await mh.final("read")
     await mh.synced()
     expect(dialog()).toMatchObject({ readMaxId: "3", unreadCount: 0 })
+  })
+
+  it("in part, has the right count also when somebody writes before the answer comes", async () => {
+    await boot({ more: () => ["two", "three"].forEach(post) })
+    await overtaken(
+      "readMessages",
+      () => mh.intent("tx", { kind: "markRead", chatId: plan, maxId: messageId(2) }),
+      () => post("four"),
+      () => expect(dialog().unreadCount).toBe(2),
+    )
+  })
+
+  it("in part, has the right count also when the newest message was announced and is not here yet", async () => {
+    await boot({ more: () => void (["two", "three"].forEach(post), (mh.model.requireDialog(10n).open = false)) })
+    const messages = holdMessages()
+    post("four")
+    await mh.time.advance(20)
+    expect(dialog()).toMatchObject({ open: true, unreadCount: 4 })
+    const answer = mh.late("readMessages")
+    mh.intent("tx", { kind: "markRead", chatId: plan, maxId: messageId(3) })
+    await mh.until(answer.held, "asked")
+    await messages()
+    await mh.time.advance(1_000)
+    await answer.arrive()
+    await mh.synced()
+    expect(dialog()).toMatchObject({ readMaxId: "3", unreadCount: 1 })
+  })
+
+  it("in part, has the right count also when what was missed in it is too long to read, and a copy from before comes", async () => {
+    await boot({ more: () => post("two") })
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+    await mh.time.advance(1_000)
+    post("three")
+    mh.model.pruneJournal("chat:10", mh.model.bucketSeq("chat:10"))
+    const copy = mh.late("getChat")
+    goOnline()
+    await mh.until(copy.held, "asked")
+    mh.intent("read", { kind: "markRead", chatId: plan, maxId: messageId(2) })
+    await mh.final("read")
+    await copy.arrive()
+    await mh.synced()
+    expect(dialog()).toMatchObject({ readMaxId: "2", unreadCount: 1 })
   })
 
   it("is not read up to a message that is still being sent", async () => {
@@ -557,15 +608,19 @@ describe("changes of a chat that wait for each other", () => {
   const archived = (value: boolean): Intent => ({ kind: "setDialogArchived", chatId: plan, archived: value })
   const mode = (value: "none" | "all"): Intent => ({ kind: "setDialogNotifications", chatId: plan, mode: value })
   const opened: Intent = { kind: "setDialogOpen", chatId: plan, open: true }
+  const read: Intent = { kind: "markRead", chatId: plan, maxId: messageId(1) }
   const cases: [what: string, changes: Intent[], field: keyof DialogRow, value: unknown][] = [
     ["opened, then archived", [opened, archived(true)], "archived", true],
     ["archived, then taken back out", [archived(true), archived(false)], "archived", false],
     ["opened, then muted", [opened, mode("none")], "notificationMode", "none"],
     ["muted, then not", [mode("none"), mode("all")], "notificationMode", "all"],
+    ["read, then marked unread again", [read, { kind: "markUnread", chatId: plan }], "unreadMark", true],
   ]
 
   it.each(cases)("%s: the answer to the first shows nothing older for a moment", async (_what, changes, field, value) => {
-    await boot({ online: false })
+    // Read as far as it goes and marked unread, so that reading it only takes the mark away.
+    const more = () => void (mh.model.readOnOtherDevice(10n, 1n), mh.model.markUnreadOnOtherDevice(10n))
+    await boot({ online: false, more })
     mh.ui.subscribeTo(4, { kind: "sidebar", mode: "archived" })
     changes.forEach((intent, index) => mh.intent(`${index}`, intent))
     await mh.until(() => changes.every((_, index) => mh.ui.result(`${index}`)?.status === "accepted"), "accepted")

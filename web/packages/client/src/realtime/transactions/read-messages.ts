@@ -142,14 +142,18 @@ export class ReadMessagesTransaction
     const markedAgain = settleMark(db, this.marked, this)
     this.stale = !applyReadAnswer(db, this.context.peerId, updates, { asked, markedAgain })
     // The frontier is where `optimistic` put it, so the update itself changed nothing. Its count is the exact one for
-    // a part of the messages, which `optimistic` could only estimate.
+    // a part of the messages, which `optimistic` could only estimate. When a message came since, it does not say
+    // whether that one is in it: the count is what is known here by now. Without that, or when the two are not the
+    // same, the account's history comes with one that says.
     for (const { update } of updates) {
       if (update.oneofKind !== "updateReadMaxId") continue
       const dialog = dialogForPeer(db, this.context.peerId)
       if (!dialog?.readMaxId || dialog.readMaxId !== messageId(update.updateReadMaxId.readMaxId)) continue
-      if (countPastRead(db, dialog.chatId, dialog.readMaxId) !== undefined) continue
-      if (!this.counted || !countsTheSame(db, dialog.chatId, this.counted)) continue
-      db.update({ ...dialog, unreadCount: update.updateReadMaxId.unreadCount })
+      const exact = this.counted && countsTheSame(db, dialog.chatId, this.counted)
+      const theirs = update.updateReadMaxId.unreadCount
+      const unreadCount = countPastRead(db, dialog.chatId, dialog.readMaxId) ?? (exact ? theirs : undefined)
+      if (unreadCount !== theirs) this.stale = true
+      if (unreadCount !== undefined && unreadCount !== dialog.unreadCount) db.update({ ...dialog, unreadCount })
     }
   }
 
@@ -160,10 +164,10 @@ export class ReadMessagesTransaction
 
 /**
  * The answer to a read of this device. The server took a mark as unread away
- * with the read, and does not say so; one that is here is older. Unless it was
- * made here since, and is still to be answered, or came while the read was on
- * its way: false then, and nothing of the answer is taken, since it does not
- * say which of the two was last.
+ * with the read, and does not always say so; one that is here is older. Unless
+ * it was made here since, and is still to be answered: then it stays. Or it
+ * came while the read was on its way: false then, and nothing of the answer is
+ * taken, since it does not say which of the two was last.
  */
 export const applyReadAnswer = (
   db: Db,
@@ -172,10 +176,13 @@ export const applyReadAnswer = (
   { asked, markedAgain }: { asked: number | undefined; markedAgain: boolean },
 ): boolean => {
   if (readStateHeardSince(db, peer, asked)) return false
+  const own = markedAgain ? dialogForPeer(db, peer)?.unreadMark : undefined
   applyAnswer(db, updates)
   const dialog = dialogForPeer(db, peer)
-  const read = updates.some(({ update }) => update.oneofKind === "updateReadMaxId")
-  if (dialog && read && !markedAgain) markDialog(db, dialog, false)
+  if (!dialog) return true
+  if (!markedAgain) {
+    if (updates.some(({ update }) => update.oneofKind === "updateReadMaxId")) markDialog(db, dialog, false)
+  } else if (dialog.unreadMark !== own) db.update({ ...dialog, unreadMark: own })
   return true
 }
 
