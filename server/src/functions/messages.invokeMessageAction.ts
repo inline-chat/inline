@@ -99,6 +99,9 @@ export const invokeMessageAction = async (input: Input, context: FunctionContext
   if (widgetCall) consumeWidgetCall(context.currentUserId, chat.id, messageId, actionId)
   const data = callback?.callback.data ?? new Uint8Array()
 
+  // A press goes to a bot that is in the chat. Zero is an interaction nobody will answer.
+  if (!(await AccessGuards.hasChatAccess(chat, sender.id))) return { interactionId: 0n }
+
   // The durable copy never holds secret values; only the live delivery does.
   const userUpdate = await UserBucketUpdates.enqueue({
     userId: sender.id,

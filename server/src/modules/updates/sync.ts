@@ -1597,6 +1597,9 @@ function replayChatAccessRef(update: Update): ReplayChatAccessRef | undefined {
       const added = update.update.participantGroupAdd
       return { chatId: added.chatId, groupId: added.groupParticipant?.groupId, valid: added.groupParticipant !== undefined }
     }
+    // A press belongs to a chat. Work bar controls (agentSessionControl) belong to the session.
+    case "messageActionInvoked":
+      return { chatId: update.update.messageActionInvoked.chatId, valid: true }
     default:
       return undefined
   }
