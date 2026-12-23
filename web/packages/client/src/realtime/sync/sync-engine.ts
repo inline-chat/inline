@@ -592,7 +592,10 @@ export class SyncEngine {
       const since = purgeRevision(this.db)
       let state = await this.storage.getBucketState(work.key)
       this.discardBufferedThrough(work, state.seq)
-      const contiguous = this.takeContiguousUpdates(work, state.seq)
+      // With the chat its cursor went too, so its first record would follow, also when it was on its way before the
+      // loss. The server says whether the account is in again.
+      const lost = state.seq === 0 && wasPurgedSince(this.db, syncBucketId(work.key), 0)
+      const contiguous = lost ? [] : this.takeContiguousUpdates(work, state.seq)
       if (contiguous.length > 0) {
         state = await this.commitBucketPage(
           work.key,

@@ -156,6 +156,45 @@ describe("access to a chat", () => {
     expect(await held()).toEqual(nothing)
   })
 
+  // The server pushes side by side, so the news of the removal can pass a message sent just before it.
+  it.each([
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ])("takes the first message of a new thread along, in whatever order the news comes (%i, %i, %i)", async (...order) => {
+    const model = await start()
+    const fresh = 12n
+    model.addChat({ id: fresh, participants: [2n], title: "Fresh" })
+    model.requireDialog(fresh).open = true
+    await harness.seedReplicaFromModel()
+    await harness.settle()
+    const late: ServerProtocolMessage[] = []
+    harness.intercept((frame) => {
+      if (frame.kind !== "push") return "deliver"
+      late.push(frame.message)
+      return "drop"
+    })
+    model.postMessage({ chatId: fresh, fromId: 2n, text: "first" })
+    model.removeSelf(fresh)
+    await harness.settle()
+    expect(late).toHaveLength(3)
+    for (const index of order) {
+      await harness.process.transport.deliver(late[index]!)
+      await harness.settle()
+    }
+    expect(await held(fresh)).toEqual(nothing)
+    // Added back, it is there again.
+    harness.intercept(() => "deliver")
+    model.addSelf(fresh)
+    await harness.settle()
+    model.postMessage({ chatId: fresh, fromId: 2n, text: "welcome back" })
+    await harness.settle()
+    expect(await held(fresh)).toEqual({ chat: true, dialog: true, texts: ["first", "welcome back"], outbox: 0 })
+  })
+
   it("a thread the server has yet to make is not taken for a lost one", async () => {
     const model = await start()
     await away()
