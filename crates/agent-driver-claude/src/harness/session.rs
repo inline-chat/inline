@@ -42,7 +42,7 @@ use crate::client::{
     CancelSignal, ClaudeClient, ClientConfig, ClientEvent, ConnectError, ControlError,
     ControlHandler, IncomingCall,
 };
-use crate::control::{InitializeRequest, InitializeResponse};
+use crate::control::{InitializeRequest, InitializeResponse, ModelInfo};
 use crate::input::{Priority, UserMessage};
 use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer};
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
@@ -552,30 +552,58 @@ impl HarnessDriver for ClaudeHarness {
                     .and_then(Weak::upgrade)
             }) && let Some(init) = session.initialize.clone()
             {
-                return Ok(self.with_saved_projects(catalog_from(&init, &self.permission_modes())));
+                return Ok(self.with_saved_projects(catalog_from(
+                    &init,
+                    &DefaultChoice::default(),
+                    &self.permission_modes(),
+                )));
             }
             if let Some(cached) = self.state().catalogs.get(&folder)
                 && cached.at.elapsed() < CATALOG_TTL
             {
                 return Ok(self.with_saved_projects(cached.catalog.clone()));
             }
-            self.validate(&folder)
+            let version = self
+                .validate(&folder)
                 .await
                 .map_err(|reason| DriverError::Unavailable(format!("{reason:?}")))?;
             // Checked first, so health and a Claude Code update still show. A
             // live session in this folder already answered initialize: its
             // listing is the folder's, and it reads the plan usage without a
             // new Claude Code process (hooks, MCP servers) starting for it.
+            // One opened before an update still lists the old version's models.
             let live = self
                 .state()
                 .sessions
                 .values()
                 .filter_map(Weak::upgrade)
-                .find(|session| session.cwd == folder && session.initialize.is_some());
+                .find(|session| {
+                    session.cwd == folder
+                        && session.version == version
+                        && session.initialize.is_some()
+                });
             if let Some(session) = live
                 && let Some(init) = session.initialize.as_ref()
             {
-                let mut catalog = catalog_from(init, &self.permission_modes());
+                let default = match session.client.get_settings(USAGE_TIMEOUT).await {
+                    Ok(settings) => DefaultChoice::configured(&settings, &self.config),
+                    Err(_) => DefaultChoice::default(),
+                };
+                let mut catalog = catalog_from(init, &default, &self.permission_modes());
+                // Claude Code's own effort for that model, and a model of the
+                // person's own, show only in a process without a choice, so
+                // the last listing's stand.
+                if let Some(model) = catalog.models.iter_mut().find(|model| model.is_default)
+                    && model.default_reasoning.is_none()
+                    && let Some(cached) = self.state().catalogs.get(&folder)
+                    && let Some(known) = cached
+                        .catalog
+                        .models
+                        .iter()
+                        .find(|known| known.is_default && known.value == model.value)
+                {
+                    *model = known.clone();
+                }
                 if let Ok(usage) = session.client.get_usage(USAGE_TIMEOUT).await {
                     catalog.usage = super::mapper::plan_usage(&usage);
                 }
@@ -592,12 +620,17 @@ impl HarnessDriver for ClaudeHarness {
             .map_err(|error| DriverError::Unavailable(error.to_string()))?;
             // Best effort: API-key accounts and older CLIs have no plan usage.
             let usage = client.get_usage(USAGE_TIMEOUT).await;
+            // Older CLIs don't answer.
+            let default = match client.get_settings(USAGE_TIMEOUT).await {
+                Ok(settings) => DefaultChoice::applied(&settings),
+                Err(_) => DefaultChoice::default(),
+            };
             // The listing doesn't wait for the process to exit (up to 17 s
             // with its grace periods).
             tokio::spawn(async move {
                 client.close().await;
             });
-            let mut catalog = catalog_from(&init, &self.permission_modes());
+            let mut catalog = catalog_from(&init, &default, &self.permission_modes());
             self.state().catalogs.insert(
                 folder,
                 CachedCatalog {
@@ -1053,7 +1086,11 @@ fn held_by(live: &LiveSession) -> HeldBy {
     }
 }
 
-fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catalog {
+fn catalog_from(
+    init: &InitializeResponse,
+    default: &DefaultChoice,
+    permission_modes: &[String],
+) -> Catalog {
     let option =
         |value: &str, label: Option<&str>, description: Option<&str>| DriverSettingOption {
             value: value.to_string(),
@@ -1062,26 +1099,7 @@ fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catal
             disabled: false,
         };
     Catalog {
-        models: init
-            .models
-            .iter()
-            .map(|model| DriverModelOption {
-                value: model.value.clone(),
-                label: model
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| model.value.clone()),
-                description: model.description.clone(),
-                reasoning: model
-                    .supported_effort_levels
-                    .iter()
-                    .flatten()
-                    .map(|level| option(level, None, None))
-                    .collect(),
-                default_reasoning: None,
-                is_default: model.value == "default",
-            })
-            .collect(),
+        models: models_from(&init.models, default),
         speeds: Vec::new(),
         permission_modes: permission_modes
             .iter()
@@ -1122,6 +1140,173 @@ fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catal
         // Saved project roots are added from Claude's global project metadata.
         folders: Vec::new(),
         usage: Vec::new(),
+    }
+}
+
+/// The model and effort a session without a choice of its own runs, as
+/// `get_settings` tells them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DefaultChoice {
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl DefaultChoice {
+    /// From a process opened without a choice: what it applied.
+    fn applied(settings: &Value) -> Self {
+        Self {
+            model: Self::text(settings, "/applied/model"),
+            effort: Self::text(settings, "/applied/effort"),
+        }
+    }
+
+    /// From a thread's session, which may run that thread's choice: what was
+    /// set for Claude Code, if anything. In the order Claude Code follows: how
+    /// it is launched, its settings' environment, the shell's, its settings.
+    fn configured(settings: &Value, config: &ClaudeHarnessConfig) -> Self {
+        let launched = config
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "ANTHROPIC_MODEL")
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os("ANTHROPIC_MODEL"))
+            .and_then(|value| value.into_string().ok())
+            .filter(|value| !value.is_empty());
+        Self {
+            model: config
+                .model
+                .clone()
+                .or_else(|| Self::text(settings, "/effective/env/ANTHROPIC_MODEL"))
+                .or(launched)
+                .or_else(|| Self::text(settings, "/effective/model")),
+            effort: config
+                .effort
+                .clone()
+                .or_else(|| Self::text(settings, "/effective/effortLevel")),
+        }
+    }
+
+    fn text(settings: &Value, pointer: &str) -> Option<String> {
+        settings
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    }
+}
+
+/// Claude Code lists its default as a `default` pseudo-model ("Default
+/// (recommended)") beside the model it resolves to. The catalog marks that
+/// model the default instead, so apps name it ("Opus 5.6"); the pseudo-model
+/// stays, under its real name, only when no listed model matches. The
+/// pseudo-model ignores a model the person set in Claude Code, so `default`
+/// decides when it has one.
+fn models_from(models: &[ModelInfo], default: &DefaultChoice) -> Vec<DriverModelOption> {
+    let listed = |id: &str| {
+        // A context-window suffix ("opus[1m]") is not a model of its own.
+        let id = id.split('[').next().unwrap_or(id);
+        let real = |model: &&ModelInfo| model.value != "default";
+        models
+            .iter()
+            .filter(real)
+            .find(|model| model.value == id)
+            .or_else(|| {
+                models
+                    .iter()
+                    .filter(real)
+                    .find(|model| model.resolved_model.as_deref() == Some(id))
+            })
+            .map(|model| model.value.as_str())
+    };
+    let recommended = models
+        .iter()
+        .find(|model| model.value == "default")
+        .and_then(|model| model.resolved_model.as_deref());
+    let set = default
+        .model
+        .as_deref()
+        .filter(|id| *id != "default" && Some(*id) != recommended);
+    let target = match set {
+        // Claude Code lists a model of the person's own, but not in a session
+        // that runs another.
+        Some(id) => Some(listed(id).unwrap_or(id)),
+        None => recommended.and_then(listed),
+    };
+    let unlisted = target
+        .filter(|id| !models.iter().any(|model| model.value == *id))
+        .map(|id| DriverModelOption {
+            value: id.to_owned(),
+            label: id.to_owned(),
+            description: None,
+            reasoning: Vec::new(),
+            default_reasoning: None,
+            is_default: true,
+        });
+    models
+        .iter()
+        .filter(|model| model.value != "default" || target.is_none())
+        .map(|model| {
+            let is_default = model.value == target.unwrap_or("default");
+            let reasoning: Vec<DriverSettingOption> = model
+                .supported_effort_levels
+                .iter()
+                .flatten()
+                .map(|level| DriverSettingOption {
+                    value: level.clone(),
+                    label: effort_label(level).to_string(),
+                    description: None,
+                    disabled: false,
+                })
+                .collect();
+            DriverModelOption {
+                value: model.value.clone(),
+                label: if model.value == "default" {
+                    default_model_label(model)
+                } else {
+                    model
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| model.value.clone())
+                },
+                description: model.description.clone(),
+                // Each model has its own; only the default's was read.
+                default_reasoning: default
+                    .effort
+                    .clone()
+                    .filter(|_| is_default)
+                    .filter(|effort| reasoning.iter().any(|option| &option.value == effort)),
+                reasoning,
+                is_default,
+            }
+        })
+        .chain(unlisted)
+        .collect()
+}
+
+/// The pseudo-model's real name: its description leads with it ("Opus 5.5 ·
+/// Best for everyday, complex tasks"), else the model it resolves to.
+fn default_model_label(model: &ModelInfo) -> String {
+    model
+        .description
+        .as_deref()
+        .and_then(|description| description.split(" · ").next())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or(model.resolved_model.as_deref())
+        .or(model.display_name.as_deref())
+        .unwrap_or(&model.value)
+        .to_string()
+}
+
+fn effort_label(level: &str) -> &str {
+    match level {
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra high",
+        "max" => "Max",
+        other => other,
     }
 }
 
@@ -2153,5 +2338,223 @@ mod takeover_tests {
             Err(TakeOverError::Failed(message)) if message.starts_with("couldn't see which Claude sessions are open")
         ));
         assert!(harness.state().taken_over.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    /// Claude Code 2.1.355's listing, trimmed.
+    fn listing() -> Vec<ModelInfo> {
+        models(json!([
+            {"value": "default", "resolvedModel": "claude-opus-5-6",
+             "displayName": "Default (recommended)",
+             "description": "Opus 5.6 · For complex work and everyday tasks",
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6",
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "claude-opus-5-5", "resolvedModel": "claude-opus-5-5",
+             "displayName": "Opus 5.5",
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6",
+             "supportedEffortLevels": ["low", "medium", "high"]}
+        ]))
+    }
+
+    fn models(value: Value) -> Vec<ModelInfo> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn choice(model: Option<&str>, effort: Option<&str>) -> DefaultChoice {
+        DefaultChoice {
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        }
+    }
+
+    /// The default's label and effort.
+    fn default_of(models: &[DriverModelOption]) -> (&str, Option<&str>) {
+        let defaults: Vec<&DriverModelOption> =
+            models.iter().filter(|model| model.is_default).collect();
+        assert_eq!(defaults.len(), 1, "{models:?}");
+        (
+            defaults[0].label.as_str(),
+            defaults[0].default_reasoning.as_deref(),
+        )
+    }
+
+    #[test]
+    fn the_default_is_the_model_it_runs_and_is_listed_once() {
+        let catalog = models_from(&listing(), &choice(Some("claude-opus-5-6"), Some("medium")));
+        assert_eq!(default_of(&catalog), ("Opus 5.6", Some("medium")));
+        let labels: Vec<&str> = catalog.iter().map(|model| model.label.as_str()).collect();
+        assert_eq!(labels, ["Opus 5.6", "Opus 5.5", "Sonnet 5.6"]);
+        // Other models have efforts of their own, which nobody read.
+        assert!(
+            catalog[1..]
+                .iter()
+                .all(|model| model.default_reasoning.is_none())
+        );
+        // A CLI that doesn't tell still says what its default resolves to.
+        let catalog = models_from(&listing(), &DefaultChoice::default());
+        assert_eq!(default_of(&catalog), ("Opus 5.6", None));
+    }
+
+    #[test]
+    fn a_model_the_person_set_in_claude_code_is_the_default() {
+        for (set, shown) in [
+            ("sonnet", "Sonnet 5.6"),
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-sonnet-5-6", "Sonnet 5.6"),
+            ("opus[1m]", "Opus 5.6"),
+            // Not listed, as in a thread that runs another model: still theirs.
+            ("something-else", "something-else"),
+            ("default", "Opus 5.6"),
+        ] {
+            let catalog = models_from(&listing(), &choice(Some(set), None));
+            assert_eq!(default_of(&catalog).0, shown, "{set}");
+        }
+    }
+
+    #[test]
+    fn an_unlisted_default_keeps_its_entry_under_its_real_name() {
+        let catalog = models_from(
+            &models(json!([
+                {"value": "default", "resolvedModel": "claude-next",
+                 "displayName": "Default (recommended)",
+                 "description": "Next 1 · Best for everything"},
+                {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6",
+                 "displayName": "Sonnet 5.6"}
+            ])),
+            &choice(Some("claude-next"), None),
+        );
+        assert_eq!(catalog[0].value, "default");
+        assert_eq!(default_of(&catalog).0, "Next 1");
+    }
+
+    #[test]
+    fn a_threads_own_choice_is_not_read_as_the_default() {
+        // A session pinned to Opus 5 at max, on a machine set to Sonnet.
+        let settings = json!({
+            "effective": {"model": "sonnet"},
+            "applied": {"model": "claude-opus-5", "effort": "max"},
+        });
+        assert_eq!(
+            DefaultChoice::configured(&settings, &shell("")),
+            choice(Some("sonnet"), None)
+        );
+        assert_eq!(
+            DefaultChoice::applied(&settings),
+            choice(Some("claude-opus-5"), Some("max"))
+        );
+        assert_eq!(
+            DefaultChoice::applied(&json!({"applied": {"effort": null}})),
+            DefaultChoice::default()
+        );
+    }
+
+    /// A harness whose shell sets `ANTHROPIC_MODEL`; empty is not set.
+    fn shell(model: &str) -> ClaudeHarnessConfig {
+        let mut config = ClaudeHarnessConfig::new("claude", "0");
+        config.env = vec![("ANTHROPIC_MODEL".into(), model.into())];
+        config
+    }
+
+    /// The order checked against Claude Code 2.1.355.
+    #[test]
+    fn a_model_set_in_several_places_follows_claude_codes_order() {
+        let model =
+            |settings: Value, config| DefaultChoice::configured(&settings, &config).model.unwrap();
+        let set = json!({"effective": {"model": "opus"}});
+        let both = json!({"effective": {
+            "model": "opus", "env": {"ANTHROPIC_MODEL": "haiku"}}});
+        assert_eq!(model(set.clone(), shell("")), "opus");
+        assert_eq!(model(set, shell("sonnet")), "sonnet");
+        assert_eq!(model(both.clone(), shell("sonnet")), "haiku");
+        let mut launched = shell("sonnet");
+        launched.model = Some("fable".to_owned());
+        assert_eq!(model(both, launched), "fable");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod catalog_update_tests {
+    use inline_agent_bridge::harness::SettingsChange;
+
+    use super::*;
+
+    /// A stand-in `claude` that reports the version in the file next to it and
+    /// lists that version's Opus.
+    const FAKE_CLAUDE: &str = r#"#!/bin/sh
+version=$(cat "$(dirname "$0")/version")
+case "$1" in
+  --version) echo "$version (Claude Code)"; exit 0 ;;
+  --help) exit 0 ;;
+esac
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      response="{\"models\":[{\"value\":\"opus\",\"displayName\":\"Opus $version\"}]}" ;;
+    *) response='{}' ;;
+  esac
+  [ -n "$id" ] && printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$response"
+done
+"#;
+
+    #[tokio::test]
+    async fn an_updated_claude_lists_its_own_models_while_an_older_session_is_open() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let install = |version: &str| std::fs::write(dir.path().join("version"), version).unwrap();
+        install("2.1.352");
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, FAKE_CLAUDE).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A parallel test's fork can briefly hold the script open for writing
+        // (Linux ETXTBSY). Once one exec succeeds no writer is left.
+        while let Err(error) = std::process::Command::new(&claude).arg("--help").status() {
+            assert_eq!(error.kind(), std::io::ErrorKind::ExecutableFileBusy);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let mut config = ClaudeHarnessConfig::new(&claude, "test");
+        config.env = vec![("CLAUDE_CONFIG_DIR".into(), dir.path().into())];
+        let harness = ClaudeHarness::new(config);
+        let models = async || {
+            let catalog = harness
+                .catalog(CatalogScope {
+                    folder: Some(folder.path().to_path_buf()),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            catalog
+                .models
+                .into_iter()
+                .map(|model| model.label)
+                .collect::<Vec<_>>()
+        };
+        let session = harness
+            .open(OpenSpec {
+                mode: OpenMode::Start,
+                folder: folder.path().to_path_buf(),
+                settings: SettingsChange::default(),
+                instructions: None,
+                title: None,
+                after: None,
+                output_mode: OutputMode::Detailed,
+            })
+            .await
+            .unwrap_or_else(|error| panic!("the session did not open: {error:?}"));
+        // The open session's listing, with no second process.
+        assert_eq!(models().await, ["Opus 2.1.352"]);
+
+        install("2.1.354");
+        assert_eq!(models().await, ["Opus 2.1.354"]);
+        session.release().await.expect("released");
     }
 }

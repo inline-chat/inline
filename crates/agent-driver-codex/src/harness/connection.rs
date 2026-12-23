@@ -584,6 +584,53 @@ fn permission_modes(
     modes
 }
 
+/// Codex lists the default it recommends. A thread without a choice runs the
+/// model and effort set in the person's Codex settings (`config`, the
+/// project's included), on any model; the recommendation counts only for what
+/// they left unset. Unread settings leave no default, rather than a wrong one.
+fn set_default(models: &mut Vec<DriverModelOption>, config: Option<&Value>) {
+    let Some(config) = config.and_then(|config| config.get("config")) else {
+        for model in models {
+            model.is_default = false;
+            model.default_reasoning = None;
+        }
+        return;
+    };
+    let set = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(id) = set("model") {
+        for model in models.iter_mut() {
+            model.is_default = model.value == id;
+        }
+        if !models.iter().any(|model| model.is_default) {
+            models.insert(
+                0,
+                DriverModelOption {
+                    value: id.to_owned(),
+                    label: id.to_owned(),
+                    description: None,
+                    reasoning: Vec::new(),
+                    default_reasoning: None,
+                    is_default: true,
+                },
+            );
+        }
+    }
+    if let Some(effort) = set("model_reasoning_effort") {
+        for model in models {
+            model.default_reasoning = model
+                .reasoning
+                .iter()
+                .any(|option| option.value == effort)
+                .then(|| effort.to_owned());
+        }
+    }
+}
+
 fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
     let mut seen = std::collections::HashSet::new();
     response
@@ -659,6 +706,14 @@ impl HarnessDriver for CodexHarness {
                         is_default: model.is_default,
                     })
                     .collect();
+                let config = connection
+                    .request(Request {
+                        method: "config/read",
+                        params: json!({"includeLayers": false, "cwd": scope.folder}),
+                    })
+                    .await
+                    .ok();
+                set_default(&mut catalog.models, config.as_ref());
             }
             if let Ok(profiles) = connection
                 .request(Request {
@@ -2404,6 +2459,66 @@ done
         }))
         .unwrap();
         assert_eq!(page.data[0].name, "Inline");
+    }
+
+    /// Codex 0.176 recommends one model at low; the person's settings win.
+    #[test]
+    fn the_default_is_what_the_person_set_in_codex() {
+        let set = |config: Option<Value>| {
+            let model = |value: &str, efforts: &[&str], is_default| DriverModelOption {
+                value: value.to_owned(),
+                label: value.to_uppercase(),
+                description: None,
+                reasoning: efforts
+                    .iter()
+                    .map(|effort| DriverSettingOption {
+                        value: (*effort).to_owned(),
+                        label: (*effort).to_owned(),
+                        description: None,
+                        disabled: false,
+                    })
+                    .collect(),
+                default_reasoning: Some("low".to_owned()),
+                is_default,
+            };
+            let mut models = vec![
+                model("astra", &["low", "ultra"], true),
+                model("sol", &["low", "ultra"], false),
+                model("luna", &["low"], false),
+            ];
+            set_default(&mut models, config.as_ref());
+            models
+                .into_iter()
+                .map(|model| {
+                    let effort = model.default_reasoning.unwrap_or_default();
+                    let mark = if model.is_default { "*" } else { "" };
+                    format!("{mark}{} {effort}", model.label)
+                })
+                .collect::<Vec<_>>()
+        };
+        let config = |model: Value, effort: Value| {
+            Some(json!({"config": {"model": model, "model_reasoning_effort": effort}}))
+        };
+        // Their effort holds for every model that has it.
+        assert_eq!(
+            set(config(json!("sol"), json!("ultra"))),
+            ["ASTRA ultra", "*SOL ultra", "LUNA "]
+        );
+        // What they left unset is Codex's to choose.
+        assert_eq!(
+            set(config(json!("sol"), Value::Null)),
+            ["ASTRA low", "*SOL low", "LUNA low"]
+        );
+        assert_eq!(
+            set(config(Value::Null, Value::Null)),
+            ["*ASTRA low", "SOL low", "LUNA low"]
+        );
+        // A model Codex doesn't list, as another provider's.
+        assert_eq!(
+            set(config(json!("my-model"), Value::Null)),
+            ["*my-model ", "ASTRA low", "SOL low", "LUNA low"]
+        );
+        assert_eq!(set(None), ["ASTRA ", "SOL ", "LUNA "]);
     }
 
     /// A scripted stand-in for `codex app-server`: answers `initialize`,

@@ -6,7 +6,7 @@
 //! (`ComposeAgentSettingsItem`).
 
 use inline_agent_bridge::harness::{Catalog, EffectiveSettings, SettingsChange};
-use inline_agent_bridge::{DriverSettingOption, DriverUsageWindow};
+use inline_agent_bridge::{DriverModelOption, DriverSettingOption, DriverUsageWindow};
 use inline_client::{
     AgentConfigurationCatalog, AgentModelCatalog, AgentModelOption, AgentProjectCatalog,
     AgentReasoningCatalog, AgentReasoningEffortOption, BotCapability, BotCapabilityKind,
@@ -130,6 +130,8 @@ pub(crate) struct DocumentFacts<'a> {
     pub catalog: &'a Catalog,
     /// This thread's choices; `None` fields are the harness's defaults.
     pub settings: &'a SettingsChange,
+    /// The listing's default is what a session runs, a choice included.
+    pub lists_running: bool,
     pub folder_label: &'a str,
     pub machine_label: &'a str,
     /// The folders this thread can pick here; empty shows its folder only.
@@ -152,6 +154,21 @@ pub(crate) struct DocumentFacts<'a> {
     pub permission_default: Option<&'a str>,
 }
 
+impl DocumentFacts<'_> {
+    /// The model named as the default, when the listing tells it.
+    fn default_model(&self) -> Option<&DriverModelOption> {
+        let told = !self.lists_running || self.settings.model.is_none();
+        default_model(self.catalog).filter(|_| told)
+    }
+
+    /// The same for `model`'s reasoning.
+    fn default_reasoning<'m>(&self, model: &'m DriverModelOption) -> Option<&'m str> {
+        let told = !self.lists_running
+            || (self.settings.model.is_none() && self.settings.effort.is_none());
+        model.default_reasoning.as_deref().filter(|_| told)
+    }
+}
+
 /// How full a thread's context window is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ContextUsage {
@@ -164,17 +181,29 @@ pub(crate) fn document(facts: &DocumentFacts<'_>) -> BotChatSettingsDocument {
     let settings = facts.settings;
     let mut agent = Vec::new();
     if !catalog.models.is_empty() {
+        let default_model = facts.default_model();
         agent.push(select(
             ITEM_MODEL,
             "Model",
             settings.model.as_deref(),
-            catalog.models.iter().map(|model| {
-                (
-                    model.value.clone(),
-                    model.label.clone(),
-                    model.description.clone(),
-                )
-            }),
+            default_model.map(|model| model.label.as_str()),
+            // The default's row names its model, so that model isn't listed
+            // again unless the thread pinned it.
+            catalog
+                .models
+                .iter()
+                .filter(|model| {
+                    let id = Some(model.value.as_str());
+                    default_model.map(|default| default.value.as_str()) != id
+                        || settings.model.as_deref() == id
+                })
+                .map(|model| {
+                    (
+                        model.value.clone(),
+                        model.label.clone(),
+                        model.description.clone(),
+                    )
+                }),
         ));
     }
     let model = settings
@@ -183,10 +212,18 @@ pub(crate) fn document(facts: &DocumentFacts<'_>) -> BotChatSettingsDocument {
         .and_then(|id| catalog.models.iter().find(|model| model.value == id))
         .or_else(|| catalog.models.iter().find(|model| model.is_default));
     if let Some(model) = model.filter(|model| !model.reasoning.is_empty()) {
+        let default_effort = facts.default_reasoning(model).and_then(|id| {
+            model
+                .reasoning
+                .iter()
+                .find(|effort| effort.value == id)
+                .map(|effort| effort.label.as_str())
+        });
         agent.push(select(
             ITEM_REASONING,
             "Reasoning",
             settings.effort.as_deref(),
+            default_effort,
             model.reasoning.iter().map(|effort| {
                 (
                     effort.value.clone(),
@@ -323,6 +360,7 @@ fn permissions_item(catalog: &Catalog, shown: Option<&str>) -> BotChatSettingsIt
         ITEM_PERMISSIONS,
         "Permissions",
         shown,
+        None,
         chain_permission_modes(catalog).into_iter().map(|mode| {
             (
                 mode.value.clone(),
@@ -524,12 +562,18 @@ fn revision(facts: &DocumentFacts<'_>) -> String {
         .iter()
         .map(|model| model.value.as_str())
         .collect();
+    // The default is shown by name, so another default is another document.
+    let default = facts.default_model();
     let key = format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         settings.model.as_deref().unwrap_or(""),
         settings.effort.as_deref().unwrap_or(""),
         permission_shown(settings, facts.permission_default).unwrap_or(""),
         models.join(","),
+        default.map_or("", |model| model.value.as_str()),
+        default
+            .and_then(|model| facts.default_reasoning(model))
+            .unwrap_or(""),
         facts.can_compact,
         facts.compact_supported,
         facts.folder_label,
@@ -543,16 +587,27 @@ fn revision(facts: &DocumentFacts<'_>) -> String {
         .collect()
 }
 
+/// The first choice is the harness's default: named for what it runs when
+/// the harness says ("Opus 5.5", described "Default"), else "Default".
 fn select(
     id: &str,
     label: &str,
     current: Option<&str>,
+    default: Option<&str>,
     options: impl Iterator<Item = (String, String, Option<String>)>,
 ) -> BotChatSettingsItem {
+    let default = default.map(str::trim).filter(|name| !name.is_empty());
     let mut choices = vec![BotChatSettingsSelectOption {
         value: DEFAULT_VALUE.to_owned(),
-        label: "Default".to_owned(),
-        description: Some("What the harness uses on its own.".to_owned()),
+        label: default.unwrap_or("Default").to_owned(),
+        description: Some(
+            if default.is_some() {
+                "Default"
+            } else {
+                "What the harness uses on its own."
+            }
+            .to_owned(),
+        ),
         disabled: false,
     }];
     // Inline refuses a select with a blank label or value, a repeated value
@@ -764,9 +819,48 @@ pub(crate) fn model_in_use(settings: &EffectiveSettings) -> Option<&str> {
     settings.model.as_ref().map(|model| model.value.as_str())
 }
 
+/// The model a thread without a choice runs.
+fn default_model(catalog: &Catalog) -> Option<&DriverModelOption> {
+    catalog.models.iter().find(|model| model.is_default)
+}
+
+/// What an open session needs besides [`effective`] when a thread's choice
+/// goes from `before` to `after`: a harness has no "back to default" while a
+/// session runs, so a model or reasoning that went back to it is sent as the
+/// default's own. A default the catalog does not name waits for the next
+/// session.
+pub(crate) fn reset(
+    before: &SettingsChange,
+    after: &SettingsChange,
+    catalog: &Catalog,
+) -> SettingsChange {
+    let default = default_model(catalog);
+    let model = match after.model.as_deref() {
+        Some(id) => catalog.models.iter().find(|model| model.value == id),
+        None => default,
+    };
+    SettingsChange {
+        model: default
+            .filter(|_| before.model.is_some() && after.model.is_none())
+            .map(|model| model.value.clone()),
+        effort: model
+            .filter(|_| before.effort.is_some() && after.effort.is_none())
+            .and_then(|model| model.default_reasoning.clone()),
+        ..SettingsChange::default()
+    }
+}
+
+/// A thread's saved settings as they read today. Claude used to list its
+/// default as a model called "default"; picking that was no choice of a model.
+pub(crate) fn saved(mut settings: SettingsChange) -> SettingsChange {
+    settings.model = settings.model.filter(|model| model != "default");
+    settings
+}
+
 /// The change as the harness takes it: cleared fields are left out, since
-/// the harness has no "back to default" for a running session. The folder is
-/// where a session opens, never a change to one that is open.
+/// the harness has no "back to default" for a running session ([`reset`]
+/// names the default instead). The folder is where a session opens, never a
+/// change to one that is open.
 pub(crate) fn effective(change: &SettingsChange) -> SettingsChange {
     let keep = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
     SettingsChange {
@@ -855,8 +949,6 @@ pub(crate) fn problem(
 mod tests {
     use std::path::Path;
 
-    use inline_agent_bridge::DriverModelOption;
-
     use super::*;
 
     fn option(value: &str) -> DriverSettingOption {
@@ -913,6 +1005,7 @@ mod tests {
         DocumentFacts {
             catalog,
             settings,
+            lists_running: false,
             folder_label: "project",
             machine_label: "MacBook",
             folders: &[],
@@ -1082,19 +1175,174 @@ mod tests {
             panic!("model select");
         };
         assert_eq!(value, DEFAULT_VALUE);
-        let values: Vec<&str> = options.iter().map(|option| option.value.as_str()).collect();
-        assert_eq!(values, [DEFAULT_VALUE, "sol", "luna"]);
-        // Reasoning follows the default model's efforts.
+        // The default's row names its model, which isn't listed again.
+        let shown: Vec<(&str, &str, Option<&str>)> = options
+            .iter()
+            .map(|option| {
+                (
+                    option.value.as_str(),
+                    option.label.as_str(),
+                    option.description.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (DEFAULT_VALUE, "Sol", Some("Default")),
+                ("luna", "Luna", None)
+            ]
+        );
+        // Reasoning follows the default model's efforts, its default named.
         let BotChatSettingsControl::Select { options, .. } =
             &item(&document, ITEM_REASONING).control
         else {
             panic!("reasoning select");
         };
         assert_eq!(options.len(), 3);
+        assert_eq!(options[0].label, "LOW");
+        assert_eq!(options[0].description.as_deref(), Some("Default"));
         assert!(matches!(
             item(&document, ITEM_FOLDER).control,
             BotChatSettingsControl::Info { .. }
         ));
+    }
+
+    #[test]
+    fn a_pinned_default_model_keeps_its_own_row() {
+        let catalog = catalog();
+        let settings = SettingsChange {
+            model: Some("sol".to_owned()),
+            ..SettingsChange::default()
+        };
+        let document = document(&facts(&catalog, &settings));
+        let BotChatSettingsControl::Select { value, options } =
+            &item(&document, ITEM_MODEL).control
+        else {
+            panic!("model select");
+        };
+        assert_eq!(value, "sol");
+        let values: Vec<&str> = options.iter().map(|option| option.value.as_str()).collect();
+        assert_eq!(values, [DEFAULT_VALUE, "sol", "luna"]);
+    }
+
+    /// Pi and ACP agents list what a session runs as their default.
+    #[test]
+    fn a_threads_own_pick_is_not_named_the_default() {
+        let shown = |picked: SettingsChange, running: &str| {
+            let mut catalog = catalog();
+            for model in &mut catalog.models {
+                model.is_default = model.value == running;
+            }
+            let document = document(&DocumentFacts {
+                lists_running: true,
+                ..facts(&catalog, &picked)
+            });
+            let labels = |id| match &item(&document, id).control {
+                BotChatSettingsControl::Select { options, .. } => options
+                    .iter()
+                    .map(|option| option.label.clone())
+                    .collect::<Vec<_>>(),
+                _ => panic!("{id} select"),
+            };
+            (labels(ITEM_MODEL), labels(ITEM_REASONING)[0].clone())
+        };
+        let picked = |model: Option<&str>, effort: Option<&str>| SettingsChange {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            ..SettingsChange::default()
+        };
+        let list = |labels: &[&str]| labels.iter().map(|label| (*label).to_owned()).collect();
+        // Without a pick, the session runs the default.
+        assert_eq!(
+            shown(picked(None, None), "sol"),
+            (list(&["Sol", "Luna"]), "LOW".to_owned())
+        );
+        assert_eq!(
+            shown(picked(Some("sol"), None), "sol"),
+            (list(&["Default", "Sol", "Luna"]), "Default".to_owned())
+        );
+        // A listing from before the pick loses no model.
+        assert_eq!(shown(picked(Some("sol"), None), "luna").0.len(), 3);
+        assert_eq!(
+            shown(picked(None, Some("high")), "sol"),
+            (list(&["Sol", "Luna"]), "Default".to_owned())
+        );
+    }
+
+    #[test]
+    fn another_default_is_another_document() {
+        let settings = SettingsChange::default();
+        let before = catalog();
+        let mut after = catalog();
+        after.models[0].is_default = false;
+        after.models[1].is_default = true;
+        assert_ne!(
+            document(&facts(&before, &settings)).revision,
+            document(&facts(&after, &settings)).revision
+        );
+        let mut effort = catalog();
+        effort.models[0].default_reasoning = Some("high".to_owned());
+        assert_ne!(
+            document(&facts(&before, &settings)).revision,
+            document(&facts(&effort, &settings)).revision
+        );
+    }
+
+    #[test]
+    fn going_back_to_the_default_names_it_for_an_open_session() {
+        let choice = |model: Option<&str>, effort: Option<&str>| SettingsChange {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            ..SettingsChange::default()
+        };
+        let catalog = catalog();
+        let reset = |before, after| {
+            let reset = reset(&before, &after, &catalog);
+            (reset.model, reset.effort)
+        };
+        let some = |value: &str| Some(value.to_owned());
+        // Sol is the default, at low.
+        assert_eq!(
+            reset(choice(Some("luna"), None), choice(None, None)),
+            (some("sol"), None)
+        );
+        assert_eq!(
+            reset(choice(None, Some("high")), choice(None, None)),
+            (None, some("low"))
+        );
+        assert_eq!(
+            reset(choice(Some("luna"), Some("high")), choice(None, None)),
+            (some("sol"), some("low"))
+        );
+        // Nothing went back to the default.
+        assert_eq!(
+            reset(choice(None, None), choice(Some("luna"), None)),
+            (None, None)
+        );
+        assert_eq!(reset(choice(None, None), choice(None, None)), (None, None));
+        // Luna's own effort is not known, so its session keeps the old one.
+        assert_eq!(
+            reset(
+                choice(Some("luna"), Some("high")),
+                choice(Some("luna"), None)
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_saved_pick_of_claudes_old_default_entry_is_no_choice() {
+        let picked = SettingsChange {
+            model: Some("default".to_owned()),
+            effort: Some("high".to_owned()),
+            permission_mode: Some("default".to_owned()),
+            ..SettingsChange::default()
+        };
+        let read = saved(picked);
+        assert_eq!(read.model, None);
+        assert_eq!(read.effort.as_deref(), Some("high"));
+        assert_eq!(read.permission_mode.as_deref(), Some("default"));
     }
 
     /// Inline refuses the whole document when a select's value is not among
@@ -1191,6 +1439,7 @@ mod tests {
         let item = select(
             "x",
             "X",
+            None,
             None,
             [
                 ("a".to_owned(), "A".to_owned(), None),

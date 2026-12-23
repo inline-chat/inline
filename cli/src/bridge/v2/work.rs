@@ -385,8 +385,12 @@ pub(crate) enum Command {
 #[derive(Clone, Debug)]
 pub(crate) enum SessionOp {
     /// Model, reasoning or permissions for this thread from the next message
-    /// on (Oct 26). An empty string clears a field back to the default.
-    Settings(SettingsChange),
+    /// on (Oct 26). In `change` an empty string clears a field back to the
+    /// default; `reset` names that default for the open session.
+    Settings {
+        change: SettingsChange,
+        reset: Box<SettingsChange>,
+    },
     Compact,
     Clear,
     /// The harness's own mode: Codex collaboration mode, Claude permission
@@ -2320,7 +2324,7 @@ impl Actor {
             self.rename_pending = self.title.is_some();
         }
         self.sync_title().await;
-        self.sync_settings().await;
+        self.sync_settings(SettingsChange::default()).await;
         Ok(())
     }
 
@@ -3185,13 +3189,13 @@ impl Actor {
 
     async fn session_op(&mut self, op: SessionOp) -> Option<String> {
         match op {
-            SessionOp::Settings(change) => {
+            SessionOp::Settings { change, reset } => {
                 settings::merge(&mut self.settings, &change);
                 self.settings_pending = true;
                 if self.held_session().is_none() {
                     return Some("Applies to this thread from the next message.".to_owned());
                 }
-                self.sync_settings().await
+                self.sync_settings(*reset).await
             }
             SessionOp::Compact => self.native_op(Op::Compact, "Compacting the context.").await,
             // Claude Code goes on under a new session id after /clear, which
@@ -3274,13 +3278,16 @@ impl Actor {
         }
     }
 
-    /// Hands this thread's settings to the held session. A harness that
-    /// cannot change a running session takes them at its next open.
-    async fn sync_settings(&mut self) -> Option<String> {
+    /// Hands this thread's settings to the held session, with `reset` for
+    /// what went back to the default. A harness that cannot change a running
+    /// session takes them at its next open.
+    async fn sync_settings(&mut self, reset: SettingsChange) -> Option<String> {
         if !self.settings_pending {
             return None;
         }
-        let change = settings::effective(&self.settings);
+        let mut change = settings::effective(&self.settings);
+        change.model = change.model.or(reset.model);
+        change.effort = change.effort.or(reset.effort);
         let session = self.held_session()?;
         if change.is_empty() {
             self.settings_pending = false;

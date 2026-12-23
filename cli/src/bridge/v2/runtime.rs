@@ -147,7 +147,8 @@ const MCP_SERVERS_TIMEOUT: Duration = Duration::from_secs(1);
 const SLOW_STEP: Duration = Duration::from_secs(2);
 
 /// Whose listing a catalog is: the installation's, or a thread's folder and
-/// session for harnesses whose commands depend on them (ACP, OpenCode).
+/// session for harnesses whose commands depend on them (ACP, OpenCode), or a
+/// folder that names its own default.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum CatalogKey {
     Installation,
@@ -613,7 +614,7 @@ impl Runtime {
         let moved = ledger.moves()?.into_iter().collect();
         for (chat_id, saved, bound) in ledger.threads()? {
             if let Ok(saved) = serde_json::from_str::<SettingsChange>(&saved) {
-                thread_settings.insert(chat_id, saved);
+                thread_settings.insert(chat_id, settings::saved(saved));
             }
             if let Some(Ok(bound)) = bound.map(|bound| serde_json::from_str(&bound)) {
                 bound_configs.insert(chat_id, bound);
@@ -2085,16 +2086,66 @@ impl Runtime {
             self.save_thread(chat_id);
             return;
         }
+        let reset = self.reset(chat_id, &current, &next, &catalog).await;
         self.thread_settings.insert(chat_id, next);
         self.save_thread(chat_id);
         if self.works.contains_key(&chat_id) {
             let _ = self
                 .ask(chat_id, |reply| Command::Session {
-                    op: SessionOp::Settings(change),
+                    op: SessionOp::Settings { change, reset },
                     reply,
                 })
                 .await;
         }
+    }
+
+    /// Folds `change` into a thread's settings and saves them. Answers with
+    /// what its open session needs to follow.
+    async fn change_settings(
+        &mut self,
+        chat_id: i64,
+        change: SettingsChange,
+        catalog: &Catalog,
+    ) -> SessionOp {
+        let settings = self.thread_settings.entry(chat_id).or_default();
+        let before = settings.clone();
+        settings::merge(settings, &change);
+        let after = settings.clone();
+        self.save_thread(chat_id);
+        self.remember_permission(&change);
+        let reset = self.reset(chat_id, &before, &after, catalog).await;
+        SessionOp::Settings { change, reset }
+    }
+
+    /// [`settings::reset`], with the default of the thread's own folder: a
+    /// project can set its model. `catalog` is the thread's listing.
+    async fn reset(
+        &mut self,
+        chat_id: i64,
+        before: &SettingsChange,
+        after: &SettingsChange,
+        catalog: &Catalog,
+    ) -> Box<SettingsChange> {
+        let cleared = (before.model.is_some() && after.model.is_none())
+            || (before.effort.is_some() && after.effort.is_none());
+        let folder = self.thread_folder(chat_id);
+        if !cleared
+            || !self.works.contains_key(&chat_id)
+            || lists_the_running_model(self.config.vocabulary)
+        {
+            return Box::default();
+        }
+        if folder == self.config.folder {
+            return Box::new(settings::reset(before, after, catalog));
+        }
+        let listed = self
+            .chat_catalog(CatalogScope {
+                folder: Some(folder),
+                session: None,
+            })
+            .await
+            .unwrap_or_default();
+        Box::new(settings::reset(before, after, &listed))
     }
 
     /// The harness's pickers, kept for a minute. Listing can start a harness
@@ -2156,31 +2207,42 @@ impl Runtime {
             .works
             .get(&chat_id)
             .and_then(WorkHandle::catalog_session);
-        let key = CatalogKey::Chat {
-            folder: folder.clone(),
-            session: session.as_ref().map(|session| session.as_str().to_owned()),
-        };
         let scope = CatalogScope {
             folder: Some(folder),
             session,
         };
-        if let Some((at, catalog)) = self.chat_catalogs.get(&key) {
-            let catalog = catalog.clone();
-            if at.elapsed() >= CATALOG_TTL {
-                self.request_catalog(key, scope);
-            }
+        if let Some(catalog) = self.chat_catalog(scope).await {
             return catalog;
-        }
-        let listing = self.request_catalog(key.clone(), scope);
-        self.wait_for_catalog(listing, CATALOG_WAIT).await;
-        if let Some((_, catalog)) = self.chat_catalogs.get(&key) {
-            return catalog.clone();
         }
         let mut catalog = self.catalog().await;
         catalog.commands.clear();
         catalog.agents.clear();
         catalog.skills.clear();
         catalog
+    }
+
+    /// The listing of one folder or session, kept and waited for like the
+    /// installation's.
+    async fn chat_catalog(&mut self, scope: CatalogScope) -> Option<Catalog> {
+        let key = CatalogKey::Chat {
+            folder: scope.folder.clone().unwrap_or_default(),
+            session: scope
+                .session
+                .as_ref()
+                .map(|session| session.as_str().to_owned()),
+        };
+        if let Some((at, catalog)) = self.chat_catalogs.get(&key) {
+            let catalog = catalog.clone();
+            if at.elapsed() >= CATALOG_TTL {
+                self.request_catalog(key, scope);
+            }
+            return Some(catalog);
+        }
+        let listing = self.request_catalog(key.clone(), scope);
+        self.wait_for_catalog(listing, CATALOG_WAIT).await;
+        self.chat_catalogs
+            .get(&key)
+            .map(|(_, catalog)| catalog.clone())
     }
 
     /// Lists in the background, once per key at a time, and not again
@@ -2619,6 +2681,7 @@ impl Runtime {
         settings::document(&settings::DocumentFacts {
             catalog,
             settings: self.thread_settings.get(&chat_id).unwrap_or(&default),
+            lists_running: lists_the_running_model(self.config.vocabulary),
             folder_label: &label,
             machine_label: &self.config.machine_label,
             folders: &options,
@@ -2679,10 +2742,7 @@ impl Runtime {
         }
         let op = match settings::invocation(item_id, value, &catalog) {
             Ok(settings::Invocation::Change(change)) => {
-                settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
-                self.save_thread(chat_id);
-                self.remember_permission(&change);
-                SessionOp::Settings(change)
+                self.change_settings(chat_id, change, &catalog).await
             }
             Ok(settings::Invocation::Folder(id)) => {
                 let folders = self.folders(&catalog);
@@ -2779,16 +2839,11 @@ impl Runtime {
             let value = BotSettingsValue::String(settings::command_value(argument).to_owned());
             return match settings::invocation(item, Some(&value), &catalog) {
                 Ok(settings::Invocation::Change(change)) => {
-                    settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
-                    self.save_thread(chat_id);
-                    self.remember_permission(&change);
+                    let op = self.change_settings(chat_id, change, &catalog).await;
                     if self.works.contains_key(&chat_id) {
-                        self.ask(chat_id, |reply| Command::Session {
-                            op: SessionOp::Settings(change),
-                            reply,
-                        })
-                        .await
-                        .unwrap_or_else(|| "Set for this thread.".to_owned())
+                        self.ask(chat_id, |reply| Command::Session { op, reply })
+                            .await
+                            .unwrap_or_else(|| "Set for this thread.".to_owned())
                     } else {
                         "Set for this thread, from the next message.".to_owned()
                     }
@@ -6407,6 +6462,15 @@ pub(super) const INLINE_COMMANDS: &[&str] = &[
     "review",
     "undo",
 ];
+
+/// Pi and ACP agents tell which model a session runs, not which one a thread
+/// without a choice would: the current model may be a thread's own choice.
+fn lists_the_running_model(vocabulary: Vocabulary) -> bool {
+    matches!(
+        vocabulary,
+        Vocabulary::Pi | Vocabulary::Amp | Vocabulary::Antigravity | Vocabulary::Grok
+    )
+}
 
 fn native_operation_supported(
     vocabulary: Vocabulary,

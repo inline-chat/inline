@@ -1026,9 +1026,14 @@ async fn record(
             catalog.map_or_else(
                 |error| format!("failed: {error}"),
                 |catalog| format!(
-                    "{} commands, {} usage windows, models {:?}, permission modes {:?}, modes {:?}",
+                    "{} commands, {} usage windows, default {:?}, models {:?}, permission modes {:?}, modes {:?}",
                     catalog.commands.len(),
                     catalog.usage.len(),
+                    catalog
+                        .models
+                        .iter()
+                        .find(|model| model.is_default)
+                        .map(|model| (&model.label, &model.default_reasoning)),
                     catalog
                         .models
                         .iter()

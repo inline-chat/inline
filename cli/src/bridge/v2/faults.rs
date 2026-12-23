@@ -98,6 +98,8 @@ struct FakeSession {
     children_hang: std::sync::atomic::AtomicBool,
     /// Lets the session go when asked, after writing this.
     last_words: Mutex<Option<String>>,
+    /// Settings the work handed the open session, in order.
+    settings: Mutex<Vec<SettingsChange>>,
 }
 
 impl FakeSession {
@@ -192,6 +194,9 @@ impl Session for FakeSession {
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
         if let Op::Mode { mode } = &op {
             self.modes.lock().unwrap().push(mode.as_str().to_owned());
+        }
+        if let Op::Settings { change, .. } = &op {
+            self.settings.lock().unwrap().push(change.clone());
         }
         match &op {
             Op::Interrupt { .. } => {
@@ -397,6 +402,7 @@ struct FakeHarness {
     missing: Mutex<Vec<String>>,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
     commands: Mutex<HashMap<PathBuf, Vec<inline_agent_bridge::DriverCommand>>>,
+    models: Mutex<Vec<inline_agent_bridge::DriverModelOption>>,
     /// When set, each listing waits for a permit: a slow harness.
     catalog_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Listings fail while set.
@@ -440,6 +446,7 @@ impl HarnessDriver for FakeHarness {
             self.catalog_scopes.lock().unwrap().push(scope);
             Ok(Catalog {
                 commands,
+                models: self.models.lock().unwrap().clone(),
                 permission_modes: vec![DriverSettingOption {
                     value: "plan".into(),
                     label: "Plan".into(),
@@ -553,6 +560,7 @@ fn session_fixture_on(
         closes_on_stop: Default::default(),
         children_hang: Default::default(),
         last_words: Mutex::new(None),
+        settings: Mutex::new(Vec::new()),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -561,6 +569,7 @@ fn session_fixture_on(
         missing: Mutex::new(vec![]),
         catalog_scopes: Mutex::new(vec![]),
         commands: Mutex::new(HashMap::new()),
+        models: Mutex::new(vec![]),
         catalog_gate: Mutex::new(None),
         catalog_fails: std::sync::atomic::AtomicBool::new(false),
     });
@@ -2960,6 +2969,130 @@ async fn a_bound_thread_runs_in_its_project_and_a_restart_keeps_it() {
     until(|| state(&restarted, &id) == Some(InputState::Accepted)).await;
     assert_eq!(harness.opened.lock().unwrap().last().unwrap().folder, other);
     cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
+}
+
+/// PR 307's review: with another model picked, going back to the default
+/// changed nothing until the session was let go.
+#[tokio::test]
+async fn going_back_to_the_default_model_reaches_the_running_session() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let effort = |value: &str| DriverSettingOption {
+        value: value.into(),
+        label: value.into(),
+        description: None,
+        disabled: false,
+    };
+    let model =
+        |value: &str, label: &str, is_default: bool| inline_agent_bridge::DriverModelOption {
+            value: value.into(),
+            label: label.into(),
+            description: None,
+            reasoning: vec![effort("medium"), effort("high")],
+            default_reasoning: is_default.then(|| "medium".into()),
+            is_default,
+        };
+    *harness.models.lock().unwrap() = vec![
+        model("opus", "Opus 5.6", true),
+        model("sonnet", "Sonnet 5.6", false),
+    ];
+    runtime.ensure_work(9, None).await.unwrap();
+    let (id, command) = input(&runtime, 95);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| state(&runtime, &id) == Some(InputState::Accepted)).await;
+
+    let mut shown = runtime.chat_settings(9, 1, 1, None).await;
+    for (item, value) in [
+        (settings::ITEM_MODEL, "sonnet"),
+        (settings::ITEM_REASONING, "high"),
+        (settings::ITEM_MODEL, "__inline_provider_default__"),
+        (settings::ITEM_REASONING, "__inline_provider_default__"),
+    ] {
+        let value = BotSettingsValue::String(value.to_owned());
+        shown = runtime
+            .chat_settings(9, 1, 1, Some((item, Some(&value), &revision(&shown))))
+            .await;
+    }
+    let taken: Vec<(Option<String>, Option<String>)> = harness
+        .session
+        .settings
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|change| (change.model.clone(), change.effort.clone()))
+        .collect();
+    let some = |value: &str| Some(value.to_owned());
+    assert_eq!(
+        taken,
+        [
+            (some("sonnet"), None),
+            (some("sonnet"), some("high")),
+            (some("opus"), some("high")),
+            (None, some("medium")),
+        ]
+    );
+    // The thread keeps no pick of its own, so a later default reaches it.
+    let kept = runtime.thread_settings.get(&9).cloned().unwrap_or_default();
+    assert_eq!((kept.model, kept.effort), (None, None));
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// A project can set its own model, and Pi and ACP agents don't tell theirs:
+/// no session is sent another folder's default, or a guess.
+#[tokio::test]
+async fn going_back_to_the_default_uses_the_one_of_the_threads_folder() {
+    for (vocabulary, sent) in [
+        (Vocabulary::Codex, vec!["sonnet", "haiku"]),
+        (Vocabulary::Pi, vec!["sonnet"]),
+        (Vocabulary::Grok, vec!["sonnet"]),
+    ] {
+        let (mut runtime, harness, mut cleanup, _own, other) =
+            folder_fixture(Arc::new(NoSessionYet));
+        runtime.config.vocabulary = vocabulary;
+        let models = |default: &str| {
+            ["opus", "sonnet", "haiku"]
+                .map(|value| inline_agent_bridge::DriverModelOption {
+                    value: value.into(),
+                    label: value.into(),
+                    description: None,
+                    reasoning: vec![],
+                    default_reasoning: None,
+                    is_default: value == default,
+                })
+                .to_vec()
+        };
+        *harness.models.lock().unwrap() = models("opus");
+        runtime.catalog().await;
+        runtime.thread_settings.entry(9).or_default().folder = Some(other.clone());
+        runtime.ensure_work(9, None).await.unwrap();
+        let (id, command) = input(&runtime, 97);
+        runtime.works[&9].tx.send(command).await.unwrap();
+        until(|| state(&runtime, &id) == Some(InputState::Accepted)).await;
+
+        // What the harness lists for the thread's folder from here on.
+        *harness.models.lock().unwrap() = models("haiku");
+        let mut shown = runtime.chat_settings(9, 1, 1, None).await;
+        for value in ["sonnet", "__inline_provider_default__"] {
+            let value = BotSettingsValue::String(value.to_owned());
+            shown = runtime
+                .chat_settings(
+                    9,
+                    1,
+                    1,
+                    Some((settings::ITEM_MODEL, Some(&value), &revision(&shown))),
+                )
+                .await;
+        }
+        let taken: Vec<String> = harness
+            .session
+            .settings
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|change| change.model.clone())
+            .collect();
+        assert_eq!(taken, sent, "{vocabulary:?}");
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
 }
 
 #[tokio::test]
