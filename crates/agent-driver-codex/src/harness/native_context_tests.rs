@@ -142,7 +142,7 @@ fn model_texts(request: &Value) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn has_untrusted_conversation(request: &Value) -> bool {
+fn has_untrusted_conversation(request: &Value, quoted: &str) -> bool {
     // Codex's legacy native context uses an external user fragment. Newer
     // runtimes use a named agent tool output, with no model-issued call ID, and
     // drop the dot from the name.
@@ -151,7 +151,7 @@ fn has_untrusted_conversation(request: &Value) -> bool {
         role == "user"
             && text.starts_with("<external_inline.conversation>")
             && text.ends_with("</external_inline.conversation>")
-            && text.contains(QUOTED_MARKER)
+            && text.contains(quoted)
     }) || request["input"].as_array().unwrap().iter().any(|item| {
         item["type"] == "function_call_output"
             && item["namespace"] == "agent"
@@ -159,7 +159,7 @@ fn has_untrusted_conversation(request: &Value) -> bool {
             && item.get("call_id").is_none_or(Value::is_null)
             && item["output"]
                 .as_str()
-                .is_some_and(|text| text.contains(QUOTED_MARKER))
+                .is_some_and(|text| text.contains(quoted))
     })
 }
 
@@ -167,25 +167,26 @@ fn has_untrusted_conversation(request: &Value) -> bool {
 fn quoted_context_requires_a_native_untrusted_representation() {
     let legacy = json!({"input": [{"role":"user", "content":[{"type":"input_text",
         "text":format!("<external_inline.conversation>{QUOTED_MARKER}</external_inline.conversation>")}]}]});
-    assert!(has_untrusted_conversation(&legacy));
+    assert!(has_untrusted_conversation(&legacy, QUOTED_MARKER));
     let current = json!({"input":[{"type":"function_call_output", "namespace":"agent",
         "name":"inlineconversation", "output":QUOTED_MARKER}]});
-    assert!(has_untrusted_conversation(&current));
+    assert!(has_untrusted_conversation(&current, QUOTED_MARKER));
     for mut invalid in [legacy.clone(), current.clone()] {
         if invalid["input"][0]["role"] == "user" {
             invalid["input"][0]["role"] = json!("developer");
         } else if invalid["input"][0]["call_id"].is_null() {
             invalid["input"][0]["call_id"] = json!("unrelated-model-tool-call");
         }
-        assert!(!has_untrusted_conversation(&invalid));
+        assert!(!has_untrusted_conversation(&invalid, QUOTED_MARKER));
     }
     for field in ["name", "namespace"] {
         let mut invalid = current.clone();
         invalid["input"][0][field] = json!("unrelated-context");
-        assert!(!has_untrusted_conversation(&invalid));
+        assert!(!has_untrusted_conversation(&invalid, QUOTED_MARKER));
     }
     assert!(!has_untrusted_conversation(
-        &json!({"input":[{"role":"user", "content":[{"text":QUOTED_MARKER}]}]})
+        &json!({"input":[{"role":"user", "content":[{"text":QUOTED_MARKER}]}]}),
+        QUOTED_MARKER
     ));
 }
 
@@ -358,12 +359,15 @@ async fn qualify_context(mode: CompactionMode) {
         .unwrap_or_else(|error| panic!("open: {error}"));
     let mut events = session.events();
     let mut seen = Seen::default();
+    // Each input quotes messages of its own, as in a real chat. Older Codex
+    // (0.146) leaves out a context value it was already given.
+    let quoted = |id: &str| format!("{QUOTED_MARKER} for {id}");
     let input = |id: &str| Input {
         id: InputId::new(id).unwrap(),
         content: InputContent {
             context: Some(TurnContext {
                 instructions: String::new(),
-                conversation: QUOTED_MARKER.to_owned(),
+                conversation: quoted(id),
             }),
             ..InputContent::text("clean user request")
         },
@@ -421,7 +425,7 @@ async fn qualify_context(mode: CompactionMode) {
         // delivery guide must remain exact in the reconstructed instructions.
         if mode != CompactionMode::WithinTurn || index == 0 {
             assert!(
-                has_untrusted_conversation(request),
+                has_untrusted_conversation(request, &quoted(["input-1", "input-2"][index])),
                 "quoted context missing in provider request {index}: {:?}",
                 request["input"]
                     .as_array()
