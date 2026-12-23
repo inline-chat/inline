@@ -3,7 +3,7 @@ import { rowKey, type MessageRow, type MessageRowId, type RowKey } from "@inline
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { signal, type Signal } from "@inline/reactive"
 import { afterEach, describe, expect, it } from "vitest"
-import { ANNOUNCE_AT_ONCE, announceMessages, BOT_QUIET_MS } from "./message-announcer"
+import { ANNOUNCE_AT_ONCE, announceMessages, BOT_QUIET_MS, type AnnouncedWindow } from "./message-announcer"
 
 /** Timers fired by `advance`. */
 const manualClock = () => {
@@ -36,7 +36,7 @@ const setup = (ids: readonly number[] = [1, 2, 3], options: { ready?: boolean } 
   const chatId = String(++chatNumber) as ChatID
   const rows = new Map<RowKey, Signal<MessageRow | undefined>>()
   const rowKeys = signal<readonly RowKey[]>([])
-  const window = signal({ ready: options.ready ?? true, atLatest: true })
+  const window = signal<AnnouncedWindow>({ ready: options.ready ?? true, atLatest: true, loading: "none" })
   const clock = manualClock()
   const put = (id: number, more: Partial<MessageRow> = {}) => {
     const rowId = `${chatId}:${more.messageId === undefined && "messageId" in more ? `r${id}` : id}` as MessageRowId
@@ -84,10 +84,30 @@ describe("incoming messages, said", () => {
     const t = setup([], { ready: false })
     t.arrive(1, 2)
     expect(t.lines()).toEqual([])
-    t.window.set({ ready: true, atLatest: true })
+    t.window.set({ ready: true, atLatest: true, loading: "none" })
     expect(t.lines()).toEqual([])
     t.arrive(3)
     expect(t.lines()).toEqual(["Ada: m3"])
+  })
+
+  it.each<[what: string, window: Partial<AnnouncedWindow>]>([
+    ["on its way", { loading: "initial" }],
+    ["refused", { failed: true }],
+    ["not for this account", { noAccess: true }],
+  ])("does not say the first page when it comes late: %s before", (_what, state) => {
+    const t = setup([], { ready: false })
+    t.window.set({ ready: true, atLatest: true, loading: "none", ...state })
+    t.arrive(...Array.from({ length: 50 }, (_none, index) => index + 1))
+    t.window.set({ ready: true, atLatest: true, loading: "none" })
+    expect(t.lines()).toEqual([])
+    t.arrive(51)
+    expect(t.lines()).toEqual(["Ada: m51"])
+  })
+
+  it("says the first message of an empty chat", () => {
+    const t = setup([])
+    t.arrive(1)
+    expect(t.lines()).toEqual(["Ada: m1"])
   })
 
   it("does not say the viewer's own messages or older pages", () => {
@@ -140,10 +160,10 @@ describe("incoming messages, said", () => {
 
   it("says what came while history was on screen when the newest messages show again", () => {
     const t = setup()
-    t.window.set({ ready: true, atLatest: false })
+    t.window.set({ ready: true, atLatest: false, loading: "none" })
     t.arrive(4)
     expect(t.lines()).toEqual([])
-    t.window.set({ ready: true, atLatest: true })
+    t.window.set({ ready: true, atLatest: true, loading: "none" })
     expect(t.lines()).toEqual(["Ada: m4"])
   })
 

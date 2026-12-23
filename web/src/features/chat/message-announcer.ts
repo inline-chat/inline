@@ -16,12 +16,15 @@
 import type { MessageRow, RowKey } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { effect, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
+import type { ChatWindowState } from "@inline/view/features"
 import { spokenBody } from "./message-speech"
+
+export type AnnouncedWindow = Pick<ChatWindowState, "ready" | "atLatest" | "loading" | "failed" | "noAccess">
 
 export type MessageAnnouncerOptions = {
   readonly chat: {
     readonly rowKeys: ReadSignal<readonly RowKey[]>
-    readonly window: ReadSignal<{ readonly ready: boolean; readonly atLatest: boolean }>
+    readonly window: ReadSignal<AnnouncedWindow>
     row(key: RowKey): ReadSignal<MessageRow | undefined>
   }
   readonly person: (userId: UserID) => { readonly name: string; readonly bot: boolean } | undefined
@@ -145,8 +148,9 @@ export const announceMessages = (area: HTMLElement, options: MessageAnnouncerOpt
 
   const stop = effect(() => {
     const keys = chat.rowKeys.get()
-    const { ready, atLatest } = chat.window.get()
-    if (!ready || !atLatest) return
+    const { ready, atLatest, loading, failed, noAccess } = chat.window.get()
+    // An empty list that waits for its first page is no empty chat: what comes next is what the chat opens with.
+    if (!ready || !atLatest || loading === "initial" || failed || noAccess) return
     untracked(() => {
       forget(keys)
       arrived(keys)
