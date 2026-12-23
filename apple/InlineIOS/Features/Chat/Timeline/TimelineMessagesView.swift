@@ -986,10 +986,15 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     }
     guard let plan = plan(row, message, grouping, isThreadAnchor: isThreadAnchor, width: width) else {
       view.onAvatarTap = openSender
+      let previous = view.shownLegacyView?.fullMessage
+      let ackWidth = view.shownLegacyView?.bubbleWidthBeforeAckChange(to: message)
       view.showLegacy(
         message, grouping: grouping, isThreadAnchor: isThreadAnchor, width: width, theme: theme, spaceId: spaceId,
         environment: environmentRevision
       )
+      if Self.motion(for: timing) != .immediate {
+        view.shownLegacyView?.animateAcknowledgementChange(from: previous, bubbleWidth: ackWidth)
+      }
       // Photos open the gallery, and a double tap set to the reactions menu opens the emoji sheet.
       view.shownLegacyView?.onPhotoTap = { [weak self] message, _, image, url in
         self?.presentPhoto(message, image: image, url: url)

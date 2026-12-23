@@ -1633,6 +1633,7 @@ struct NextMessageViewDeviceTests {
       if !pill.subviews.contains(where: { $0 is UserAvatarLayerView && !$0.isHidden }) { failures.append("\(name): no face") }
       if pill.layer.animation(forKey: "ack.motion") == nil { failures.append("\(name): the pill did not pop") }
       if pill.layer.animation(forKey: "ack.nod") == nil { failures.append("\(name): the pill did not nod") }
+      if pill.layer.animation(forKey: "ack.highlight") == nil { failures.append("\(name): no contrast boost") }
       // While the bubble resizes under it, the pill stays where it will end, give or take its nod.
       for _ in 0 ..< 8 {
         try await Task.sleep(for: .milliseconds(16))
@@ -1640,10 +1641,13 @@ struct NextMessageViewDeviceTests {
         let x = bubble.frame.minX + shown.position.x
         if abs(x - planned.midX) > 0.6 { failures.append("\(name): pill at x \(x), planned \(planned.midX)") }
       }
-      // Someone joining pops their face, not the pill.
+      // Someone joining pulses the already visible pill without reopening it from zero.
       let joined = stage.apply(Self.acknowledged(plain, by: 2), to: view, width: width, motion: .standard)
       let faces = pill.subviews.filter { $0 is UserAvatarLayerView && !$0.isHidden }
       if faces.count != 2 { failures.append("\(name): \(faces.count) faces for two people") }
+      let pulse = try #require(pill.layer.animation(forKey: "ack.motion") as? CAKeyframeAnimation)
+      let start = try #require(pulse.values?.first as? NSValue)
+      #expect(start.caTransform3DValue.m11 == 1)
       try await Task.sleep(for: .milliseconds(900))
       let settled = view.bubbleContentView.convert(pill.frame, to: view)
       if !close(settled, joined.frame(.acknowledgement) ?? .zero, tolerance: 0.01) { failures.append("\(name): settled at \(settled)") }
@@ -1665,6 +1669,181 @@ struct NextMessageViewDeviceTests {
       if pill.isHidden || pill.layer.animationKeys()?.isEmpty == false { failures.append("\(name): a message just shown played its Ack") }
     }
     #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+  }
+
+  @Test("An outgoing message in either list renderer pulses once per new person, including a count")
+  func acknowledgementListArrival() async throws {
+    for implementation in [MessageViewImplementation.next, .legacy] {
+      let fixture = try await ListFixture(count: 6, implementation: implementation)
+      defer { fixture.close() }
+      try await fixture.settle()
+      let message = try #require(fixture.visibleCells.compactMap(\.message).first { $0.message.out == true })
+      func pill() throws -> MessageAcknowledgementView {
+        let cell = try #require(fixture.visibleCells.first { $0.message?.id == message.id })
+        return try #require(cell.subviews(of: MessageAcknowledgementView.self).first { !$0.isHidden })
+      }
+      func publish(_ acks: [FullAcknowledgement]) {
+        fixture.publisher.publisher.send(.acknowledgements(.init(
+          projections: acks.map(AcknowledgementProjection.replace), animated: true, peer: fixture.peer
+        )))
+      }
+
+      var actors = Self.acknowledged(message, by: 5).acknowledgementActors
+      actors[0].acknowledgement.revision = 1
+      var first = actors[0]
+      first.acknowledgement.revision = -1
+      first.userInfo = nil
+      publish([first])
+      try await fixture.settle(milliseconds: 80)
+      let initial = try pill()
+      let flash = try #require(initial.layer.animation(forKey: "ack.highlight"))
+      publish([actors[0]])
+      try await fixture.settle(milliseconds: 80)
+      let confirmed = try pill()
+      #expect(confirmed === initial, "\(implementation)")
+      #expect(confirmed.layer.animation(forKey: "ack.highlight")?.beginTime == flash.beginTime, "\(implementation)")
+      // Ordinary refreshes still clear unrelated animations, even on the layer resizing with the Ack.
+      let cell = try #require(fixture.visibleCells.first { $0.message?.id == message.id })
+      let marker = CABasicAnimation(keyPath: "opacity")
+      marker.duration = 1
+      let cleanupLayer = cell.messageView?.bubbleView.contentView.layer ?? cell.contentView.layer
+      cleanupLayer.add(marker, forKey: "test.cleanup")
+      cell.revealSendAnimationTarget()
+      #expect(cleanupLayer.animation(forKey: "test.cleanup") == nil)
+      #expect(confirmed.layer.animation(forKey: "ack.highlight")?.beginTime == flash.beginTime, "\(implementation)")
+      #expect(confirmed.gestureRecognizers?.contains { $0 is UITapGestureRecognizer } == true)
+      let center = confirmed.convert(CGPoint(x: confirmed.bounds.midX, y: confirmed.bounds.midY), to: fixture.window)
+      let hit = try #require(fixture.window.hitTest(center, with: nil))
+      #expect(hit === confirmed || hit.isDescendant(of: confirmed))
+
+      publish(Array(actors[1 ... 3]))
+      try await fixture.settle(milliseconds: 600)
+      // A still window needs a commit to drop completed Core Animation effects.
+      fixture.list.layer.zPosition += 1
+      CATransaction.flush()
+      let count = try pill()
+      #expect(count.layer.animation(forKey: "ack.highlight") == nil, "\(implementation)")
+      publish([actors[4]])
+      try await fixture.settle(milliseconds: 80)
+      let joined = try pill()
+      #expect(joined.layer.animation(forKey: "ack.highlight") != nil)
+      let counter = try #require(joined.layer.sublayers?.compactMap { $0 as? CATextLayer }.first)
+      #expect(counter.string as? String == "5")
+      #expect(counter.animation(forKey: "ack.highlight") != nil)
+
+      // Preparing a real send target must still reset the row, including the pill.
+      let target = try #require(fixture.visibleCells.first { $0.message?.id == message.id })
+      target.prepareSendAnimationTarget()
+      #expect(joined.layer.animation(forKey: "ack.highlight") == nil)
+      target.revealSendAnimationTarget()
+    }
+  }
+
+  @Test("Consecutive ACK pills stay independent when the middle one is removed")
+  func acknowledgementConsecutiveRows() async throws {
+    for implementation in [MessageViewImplementation.next, .legacy] {
+      let fixture = try await ListFixture(count: 10, implementation: implementation) { _, row in
+        row.message.text = "OK"
+        row.reactions = []
+      }
+      defer { fixture.close() }
+      try await fixture.settle()
+      let rows = fixture.model.messages.sorted { $0.message.messageId < $1.message.messageId }
+      try #require(rows.count == 10)
+      func pill(_ index: Int) -> MessageAcknowledgementView? {
+        let cell = fixture.visibleCells.first { $0.message?.id == rows[index].id }
+        return cell?.subviews(of: MessageAcknowledgementView.self).first { !$0.isHidden }
+      }
+      func publish(_ index: Int, clear: Bool = false) throws {
+        var ack = try #require(Self.acknowledged(rows[index], by: 1).acknowledgementActors.first)
+        ack.acknowledgement.revision = clear ? 11 : Int64(index + 1)
+        ack.acknowledgement.cleared = clear
+        fixture.publisher.publisher.send(.acknowledgements(.init(
+          projections: [.replace(ack)], animated: true, peer: fixture.peer
+        )))
+      }
+      for index in rows.indices { try publish(index) }
+      try await fixture.settle(milliseconds: 100)
+      let first = try #require(pill(3))
+      let third = try #require(pill(5))
+      let flash = try #require(first.layer.animation(forKey: "ack.highlight"))
+      #expect(fixture.model.messages.filter { !$0.acknowledgementActors.isEmpty }.count == 10)
+      #expect(pill(4) != nil)
+      try publish(4, clear: true)
+      try await fixture.settle(milliseconds: 80)
+      #expect(pill(3) === first)
+      #expect(pill(5) === third)
+      #expect(first.layer.animation(forKey: "ack.highlight")?.beginTime == flash.beginTime)
+      try await fixture.settle(milliseconds: 480)
+      #expect(fixture.model.messages.filter { !$0.acknowledgementActors.isEmpty }.count == 9)
+      #expect(pill(4) == nil)
+      #expect(pill(3) === first && pill(5) === third)
+    }
+  }
+
+  @Test("The visible bubble grows and shrinks from the same edge as an Ack comes and goes")
+  func acknowledgementBubbleWidth() async throws {
+    for implementation in [MessageViewImplementation.next, .legacy] {
+      let fixture = try await ListFixture(count: 3, implementation: implementation) { _, message in
+        message.message.text = "Sounds good"
+      }
+      defer { fixture.close() }
+      try await fixture.settle()
+      var revision: Int64 = 0
+      for outgoing in [false, true] {
+        let message = try #require(fixture.visibleCells.compactMap(\.message).first { $0.message.out == outgoing })
+        func presentedBubble() -> CGRect? {
+          guard let cell = fixture.visibleCells.first(where: { $0.message?.id == message.id }) else { return nil }
+          // Sample the painted fill, including its position through any moving parent.
+          let fill = cell.showsNextMessageView
+            ? cell.nextMessageView?.bubbleView.subviews.first?.layer
+            : cell.messageView?.bubbleView.layer.sublayers?.first { $0 is CAGradientLayer }
+          guard let shown = fill?.presentation(), let window = fixture.window.layer.presentation() else { return nil }
+          return shown.convert(shown.bounds, to: window)
+        }
+        var actor = try #require(Self.acknowledged(message, by: 1).acknowledgementActors.first)
+        func publish(_ value: Int64) {
+          actor.acknowledgement.revision = value
+          fixture.publisher.publisher.send(.acknowledgements(.init(
+            projections: [.replace(actor)], animated: true, peer: fixture.peer
+          )))
+        }
+        for clear in [false, true] {
+          let before = try #require(presentedBubble())
+          revision += 1
+          actor.acknowledgement.cleared = clear
+          publish(-revision)
+          var frames: [CGRect] = []
+          var clipError: CGFloat = 0
+          for index in 0 ..< 35 {
+            try await Task.sleep(for: .milliseconds(10))
+            // Confirm while the bubble is still moving. A row refresh must not snap the clip to its final size.
+            if index == 3 { publish(revision) }
+            guard let frame = presentedBubble() else { continue }
+            frames.append(frame)
+            if let cell = fixture.visibleCells.first(where: { $0.message?.id == message.id }),
+               let bubble = cell.messageView?.bubbleView,
+               let clip = bubble.contentView.layer.presentation() {
+              let visibleWidth = clip.bounds.width + MessageBubbleView.tailWidth(for: bubble.side)
+              clipError = max(clipError, abs(frame.width - visibleWidth))
+            }
+          }
+          try await fixture.settle(milliseconds: 220)
+          let after = try #require(presentedBubble())
+          let delta = after.width - before.width
+          let widths = frames.map { Int($0.width.rounded()) }
+          let name = "\(implementation) outgoing=\(outgoing) clear=\(clear)"
+          #expect(clipError < 1, "\(name) \(widths)")
+          #expect(clear ? delta < -5 : delta > 5, "\(name)")
+          let lower = Int(min(before.width, after.width).rounded())
+          let upper = Int(max(before.width, after.width).rounded())
+          let afterConfirmation = Set(widths.dropFirst(4).filter { $0 > lower && $0 < upper })
+          #expect(afterConfirmation.count >= 2, "\(name) \(widths)")
+          let drift = frames.map { abs(outgoing ? $0.maxX - before.maxX : $0.minX - before.minX) }.max() ?? 0
+          #expect(drift < 1, "\(name)")
+        }
+      }
+    }
   }
 
   /// `message` acked by the first `count` people.
