@@ -11,6 +11,7 @@ import type { PartialMessage } from "@protobuf-ts/runtime";
 import { reflectionMergePartial } from "@protobuf-ts/runtime";
 import { MessageType } from "@protobuf-ts/runtime";
 import { RpcCall } from "./core.js";
+import { Sticker } from "./core.js";
 import { MessageVia } from "./core.js";
 import { MessageSubthread } from "./core.js";
 import { MessageService } from "./core.js";
@@ -56,6 +57,12 @@ export interface MessageContentPayload {
      * @generated from protobuf field: MessageVia via = 8;
      */
     via?: MessageVia;
+    /**
+     * The pack sticker this message is.
+     *
+     * @generated from protobuf field: Sticker sticker = 9;
+     */
+    sticker?: Sticker;
 }
 /**
  * @generated from protobuf message client.MessageVoiceContent
@@ -122,7 +129,8 @@ class MessageContentPayload$Type extends MessageType<MessageContentPayload> {
             { no: 5, name: "subthread", kind: "message", T: () => MessageSubthread },
             { no: 6, name: "counts_as_unread", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 7, name: "reply_quote", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
-            { no: 8, name: "via", kind: "message", T: () => MessageVia }
+            { no: 8, name: "via", kind: "message", T: () => MessageVia },
+            { no: 9, name: "sticker", kind: "message", T: () => Sticker }
         ]);
     }
     create(value?: PartialMessage<MessageContentPayload>): MessageContentPayload {
@@ -160,6 +168,9 @@ class MessageContentPayload$Type extends MessageType<MessageContentPayload> {
                 case /* MessageVia via */ 8:
                     message.via = MessageVia.internalBinaryRead(reader, reader.uint32(), options, message.via);
                     break;
+                case /* Sticker sticker */ 9:
+                    message.sticker = Sticker.internalBinaryRead(reader, reader.uint32(), options, message.sticker);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -196,6 +207,9 @@ class MessageContentPayload$Type extends MessageType<MessageContentPayload> {
         /* MessageVia via = 8; */
         if (message.via)
             MessageVia.internalBinaryWrite(message.via, writer.tag(8, WireType.LengthDelimited).fork(), options).join();
+        /* Sticker sticker = 9; */
+        if (message.sticker)
+            Sticker.internalBinaryWrite(message.sticker, writer.tag(9, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);

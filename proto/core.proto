@@ -1293,6 +1293,10 @@ message Message {
   // The agent that sent this message for its sender. Absent when the sender
   // sent it themselves. Older clients ignore it and show a plain message.
   optional MessageVia via = 30;
+
+  // The pack sticker this message is. `is_sticker` is set too, and `media` holds the sticker's still
+  // picture as a photo, which is what older clients show.
+  optional Sticker sticker = 32;
 }
 
 // Who sent a message for its sender, shown as "Sent via <name>". Set by the
@@ -2772,6 +2776,13 @@ enum Method {
   CREATE_BILLING_PORTAL = 176;
   SET_CHAT_AUTO_DELETE = 177;
   SEND_MULTI_MEDIA = 187;
+  GET_STICKER_LIBRARY = 188;
+  UPDATE_STICKER_LIBRARY = 189;
+  GET_STICKER_PACK = 190;
+  IMPORT_STICKER_PACK = 191;
+  SAVE_STICKER_PACK = 192;
+  DELETE_STICKER_PACK = 193;
+  REPORT_STICKER_PACK = 194;
 }
 
 message RpcCall {
@@ -2955,6 +2966,13 @@ message RpcCall {
     CreateBillingPortalInput createBillingPortal = 177;
     SetChatAutoDeleteInput setChatAutoDelete = 178;
     SendMultiMediaInput sendMultiMedia = 188;
+    GetStickerLibraryInput getStickerLibrary = 189;
+    UpdateStickerLibraryInput updateStickerLibrary = 190;
+    GetStickerPackInput getStickerPack = 191;
+    ImportStickerPackInput importStickerPack = 192;
+    SaveStickerPackInput saveStickerPack = 193;
+    DeleteStickerPackInput deleteStickerPack = 194;
+    ReportStickerPackInput reportStickerPack = 195;
   }
 }
 
@@ -3140,6 +3158,13 @@ message RpcResult {
     CreateBillingPortalResult createBillingPortal = 177;
     SetChatAutoDeleteResult setChatAutoDelete = 178;
     SendMultiMediaResult sendMultiMedia = 188;
+    GetStickerLibraryResult getStickerLibrary = 189;
+    UpdateStickerLibraryResult updateStickerLibrary = 190;
+    GetStickerPackResult getStickerPack = 191;
+    ImportStickerPackResult importStickerPack = 192;
+    SaveStickerPackResult saveStickerPack = 193;
+    DeleteStickerPackResult deleteStickerPack = 194;
+    ReportStickerPackResult reportStickerPack = 195;
   }
 }
 
@@ -4772,7 +4797,13 @@ message InputMedia {
     InputMediaDocument document = 3;
     InputMediaNudge nudge = 4;
     InputMediaVoice voice = 5;
+    InputMediaSticker sticker = 6;
   }
+}
+
+// A sticker from a pack. Nothing is uploaded, and anyone who has the ID can send it.
+message InputMediaSticker {
+  int64 sticker_id = 1;
 }
 
 message InputMediaPhoto {
@@ -5559,8 +5590,13 @@ message Update {
     UpdateAgentSettings agent_settings = 58;
     UpdateUnreadActivity unread_activity = 59;
     UpdateComposeSuggestion compose_suggestion = 60;
+    UpdateStickers stickers = 61;
   }
 }
+
+// The user's sticker library, or a pack in it, changed. Sent to connected sessions only and never
+// stored: clients also ask with their hash when they connect.
+message UpdateStickers {}
 
 message UpdateDialogFolder {
   oneof folder_change {
@@ -6847,15 +6883,23 @@ message FilePeerPhotoLocation {
   string size = 3;
 }
 
+// A sticker's file. It never changes: cache it by sticker ID.
+message FileStickerLocation {
+  int64 sticker_id = 1;
+  // Its still picture instead of its own file. Every sticker has one, as a PNG.
+  bool still = 2;
+}
+
 message GetFilePartInput {
-  // Empty with peer_photo, which names the file itself.
+  // Empty with peer_photo or sticker, which name the file themselves.
   string file_unique_id = 1;
   uint64 offset = 2;
   // 1..524288 bytes. The final range may be shorter; offset == size is EOF.
   uint32 limit = 3;
-  // Required for files the authenticated user does not own. Set one of message or peer_photo.
+  // Required for files the authenticated user does not own. Set one of message, peer_photo or sticker.
   optional FileMessageLocation message = 4;
   optional FilePeerPhotoLocation peer_photo = 5;
+  optional FileStickerLocation sticker = 6;
 }
 
 message GetFilePartResult {
@@ -6974,3 +7018,166 @@ message AnswerBotFilesystemInput {
   BotFilesystemResponse response = 2;
 }
 message AnswerBotFilesystemResult {}
+
+// Stickers
+
+enum StickerFormat {
+  STICKER_FORMAT_UNSPECIFIED = 0;
+  // WebP picture.
+  STICKER_FORMAT_STILL = 1;
+  // WebP animation.
+  STICKER_FORMAT_ANIMATED_WEBP = 2;
+  // Gzipped Lottie JSON, the file Telegram names .tgs.
+  STICKER_FORMAT_LOTTIE = 3;
+  // WebM video, VP9, with transparency as a second VP9 stream in each block's BlockAdditional.
+  STICKER_FORMAT_WEBM = 4;
+}
+
+message Sticker {
+  // Random and never reused. Its file never changes.
+  int64 id = 1;
+  int64 pack_id = 2;
+  // Emoji it stands for, best first. Never empty.
+  repeated string emojis = 3;
+  // Other words it can be found by. Only in packs and libraries, not in messages.
+  repeated string keywords = 4;
+  StickerFormat format = 5;
+  // In pixels, neither above 512.
+  int32 w = 6;
+  int32 h = 7;
+  // File size in bytes. Fetch the file with GetFilePart and FileStickerLocation.
+  int32 size = 8;
+}
+
+message StickerPack {
+  int64 id = 1;
+  string title = 2;
+  // Opens the pack for anyone who has it: inline.chat/stickers/<slug>.
+  string slug = 3;
+  // Goes up whenever the pack or its stickers change.
+  int32 version = 4;
+  // Stickers ready to use.
+  int32 count = 5;
+  // The first of them. Absent while there is none.
+  optional Sticker cover = 6;
+  // The user made it here and can change it.
+  bool editable = 7;
+  // It is in the user's library.
+  bool added = 8;
+  // Where an imported pack comes from, such as https://t.me/addstickers/Name.
+  optional string source_url = 9;
+  // Stickers still being prepared.
+  int32 pending = 10;
+  // Stickers whose files couldn't be used.
+  int32 failed = 11;
+}
+
+message StickerLibrary {
+  int64 hash = 1;
+  // In the user's order.
+  repeated StickerPack packs = 2;
+  // Newest first.
+  repeated Sticker favorites = 3;
+  // Last used first.
+  repeated Sticker recents = 4;
+}
+
+message GetStickerLibraryInput {
+  // The hash of the library the client has.
+  optional int64 hash = 1;
+}
+
+message GetStickerLibraryResult {
+  // Absent when the client's hash is current.
+  optional StickerLibrary library = 1;
+}
+
+message UpdateStickerLibraryInput {
+  oneof change {
+    // Goes to the top, also when it was already there.
+    int64 add_pack = 1;
+    int64 remove_pack = 2;
+    StickerPackOrder order_packs = 3;
+    int64 add_favorite = 4;
+    int64 remove_favorite = 5;
+    int64 remove_recent = 6;
+    ClearRecentStickers clear_recents = 7;
+  }
+}
+
+message StickerPackOrder {
+  // Packs left out keep their order after these.
+  repeated int64 pack_ids = 1;
+}
+
+message ClearRecentStickers {}
+
+message UpdateStickerLibraryResult { StickerLibrary library = 1; }
+
+message GetStickerPackInput {
+  oneof pack {
+    int64 pack_id = 1;
+    string slug = 2;
+  }
+}
+
+message GetStickerPackResult {
+  StickerPack pack = 1;
+  // In order. Stickers still being prepared are left out.
+  repeated Sticker stickers = 2;
+}
+
+// Copies a public Telegram sticker pack and adds it to the user's library. Stickers appear as they are
+// prepared. A pack someone already imported is brought up to date instead of copied again.
+message ImportStickerPackInput {
+  // t.me/addstickers/Name or tg://addstickers?set=Name.
+  string url = 1;
+  // The user says they made the pack or may share it. Required.
+  bool rights_confirmed = 2;
+}
+
+message ImportStickerPackResult { StickerPack pack = 1; }
+
+// Makes a pack, or replaces the title and contents of one the user made. A new pack is added to the
+// user's library.
+message SaveStickerPackInput {
+  // Absent for a new pack.
+  optional int64 pack_id = 1;
+  // Client-chosen ID of a new pack, so a repeated call makes one pack.
+  optional int64 random_id = 2;
+  // 1 to 64 characters.
+  string title = 3;
+  // Everything in the pack, in order; at most 120. A sticker left out leaves the pack, and messages
+  // that have it keep showing it. In an edit, ones still being prepared stay and come last.
+  repeated InputSticker stickers = 4;
+  // The user says they made the stickers or may share them. Required when a document is added.
+  bool rights_confirmed = 5;
+}
+
+message InputSticker {
+  oneof source {
+    // Already in this pack.
+    int64 sticker_id = 1;
+    // A WebP, PNG, JPEG, GIF, .tgs or .webm file the user uploaded as a document.
+    int64 document_id = 2;
+  }
+  // 1 to 20.
+  repeated string emojis = 3;
+  // At most 20.
+  repeated string keywords = 4;
+}
+
+message SaveStickerPackResult { StickerPack pack = 1; }
+
+// Deletes a pack the user made, from every library. Messages keep showing its stickers.
+message DeleteStickerPackInput { int64 pack_id = 1; }
+
+message DeleteStickerPackResult {}
+
+message ReportStickerPackInput {
+  int64 pack_id = 1;
+  // What is wrong, in the user's words. At most 1000 characters.
+  string reason = 2;
+}
+
+message ReportStickerPackResult {}

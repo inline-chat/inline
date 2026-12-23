@@ -104,6 +104,16 @@ public nonisolated struct Client_MessageContentPayload: @unchecked Sendable {
   /// Clears the value of `via`. Subsequent reads from it will return its default value.
   public mutating func clearVia() {_uniqueStorage()._via = nil}
 
+  /// The pack sticker this message is.
+  public var sticker: Sticker {
+    get {_storage._sticker ?? Sticker()}
+    set {_uniqueStorage()._sticker = newValue}
+  }
+  /// Returns true if `sticker` has been explicitly set.
+  public var hasSticker: Bool {_storage._sticker != nil}
+  /// Clears the value of `sticker`. Subsequent reads from it will return its default value.
+  public mutating func clearSticker() {_uniqueStorage()._sticker = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -174,7 +184,7 @@ fileprivate nonisolated let _protobuf_package = "client"
 
 nonisolated extension Client_MessageContentPayload: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".MessageContentPayload"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}voice\0\u{1}actions\0\u{1}replies\0\u{3}service_message\0\u{1}subthread\0\u{3}counts_as_unread\0\u{3}reply_quote\0\u{1}via\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}voice\0\u{1}actions\0\u{1}replies\0\u{3}service_message\0\u{1}subthread\0\u{3}counts_as_unread\0\u{3}reply_quote\0\u{1}via\0\u{1}sticker\0")
 
   fileprivate class _StorageClass {
     var _voice: Client_MessageVoiceContent? = nil
@@ -185,6 +195,7 @@ nonisolated extension Client_MessageContentPayload: SwiftProtobuf.Message, Swift
     var _countsAsUnread: Bool? = nil
     var _replyQuote: String? = nil
     var _via: MessageVia? = nil
+    var _sticker: Sticker? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -203,6 +214,7 @@ nonisolated extension Client_MessageContentPayload: SwiftProtobuf.Message, Swift
       _countsAsUnread = source._countsAsUnread
       _replyQuote = source._replyQuote
       _via = source._via
+      _sticker = source._sticker
     }
   }
 
@@ -229,6 +241,7 @@ nonisolated extension Client_MessageContentPayload: SwiftProtobuf.Message, Swift
         case 6: try { try decoder.decodeSingularBoolField(value: &_storage._countsAsUnread) }()
         case 7: try { try decoder.decodeSingularStringField(value: &_storage._replyQuote) }()
         case 8: try { try decoder.decodeSingularMessageField(value: &_storage._via) }()
+        case 9: try { try decoder.decodeSingularMessageField(value: &_storage._sticker) }()
         default: break
         }
       }
@@ -265,6 +278,9 @@ nonisolated extension Client_MessageContentPayload: SwiftProtobuf.Message, Swift
       try { if let v = _storage._via {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
       } }()
+      try { if let v = _storage._sticker {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -282,6 +298,7 @@ nonisolated extension Client_MessageContentPayload: SwiftProtobuf.Message, Swift
         if _storage._countsAsUnread != rhs_storage._countsAsUnread {return false}
         if _storage._replyQuote != rhs_storage._replyQuote {return false}
         if _storage._via != rhs_storage._via {return false}
+        if _storage._sticker != rhs_storage._sticker {return false}
         return true
       }
       if !storagesAreEqual {return false}

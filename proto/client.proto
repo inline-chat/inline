@@ -15,6 +15,8 @@ message MessageContentPayload {
   optional string reply_quote = 7;
   // The agent that sent this message for its sender ("Sent via Codex").
   MessageVia via = 8;
+  // The pack sticker this message is.
+  Sticker sticker = 9;
 }
 
 message MessageVoiceContent {
