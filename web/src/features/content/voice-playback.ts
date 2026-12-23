@@ -82,7 +82,9 @@ export class VoicePlayback {
   play(note: VoiceNote): void {
     if (this.#disposed) return
     const current = this.#track.peek()
-    const track = current?.note.key === note.key ? current : this.#open(note)
+    // Not the file it was paused with, once its send is through: that local copy is gone, and the server's is here.
+    const same = current?.note.key === note.key && current.note.source === note.source
+    const track = same ? current : this.#open(note)
     if (audible.player !== this) audible.player?.pause()
     audible.player = this
     track.wanted = true

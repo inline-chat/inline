@@ -230,6 +230,22 @@ describe("VoicePlayback", () => {
     received.state.set({ status: "pending" })
     expect([playback.statusOf(a.key), audios[1]!.paused]).toEqual(["idle", true])
   })
+
+  it("goes on with the server's copy when the send completed while it was paused", () => {
+    const { playback, audios } = setup()
+    const sent = file(ready("blob:local"))
+    playback.play(note("7:r1", sent.source, { sending: true }))
+    audios[0]!.fire("playing")
+    audios[0]!.at(5)
+    playback.pause()
+    sent.state.set({ status: "pending" })
+    const landed = note("7:r1", file(ready("blob:server")).source)
+    expect([playback.statusOf(landed.key), playback.positionOf(landed.key)]).toEqual(["paused", 5])
+    playback.toggle(landed)
+    expect([audios[1]?.src, audios[1]?.currentTime, audios[1]?.paused]).toEqual(["blob:server", 5, false])
+    audios[1]!.fire("playing")
+    expect([playback.statusOf(landed.key), sent.log.held]).toEqual(["playing", 0])
+  })
 })
 
 describe("a voice note's row", () => {
