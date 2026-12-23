@@ -172,6 +172,34 @@ struct SessionSyncTests {
     }
   }
 
+  @Test("an account that gave up on a change drops what its snapshot does not have, and looks again")
+  func refusedAccountChange() async throws {
+    let store = TestStore.synced([.user: .at(1)])
+    await store.fail(with: .rejected(category: "sync_apply:reducer_failed:newChat:foreign_key"))
+    let removal = Update.OneOf_Update.userRemovedFromChat(.with { $0.chatID = 10 })
+    let history = [BucketKey.user: [Update.OneOf_Update.updateUserSettings(.init())]]
+    let server = Mutex<TestServer?>(nil)
+    let test = TestRealtime(.v3, store: store, history: history) { call in
+      // This happens after the position was taken, and nobody says so.
+      if call.method == .getChats, let server = server.withLock({ $0 }) {
+        await server.write(.user, .updateUserSettings(.init()), push: false)
+      }
+      return await Self.account(call)
+    }
+    server.withLock { $0 = test.server }
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await store.state.lastSyncDate > 1_799_999_000 })
+      await test.server.write(.user, .newChat(.init()), push: false)
+      await test.server.write(.user, removal)
+      #expect(await eventually { await store.cursors[.user]?.seq == 4 })
+      let accounts = await store.accounts
+      #expect(accounts.map(\.checkpointState.seq) == [3])
+      #expect(accounts.map(\.dropsUnlisted) == [true])
+      // Its chats and spaces are in order: they keep their own positions.
+      #expect(accounts.map(\.replacesActiveCatalog) == [false])
+    }
+  }
+
   @Test("a server whose date went back gets the account and its chats checked")
   func serverRewound() async throws {
     let store = TestStore(lastSyncDate: 1_900_000_000, cursors: [.user: .at(1), chat: .at(1)])
@@ -189,6 +217,7 @@ struct SessionSyncTests {
     try await TestRealtime.run(test) { _ in
       #expect(await eventually { await store.cursors[chat]?.seq == 3 })
       #expect(await eventually { await store.repairs == ["user, pending", "user"] })
+      #expect(await store.accounts.allSatisfy { !$0.dropsUnlisted })
       // It goes on from the server's date, less what may still be on its way.
       #expect(await eventually { await (1_800_000_000 ... 1_800_000_100).contains(store.state.lastSyncDate) })
       // What the account missed itself is fetched, not skipped: a chat may be gone.

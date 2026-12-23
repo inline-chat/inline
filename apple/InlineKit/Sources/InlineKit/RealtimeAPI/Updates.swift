@@ -1445,6 +1445,7 @@ public actor UpdatesEngine: Sendable {
               repair.chats,
               userProjectionAdmission: userProjectionIsCurrent ? .alreadyValidated : .missingOnly,
               replacesActiveCatalog: repair.replacesActiveCatalog && userProjectionIsCurrent,
+              dropsUnlisted: repair.dropsUnlisted && userProjectionIsCurrent,
               coldBootstrapChatIDs: coldChatIDs,
               in: db
             )
@@ -1453,10 +1454,10 @@ public actor UpdatesEngine: Sendable {
             retiredBucketKeys = imported.retiredBucketKeys
             failures = imported.failures
           }
-          // Record-local failures have already rolled back their savepoints,
-          // seed no child cursor, and suppress catalog retirement. They must
-          // not hold the whole account at zero forever behind one terminally
-          // malformed server resource; healthy siblings remain usable.
+          // Record-local failures have already rolled back their savepoints
+          // and seed no child cursor. They must not hold the whole account at
+          // zero forever behind one terminally malformed server resource;
+          // healthy siblings remain usable.
           if repair.bootstrapCatalogPersistence == nil, userProjectionIsCurrent {
             _ = try User.save(db, user: repair.me.user)
           }

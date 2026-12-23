@@ -121,6 +121,8 @@ extension AccountSession {
   ) async throws -> StoreResult {
     let isStart = reason == .bootstrap
     let replacesCatalog = isStart || reason == .tooLong
+    // The position goes past changes that were never applied.
+    let dropsUnlisted = reason == .skipped || reason == .refused
     // What is stored may be ahead of the server here. The store then keeps what
     // is newer, and takes the rest.
     let isAudit = isStart || reason == .serverRewound
@@ -181,21 +183,24 @@ extension AccountSession {
       bootstrapCatalogPersistence: catalog,
       catalogHistoryAdmission: admission,
       replacesActiveCatalog: replacesCatalog,
+      dropsUnlisted: dropsUnlisted,
       requiresProjectionAudit: isAudit,
       reason: "\(reason)"
     )
     let outcome = await writes.run { [applyUpdates = dependencies.applyUpdates] in
       await applyUpdates.repairUser(snapshot)
     }
+    // What came after the position may bring back what the list did not have.
+    let probe = replacesCatalog || dropsUnlisted || isAudit
     switch outcome {
     case let .applied(state, seeded, _, retired):
       retire(retired)
       install(seeded)
-      return .committed(Cursor(state), probe: replacesCatalog || isAudit)
+      return .committed(Cursor(state), probe: probe)
     case let .pending(finalization, seeded):
       retire(finalization.retiredBucketKeys)
       install(seeded)
-      return await finalize(finalization, probe: replacesCatalog || isAudit)
+      return await finalize(finalization, probe: probe)
     case let .superseded(current, _):
       return .conflict(current: Cursor(current))
     case nil:
