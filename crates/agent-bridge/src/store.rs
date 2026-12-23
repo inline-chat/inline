@@ -59,10 +59,6 @@ pub use session_picker::{
     SessionPickerClaimOutcome, SessionPickerCompletion, SessionPickerRecord, SessionPickerState,
     SessionPickerThreadGate,
 };
-pub use session_thread::{
-    SessionThreadBindOutcome, SessionThreadBinding, SessionThreadOpening,
-    SessionThreadPrepareOutcome,
-};
 pub use settings::{ChatSettingsField, ChatSettingsRecord, SettingsUpdateOutcome};
 pub use workspace::{
     InstallationRecord, MAX_RECENT_WORKSPACES, WorkspaceChoice, WorkspaceFilesystemIdentity,
@@ -160,12 +156,6 @@ pub enum StoreError {
     UnknownReplyThreadMode(String),
     #[error("reply-thread settings require a positive chat ID")]
     InvalidReplyThreadScope,
-    #[error("provider session reply-thread binding is invalid")]
-    InvalidSessionThreadBinding,
-    #[error("provider session reply-thread opening conflicts with existing durable state")]
-    SessionThreadOpeningConflict,
-    #[error("provider session reply-thread opening is no longer available")]
-    SessionThreadOpeningUnavailable,
     #[error("Inline reply thread {thread_chat_id} is already bound to another provider session")]
     SessionThreadBindingConflict { thread_chat_id: i64 },
     #[error("invalid workspace path {path}: {reason}")]
@@ -1069,24 +1059,13 @@ impl BridgeStore {
         provider_session_id: &ProviderSessionId,
         updated_at: i64,
     ) -> StoreResult<()> {
-        self.put_binding_with_configuration(key, provider_id, provider_session_id, None, updated_at)
-    }
-
-    pub(crate) fn put_binding_with_configuration(
-        &self,
-        key: &BindingKey,
-        provider_id: &ProviderId,
-        provider_session_id: &ProviderSessionId,
-        session_configuration_fingerprint: Option<&str>,
-        updated_at: i64,
-    ) -> StoreResult<()> {
         let mut connection = self.connection.lock().expect("bridge store poisoned");
         let transaction = connection.transaction()?;
         match session_thread::read_by_chat(&transaction, &key.installation_id, key.chat_id)? {
-            Some(owner)
-                if owner.workspace_id() != &key.workspace_id
-                    || owner.session().provider().provider_id() != provider_id
-                    || owner.session().session_id() != provider_session_id =>
+            Some((provider, session, workspace))
+                if workspace != key.workspace_id
+                    || provider != *provider_id
+                    || session != *provider_session_id =>
             {
                 return Err(StoreError::SessionThreadBindingConflict {
                     thread_chat_id: key.chat_id,
@@ -1098,7 +1077,7 @@ impl BridgeStore {
             "INSERT INTO session_bindings (
                 installation_id, chat_id, workspace_id, provider_id, provider_session_id,
                 updated_at, session_configuration_fingerprint
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)
              ON CONFLICT (installation_id, chat_id, workspace_id) DO UPDATE SET
                 provider_id = excluded.provider_id,
                 provider_session_id = excluded.provider_session_id,
@@ -1111,7 +1090,6 @@ impl BridgeStore {
                 provider_id.as_str(),
                 provider_session_id.as_str(),
                 updated_at,
-                session_configuration_fingerprint,
             ],
         )?;
         transaction.commit()?;
@@ -1174,40 +1152,6 @@ impl BridgeStore {
                 parse_workspace_id(workspace)?,
                 parse_provider_id(provider)?,
                 parse_provider_session_id(session)?,
-            ))
-        })
-        .transpose()
-    }
-
-    pub(crate) fn get_binding_with_configuration(
-        &self,
-        key: &BindingKey,
-    ) -> StoreResult<Option<(ProviderId, ProviderSessionId, Option<String>)>> {
-        let connection = self.connection.lock().expect("bridge store poisoned");
-        let raw = connection
-            .query_row(
-                "SELECT provider_id, provider_session_id, session_configuration_fingerprint
-                 FROM session_bindings
-                 WHERE installation_id = ?1 AND chat_id = ?2 AND workspace_id = ?3",
-                params![
-                    key.installation_id.as_str(),
-                    key.chat_id,
-                    key.workspace_id.as_str()
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        raw.map(|(provider, session, fingerprint)| {
-            Ok((
-                parse_provider_id(provider)?,
-                parse_provider_session_id(session)?,
-                fingerprint,
             ))
         })
         .transpose()

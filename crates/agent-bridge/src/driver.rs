@@ -243,11 +243,6 @@ pub struct DriverCapabilities {
     /// Whether a cancellation-safe, read-only account usage query is available.
     #[serde(default)]
     pub usage_limits: bool,
-    /// Whether loading a cold settings catalog starts a provider session.
-    ///
-    /// Session managers use this to serialize first-use settings with session
-    /// creation and to avoid racing a fresh session against durable resume.
-    pub settings_catalog_starts_session: bool,
     /// Whether the driver exposes a session-scoped provider command catalog.
     pub session_commands: bool,
     /// The driver's mid-turn steering mode.
@@ -1566,15 +1561,6 @@ pub trait AgentDriver: Send + Sync {
     /// Returns the driver's current, conservative capability declaration.
     fn capabilities(&self) -> DriverCapabilities;
 
-    /// Returns the exact provider-visible correlation used for one Inline
-    /// input, when the provider preserves it in later session history.
-    fn session_input_correlation(
-        &self,
-        _direction_id: &crate::DirectionId,
-    ) -> Option<crate::SessionInputCorrelation> {
-        None
-    }
-
     /// Installs a bridge-owned host-tool catalog for this driver epoch.
     /// Drivers must fail closed unless their advertised transport can carry it.
     fn configure_host_tools(&self, _configuration: HostToolConfiguration) -> DriverResult<()> {
@@ -1741,11 +1727,6 @@ pub enum DriverError {
 }
 
 impl DriverError {
-    /// Whether this error seals the current provider connection epoch.
-    pub const fn ends_epoch(&self) -> bool {
-        matches!(self, Self::ProcessExited(_) | Self::EpochEnded(_))
-    }
-
     /// What went wrong, for the person in the chat. `Display` adds the kind
     /// of failure, which only helps in a log.
     pub fn reason(&self) -> &str {
