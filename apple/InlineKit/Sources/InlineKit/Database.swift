@@ -2380,6 +2380,9 @@ public extension AppDatabase {
       if database.isPersistent {
         LegacyMediaCacheMigration.runIfNeeded(database: database)
         MediaCacheSweep.scheduleIfDue(database: database)
+        #if os(iOS)
+        DatabaseDeviceModel.save()
+        #endif
       }
       return database
     }

@@ -156,6 +156,8 @@ public final class ChatRowFeed {
         return [change.message.id]
       case .delete:
         return []
+      case .historyCoverageChanged:
+        return []
       case .pinnedMessages, .acknowledgements, .reload:
         return nil
     }
@@ -182,7 +184,7 @@ public final class ChatRowFeed {
         return .delete
       case .pinnedMessages, .acknowledgements:
         return .liveUpdate
-      case .reload:
+      case .reload, .historyCoverageChanged:
         return .refresh
     }
   }

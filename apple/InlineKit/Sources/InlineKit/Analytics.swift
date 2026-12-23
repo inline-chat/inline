@@ -57,6 +57,15 @@ public final class Analytics: Sendable {
       options.enableLogs = true
       options.releaseName = releaseName
       options.dist = dist
+      #if os(macOS)
+      let hangDetectionDelay = options.appHangTimeoutInterval
+      // Sentry calls this on its hang detector's thread while the main thread is blocked, so it must not take on the
+      // caller's isolation.
+      options.beforeSend = { @Sendable event in
+        HangReportContext.shared.annotate(event, detectionDelay: hangDetectionDelay)
+        return event
+      }
+      #endif
     }
 
     SentrySDK.configureScope { scope in
@@ -81,6 +90,15 @@ public final class Analytics: Sendable {
       }
     }
   }
+
+  #if os(macOS)
+  /// Tags hang reports with whether the app was visible, active and throttled. Call once the app has launched.
+  @MainActor
+  public static func observeHangContext() {
+    guard SentrySDK.isEnabled else { return }
+    HangReportContext.shared.startObserving()
+  }
+  #endif
 
   /// Identifies the user in Sentry by fetching the current user from the database
   public static func identify() async {

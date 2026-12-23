@@ -100,6 +100,45 @@ struct SessionWorkTests {
     }
   }
 
+  @Test("work that is never saved goes again after a lost connection, in order")
+  func unsavedWork() async throws {
+    let first = Gate()
+    let persistence = TestPersistence()
+    let test = TestRealtime(.v3, persistence: persistence) { call in
+      guard call.method == .sendMessage, await first.arrivals == 0 else { return nil }
+      await first.open()
+      await first.pass()
+      return .nothing
+    }
+    try await TestRealtime.run(test) { test in
+      for name in ["older", "newer"] {
+        var transaction = TestTransaction(name, lane: 1, replays: true)
+        transaction.type = .mutation(MutationConfig(transient: true))
+        await test.realtime.sendQueued(transaction)
+      }
+      #expect(await eventually { await sent(test.server) == ["older"] })
+      await test.server.drop()
+      #expect(await eventually { await sent(test.server) == ["older", "older", "newer"] })
+      #expect(await persistence.log.isEmpty)
+    }
+  }
+
+  @Test("work an older version saved, and this one never does, is deleted and not sent")
+  func dropsWorkNoLongerSaved() async throws {
+    func saved(_ name: String, transient: Bool) -> TransactionWrapper {
+      var transaction = TestTransaction(name, lane: 1, replays: true)
+      transaction.type = .mutation(MutationConfig(transient: transient))
+      return TransactionWrapper(id: .generate(), date: Date(timeIntervalSinceNow: -20), transaction: transaction)
+    }
+    let registration = saved("previous phone", transient: true)
+    let persistence = TestPersistence([registration, saved("kept", transient: false)])
+    try await TestRealtime.run(TestRealtime(persistence: persistence)) { test in
+      #expect(await eventually { await persistence.saved.isEmpty })
+      #expect(await sent(test.server) == ["kept"])
+      #expect(await (registration.transaction as? TestTransaction)?.log.events == [])
+    }
+  }
+
   @Test("the process ending keeps saved work, signing out does not")
   func endings() async throws {
     for signsOut in [true, false] {

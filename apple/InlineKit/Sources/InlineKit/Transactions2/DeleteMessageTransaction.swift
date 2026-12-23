@@ -56,7 +56,7 @@ public struct DeleteMessageTransaction: Transaction2 {
     log.debug("Optimistic delete message \(messageIds) \(peerId) \(chatId)")
     do {
       try await AppDatabase.shared.dbWriter.write { db in
-        try Message.deleteMessages(db, messageIds: messageIds, chatId: chatId)
+        _ = try Message.deleteMessages(db, messageIds: messageIds, chatId: chatId)
       }
 
       Task(priority: .userInitiated) { @MainActor in

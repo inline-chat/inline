@@ -18,7 +18,9 @@ public struct PushContentEncryptionKeyMetadata: Sendable, Codable {
 public struct UpdatePushNotificationDetailsTransaction: Transaction2 {
   public var method: InlineProtocol.Method = .registerDevice
   public var context: Context
-  public var type: TransactionKindType = .mutation()
+  /// Every launch registers again, so a registration is never saved to disk. A push can launch the
+  /// app without connecting, and a saved one would only be found, too old to send, at the next launch.
+  public var type: TransactionKindType = .mutation(MutationConfig(transient: true))
 
   public struct Context: Sendable, Codable {
     public var applePushToken: String
@@ -42,6 +44,14 @@ public struct UpdatePushNotificationDetailsTransaction: Transaction2 {
       pushContentEncryptionKey: pushContentEncryptionKey,
       pushContentVersion: pushContentVersion
     )
+  }
+
+  /// The server stores the latest registration, so sending the same one twice is harmless.
+  public var reconnectReplayPolicy: TransactionReconnectPolicy? { .replaySafe }
+
+  /// One at a time: an older token or key must not land after a newer one.
+  public var executionKey: TransactionExecutionKey? {
+    TransactionExecutionKey(namespace: "push-registration", value: "device")
   }
 
   public func input(from context: Context) -> InlineProtocol.RpcCall.OneOf_Input? {

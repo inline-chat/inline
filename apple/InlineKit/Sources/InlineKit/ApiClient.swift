@@ -9,6 +9,7 @@ import Logger
 import UIKit
 #else
 import AppKit
+import SystemConfiguration
 #endif
 
 public enum APIError: Error, LocalizedError {
@@ -877,7 +878,8 @@ struct SessionInfo: Codable, Sendable {
     #elseif os(macOS)
     let clientType = "macos"
     let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
-    let deviceName = ProcessInfo.processInfo.hostName
+    // The name set in System Settings. `ProcessInfo.hostName` can wait on the network for seconds.
+    let deviceName = SCDynamicStoreCopyComputerName(nil, nil) as String?
     return SessionInfo(
       clientType: clientType,
       clientVersion: clientVersion,

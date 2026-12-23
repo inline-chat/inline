@@ -305,8 +305,14 @@ if [[ -n "$session_info_source" ]]; then
     failures=1
   fi
 
-  if ! printf '%s\n' "$session_info_source" | grep -F 'ProcessInfo.processInfo.hostName' >/dev/null; then
-    printf 'error: %s SessionInfo must use the non-resolving process host name\n' "$api_client_path" >&2
+  # ProcessInfo.hostName also resolves the name over the network on macOS and froze sign-in for seconds.
+  if printf '%s\n' "$session_info_source" | grep -F 'ProcessInfo.processInfo.hostName' >/dev/null; then
+    printf 'error: %s SessionInfo must not resolve the host name over the network\n' "$api_client_path" >&2
+    failures=1
+  fi
+
+  if ! printf '%s\n' "$session_info_source" | grep -F 'SCDynamicStoreCopyComputerName(nil, nil)' >/dev/null; then
+    printf 'error: %s SessionInfo must use the computer name from System Settings on macOS\n' "$api_client_path" >&2
     failures=1
   fi
 fi
