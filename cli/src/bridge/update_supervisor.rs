@@ -1817,7 +1817,16 @@ mod tests {
         ));
         assert_eq!(fs::read(journal(&f.paths)).unwrap(), b"{");
         drop(parent);
-        enroll_activation(&f.paths, &f.store, &runtime).unwrap();
+        // A program another test is starting holds a copy of the lock for a moment.
+        let released = std::time::Instant::now();
+        while let Err(error) = enroll_activation(&f.paths, &f.store, &runtime) {
+            assert!(
+                matches!(error, UpdateError::ActivationJournal(_))
+                    && released.elapsed() < Duration::from_secs(5),
+                "{error:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let before = fs::read(journal(&f.paths)).unwrap();
         enroll_activation(&f.paths, &f.store, &f.artifact("crash")).unwrap();
         assert_eq!(fs::read(journal(&f.paths)).unwrap(), before);
