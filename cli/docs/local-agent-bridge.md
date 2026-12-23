@@ -328,10 +328,11 @@ Implemented in `bridge/update_supervisor.rs` and `bridge/update_activity.rs`.
   from Inline, so an edit counts and a deleted one does not run. Until Inline
   answers it waits like any message whose thread can't be looked up
   (`Runtime::hold`): newer ones in its chat go after it, its sender hears about
-  it, and `/stop` drops it. Waiting messages do not hold an update. One that may
-  have reached the agent is settled with the session and never sent twice. A
-  `/new` task or a widget press can't be read back: its sender is asked to
-  repeat it.
+  it, and `/stop` drops it. After about five minutes it is refused; while not
+  even that reaches Inline, it goes on waiting. Waiting messages do not hold an
+  update. One that may have reached the agent is settled with the session and
+  never sent twice. A `/new` task or a widget press can't be read back: its
+  sender is asked to repeat it.
 - Before a store schema migration, a sibling backup of the bridge database is
   written. Stop every bridge process before restoring one.
 
