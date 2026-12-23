@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use futures_util::future::BoxFuture;
 use inline_core::sync::{
     self as core, BucketKey, ChatPeer, Cursor, Input, OpId, Output, Request, RequestFailure,
     Response, Restored, StoreOp, StoreResult,
@@ -28,6 +28,7 @@ use inline_sdk::proto;
 use inline_session::{Instant, OsRng};
 use prost::Message as _;
 use tokio::sync::{Mutex, Notify};
+use tokio::task::JoinSet;
 
 use crate::{
     BackendError, BackendResult, ClientErrorCategory, ClientEvent, ClientEventDelivery,
@@ -441,14 +442,17 @@ impl SyncManager {
         engine: &mut Engine,
         deliveries: &mut Vec<ClientEventDelivery>,
     ) -> BackendResult<bool> {
-        let mut in_flight = FuturesUnordered::<BoxFuture<'static, RequestOutcome>>::new();
+        // Tasks, not futures polled here: a request reads the session from the
+        // store, whose write gate is fair. One left unpolled in the gate's
+        // queue while this loop waits for the same gate would block both.
+        let mut in_flight = JoinSet::<RequestOutcome>::new();
         let mut discovery_failed = false;
         loop {
             loop {
                 self.check_epoch(engine)?;
                 match engine.sync.poll_output() {
                     Output::Request(op, request) => {
-                        in_flight.push(execute_request(host.clone(), op, request).boxed());
+                        in_flight.spawn(execute_request(host.clone(), op, request));
                     }
                     Output::Store(op, write) => {
                         let result = self.execute_store(host, write, deliveries).await?;
@@ -476,9 +480,15 @@ impl SyncManager {
                     }
                 }
             }
-            let Some((op, result, preceding, fatal)) = in_flight.next().await else {
+            let Some(finished) = in_flight.join_next().await else {
                 return Ok(discovery_failed);
             };
+            let (op, result, preceding, fatal) = finished.map_err(|error| {
+                BackendError::new(
+                    ClientErrorCategory::Internal,
+                    format!("sync request task failed: {error}"),
+                )
+            })?;
             if let Some(error) = fatal {
                 return Err(error);
             }
@@ -1065,6 +1075,7 @@ mod tests {
     use crate::InMemoryStore;
 
     const CHAT: BucketKey = BucketKey::Chat(ChatPeer::Chat(10));
+    const OTHER_CHAT: BucketKey = BucketKey::Chat(ChatPeer::Chat(11));
 
     /// A host whose network is the in-process bucket server and whose reducer
     /// records what it applied.
@@ -1203,6 +1214,135 @@ mod tests {
             .await
             .unwrap()
             .seq
+    }
+
+    /// A host whose fetches read the session from the store, as the real one
+    /// does before and after each call. The first fetch finds another task's
+    /// write holding the store's gate; the second one queues on that gate.
+    #[derive(Clone)]
+    struct GatedHost {
+        inner: FakeHost,
+        store: Arc<crate::SqliteStore>,
+        calls: Arc<AtomicUsize>,
+        /// Told when a fetch is about to queue on the gate.
+        waiting: Arc<Notify>,
+    }
+
+    impl GatedHost {
+        /// Two chats behind, so two fetches run at once.
+        async fn new() -> (Self, SyncManager) {
+            let store = Arc::new(crate::SqliteStore::open_in_memory().unwrap());
+            store
+                .save_sync_state(SyncState {
+                    last_sync_date: EPOCH - 10,
+                })
+                .await
+                .unwrap();
+            let inner = FakeHost::new();
+            inner.write(CHAT);
+            inner.write(OTHER_CHAT);
+            let sync = SyncManager::new(store.clone(), SyncConfig::default());
+            let host = Self {
+                inner,
+                store,
+                calls: Arc::default(),
+                waiting: Arc::default(),
+            };
+            (host, sync)
+        }
+    }
+
+    impl SyncHost for GatedHost {
+        fn get_updates_state(
+            &self,
+            date: Option<i64>,
+        ) -> BoxFuture<'static, BackendResult<(proto::GetUpdatesStateResult, Vec<proto::Update>)>>
+        {
+            self.inner.get_updates_state(date)
+        }
+
+        fn get_updates(
+            &self,
+            input: proto::GetUpdatesInput,
+        ) -> BoxFuture<'static, BackendResult<proto::GetUpdatesResult>> {
+            let host = self.clone();
+            Box::pin(async move {
+                if host.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    host.store
+                        .save_pending_sync_batch(PendingSyncBatch {
+                            key: SyncBucketKey::User,
+                            committed_state: SyncBucketState::default(),
+                            payload: Vec::new(),
+                        })
+                        .await
+                        .unwrap();
+                    let store = host.store.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                        store.abandon_sync_batch();
+                    });
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                } else {
+                    host.waiting.notify_one();
+                    host.store.load_session().await.unwrap();
+                }
+                host.inner.get_updates(input).await
+            })
+        }
+
+        fn apply_sync_batch(
+            &self,
+            updates: Vec<proto::Update>,
+            sidecars: Option<proto::UpdateSidecars>,
+        ) -> BoxFuture<'static, BackendResult<Vec<ClientEvent>>> {
+            self.inner.apply_sync_batch(updates, sidecars)
+        }
+
+        fn repair_bucket(
+            &self,
+            key: SyncBucketKey,
+            target_seq: i64,
+        ) -> BoxFuture<'static, BackendResult<SyncBucketRepair>> {
+            self.inner.repair_bucket(key, target_seq)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_waiting_for_the_store_does_not_block_the_page_before_it() {
+        let (host, sync) = GatedHost::new().await;
+        let done =
+            tokio::time::timeout(std::time::Duration::from_secs(5), sync.discover(&host)).await;
+        let reads =
+            tokio::time::timeout(std::time::Duration::from_secs(1), host.store.load_session())
+                .await;
+        assert!(done.is_ok(), "catch-up hung");
+        assert!(reads.is_ok(), "the store stayed locked");
+        done.unwrap().unwrap();
+    }
+
+    /// A caller that gives up on a catch-up ends its fetches with it, also one
+    /// queued on the gate: the next catch-up gets the store and loses nothing.
+    #[tokio::test]
+    async fn a_catch_up_dropped_while_a_fetch_waits_for_the_store_is_made_up_once() {
+        let (host, sync) = GatedHost::new().await;
+        tokio::select! {
+            _ = sync.discover(&host) => panic!("no fetch waited for the store"),
+            () = host.waiting.notified() => {}
+        }
+        assert!(host.inner.applied.lock().unwrap().is_empty());
+        tokio::time::timeout(std::time::Duration::from_secs(5), sync.discover(&host))
+            .await
+            .expect("the next catch-up hung")
+            .unwrap();
+        assert_eq!(*host.inner.applied.lock().unwrap(), vec![1, 1]);
+        for chat in [CHAT, OTHER_CHAT] {
+            let state = host.store.sync_bucket_state(sync_bucket_key(chat)).await;
+            assert_eq!(state.unwrap().seq, 1);
+        }
+        assert!(host.store.pending_sync_batches().await.unwrap().is_empty());
+        // Nothing is left to fetch.
+        sync.discover(&host).await.unwrap();
+        assert_eq!(*host.inner.applied.lock().unwrap(), vec![1, 1]);
     }
 
     #[tokio::test]
