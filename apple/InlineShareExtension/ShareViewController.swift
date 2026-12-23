@@ -9,7 +9,7 @@ import UIKit
 final class ShareViewController: UIViewController {
   private let log = Log.scoped("ShareViewController")
   private let shared = BridgeManager.shared.loadSharedData()?.shareExtensionData
-  private lazy var model = ShareModel(uploadsBeforeSend: shared?.uploadsBeforeSend ?? true)
+  private lazy var model = ShareModel(shared: shared)
   private var hasEnded = false
 
   override func viewDidLoad() {
@@ -37,12 +37,7 @@ final class ShareViewController: UIViewController {
       hostingController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
 
-    if shared != nil {
-      model.open(extensionContext?.inputItems as? [NSExtensionItem] ?? [])
-    } else {
-      // Without chats there is nowhere to send it.
-      Task { await model.checkSignIn() }
-    }
+    model.open(extensionContext?.inputItems as? [NSExtensionItem] ?? [])
   }
 
   override func viewDidDisappear(_ animated: Bool) {
