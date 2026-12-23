@@ -227,7 +227,10 @@ final class MessageMenuActions: NSObject {
 
     if let sticker = message.sticker {
       actions += StickerMenu.messageActions(for: sticker) { [weak self] page in
-        StickerSheetPresenter.present(page, from: self?.presenter(), send: ComposeView.stickerSender(for: message.peerId))
+        let presenter = self?.presenter()
+        StickerSheetPresenter.present(
+          page, from: presenter, send: ComposeView.stickerSender(for: message.peerId, in: presenter?.viewIfLoaded?.window)
+        )
       }
     }
 

@@ -479,6 +479,7 @@ public class ChatContainerView: UIView {
     noAccessBar?.isHidden = isReplaced || !isBlockedByBotAccess
     composeView.isHidden = isReplaced || isBlockedByBotAccess
     composeView.isUserInteractionEnabled = !composeView.isHidden
+    composeView.takesMessages = !isBlockedByBotAccess
   }
 
   private func makeNoAccessBar() -> BotNoAccessBarView {

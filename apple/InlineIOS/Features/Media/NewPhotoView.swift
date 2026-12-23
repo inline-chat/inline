@@ -596,7 +596,7 @@ final class NewPhotoView: UIView {
   private func openStickerPack(_ sticker: InlineProtocol.Sticker) {
     guard opensStickerPack else { return }
     StickerSheetPresenter.present(
-      .packID(sticker.packID), from: findViewController(), send: ComposeView.stickerSender(for: fullMessage.peerId)
+      .packID(sticker.packID), from: findViewController(), send: ComposeView.stickerSender(for: fullMessage.peerId, in: window)
     )
   }
 

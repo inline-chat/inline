@@ -197,6 +197,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   var onHeightChange: ((CGFloat, ComposeHeightChangeAnimation) -> Void)?
   /// Something needs the composer: whatever took its place gives it back.
   var onNeedsPlace: (() -> Void)?
+  /// False where the user can't write. Stays true while search or selection has the composer's place.
+  var takesMessages = true
   var executeInlineCommand: ((InlineCommandAction) async throws -> InlineCommandExecution?)?
   private let submitAttachmentSend: (TransactionSendMessage) -> Void
   private var inlineCommandTask: Task<Void, Never>?

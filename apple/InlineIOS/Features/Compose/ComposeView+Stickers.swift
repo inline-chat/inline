@@ -110,11 +110,12 @@ extension ComposeView {
   /// Sends a sticker from a pack. It answers the message being replied to, and leaves the draft alone.
   func sendSticker(_ sticker: InlineProtocol.Sticker, sendMode: MessageSendMode? = nil) {
     guard let peerId, let chatId else { return }
+    let replyToMsgId = ChatState.shared.getState(peer: peerId).replyingMessageId
     let transaction = SendMessageTransaction(
-      text: nil, peerId: peerId, chatId: chatId,
-      replyToMsgId: ChatState.shared.getState(peer: peerId).replyingMessageId, sticker: sticker, sendMode: sendMode
+      text: nil, peerId: peerId, chatId: chatId, replyToMsgId: replyToMsgId, sticker: sticker, sendMode: sendMode
     )
-    ChatState.shared.clearReplyingMessageId(peer: peerId)
+    // With no reply to clear, this would bring up the keyboard for an edit or a forward that waits.
+    if replyToMsgId != nil { ChatState.shared.clearReplyingMessageId(peer: peerId) }
     IntentDonationCoordinator.donateOutgoing(peerId: peerId, chatId: chatId)
     Task {
       do { try await Api.realtime.send(transaction) } catch { Log.shared.error("Failed to send sticker", error: error) }
@@ -160,10 +161,18 @@ extension ComposeView {
 
   func noteOnScreen() { if window != nil { Self.onScreen.add(self) } else { Self.onScreen.remove(self) } }
 
-  /// Sends into a chat whose composer is on screen. Nil where the user can't write.
-  static func stickerSender(for peer: InlineKit.Peer) -> ((InlineProtocol.Sticker) -> Void)? {
-    guard let composer = onScreen.allObjects.first(where: { $0.peerId == peer && $0.window != nil && !$0.isHidden }) else { return nil }
-    return { [weak composer] in composer?.sendSticker($0) }
+  /// Sends into the chat `window` shows, also while it is being searched. Nil where the user can't write.
+  /// A chat can be open in several windows.
+  static func stickerSender(for peer: InlineKit.Peer, in window: UIWindow?) -> ((InlineProtocol.Sticker) -> Void)? {
+    guard let window, let composer = onScreen.allObjects.first(where: {
+      $0.peerId == peer && $0.window === window && $0.takesMessages
+    }) else { return nil }
+    return { [weak composer] sticker in
+      guard let composer, composer.takesMessages else { return }
+      // Search ends, as it does for a reply.
+      composer.onNeedsPlace?()
+      composer.sendSticker(sticker)
+    }
   }
 }
 
