@@ -516,6 +516,9 @@ final class NewVideoView: NSView {
     return view
   }()
 
+  /// Shows the message's video when it is on another site: that one has a picture, a player and a state of its own.
+  private var remoteView: RemoteVideoView?
+
   private let overlayViewModel = VideoOverlayViewModel()
   private lazy var overlayView = VideoOverlayView(viewModel: overlayViewModel, onCancel: { [weak self] in
     self?.cancelActiveTransfer()
@@ -605,6 +608,7 @@ final class NewVideoView: NSView {
     }
     updateCornerRadii()
     updateMasks()
+    updateRemoteVideo()
     updateTinyThumbnailBackground()
     syncUploadProgressBinding()
     syncPlaybackPosition()
@@ -663,6 +667,7 @@ final class NewVideoView: NSView {
     addSubview(positionLine)
     addSubview(durationBadgeBackground)
     addSubview(durationBadge)
+    updateRemoteVideo()
     layoutParts()
 
     updateTinyThumbnailBackground()
@@ -675,6 +680,22 @@ final class NewVideoView: NSView {
     updateDurationLabel()
     updateOverlay()
     updateAnimatedPlayback()
+  }
+
+  private func updateRemoteVideo() {
+    guard let remote = fullMessage.message.remoteVideo else {
+      remoteView?.removeFromSuperview()
+      remoteView = nil
+      return
+    }
+    let view = remoteView ?? RemoteVideoView(frame: .zero)
+    if remoteView == nil {
+      remoteView = view
+      addSubview(view, positioned: .above, relativeTo: overlayView)
+      layoutParts()
+      updateRasterization()
+    }
+    view.show(remote)
   }
 
   private func addImageViewIfNeeded() {
@@ -721,7 +742,7 @@ final class NewVideoView: NSView {
   /// A rasterized layer would cut the picture off at the view's bounds when it bleeds into the tail, and would be
   /// rendered again for every frame of a video playing in it.
   private func updateRasterization() {
-    let rasterizes = bubbleBleed == nil && inlinePlayer == nil && animatedPlayerView.isHidden
+    let rasterizes = bubbleBleed == nil && inlinePlayer == nil && animatedPlayerView.isHidden && remoteView == nil
     if layer?.shouldRasterize != rasterizes { layer?.shouldRasterize = rasterizes }
   }
 
@@ -743,6 +764,7 @@ final class NewVideoView: NSView {
     for view in [animatedPlayerView, inlinePlayerView, imageView] where view.frame != pictureFrame {
       view.frame = pictureFrame
     }
+    if let remoteView, remoteView.frame != pictureFrame { remoteView.frame = pictureFrame }
     let line = VideoPositionLineView.height
     let lineFrame = NSRect(
       x: pictureFrame.minX, y: isFlipped ? pictureFrame.maxY - line : pictureFrame.minY,
@@ -1110,6 +1132,12 @@ final class NewVideoView: NSView {
     // The badge's width follows its text (`layoutParts`).
     defer { needsLayout = true }
 
+    if remoteView != nil {
+      durationBadge.isHidden = true
+      durationBadgeBackground.isHidden = true
+      return
+    }
+
     if isPendingUpload() {
       durationBadge.isHidden = false
       durationBadgeBackground.isHidden = false
@@ -1203,7 +1231,9 @@ final class NewVideoView: NSView {
   }
 
   private func isPendingUpload() -> Bool {
+    // Neither a stored GIF nor a video on another site is uploaded.
     fullMessage.message.status == .sending && fullMessage.videoInfo?.video.cdnUrl == nil
+      && fullMessage.message.unsentGifID == nil && fullMessage.message.remoteVideo == nil
   }
 
   private func isDownloadInFlight() -> Bool {
@@ -1232,6 +1262,12 @@ final class NewVideoView: NSView {
   private func updateOverlay() {
     if !Thread.isMainThread {
       DispatchQueue.main.async { [weak self] in self?.updateOverlay() }
+      return
+    }
+
+    if remoteView != nil {
+      overlayView.isHidden = true
+      backgroundView.isHidden = false
       return
     }
 
@@ -1450,6 +1486,24 @@ final class NewVideoView: NSView {
 
   /// Plays the video in the viewer at once, from its file or while it downloads.
   @objc func openVideo(_: Any? = nil) {
+    if let remoteView, let remote = fullMessage.message.remoteVideo {
+      switch remoteView.state {
+      case let .shown(file) where file.usedCacheFile != nil: VideoViewerController.open(file: file, from: window)
+      case .shown:
+        // It plays on after its file was removed for its age. The viewer needs a new one.
+        RemoteVideoConsent.ask(for: remote, over: window) { [weak self] in
+          guard self?.fullMessage.message.remoteVideo == remote else { return }
+          self?.remoteView?.load { VideoViewerController.open(file: $0, from: self?.window) }
+        }
+      case .waiting, .failed:
+        RemoteVideoConsent.ask(for: remote, over: window) { [weak self] in
+          // The row may show another message by now.
+          if self?.fullMessage.message.remoteVideo == remote { self?.remoteView?.load() }
+        }
+      case .loading: break
+      }
+      return
+    }
     // One still being sent plays from its file only.
     guard let video = currentVideoInfo, hasLocalVideoFile() || !isPendingUpload() else { return }
     VideoViewerController.open(

@@ -9,6 +9,7 @@ struct PrivacySettingsDetailView: View {
   @State private var isEditingFocusExceptions = false
   @State private var isPickingTimeZone = false
   @ObservedObject private var focusReporter = FocusStatusReporter.shared
+  @AppStorage(KlipyPreferences.isOnKey) private var loadsFromKlipy = true
 
   var body: some View {
     Form {
@@ -98,6 +99,20 @@ struct PrivacySettingsDetailView: View {
         .settingsSearchAnchor(.transcribeVoiceMessages)
       } header: {
         SettingsSectionHeader("Voice Messages")
+      }
+
+      if KlipyPreferences.isOffered() {
+        Section {
+          Toggle(isOn: Binding(get: { loadsFromKlipy }, set: { KlipyPreferences.setOn($0) })) {
+            SettingsRowLabel(
+              .loadKlipyGIFs,
+              description: "Search KLIPY and play its GIFs in chats on this Mac. KLIPY sees this Mac’s IP address, the words you search for, and the GIFs you load and send. When this is off, you choose for each GIF."
+            )
+          }
+          .settingsSearchAnchor(.loadKlipyGIFs)
+        } header: {
+          SettingsSectionHeader("GIFs")
+        }
       }
 
       if !fileLinkSenders.isEmpty {
