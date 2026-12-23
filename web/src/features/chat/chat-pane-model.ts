@@ -237,6 +237,12 @@ export class OpenChat {
       request: (range) => model.request(range),
       markRead: (decision) => model.markRead(decision.maxId, { readsAll: decision.kind === "readAll" }),
       savePlace: (place) => this.#savePlace(place),
+      // The core keeps what the timeline draws and lets go of the rest, or a long visit would hold every page.
+      trimmed: () => {
+        const kept: RowKey[] = []
+        for (const item of this.timeline.rendered.peek()) if (item.kind === "message") kept.push(...(item.album ?? [item.row]).map(rowKeyOf))
+        model.trimToRows(kept)
+      },
     })
 
     const onStage = options.hooks?.onStage
@@ -293,21 +299,6 @@ export class OpenChat {
       effect(() => {
         const readState = model.readState.get()
         if (readState) untracked(() => this.timeline.setReadState(readState))
-      })
-      // The timeline trimmed its rendered range (idle, far from the reader): the core may
-      // release the rows outside it, so a long visit does not keep every page in memory.
-      let renderedCount = 0
-      effect(() => {
-        const { start, end } = this.timeline.range.get()
-        const count = end - start
-        const shrank = count < renderedCount
-        renderedCount = count
-        if (!shrank || !this.#opened.peek()) return
-        untracked(() => {
-          const kept: RowKey[] = []
-          for (const item of this.timeline.rendered.peek()) if (item.kind === "message") kept.push(rowKeyOf(item.row))
-          model.trimToRows(kept)
-        })
       })
       // An unread line still loading falls back to latest when the connection drops, whatever the header shows of it.
       effect(() => {

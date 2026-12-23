@@ -114,6 +114,8 @@ export type TimelineControllerOptions = {
   markRead?: (decision: Exclude<ReadDecision, { kind: "none" }>) => void
   /** Persist per chat; null clears it. */
   savePlace?: (place: SavedPlace | null) => void
+  /** The rendered range was cut down to the rows around the reader. The core can let go of the loaded rows outside it. */
+  trimmed?: () => void
 }
 
 export interface TimelineController {
@@ -791,7 +793,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       lastVisible: last ?? current.end - 1,
       following: mode.peek() === "following" && pinned,
     })
-    if (plan) setRange(plan)
+    if (!plan) return
+    setRange(plan)
+    send(() => options.trimmed?.())
   }
 
   // -------------------------------------------------------------------------

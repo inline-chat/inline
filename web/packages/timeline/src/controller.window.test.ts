@@ -235,6 +235,24 @@ describe("trimming", () => {
     // Rows on both sides of the viewport are kept: all there were above it, and most below.
     expect(h.fake.keys().indexOf(reading)).toBe(above)
     expect(h.fake.keys().length - h.fake.keys().indexOf(reading)).toBeGreaterThan(50)
+    // It says so once, with the rows it kept.
+    expect(h.trims).toEqual([h.controller.rendered.peek()])
+  })
+
+  it("says it trimmed only then: not when older rows come in, or a jump goes elsewhere in the loaded rows", () => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(101, 200))
+    h.update(history(1, 200))
+    h.advance(300)
+    h.controller.jumpToMessage(mid(20))
+    h.advance(1000)
+    h.controller.jumpToLatest()
+    h.advance(1000)
+    h.update([])
+    h.update(history(200, 201))
+    h.update(history(150, 201))
+    h.advance(1000)
+    expect(h.trims).toEqual([])
   })
 
   it("keeps the newest rows when trimming a list that follows latest", () => {

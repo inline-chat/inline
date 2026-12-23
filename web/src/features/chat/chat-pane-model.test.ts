@@ -1,6 +1,7 @@
 import type { DraftRow, MessageRow, MessageRowId, QueryDescriptor, WindowResource } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
+import { createFakeHost } from "@inline/timeline/testing"
 import { AccountSession } from "@inline/view/features"
 import { describe, expect, it, vi } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
@@ -189,6 +190,81 @@ describe("ChatPaneModel", () => {
     await s.flush()
     expect(followed).toEqual([null, { text: "hello", revision: 3 }, null])
     stop()
+  })
+
+  describe("what the timeline no longer draws", () => {
+    /** The chat on screen. */
+    const onScreen = () => {
+      const fake = createFakeHost({ viewportHeight: 600, devicePixelRatio: 1 })
+      const s = setup({ clock: fake.clock, frames: fake.frames })
+      s.open(5)
+      const chat = s.pane.current.peek()!
+      chat.timeline.attach(fake.host)
+      const draw = () => {
+        for (let frame = 0; frame < 30; frame += 1) {
+          fake.setRows(chat.timeline.rendered.peek().map((item) => ({ key: item.key, height: 60 })))
+          fake.frame()
+        }
+      }
+      return {
+        ...s,
+        chat,
+        /** The core answers, and the page draws what the timeline asks for. */
+        show: async (rows: MessageRow[], extra: Partial<WindowResource> = {}) => {
+          await s.answer(5, rows, extra)
+          draw()
+        },
+        released: () => s.core.endpoint.commands("trimWindow").map((command) => command.keep),
+      }
+    }
+
+    const messages = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => message(5, from + index))
+
+    it("is not what only just came: older messages, above which the day's line moves", async () => {
+      const s = onScreen()
+      await s.show(messages(2, 2), { hasOlder: true })
+      await s.show(messages(1, 2))
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(2)
+
+      // A page, for a reader at the end of a full view.
+      await s.show(messages(101, 150), { hasOlder: true })
+      await s.show(messages(51, 150), { hasOlder: true })
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(100)
+      expect(s.released()).toEqual([])
+    })
+
+    it("is not what went and came back", async () => {
+      const s = onScreen()
+      await s.show(messages(1, 3))
+      await s.show([])
+      await s.show(messages(4, 4), { hasOlder: true })
+      await s.show(messages(1, 4))
+      await s.show(messages(1, 3))
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(3)
+      expect(s.released()).toEqual([])
+    })
+
+    it("is not what a jump leaves behind", async () => {
+      const s = onScreen()
+      await s.show(messages(1, 250))
+      await s.show(messages(1, 400))
+      const drawn = s.chat.timeline.rendered.peek().length
+      s.chat.timeline.jumpToMessage(mid(20))
+      await s.show(messages(1, 400))
+      expect(s.chat.timeline.rendered.peek().length).toBeLessThan(drawn)
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(400)
+      expect(s.released()).toEqual([])
+    })
+
+    it("goes from the core's memory once there is much of it, and an album stays whole", async () => {
+      const s = onScreen()
+      const photo = (row: MessageRow): MessageRow => ({ ...row, groupedId: "8", media: { kind: "photo", id: `p${row.messageId}`, width: 10, height: 10 } } as unknown as MessageRow)
+      await s.show(messages(1, 5))
+      await s.show([...messages(1, 397), ...messages(398, 400).map(photo)])
+      expect(s.chat.timeline.items.peek().at(-1)).toMatchObject({ album: [{ messageId: "398" }, { messageId: "399" }, { messageId: "400" }] })
+      expect(s.released()).toEqual([{ from: mid(199) }])
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(202)
+    })
   })
 
   it("tells the timeline that the first page was refused, and again when it is not", async () => {
