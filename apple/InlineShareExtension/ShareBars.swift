@@ -80,22 +80,16 @@ struct ShareSearchBar: View {
         .font(.body)
         .submitLabel(.search)
         .focused($isFocused)
-
-      if !text.isEmpty {
-        Button {
-          text = ""
-        } label: {
-          Image(systemName: "xmark.circle.fill")
-            .font(.body.weight(.semibold))
-            .foregroundStyle(.tertiary)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Clear search")
-      }
     }
-    .padding(.horizontal, 14)
+    .padding(.leading, 14)
+    .padding(.trailing, text.isEmpty ? 14 : 44)
     .padding(.vertical, 10)
     .frame(minHeight: 48)
+    .overlay(alignment: .trailing) {
+      if !text.isEmpty {
+        ShareClearButton("Clear search") { text = "" }
+      }
+    }
   }
 }
 
@@ -125,37 +119,50 @@ private struct ShareCommentField: View {
   }
 
   private var field: some View {
-    HStack(alignment: .bottom, spacing: 8) {
-      TextField("Write a message", text: $caption, axis: .vertical)
-        .textFieldStyle(.plain)
-        .font(.body)
-        .lineLimit(1 ... 4)
-        .focused($isFocused)
-        .textInputAutocapitalization(.sentences)
-        .autocorrectionDisabled(false)
-        .accessibilityLabel("Write a message")
-
-      if !caption.isEmpty {
-        Button {
-          withAnimation(.snappy(duration: 0.14, extraBounce: 0)) {
-            caption = ""
+    TextField("Write a message", text: $caption, axis: .vertical)
+      .textFieldStyle(.plain)
+      .font(.body)
+      .lineLimit(1 ... 4)
+      .focused($isFocused)
+      .textInputAutocapitalization(.sentences)
+      .autocorrectionDisabled(false)
+      .accessibilityLabel("Write a message")
+      .padding(.leading, 13)
+      .padding(.trailing, caption.isEmpty ? 14 : 42)
+      .padding(.vertical, 9)
+      .frame(minHeight: 48)
+      .overlay(alignment: .bottomTrailing) {
+        if !caption.isEmpty {
+          ShareClearButton("Clear comment") {
+            withAnimation(.snappy(duration: 0.14, extraBounce: 0)) { caption = "" }
           }
-        } label: {
-          Image(systemName: "xmark.circle.fill")
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .frame(width: 26, height: 30)
+          .transition(.scale(scale: 0.8).combined(with: .opacity))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Clear comment")
-        .transition(.scale(scale: 0.8).combined(with: .opacity))
       }
+      .animation(.snappy(duration: 0.16, extraBounce: 0), value: caption.isEmpty)
+  }
+}
+
+/// The icon is small, but a finger gets the whole end of the field.
+private struct ShareClearButton: View {
+  let label: LocalizedStringKey
+  let action: () -> Void
+
+  init(_ label: LocalizedStringKey, action: @escaping () -> Void) {
+    self.label = label
+    self.action = action
+  }
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: "xmark.circle.fill")
+        .font(.system(size: 17, weight: .semibold))
+        .foregroundStyle(.tertiary)
+        .frame(width: 44, height: 48)
+        .contentShape(.rect)
     }
-    .padding(.leading, 13)
-    .padding(.trailing, caption.isEmpty ? 14 : 8)
-    .padding(.vertical, 9)
-    .frame(minHeight: 48)
-    .animation(.snappy(duration: 0.16, extraBounce: 0), value: caption.isEmpty)
+    .buttonStyle(.plain)
+    .accessibilityLabel(label)
   }
 }
 
