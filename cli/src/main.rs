@@ -9783,6 +9783,7 @@ mod cli_parsing_tests {
                     ..Default::default()
                 }],
                 acknowledgements: None,
+                message_acks: None,
             },
             translations: vec![proto::MessageTranslation {
                 message_id: 7,
