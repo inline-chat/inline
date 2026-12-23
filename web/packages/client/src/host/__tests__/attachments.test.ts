@@ -143,7 +143,7 @@ describe("what a file is uploaded as", () => {
   it("an image that is no photo goes as a file, under its own name", async () => {
     const files = [
       { name: "logo.svg", type: "image/svg+xml" },
-      { name: "party.gif", type: "image/gif" },
+      { name: "party.gif", type: "image/gif", bytes: ascii("GIF89a") },
     ]
     expect((await stage(files)).uploads).toEqual([
       ["DOCUMENT", "image/svg+xml", "logo.svg"],
@@ -182,6 +182,26 @@ describe("what a file is uploaded as", () => {
     expect(uploads.map(([kind]) => kind)).toEqual(["DOCUMENT", "DOCUMENT", "VIDEO"])
     const blanked = [...video.slice(0, 20), ...ascii("free"), ...Array<number>(8).fill(0)]
     expect(sent).toEqual([jpeg(), blanked, blanked])
+  })
+
+  it("a picture or video the browser has no type for goes by its name", async () => {
+    const video = [0, 0, 0, 8, ...ascii("ftyp"), 0, 0, 0, 24, ...ascii("moov"), 0, 0, 0, 16, ...ascii("udta"), ...ascii("48.9,02.")]
+    const { uploads, sent } = await stage(
+      [
+        { name: "IMG_1.HEIC", type: "", bytes: video },
+        { name: "clip.mov", type: "application/octet-stream", bytes: video },
+        { name: "notes.mov.zip", type: "", bytes: video },
+        { name: "mov", type: "", bytes: video },
+      ],
+      null,
+    )
+    expect(uploads).toEqual([
+      ["DOCUMENT", "image/heic", "IMG_1.HEIC"],
+      ["DOCUMENT", "video/quicktime", "clip.mov"],
+      ["DOCUMENT", "application/octet-stream", "notes.mov.zip"],
+      ["DOCUMENT", "application/octet-stream", "mov"],
+    ])
+    expect(sent.map((bytes) => String.fromCharCode(...bytes).includes("48.9"))).toEqual([false, false, true, true])
   })
 })
 

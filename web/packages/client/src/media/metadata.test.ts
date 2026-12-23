@@ -1,7 +1,7 @@
 import { crc32 } from "node:zlib"
 import { describe, expect, it } from "vitest"
 import { ascii, be16, be32, chunk, exif, jpeg, png, segment, type Bytes } from "./testing/pictures"
-import { namesCamera, withoutMetadata } from "./metadata"
+import { isAnimated, namesCamera, withoutMetadata } from "./metadata"
 
 const file = (bytes: Bytes, type = "") => new Blob([Uint8Array.from(bytes)], { type })
 const bytesOf = async (blob: Blob) => Array.from(new Uint8Array(await blob.arrayBuffer()))
@@ -53,6 +53,10 @@ describe("a JPEG", () => {
     expect(await clean(progressive(identifying.comment))).toEqual(progressive([]))
   })
 
+  it("is read past stray bytes between its blocks, as it is when it is drawn", async () => {
+    expect(await clean(jpeg([7, ...identifying.exif, 0xff, 0x00, 8, 0xff, ...identifying.comment, ...profile]))).toEqual(jpeg([7, 0xff, 0x00, 8, 0xff, ...profile]))
+  })
+
   it("is left alone where it breaks off", async () => {
     for (const bytes of [[0xff, 0xd8, 0xff], [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff, 1], jpeg().slice(0, -9)]) expect(await clean(bytes)).toEqual(bytes)
   })
@@ -81,17 +85,38 @@ describe("a PNG", () => {
   })
 })
 
-it("a WebP loses its EXIF and XMP, and says so", async () => {
+describe("a WebP", () => {
   const part = (type: string, data: Bytes) => [...ascii(type), ...be32(data.length).reverse(), ...data, ...(data.length % 2 ? [0] : [])]
   const webp = (flags: number, ...parts: Bytes[]) => {
     const body = [...ascii("WEBP"), ...part("VP8X", [flags, 0, 0, 0, 9, 0, 0, 9, 0, 0]), ...parts.flat()]
     return [...ascii("RIFF"), ...be32(body.length).reverse(), ...body]
   }
   const [profile, pixels] = [part("ICCP", ascii("odd")), part("VP8 ", ascii("pixels"))]
-  // Animation, EXIF, XMP and a color profile, then without the two.
-  expect(await clean(webp(0x2e, profile, pixels, part("EXIF", exif({ make: "Samsung" }).slice(10)), part("XMP ", ascii("<x>"))))).toEqual(webp(0x22, profile, pixels))
-  const plain = file(webp(0x20, profile, pixels))
-  expect(await withoutMetadata(plain)).toBe(plain)
+
+  it("loses its EXIF, XMP and credentials, and says so", async () => {
+    // Animation, EXIF, XMP and a color profile, then without the two.
+    expect(await clean(webp(0x2e, profile, pixels, part("EXIF", exif({ make: "Samsung" }).slice(10)), part("XMP ", ascii("<x>")), part("C2PA", ascii("Pixel"))))).toEqual(webp(0x22, profile, pixels))
+    const plain = file(webp(0x20, profile, pixels))
+    expect(await withoutMetadata(plain)).toBe(plain)
+  })
+
+  it("stays upright", async () => {
+    const upright = part("EXIF", [...ascii("MM\0*"), ...be32(8), ...be16(1), ...be16(0x0112), ...be16(3), ...be32(1), ...be16(6), 0, 0, ...be32(0)])
+    expect(await clean(webp(0x0c, pixels, part("EXIF", exif({ make: "Samsung", orientation: 6, order: "II" }).slice(10)), part("XMP ", ascii("<x>"))))).toEqual(webp(0x08, pixels, upright))
+  })
+
+  it("moves when it says so", async () => {
+    expect(await isAnimated(file(webp(0x02, pixels)))).toBe(true)
+    expect(await isAnimated(file(webp(0x2c, pixels)))).toBe(false)
+    expect(await isAnimated(file([...ascii("RIFF"), 9, 0, 0, 0, ...ascii("WEBPVP8 "), 1, 0, 0, 0, 0xff]))).toBe(false)
+  })
+})
+
+it("a GIF, a PNG with frames and a sequence of AVIFs move; a still PNG, JPEG or AVIF does not", async () => {
+  const frames = chunk("acTL", [...be32(2), ...be32(0)])
+  for (const bytes of [ascii("GIF89a"), png([...chunk("iCCP", ascii("profile")), ...frames]), [...be32(24), ...ascii("ftypavis")]]) expect(await isAnimated(file(bytes))).toBe(true)
+  // Frames named behind the picture are not read.
+  for (const bytes of [png(), [...png().slice(0, -12), ...frames], jpeg(), [...be32(24), ...ascii("ftypavif")], []]) expect(await isAnimated(file(bytes))).toBe(false)
 })
 
 /** A box of HEIC, AVIF, MP4 and MOV. */
@@ -129,6 +154,19 @@ describe("an HEIC or AVIF", () => {
       expect(await clean(heic(camera, xmp, inside, wide))).toEqual(heic(blank, xmp.map(() => 0), inside, wide))
     }
   })
+
+  it("ends where its picture ends: a motion photo's video and its place do not go", async () => {
+    const plain = await clean(heic(camera, xmp))
+    const video = box("mpvd", box("ftyp", ascii("mp42")), box("moov", ascii("+48.9+02.3/")))
+    for (const rest of [video, [...video, ...box("sefd", ascii("Image_UTC_Data"))], ascii("SEFH a camera's own"), [1, 2, 3]]) {
+      expect(await clean([...plain, ...rest])).toEqual(plain)
+    }
+  })
+
+  it("cut short goes as it is", async () => {
+    const plain = await clean(heic(camera, xmp))
+    expect(await clean(plain.slice(0, -4))).toEqual(plain.slice(0, -4))
+  })
 })
 
 describe("an MP4 or MOV", () => {
@@ -146,10 +184,11 @@ describe("an MP4 or MOV", () => {
     )
   })
 
+  const table = (type: string, ...values: number[]) => full(type, 0, values.flatMap(be32))
+
   it("has what such tracks hold blanked too, wherever it is between pictures and sound", async () => {
     const [ftyp, picture, sound] = [box("ftyp", ascii("isom")), ascii("PICTURE"), ascii("SOUND")]
     const places = ["48.90,02.30;", "48.91,", "02.31,900;", "48.92;"].map(ascii)
-    const table = (type: string, ...values: number[]) => full(type, 0, values.flatMap(be32))
     /** Two samples in the first chunk and one in each other; all sizes of their own, or the same. */
     const file = (samples: Bytes[], offsets: (at: number[]) => Bytes, sizes: Bytes, tracks: (facts: Bytes) => Bytes) => {
       const index = (at: number[]) => {
@@ -173,9 +212,66 @@ describe("an MP4 or MOV", () => {
     }
   })
 
-  it("loses its tracks' names, which may be the camera's", async () => {
-    const named = (name: string) => box("trak", box("mdia", full("hdlr", 0, be32(0), ascii("vide"), be32(0), be32(0), be32(0), ascii(name))))
-    expect(await clean(movie(named("GoPro AVC\0")))).toEqual(movie(named("\0".repeat(10))))
+  /** Pictures, and a track of another kind with one sample. */
+  const beside = (handler: string, sample: string, held = (bytes: Bytes) => bytes) => {
+    const ftyp = box("ftyp", ascii("isom"))
+    const data = ascii(sample)
+    const index = (at: number) =>
+      box("moov", track("vide"), held(box("trak", box("mdia", full("hdlr", 0, be32(0), ascii(handler)), box("minf", box("stbl", table("stsc", 1, 1, 1, 1), table("stsz", data.length, 1), table("stco", 1, at)))))))
+    return [...ftyp, ...index(ftyp.length + index(0).length + 15), ...box("mdat", ascii("PICTURE"), data, ascii("SOUND"))]
+  }
+
+  it("keeps pictures, sound and captions, and no track of any other kind", async () => {
+    for (const handler of ["vide", "auxv", "soun", "text", "sbtl", "subt"]) {
+      for (const sample of ["Where is my GPS?", "Going home (at last)", "latitude: a word"]) {
+        const plain = file(beside(handler, sample))
+        expect(await withoutMetadata(plain)).toBe(plain)
+      }
+    }
+    // A sports camera's serial number, the time of day, and one nobody heard of.
+    for (const handler of ["fdsc", "tmcd", "camm", "abcd"]) {
+      expect(await clean(beside(handler, "HERO13 C3531350"))).toEqual(beside(handler, "\0".repeat(15), blank))
+    }
+  })
+
+  it("loses captions that say where a drone is", async () => {
+    for (const sample of ["F/2.8, ISO 100, GPS (02.3000, 48.9000, 19), D 24m", "HOME(W: 109.31, N: 40.76) 2026-12-21", "[iso : 100] [latitude: 48.9] [longtitude: 02.3]", "$GPRMC,0821,A,48.9"]) {
+      expect(await clean(beside("sbtl", sample))).toEqual(beside("sbtl", "\0".repeat(sample.length), blank))
+    }
+  })
+
+  it("loses its tracks' and encoders' names, which may be the camera's", async () => {
+    const named = (track: string, encoder: string) => {
+      const format = box("avc1", Array<number>(42).fill(1), ascii(encoder), [0, 24, 255, 255], box("avcC", [1]))
+      return box("trak", box("mdia", full("hdlr", 0, be32(0), ascii("vide"), be32(0), be32(0), be32(0), ascii(track)), box("minf", box("stbl", full("stsd", 0, be32(1), format)))))
+    }
+    expect(await clean(movie(named("GoPro AVC\0", "\x11GoPro AVC encoder".padEnd(32, "\0"))))).toEqual(movie(named("\0".repeat(10), "\0".repeat(32))))
+  })
+
+  it("loses every box that no player needs, but for how a 360° video is shown", async () => {
+    const facts = [box("uuid", ascii("0123456789abcdefCanon EOS")), box("free", ascii("GPS N48.9")), box("abcd", ascii("ILCE-7M4"))]
+    const round = track("vide", 0, box("uuid", ascii("0123456789abcdef<GSpherical>")))
+    const recording = (...facts: Bytes[]) => [...box("ftyp"), ...facts.flat(), ...box("moov", ...facts, round, ...facts), ...facts.flat(), ...box("mdat", ascii("pictures"))]
+    expect(await clean(recording(...facts))).toEqual(recording(...facts.map(blank)))
+    // A camera's notes about its video, in the place where a picture has its index.
+    const notes = full("meta", 0, full("hdlr", 0, be32(0), ascii("nrtm")), full("xml ", 0, ascii("<Device modelName='ILCE-7M4'>")))
+    expect(await clean([...movie(), ...notes])).toEqual([...movie(), ...blank(notes)])
+  })
+
+  it("has a dashcam's places blanked where they are between the pictures", async () => {
+    const place = ascii("GPS N48.9 E02.3")
+    const at = [...box("ftyp"), ...be32(0), ...ascii("mdat"), ...ascii("PICTURE")].length
+    const dashcam = (held: Bytes, list: Bytes) => [...box("ftyp"), ...box("mdat", ascii("PICTURE"), box("free", held), ascii("PICTURE")), ...box("moov", track("vide"), list)]
+    const list = box("gps ", be32(257), be32(1), be32(at), be32(place.length + 8))
+    expect(await clean(dashcam(place, list))).toEqual(dashcam(place.map(() => 0), blank(list)))
+  })
+
+  it("has a track of very many facts", async () => {
+    const count = 150_000
+    const offsets = full("stco", 0, be32(count), Array.from({ length: count }, (_none, i) => be32(16 + i * 2)).flat())
+    const index = box("moov", box("trak", box("mdia", full("hdlr", 0, be32(0), ascii("meta")), box("minf", box("stbl", table("stsc", 1, 1, 1, 1), table("stsz", 1, count), offsets)))))
+    const cleaned = await clean([...box("ftyp"), ...box("mdat", Array<number>(count * 2).fill(7)), ...index])
+    expect(cleaned.slice(16, 22)).toEqual([0, 7, 0, 7, 0, 7])
   })
 
   it("has 64-bit dates and sizes", async () => {
@@ -198,8 +294,37 @@ describe("an MP4 or MOV", () => {
   })
 })
 
-it("any other file is itself", async () => {
-  for (const bytes of [[], [1], ascii("GIF89a"), ascii("%PDF-1.7 /Author (Ada)")]) {
+describe("a WebM or MKV", () => {
+  /** The length in one byte, or in eight as recorders write it. */
+  const element = (id: Bytes, body: Bytes, long = false) => [...id, ...(long ? [0x01, 0, 0, 0, ...be32(body.length)] : [0x80 | body.length]), ...body]
+  const [header, segment, info, cluster, tags] = [[0x1a, 0x45, 0xdf, 0xa3], [0x18, 0x53, 0x80, 0x67], [0x15, 0x49, 0xa9, 0x66], [0x1f, 0x43, 0xb6, 0x75], [0x12, 0x54, 0xc3, 0x67]]
+  const nothing = (bytes: Bytes) => (bytes.length < 9 ? element([0xec], bytes.slice(2).map(() => 0)) : element([0xec], bytes.slice(9).map(() => 0), true))
+  const start = element(header, ascii("webm"))
+  const [checksum, date, app] = [element([0xbf], [1, 2, 3, 4]), element([0x44, 0x61], ascii("a moment")), element([0x57, 0x41], ascii("Lavf"))]
+  const pictures = element(cluster, ascii("pictures and sound"), true)
+  const place = element(tags, ascii("com.apple.quicktime.location.ISO6709 +48.9000+002.3000/"), true)
+
+  it("has its tags and its date blanked in place, wherever they are", async () => {
+    const recording = (tags: Bytes, info: Bytes, last: Bytes) => [...start, ...element(segment, [...info, ...tags, ...pictures, ...last], true)]
+    expect(await clean(recording(place, element(info, [...checksum, ...date, ...app]), place))).toEqual(recording(nothing(place), element(info, [...nothing(checksum), ...nothing(date), ...app]), nothing(place)))
+  })
+
+  it("has them while its length is open, as a live recording's", async () => {
+    const open = [0x01, 255, 255, 255, 255, 255, 255, 255]
+    const live = (tags: Bytes) => [...start, ...segment, ...open, ...tags, ...cluster, ...open, ...ascii("pictures")]
+    expect(await clean(live(place))).toEqual(live(nothing(place)))
+  })
+
+  it("is the same file when it says nothing, or breaks off", async () => {
+    for (const bytes of [[...start, ...element(segment, [...element(info, [...checksum, ...app]), ...pictures])], start, [...start, ...segment], header, [...header, 0, 0]]) {
+      const plain = file(bytes)
+      expect(await withoutMetadata(plain)).toBe(plain)
+    }
+  })
+})
+
+it("any other file is itself, a camera's raw file too", async () => {
+  for (const bytes of [[], [1], ascii("GIF89a"), ascii("%PDF-1.7 /Author (Ada)"), ascii("the free text"), [...be32(24), ...ascii("ftypcrx \0\0\0\x01crx isom"), ...box("moov", box("uuid", ascii("Canon EOS")))]]) {
     const other = file(bytes)
     expect(await withoutMetadata(other)).toBe(other)
   }

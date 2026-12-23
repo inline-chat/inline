@@ -7,7 +7,7 @@ import {
   TINY_PREVIEW_MAX_DIMENSION,
   TINY_PREVIEW_QUALITY,
 } from "../constants"
-import { namesCamera, withoutMetadata } from "../metadata"
+import { isAnimated, namesCamera, withoutMetadata } from "../metadata"
 
 export type PreparedImage =
   | {
@@ -70,8 +70,7 @@ const within = (image: DecodedImage, maxSide: number) => {
  */
 export const createImagePreparer = (codec: ImageCodec): ImagePreparer => ({
   async prepareImage(file) {
-    // Drawn, an animation would stand still.
-    const image = file.type === "image/gif" ? undefined : await codec.decode(file).catch(() => undefined)
+    const image = (await isAnimated(file)) ? undefined : await codec.decode(file).catch(() => undefined)
     try {
       const photo = image && !sendsAsFile(image.width, image.height) ? await preparePhoto(codec, file, image).catch(() => undefined) : undefined
       return photo ?? { kind: "file", blob: await withoutMetadata(file) }

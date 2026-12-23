@@ -63,6 +63,7 @@ import {
   type MediaFetch,
   type MediaRpcCall,
   type MediaSettings,
+  withoutMetadata,
 } from "../media"
 import { AttachmentCoordinator, pendingMediaSends } from "./attachments"
 import { defaultByteStore } from "./erase"
@@ -858,7 +859,7 @@ export class AccountCore implements QueryAccount {
     if (!core) return undefined
     // Prepared as any photo: camera and location data gone, and a JPEG or PNG, the only types the server takes.
     const prepared = await core.prepareImage(file).catch(() => undefined)
-    const source = prepared?.blob ?? file
+    const source = prepared?.blob ?? (await withoutMetadata(file))
     const type = prepared?.kind === "photo" ? prepared.mimeType : mimeType
     if (type !== "image/jpeg" && type !== "image/png") return undefined
     const job = await core.uploads.start({ source, fileName: nameForType(fileName, "photo", type), mimeType: type, kind: UploadKind.PHOTO })

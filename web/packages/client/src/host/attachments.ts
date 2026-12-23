@@ -62,7 +62,7 @@ import { hasErrorNamed } from "./errors"
 import type { IntentReport, MediaSendIntents } from "./intents"
 import type { MessageIdentity } from "./message-identity"
 import type { OutgoingSend } from "../realtime/transactions/send-order"
-import { nameForType, uploadKindFor } from "./media"
+import { nameForType, typeOf, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
 
 /** An attachment no send names is discarded this long after a restart finds it. */
@@ -291,7 +291,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       report(result(tx, "confirmed"))
       return
     }
-    const mimeType = intent.mimeType || "application/octet-stream"
+    const mimeType = typeOf(intent.fileName, intent.mimeType)
     let kind: AttachmentInfo["kind"] =
       intent.as ?? (mimeType.startsWith("image/") ? "photo" : mimeType.startsWith("video/") ? "video" : "document")
     // The server takes MP4 videos with a known size only; any other (a Mac's screen recording is a .mov) goes as a file.

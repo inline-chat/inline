@@ -123,8 +123,11 @@ describe("an image that is not shown as a photo", () => {
     }
   })
 
-  it("is a GIF, which would stop moving", async () => {
-    const gif = picture("image/gif")
-    expect(await codecFor({ width: 800, height: 600 }).prepare(gif)).toEqual({ kind: "file", blob: gif })
+  it("is one that would stop moving", async () => {
+    const frames = png(chunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0]))
+    const webp = [...ascii("RIFF"), 22, 0, 0, 0, ...ascii("WEBPVP8X"), 10, 0, 0, 0, 0x02, ...Array<number>(9).fill(0)]
+    for (const moving of [picture("image/gif", ascii("GIF89a")), picture("image/png", frames), picture("image/webp", webp)]) {
+      expect(await codecFor({ width: 800, height: 600 }).prepare(moving)).toEqual({ kind: "file", blob: moving })
+    }
   })
 })

@@ -187,6 +187,27 @@ export const uploadKindFor = (kind: AttachmentInfo["kind"]): UploadKind => {
   }
 }
 
+const TYPES_BY_EXTENSION: Readonly<Record<string, string>> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  avif: "image/avif",
+  heic: "image/heic",
+  heif: "image/heif",
+  hif: "image/heif",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  "3gp": "video/3gpp",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+}
+
+/** A picked file's type. Browsers have none for some pictures and videos (an HEIC on Windows): those go by their name. */
+export const typeOf = (name: string, type: string): string =>
+  (type === "application/octet-stream" ? "" : type) || (TYPES_BY_EXTENSION[/\.(\w+)$/.exec(name)?.[1]?.toLowerCase() ?? ""] ?? "application/octet-stream")
+
 /**
  * The name a photo or video is stored under: the server checks its
  * extension, and a prepared photo is no longer what its file was called

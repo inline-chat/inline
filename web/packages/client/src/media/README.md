@@ -23,7 +23,7 @@ The Mac and iOS implementation is the behavioral specification: `apple/InlineKit
 | `scheduler.ts` | `MediaScheduler`: priorities, concurrency, dedupe, cancellation, auto-download limits, offline pause. |
 | `settings.ts` | `MediaSettings`, `shouldAutoDownload`. |
 | `image/prepare-image.ts` | `ImagePreparer` interface, the preparation logic over an `ImageCodec`, and the browser codec. |
-| `metadata.ts` | `withoutMetadata`: a picture or video without what says where, when and with what it was taken, nothing decoded. `namesCamera`. |
+| `metadata.ts` | `withoutMetadata`: a picture or video without what says where, when and with what it was taken, nothing decoded. `namesCamera`, `isAnimated`. |
 | `testing/transfer-server.ts` | `TransferServer`: the scripted server for tests (upload state machine, `GET_FILE_PART`, signed HTTP ranges, faults). |
 
 ## Public API
@@ -65,9 +65,16 @@ The pieces (`UploadEngine`, `MediaCache`, `MediaScheduler`, `downloadToCache`, t
 
 **Scheduler.** One task per cache key however many ask. Priority is the highest claim: opened, visible, nearby, prefetch; ties go in arrival order. Up to 4 files at once, at most 1 of them a prefetch. `setVisible`, `setNearby` and `setPrefetch` replace their set; a task with no claims left is canceled (its partial kept). Automatic claims obey the auto-download limits; an explicit `open` ignores them. Transient failures retry twice with backoff; a failed file is skipped by automatic claims until opened. Offline stops running downloads without spending attempts. Back online, a file that failed for a passing reason may be asked for again (`HostMedia` does, for what is on screen); one the server refused is not.
 
-**Images.** `prepareImage(file)` makes a picked image a photo by the Mac's rules (`MediaSendPreparation`): one a camera took goes within 1600 px, anything else (screenshots, graphics) within 2560 px; JPEG at 0.8, and PNG only when some of it is see-through. A camera photo over one part tries 0.72 and 0.68, to go in one round trip. It answers `{ kind: "file" }` for what is not shown as a photo: too thin (over 20 to 1) or tiny (both sides under 50 px), a GIF, or what this browser cannot draw (Chrome and HEIC). Web only: a JPEG or PNG within its size that a copy would not make smaller goes as it is. The encoded type is checked: engines differ in what a canvas returns. Drawn in sRGB: wider colors are brought into it. Hosts use the browser's codec wherever the platform has `OffscreenCanvas` (`HostMediaConfig.imagePreparer`).
+**Images.** `prepareImage(file)` makes a picked image a photo by the Mac's rules (`MediaSendPreparation`): one a camera took goes within 1600 px, anything else (screenshots, graphics) within 2560 px; JPEG at 0.8, and PNG only when some of it is see-through. A camera photo over one part tries 0.72 and 0.68, to go in one round trip. It answers `{ kind: "file" }` for what is not shown as a photo: too thin (over 20 to 1) or tiny (both sides under 50 px), what moves (a GIF, an animated PNG, WebP or AVIF: drawn anew it would stand still; the Mac sends those three as still photos), or what this browser cannot draw (Chrome and HEIC). Web only: a JPEG or PNG within its size that a copy would not make smaller goes as it is. The encoded type is checked: engines differ in what a canvas returns. Drawn in sRGB: wider colors are brought into it. Hosts use the browser's codec wherever the platform has `OffscreenCanvas` (`HostMediaConfig.imagePreparer`).
 
-**What a file says of its maker** (camera, place and date) is taken out here, as on the Mac. A photo is drawn anew; an image that goes as a file and every video go through `withoutMetadata`, which cuts those blocks out (JPEG, PNG, WebP) or blanks them in place (HEIC, AVIF, MP4, MOV, with the samples of a GPS track). Pixels, sound, color profile and which way is up stay. Any other document goes as it is.
+**What a file says of its maker** (camera, place and date) is taken out here, as on the Mac. A photo is drawn anew; an image that goes as a file and every video go through `withoutMetadata`, which cuts what says these things out (JPEG, PNG, WebP) or blanks it in place, so that no offset moves (HEIC, AVIF, MP4, MOV, WebM, MKV). Which file is which comes from its first bytes, not its name or type.
+
+- Of an HEIC, AVIF, MP4 or MOV only the boxes a reader needs stay (`NEEDED`), so a box nobody here has heard of goes. Its EXIF keeps its header and no entries, because some readers refuse a picture whose EXIF is not one.
+- A video keeps its tracks of pictures and sound, as the Mac's does, and its captions, which the Mac's does not, unless the first of them read like places (drones and dashcams write them there). Any other track goes with its samples: places, lenses, serial numbers, the time of day. So do its dates, the names of its tracks and of its encoder.
+- Pixels, sound, color profile and which way is up stay as they are.
+- What a phone puts behind a picture (a motion photo's video, a depth map) goes.
+
+Any other document goes as it is.
 
 ## Constants and their sources
 
