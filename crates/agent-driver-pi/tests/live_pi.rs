@@ -96,6 +96,7 @@ async fn lab() -> Option<Lab> {
         name: "echo".to_string(),
         command: node,
         args: vec![fixture("echo-mcp.mjs").display().to_string()],
+        tools: Vec::new(),
     }];
     Some(Lab {
         _fake: fake,

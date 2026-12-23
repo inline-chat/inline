@@ -1126,7 +1126,12 @@ impl SessionInner {
                     native.push(json!({"model": model}));
                 }
                 if let Some(mode) = &change.permission_mode {
-                    match crate::catalog::permission_rules(mode) {
+                    let Some(harness) = self.harness.upgrade() else {
+                        return Err(OpError::Unavailable(Availability::unavailable(
+                            "OpenCode is shutting down",
+                        )));
+                    };
+                    match harness.permission_rules(mode) {
                         Some(rules) => {
                             api.send(
                                 Method::PATCH,

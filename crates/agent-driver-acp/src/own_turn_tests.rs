@@ -192,6 +192,7 @@ async fn fixture(name: &'static str, version: &'static str) -> Fixture {
         name: "inline-computer".into(),
         command: "/bin/true".into(),
         args: Vec::new(),
+        tools: Vec::new(),
     }]);
     let harness = AcpHarness::new(
         Arc::new(driver),

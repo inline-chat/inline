@@ -21,6 +21,7 @@ use std::time::Duration;
 use inline_agent_bridge::harness::{Catalog, CatalogFolder, CatalogMode, ModeId};
 use inline_agent_bridge::{
     DriverCommand, DriverCommandInput, DriverModelOption, DriverSettingOption, DriverUsageWindow,
+    StdioMcpServer,
 };
 use serde_json::{Value, json};
 
@@ -30,7 +31,8 @@ use crate::api::{Api, ApiError, Query, data};
 /// approvals). OpenCode's agents allow everything but `.env` reads by default,
 /// and the plan agent denies edits.
 pub const PERMISSION_DEFAULT: &str = "default";
-/// Permission preset: ask before edits, shell commands and fetches.
+/// Permission preset: ask before edits, shell commands, fetches and operating
+/// apps.
 pub const PERMISSION_ASK: &str = "ask";
 
 /// The permission presets Inline offers.
@@ -44,7 +46,7 @@ pub fn permission_modes() -> Vec<DriverSettingOption> {
         option(
             PERMISSION_ASK,
             "Ask first",
-            Some("Ask before edits, shell commands and web fetches"),
+            Some("Ask before edits, shell commands, web fetches and using apps"),
         ),
     ]
 }
@@ -54,15 +56,29 @@ pub fn permission_modes() -> Vec<DriverSettingOption> {
 /// OpenCode evaluates agent rules, then session rules, and the last match
 /// wins; `PATCH /api/session/{id}` replaces the session rules. An empty
 /// ruleset leaves OpenCode's own. There is deliberately no blanket allow:
-/// a session `*` rule would override the plan agent's edit deny.
-pub fn permission_rules(mode: &str) -> Option<Value> {
+/// a session `*` rule would override the plan agent's edit deny. OpenCode
+/// checks an MCP tool as `<server>_<tool>`, so each tool of `servers` that
+/// acts gets a rule of its own.
+pub fn permission_rules(mode: &str, servers: &[StdioMcpServer]) -> Option<Value> {
     match mode {
         PERMISSION_DEFAULT => Some(json!([])),
-        PERMISSION_ASK => Some(json!([
-            {"action": "edit", "resource": "*", "effect": "ask"},
-            {"action": "shell", "resource": "*", "effect": "ask"},
-            {"action": "webfetch", "resource": "*", "effect": "ask"},
-        ])),
+        PERMISSION_ASK => {
+            let acting = servers.iter().flat_map(|server| {
+                server
+                    .tools
+                    .iter()
+                    .filter(|tool| !tool.read_only)
+                    .map(|tool| format!("{}_{}", server.name, tool.name))
+            });
+            Some(
+                ["edit", "shell", "webfetch"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .chain(acting)
+                    .map(|action| json!({"action": action, "resource": "*", "effect": "ask"}))
+                    .collect(),
+            )
+        }
         _ => None,
     }
 }
@@ -490,6 +506,8 @@ pub fn title_case(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use inline_agent_bridge::StdioMcpTool;
+
     use super::*;
 
     #[test]
@@ -581,12 +599,32 @@ mod tests {
 
     #[test]
     fn permission_presets_map_to_session_rules() {
+        let computer = [StdioMcpServer {
+            name: "computer".into(),
+            command: "/usr/local/bin/inline".into(),
+            args: Vec::new(),
+            tools: vec![
+                StdioMcpTool::new("snapshot", true),
+                StdioMcpTool::new("click", false),
+                StdioMcpTool::new("type_text", false),
+            ],
+        }];
+        // Tools that act ask by name; the ones that look get no rule.
         assert_eq!(
-            permission_rules(PERMISSION_ASK).unwrap()[1]["action"],
-            "shell"
+            permission_rules(PERMISSION_ASK, &computer).unwrap(),
+            json!([
+                {"action": "edit", "resource": "*", "effect": "ask"},
+                {"action": "shell", "resource": "*", "effect": "ask"},
+                {"action": "webfetch", "resource": "*", "effect": "ask"},
+                {"action": "computer_click", "resource": "*", "effect": "ask"},
+                {"action": "computer_type_text", "resource": "*", "effect": "ask"},
+            ])
         );
-        assert_eq!(permission_rules(PERMISSION_DEFAULT).unwrap(), json!([]));
-        assert!(permission_rules("bypassPermissions").is_none());
+        assert_eq!(
+            permission_rules(PERMISSION_DEFAULT, &computer).unwrap(),
+            json!([])
+        );
+        assert!(permission_rules("bypassPermissions", &computer).is_none());
         assert_eq!(title_case("deep-think"), "Deep think");
     }
 }

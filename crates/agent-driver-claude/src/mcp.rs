@@ -301,6 +301,7 @@ mod tests {
             name: "computer".into(),
             command: "/usr/local/bin/inline".into(),
             args: vec!["computer-use".into(), "mcp".into()],
+            tools: Vec::new(),
         };
         assert_eq!(
             server_config(&["inline"], &[stdio]),
