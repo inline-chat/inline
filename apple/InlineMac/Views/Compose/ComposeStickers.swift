@@ -2,11 +2,12 @@ import AppKit
 import InlineKit
 import InlineMacUI
 import InlineProtocol
+import InlineUI
 
 /// The pickers behind the composer's emoji button, one at a time.
 final class ComposePickerViewController: NSViewController {
   enum Tab: String, CaseIterable {
-    case emoji, stickers
+    case emoji, stickers, gifs
 
     /// The ones that are turned on, in the order they are shown.
     static var enabled: [Tab] {
@@ -14,6 +15,7 @@ final class ComposePickerViewController: NSViewController {
         switch $0 {
         case .emoji: true
         case .stickers: ExperimentalFeatureFlags.stickersEnabled
+        case .gifs: ExperimentalFeatureFlags.gifsEnabled
         }
       }
     }
@@ -22,6 +24,7 @@ final class ComposePickerViewController: NSViewController {
       switch self {
       case .emoji: String(localized: "Emoji")
       case .stickers: String(localized: "Stickers")
+      case .gifs: String(localized: "GIFs")
       }
     }
   }
@@ -32,6 +35,7 @@ final class ComposePickerViewController: NSViewController {
   private let tabs: [Tab]
   private let onEmoji: (String) -> Void
   private let onSticker: (InlineProtocol.Sticker) -> Void
+  private let onGif: (PickableGif) -> Void
   private let onOpen: (StickerSheetPage) -> Void
   private let onClose: () -> Void
 
@@ -49,16 +53,25 @@ final class ComposePickerViewController: NSViewController {
     return view
   }()
 
+  private lazy var gifs: GifPickerView = {
+    let view = GifPickerView()
+    view.onSelect = onGif
+    view.onClose = onClose
+    view.onNotice = { $0.show() }
+    return view
+  }()
+
   private var shown: NSView?
   private var tab: Tab { tabs[max(bar.selectedSegment, 0)] }
 
   init(
     tabs: [Tab], onEmoji: @escaping (String) -> Void, onSticker: @escaping (InlineProtocol.Sticker) -> Void,
-    onOpen: @escaping (StickerSheetPage) -> Void, onClose: @escaping () -> Void
+    onGif: @escaping (PickableGif) -> Void, onOpen: @escaping (StickerSheetPage) -> Void, onClose: @escaping () -> Void
   ) {
     self.tabs = tabs
     self.onEmoji = onEmoji
     self.onSticker = onSticker
+    self.onGif = onGif
     self.onOpen = onOpen
     self.onClose = onClose
     super.init(nibName: nil, bundle: nil)
@@ -93,29 +106,45 @@ final class ComposePickerViewController: NSViewController {
 
   override func viewDidAppear() {
     super.viewDidAppear()
-    if tab == .stickers { stickers.focusSearch() }
+    focusSearch()
   }
 
   @objc private func tabChanged() {
     UserDefaults.standard.set(tab.rawValue, forKey: Self.tabKey)
     showTab()
-    if tab == .stickers { stickers.focusSearch() }
+    focusSearch()
+  }
+
+  /// The emoji picker does this itself.
+  private func focusSearch() {
+    switch tab {
+    case .emoji: break
+    case .stickers: stickers.focusSearch()
+    case .gifs: gifs.focusSearch()
+    }
   }
 
   private func showTab() {
     shown?.removeFromSuperview()
     let next: NSView
     switch tab {
-    case .stickers:
-      next = stickers
     case .emoji:
       if emoji.parent == nil { addChild(emoji) }
       next = emoji.view
       next.translatesAutoresizingMaskIntoConstraints = true
+    case .stickers: next = stickers
+    case .gifs: next = gifs
     }
     shown = next
     view.addSubview(next)
     view.needsLayout = true
+  }
+}
+
+extension GifNotice {
+  @MainActor
+  func show() {
+    if isError { ToastCenter.shared.showError(text) } else { ToastCenter.shared.showSuccess(text) }
   }
 }
 

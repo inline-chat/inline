@@ -17,6 +17,8 @@ struct ExperimentalSettingsDetailView: View {
   private var quickForwardEnabled = false
   @AppStorage(ExperimentalFeatureFlags.stickersKey)
   private var stickersEnabled = false
+  @AppStorage(ExperimentalFeatureFlags.gifsKey)
+  private var gifsEnabled = false
   @AppStorage(EarlyUploadSettings.enabledKey)
   private var earlyUploadsEnabled = true
 
@@ -92,6 +94,16 @@ struct ExperimentalSettingsDetailView: View {
       .settingsSearchAnchor(.stickers)
       .onChange(of: stickersEnabled) { _, enabled in
         if enabled { StickerLibraryStore.shared.start() }
+      }
+      Toggle(isOn: $gifsEnabled) {
+        SettingsRowLabel(
+          .gifs,
+          description: "Work in progress. Send GIFs from the emoji button, and keep the ones you like in My GIFs."
+        )
+      }
+      .settingsSearchAnchor(.gifs)
+      .onChange(of: gifsEnabled) { _, enabled in
+        if enabled { GifStore.shared.start() }
       }
     } header: {
       SettingsSectionHeader("Messages")

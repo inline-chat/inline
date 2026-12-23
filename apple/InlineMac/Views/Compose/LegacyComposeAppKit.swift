@@ -4,6 +4,7 @@ import GRDB
 import InlineKit
 import InlineMacUI
 import InlineProtocol
+import InlineUI
 import Logger
 import SwiftUI
 import TextProcessing
@@ -2103,15 +2104,25 @@ class LegacyComposeAppKit: NSView, StickerComposer {
 
   /// Sends a sticker from a pack. It answers the message being replied to, and leaves the draft alone.
   func sendSticker(_ sticker: InlineProtocol.Sticker) {
-    let replyToMsgId = state.replyingToMsgId
+    sendPicked(SendMessageTransaction(
+      text: nil, peerId: peerId, chatId: chatId ?? 0, replyToMsgId: state.replyingToMsgId, sticker: sticker,
+      sendMode: state.sendSilently ? .modeSilent : nil
+    ))
+  }
+
+  /// Sends a GIF, in the same way.
+  func sendGif(_ gif: PickableGif) {
+    sendPicked(SendMessageTransaction(
+      text: nil, peerId: peerId, chatId: chatId ?? 0, replyToMsgId: state.replyingToMsgId,
+      gif: gif.stored, remoteVideo: gif.remoteVideo, sendMode: state.sendSilently ? .modeSilent : nil
+    ))
+  }
+
+  private func sendPicked(_ transaction: SendMessageTransaction) {
     keepCurrentChatInSidebar()
     state.clearReplyingToMsgId()
-    let transaction = SendMessageTransaction(
-      text: nil, peerId: peerId, chatId: chatId ?? 0, replyToMsgId: replyToMsgId, sticker: sticker,
-      sendMode: state.sendSilently ? .modeSilent : nil
-    )
     Task { [log] in
-      do { try await Api.realtime.send(transaction) } catch { log.error("Failed to send sticker", error: error) }
+      do { try await Api.realtime.send(transaction) } catch { log.error("Failed to send a sticker or GIF", error: error) }
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
       self.state.scrollToBottom()
@@ -2949,6 +2960,11 @@ extension LegacyComposeAppKit: ComposeEmojiButtonDelegate {
 extension LegacyComposeAppKit {
   func composeEmojiButton(_ button: ComposeEmojiButton, didPick sticker: InlineProtocol.Sticker) {
     sendSticker(sticker)
+    focus()
+  }
+
+  func composeEmojiButton(_ button: ComposeEmojiButton, didPick gif: PickableGif) {
+    sendGif(gif)
     focus()
   }
 }

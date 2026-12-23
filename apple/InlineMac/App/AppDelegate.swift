@@ -190,6 +190,41 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           default: break
           }
         }
+        // `--gif-harness <folder>`: open the chat with GIFs, and with `--gif-harness-show picker` the picker
+        // (`-experimental.gifs YES -composePickerTab 2`), searching for `--gif-harness-search <words>` and, with `--gif-harness-send`,
+        // sending the first one found. `--gif-harness-shots <folder>` draws the windows into files, which also
+        // works while the screen is locked.
+        if GifDebugFixture.isRequested {
+          try? await Task.sleep(for: .seconds(1))
+          let main = MainWindowController.all.first
+          // As a latest page from the server would, so the list follows a message sent here.
+          try? PerfHarnessFixture.certifyHistory(peer: GifDebugFixture.peer)
+          main?.openChat(peer: GifDebugFixture.peer, targetMessageId: nil)
+          GifStore.shared.start()
+          try? await Task.sleep(for: .seconds(3))
+          if GifDebugFixture.shows == "picker" {
+            ComposeEmojiButton.first(in: main?.window?.contentView?.superview)?.showEmojiPopover()
+          }
+          if let words = GifDebugFixture.searches {
+            try? await Task.sleep(for: .seconds(1))
+            func searchField(_ view: NSView) -> NSSearchField? {
+              view as? NSSearchField ?? view.subviews.lazy.compactMap(searchField).first
+            }
+            let field = NSApp.windows.lazy.filter { $0 !== main?.window }.compactMap { $0.contentView.flatMap(searchField) }.first
+            field?.stringValue = words
+            field?.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+            if GifDebugFixture.sends, let field {
+              try? await Task.sleep(for: .seconds(5))
+              for command in [#selector(NSResponder.moveDown), #selector(NSResponder.insertNewline)] {
+                _ = field.delegate?.control?(field, textView: NSTextView(), doCommandBy: command)
+              }
+            }
+          }
+          if let folder = GifDebugFixture.shots {
+            try? await Task.sleep(for: .seconds(4))
+            await WindowPictures.write(to: folder)
+          }
+        }
         // `--perf-harness-auto-delete`: open the DM with a one-week auto-delete period.
         if PerfHarnessFixture.autoDeleteRequested {
           try? await Task.sleep(for: .seconds(1))
@@ -378,6 +413,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       // Which bots this person can reach: decides composers, mentions and search.
       AgentGrantStore.shared.start()
       StickerLibraryStore.shared.start()
+      GifStore.shared.start()
     }
 
     if !didHandleInitialActivation {
@@ -895,6 +931,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         AgentWorkStateStore.shared.removeAll()
         AgentGrantStore.shared.removeAll()
         StickerLibraryStore.shared.reset()
+        GifStore.shared.reset()
         MessageFormDraftStore.shared.reset()
         MediaPlaybackPositionStore.shared.reset()
         PeerBotCommandsStore.shared.clear()

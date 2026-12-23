@@ -1,12 +1,14 @@
 import AppKit
 import InlineMacUI
 import InlineProtocol
+import InlineUI
 import TextProcessing
 
 protocol ComposeEmojiButtonDelegate: AnyObject {
   func composeEmojiButton(_ button: ComposeEmojiButton, didReceiveText text: String)
   func composeEmojiButton(_ button: ComposeEmojiButton, didReceiveSticker image: NSImage)
   func composeEmojiButton(_ button: ComposeEmojiButton, didPick sticker: InlineProtocol.Sticker)
+  func composeEmojiButton(_ button: ComposeEmojiButton, didPick gif: PickableGif)
 }
 
 final class ComposeEmojiButton: NSView {
@@ -17,7 +19,7 @@ final class ComposeEmojiButton: NSView {
   private var emojiPopover: NSPopover?
   private var isHovering = false
   weak var delegate: ComposeEmojiButtonDelegate?
-  /// Off where a sticker can't be sent, such as in a thread that doesn't exist yet.
+  /// Off where a sticker or GIF can't be sent, such as in a thread that doesn't exist yet.
   var offersStickers = false
 
   private var canShowEmojiPopover: Bool {
@@ -222,6 +224,11 @@ final class ComposeEmojiButton: NSView {
         guard let self else { return }
         popover?.performClose(nil)
         delegate?.composeEmojiButton(self, didPick: sticker)
+      },
+      onGif: { [weak self, weak popover] gif in
+        guard let self else { return }
+        popover?.performClose(nil)
+        delegate?.composeEmojiButton(self, didPick: gif)
       },
       onOpen: { [weak self, weak popover] page in
         guard let self else { return }

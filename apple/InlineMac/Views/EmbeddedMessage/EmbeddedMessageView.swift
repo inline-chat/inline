@@ -458,7 +458,8 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
       getMessageContentText(
         from: embeddedMessage.message,
         documentFileName: embeddedMessage.document?.fileName,
-        documentMimeType: embeddedMessage.document?.mimeType
+        documentMimeType: embeddedMessage.document?.mimeType,
+        videoInfo: embeddedMessage.videoInfo
       )
     }
 
@@ -486,7 +487,8 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
       getMessageContentText(
         from: fullMessage.message,
         documentFileName: fullMessage.documentInfo?.document.fileName,
-        documentMimeType: fullMessage.documentInfo?.document.mimeType
+        documentMimeType: fullMessage.documentInfo?.document.mimeType,
+        videoInfo: fullMessage.videoInfo
       )
     }
 
@@ -548,7 +550,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
 
     // Handle photo if available
     let previewPhoto = photoInfo ?? videoInfo?.thumbnail
-    let overlaySymbol = videoInfo != nil ? "play.circle.fill" : nil
+    let overlaySymbol = videoInfo.map(\.video.isShownAsGif) == false ? "play.circle.fill" : nil
     updatePhotoView(photoInfo: previewPhoto, overlaySymbol: overlaySymbol)
 
     if kind == .forwardingInCompose {
@@ -695,14 +697,17 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
   private func getMessageContentText(
     from message: Message,
     documentFileName: String?,
-    documentMimeType: String?
+    documentMimeType: String?,
+    videoInfo: VideoInfo?
   ) -> String {
     if message.isSticker == true {
       [message.sticker?.emojis.first, String(localized: "Sticker")].compactMap(\.self).joined(separator: " ")
+    } else if let remoteVideo = message.remoteVideo {
+      MessagePreviewText.video(isAnimated: remoteVideo.isAnimated)
     } else if let _ = message.photoId {
       String(localized: "Photo")
     } else if let _ = message.videoId {
-      String(localized: "🎥 Video")
+      videoInfo?.video.isShownAsGif == true ? MessagePreviewText.video(isAnimated: true) : String(localized: "🎥 Video")
     } else if let _ = message.documentId {
       MessagePreviewText.document(fileName: documentFileName, mimeType: documentMimeType)
     } else {

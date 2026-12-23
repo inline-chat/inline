@@ -4863,28 +4863,31 @@ extension MessageViewAppKit: NSMenuDelegate {
       openItem.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: "Play")
       videoItems.append(openItem)
 
-      let saveItem = NSMenuItem(
-        title: String(localized: "Save Video"),
-        action: #selector(videoView.saveVideo),
-        keyEquivalent: "s"
-      )
-      saveItem.target = videoView
-      saveItem.isEnabled = true
-      saveItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save Video")
-      videoItems.append(saveItem)
-
-      if videoView.canSaveAsGIF {
-        let saveGIFItem = NSMenuItem(
-          title: String(localized: "Save GIF"),
-          action: #selector(videoView.saveGIF),
-          keyEquivalent: "g"
+      if message.remoteVideo == nil {
+        let saveItem = NSMenuItem(
+          title: String(localized: "Save Video"),
+          action: #selector(videoView.saveVideo),
+          keyEquivalent: "s"
         )
-        saveGIFItem.target = videoView
-        saveGIFItem.isEnabled = true
-        saveGIFItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save GIF")
-        videoItems.append(saveGIFItem)
+        saveItem.target = videoView
+        saveItem.isEnabled = true
+        saveItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save Video")
+        videoItems.append(saveItem)
+
+        if videoView.canSaveAsGIF {
+          let saveGIFItem = NSMenuItem(
+            title: ExperimentalFeatureFlags.gifsEnabled ? String(localized: "Save GIF As…") : String(localized: "Save GIF"),
+            action: #selector(videoView.saveGIF),
+            keyEquivalent: "g"
+          )
+          saveGIFItem.target = videoView
+          saveGIFItem.isEnabled = true
+          saveGIFItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save GIF")
+          videoItems.append(saveGIFItem)
+        }
       }
       addSection(videoItems)
+      addSection(GifMenu.items(for: message, video: fullMessage.videoInfo?.video) { $0.show() })
     }
 
     // The message's file, or the album file under the mouse.
