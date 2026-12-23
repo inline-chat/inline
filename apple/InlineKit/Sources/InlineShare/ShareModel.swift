@@ -44,7 +44,10 @@ public final class ShareModel {
   /// What the person should know before they send.
   public var notices: [String] { readingNotices + files.compactMap(\.problem) }
 
+  /// Files start uploading while the person picks a chat. Only when the app has said they may.
   @ObservationIgnored private let uploadsBeforeSend: Bool
+  /// Without chats there is nowhere to send, so nothing is read or uploaded.
+  @ObservationIgnored private let hasChats: Bool
   @ObservationIgnored private let makeTransport: @Sendable (ShareWorkspace) -> any ShareTransport
   @ObservationIgnored private let makePreparer: @Sendable (ShareWorkspace) -> any ShareFilePreparing
   @ObservationIgnored private let makeWorkspace: @Sendable () throws -> ShareWorkspace
@@ -59,10 +62,10 @@ public final class ShareModel {
   @ObservationIgnored private var failedFile: UUID?
   @ObservationIgnored private let log = Log.scoped("ShareModel")
 
-  /// `uploadsBeforeSend`: files start uploading while the person picks a chat.
-  public convenience init(uploadsBeforeSend: Bool) {
+  /// `shared`: what the app wrote for the extension, if anything.
+  public convenience init(shared: ShareExtensionData?) {
     self.init(
-      uploadsBeforeSend: uploadsBeforeSend,
+      shared: shared,
       makeTransport: { RealtimeShareTransport(workspace: $0) },
       makePreparer: { ShareFilePreparer(workspace: $0) },
       signIn: {
@@ -74,13 +77,14 @@ public final class ShareModel {
   }
 
   init(
-    uploadsBeforeSend: Bool,
+    shared: ShareExtensionData?,
     makeTransport: @escaping @Sendable (ShareWorkspace) -> any ShareTransport,
     makePreparer: @escaping @Sendable (ShareWorkspace) -> any ShareFilePreparing,
     makeWorkspace: @escaping @Sendable () throws -> ShareWorkspace = { try ShareWorkspace() },
     signIn: @escaping @Sendable () async -> Bool
   ) {
-    self.uploadsBeforeSend = uploadsBeforeSend
+    uploadsBeforeSend = shared?.uploadsBeforeSend == true
+    hasChats = shared?.chats.isEmpty == false
     self.makeTransport = makeTransport
     self.makePreparer = makePreparer
     self.makeWorkspace = makeWorkspace
@@ -89,9 +93,14 @@ public final class ShareModel {
 
   // MARK: Opening
 
-  /// Reads what was shared, connects, and starts on the files.
+  /// Reads what was shared, connects, and starts on the files. Without chats it only finds out
+  /// what to tell the person.
   public func open(_ items: [NSExtensionItem]) {
     guard openTask == nil, !isOver else { return }
+    guard hasChats else {
+      openTask = Task { await checkSignIn() }
+      return
+    }
     let shared = items.map {
       ShareContentReader.SharedItem(text: $0.attributedContentText?.string, attachments: $0.attachments ?? [])
     }
@@ -101,8 +110,7 @@ public final class ShareModel {
     }
   }
 
-  /// For a sheet that has no chats to show, to say why.
-  public func checkSignIn() async { isSignedOut = !(await signIn()) }
+  private func checkSignIn() async { isSignedOut = !(await signIn()) }
 
   func start(with reading: ShareContentReader.Reading) async {
     guard !isOver else { return }

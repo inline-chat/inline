@@ -12,17 +12,23 @@ struct ShareModelTests {
   private let transport = FakeTransport()
   private let preparer = FakePreparer()
 
-  private func model(signedIn: Bool = true) -> ShareModel {
+  private func model(signedIn: Bool = true, shared: ShareExtensionData? = Self.shared()) -> ShareModel {
     let (transport, preparer) = (transport, preparer)
     return ShareModel(
-      uploadsBeforeSend: true,
+      shared: shared,
       makeTransport: { _ in transport },
       makePreparer: { _ in preparer },
       signIn: { signedIn }
     )
   }
 
-  private func chat(_ id: Int64) -> SharedChat {
+  private static func shared(uploadsBeforeSend: Bool? = true, hasChats: Bool = true) -> ShareExtensionData {
+    ShareExtensionData(chats: hasChats ? [chat(1)] : [], users: [], uploadsBeforeSend: uploadsBeforeSend)
+  }
+
+  private func chat(_ id: Int64) -> SharedChat { Self.chat(id) }
+
+  private static func chat(_ id: Int64) -> SharedChat {
     SharedChat(
       id: id, title: "Chat \(id)", peerUserId: nil, peerThreadId: id, lastMessageDate: nil,
       pinned: nil, spaceName: nil, emoji: nil
@@ -31,6 +37,35 @@ struct ShareModelTests {
 
   private func reading(_ files: [ShareFile] = [], texts: [String] = []) -> ShareContentReader.Reading {
     .init(content: ShareContent(files: files, texts: texts))
+  }
+
+  @Test("files stay on the phone until Send unless the app has said otherwise", arguments: [nil, false])
+  func waitsForSend(_ setting: Bool?) async throws {
+    let model = model(shared: Self.shared(uploadsBeforeSend: setting))
+    await model.start(with: reading([.fake("a.jpg")]))
+    try await eventually("prepared") { await model.files.first?.thumbnail != nil || transport.now.connects > 0 }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(transport.now.started.isEmpty)
+    #expect(await model.send(caption: "", to: [chat(1)]) == [1])
+    #expect(transport.now.started == ["a.jpg"] && transport.now.messages.count == 1)
+  }
+
+  @Test("a snapshot from before the setting was shared doesn't have it")
+  func olderSnapshot() throws {
+    let data = try JSONDecoder().decode(ShareExtensionData.self, from: Data(#"{"chats":[],"users":[]}"#.utf8))
+    #expect(data.uploadsBeforeSend == nil)
+  }
+
+  @Test("without chats nothing is read, connected or uploaded", arguments: [true, false])
+  func noChats(_ hasSnapshot: Bool) async throws {
+    let model = model(shared: hasSnapshot ? Self.shared(hasChats: false) : nil)
+    let item = NSExtensionItem()
+    item.attachments = [NSItemProvider(object: "hello" as NSString)]
+    model.open([item])
+    try await eventually("checked the sign-in") { await model.isSignedOut == false }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(model.content == nil && !model.canSend)
+    #expect(transport.now.connects == 0 && transport.now.started.isEmpty)
   }
 
   @Test("signed out: says so, and never connects")
@@ -104,7 +139,7 @@ struct ShareModelTests {
     let failures = OSAllocatedUnfairLock(initialState: 2)
     let (transport, preparer) = (transport, preparer)
     let model = ShareModel(
-      uploadsBeforeSend: true,
+      shared: Self.shared(),
       makeTransport: { _ in transport },
       makePreparer: { _ in preparer },
       makeWorkspace: {
