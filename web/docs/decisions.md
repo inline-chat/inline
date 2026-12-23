@@ -94,6 +94,7 @@ These are waiting on the project owner and are tracked outside this repository: 
 
 Newest first. One line each: date, what changed, why.
 
+- 2026-12-23: The replica keeps its rollback journal between commits (`journal_mode = PERSIST`), and a catch-up publishes every 50 ms instead of once per chat. On an account with 1,100 chats the worker spent whole seconds on both (`performance.md`). No schema change: the mode is set at each open, and a build without it reads the same files.
 - 2026-12-22: Contract, optional (UI to core worker only, not the server): `WindowResource.noAccess` says that the account cannot reach a chat of which nothing is stored. `failed` alone read as a loading error with Try Again, also after the account had been removed from the chat on screen.
 - 2026-12-21: Contract, optional (UI to core worker only, not the server): `MediaRef.photoFile` names a photo in a message's blocks or link previews. Those images used the row's signed URL directly. They go through the core now, which gets a fresh one when it is needed.
 - 2026-12-19: Contract, optional: `saveDraft.unseen` marks a draft typed before the stored one was known, and the core joins the two. Comparing revisions, which are counted per tab, dropped such text without a word when the chat was left or the page closed first.

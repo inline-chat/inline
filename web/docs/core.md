@@ -76,7 +76,7 @@ The UI subscribes to named queries (see `architecture.md`). For each one the cor
 
 1. Reads the initial result from memory or SQLite.
 2. Tracks which rows and lists the subscription depends on.
-3. After each commit, recomputes only affected subscriptions, diffs against what the subscriber has, and emits row upserts and list operations in one patch per commit.
+3. After each commit, recomputes only affected subscriptions, diffs against what the subscriber has, and emits row upserts and list operations in one patch per commit. While the account catches up, a chat at a time, changes nobody on this device asked for share a patch every 50 ms.
 
 Counters such as unread totals are maintained transactionally as projections. They are never recounted per query.
 

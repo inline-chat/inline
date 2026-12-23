@@ -117,6 +117,9 @@ type IntentEntry = {
 /** How many settled intents the host remembers for idempotent retries. */
 const INTENT_MEMORY = 1024
 
+/** Between two patches of a catch-up's changes: more often than this, nobody sees a difference. */
+const CATCH_UP_PATCH_MS = 50
+
 let nextContextId = 1
 
 /** One UI context's endpoint on the host. */
@@ -205,6 +208,8 @@ export class CoreHost implements CoreEndpoint {
   private pendingChanges: DbResidentChange[] = []
   private recomputeAll = false
   private flushScheduled = false
+  /** On after a patch while the account catches up, and whether a background change waits for its end. */
+  private patchPause: { waiting: boolean } | undefined
   private readonly tasks = new Set<Promise<unknown>>()
   private readonly leases = new Map<string, WindowLease>()
   /**
@@ -513,7 +518,7 @@ export class CoreHost implements CoreEndpoint {
         onChanges: (batch) => {
           if (generation !== this.generation || !this.account) return
           this.pendingChanges.push(...batch.changes)
-          this.scheduleFlush()
+          this.scheduleFlush({ background: true })
         },
         onWindowChange: (chatId) => {
           if (generation !== this.generation) return
@@ -537,7 +542,7 @@ export class CoreHost implements CoreEndpoint {
               context.queries.invalidate((query) => query.kind === "newMessages")
             }
           }
-          this.scheduleFlush()
+          this.scheduleFlush({ background: !change.messageKeys })
         },
         onRosterChange: (scope, id) => {
           if (generation !== this.generation) return
@@ -1027,8 +1032,18 @@ export class CoreHost implements CoreEndpoint {
   /**
    * Publish once the current task's changes are in, so several commits in one
    * task share a patch. Everything read is committed (see queries/view.ts).
+   *
+   * An account that catches up commits one chat at a time, a large one a
+   * thousand in a row, and every patch works out the whole sidebar. Changes
+   * nobody here asked for (`background`) therefore share a patch every
+   * `CATCH_UP_PATCH_MS`. What a page asked for or did is published at once,
+   * with everything that waited.
    */
-  private scheduleFlush() {
+  private scheduleFlush({ background = false } = {}) {
+    if (background && this.patchPause) {
+      this.patchPause.waiting = true
+      return
+    }
     if (this.flushScheduled) return
     this.flushScheduled = true
     void this.track(
@@ -1055,8 +1070,24 @@ export class CoreHost implements CoreEndpoint {
     for (const context of this.contexts) {
       context.queries.publish(env, changes, everything)
     }
+    if (this.connection === "updating") this.pausePatches()
     // The first ready result is out: background indexing may begin.
     if (env.account && this.account) this.account.search?.startSoon()
+  }
+
+  private pausePatches() {
+    if (this.patchPause) return
+    const pause = { waiting: false }
+    this.patchPause = pause
+    void this.track(
+      new Promise<void>((resolve) => {
+        setTimeout(() => {
+          this.patchPause = undefined
+          if (pause.waiting) this.scheduleFlush()
+          resolve()
+        }, CATCH_UP_PATCH_MS)
+      }),
+    )
   }
 
   private track<T>(task: Promise<T>): Promise<T> {
