@@ -6,6 +6,8 @@ import PackageDescription
 let baseDependencies: [Target.Dependency] = [
   "InlineKit",
   "InlineUI",
+  .product(name: "InlineStickers", package: "InlineUI"),
+  .product(name: "StickerMedia", package: "InlineKit"),
   .product(name: "TimelineCore", package: "InlineTimeline"),
   .product(name: "TimelineUIKit", package: "InlineTimeline"),
 ]

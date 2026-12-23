@@ -126,7 +126,7 @@ class UIMessageView: UIView {
   }
 
   var shouldShowFloatingMetadata: Bool {
-    (message.hasPhoto || message.hasVideo) && !message.hasText && !shouldShowReactionsInsideBubble
+    hasMedia && !message.hasText && !shouldShowReactionsInsideBubble
   }
 
   private var hasAcknowledgement: Bool {
@@ -154,7 +154,12 @@ class UIMessageView: UIView {
   }
 
   private var hasMedia: Bool {
-    message.hasPhoto || message.hasVideo
+    message.hasPhoto || message.hasVideo || message.sticker != nil
+  }
+
+  /// A sticker from a pack has the photo's place. One just sent has no photo of its own yet.
+  private var showsPhotoView: Bool {
+    fullMessage.photoInfo != nil || message.sticker != nil
   }
 
   private var hasLargeURLPreview: Bool {
@@ -293,7 +298,7 @@ class UIMessageView: UIView {
       shouldShowVoiceMessage ||
       fullMessage.message.documentId != nil ||
       fullMessage.file != nil ||
-      fullMessage.photoInfo != nil ||
+      showsPhotoView ||
       fullMessage.videoInfo != nil ||
       !fullMessage.attachments.isEmpty
   }
@@ -746,7 +751,7 @@ class UIMessageView: UIView {
   }
 
   func highlightMediaOverlay() {
-    if fullMessage.photoInfo != nil {
+    if showsPhotoView {
       newPhotoView.showHighlight()
     }
     if fullMessage.videoInfo != nil {
@@ -755,7 +760,7 @@ class UIMessageView: UIView {
   }
 
   func clearMediaHighlight() {
-    if fullMessage.photoInfo != nil {
+    if showsPhotoView {
       newPhotoView.clearHighlight()
     }
     if fullMessage.videoInfo != nil {
@@ -1392,7 +1397,7 @@ class UIMessageView: UIView {
   }
 
   func setupPhotoViewIfNeeded() {
-    guard fullMessage.photoInfo != nil else { return }
+    guard showsPhotoView else { return }
 
     containerStack.addArrangedSubview(newPhotoView)
     bindPhotoTapHandlerIfNeeded()
