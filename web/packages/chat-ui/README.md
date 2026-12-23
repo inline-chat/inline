@@ -29,7 +29,7 @@ From `@inline/chat-ui`:
 | `userDisplayName`, `userShortName`, `userAvatarSeed`, `userInitials`, `avatarPaletteIndex` | Names, initials and avatar color for a user row |
 | Types | `TextDocument`, `BlockNode`, `InlineNode`, `TextRun`, `Mark`, `SafeLink`, `AppLink`, `EntityInput`, ... |
 
-From `@inline/chat-ui/solid`: `MessageText` with props `document`, `classNames`, `inline`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte).
+From `@inline/chat-ui/solid`: `MessageText` with props `document`, `classNames`, `inline`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte). `classNames.codeBlockText` is for the `<code>` inside a code block's `<pre>`: browsers give it a font of its own, so it needs `font-family: inherit`.
 
 ## The render model
 

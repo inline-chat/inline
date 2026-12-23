@@ -28,6 +28,7 @@ import { createMemo, For, Show } from "solid-js"
 import type { MessageActionsController } from "./actions"
 import type { ContentRenderOptions, MessageRowContentSource } from "./content-slots"
 import type { FindRanges, HighlightText } from "./find"
+import { codeBlockTextClass } from "./code-font"
 import { findMarkClass } from "./find-mark"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
@@ -906,6 +907,7 @@ const textClasses: MessageTextClassNames = {
   root: className(text.root),
   paragraph: className(text.paragraph),
   codeBlock: className(text.codeBlock),
+  codeBlockText: codeBlockTextClass,
   quote: className(text.quote),
   mathBlock: className(text.mathBlock),
   link: className(text.link),

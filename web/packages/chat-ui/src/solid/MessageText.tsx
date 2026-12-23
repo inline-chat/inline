@@ -77,6 +77,8 @@ export type MessageTextClassKey =
   | "root"
   | "paragraph"
   | "codeBlock"
+  /** The `<code>` inside a code block's `<pre>`: without a font of its own it has the browser's. */
+  | "codeBlockText"
   | "quote"
   | "mathBlock"
   | "link"
@@ -417,7 +419,7 @@ function Block(props: { node: BlockNode; ctx: Context }) {
       <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
         {(node) => (
           <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
-            <code>{codeText(node().text, node().find, props.ctx.classNames.find, plainText)}</code>
+            <code class={props.ctx.classNames.codeBlockText}>{codeText(node().text, node().find, props.ctx.classNames.find, plainText)}</code>
           </pre>
         )}
       </Match>

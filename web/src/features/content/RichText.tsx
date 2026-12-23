@@ -13,6 +13,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { themeColor } from "@inline/ui/tokens/theme-color.stylex"
+import { codeBlockTextClass } from "../message/code-font"
 import { findMarkClass } from "../message/find-mark"
 import type { RowContent } from "./row-content"
 
@@ -133,6 +134,7 @@ const incomingClasses: MessageTextClassNames = {
   root: className(text.root),
   paragraph: className(text.paragraph),
   codeBlock: className(text.codeBlock),
+  codeBlockText: codeBlockTextClass,
   quote: className(text.quote),
   mathBlock: className(text.mathBlock),
   link: className(text.link),

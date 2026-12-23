@@ -34,6 +34,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { Dynamic } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
+import { codeBlockTextClass } from "../message/code-font"
 import { findMarkClass } from "../message/find-mark"
 import { AgentCard } from "./AgentCards"
 import { FormView } from "./FormView"
@@ -159,7 +160,7 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
         )}
       </figcaption>
       <pre dir="ltr" tabindex={0} {...stylex.attrs(styles.codeBody)}>
-        <code>
+        <code class={codeBlockTextClass}>
           <CodeText text={props.block.code} find={props.block.find} findClass={findMarkClass} />
         </code>
       </pre>

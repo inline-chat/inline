@@ -26,6 +26,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { children, createSignal, For, Match, Show, Switch } from "solid-js"
+import { codeBlockTextClass } from "../message/code-font"
 import { RichBlocks } from "./BlockViews"
 import { ActionButton, CardButtons } from "./ButtonViews"
 import { contentText, RichTextView } from "./RichText"
@@ -175,7 +176,7 @@ function ApprovalCard(props: { block: ApprovalBlock; ctx: RowContent }) {
     >
       {props.block.command !== undefined && (
         <pre dir="ltr" tabindex={0} {...stylex.attrs(styles.command)}>
-          <code>{props.block.command}</code>
+          <code class={codeBlockTextClass}>{props.block.command}</code>
         </pre>
       )}
       {props.block.cwd !== undefined && (
