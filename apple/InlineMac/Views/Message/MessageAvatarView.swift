@@ -233,7 +233,8 @@ final class MessageAcknowledgementView: NSView {
 
   private let check = CAShapeLayer()
   private var surface: Surface = .plain
-  private let countLabel = NSTextField(labelWithString: "")
+  private let count = AcknowledgementCount()
+  private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
   private var avatars: [UserAvatarView] = []
   private var actors: [FullAcknowledgement] = []
   private var avatarActors: [FullAcknowledgement] = []
@@ -244,12 +245,11 @@ final class MessageAcknowledgementView: NSView {
   private(set) var isRTL = false
   /// Whether `place` has put the pill somewhere since it last appeared.
   private var hasPlacement = false
-  /// Faces that arrived with the last update and pop once the pill is in place.
-  private var arrivingFaces: Set<Int64> = []
-  private var entersOnPlacement = false
+  private var arrival = AcknowledgementArrival()
   /// The side the pill opens from, 0 left and 1 right: the one that stays put while the bubble makes room.
   var openingSide: CGFloat = 0.5
   var onToggle: (() -> Void)?
+  private var canToggle = false
   override var isFlipped: Bool { true }
 
   init() {
@@ -262,11 +262,9 @@ final class MessageAcknowledgementView: NSView {
     check.lineCap = .round
     check.lineJoin = .round
     check.actions = ["position": NSNull(), "bounds": NSNull(), "strokeColor": NSNull()]
-    countLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-    countLabel.alignment = .center
-    countLabel.lineBreakMode = .byClipping
     layer?.addSublayer(check)
-    addSubview(countLabel)
+    layer?.addSublayer(count.layer)
+    addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(toggle)))
     setAccessibilityElement(true)
     setAccessibilityRole(.staticText)
     isHidden = true
@@ -276,9 +274,25 @@ final class MessageAcknowledgementView: NSView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  override func hitTest(_: NSPoint) -> NSView? {
-    // The pill is status, not a separate mouse target. The message owns double-click.
-    nil
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard canToggle, !isHidden, !isAnimatingRemoval, frame.insetBy(dx: -2, dy: -3).contains(point) else { return nil }
+    return self
+  }
+
+  override func resetCursorRects() {
+    super.resetCursorRects()
+    if canToggle { addCursorRect(bounds, cursor: .pointingHand) }
+  }
+
+  @objc private func toggle() {
+    guard canToggle, !isAnimatingRemoval, (NSApp.currentEvent?.clickCount ?? 1) == 1 else { return }
+    onToggle?()
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard canToggle, !isAnimatingRemoval, let onToggle else { return false }
+    onToggle()
+    return true
   }
 
   func configure(
@@ -310,9 +324,11 @@ final class MessageAcknowledgementView: NSView {
     let shouldAnimateRemoval = shouldAnimate && wasVisible && !isVisible
     // An unchanged pill keeps what is playing: the server confirms an Ack while its pill still pops.
     if isAnimatingRemoval || wasVisible != isVisible || showsOtherMessage { stopMotion() }
-    let previousFaces = wasVisible && !isAnimatingRemoval && !showsOtherMessage
-      ? Set(avatarActors.map(\.acknowledgement.userId))
-      : []
+    arrival.update(
+      from: wasVisible && !isAnimatingRemoval && !showsOtherMessage ? actors : [],
+      to: nextActors,
+      animated: shouldAnimate
+    )
 
     if !shouldAnimateRemoval {
       actors = nextActors
@@ -362,10 +378,6 @@ final class MessageAcknowledgementView: NSView {
     isHidden = !isVisible
     if appears { hasPlacement = false }
     alphaValue = 1
-    entersOnPlacement = shouldAnimate && appears
-    arrivingFaces = shouldAnimate && isVisible
-      ? Set(nextAvatarActors.map(\.acknowledgement.userId)).subtracting(previousFaces)
-      : []
     needsLayout = true
   }
 
@@ -374,19 +386,13 @@ final class MessageAcknowledgementView: NSView {
     setAccessibilityLabel(label)
     toolTip = label
 
-    if let action, onToggle != nil {
-      setAccessibilityCustomActions([
-        NSAccessibilityCustomAction(
-          name: action.clear ? "Remove Ack" : "Ack"
-        ) { [weak self] in
-          guard let onToggle = self?.onToggle else { return false }
-          onToggle()
-          return true
-        },
-      ])
-    } else {
-      setAccessibilityCustomActions(nil)
+    let enabled = label != nil && action != nil && onToggle != nil
+    if canToggle != enabled {
+      canToggle = enabled
+      setAccessibilityRole(enabled ? .button : .staticText)
+      window?.invalidateCursorRects(for: self)
     }
+    setAccessibilityHelp(enabled ? (action?.clear == true ? "Remove Ack" : "Ack") : nil)
   }
 
   /// Moves with the bubble while it stays, but appears in place: a row animates its layout when an Ack arrives.
@@ -409,63 +415,39 @@ final class MessageAcknowledgementView: NSView {
   // MARK: Motion
 
   private enum Motion {
-    /// The check starts once the pill has opened far enough to hold it, and the face follows.
-    static let checkDelay = 0.05
-    static let checkDraw = 0.19
     static let faceDelay = 0.09
     static let faceStagger = 0.03
-    /// The nod, in points down: the pill rises as it opens, dips once and settles.
-    static let nod: [CGFloat] = [0, -1.4, 1, 0]
-    static let nodTimes: [NSNumber] = [0, 0.26, 0.58, 1]
-    static let nodDuration = 0.42
     static let removal = 0.14
-    static let reducedFade = 0.16
   }
 
-  private static let motionKey = "ack.motion"
-  private static let nodKey = "ack.nod"
+  private static let motionKey = AcknowledgementArrival.motionKey
 
-  /// The pill springs open with a small nod, its check draws, and the face pops a beat later. Someone joining only
-  /// pops their face.
   private func playArrival() {
-    let enters = entersOnPlacement
-    let faces = arrivingFaces
-    entersOnPlacement = false
-    arrivingFaces = []
-    guard enters || !faces.isEmpty, let layer else { return }
-    // A row animates its layout as an Ack arrives, and that animation's curve replaces the one of any animation added
-    // in it, which would rush the spring and the nod.
+    let arrival = arrival
+    self.arrival = AcknowledgementArrival()
+    guard !arrival.userIds.isEmpty, let layer else { return }
+    // The animation group resizing the row must not override the pill's timing.
     CATransaction.begin()
     CATransaction.setAnimationTimingFunction(nil)
     defer { CATransaction.commit() }
-    let arriving = zip(avatarActors, avatars).compactMap { actor, avatar in
-      faces.contains(actor.acknowledgement.userId) && !avatar.isHidden ? avatar.layer : nil
-    }
-
-    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-      for target in enters ? [layer] : arriving {
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.duration = Motion.reducedFade
-        target.add(fade, forKey: Self.motionKey)
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      let (fill, ink): (NSColor, NSColor) = switch surface {
+      case .plain: (.labelColor, .textBackgroundColor)
+      case .outgoingBubble: (.white, Theme.messageBubblePrimaryBgColor)
+      case .overlay: (.white, .black)
       }
-      return
+      arrival.play(
+        on: layer, check: check, count: count.layer, fill: fill.cgColor, ink: ink.cgColor,
+        openingSide: openingSide, down: superview?.isFlipped == false ? -1 : 1, reduceMotion: reduceMotion
+      )
     }
-
-    if enters {
-      SpringPop.add(to: layer, from: 0.1, side: openingSide, spring: .pill, key: Self.motionKey)
-      nod(layer)
-      let draw = CABasicAnimation(keyPath: "strokeEnd")
-      draw.fromValue = 0
-      draw.duration = Motion.checkDraw
-      draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
-      draw.beginTime = check.convertTime(CACurrentMediaTime(), from: nil) + Motion.checkDelay
-      draw.fillMode = .backwards
-      check.add(draw, forKey: Self.motionKey)
-    }
-    for (index, face) in arriving.enumerated() {
-      let delay = enters ? Motion.faceDelay + Double(index) * Motion.faceStagger : 0
+    guard !reduceMotion else { return }
+    var delay = arrival.enters ? Motion.faceDelay : 0
+    for (actor, avatar) in zip(avatarActors, avatars) {
+      guard arrival.userIds.contains(actor.acknowledgement.userId), !avatar.isHidden, let face = avatar.layer else { continue }
       SpringPop.add(to: face, from: 0.01, spring: .face, delay: delay, key: Self.motionKey)
+      delay += Motion.faceStagger
     }
   }
 
@@ -481,26 +463,11 @@ final class MessageAcknowledgementView: NSView {
   }
 
   private func stopMotion() {
+    arrival = AcknowledgementArrival()
     layer?.removeAllAnimations()
     check.removeAllAnimations()
+    count.layer.removeAnimation(forKey: AcknowledgementArrival.highlightKey)
     for avatar in avatars { avatar.layer?.removeAnimation(forKey: Self.motionKey) }
-  }
-
-  /// Moves the layer's position, which the pop leaves alone, so neither restarts or cuts the other.
-  private func nod(_ layer: CALayer) {
-    let down: CGFloat = superview?.isFlipped == false ? -1 : 1
-    let animation = CAKeyframeAnimation(keyPath: "position.y")
-    animation.values = Motion.nod.map { $0 * down }
-    animation.keyTimes = Motion.nodTimes
-    animation.timingFunctions = [
-      CAMediaTimingFunction(controlPoints: 0.2, 0.6, 0.4, 1),
-      CAMediaTimingFunction(name: .easeInEaseOut),
-      CAMediaTimingFunction(name: .easeInEaseOut),
-    ]
-    animation.duration = Motion.nodDuration
-    animation.isAdditive = true
-    animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
-    layer.add(animation, forKey: Self.nodKey)
   }
 
   /// The check in its 10 pt box, in this view's flipped coordinates.
@@ -558,15 +525,8 @@ final class MessageAcknowledgementView: NSView {
       )
       maskFace(avatar, covered: index < shown - 1)
     }
-    let remaining = max(0, actors.count - shown)
-    countLabel.stringValue = remaining > 0 ? (shown == 0 ? "\(remaining)" : "+\(remaining)") : ""
-    countLabel.isHidden = remaining == 0
-    let countX = AcknowledgementLayout.countOriginX(visibleAvatarCount: shown)
-    countLabel.frame = CGRect(
-      x: countX,
-      y: 1,
-      width: max(0, bounds.width - countX - 2),
-      height: 14
+    count.layout(
+      total: actors.count, faces: shown, width: bounds.width, font: Self.countFont, scale: check.contentsScale
     )
   }
 
@@ -577,7 +537,6 @@ final class MessageAcknowledgementView: NSView {
 
   private func updateColors() {
     let mark: NSColor = surface == .plain ? .secondaryLabelColor : .white
-    countLabel.textColor = mark
     // A system color with an alpha resolves where it is made, so it is made under this view's appearance.
     effectiveAppearance.performAsCurrentDrawingAppearance {
       let fill: NSColor = switch surface {
@@ -587,6 +546,7 @@ final class MessageAcknowledgementView: NSView {
       }
       layer?.backgroundColor = fill.cgColor
       check.strokeColor = mark.cgColor
+      count.layer.foregroundColor = mark.cgColor
     }
   }
 }
