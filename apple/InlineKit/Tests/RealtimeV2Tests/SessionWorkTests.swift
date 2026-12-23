@@ -2,6 +2,7 @@ import Foundation
 import InlineProtocol
 import RealtimeTestSupport
 @testable import RealtimeV2
+import Synchronization
 import Testing
 
 @Suite("Queued transactions in a session")
@@ -227,25 +228,57 @@ struct SessionWorkTests {
     }
   }
 
-  @Test("work whose answer got lost can be cancelled while it waits to go again")
-  func cancelsBetweenTries() async throws {
-    let test = TestRealtime(.v3) { call in call.method == .sendMessage ? .nothing : nil }
+  /// Others may have the message by now. Whoever cancels it needs the answer to
+  /// know which one to delete.
+  @Test("work whose answer got lost goes again until the server says what became of it, cancelled or not")
+  func cancelledAfterLostAnswer() async throws {
+    let isAnswering = Mutex(false)
+    let test = TestRealtime(.v3) { call in
+      guard call.method == .sendMessage else { return nil }
+      return isAnswering.withLock { $0 } ? .result(nil) : .nothing
+    }
     try await TestRealtime.run(test) { test in
-      let transaction = TestTransaction("one", replays: true)
-      await test.realtime.sendQueued(transaction)
-      #expect(await eventually { await test.server.count(of: .sendMessage) == 1 })
+      let (queued, awaited) = (TestTransaction("one", replays: true), TestTransaction("two", replays: true))
+      await test.realtime.sendQueued(queued)
+      let send = Task { try await test.realtime.send(awaited) }
+      #expect(await eventually { await test.server.count(of: .sendMessage) == 2 })
       await test.server.setReachable(false)
       await test.server.drop()
       #expect(await test.isOffline())
-      await test.realtime.cancelTransaction { _ in true }
-      #expect(await eventually { await transaction.log.events == ["optimistic", "cancelled"] })
+      let new = TestTransaction("three")
+      await test.realtime.sendQueued(new)
+      await test.realtime.cancelTransaction { name($0) != "two" }
+      send.cancel()
+      await #expect(throws: CancellationError.self) { _ = try await send.value }
+      #expect(await eventually { await new.log.events == ["optimistic", "cancelled"] })
+      #expect(await queued.log.events == ["optimistic"])
+      #expect(await awaited.log.events == ["optimistic"])
+      isAnswering.withLock { $0 = true }
       await test.server.setReachable(true)
       // It may be trying in vain already: that try ends here.
       await test.device(.network(false))
       await test.device(.network(true))
-      #expect(await test.isOnline())
-      _ = try await test.realtime.callRpcDirect(method: .getMe, input: .getMe(.init()))
-      #expect(await test.server.count(of: .sendMessage) == 1)
+      #expect(await eventually { await queued.log.events == ["optimistic", "applied"] })
+      #expect(await eventually { await awaited.log.events == ["optimistic", "applied"] })
+      #expect(await sent(test.server).sorted() == ["one", "one", "two", "two"])
+      #expect(await !test.realtime.hasTransaction { _ in true })
+    }
+  }
+
+  @Test("restored work that may have run goes again, even if what it depended on is gone")
+  func restoredPastItsDependency() async throws {
+    var blocked = TestTransaction("one", replays: true)
+    blocked.blockers = [.chatCreated(chatId: 5)]
+    let transaction = blocked
+    let record = TransactionWrapper(
+      id: .generate(), date: Date(), transaction: transaction, dispatchPhase: .mayHaveExecuted
+    )
+    let persistence = TestPersistence([record])
+    let test = TestRealtime(.v3, persistence: persistence, blockerResolver: FailedChat())
+    try await TestRealtime.run(test) { test in
+      #expect(await eventually { await transaction.log.events == ["applied"] })
+      #expect(await sent(test.server) == ["one"])
+      #expect(await eventually { await persistence.saved.isEmpty })
     }
   }
 

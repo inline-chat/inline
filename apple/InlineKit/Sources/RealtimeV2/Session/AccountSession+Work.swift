@@ -151,7 +151,7 @@ extension AccountSession {
   private func submit(_ record: TransactionWrapper, caller: WorkCaller?) {
     let transaction = record.transaction
     var entry = Work(record: record, caller: caller)
-    entry.hold = hold(for: transaction)
+    entry.hold = hold(for: record)
     var blocked: OutboxItem.Blocked?
     if let hold = entry.hold {
       let timeout = hold == .dependency ? transaction.dependencyTimeout : nil
@@ -210,8 +210,12 @@ extension AccountSession {
 
   // MARK: - Holding work back
 
-  private func hold(for transaction: any Transaction) -> Work.Hold? {
-    if transaction.blockers.contains(where: { !satisfiedBlockers.contains($0) }) { return .dependency }
+  private func hold(for record: TransactionWrapper) -> Work.Hold? {
+    let transaction = record.transaction
+    // What went out before had what it depends on. If that is gone by now, the
+    // server says what became of the work.
+    if record.dispatchPhase != .mayHaveExecuted,
+       transaction.blockers.contains(where: { !satisfiedBlockers.contains($0) }) { return .dependency }
     if transaction.historyReadBucket != nil, !canReadHistory(transaction.historyReadExecutionKeys) { return .history }
     return nil
   }
@@ -268,13 +272,13 @@ extension AccountSession {
         }
         guard !hasEnded, work[item]?.hold != nil else { return }
       }
-      let transaction = work[item]!.record.transaction
-      switch hold(for: transaction) {
+      let record = work[item]!.record
+      switch hold(for: record) {
       case .dependency: continue
       case .history: return
       case nil:
         work[item]!.hold = nil
-        withCore { $0.unblock(item, lane: transaction.executionKey?.lane, now: $1) }
+        withCore { $0.unblock(item, lane: record.transaction.executionKey?.lane, now: $1) }
       }
     }
   }
@@ -340,8 +344,9 @@ extension AccountSession {
     }))
   }
 
-  /// It did not run, and goes again later. Its record says so meanwhile: the next
-  /// launch gives up on work that may have run and must not run twice.
+  /// It did not run, and goes again later. Its record says so meanwhile: after the
+  /// next launch, work that may have run cannot be cancelled, and is given up on
+  /// when it must not run twice.
   func takeBack(_ item: ItemID) {
     guard let record = work[item]?.record.withDispatchPhase(.queued) else { return }
     work[item]!.record = record
@@ -518,8 +523,9 @@ extension AccountSession {
 
   // MARK: - Cancelling
 
-  /// The caller of this work stopped waiting. Work that waits is cancelled; work
-  /// on its way goes on by itself, but nobody needs the page of history it reads.
+  /// The caller of this work stopped waiting. Work that cannot have run is
+  /// cancelled; any other goes on by itself, but nobody needs the page of history
+  /// it reads.
   private func cancel(_ id: TransactionId) {
     if let index = submissions.firstIndex(where: { $0.id == id }), let placed = submissions[index].placed {
       submissions.remove(at: index)
@@ -533,7 +539,8 @@ extension AccountSession {
     caller?.resume(throwing: CancellationError())
   }
 
-  /// Cancels matching work that waits. What is on its way goes on.
+  /// Cancels matching work that cannot have run. What may have goes on until the
+  /// server says what became of it.
   func cancelWork(where matches: @Sendable (TransactionWrapper) -> Bool) {
     for placed in submissions.compactMap(\.placed) where matches(placed.record) {
       cancel(placed.record.id)

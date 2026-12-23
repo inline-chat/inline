@@ -169,9 +169,10 @@ public struct ClientCore {
     case prepare(ItemID)
     /// Apply this item's result and answer with ``Input/applied(_:)``.
     case apply(ItemID, RpcResult)
-    /// This item, which may run only once, did not run. It goes again later,
-    /// after another ``prepare(_:)``. Take "may have run" back from its record,
-    /// or a restart gives up on it.
+    /// This item, which is not a read, did not run. It goes again later, after
+    /// another ``prepare(_:)``. Take "may have run" back from its record: after a
+    /// restart, work that may have run cannot be cancelled, and is given up on when
+    /// it may run only once.
     case unsent(ItemID)
     /// The item ended. Forget its record.
     case settled(ItemID, Settlement)
@@ -288,6 +289,7 @@ public struct ClientCore {
       calls.refused(call, now: self.now, random: &random)
     case let .released(call, transmitted):
       unacked.remove(call)
+      if transmitted, case let .outbox(item) = owners[call] { outbox.lostAnswer(item) }
       calls.released(call, transmitted: transmitted, isLinked: ready != nil)
     case let .updates(updates): sync(.live(updates))
     case let .stored(id, result): stored(id, result)
@@ -331,12 +333,12 @@ public struct ClientCore {
     settle()
   }
 
-  /// Cancels an item that waits. Returns whether it was cancelled: one that is on
-  /// its way goes on.
+  /// Cancels an item that cannot have run. Returns whether it was cancelled; any
+  /// other goes on, and settles as usual.
   public mutating func cancelItem(_ item: ItemID, now: Millis) -> Bool {
     advance(now)
     let call = itemCalls[item]
-    let cancelled = outbox.cancel(item, left: call.map(calls.isOnWire) ?? false)
+    let cancelled = outbox.cancel(item, onWire: call.map(calls.isOnWire) ?? false)
     if cancelled, let call {
       itemCalls[item] = nil
       abandon(call)

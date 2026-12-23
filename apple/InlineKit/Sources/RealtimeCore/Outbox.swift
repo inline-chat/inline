@@ -113,8 +113,8 @@ public enum Settlement: Equatable, Sendable {
   /// It waited too long (blocked, or ephemeral), or was ephemeral and there was
   /// no connection. Its bytes never left.
   case expired
-  /// It was cancelled while it waited, or replaced by a newer ephemeral item.
-  /// Work that may be sent again can have run in an earlier try.
+  /// It was cancelled before it can have run, or replaced by a newer ephemeral
+  /// item. A replaced one can have run in an earlier try.
   case cancelled
   /// The host could not prepare its request.
   case unprepared
@@ -139,7 +139,10 @@ public enum Settlement: Equatable, Sendable {
 ///   is never sent as a new request.
 /// - An item that did not run (it never left, or the server refused it) is
 ///   prepared again before its next try.
-/// - Only work that waits can be cancelled.
+/// - Only work that cannot have run can be cancelled. Cancelling any other
+///   changes nothing here: only its answer tells what became of it. The host may
+///   stop waiting for it. A read changes nothing, so one that waits can always be
+///   cancelled.
 struct Outbox {
   enum Output: Equatable {
     /// Build this item's request, make "may have run" durable if the item is
@@ -147,9 +150,10 @@ struct Outbox {
     case prepare(ItemID)
     /// Apply this item's result and answer with ``applied(_:)``.
     case apply(ItemID, Answer)
-    /// This item, which may run only once, did not run: the server refused it,
-    /// or it never left. It goes again later, after another ``prepare(_:)``.
-    /// Until then its record should say so, or a restart gives up on it.
+    /// This item, which is not a read, did not run: the server refused it, or it
+    /// never left. It goes again later, after another ``prepare(_:)``. Until then
+    /// its record should say so: after a restart, work that may have run cannot be
+    /// cancelled, and is given up on when it may run only once.
     case unsent(ItemID)
     /// The item ended. Forget its record.
     case settled(ItemID, Settlement)
@@ -178,6 +182,10 @@ struct Outbox {
     var retries = 0
     /// How often in a row the server refused to run it.
     var refusals = 0
+    /// An earlier try, or an earlier process, may have run it.
+    var mayHaveRun: Bool
+    /// The same, for work that changes something.
+    var mayHaveChanged: Bool { mayHaveRun && item.replay != .read }
 
     /// When this unsent entry goes stale.
     var expiry: Millis? {
@@ -223,7 +231,7 @@ struct Outbox {
         }
       }
     }
-    items[id] = Entry(item: item, state: item.blocked == nil ? .queued : .blocked)
+    items[id] = Entry(item: item, state: item.blocked == nil ? .queued : .blocked, mayHaveRun: item.maybeSent)
     order.append(id)
     return id
   }
@@ -236,17 +244,24 @@ struct Outbox {
     if let lane { items[id]!.item.lane = lane }
   }
 
-  /// Cancels work that waits. Returns whether it was cancelled; work that is on
-  /// its way goes on and settles as usual. `left` says whether a connection has
-  /// its call: one that waits for the next connection has not left.
-  mutating func cancel(_ id: ItemID, left: Bool) -> Bool {
-    let waits = switch items[id]?.state {
-    case .blocked, .queued, .preparing, .retryAt: true
-    case .onWire: !left
-    case .applying, nil: false
+  /// The answer to a try of this item is lost, so that try may have run, whatever
+  /// becomes of the next ones.
+  mutating func lostAnswer(_ id: ItemID) {
+    items[id]?.mayHaveRun = true
+  }
+
+  /// Cancels work that cannot have run. Returns whether it was cancelled; any
+  /// other goes on and settles as usual. `onWire` says whether a connection has
+  /// the item's call: one that waits for the next connection has not left.
+  mutating func cancel(_ id: ItemID, onWire: Bool) -> Bool {
+    guard let entry = items[id], !entry.mayHaveChanged else { return false }
+    let hasLeft = switch entry.state {
+    case .blocked, .queued, .preparing, .retryAt: false
+    case .onWire: onWire
+    case .applying: true
     }
-    if waits { settle(id, .cancelled) }
-    return waits
+    if !hasLeft { settle(id, .cancelled) }
+    return !hasLeft
   }
 
   /// The answer to ``Output/prepare(_:)``. Returns whether the item still wants
@@ -287,6 +302,7 @@ struct Outbox {
       case .failed where once || replay == .ifLost:
         settle(id, .rejected(answer))
       case .failed:
+        items[id]!.mayHaveRun = true
         retry(id, hint: nil, giveUp: .rejected(answer), now: now, random: &random)
       case let .slowDown(retryAfter):
         retry(id, hint: retryAfter, giveUp: .rejected(answer), now: now, random: &random)
@@ -295,6 +311,7 @@ struct Outbox {
     case .unknown where once:
       settle(id, .unknown)
     case .unknown:
+      items[id]!.mayHaveRun = true
       retry(id, hint: nil, giveUp: .unknown, now: now, random: &random)
     // It never ran, so it may go again however often that takes.
     case .refused, .full:
@@ -398,7 +415,8 @@ struct Outbox {
   }
 
   private mutating func unsent(_ id: ItemID) {
-    if replay(id) == .once { queue.append(.unsent(id)) }
+    guard let entry = items[id], !entry.mayHaveRun, entry.item.replay != .read else { return }
+    queue.append(.unsent(id))
   }
 
   private mutating func settle(_ id: ItemID, _ settlement: Settlement) {

@@ -7,8 +7,11 @@ import Testing
 @Suite("Cancelled sends")
 struct CancelledSendsTests {
   @Test("A cancelled send lands once, in the chat it was cancelled in")
-  func landsOnce() {
-    let sends = CancelledSends()
+  func landsOnce() throws {
+    let suite = "CancelledSendsTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let sends = CancelledSends(defaults: defaults)
     sends.record(randomId: 7, chatId: 3, peerId: .thread(id: 3))
 
     #expect(sends.land(randomId: 8, messageId: 100) == nil)
@@ -16,6 +19,19 @@ struct CancelledSendsTests {
     #expect(sends.land(randomId: 7, messageId: 100) == nil)
     #expect(sends.isLanded(chatId: 3, messageId: 100))
     #expect(!sends.isLanded(chatId: 4, messageId: 100))
+  }
+
+  @Test("A cancelled send is still known after the app was quit, until it lands")
+  func survivesQuitting() throws {
+    let suite = "CancelledSendsTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    CancelledSends(defaults: defaults).record(randomId: 7, chatId: 3, peerId: .user(id: 5))
+
+    let target = CancelledSends(defaults: defaults).land(randomId: 7, messageId: 100)
+    #expect(target?.chatId == 3)
+    #expect(target?.peerId == .user(id: 5))
+    #expect(CancelledSends(defaults: defaults).land(randomId: 7, messageId: 100) == nil)
   }
 
   @Test("A send cancelled after dispatch doesn't come back when the server confirms it")
