@@ -4,6 +4,7 @@ import type { DialogNotificationMode } from "../../database/models"
 import { applyUpdates } from "../updates"
 import { protocolDialogNotificationMode } from "../updates/dialog-state"
 import { prepareDialogField, rollbackDialogField, setDialogField, type DialogFieldContext } from "./dialog-field"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type UpdateDialogNotificationSettingsContext = DialogFieldContext<"notificationMode"> & {
@@ -24,6 +25,10 @@ export class UpdateDialogNotificationSettingsTransaction
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
   constructor(readonly context: UpdateDialogNotificationSettingsContext) {}
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
+  }
 
   input(context: UpdateDialogNotificationSettingsContext): RpcCall["input"] {
     const notificationSettings = protocolDialogNotificationMode(context.mode)

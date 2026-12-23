@@ -4,7 +4,7 @@ import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applySentUpdates } from "../updates"
 import { toBigInt } from "./helpers"
-import type { OutgoingSend } from "./send-order"
+import type { OutgoingSend } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type SendMediaMessageContext = {

@@ -17,6 +17,7 @@ import {
   type DialogIntentSnapshot,
 } from "./dialog-intent"
 import { upsertChat, upsertDialog, upsertUser } from "./mappers"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type UpdateDialogOrderContext = {
@@ -88,6 +89,10 @@ export class UpdateDialogOrderTransaction
               : {}),
           }),
     }
+  }
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
   }
 
   input(context: UpdateDialogOrderContext) {

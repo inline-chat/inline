@@ -9,6 +9,7 @@ import { chatId } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { dialogForPeer } from "./dialog-for-peer"
+import { lanes } from "./lanes"
 import {
   chatCreatedBlocker,
   Mutation,
@@ -80,6 +81,10 @@ export class UpdateDialogOpenTransaction
         chatId(this.context.peerId.type.chat.chatId),
       ),
     ]
+  }
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
   }
 
   input(context: UpdateDialogOpenContext) {

@@ -6,7 +6,7 @@ import { chatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { PART_SIZE } from "../../media"
 import { testBytes } from "../../media/testing/transfer-server"
-import { SEND_ANSWER_WAIT_MS } from "../../realtime/transactions/transactions"
+import { LANE_ANSWER_WAIT_MS } from "../../realtime/transactions/transactions"
 import { MediaModelHost } from "./media-host"
 import { ModelHost } from "./model-host"
 
@@ -103,7 +103,7 @@ describe("messages of one chat", () => {
     }
     say(host, "one")
     say(host, "two")
-    await host.time.advance(SEND_ANSWER_WAIT_MS - 1_000)
+    await host.time.advance(LANE_ANSWER_WAIT_MS - 1_000)
     expect(landed(host)).toEqual(["one"])
     await host.time.advance(2_000)
     expect(landed(host)).toEqual(["one", "two"])
@@ -147,7 +147,7 @@ describe("a message with a file", () => {
     sendFile(host, id, "the plan")
     say(host, "what do you think?")
     await host.until(() => host.transfers.held().length === 1, "still uploading")
-    await host.time.advance(SEND_ANSWER_WAIT_MS + 5_000)
+    await host.time.advance(LANE_ANSWER_WAIT_MS + 5_000)
     expect(landed(host)).toEqual(["before"])
     host.transfers.held()[0]!.release()
     expect((await host.final("what do you think?")).status).toBe("confirmed")

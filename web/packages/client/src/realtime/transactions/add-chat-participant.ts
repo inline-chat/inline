@@ -9,6 +9,7 @@ import {
 } from "../../database/models"
 import { markRosterIncomplete, putUserGroup, saveParticipant, saveParticipantGroup } from "../updates/membership"
 import { upsertUser } from "./mappers"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 /** Exactly one of `userId` and `groupId`. */
@@ -42,6 +43,10 @@ export class AddChatParticipantTransaction implements Transaction<AddChatPartici
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
   constructor(readonly context: AddChatParticipantContext) {}
+
+  get lane() {
+    return lanes.participant(this.context)
+  }
 
   input(context: AddChatParticipantContext): RpcCall["input"] {
     return {

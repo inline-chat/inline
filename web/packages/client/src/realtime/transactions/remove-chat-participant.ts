@@ -4,6 +4,7 @@ import type { Db } from "../../database"
 import { chatParticipantGroupKey, chatParticipantKey, DbObjectKind } from "../../database/models"
 import { markRosterIncomplete } from "../updates/membership"
 import type { ChatParticipantTarget } from "./add-chat-participant"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type RemoveChatParticipantContext = { chatId: ChatID } & ChatParticipantTarget
@@ -24,6 +25,10 @@ export class RemoveChatParticipantTransaction implements Transaction<RemoveChatP
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
   constructor(readonly context: RemoveChatParticipantContext) {}
+
+  get lane() {
+    return lanes.participant(this.context)
+  }
 
   input(context: RemoveChatParticipantContext): RpcCall["input"] {
     return {

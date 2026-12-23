@@ -61,7 +61,7 @@ import { consumeDraft } from "./drafts"
 import { hasErrorNamed } from "./errors"
 import type { IntentReport, MediaSendIntents } from "./intents"
 import type { MessageIdentity } from "./message-identity"
-import type { OutgoingSend } from "../realtime/transactions/send-order"
+import type { OutgoingSend } from "../realtime/transactions/lanes"
 import { nameForType, typeOf, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
 

@@ -3,6 +3,7 @@ import { Method } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
 import { applyUpdates } from "../updates"
 import { dialogForPeer } from "./dialog-for-peer"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type MarkAsUnreadContext = {
@@ -23,6 +24,10 @@ export class MarkAsUnreadTransaction implements Transaction<MarkAsUnreadContext>
 
   constructor(context: MarkAsUnreadContext) {
     this.context = context
+  }
+
+  get lane() {
+    return lanes.readState(this.context.peerId)
   }
 
   input(context: MarkAsUnreadContext) {

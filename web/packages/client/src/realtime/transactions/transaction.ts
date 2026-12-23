@@ -2,7 +2,7 @@ import type { Method, RpcCall, RpcResult } from "@inline-chat/protocol/core"
 import type { ChatID } from "@inline/ids"
 import type { Db } from "../../database"
 import type { AuthStore } from "../../auth"
-import type { OutgoingSend } from "./send-order"
+import type { OutgoingSend } from "./lanes"
 import type { TransactionError } from "./transaction-errors"
 
 export type QueryConfig = {}
@@ -65,8 +65,10 @@ export interface Transaction<Context = unknown> {
   }
   /** Dependencies that must be satisfied before this transaction is sent. */
   readonly blockers?: readonly TransactionBlocker[]
-  /** Set on a message: it waits for the ones accepted before it in its chat (`SendOrder`). */
+  /** Set on a message: it waits for the ones accepted before it in its chat (`Lanes`). */
   readonly outgoing?: OutgoingSend
+  /** Set on a change: it waits for the earlier ones of the same thing (`lanes`). */
+  readonly lane?: string
   /** Dependencies made durable by a successful apply. */
   readonly satisfiedBlockersOnSuccess?: readonly TransactionBlocker[]
   /** Capture owner-local ordering state before this execution is queued. */

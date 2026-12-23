@@ -1,6 +1,6 @@
 import { Log } from "@inline/log"
 import { AsyncChannel } from "../../utils/async-channel"
-import { SendOrder, type OutgoingSend } from "./send-order"
+import { Lanes, placeOf, sendPlace, type OutgoingSend } from "./lanes"
 import type {
   Transaction,
   TransactionBlocker,
@@ -12,11 +12,11 @@ import type { TransactionWrapper } from "./transaction-wrapper"
 import { wrapTransaction } from "./transaction-wrapper"
 
 /**
- * How long a message that went out holds up the next one in its chat without
- * an answer. The server may have lost the call: the rest goes then, in order
- * as far as anyone can tell.
+ * How long a call that went out holds up the next one in its lane without an
+ * answer. The server may have lost it: the rest goes then, in order as far as
+ * anyone can tell.
  */
-export const SEND_ANSWER_WAIT_MS = 10_000
+export const LANE_ANSWER_WAIT_MS = 10_000
 
 export class Transactions {
   readonly queueStream = new AsyncChannel<void>()
@@ -36,9 +36,9 @@ export class Transactions {
    */
   private order = new Map<TransactionId, number>()
   private nextOrder = 0
-  /** Messages go out one after the other in each chat (Telegram chains them with `invokeAfterMsg`). */
-  private readonly sendOrder = new SendOrder()
-  /** Messages handed to the transport at least once: the server may have them. */
+  /** The messages of a chat, and the changes of one thing, go out one after the other. */
+  private readonly lanes = new Lanes()
+  /** Handed to the transport at least once: the server may have them. */
   private readonly wentOut = new Set<TransactionId>()
   private readonly answerTimers = new Map<TransactionId, ReturnType<typeof setTimeout>>()
 
@@ -50,28 +50,41 @@ export class Transactions {
 
   enqueue(
     transaction: Transaction,
-    options: { id?: TransactionId; date?: Date } = {},
+    options: { id?: TransactionId; date?: Date; acceptedAt?: number | undefined } = {},
   ): TransactionId {
     const id = options.id ?? TransactionIdFactory.generate()
     const wrapper = wrapTransaction(transaction, id, options.date)
     this.order.set(id, this.nextOrder++)
-    if (transaction.outgoing) this.sendOrder.admit(transaction.outgoing)
+    this.admit(id, transaction, options.acceptedAt)
     this.queue.set(id, wrapper)
     void this.queueStream.send(undefined)
     return id
   }
 
-  /**
-   * Take a message's place in its chat before it is queued: when it is
-   * accepted. `at` is when an earlier session accepted it.
-   */
-  admitSend(send: OutgoingSend, at?: number) {
-    this.sendOrder.admit(send, at)
+  /** Take its place in its lane, if it goes in one: when it is accepted, before it is queued. */
+  admit(id: TransactionId, transaction: Transaction, acceptedAt?: number) {
+    const place = placeOf(id, transaction)
+    if (place) this.lanes.admit(place, acceptedAt)
+  }
+
+  /** The same for a message whose transaction comes later (media, once uploaded). */
+  admitSend(send: OutgoingSend, acceptedAt?: number) {
+    this.lanes.admit(sendPlace(send), acceptedAt)
   }
 
   /** The message will not go out, or has been answered: the next one in its chat may go. */
-  settleSend(send: OutgoingSend | undefined) {
-    if (send && this.sendOrder.settle(send.randomId)) this.pump()
+  settleSend(send: OutgoingSend) {
+    this.leaveLane(sendPlace(send).holder)
+  }
+
+  /** It will not go out, or has been answered: the next one in its lane may go. */
+  settle(id: TransactionId, transaction: Transaction) {
+    const place = placeOf(id, transaction)
+    if (place) this.leaveLane(place.holder)
+  }
+
+  private leaveLane(holder: string) {
+    if (this.lanes.settle(holder)) this.pump()
   }
 
   /** A transaction left for good. */
@@ -79,7 +92,7 @@ export class Transactions {
     this.order.delete(id)
     this.wentOut.delete(id)
     this.stopWaitingForAnswer(id)
-    this.settleSend(transaction?.outgoing)
+    if (transaction) this.settle(id, transaction)
   }
 
   private stopWaitingForAnswer(id: TransactionId) {
@@ -97,8 +110,8 @@ export class Transactions {
     | null {
     for (const wrapper of this.queue.values()) {
       if (this.heldQueueIds.has(wrapper.id)) continue
-      const { outgoing } = wrapper.transaction
-      if (outgoing && !this.sendOrder.isNext(outgoing.randomId)) continue
+      const place = placeOf(wrapper.id, wrapper.transaction)
+      if (place && !this.lanes.isNext(place.holder)) continue
       const state = this.blockerState(
         wrapper.transaction,
         resolveBlocker,
@@ -133,16 +146,16 @@ export class Transactions {
       return
     }
     this.rpcMap.set(rpcMsgId, transactionId)
-    const { outgoing } = wrapper.transaction
-    if (!outgoing) return
+    const place = placeOf(transactionId, wrapper.transaction)
+    if (!place) return
     this.wentOut.add(transactionId)
     this.stopWaitingForAnswer(transactionId)
     this.answerTimers.set(
       transactionId,
       setTimeout(() => {
         this.answerTimers.delete(transactionId)
-        this.settleSend(outgoing)
-      }, SEND_ANSWER_WAIT_MS),
+        this.leaveLane(place.holder)
+      }, LANE_ANSWER_WAIT_MS),
     )
   }
 
@@ -355,7 +368,7 @@ export class Transactions {
     this.satisfiedBlockers.clear()
     this.heldQueueIds.clear()
     this.order.clear()
-    this.sendOrder.clear()
+    this.lanes.clear()
     this.wentOut.clear()
     for (const timer of this.answerTimers.values()) clearTimeout(timer)
     this.answerTimers.clear()

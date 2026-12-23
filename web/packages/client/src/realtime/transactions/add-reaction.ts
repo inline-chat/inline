@@ -4,6 +4,7 @@ import { protocolId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import type { AuthStore } from "../../auth"
 import { applyUpdates } from "../updates"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 import { TransactionId } from "./transaction-id"
 import {
@@ -29,6 +30,10 @@ export class AddReactionTransaction implements Transaction<AddReactionContext> {
       ...context,
       intentId: context.intentId ?? TransactionId.generate(),
     }
+  }
+
+  get lane() {
+    return lanes.messages(this.context.chatId)
   }
 
   input(context: AddReactionContext) {

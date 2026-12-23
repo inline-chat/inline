@@ -9,6 +9,7 @@ import {
   userSettingsRef,
   type UserSettingsPatch,
 } from "../updates/settings"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type UpdateUserSettingsContext = {
@@ -28,6 +29,7 @@ export class UpdateUserSettingsTransaction
 {
   readonly method = Method.UPDATE_USER_SETTINGS
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
+  readonly lane = lanes.settings
 
   constructor(readonly context: UpdateUserSettingsContext) {}
 

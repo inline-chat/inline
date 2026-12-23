@@ -25,7 +25,7 @@ const drain = (queue: Transactions): string[] => {
 /**
  * The server numbers a message when it stores it, and starts each call as it
  * arrives, so a send that is retried must go out, and be answered, before the
- * sends queued after it (`SendOrder`; Telegram chains a chat's sends with
+ * sends queued after it (`Lanes`; Telegram chains a chat's sends with
  * `invokeAfterMsg` for the same reason).
  */
 describe("Transaction order across retries", () => {

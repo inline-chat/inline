@@ -19,6 +19,7 @@ import { TransactionErrors, TransactionFailure } from "./transaction-errors"
 import { applyUpdates } from "../updates"
 import { countPastRead, storedMessageCounts } from "../updates/unread-count"
 import { dialogForPeer } from "./dialog-for-peer"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type ReadMessagesContext = {
@@ -78,6 +79,10 @@ export class ReadMessagesTransaction
     }
     // Nothing certified past the frontier: keep it where it is.
     this.context = { ...this.context, maxId: dialog.readMaxId }
+  }
+
+  get lane() {
+    return lanes.readState(this.context.peerId)
   }
 
   input(context: ReadMessagesContext) {

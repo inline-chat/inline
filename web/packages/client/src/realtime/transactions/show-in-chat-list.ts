@@ -9,6 +9,7 @@ import { chatId } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { DbQueryPlanType } from "../../database/types"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 import { upsertChat, upsertDialog } from "./mappers"
 
@@ -35,6 +36,10 @@ export class ShowInChatListTransaction
 
   constructor(context: ShowInChatListContext) {
     this.context = context
+  }
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
   }
 
   input(context: ShowInChatListContext) {

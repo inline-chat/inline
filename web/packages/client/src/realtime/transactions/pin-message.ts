@@ -14,6 +14,7 @@ import type { Db } from "../../database"
 import { DbObjectKind, type Chat } from "../../database/models"
 import { applyUpdates } from "../updates"
 import { dialogForPeer } from "./dialog-for-peer"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type PinMessageContext = {
@@ -76,6 +77,10 @@ export class PinMessageTransaction
           replayPolicy: "idempotent" as const,
         }
       : undefined
+  }
+
+  get lane() {
+    return lanes.pins(this.context.peerId)
   }
 
   input(context: PinMessageContext) {

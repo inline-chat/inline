@@ -3,6 +3,7 @@ import { Method } from "@inline-chat/protocol/core"
 import { protocolId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applyUpdates } from "../updates"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type DeleteMessagesContext = {
@@ -20,6 +21,10 @@ export class DeleteMessagesTransaction implements Transaction<DeleteMessagesCont
 
   constructor(context: DeleteMessagesContext) {
     this.context = context
+  }
+
+  get lane() {
+    return lanes.messages(this.context.chatId)
   }
 
   input(context: DeleteMessagesContext) {

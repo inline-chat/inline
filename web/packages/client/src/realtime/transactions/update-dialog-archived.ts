@@ -2,6 +2,7 @@ import { Method, type InputPeer, type RpcCall, type RpcResult } from "@inline-ch
 import type { Db } from "../../database"
 import { applyUpdates } from "../updates"
 import { prepareDialogField, rollbackDialogField, setDialogField, type DialogFieldContext } from "./dialog-field"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type UpdateDialogArchivedContext = DialogFieldContext<"archived"> & {
@@ -19,6 +20,10 @@ export class UpdateDialogArchivedTransaction implements Transaction<UpdateDialog
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
   constructor(readonly context: UpdateDialogArchivedContext) {}
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
+  }
 
   input(context: UpdateDialogArchivedContext): RpcCall["input"] {
     return {

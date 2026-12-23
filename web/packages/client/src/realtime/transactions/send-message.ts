@@ -7,7 +7,7 @@ import type { AuthStore } from "../../auth"
 import { applySentUpdates } from "../updates"
 import { Mutation, type Transaction } from "./transaction"
 import { generateTempId, randomPositiveInt64, toBigInt } from "./helpers"
-import type { OutgoingSend } from "./send-order"
+import type { OutgoingSend } from "./lanes"
 
 export type SendMessageContext = {
   text?: string

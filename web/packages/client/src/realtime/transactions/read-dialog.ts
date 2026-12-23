@@ -3,6 +3,7 @@ import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { applyUpdates } from "../updates"
 import { dialogForPeer } from "./dialog-for-peer"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 /** `keepActivity`: read to the end without reading mentions and reactions (a hand-set mark cleared at the live end). */
@@ -19,6 +20,10 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
   constructor(readonly context: ReadDialogContext) {}
+
+  get lane() {
+    return lanes.readState(this.context.peerId)
+  }
 
   input(context: ReadDialogContext): RpcCall["input"] {
     return {

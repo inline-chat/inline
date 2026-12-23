@@ -216,8 +216,6 @@ export class AccountCore implements QueryAccount {
   /** Lists of people asked for in this session, by `${scope}:${id}` (`wantRoster`). */
   private readonly rosters = new Map<string, { state: "loading" | "whole" | "partial" | "failed" }>()
   private settingsRequested = false
-  /** Per-message chains that keep non-replayable mutations in order. */
-  readonly chains = new Map<string, Promise<unknown>>()
 
   private constructor(private readonly options: AccountCoreOptions) {
     this.userId = options.session.userId
@@ -1032,18 +1030,6 @@ export class AccountCore implements QueryAccount {
         this.options.logger.error("watch.failed", { error })
       }
     }
-  }
-
-  /** Run `task` after every earlier task on the same chain has settled. */
-  serialize<T>(chain: string, task: () => Promise<T>): Promise<T> {
-    const previous = this.chains.get(chain) ?? Promise.resolve()
-    const next = previous.then(task, task)
-    const settled = next.catch(() => undefined)
-    this.chains.set(chain, settled)
-    void settled.then(() => {
-      if (this.chains.get(chain) === settled) this.chains.delete(chain)
-    })
-    return next
   }
 
   newMessages(since: number): readonly string[] {

@@ -71,7 +71,7 @@ import type {
   MessageActionAnswer,
 } from "./realtime-service"
 import { ReservedChatIDPool } from "./reserved-chat-id-pool"
-import type { OutgoingSend } from "./transactions/send-order"
+import type { OutgoingSend } from "./transactions/lanes"
 
 export type RealtimeClientOptions = {
   auth: AuthStore
@@ -123,6 +123,8 @@ export type ExecuteOptions = {
    * committed on this device, before the request is answered.
    */
   onAccepted?: () => void
+  /** When an earlier session accepted it: in its lane it goes before what was accepted since. */
+  acceptedAt?: number
 }
 
 type TransactionContinuation = {
@@ -568,7 +570,7 @@ export class RealtimeClient {
     transaction: Transaction,
     options?: ExecuteOptions,
   ): Promise<RpcResult["result"] | undefined> {
-    return this.executeTransaction(transaction, options?.onAccepted)
+    return this.executeTransaction(transaction, options)
   }
 
   async mutateAccepted(transaction: Transaction): Promise<void> {
@@ -584,10 +586,11 @@ export class RealtimeClient {
       resolveAcceptance = resolve
       rejectAcceptance = reject
     })
-    const result = this.executeTransaction(transaction, () => {
+    const onAccepted = () => {
       accepted = true
       resolveAcceptance()
-    })
+    }
+    const result = this.executeTransaction(transaction, { onAccepted })
     void result.catch((error: unknown) => {
       if (!accepted) {
         rejectAcceptance(error)
@@ -661,7 +664,7 @@ export class RealtimeClient {
 
   private async executeTransaction(
     transaction: Transaction,
-    onAccepted?: () => void,
+    { onAccepted, acceptedAt }: ExecuteOptions = {},
   ): Promise<RpcResult["result"] | undefined> {
     const lifecycleGeneration = this.lifecycleGeneration
     if (!this.acceptsTransactions()) {
@@ -695,7 +698,7 @@ export class RealtimeClient {
     try {
       if (transaction.persistence || transaction.optimistic) {
         await this.db.commit(() => {
-          if (transaction.outgoing) this.transactions.admitSend(transaction.outgoing)
+          this.transactions.admit(transactionId, transaction)
           transaction.prepare?.(this.db, this.auth)
           if (transaction.persistence) {
             this.db.insert({
@@ -713,7 +716,7 @@ export class RealtimeClient {
         })
       }
     } catch (error) {
-      this.transactions.settleSend(transaction.outgoing)
+      this.transactions.settle(transactionId, transaction)
       await transaction.failed?.(
         TransactionErrors.invalid(),
         this.db,
@@ -735,7 +738,7 @@ export class RealtimeClient {
 
     return await new Promise<RpcResult["result"] | undefined>((resolve, reject) => {
       this.transactionContinuations.set(transactionId, { resolve, reject })
-      this.transactions.enqueue(transaction, { id: transactionId })
+      this.transactions.enqueue(transaction, { id: transactionId, acceptedAt })
       this.log.trace("transaction.queued", {
         method: transaction.method,
       })
@@ -1416,10 +1419,10 @@ export class RealtimeClient {
       for (const { send, at } of this.pendingSends?.() ?? []) this.transactions.admitSend(send, at)
       for (const { record, transaction } of restored) {
         this.prepareAcceptedMessageWindow(transaction)
-        if (transaction.outgoing) this.transactions.admitSend(transaction.outgoing, record.createdAt)
         this.transactions.enqueue(transaction, {
           id: record.id,
           date: new Date(record.createdAt),
+          acceptedAt: record.createdAt,
         })
       }
       this.restoredTransactions = true

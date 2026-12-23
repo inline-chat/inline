@@ -55,6 +55,7 @@ Typing indicators, presence and compose suggestions are realtime, not sync. They
 - Each intent kind declares whether it is safe to replay. Replay-safe intents are restored after a restart and retried. Others that were in flight when the connection dropped settle as "uncertain" and are reconciled against server state.
 - When the server ID arrives for a message, the row keeps its identity in the UI.
 - Intents that depend on another (a message in a chat that is still being created) wait for it.
+- Changes of one thing go out one after another, each after the answer to the one before it, 10 s at most (`transactions/lanes.ts`; Mac `TransactionExecutionKeys` and `OutgoingSendOrder`). The things are: the messages sent to a chat, what is done to its messages, its pins, how far it is read, its row in the sidebar, one person in it, and the account's settings. The server runs calls side by side, so their order is kept here. What an earlier session accepted goes before everything accepted since.
 
 ## History and windows
 

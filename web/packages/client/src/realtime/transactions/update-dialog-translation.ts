@@ -2,6 +2,7 @@ import { Method, type InputPeer, type RpcCall, type RpcResult } from "@inline-ch
 import type { Db } from "../../database"
 import { applyUpdates } from "../updates"
 import { prepareDialogField, rollbackDialogField, setDialogField, type DialogFieldContext } from "./dialog-field"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type UpdateDialogTranslationContext = DialogFieldContext<"translationEnabled"> & {
@@ -19,6 +20,10 @@ export class UpdateDialogTranslationTransaction implements Transaction<UpdateDia
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
   constructor(readonly context: UpdateDialogTranslationContext) {}
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
+  }
 
   input(context: UpdateDialogTranslationContext): RpcCall["input"] {
     return {

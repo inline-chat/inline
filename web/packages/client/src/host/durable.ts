@@ -101,6 +101,7 @@ export const hostSend = (
   kind: inner.kind,
   context: inner.context,
   ...(inner.outgoing ? { outgoing: inner.outgoing } : {}),
+  ...(inner.lane === undefined ? {} : { lane: inner.lane }),
   input: (context) => inner.input(context),
   apply: (result, db) => {
     inner.apply(result, db)
@@ -166,6 +167,6 @@ export const resumeHostRecords = async (
       options.onError(error)
       continue
     }
-    realtime.execute(hostSend(transaction, record.id)).catch(options.onError)
+    realtime.execute(hostSend(transaction, record.id), { acceptedAt: record.createdAt }).catch(options.onError)
   }
 }

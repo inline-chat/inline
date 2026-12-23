@@ -97,7 +97,6 @@ export type IntentAccount = {
   displayChanged(keys: readonly string[]): void
   /** Evaluate `check` now and after every committed batch until it returns true. */
   watch(check: () => boolean): () => void
-  serialize<T>(chain: string, task: () => Promise<T>): Promise<T>
   retrySync(): void
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
@@ -578,17 +577,14 @@ const runEdit = async (
   account.displayChanged([key])
   report(result(tx, "accepted", { rows }))
   try {
-    // One edit of a message on the wire at a time, in the order they were made.
-    await account.serialize(`edit:${key}`, () =>
-      account.realtime.execute(
-        editMessage({
-          chatId,
-          messageId,
-          peerId: inputPeerForChat(account.db, chatId),
-          text: intent.text,
-          ...(entities ? { entities } : {}),
-        }),
-      ),
+    await account.realtime.execute(
+      editMessage({
+        chatId,
+        messageId,
+        peerId: inputPeerForChat(account.db, chatId),
+        text: intent.text,
+        ...(entities ? { entities } : {}),
+      }),
     )
     // The server's update has committed (the result resolves after its
     // commit), so the base already shows this text when the overlay goes.
