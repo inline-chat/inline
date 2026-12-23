@@ -9,9 +9,9 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AvailabilityMatrix, CapabilityManifest, ChildRef, Envelope, HeldBy, Input, InputId,
-    InputReceipt, InteractionId, ItemId, ModeId, Op, OpError, OpOutcome, QueuedInput, SessionKey,
-    SettingsChange, SetupReason,
+    AvailabilityMatrix, CapabilityManifest, ChildRef, Envelope, HeldBy, Input, InputReceipt,
+    InteractionId, ItemId, ModeId, Op, OpError, OpOutcome, QueuedInput, SessionKey, SettingsChange,
+    SetupReason,
 };
 use crate::{
     DriverCommand, DriverError, DriverFuture, DriverModelOption, DriverSettingOption,
@@ -529,9 +529,6 @@ pub enum SendError {
         /// The running turn.
         active: TurnId,
     },
-    /// Another client holds the session.
-    #[error("session is held elsewhere")]
-    HeldElsewhere(HeldBy),
     /// The harness rejected the input.
     #[error("harness rejected the input: {0}")]
     Rejected(String),
@@ -602,15 +599,6 @@ pub struct Released {
     pub key: SessionKey,
     /// Whether native ownership is already released or still pending.
     pub outcome: ReleaseOutcome,
-    /// Interactions cancelled by the release.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cancelled_interactions: Vec<InteractionId>,
-    /// Inline inputs kept pending in Inline.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_inputs: Vec<InputId>,
-    /// Children stopped by the release.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stopped_children: Vec<ChildRef>,
 }
 
 /// How far a release has gone.

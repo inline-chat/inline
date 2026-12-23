@@ -670,14 +670,7 @@ impl Session for PiSession {
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError> {
         Box::pin(async move {
             let _mutation = self.inner.mutation.lock().await;
-            let (turn, cancelled, pending) = {
-                let mapper = self.inner.mapper().await;
-                (
-                    mapper.active_turn(),
-                    mapper.open_dialogs(),
-                    mapper.pending_follow_ups(),
-                )
-            };
+            let turn = self.inner.mapper().await.active_turn();
             if turn.is_some() {
                 let _ = self
                     .inner
@@ -689,9 +682,6 @@ impl Session for PiSession {
             Ok(Released {
                 key: self.inner.key.clone(),
                 outcome: ReleaseOutcome::NativeReleased,
-                cancelled_interactions: cancelled,
-                pending_inputs: pending,
-                stopped_children: Vec::new(),
             })
         })
     }

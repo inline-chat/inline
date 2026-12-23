@@ -422,9 +422,6 @@ mod tests {
         let receipt = |outcome| Released {
             key: key.clone(),
             outcome,
-            cancelled_interactions: Vec::new(),
-            pending_inputs: Vec::new(),
-            stopped_children: Vec::new(),
         };
         assert_eq!(release_event(&receipt(ReleaseOutcome::Unsubscribed)), None);
         assert_eq!(

@@ -89,12 +89,6 @@ pub enum Event {
         /// The update.
         update: ChildUpdate,
     },
-    /// Another client took the session (`Some`) or let it go (`None`).
-    Held {
-        /// The holder, or `None` when free.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        by: Option<HeldBy>,
-    },
     /// The native session was renamed (Codex `thread/name/updated`).
     Renamed {
         /// New title.
@@ -132,7 +126,6 @@ impl Event {
             | Self::Turn { .. }
             | Self::Input { .. }
             | Self::State { .. }
-            | Self::Held { .. }
             | Self::Gap { .. } => true,
             Self::Item(item) => !matches!(item.update, ItemUpdate::Delta { .. }),
             _ => false,

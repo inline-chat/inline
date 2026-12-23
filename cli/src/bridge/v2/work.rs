@@ -2223,7 +2223,7 @@ impl Actor {
     /// events are left out.
     async fn finish_output(&mut self) {
         while let Some(Some(envelope)) = next_envelope(&mut self.events).now_or_never() {
-            if !matches!(envelope.event, Event::State { .. } | Event::Held { .. }) {
+            if !matches!(envelope.event, Event::State { .. }) {
                 Box::pin(self.envelope(envelope)).await;
             }
         }
@@ -4733,7 +4733,6 @@ fn event_kind(event: &Event) -> &'static str {
         Event::Settings { .. } => "settings",
         Event::Usage { .. } => "usage",
         Event::Child { .. } => "child",
-        Event::Held { .. } => "held",
         Event::Renamed { .. } => "renamed",
         Event::PromptSuggestion { .. } => "prompt_suggestion",
         Event::Notice(_) => "notice",
