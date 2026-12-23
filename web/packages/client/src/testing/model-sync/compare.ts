@@ -22,6 +22,7 @@ import type { ServerModel } from "../server-model"
  * | `optimistic.no-duplicates` | Each message the model's user sent appears exactly once, under its server ID. |
  * | `outbox.empty` | No pending or failed intent remains, but those of such messages. |
  * | `access.purged` | Of a chat the account was removed from, the replica holds nothing: no chat, dialog, message or cursor. The other chat properties are for chats it can reach. Not when the user bucket was pruned and the chat came without its dialog: no list has it, so nothing says it is gone. |
+ * | `dialog.listed` | A chat the account can reach has its dialog, which is its place in the lists. |
  * | `dialog.readMaxId` | The dialog's read boundary equals the model's. |
  * | `dialog.unread` | The dialog's unread count equals the model's. |
  * | `dialog.open` | The dialog is in the sidebar when it is in the model's. |
@@ -214,6 +215,7 @@ export const compareReplica = (
     }
 
     const dialog = replica.dialogs.find((candidate) => candidate.chatId === chatId)
+    if (!dialog) add({ property: "dialog.listed", chatId, detail: "no dialog" })
     if (state.open != null && (dialog?.open ?? false) !== state.open) {
       add({ property: "dialog.open", chatId, detail: `replica ${dialog ? dialog.open : "no dialog"} model ${state.open}` })
     }

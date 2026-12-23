@@ -347,10 +347,12 @@ export const runSchedule = async (
         }
         case "startChat": {
           const id = BigInt(chatIds.length + 10)
-          model.startChat({ id, participants: others })
+          const messagesOpen = random.bool()
+          model.startChat({ id, participants: others, messagesOpen })
           chatIds.push(id)
+          if (!messagesOpen && random.bool()) return `startChat chat=${id}`
           const message = model.postMessage({ chatId: id, fromId: random.pick(others), text: textFor(random) })
-          return `startChat chat=${id} id=${message.id}`
+          return `startChat chat=${id} id=${message.id} opens=${messagesOpen}`
         }
         case "irrelevant": {
           const bucket = random.bool() ? "user" : (`space:${spaceId}` as const)

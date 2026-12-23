@@ -219,10 +219,16 @@ export class ServerModel {
     return chat
   }
 
-  /** Someone starts a chat with the account. It is not in the sidebar until its first message. */
-  startChat(options: { id: bigint; title?: string; spaceId?: bigint; participants?: bigint[] }) {
+  /**
+   * Someone, or the account's other device, starts a chat. It is not in the
+   * sidebar until its first message, or not even then (`messagesOpen: false`,
+   * as in a thread that mentions nobody).
+   */
+  startChat(options: { id: bigint; title?: string; spaceId?: bigint; participants?: bigint[]; messagesOpen?: boolean }) {
     const chat = this.addChat(options)
-    this.requireDialog(chat.id).open = false
+    const dialog = this.requireDialog(chat.id)
+    dialog.unmade = true
+    if (options.messagesOpen !== false) dialog.open = false
     const live = this.journalChat(chat.id, (seq, date) =>
       // A replay encodes the chat as it is then.
       Update.create({ seq, date: BigInt(date), update: { oneofKind: "newChat", newChat: { chat: this.encodeChat(chat) } } }),
@@ -312,6 +318,7 @@ export class ServerModel {
     const dialog = this.requireDialog(chatId)
     if (dialog.open === undefined || dialog.open === open) return false
     dialog.open = open
+    this.madeDialog(chatId)
     const chat = this.encodeChat(this.requireChat(chatId))
     const snapshot = encodeDialog(this.requireChat(chatId), dialog, this.unreadCount(chatId))
     const live = this.journalAccess(chatId, (seq, date) =>
@@ -596,7 +603,7 @@ export class ServerModel {
     chatId: bigint,
     mode: DialogNotificationSettings_Mode | undefined,
   ) {
-    const dialog = this.requireDialog(chatId)
+    const dialog = this.madeDialog(chatId)
     if (mode == null) delete dialog.notificationMode
     else dialog.notificationMode = mode
     const live = this.journal("user", (seq, date) =>
@@ -780,7 +787,7 @@ export class ServerModel {
             getChat: {
               ...(anchor ? { anchorMessage: encodeMessage(anchor, this.selfUserId) } : {}),
               chat: this.encodeChat(chat),
-              dialog: encodeDialog(chat, this.requireDialog(chat.id), this.unreadCount(chat.id)),
+              dialog: encodeDialog(chat, this.madeDialog(chat.id), this.unreadCount(chat.id)),
               pinnedMessageIds: (chat.pins ?? []).slice(),
               messages: [],
             },
@@ -887,7 +894,7 @@ export class ServerModel {
             oneofKind: "getChats",
             getChats: {
               dialogs: chats.map((chat) =>
-                encodeDialog(chat, this.requireDialog(chat.id), this.unreadCount(chat.id)),
+                encodeDialog(chat, this.madeDialog(chat.id), this.unreadCount(chat.id)),
               ),
               chats: chats.map((chat) => this.encodeChat(chat)),
               spaces: Array.from(this.spaces.values(), ({ id, name }) => Space.create({ id, name, date: 1n, seq: this.bucketSeq(`space:${id}`) })),
@@ -1181,9 +1188,10 @@ export class ServerModel {
         .filter((user): user is ModelUser => user != null)
         .map(encodeUser),
       chats: chats.map((chat) => this.encodeChat(chat)),
-      dialogs: chats.map((chat) =>
-        encodeDialog(chat, this.requireDialog(chat.id), this.unreadCount(chat.id)),
-      ),
+      dialogs: chats.flatMap((chat) => {
+        const dialog = this.requireDialog(chat.id)
+        return dialog.unmade ? [] : [encodeDialog(chat, dialog, this.unreadCount(chat.id))]
+      }),
       spaces: [],
       userGroups: [],
     }
@@ -1259,7 +1267,8 @@ export class ServerModel {
 
   /** Advance the read boundary; returns the unsequenced live update, if any. */
   private applyRead(chatId: bigint, maxId: bigint): Update | undefined {
-    const dialog = this.requireDialog(chatId)
+    // Who reads a chat has opened it, which asks for it.
+    const dialog = this.madeDialog(chatId)
     if (maxId <= dialog.readMaxId) return undefined
     dialog.readMaxId = maxId
     const unreadCount = this.unreadCount(chatId)
@@ -1400,6 +1409,13 @@ export class ServerModel {
   requireDialog(chatId: bigint) {
     const dialog = this.dialogs.get(chatId)
     if (!dialog) throw new Error(`No dialog for chat ${chatId} in the server model`)
+    return dialog
+  }
+
+  /** The dialog, which has its row from here on. */
+  private madeDialog(chatId: bigint) {
+    const dialog = this.requireDialog(chatId)
+    delete dialog.unmade
     return dialog
   }
 

@@ -62,6 +62,7 @@ A fake server end for `Transport`. Every frame crosses a real protobuf encode an
 - chat pages re-read the current message (a deleted one replays as `chatSkipPts`) and carry sidecars: the chat and the dialog with its current unread count;
 - a chat is encoded with its bucket's sequence and, as its date, the day it was made (not its last message's);
 - `getChats` leaves out a reply thread (`addChat({ parent })`) that is not in the sidebar; `getChat` brings the message it answers;
+- a chat somebody starts has no dialog here (`newChat` brings none, and a page's sidecars leave it out) until the account asks for the chat or its list, or mutes it, or a message opens it;
 - a message to a closed chat opens it: a user-bucket `chatOpen`, pushed before the message, with a frozen copy of the chat and its dialog that has the message counted;
 - discovery pushes `chatHasNewUpdates` / `spaceHasNewUpdates` for buckets changed at or after the date, before its result;
 - `sendMessage` is idempotent by random ID; a retry answers with `updateMessageId` only;
@@ -98,7 +99,7 @@ Also: `intercept(fn)`, `settle()`, `settleUntil(promise)`, `crash()` (no clean s
 
 `model-sync.test.ts` runs fixed seeds (a schedule of 40 steps each, about 20 ms per seed). Each seed runs twice: with the calls answered in the order they were made, and `sideBySide`, where the server answers the calls that are here at the same time last first (the real one starts each call as it arrives, so either order can happen). A step is a server event (also one that takes the account out of a chat, or back in), a local intent (send, mark read) or a fault (duplicated frames, a reordered burst, a connection lost with its in-flight frames, a lost RPC result, refused reconnects, being away while the server drops its journal of what happened, time passing). Faults follow what a socket can do: a lost frame takes its connection with it; reordering stays inside one instant.
 
-`compareReplica` checks the replica twice: as the pushes left it, and after a reconnect, whose catch-up can hide what a push got wrong. It checks the properties listed at the top of `model-sync/compare.ts`: the message set and text per chat, reactions, no stuck or duplicated optimistic row, an empty outbox, read boundary, unread count, notification mode, open state, title, last message and its date, nothing left of a chat the account was removed from, cursors never ahead, space members through the space cursor, unknown records retained, memory matching SQLite.
+`compareReplica` checks the replica twice: as the pushes left it, and after a reconnect, whose catch-up can hide what a push got wrong. It checks the properties listed at the top of `model-sync/compare.ts`: the message set and text per chat, reactions, no stuck or duplicated optimistic row, an empty outbox, read boundary, unread count, notification mode, open state, title, last message and its date, nothing left of a chat the account was removed from, cursors never ahead, space members through the space cursor, unknown records retained, memory matching SQLite, and a dialog for every chat the account can reach.
 
 - `MODEL_SYNC_SEED=<n>` replays one seed; the failure report prints this line, the schedule, the divergences and the last core log events.
 - `MODEL_SYNC_SEEDS=<count>` explores new seeds; `MODEL_SYNC_STEPS=<n>` changes the length.

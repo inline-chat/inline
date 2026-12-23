@@ -74,8 +74,10 @@ export type ModelChat = {
 export type ModelDialog = {
   chatId: bigint
   readMaxId: bigint
-  /** In the account's sidebar. A message from somebody else opens a closed one. Absent: the model does not say. */
+  /** In the account's sidebar. A message from somebody else opens a closed one. Absent: never opened, and no message does. */
   open?: boolean
+  /** The server has no row for it yet: it makes one when the account asks for the chat or its list, or mutes it, or when the chat opens. */
+  unmade?: boolean
   /** Per-chat notification mode; absent follows the global settings. */
   notificationMode?: DialogNotificationSettings_Mode
 }

@@ -163,6 +163,9 @@ export const countFromCopy = (
   return changesPast(reach, copy.readMaxId, copy.unreadCount)
 }
 
+/** The count of a chat whose dialog is made here, of which nothing was read: every message that came since the chat was made. */
+export const countOfNewChat = (db: Db, id: ChatID): number => changesPast(reachOf(db, id), undefined, 0)
+
 /**
  * The count of a chat read up to `read`: what came after it. The server's own
  * does not say which messages it has: one can be on its way here still, or

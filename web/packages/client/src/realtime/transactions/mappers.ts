@@ -29,7 +29,7 @@ import {
   settleUpdatedMessage,
 } from "../updates/deferred-message-updates"
 import { dialogSnapshotState } from "../updates/dialog-state"
-import { applyEarlyRead, chatCursor, countFromCopy } from "../updates/unread-count"
+import { applyEarlyRead, chatCursor, countFromCopy, countOfNewChat } from "../updates/unread-count"
 
 const toSafeNumber = (value: bigint | number | undefined) => {
   if (value == null) return undefined
@@ -324,6 +324,29 @@ export const upsertDialog = (db: Db, dialog: Dialog, chat: Chat | undefined) => 
     db.insert(model)
     applyEarlyRead(db, id)
   }
+}
+
+/**
+ * A thread somebody made has its place in the lists at once (InlineKit's
+ * `UpdateNewChat`): the server makes its dialog when the account next reads
+ * its list, and sends none. A reply thread is not listed. Nor is this for a
+ * direct chat, which the server opens: that dialog is asked for
+ * (`AccountCore.wantDirectChats`).
+ */
+export const listNewThread = (db: Db, chat: Chat) => {
+  if (getPeerChatId(chat.peerId) == null || chat.parentChatId != null) return
+  const peerThreadId = chatId(chat.id)
+  const id = getDialogId({ peerThreadId })
+  if (db.get(db.ref(DbObjectKind.Dialog, id))) return
+  db.insert({
+    kind: DbObjectKind.Dialog,
+    id,
+    chatId: peerThreadId,
+    peerThreadId,
+    spaceId: toId(chat.spaceId, spaceId),
+    unreadCount: countOfNewChat(db, peerThreadId),
+  })
+  applyEarlyRead(db, id)
 }
 
 export const upsertSpace = (db: Db, space: Space) => {

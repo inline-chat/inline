@@ -31,6 +31,7 @@ import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
 import { purgeRevision, wasPurgedSince } from "../realtime/updates/account-context"
 import { chatBucketId } from "../realtime/updates/membership"
 import { getChat, getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
+import { getDialogId } from "../realtime/transactions/mappers"
 import {
   deleteHostRecord,
   hostRecordPayload,
@@ -351,6 +352,7 @@ export class AccountCore implements QueryAccount {
         this.countInactiveChatMessages(batch)
         options.onChanges(batch)
         this.feed.admit(inserted, this.committed)
+        this.wantDirectChats(batch, inserted)
         if (this.media) {
           const messages = new Set<string>()
           for (const change of batch.changes) {
@@ -891,6 +893,29 @@ export class AccountCore implements QueryAccount {
     if (!read) return this.readChat(chatId)
     if (read.waiting || !this.storesChat(chatId)) return
     if (!read.stored || wasPurgedSince(this.db, chatBucketId(chatId), read.purges)) this.readChat(chatId)
+  }
+
+  /**
+   * A direct chat started on another device of the account comes as its first
+   * message, or as a chat with no dialog, which is its place in the sidebar:
+   * ask for it. The server has the dialog by then, so this opens nothing that
+   * was closed. InlineKit asks too (`MissingDialogFetcher`), when the other
+   * side wrote. A thread is listed as it comes (`listNewThread`).
+   */
+  private wantDirectChats(batch: DbResidentChangeBatch, arrived: readonly MessageKey[]) {
+    const chats = new Map<ChatID, UserID | undefined>()
+    for (const key of arrived) {
+      const message = this.committed.get(DbObjectKind.Message, key)
+      if (message) chats.set(message.chatId, message.peerUserId)
+    }
+    for (const change of batch.changes) {
+      if (change.kind !== DbObjectKind.Chat || !change.object) continue
+      const chat = change.object as Chat
+      chats.set(chat.id, chat.peerUserId)
+    }
+    for (const [chatId, peerUserId] of chats) {
+      if (peerUserId != null && !this.committed.get(DbObjectKind.Dialog, getDialogId({ peerUserId }))) this.wantChat(chatId)
+    }
   }
 
   /** Forget that a chat could not be had, so that opening it asks again. */

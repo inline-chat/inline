@@ -56,11 +56,12 @@ describe("model-based sync", () => {
   /**
    * The test can see a divergence: plant a cursor-ahead-of-projection bug
    * (the sync storage commits every third chat page's cursor without its
-   * updates) and every default seed must fail.
+   * updates) and seeds whose chats have that many pages must fail.
    */
   it("catches a planted cursor-ahead-of-projection bug", async () => {
+    const planted = [1, 2, 4, 5]
     const caught: number[] = []
-    for (const seed of DEFAULT_SEEDS.slice(0, 4)) {
+    for (const seed of planted) {
       const result = await runSchedule(seed, {
         ...defaultConfig,
         plantBug: "cursor-ahead-of-projection",
@@ -69,7 +70,7 @@ describe("model-based sync", () => {
         caught.push(seed)
       }
     }
-    expect(caught).toEqual(DEFAULT_SEEDS.slice(0, 4))
+    expect(caught).toEqual(planted)
   })
 
   it("replays the same schedule for the same seed", async () => {

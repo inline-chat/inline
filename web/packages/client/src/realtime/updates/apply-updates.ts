@@ -30,6 +30,7 @@ import { countCleared, countTrimmed, readDialog, storedMessageCounts } from "./u
 import {
   applySidecarDialog,
   getDialogId,
+  listNewThread,
   upsertChat,
   upsertDialog,
   upsertMessage,
@@ -488,9 +489,11 @@ const applyUpdate = (
     }
 
     case "newChat": {
-      const chat = update.update.newChat.chat
-      const user = update.update.newChat.user
-      if (chat) upsertChat(db, chat)
+      const { chat, user } = update.update.newChat
+      if (chat) {
+        upsertChat(db, chat)
+        listNewThread(db, chat)
+      }
       if (user) upsertUser(db, user)
       if (!chat && !user) {
         deferUpdate(db, update)
