@@ -580,8 +580,10 @@ public class ChatContainerView: UIView {
     }
   }
 
-  /// The matches cover the messages: the buttons that move through them go, and VoiceOver passes them by.
+  /// The matches cover the messages: none are read, the buttons that move through them go, and VoiceOver
+  /// passes them by.
   private func showMessages(_ shows: Bool) {
+    messageList.isCovered = !shows
     for button in [scrollButton, mentionButton, reactionButton] { button.isHidden = !shows }
     messageList.accessibilityElementsHidden = !shows
     pinnedHeaderView.accessibilityElementsHidden = !shows

@@ -28,6 +28,9 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   }
 
   var onVisibleMessagesChanged: (([Int64]?) -> Void)?
+  var isCovered = false {
+    didSet { if isCovered != oldValue { readPass(force: true) } }
+  }
   /// The container's keyboard is up; the message menu draws over it only then.
   var isKeyboardVisible: () -> Bool = { false } {
     didSet { menu.isKeyboardVisible = isKeyboardVisible }
@@ -1967,7 +1970,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
   /// whose rows are read as usual: the message may never arrive (deleted, or the push ran ahead of a
   /// failed sync).
   private var readsWhatIsShown: Bool {
-    guard !isPreview, hasOpened, chatId != nil, let window, !isHidden, alpha > 0.01,
+    guard !isPreview, !isCovered, hasOpened, chatId != nil, let window, !isHidden, alpha > 0.01,
           window.windowScene?.activationState == .foregroundActive,
           UIApplication.shared.applicationState == .active,
           unreadFetchBoundary == nil, pendingFocus == nil || pendingFocus?.awaitsArrival == true
@@ -2025,7 +2028,9 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     guard force || now - lastReadPass > 0.3 else { return }
     lastReadPass = now
     guard readsWhatIsShown, let chatId else {
-      if window == nil || UIApplication.shared.applicationState != .active { onVisibleMessagesChanged?(nil) }
+      if window == nil || isCovered || UIApplication.shared.applicationState != .active {
+        onVisibleMessagesChanged?(nil)
+      }
       return
     }
     // Everything others sent that is on screen is seen, service rows included.
