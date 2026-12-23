@@ -1511,6 +1511,79 @@ fn an_edit_the_page_leaves_out_does_not_contradict_it() {
 }
 
 #[test]
+fn a_button_press_runs_in_order_with_what_only_its_live_copy_says() {
+    use proto::update::Update;
+    const ME: BucketKey = BucketKey::User;
+    let mut s = Script::online(41);
+    s.take();
+    let press = |seq: i64, secret: Option<&str>| proto::Update {
+        update: Some(Update::MessageActionInvoked(
+            proto::UpdateMessageActionInvoked {
+                interaction_id: seq,
+                form: Some(proto::MessageFormSubmission {
+                    values: vec![proto::MessageFormValue {
+                        redacted: secret.is_none(),
+                        value: secret
+                            .map(|text| proto::message_form_value::Value::Text(text.to_owned())),
+                        ..Default::default()
+                    }],
+                }),
+                ..Default::default()
+            },
+        )),
+        ..update_for(ME, seq, EPOCH)
+    };
+    let written = |s: &mut Script| match s.store() {
+        (
+            op,
+            StoreOp::Apply {
+                updates, through, ..
+            },
+        ) => {
+            s.input(Input::Stored(
+                op,
+                StoreResult::Committed {
+                    cursor: through,
+                    probe: false,
+                },
+            ));
+            updates
+        }
+        (_, other) => panic!("{other:?}"),
+    };
+    // In turn, it is applied as it came and moves the account's position.
+    s.input(Input::Updates(vec![press(1, Some("a"))]));
+    assert_eq!(written(&mut s), [press(1, Some("a"))]);
+    assert_eq!(s.core.core().cursor(ME).seq, 1);
+    // Across a gap, the server's own copy has no secrets.
+    s.input(Input::Updates(vec![press(3, Some("b"))]));
+    s.wait(300);
+    let (call, _) = s.sent_sync().expect("a fetch");
+    s.answer(
+        call,
+        proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+            seq: 4,
+            date: EPOCH,
+            r#final: Some(true),
+            result_type: proto::get_updates_result::ResultType::Slice as i32,
+            updates: vec![update_for(ME, 2, EPOCH), press(3, None), press(4, None)],
+            ..Default::default()
+        }),
+    );
+    assert!(!s.out.iter().any(|o| matches!(o, Output::Problem { .. })));
+    assert_eq!(
+        written(&mut s),
+        [
+            update_for(ME, 2, EPOCH),
+            press(3, Some("b")),
+            press(4, None)
+        ]
+    );
+    assert_eq!(s.core.core().cursor(ME).seq, 4);
+    s.finish("button-press");
+}
+
+#[test]
 fn a_store_that_works_again_starts_its_retries_over() {
     let mut s = Script::online(33);
     s.take();
