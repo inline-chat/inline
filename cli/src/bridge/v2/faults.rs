@@ -331,6 +331,8 @@ fn prints(id: &str, text: &str) -> Event {
 struct Posted {
     messages: std::collections::BTreeMap<i64, String>,
     edits: Vec<String>,
+    /// Nothing gets through while set.
+    offline: bool,
 }
 
 impl Posted {
@@ -349,6 +351,10 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
     backend.handle_rpc(move |_, input| {
         let mut posted = kept.lock().unwrap();
         let result = match input {
+            _ if posted.offline => Err(inline_client::BackendError::new(
+                inline_client::ClientErrorCategory::Network,
+                "offline",
+            )),
             proto::rpc_call::Input::SendMessage(send) => {
                 let id = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
                 posted.messages.insert(id, send.message.unwrap_or_default());
@@ -2496,6 +2502,54 @@ async fn nothing_is_shown_after_a_chat_finished_for_the_exit() {
     harness.session.hub.emit(said("late", "Still writing"));
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(posted.lock().unwrap().messages, shown);
+}
+
+/// An answer finished while Inline is out of reach replaces its own first
+/// half once the connection is back, instead of standing beside it.
+#[tokio::test(start_paused = true)]
+async fn an_answer_finished_offline_leaves_no_half_of_itself() {
+    use inline_agent_bridge::harness::{DeltaStream, Item, ItemDelta, ItemId, ItemUpdate};
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (id, command) = input(&runtime, 711);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    let turn = harness.session.live.lock().unwrap().clone().unwrap();
+    harness.session.hub.emit(Event::Turn {
+        turn: turn.clone(),
+        phase: inline_agent_bridge::harness::TurnPhase::Started {
+            inputs: vec![InputId::new(id.clone()).unwrap()],
+        },
+    });
+    harness.session.hub.emit(Event::Item(
+        Item::new(
+            ItemId::new("m1").unwrap(),
+            None,
+            ItemUpdate::Delta {
+                delta: ItemDelta {
+                    stream: DeltaStream::Text,
+                    index: None,
+                    text: "One two".to_owned(),
+                },
+            },
+            serde_json::Value::Null,
+        )
+        .with_kind(inline_agent_bridge::harness::ItemKind::Message),
+    ));
+    until(|| posted.lock().unwrap().containing("One two") == 1).await;
+
+    posted.lock().unwrap().offline = true;
+    harness.session.hub.emit(said("m1", "One two three four"));
+    harness.session.hub.emit(completed(turn.as_str(), &[&id]));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    posted.lock().unwrap().offline = false;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+
+    let posted = posted.lock().unwrap();
+    let shown: Vec<&String> = posted.messages.values().collect();
+    assert_eq!(shown, ["One two three four"]);
 }
 
 /// Output that streams in while an edit waits goes out with it, as one

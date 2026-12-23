@@ -647,6 +647,7 @@ pub(crate) fn spawn(
         plan_card: None,
         outbox_due: None,
         outbox_attempt: 0,
+        replaced: Vec::new(),
     };
     let task = tokio::spawn(actor.run(rx));
     WorkHandle {
@@ -874,6 +875,9 @@ struct Actor {
     outbox_due: Option<tokio::time::Instant>,
     /// Quick retries the outbox's first item has had this round.
     outbox_attempt: usize,
+    /// Progress messages (chat, message) their answer replaced, until Inline
+    /// has deleted them.
+    replaced: Vec<(i64, i64)>,
 }
 
 impl Actor {
@@ -4052,6 +4056,33 @@ impl Actor {
                 self.report().await;
             }
         }
+        self.delete_replaced().await;
+    }
+
+    /// One Inline cannot delete yet is tried again once the outbox is empty,
+    /// so an answer finished offline does not stay beside its own first half.
+    async fn delete_replaced(&mut self) {
+        while let Some(&(chat, message_id)) = self.replaced.last() {
+            let attempt = tokio::time::timeout(
+                PUBLISH_TIMEOUT,
+                api::delete_message(&self.agent.bot, chat, message_id),
+            )
+            .await;
+            match attempt {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={chat} delete failed: {error}");
+                    if matches!(error.failure(), Failure::Retry(_)) {
+                        return;
+                    }
+                }
+                Err(_) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={chat} delete timed out after {PUBLISH_TIMEOUT:?}");
+                    return;
+                }
+            }
+            self.replaced.pop();
+        }
     }
 
     async fn render(&mut self, ops: Vec<RenderOp>) {
@@ -4114,11 +4145,9 @@ impl Actor {
                 RenderOp::DeleteProgress { slot } => {
                     self.edits.remove(&slot);
                     self.resend.remove(&slot);
-                    if let Some(message_id) = self.slots.remove(&slot)
-                        && let Err(error) =
-                            api::delete_message(&self.agent.bot, self.chat_id, message_id).await
-                    {
-                        log::warn!(target: "inline::bridge::v2", "chat={} delete failed: {error}", self.chat_id);
+                    if let Some(message_id) = self.slots.remove(&slot) {
+                        self.replaced.push((self.chat_id, message_id));
+                        self.delete_replaced().await;
                     }
                 }
                 RenderOp::Image { id, path } => {
@@ -6070,6 +6099,7 @@ pub(crate) mod recovery_tests {
             plan_card: None,
             outbox_due: None,
             outbox_attempt: 0,
+            replaced: Vec::new(),
         }
     }
 
