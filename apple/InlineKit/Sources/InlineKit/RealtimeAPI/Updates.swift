@@ -2865,16 +2865,18 @@ extension InlineProtocol.UpdateMessageId {
       .map(\.messageId)
     let messageIds = Array(Set(localIds + [messageID]))
     try Message.deleteMessages(db, messageIds: messageIds, chatId: target.chatId)
-    let messageID = messageID
+    let (randomID, messageID) = (randomID, messageID)
     db.afterNextTransaction { _ in
       Task { @MainActor in
         MessagesPublisher.shared.messagesDeleted(messageIds: messageIds, peer: target.peerId)
         do {
-          _ = try await Api.realtime.send(.deleteMessages(
-            messageIds: [messageID],
-            peerId: target.peerId,
-            chatId: target.chatId
-          ))
+          try await CancelledSends.shared.delete(randomId: randomID) {
+            _ = try await Api.realtime.send(.deleteMessages(
+              messageIds: [messageID],
+              peerId: target.peerId,
+              chatId: target.chatId
+            ))
+          }
         } catch {
           Log.shared.error("Failed to delete cancelled send", error: error)
         }
