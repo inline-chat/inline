@@ -45,7 +45,7 @@ import {
   deleteHostRecord,
   hostRecordPayload,
   hostRecords,
-  resumeHostRecords,
+  pendingHostWork,
   SEND_TX_RECORD,
 } from "./durable"
 import { decodeSettingsRecord } from "./settings-intents"
@@ -278,6 +278,7 @@ export class AccountCore implements QueryAccount {
       db: this.db,
       logger: options.logger.withScope("Realtime"),
       pendingSends: () => pendingMediaSends(this.db),
+      pendingWork: () => pendingHostWork(this.db, (payload) => decodeSettingsRecord(payload) ?? decodeParticipantRecord(payload)),
       ...(options.transport ? { transport: options.transport } : {}),
     })
     this.compose = new ComposeActivityStore({
@@ -419,15 +420,6 @@ export class AccountCore implements QueryAccount {
     if (!options.facts.online) await realtime.connection.setNetworkAvailable(false)
     if (!options.facts.visible) await realtime.connection.setAppActive(false)
     await realtime.startSession(options.session)
-    // Host-owned durable intents the realtime outbox cannot restore.
-    await resumeHostRecords({
-      db,
-      auth: this.auth,
-      realtime,
-      decode: (payload) => decodeSettingsRecord(payload) ?? decodeParticipantRecord(payload),
-      skip: (payload) => payload.kind === "mediaSend" || payload.kind === SEND_TX_RECORD,
-      onError: (error) => options.logger.warn("host.record.resume.failed", { error }),
-    })
     await this.sends?.resume()
     // The outbox is restored: keep the transaction IDs of sends still in it.
     for (const record of hostRecords(db)) {

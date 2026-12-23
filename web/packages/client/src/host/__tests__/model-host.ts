@@ -139,8 +139,8 @@ export class ModelHost {
     await this.settleUntil(db.closePersistence())
   }
 
-  /** Start a host on the disk, signed in, with a UI context (offline: without a network). */
-  async start(options: { online?: boolean } = {}) {
+  /** Start a host on the disk, signed in, with a UI context (offline: without a network). `sideBySide`: see the endpoint. */
+  async start(options: { online?: boolean; sideBySide?: boolean } = {}) {
     const online = options.online ?? true
     // Pongs are answered a tick after the ping, not inside its `send`: the
     // ping-pong service registers a ping only after `send` resolves, so an
@@ -154,7 +154,7 @@ export class ModelHost {
       }, 1)
     })
     this.transport = transport
-    this.endpoint = new ModelServerEndpoint(this.model, this.transport)
+    this.endpoint = new ModelServerEndpoint(this.model, this.transport, { sideBySide: options.sideBySide ?? false })
     this.host = new CoreHost({
     sessionCatalog: false,
       buildId: "2026-11-17T00:00:00Z-model",

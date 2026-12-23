@@ -48,7 +48,7 @@ import {
   type UpdateUserSettingsContext,
 } from "../realtime/transactions/update-user-settings"
 import type { UserSettingsPatch } from "../realtime/updates/settings"
-import { commitHostRecord, hostSend, type HostRecordPayload } from "./durable"
+import { commitHostWork, sendHostWork, type HostRecordPayload } from "./durable"
 import { rejectionReason } from "./errors"
 import { inputPeerForChat } from "./peers"
 
@@ -194,14 +194,14 @@ const runHostDurable = async (
 ) => {
   let recordId: string
   try {
-    recordId = await commitHostRecord(account.db, account.auth, transaction, { kind, tx }, now)
+    recordId = (await commitHostWork(account, tx, [{ kind, transaction }], now))[0]!
   } catch (error) {
     report(rejected(tx, error))
     return
   }
   report({ tx, status: "accepted" })
   try {
-    await account.realtime.execute(hostSend(transaction, recordId))
+    await sendHostWork(account.realtime, transaction, recordId)
     report({ tx, status: "confirmed" })
   } catch (error) {
     report(outcome(tx, error))

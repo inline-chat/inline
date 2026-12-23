@@ -53,7 +53,7 @@ import {
   TransactionErrors,
   TransactionFailure,
 } from "./transactions"
-import { TransactionId as TransactionIdFactory } from "./transactions/transaction-id"
+import { TransactionId } from "./transactions/transaction-id"
 import {
   applyUpdates,
   DeferredMessageUpdateOwner,
@@ -106,6 +106,12 @@ export type RealtimeClientOptions = {
    * the outbox's. Read once the pending transactions are loaded.
    */
   pendingSends?: () => Iterable<{ readonly send: OutgoingSend; readonly at: number }>
+  /**
+   * Transactions the owner keeps in records of its own, accepted before this
+   * start: they are restored with the outbox's, in the order all of them were
+   * accepted. Read once the pending transactions are loaded.
+   */
+  pendingWork?: () => Iterable<PendingWork>
   connection?: {
     authTimeoutMs?: number
     backgroundGraceMs?: number
@@ -124,14 +130,21 @@ export type RealtimeV3Options = {
   upgrade?: boolean
 }
 
+/** What an earlier session accepted, and when (`admit`). */
+export type PendingWork = {
+  readonly id: TransactionId
+  readonly transaction: Transaction
+  readonly acceptedAt: number
+}
+
 export type ExecuteOptions = {
   /**
    * Called once the transaction and its optimistic rows are durably
    * committed on this device, before the request is answered.
    */
   onAccepted?: () => void
-  /** When an earlier session accepted it: in its lane it goes before what was accepted since. */
-  acceptedAt?: number
+  /** The ID it was accepted under (`admit`). Default a new one. */
+  id?: TransactionId
 }
 
 type TransactionContinuation = {
@@ -258,7 +271,8 @@ export class RealtimeClient {
   private readonly identity: ClientIdentity | undefined
   private readonly v3KeyStore: InlineProtocolKeyStore | undefined
   private readonly pendingSends: RealtimeClientOptions["pendingSends"]
-  private lastPendingTransactionCreatedAt = 0
+  private readonly pendingWork: RealtimeClientOptions["pendingWork"]
+  private lastAcceptedAt = 0
 
   constructor(options: RealtimeClientOptions) {
     const baseLogger = options.logger ?? new Log("RealtimeV2", options.logLevel)
@@ -337,6 +351,7 @@ export class RealtimeClient {
 
     this.queryTimeoutMs = options.queryTimeoutMs ?? QUERY_TIMEOUT_MS
     this.pendingSends = options.pendingSends
+    this.pendingWork = options.pendingWork
     this.client = new ProtocolClient({
       transport: this.transport,
       getConnectionInit: () => this.getConnectionInit(),
@@ -676,7 +691,7 @@ export class RealtimeClient {
 
   private async executeTransaction(
     transaction: Transaction,
-    { onAccepted, acceptedAt }: ExecuteOptions = {},
+    { onAccepted, id: transactionId = TransactionId.generate() }: ExecuteOptions = {},
   ): Promise<RpcResult["result"] | undefined> {
     const lifecycleGeneration = this.lifecycleGeneration
     if (!this.acceptsTransactions()) {
@@ -701,16 +716,10 @@ export class RealtimeClient {
       return undefined
     }
 
-    const transactionId = TransactionIdFactory.generate()
-    const transactionCreatedAt = Math.max(
-      Date.now(),
-      this.lastPendingTransactionCreatedAt + 1,
-    )
-    this.lastPendingTransactionCreatedAt = transactionCreatedAt
     try {
       if (transaction.persistence || transaction.optimistic) {
         await this.db.commit(() => {
-          this.transactions.admit(transactionId, transaction)
+          const acceptedAt = this.admit(transactionId, transaction)
           transaction.prepare?.(this.db, this.auth)
           if (transaction.persistence) {
             this.db.insert({
@@ -720,7 +729,7 @@ export class RealtimeClient {
               replayPolicy:
                 transaction.persistence.replayPolicy,
               context: transaction.context,
-              createdAt: transactionCreatedAt,
+              createdAt: acceptedAt,
               status: "pending",
             })
           }
@@ -728,7 +737,7 @@ export class RealtimeClient {
         })
       }
     } catch (error) {
-      this.transactions.settle(transactionId, transaction)
+      this.settle(transactionId, transaction)
       await transaction.failed?.(
         TransactionErrors.invalid(),
         this.db,
@@ -750,7 +759,7 @@ export class RealtimeClient {
 
     return await new Promise<RpcResult["result"] | undefined>((resolve, reject) => {
       this.transactionContinuations.set(transactionId, { resolve, reject })
-      this.transactions.enqueue(transaction, { id: transactionId, acceptedAt })
+      this.transactions.enqueue(transaction, { id: transactionId })
       this.log.trace("transaction.queued", {
         method: transaction.method,
       })
@@ -760,9 +769,31 @@ export class RealtimeClient {
     })
   }
 
-  /** Take a message's place in its chat now; it is executed later (media, once uploaded). */
-  admitSend(send: OutgoingSend) {
+  /**
+   * A transaction is accepted, in the commit that stores it: it takes its
+   * place in its lane, and is executed under this ID after the commit. When,
+   * for the record.
+   */
+  admit(id: TransactionId, transaction: Transaction): number {
+    this.transactions.admit(id, transaction)
+    return this.acceptedNow()
+  }
+
+  /** An admitted transaction will not be executed: its commit failed. */
+  settle(id: TransactionId, transaction: Transaction) {
+    this.transactions.settle(id, transaction)
+  }
+
+  /** Take a message's place in its chat now; it is executed later (media, once uploaded). When, as for `admit`. */
+  admitSend(send: OutgoingSend): number {
     this.transactions.admitSend(send)
+    return this.acceptedNow()
+  }
+
+  /** Now, but after everything accepted before, also in the same millisecond: a restart goes by it. */
+  private acceptedNow() {
+    this.lastAcceptedAt = Math.max(Date.now(), this.lastAcceptedAt + 1)
+    return this.lastAcceptedAt
   }
 
   /** An admitted message ended without being answered here: the next one in its chat may go. */
@@ -1431,40 +1462,40 @@ export class RealtimeClient {
         DbObjectKind.PendingTransaction,
         (record) => record.status === "pending",
       )
-      .sort((left, right) => left.createdAt - right.createdAt)
-    this.lastPendingTransactionCreatedAt = Math.max(
-      this.lastPendingTransactionCreatedAt,
-      ...records.map((record) => record.createdAt),
-    )
 
-    const restored: Array<{
-      record: PendingTransaction
-      transaction: Transaction
-    }> = []
+    const restored: PendingWork[] = []
     try {
       for (const record of records) {
         const transaction = decodePendingTransaction(record)
-        if (!transaction) {
-          this.log.warn("outbox.restore.unsupported", {
-            type: record.type,
-          })
-          await this.db.commit(() => {
-            this.db.replace({ ...record, status: "failed" })
-          })
+        if (transaction) {
+          restored.push({ id: record.id, transaction, acceptedAt: record.createdAt })
           continue
         }
+        this.log.warn("outbox.restore.unsupported", {
+          type: record.type,
+        })
+        await this.db.commit(() => {
+          this.db.replace({ ...record, status: "failed" })
+        })
+      }
+      restored.push(...(this.pendingWork?.() ?? []))
+      restored.sort((left, right) => left.acceptedAt - right.acceptedAt)
+      for (const { transaction } of restored) {
         await this.db.commit(() => {
           transaction.optimistic?.(this.db, this.auth)
         })
-        restored.push({ record, transaction })
       }
-      for (const { send, at } of this.pendingSends?.() ?? []) this.transactions.admitSend(send, at)
-      for (const { record, transaction } of restored) {
+      for (const { send, at } of this.pendingSends?.() ?? []) {
+        this.lastAcceptedAt = Math.max(this.lastAcceptedAt, at)
+        this.transactions.admitSend(send, at)
+      }
+      for (const { id, transaction, acceptedAt } of restored) {
+        this.lastAcceptedAt = Math.max(this.lastAcceptedAt, acceptedAt)
         this.prepareAcceptedMessageWindow(transaction)
         this.transactions.enqueue(transaction, {
-          id: record.id,
-          date: new Date(record.createdAt),
-          acceptedAt: record.createdAt,
+          id,
+          date: new Date(acceptedAt),
+          acceptedAt,
         })
       }
       this.restoredTransactions = true

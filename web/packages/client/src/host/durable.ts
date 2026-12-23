@@ -17,15 +17,16 @@
  *   `apply` deletes the record in the same commit as the server's result, its
  *   `failed` rolls back and deletes it. Retries after a lost acknowledgement
  *   or a dropped connection come from the transaction's mutation config.
- * - Restart: `resumeHostRecords` rebuilds each record's transaction from the
- *   stored context, re-runs its optimistic step (idempotent) and sends it
- *   again. The server operations here are replay-safe.
+ * - Restart: `pendingHostWork` rebuilds each record's transaction from the
+ *   stored context. The realtime client restores them with its outbox: their
+ *   optimistic step runs again (idempotent) and they are sent again. The
+ *   server operations here are replay-safe.
  */
 import type { RpcResult } from "@inline-chat/protocol/core"
 import type { Db } from "../database"
 import { DbObjectKind, type PendingTransaction } from "../database/models"
 import { DbQueryPlanType } from "../database/types"
-import type { RealtimeClient } from "../realtime/realtime"
+import type { PendingWork, RealtimeClient } from "../realtime/realtime"
 import type { Transaction, TransactionError } from "../realtime/transactions"
 import type { AuthStore } from "../auth"
 
@@ -122,55 +123,64 @@ export const hostSend = (
   describe: () => `host:${inner.method}`,
 })
 
-/**
- * Commit a record with the transaction's prepared state and optimistic rows,
- * then return the transaction to send.
- */
-export const commitHostRecord = async (
-  db: Db,
-  auth: AuthStore,
-  transaction: Transaction,
-  payload: Omit<HostRecordPayload, "context">,
-  now: number,
-): Promise<string> => {
-  const id = newHostRecordId(payload.kind, now)
-  await db.commit(() => {
-    transaction.prepare?.(db, auth)
-    writeHostRecord(db, id, { ...payload, context: transaction.context }, now)
-    transaction.optimistic?.(db, auth)
-  })
-  return id
+export type HostRecordOwner = {
+  readonly db: Db
+  readonly auth: AuthStore
+  readonly realtime: RealtimeClient
 }
+
+/** What one record stores (`HostRecordPayload.kind`) and what it sends. */
+export type HostWork = { readonly kind: string; readonly transaction: Transaction }
+
+/**
+ * Accept work: one commit with a record for each, their transactions'
+ * prepared state and their optimistic rows. Each takes its place among the
+ * changes of the same thing in it, as the outbox's own do. The records' IDs,
+ * for `sendHostWork`.
+ */
+export const commitHostWork = async (
+  { db, auth, realtime }: HostRecordOwner,
+  tx: string,
+  work: readonly HostWork[],
+  now: number,
+): Promise<string[]> => {
+  const ids = work.map(({ kind }) => newHostRecordId(kind, now))
+  try {
+    await db.commit(() => {
+      work.forEach(({ kind, transaction }, index) => {
+        const id = ids[index]!
+        const acceptedAt = realtime.admit(id, transaction)
+        transaction.prepare?.(db, auth)
+        writeHostRecord(db, id, { kind, tx, context: transaction.context }, acceptedAt)
+        transaction.optimistic?.(db, auth)
+      })
+    })
+  } catch (error) {
+    work.forEach(({ transaction }, index) => realtime.settle(ids[index]!, transaction))
+    throw error
+  }
+  return ids
+}
+
+/** Send what a record holds, after its commit. */
+export const sendHostWork = (realtime: RealtimeClient, transaction: Transaction, recordId: string) =>
+  realtime.execute(hostSend(transaction, recordId), { id: recordId })
 
 export type HostRecordDecoder = (payload: HostRecordPayload) => Transaction | undefined
 
 /**
- * After a restart: re-apply each record's optimistic step and send it again.
- * A record its decoder does not know (a newer build's) is left alone.
+ * What the records of an earlier session hold, for the realtime client to
+ * restore with its outbox: their optimistic steps run again and they are sent
+ * again, in the order everything was accepted. A record without a decoder is
+ * left alone (another owner's, or a newer build's).
  */
-export const resumeHostRecords = async (
-  options: {
-    db: Db
-    auth: AuthStore
-    realtime: RealtimeClient
-    decode: HostRecordDecoder
-    /** Records another owner runs (media sends). */
-    skip?: (payload: HostRecordPayload) => boolean
-    onError: (error: unknown) => void
-  },
-) => {
-  const { db, auth, realtime } = options
+export function* pendingHostWork(db: Db, decode: HostRecordDecoder): Iterable<PendingWork> {
   for (const record of hostRecords(db)) {
     const payload = hostRecordPayload(record)
-    if (!payload || options.skip?.(payload)) continue
-    const transaction = options.decode(payload)
+    const transaction = payload && decode(payload)
     if (!transaction) continue
-    try {
-      await db.commit(() => transaction.optimistic?.(db, auth))
-    } catch (error) {
-      options.onError(error)
-      continue
-    }
-    realtime.execute(hostSend(transaction, record.id), { acceptedAt: record.createdAt }).catch(options.onError)
+    const send = hostSend(transaction, record.id)
+    send.optimistic = (store, auth) => transaction.optimistic?.(store, auth)
+    yield { id: record.id, transaction: send, acceptedAt: record.createdAt }
   }
 }

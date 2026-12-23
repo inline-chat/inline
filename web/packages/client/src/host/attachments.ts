@@ -444,8 +444,8 @@ export class AttachmentCoordinator implements MediaSendIntents {
     this.txs.set(context.randomId.toString(), tx)
     try {
       await db.commit(() => {
-        realtime.admitSend(context)
-        writeHostRecord(db, record.id, { kind: "mediaSend", tx, context, state: record.state }, now)
+        const acceptedAt = realtime.admitSend(context)
+        writeHostRecord(db, record.id, { kind: "mediaSend", tx, context, state: record.state }, acceptedAt)
         this.insertOptimistic(db, context, auth.getState().currentUserId ?? userId)
         // The composer's draft goes with the send, in the same commit.
         if (intent.draftRevision != null) consumeDraft(db, intent.chatId, intent.draftRevision)

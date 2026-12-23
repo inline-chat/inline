@@ -36,12 +36,12 @@ import {
   type RemoveChatParticipantContext,
 } from "../realtime/transactions/remove-chat-participant"
 import {
+  commitHostWork,
   hostRecordPayload,
   hostRecords,
-  hostSend,
-  newHostRecordId,
-  writeHostRecord,
+  sendHostWork,
   type HostRecordPayload,
+  type HostWork,
 } from "./durable"
 import { rejectionReason } from "./errors"
 
@@ -89,7 +89,7 @@ export const runParticipantIntent = async (
   const invalid = () => report({ tx, status: "rejected", reason: "invalid" })
   const chatId = intent.chatId
   const date = Math.floor(now / 1000)
-  const records: Array<{ kind: string; transaction: Transaction }> = []
+  const records: HostWork[] = []
   if (intent.kind === "addChatParticipants") {
     const userIds: unknown = intent.userIds ?? []
     const groupIds: unknown = intent.groupIds ?? []
@@ -122,7 +122,7 @@ export const runParticipantIntent = async (
     })
   }
 
-  const { db, auth, realtime } = account
+  const { db, realtime } = account
   // The same transaction committed by an earlier core (a re-post after a
   // restart or a handoff): follow its records instead of applying it again.
   const earlier = hostRecords(db).filter((record) => {
@@ -134,15 +134,9 @@ export const runParticipantIntent = async (
     report(await followEarlier(account, tx, earlier.map((record) => record.id), records))
     return
   }
-  const ids = records.map((record) => newHostRecordId(record.kind, now))
+  let ids: string[]
   try {
-    await db.commit(() => {
-      records.forEach((record, index) => {
-        record.transaction.prepare?.(db, auth)
-        writeHostRecord(db, ids[index]!, { kind: record.kind, tx, context: record.transaction.context }, now)
-        record.transaction.optimistic?.(db, auth)
-      })
-    })
+    ids = await commitHostWork(account, tx, records, now)
   } catch (error) {
     report({ tx, status: "rejected", reason: rejectionReason(error) })
     return
@@ -151,7 +145,7 @@ export const runParticipantIntent = async (
 
   const outcomes = await Promise.all(
     records.map((record, index) =>
-      realtime.execute(hostSend(record.transaction, ids[index]!)).then(
+      sendHostWork(realtime, record.transaction, ids[index]!).then(
         () => "ok" as const,
         (error: unknown) => failureKind(error),
       ),

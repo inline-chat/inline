@@ -1,6 +1,6 @@
 /** Changes of one thing are done in the order they were made, whatever order the server gets to its calls in. */
 import type { RpcCall } from "@inline-chat/protocol/core"
-import type { Intent } from "@inline/core-protocol"
+import type { DialogRow, Intent } from "@inline/core-protocol"
 import { chatId, messageId, userId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { LANE_ANSWER_WAIT_MS } from "../../realtime/transactions/transactions"
@@ -21,13 +21,14 @@ const answers = (input: RpcCall["input"]): [change: string, answer?: object] | u
   switch (input.oneofKind) {
     case "updateDialogArchived": {
       const { peerId, archived } = input.updateDialogArchived
+      mh.model.requireDialog(BigInt(chat(peerId))).archived = archived
       return [`${chat(peerId)} ${archived ? "archive" : "unarchive"}`, { updateDialogArchived: { updates: [] } }]
     }
     case "updateDialogOpen": {
       const { peerId, open } = input.updateDialogOpen
       const row = mh.model.chats.get(BigInt(chat(peerId)))!
-      const dialog = encodeDialog(row, { ...mh.model.requireDialog(row.id), open }, 0)
-      return [`${chat(peerId)} ${open ? "open" : "close"}`, { updateDialogOpen: { chat: mh.model.encodeChat(row), dialog } }]
+      const dialog = Object.assign(mh.model.requireDialog(row.id), { open, ...(open ? { archived: false } : {}) })
+      return [`${chat(peerId)} ${open ? "open" : "close"}`, { updateDialogOpen: { chat: mh.model.encodeChat(row), dialog: encodeDialog(row, dialog, 0) } }]
     }
     case "updateDialogNotificationSettings": {
       const { peerId, notificationSettings } = input.updateDialogNotificationSettings
@@ -68,8 +69,7 @@ const boot = async (options: { online?: boolean } = {}) => {
     return answer && ({ result: { oneofKind: input.oneofKind, ...answer } } as never)
   }
   await mh.seedDisk()
-  await mh.start(options)
-  mh.endpoint.sideBySide = true
+  await mh.start({ ...options, sideBySide: true })
 }
 
 const goOnline = () => mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
@@ -121,16 +121,38 @@ describe("two changes of the same thing", () => {
     expect(done).toEqual(["11 archive", "10 archive", "10 unarchive"])
   })
 
-  it("keep their order over a restart, whichever way each is stored", async () => {
-    await boot({ online: false })
-    await change([archived(true)], false)
+  describe("over a restart, whichever way each is stored", () => {
+    const open = (value: boolean): Intent => ({ kind: "setDialogOpen", chatId: plan, open: value })
+    const stored: [what: string, changes: Intent[], done: string[], shown: object][] = [
+      ["archived, then opened", [archived(true), open(true)], ["10 archive", "10 open"], { archived: false, open: true }],
+      ["opened, then archived", [open(true), archived(true)], ["10 open", "10 archive"], { archived: true, open: true }],
+    ]
+    const cases = stored.flatMap((one) => [false, true].map((online) => [one[0], online ? "online" : "offline", ...one.slice(1), online] as const)) as unknown as [
+      what: string, where: string, changes: Intent[], done: string[], shown: object, online: boolean,
+    ][]
+
+    it.each(cases)("%s in the same moment, back %s", async (_what, _where, changes, order, shown, online) => {
+      await boot({ online: false })
+      await change(changes, false)
+      await mh.stop()
+      await mh.start({ online, sideBySide: true })
+      mh.ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
+      mh.ui.subscribeTo(3, { kind: "sidebar", mode: "archived" })
+      await mh.synced()
+      expect([...mh.ui.rows(2), ...mh.ui.rows(3)].find((row) => (row as DialogRow).chatId === plan)).toMatchObject(shown)
+      if (!online) goOnline()
+      await mh.until(() => done.length === 2, "both done")
+      expect(done).toEqual(order)
+    })
+  })
+
+  it("keep their order when the disk is slow, whichever way each is stored", async () => {
+    await boot()
+    const written = mh.disk.holdWrites()
+    const both = change([archived(true), { kind: "setDialogOpen", chatId: plan, open: true }])
     await mh.time.advance(1_000)
-    await change([{ kind: "setDialogOpen", chatId: plan, open: true }], false)
-    await mh.stop()
-    await mh.start({ online: false })
-    mh.endpoint.sideBySide = true
-    goOnline()
-    await mh.until(() => done.length === 2, "both done")
+    written()
+    await both
     expect(done).toEqual(["10 archive", "10 open"])
   })
 

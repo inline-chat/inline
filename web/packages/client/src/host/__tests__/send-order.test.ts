@@ -170,6 +170,20 @@ describe("a message with a file", () => {
     expect(landed(host)).toEqual(["the plan", "what do you think?"])
   })
 
+  it("also among texts sent in the same moment", async () => {
+    const host = await boot(new MediaModelHost(), { online: false })
+    const id = attachmentId()
+    await attach(host, id, "plan.pdf")
+    say(host, "before")
+    sendFile(host, id, "the plan")
+    say(host, "after")
+    await host.until(() => host.ui.result("after")?.status === "accepted", "accepted")
+    await host.stop()
+    await host.start({ sideBySide: true })
+    await host.until(() => landed(host).length === 3, "all sent")
+    expect(landed(host)).toEqual(["before", "the plan", "after"])
+  })
+
   it("lets the next go when its upload fails, and when it is deleted while it waits its turn", async () => {
     const host = await boot(new MediaModelHost())
     const [slow, ready] = [attachmentId(), attachmentId()]
