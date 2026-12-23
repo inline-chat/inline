@@ -1674,6 +1674,15 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("gifs") { db in
+      // The user's GIFs as the server last sent them (`SavedGifs`) in row 1, and the first page of the
+      // Inline library (`SearchGifsResult`) in row 2.
+      try db.create(table: "gifList") { table in
+        table.primaryKey("id", .integer)
+        table.column("payload", .blob).notNull()
+      }
+    }
+
     return migrator
   }
 }

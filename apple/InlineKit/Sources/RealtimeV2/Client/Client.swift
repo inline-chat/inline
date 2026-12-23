@@ -679,7 +679,8 @@ func inlineProtocolRpcMethodIsReadOnly(_ method: InlineProtocol.Method) -> Bool 
        .searchExternalResources, .listConnectors, .searchUsers, .getUsers,
        .resolveURLPreview, .getBotAgent, .listBotAgents, .getConnectorConfig, .getSpace,
        .getUploadState, .getFilePart, .getCommonChats, .getBilling,
-       .getStickerLibrary, .getStickerPack:
+       .getStickerLibrary, .getStickerPack,
+       .getSavedGifs, .searchGifs, .getGifSearchConfig:
     true
   default:
     false

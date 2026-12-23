@@ -66,6 +66,7 @@ public final class Analytics: Sendable {
         return event
       }
       #endif
+      leaveOutKlipy(options)
     }
 
     SentrySDK.configureScope { scope in
@@ -99,6 +100,21 @@ public final class Analytics: Sendable {
     HangReportContext.shared.startObserving()
   }
   #endif
+
+  /// Sentry notes the address of every request and adds headers of its own to it. KLIPY's addresses hold Inline's
+  /// key and the words someone searched for, so nothing about them is kept, and only Inline's server gets the headers.
+  /// Sentry has one `beforeSend`: call this after setting it, and events from elsewhere still go through that one.
+  static func leaveOutKlipy(_ options: Options) {
+    options.tracePropagationTargets = [InlineConfig.integrationsServerURL]
+    options.beforeBreadcrumb = { Klipy.isAddress($0.data?["url"] as? String) ? nil : $0 }
+    options.beforeSendSpan = { Klipy.isAddress($0.data["url"] as? String) ? nil : $0 }
+    let earlier = options.beforeSend
+    options.beforeSend = { event in
+      if Klipy.isAddress(event.request?.url) { return nil }
+      guard let earlier else { return event }
+      return earlier(event)
+    }
+  }
 
   /// Identifies the user in Sentry by fetching the current user from the database
   public static func identify() async {

@@ -140,6 +140,7 @@ public enum ChatListDatabaseQuery {
         "lastMessage"."entities" AS "lastMessageEntities",
         "lastTranslation"."translation" AS "lastMessageTranslation",
         "lastDocument"."fileName" AS "lastDocumentFileName",
+        (SELECT "isAnimated" FROM "video" WHERE "videoId" = "lastMessage"."videoId") AS "lastVideoIsAnimated",
         "lastSender"."firstName" AS "senderFirstName",
         "lastSender"."lastName" AS "senderLastName",
         "lastSender"."email" AS "senderEmail",
@@ -167,6 +168,7 @@ public enum ChatListDatabaseQuery {
         "anchorMessage"."videoId" AS "anchorMessageVideoID",
         "anchorMessage"."documentId" AS "anchorMessageDocumentID",
         "anchorDocument"."fileName" AS "anchorDocumentFileName",
+        (SELECT "isAnimated" FROM "video" WHERE "videoId" = "anchorMessage"."videoId") AS "anchorVideoIsAnimated",
         "anchorMessage"."contentPayload" AS "anchorMessageContentPayload"
       FROM "dialog"
       \(Dialog.chatListChatJoinSQL)
@@ -299,7 +301,8 @@ public enum ChatListDatabaseQuery {
           videoID: row[.anchorMessageVideoID],
           documentID: row[.anchorMessageDocumentID],
           documentFileName: row[.anchorDocumentFileName],
-          contentPayloadData: row[.anchorMessageContentPayload]
+          contentPayloadData: row[.anchorMessageContentPayload],
+          videoIsAnimated: row[.anchorVideoIsAnimated]
         ))
       )
       identity = .thread(
@@ -417,6 +420,7 @@ public enum ChatListDatabaseQuery {
       documentID: row[.lastMessageDocumentID],
       documentFileName: row[.lastDocumentFileName],
       contentPayloadData: row[.lastMessageContentPayload],
+      videoIsAnimated: row[.lastVideoIsAnimated],
       repliedToMessageID: row[.lastMessageRepliedToID],
       entities: row[.lastMessageEntities]
     )) else {
@@ -479,9 +483,14 @@ public enum ChatListDatabaseQuery {
     if input.isSticker == true {
       return MessagePreviewText.sticker(payload?.hasSticker == true ? payload?.sticker : nil, fallbackEmoji: nil)
     }
+    if let payload, payload.hasRemoteVideo {
+      return MessagePreviewText.video(isAnimated: payload.remoteVideo.isAnimated, includesEmoji: false)
+    }
     if input.fileID != nil { return "File" }
     if input.photoID != nil { return "Photo" }
-    if input.videoID != nil { return "Video" }
+    if input.videoID != nil {
+      return MessagePreviewText.storedVideo(isAnimated: input.videoIsAnimated == true, includesEmoji: false)
+    }
     if input.documentID != nil {
       return MessagePreviewText.document(
         fileName: input.documentFileName,
@@ -647,6 +656,7 @@ struct ChatListMessagePreviewInput {
   let documentID: Int64?
   let documentFileName: String?
   let contentPayloadData: Data?
+  var videoIsAnimated: Bool? = nil
   /// With entities, lets a reply's opening quote give way to its caption, like Telegram.
   var repliedToMessageID: Int64? = nil
   var entities: MessageEntities? = nil

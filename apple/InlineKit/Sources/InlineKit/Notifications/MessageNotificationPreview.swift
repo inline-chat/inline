@@ -13,7 +13,7 @@ public enum MessageNotificationPreview {
       return preview(text)
     }
 
-    let text = normalizedBody(message.hasMessage ? message.message : "")
+    let text = normalizedBody(message.ownText ?? "")
     let prefix: String
     let fallback: String
     switch message.media.media {
@@ -35,6 +35,9 @@ public enum MessageNotificationPreview {
       fallback = seconds > 0
         ? "Voice message (\(seconds / 60):\(String(format: "%02d", seconds % 60)))"
         : "Voice message"
+    case nil where message.hasRemoteVideo:
+      prefix = message.remoteVideo.isAnimated ? "🎞️ " : "🎥 "
+      fallback = message.remoteVideo.isAnimated ? "GIF" : "Video"
     case nil:
       prefix = ""
       fallback = "New message"
