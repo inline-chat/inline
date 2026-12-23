@@ -3,6 +3,7 @@ import type {
   ReadMessagesInput,
   RpcCall,
   RpcResult,
+  Update,
 } from "@inline-chat/protocol/core"
 import { Method } from "@inline-chat/protocol/core"
 import {
@@ -10,14 +11,17 @@ import {
   messageId,
   protocolId,
   type ChatID,
+  type DialogID,
   type MessageID,
 } from "@inline/ids"
 import type { Db } from "../../database"
 import { certifiedReadMaxId } from "../../database/history-coverage"
 import { DbObjectKind } from "../../database/models"
 import { TransactionErrors, TransactionFailure } from "./transaction-errors"
-import { applyUpdates } from "../updates"
-import { countPastRead, storedMessageCounts } from "../updates/unread-count"
+import { applyAnswer } from "../updates"
+import { markDialog, markHere, settleMark } from "../updates/dialog-state"
+import { countMoment, countPastRead, countsTheSame, storedMessageCounts, type CountMoment } from "../updates/unread-count"
+import { readStateHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
@@ -45,8 +49,10 @@ export class ReadMessagesTransaction
     replayPolicy: "idempotent" as const,
   }
   context: ReadMessagesContext
-  /** The chat's last message when this was read: one that came since is not in the server's count. */
-  private lastMsgId: MessageID | undefined
+  stale = false
+  private marked: DialogID | undefined
+  /** The count when this was read: a message that came since may not be in the server's. */
+  private counted: CountMoment | undefined
 
   constructor(context: ReadMessagesContext) {
     this.context = context
@@ -111,26 +117,30 @@ export class ReadMessagesTransaction
         compareInlineIds(maxId, dialog.readMaxId) > 0)
         ? maxId
         : dialog.readMaxId
-    this.lastMsgId = db.get(
-      db.ref(DbObjectKind.Chat, dialog.chatId),
-    )?.lastMsgId
+    this.counted = countMoment(db, dialog.chatId)
     const known = maxId == null || readMaxId == null ? 0 : countPastRead(db, dialog.chatId, readMaxId)
-    db.replace({
+    const read = {
       ...dialog,
       readMaxId,
       unreadCount:
         known ??
         (dialog.unreadCount && Math.max(0, dialog.unreadCount - passedInWindow(db, dialog.chatId, dialog.readMaxId, readMaxId))),
-      unreadMark: false,
-    })
+    }
+    this.marked = dialog.id
+    if (dialog.unreadMark) {
+      markHere(db, read, false, this)
+    } else {
+      db.replace({ ...read, unreadMark: false })
+    }
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "readMessages") {
       throw new Error("invalid")
     }
     const { updates } = result.readMessages
-    applyUpdates(db, updates)
+    const markedAgain = settleMark(db, this.marked, this)
+    this.stale = !applyReadAnswer(db, this.context.peerId, updates, { asked, markedAgain })
     // The frontier is where `optimistic` put it, so the update itself changed nothing. Its count is the exact one for
     // a part of the messages, which `optimistic` could only estimate.
     for (const { update } of updates) {
@@ -138,10 +148,35 @@ export class ReadMessagesTransaction
       const dialog = dialogForPeer(db, this.context.peerId)
       if (!dialog?.readMaxId || dialog.readMaxId !== messageId(update.updateReadMaxId.readMaxId)) continue
       if (countPastRead(db, dialog.chatId, dialog.readMaxId) !== undefined) continue
-      if (db.get(db.ref(DbObjectKind.Chat, dialog.chatId))?.lastMsgId !== this.lastMsgId) continue
+      if (!this.counted || !countsTheSame(db, dialog.chatId, this.counted)) continue
       db.update({ ...dialog, unreadCount: update.updateReadMaxId.unreadCount })
     }
   }
+
+  failed(_error: unknown, db: Db) {
+    settleMark(db, this.marked, this)
+  }
+}
+
+/**
+ * The answer to a read of this device. The server took a mark as unread away
+ * with the read, and does not say so; one that is here is older. Unless it was
+ * made here since, and is still to be answered, or came while the read was on
+ * its way: false then, and nothing of the answer is taken, since it does not
+ * say which of the two was last.
+ */
+export const applyReadAnswer = (
+  db: Db,
+  peer: InputPeer,
+  updates: Update[],
+  { asked, markedAgain }: { asked: number | undefined; markedAgain: boolean },
+): boolean => {
+  if (readStateHeardSince(db, peer, asked)) return false
+  applyAnswer(db, updates)
+  const dialog = dialogForPeer(db, peer)
+  const read = updates.some(({ update }) => update.oneofKind === "updateReadMaxId")
+  if (dialog && read && !markedAgain) markDialog(db, dialog, false)
+  return true
 }
 
 /** Counted messages an open window shows after `from`, up to `to`. */

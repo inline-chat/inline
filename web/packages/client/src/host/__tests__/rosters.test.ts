@@ -57,7 +57,8 @@ describe("the people of a chat", () => {
     mh.model.addSelf(10n)
     await mh.until(() => people(mh, 2).length === 3, "back")
     expect(roster(mh, 2)).toMatchObject({ complete: true, loading: false })
-    expect(asked(mh)).toBe(2)
+    // Once more, for the account itself came in while the list was on its way.
+    expect(asked(mh)).toBe(3)
   })
 
   it("are there once the account is let in, for a chat it could not reach before", async () => {

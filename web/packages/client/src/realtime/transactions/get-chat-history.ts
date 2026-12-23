@@ -16,6 +16,7 @@ import {
   type HistoryPageRequest,
 } from "../../database/history-coverage"
 import { syncBucketId } from "../sync/sync-types"
+import { lostSince, readFresh } from "./asked"
 import { chatIdForPeer } from "./dialog-for-peer"
 import { messageModel, upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
@@ -82,12 +83,12 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
    * (invariant 5). A page that does not match its request stores its rows
    * but certifies nothing.
    */
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "getChatHistory") {
       throw new Error("invalid")
     }
 
-    this.stale = !this.acceptStale && this.isBehind(db, result.getChatHistory.seq)
+    this.stale = lostSince(db, this.context.peerId, asked) || (!this.acceptStale && this.isBehind(db, result.getChatHistory.seq))
     if (this.stale) return
 
     db.batch(() => {
@@ -206,24 +207,14 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
 
 export const getChatHistory = (context: GetChatHistoryContext) => new GetChatHistoryTransaction(context)
 
-/** Reads of one page before it is taken as it is, as InlineKit's `fetchPageWithFreshAdmission` does. */
-const PAGE_READS = 3
-
-/**
- * Read a page and store it. A change can overtake its answer, which would
- * then undo the change for good (sync is past it): the page is read again. In
- * a chat that keeps changing the last read is stored; a message this device
- * has a newer copy of stays (`upsertMessage`).
- */
-export const queryChatHistory = async (
+/** Read a page and store it. A message this device has a newer copy of stays (`upsertMessage`). */
+export const queryChatHistory = (
   realtime: { query(transaction: Transaction): Promise<RpcResult["result"] | undefined> },
   context: GetChatHistoryContext,
-) => {
-  for (let read = 1; ; read += 1) {
-    const page = new GetChatHistoryTransaction(context, read === PAGE_READS)
-    const result = await realtime.query(page)
-    if (!page.stale) return result
-  }
-}
+) =>
+  readFresh(
+    (last) => new GetChatHistoryTransaction(context, last),
+    (page) => realtime.query(page),
+  )
 
 export { GetChatHistoryMode }

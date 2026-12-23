@@ -1,5 +1,6 @@
-import { ConnectionError_Reason, type ConnectionInit, type RpcError, type RpcResult } from "@inline-chat/protocol/core"
+import { ConnectionError_Reason, Update, type ConnectionInit, type RpcError, type RpcResult } from "@inline-chat/protocol/core"
 import {
+  messageId,
   parseInlineId,
   protocolId,
   type ChatID,
@@ -46,6 +47,7 @@ import type {
 import {
   createChat,
   decodePendingTransaction,
+  getMessages,
   SendMessageTransaction,
   Transactions,
   TransactionErrors,
@@ -57,10 +59,15 @@ import {
   DeferredMessageUpdateOwner,
   forgetLiveMessageChanges,
   bindAccountUser,
+  changeRevision,
   deferredMessageKeysFromRpcResult,
   deferredMessageKeysFromUpdates,
+  hydrateDeletedMessages,
   hydrateNamedMessages,
+  unsureMessages,
+  updatesOfAnswer,
 } from "./updates"
+import { peerOfChat } from "./updates/unread-count"
 import { SyncEngine } from "./sync"
 import {
   failedMessageResend,
@@ -159,6 +166,11 @@ type RealtimeLifecycleState =
   | "running"
   | "stopping"
   | "stopped"
+
+const sentUpdates = (result: RpcResult["result"]): Update[] => {
+  if (result.oneofKind === "sendMessage") return result.sendMessage.updates
+  return result.oneofKind === "forwardMessages" ? result.forwardMessages.updates : []
+}
 
 const isLocalTransaction = (transaction: Transaction): transaction is LocalTransaction =>
   (transaction as LocalTransaction).localOnly === true
@@ -348,7 +360,7 @@ export class RealtimeClient {
         : options.sync ??
           new SyncEngine({
             db: this.db,
-            client: this.client,
+            client: { callRpc: (...call) => this.client.callRpcInTurn(...call) },
             logger: baseLogger.withScope("Sync"),
           })
     this.transactions = new Transactions(baseLogger.withScope("Transactions"))
@@ -940,6 +952,10 @@ export class RealtimeClient {
 
     ;(async () => {
       for await (const event of this.connection.events) {
+        if (event.type === "turn") {
+          event.came()
+          continue
+        }
         if (!this.isRealtimeActive()) continue
         const task = this.handleClientEvent(event)
         this.activeClientEventTasks.add(task)
@@ -1121,10 +1137,9 @@ export class RealtimeClient {
     continuation?.reject(new TransactionFailure(error))
   }
 
-  private async runTransaction(
-    wrapper: { id: string; transaction: Transaction },
-  ): Promise<"processed" | "paused"> {
+  private async runTransaction(wrapper: TransactionWrapper): Promise<"processed" | "paused"> {
     const transaction = wrapper.transaction
+    wrapper.asked = changeRevision(this.db)
     try {
       const msgId = await this.client.sendRpc(transaction.method, transaction.input(transaction.context))
       this.transactions.running(wrapper.id, msgId)
@@ -1229,11 +1244,14 @@ export class RealtimeClient {
       await this.db.hydrateDeferredUpdatesForMessageKeys(
         deferredMessageKeysFromRpcResult(rpcResult),
       )
-      if (rpcResult.oneofKind === "sendMessage") {
-        await hydrateNamedMessages(this.db, rpcResult.sendMessage.updates)
-      }
+      await hydrateDeletedMessages(this.db, updatesOfAnswer(rpcResult))
+      const sent = sentUpdates(rpcResult)
+      await hydrateNamedMessages(this.db, sent)
+      let unsure: ReturnType<typeof unsureMessages> = []
       await this.db.commit(() => {
-        transaction.apply(rpcResult, this.db)
+        // Not before the reads above: a page of updates can apply meanwhile.
+        unsure = unsureMessages(this.db, sent)
+        transaction.apply(rpcResult, this.db, wrapper.asked)
         this.removePendingTransaction(
           wrapper.id,
           transaction,
@@ -1250,6 +1268,13 @@ export class RealtimeClient {
       if (this.sync) {
         this.trackOwnerTask(this.sync.processAnswer(rpcResult), (error) => {
           this.log.error("sync.answer.failed", { method: transaction.method, error })
+        })
+        if (transaction.recordedIn !== undefined) this.sync.readChat(transaction.recordedIn)
+        if (transaction.stale && transaction.kind.kind === "mutation") this.sync.readAccount()
+      }
+      if (unsure.length > 0) {
+        this.trackOwnerTask(this.confirmSent(unsure[0]!.chatId, unsure.map(({ messageId }) => messageId)), (error) => {
+          this.log.debug("transaction.confirm_sent.failed", { method: transaction.method, error })
         })
       }
       this.transactions.satisfy(
@@ -1289,6 +1314,19 @@ export class RealtimeClient {
       continuation?.reject(new TransactionFailure(txError))
       await this.flushQueue()
     }
+  }
+
+  /** These went out from here. Sync may have had them before the answer came, and seen them go again. */
+  private async confirmSent(chatId: ChatID, messageIds: MessageID[]) {
+    const peerId = peerOfChat(this.db, chatId)
+    const result = await this.query(getMessages({ peerId, messageIds, again: true }))
+    if (result?.oneofKind !== "getMessages") return
+    const found = new Set(result.getMessages.messages.map(({ id }) => messageId(id)))
+    const gone = messageIds.filter((id) => !found.has(id)).map(protocolId)
+    if (gone.length === 0) return
+    const deleted = Update.create({ update: { oneofKind: "deleteMessages", deleteMessages: { peerId, messageIds: gone } } })
+    await hydrateDeletedMessages(this.db, [deleted])
+    await this.db.commit(() => void applyUpdates(this.db, [deleted]))
   }
 
   private scheduleResultSettlement(

@@ -3,7 +3,8 @@ import { Method } from "@inline-chat/protocol/core"
 import { protocolId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import type { AuthStore } from "../../auth"
-import { applyUpdates } from "../updates"
+import { applyAnswer } from "../updates"
+import { lostSince } from "./asked"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 import { TransactionId } from "./transaction-id"
@@ -47,12 +48,12 @@ export class DeleteReactionTransaction implements Transaction<DeleteReactionCont
     return input
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "deleteReaction") {
       throw new Error("invalid")
     }
 
-    applyUpdates(db, result.deleteReaction.updates)
+    if (!lostSince(db, this.context.peerId, asked)) applyAnswer(db, result.deleteReaction.updates)
     clearReactionIntent(db, this.intentContext())
   }
 

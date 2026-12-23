@@ -26,7 +26,9 @@ const emptyReplica = (model: ServerModel): ReplicaSnapshot => ({
     date: 0,
   })),
   deferredUpdates: [],
+  spaces: [],
   spaceMembers: [],
+  participants: [],
   residentMessages: [],
 })
 
@@ -82,16 +84,18 @@ describe("model-sync coverage properties", () => {
     expect(fixed).not.toContain("deferred.retained")
   })
 
-  it.each([1, 2, 3, 4, 5])(
-    "seed %i weighted toward membership and dialog-state events converges strictly",
-    async (seed) => {
+  it("schedules weighted toward membership and dialog-state events converge strictly", async () => {
+    const steps: string[] = []
+    for (const seed of [1, 2, 3, 4, 5]) {
       const result = await runSchedule(seed, {
         ...defaultConfig,
-        weights: { ...defaultWeights, spaceMember: 8, notificationMode: 8, rawRecord: 3 },
+        weights: { ...defaultWeights, spaceMember: 8, notificationMode: 8, rawRecord: 8 },
       })
       if (result.divergences.length > 0) throw new Error(formatReport(result))
-      expect(result.trace.some((line) => line.includes("spaceMember"))).toBe(true)
-      expect(result.trace.some((line) => line.includes("notificationMode"))).toBe(true)
-    },
-  )
+      steps.push(...result.trace)
+    }
+    for (const kind of ["spaceMember", "notificationMode", "rawRecord"]) {
+      expect(steps.filter((line) => line.includes(kind)).length, kind).toBeGreaterThan(5)
+    }
+  })
 })

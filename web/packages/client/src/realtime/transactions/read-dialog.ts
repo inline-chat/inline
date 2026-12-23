@@ -1,8 +1,10 @@
 import { Method, type InputPeer, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
+import type { DialogID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
-import { applyUpdates } from "../updates"
+import { markHere, noteDialogState, settleMark, type DialogState, type DialogStateField } from "../updates/dialog-state"
 import { dialogForPeer } from "./dialog-for-peer"
+import { applyReadAnswer } from "./read-messages"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
@@ -18,6 +20,9 @@ export type ReadDialogContext = { peerId: InputPeer; keepActivity?: boolean }
 export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
   readonly method = Method.READ_MESSAGES
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
+
+  stale = false
+  private marked: DialogID | undefined
 
   constructor(readonly context: ReadDialogContext) {}
 
@@ -36,20 +41,28 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
     const dialog = dialogForPeer(db, this.context.peerId)
     if (!dialog) return
     const chat = db.get(db.ref(DbObjectKind.Chat, dialog.chatId))
-    db.replace({
+    const activity: DialogState = this.context.keepActivity
+      ? {}
+      : { unreadMentionsCount: 0, unreadReactionsCount: 0, unreadMentionIds: [], unreadReactionIds: [] }
+    noteDialogState(db, dialog, Object.keys(activity) as DialogStateField[])
+    const read = {
       ...dialog,
       ...(chat?.lastMsgId != null ? { readMaxId: chat.lastMsgId } : {}),
       unreadCount: 0,
-      unreadMark: false,
-      ...(this.context.keepActivity
-        ? {}
-        : { unreadMentionsCount: 0, unreadReactionsCount: 0, unreadMentionIds: [], unreadReactionIds: [] }),
-    })
+      ...activity,
+    }
+    this.marked = dialog.id
+    markHere(db, read, false, this)
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "readMessages") throw new Error("invalid")
-    applyUpdates(db, result.readMessages.updates)
+    const markedAgain = settleMark(db, this.marked, this)
+    this.stale = !applyReadAnswer(db, this.context.peerId, result.readMessages.updates, { asked, markedAgain })
+  }
+
+  failed(_error: unknown, db: Db) {
+    settleMark(db, this.marked, this)
   }
 }
 

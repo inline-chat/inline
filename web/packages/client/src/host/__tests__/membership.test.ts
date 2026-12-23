@@ -1,5 +1,5 @@
 import { Method, RpcError_Code, type User as ProtocolUser } from "@inline-chat/protocol/core"
-import { rowKey, type MemberRow, type RosterResource, type SpaceRow } from "@inline/core-protocol"
+import { rowKey, type DialogRow, type MemberRow, type RosterResource, type SpaceRow } from "@inline/core-protocol"
 import { chatId as makeChatId, spaceId as makeSpaceId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { DbObjectKind, type Space } from "../../database/models"
@@ -191,5 +191,44 @@ describe("spaces and user groups", () => {
     await mh.until(() => mh.ui.list(3).length === 1, "groups after the participants fetch stored one")
     expect(mh.ui.list(3)).toEqual([rowKey("userGroup", "900")])
     expect(self).toBe("1")
+  })
+})
+
+describe("a space the account left once and joined again", () => {
+  /** What the server records of it: the space, the membership, and which one it is. */
+  const joined = (mh: ModelHost, membership: bigint) =>
+    mh.model.recordForAccount({
+      oneofKind: "joinSpace",
+      joinSpace: {
+        space: { id: SPACE, name: "Work", date: 1n, creator: false },
+        member: { id: membership, spaceId: SPACE, userId: 1n, date: BigInt(mh.time.nowSeconds()), canAccessPublicChats: true },
+      },
+    })
+
+  it("has its chats on a new sign-in, also one where nothing was said for weeks", async () => {
+    const mh = new ModelHost({ host: { sessionCatalog: true } })
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    mh.model.addSpace(SPACE, "Work")
+    joined(mh, 1n)
+    await mh.time.advance(60_000)
+    mh.model.recordForAccount({ oneofKind: "spaceMemberDelete", spaceMemberDelete: { spaceId: SPACE, userId: 1n } })
+    await mh.time.advance(60_000)
+    joined(mh, 2n)
+    mh.model.addChat({ id: 10n, title: "General", participants: [2n], spaceId: SPACE })
+    mh.model.requireDialog(10n).open = true
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "one" })
+    await mh.time.advance(20 * 86_400_000)
+
+    // The account's history, with all three, comes after its chat list.
+    await mh.start({ online: false })
+    mh.ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
+    const history = mh.late("getUpdates")
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    await mh.until(() => history.held() && mh.ui.list(2).length === 1, "the chat list")
+    await history.arrive()
+    await mh.time.advance(30_000)
+    await mh.synced()
+    expect(mh.ui.rows(2).map((row) => (row as DialogRow).chatId)).toEqual(["10"])
   })
 })

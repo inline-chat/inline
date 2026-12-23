@@ -361,15 +361,17 @@ export class DemoServerModel extends ServerModel {
   }
 
   override editMessage(chatId: bigint, messageId: bigint, text: string) {
-    super.editMessage(chatId, messageId, text)
+    const live = super.editMessage(chatId, messageId, text)
     this.markModified(chatId, messageId)
     this.changed(chatId)
+    return live
   }
 
   override deleteMessages(chatId: bigint, messageIds: bigint[]) {
-    super.deleteMessages(chatId, messageIds)
+    const live = super.deleteMessages(chatId, messageIds)
     for (const id of messageIds) this.modified.get(chatId)?.delete(id)
     this.changed(chatId)
+    return live
   }
 
   override addReaction(chatId: bigint, messageId: bigint, userId: bigint, emoji: string) {

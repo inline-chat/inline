@@ -1,6 +1,7 @@
 import { Method, type InputPeer, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
-import { applyUpdates } from "../updates"
+import { applyAnswer } from "../updates"
+import { dialogHeardSince } from "./asked"
 import { prepareDialogField, rollbackDialogField, setDialogField, type DialogFieldContext } from "./dialog-field"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
@@ -18,6 +19,8 @@ export type UpdateDialogTranslationContext = DialogFieldContext<"translationEnab
 export class UpdateDialogTranslationTransaction implements Transaction<UpdateDialogTranslationContext> {
   readonly method = Method.UPDATE_DIALOG_TRANSLATION
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
+
+  stale = false
 
   constructor(readonly context: UpdateDialogTranslationContext) {}
 
@@ -41,9 +44,10 @@ export class UpdateDialogTranslationTransaction implements Transaction<UpdateDia
     setDialogField(db, this.context.peerId, "translationEnabled", this.context.enabled)
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "updateDialogTranslation") throw new Error("invalid")
-    applyUpdates(db, result.updateDialogTranslation.updates)
+    this.stale = dialogHeardSince(db, this.context.peerId, asked, ["translationEnabled"])
+    if (!this.stale) applyAnswer(db, result.updateDialogTranslation.updates)
   }
 
   failed(_error: unknown, db: Db) {

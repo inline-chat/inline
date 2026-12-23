@@ -102,9 +102,13 @@ export const hostSend = (
   context: inner.context,
   ...(inner.outgoing ? { outgoing: inner.outgoing } : {}),
   ...(inner.lane === undefined ? {} : { lane: inner.lane }),
+  ...(inner.recordedIn === undefined ? {} : { recordedIn: inner.recordedIn }),
   input: (context) => inner.input(context),
-  apply: (result, db) => {
-    inner.apply(result, db)
+  get stale() {
+    return inner.stale ?? false
+  },
+  apply: (result, db, asked) => {
+    inner.apply(result, db, asked)
     hooks.afterApply?.(result, db)
     deleteHostRecord(db, recordId)
   },

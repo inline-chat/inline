@@ -137,7 +137,7 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     })
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "createChat") {
       throw new Error("invalid")
     }
@@ -165,7 +165,7 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     }
 
     upsertChat(db, chat)
-    upsertDialog(db, dialog, chat)
+    upsertDialog(db, dialog, chat, { asked })
     if (this.context.reservedChatId != null) {
       const stored = db.get(db.ref(DbObjectKind.Chat, exactChatId))
       if (!stored) throw new Error("invalid")

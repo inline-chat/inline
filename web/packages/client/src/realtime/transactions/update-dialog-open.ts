@@ -8,6 +8,7 @@ import { Method } from "@inline-chat/protocol/core"
 import { chatId } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
+import { dialogHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
 import { lanes } from "./lanes"
 import {
@@ -24,6 +25,7 @@ import {
   applyDialogIntentResult,
   failDialogIntent,
   hasOtherDialogIntent,
+  leaveDialogIntentResult,
   nextDialogIntentId,
   registerDialogIntent,
   snapshotDialogIntent,
@@ -61,6 +63,7 @@ export class UpdateDialogOpenTransaction
     replayPolicy: "idempotent" as const,
   }
   readonly context: UpdateDialogOpenContext
+  stale = false
 
   constructor(context: UpdateDialogOpenContext) {
     this.context = {
@@ -160,12 +163,17 @@ export class UpdateDialogOpenTransaction
     })
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "updateDialogOpen") {
       throw new Error("invalid")
     }
 
     const response = result.updateDialogOpen
+    this.stale = !response.deletedChat && dialogHeardSince(db, this.context.peerId, asked, openIntentFields)
+    if (this.stale) {
+      leaveDialogIntentResult(db, this.context.peerId, this.context.intentId!, openIntentFields)
+      return
+    }
     if (response.user) upsertUser(db, response.user)
     if (response.chat) upsertChat(db, response.chat)
 
@@ -199,7 +207,7 @@ export class UpdateDialogOpenTransaction
       this.context.peerId,
       this.context.intentId!,
       openIntentFields,
-      () => upsertDialog(db, response.dialog!, response.chat),
+      () => upsertDialog(db, response.dialog!, response.chat, { asked }),
     )
   }
 

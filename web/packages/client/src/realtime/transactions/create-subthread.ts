@@ -68,7 +68,7 @@ export class CreateSubthreadTransaction
     return input
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (
       !result ||
       result.oneofKind !== "createSubthread" ||
@@ -78,7 +78,7 @@ export class CreateSubthreadTransaction
     }
     upsertChat(db, result.createSubthread.chat)
     if (result.createSubthread.dialog) {
-      upsertDialog(db, result.createSubthread.dialog, result.createSubthread.chat)
+      upsertDialog(db, result.createSubthread.dialog, result.createSubthread.chat, { asked })
     }
     if (result.createSubthread.anchorMessage) {
       upsertMessage(db, result.createSubthread.anchorMessage)

@@ -1,11 +1,31 @@
 import {
   DialogNotificationSettings_Mode,
+  GetChatHistoryMode,
   type ServerProtocolMessage,
 } from "@inline-chat/protocol/core"
-import { chatId as makeChatId, messageId as makeMessageId } from "@inline/ids"
-import { DbObjectKind } from "../../database/models"
+import {
+  chatId as makeChatId,
+  messageId as makeMessageId,
+  spaceId as makeSpaceId,
+  userId as makeUserId,
+} from "@inline/ids"
+import { DbObjectKind, messageKey } from "../../database/models"
+import { addChatParticipant } from "../../realtime/transactions/add-chat-participant"
+import { readFresh } from "../../realtime/transactions/asked"
+import { deleteMessages } from "../../realtime/transactions/delete-messages"
+import { editMessage } from "../../realtime/transactions/edit-message"
+import { getChat } from "../../realtime/transactions/get-chat"
+import { queryChatHistory } from "../../realtime/transactions/get-chat-history"
+import { GetChatParticipantsTransaction } from "../../realtime/transactions/get-chat-participants"
+import { GetSpaceMembersTransaction } from "../../realtime/transactions/get-space-members"
+import { getDialogId } from "../../realtime/transactions/mappers"
+import { markAsUnread } from "../../realtime/transactions/mark-as-unread"
+import { pinMessage } from "../../realtime/transactions/pin-message"
 import { readMessages } from "../../realtime/transactions/read-messages"
+import { removeChatParticipant } from "../../realtime/transactions/remove-chat-participant"
 import { sendMessage } from "../../realtime/transactions/send-message"
+import { updateDialogArchived } from "../../realtime/transactions/update-dialog-archived"
+import { updateDialogOpen } from "../../realtime/transactions/update-dialog-open"
 import type { SyncStorage } from "../../realtime/sync"
 import { CoreHarness } from "../core-harness"
 import { SeededRandom } from "../rng"
@@ -16,19 +36,22 @@ import { compareReplica, type Divergence } from "./compare"
  * Seeded random schedules for the model-based sync test.
  *
  * One schedule is a list of steps drawn from a seeded generator: server-side
- * events (messages from other users, edits, deletes, reactions, reads on the
- * account's other device, chats closed there, renamed, cleared and started, pins,
- * the account removed from a chat and added back, space and no-op records),
- * local intents (send, mark read), and faults (duplicated
- * frames, reordered frames, a connection lost mid-stream, a lost RPC result,
- * refused reconnects, changes the server no longer has when the client is back,
- * time passing). After the last step the replica is
- * compared with the model twice: as the pushes left it, and again after a
- * reconnect, whose catch-up may put right what a push got wrong.
+ * events (messages from other users, edits, deletes, reactions, reads and marks
+ * on the account's other device, chats closed and archived there, renamed,
+ * cleared, moved and started, pins, people coming and going, the account
+ * removed from a chat and added back, space and no-op records), local intents
+ * (send, edit, delete, pin, read, mark as unread, open a chat, close or archive
+ * it, list and change its people), and faults (duplicated frames, reordered
+ * frames, answers that come late, a connection lost mid-stream, a lost RPC
+ * result, refused reconnects, changes the server no longer has when the client
+ * is back, time passing). After the last step the replica is compared with the
+ * model twice: as the pushes left it, and again after a reconnect, whose
+ * catch-up may put right what a push got wrong.
  *
  * Faults follow what a real connection can do. A single socket never drops
  * one frame and delivers the next, so a loss always takes the connection
- * with it; reordering happens only inside one instant of time.
+ * with it; reordering happens only inside one instant of time, between the
+ * frames of different events.
  */
 
 export type StepKind =
@@ -38,25 +61,50 @@ export type StepKind =
   | "react"
   | "unreact"
   | "otherDeviceRead"
+  | "otherDeviceMark"
   | "spaceMember"
   | "notificationMode"
   | "rawRecord"
   | "irrelevant"
   | "openState"
+  | "archive"
   | "rename"
   | "pin"
   | "clearHistory"
   | "startChat"
   | "access"
+  | "move"
+  | "people"
   | "send"
   | "markRead"
+  | "openChat"
+  | "markUnread"
+  | "setOpen"
+  | "setArchived"
+  | "pinHere"
+  | "editHere"
+  | "deleteHere"
+  | "listPeople"
+  | "changePeople"
   | "duplicate"
   | "reorder"
+  | "late"
   | "connectionLoss"
   | "lostResult"
   | "refuse"
   | "prunedAway"
   | "advance"
+
+const localKinds = [
+  "send", "markRead", "openChat", "markUnread", "setOpen", "setArchived", "pinHere", "editHere", "deleteHere",
+  "listPeople", "changePeople",
+] as const
+type LocalKind = (typeof localKinds)[number]
+
+const lateEvents = [
+  "post", "edit", "delete", "otherDeviceRead", "otherDeviceMark", "spaceMember", "notificationMode", "openState", "archive",
+  "rename", "pin", "access", "move", "people",
+] as const
 
 export type PlantedBug =
   /** Sync storage advances a chat cursor every third page without applying it. */
@@ -79,20 +127,34 @@ export const defaultWeights: Record<StepKind, number> = {
   react: 3,
   unreact: 1,
   otherDeviceRead: 2,
+  otherDeviceMark: 1.5,
   spaceMember: 1,
   notificationMode: 1,
   rawRecord: 1,
   irrelevant: 1,
   openState: 3,
+  archive: 1,
   rename: 1,
   pin: 1.5,
   clearHistory: 1,
   startChat: 1,
   access: 1.5,
+  move: 1,
+  people: 1.5,
   send: 6,
   markRead: 3,
+  openChat: 2,
+  markUnread: 1,
+  setOpen: 1,
+  setArchived: 1.5,
+  pinHere: 1,
+  editHere: 1,
+  deleteHere: 1,
+  listPeople: 1.5,
+  changePeople: 1,
   duplicate: 2,
   reorder: 2,
+  late: 3,
   connectionLoss: 2,
   lostResult: 1,
   refuse: 1,
@@ -291,6 +353,8 @@ export const runSchedule = async (
           model.readOnOtherDevice(chatId, maxId)
           return `otherDeviceRead chat=${chatId} max=${maxId}`
         }
+        case "otherDeviceMark":
+          return reached && model.markUnreadOnOtherDevice(chatId) ? `otherDeviceMark chat=${chatId}` : undefined
         case "spaceMember": {
           const members = model.spaceMemberUserIds(spaceId)
           if (members.length > 0 && random.bool(0.35)) {
@@ -321,6 +385,12 @@ export const runSchedule = async (
           const open = !model.dialogs.get(chatId)!.open
           model.setOpen(chatId, open)
           return `${open ? "open" : "close"} chat=${chatId}`
+        }
+        case "archive": {
+          if (!reached) return undefined
+          const archived = !model.dialogs.get(chatId)!.archived
+          model.setArchived(chatId, archived)
+          return `${archived ? "archive" : "unarchive"} chat=${chatId}`
         }
         case "rename": {
           const title = Array.from(textFor(random)).slice(0, 40).join("")
@@ -354,6 +424,19 @@ export const runSchedule = async (
           const message = model.postMessage({ chatId: id, fromId: random.pick(others), text: textFor(random) })
           return `startChat chat=${id} id=${message.id} opens=${messagesOpen}`
         }
+        case "move": {
+          const target = model.chats.get(chatId)!.spaceId == null ? spaceId : undefined
+          model.moveChat(chatId, target)
+          return `move chat=${chatId} to=${target ?? "home"}`
+        }
+        case "people": {
+          // Some of them the device has never heard of.
+          const userId = BigInt(random.int(2, 8))
+          if (!model.users.has(userId)) model.addUser(userId)
+          const joins = !model.chats.get(chatId)!.participants.includes(userId)
+          model.setParticipant(chatId, userId, joins)
+          return `${joins ? "joins" : "leaves"} chat=${chatId} user=${userId}`
+        }
         case "irrelevant": {
           const bucket = random.bool() ? "user" : (`space:${spaceId}` as const)
           model.addIrrelevantRecord(bucket)
@@ -364,32 +447,103 @@ export const runSchedule = async (
       }
     }
 
-    const localIntent = (kind: "send" | "markRead"): string | undefined => {
+    // Not every call has a record in the outbox: what still waits for its answer is not settled.
+    let running = 0
+    const track = (call: Promise<unknown>) => {
+      running += 1
+      void call.catch(() => undefined).finally(() => {
+        running -= 1
+      })
+    }
+
+    const localIntent = (kind: LocalKind): string | undefined => {
       const chatId = random.pick(chatIds)
       const { client, db } = process()
+      if (kind === "listPeople" && random.bool(0.3)) {
+        track(
+          readFresh(
+            (last) => new GetSpaceMembersTransaction({ spaceId: makeSpaceId(spaceId) }, last),
+            (read) => client.execute(read),
+          ),
+        )
+        return `listPeople space=${spaceId}`
+      }
       if (!db.get(db.ref(DbObjectKind.Chat, makeChatId(chatId)))) return undefined
+      if (kind === "listPeople") {
+        track(
+          readFresh(
+            (last) => new GetChatParticipantsTransaction({ chatId: makeChatId(chatId) }, last),
+            (read) => client.execute(read),
+          ),
+        )
+        return `listPeople chat=${chatId}`
+      }
+      if (kind === "changePeople") {
+        const userId = random.pick(others)
+        const target = { chatId: makeChatId(chatId), userId: makeUserId(userId) }
+        const adds = random.bool()
+        track(client.execute(adds ? addChatParticipant({ ...target, date: harness.clock.nowSeconds() }) : removeChatParticipant(target)))
+        return `${adds ? "add" : "remove"} chat=${chatId} user=${userId}`
+      }
+      const peerId = chatInputPeer(chatId)
+      if (kind === "openChat") {
+        track(queryChatHistory(client, { peerId, mode: GetChatHistoryMode.HISTORY_MODE_LATEST, limit: 50 }))
+        track(client.query(getChat({ peerId })))
+        return `openChat chat=${chatId}`
+      }
+      if (kind === "markUnread") {
+        track(client.execute(markAsUnread({ peerId })))
+        return `markUnread chat=${chatId}`
+      }
+      if (kind === "setOpen") {
+        const open = random.bool()
+        track(client.execute(updateDialogOpen({ peerId, open })))
+        return `${open ? "open" : "close"} here chat=${chatId}`
+      }
+      if (kind === "setArchived") {
+        const archived = !db.get(db.ref(DbObjectKind.Dialog, getDialogId({ peerThreadId: makeChatId(chatId) })))?.archived
+        track(client.execute(updateDialogArchived({ peerId, archived })))
+        return `${archived ? "archive" : "unarchive"} here chat=${chatId}`
+      }
+      if (kind === "pinHere" || kind === "editHere" || kind === "deleteHere") {
+        // What the screen can show: a message that is here, and for an edit one of the account's own.
+        const here = liveMessages(chatId).filter(
+          ({ id, fromId }) =>
+            (kind !== "editHere" || fromId === self) &&
+            db.get(db.ref(DbObjectKind.Message, messageKey(makeChatId(chatId), makeMessageId(id)))),
+        )
+        if (here.length === 0) return undefined
+        const messageId = makeMessageId(random.pick(here).id)
+        const another = makeMessageId(random.pick(here).id)
+        const target = { chatId: makeChatId(chatId), peerId }
+        if (kind === "editHere") {
+          track(client.execute(editMessage({ ...target, messageId, text: textFor(random) })))
+          return `edit here chat=${chatId} id=${messageId}`
+        }
+        if (kind === "deleteHere") {
+          const messageIds = [...new Set([messageId, another])]
+          track(client.execute(deleteMessages({ ...target, messageIds })))
+          return `delete here chat=${chatId} ids=${messageIds.join(",")}`
+        }
+        const unpin = db.get(db.ref(DbObjectKind.Chat, makeChatId(chatId)))?.pinnedMessageIds?.includes(messageId) ?? false
+        track(client.execute(pinMessage({ peerId, messageId, unpin })))
+        return `${unpin ? "unpin" : "pin"} here chat=${chatId} id=${messageId}`
+      }
       if (kind === "send") {
         const text = textFor(random)
-        void client
-          .execute(
-            sendMessage({ chatId: makeChatId(chatId), peerId: chatInputPeer(chatId), text }),
-          )
-          .catch(() => undefined)
+        track(client.execute(sendMessage({ chatId: makeChatId(chatId), peerId, text })))
         return `send chat=${chatId} ${JSON.stringify(text.slice(0, 24))}`
       }
       const lastMsgId = db.get(db.ref(DbObjectKind.Chat, makeChatId(chatId)))?.lastMsgId
       if (lastMsgId == null || BigInt(lastMsgId) <= 0n) return undefined
-      void client
-        .execute(
-          readMessages({ peerId: chatInputPeer(chatId), maxId: makeMessageId(lastMsgId) }),
-        )
-        .catch(() => undefined)
+      track(client.execute(readMessages({ peerId, maxId: makeMessageId(lastMsgId) })))
       return `markRead chat=${chatId} max=${lastMsgId}`
     }
 
     const serverKinds: StepKind[] = [
-      "post", "edit", "delete", "react", "unreact", "otherDeviceRead", "spaceMember",
-      "notificationMode", "rawRecord", "irrelevant", "openState", "rename", "pin", "clearHistory", "startChat", "access",
+      "post", "edit", "delete", "react", "unreact", "otherDeviceRead", "otherDeviceMark", "spaceMember",
+      "notificationMode", "rawRecord", "irrelevant", "openState", "archive", "rename", "pin", "clearHistory", "startChat", "access",
+      "move", "people",
     ]
 
     for (let step = 0; step < config.steps; step += 1) {
@@ -402,8 +556,23 @@ export const runSchedule = async (
         await harness.clock.advance(1_000)
       } else if (serverKinds.includes(kind)) {
         line = serverEvent(kind)
-      } else if (kind === "send" || kind === "markRead") {
-        line = localIntent(kind)
+      } else if (localKinds.includes(kind as LocalKind)) {
+        line = localIntent(kind as LocalKind)
+      } else if (kind === "late") {
+        // What the server sends waits, and some of its answers wait longer than what it sent after them.
+        const { transport } = process()
+        transport.hold()
+        const events: (string | undefined)[] = []
+        for (let count = random.int(3, 6); count > 0; count -= 1) {
+          events.push(random.bool() ? localIntent(random.pick(localKinds)) : serverEvent(random.pick(lateEvents)))
+          await harness.settle()
+        }
+        const order = transport.held().map((frame, index) => ({
+          index,
+          at: index + (frame.body.oneofKind === "rpcResult" && random.bool() ? random.int(1, 8) + 0.5 : 0),
+        }))
+        await transport.release(order.sort((left, right) => left.at - right.at).map(({ index }) => index))
+        line = `late [${order.map(({ index }) => index).join(",")}] ${events.filter(Boolean).join("; ")}`
       } else if (kind === "duplicate") {
         let remaining = random.int(1, 3)
         setInterceptor((frame) => {
@@ -417,11 +586,22 @@ export const runSchedule = async (
       } else if (kind === "reorder") {
         const { transport } = process()
         transport.hold()
-        const events = Array.from({ length: random.int(2, 4) }, () =>
-          serverEvent(random.pick(["post", "edit", "delete", "react", "openState", "access"] as const)),
-        )
+        const events: (string | undefined)[] = []
+        // Which event each frame is of: the server sends those of one in order.
+        const owners: number[] = []
+        for (const index of Array.from({ length: random.int(2, 4) }).keys()) {
+          // Not what is pushed without a number: nobody can tell which of two such came first.
+          events.push(serverEvent(random.pick(["post", "edit", "delete", "react", "openState", "access", "move", "people"] as const)))
+          while (owners.length < transport.held().length) owners.push(index)
+        }
+        // None are left when one of them was to close the connection (`connectionLoss`).
         const held = transport.held()
-        const order = random.shuffle(held.map((_, index) => index))
+        const sent = new Map<number, number>()
+        const order = random.shuffle(owners.slice(0, held.length)).map((event) => {
+          const frame = owners.indexOf(event, sent.get(event) ?? 0)
+          sent.set(event, frame + 1)
+          return frame
+        })
         const permuted = order.some((value, index) => value !== index)
         if (permuted) markLostReactions(held)
         await transport.release(order)
@@ -461,7 +641,7 @@ export const runSchedule = async (
         transport.connectPolicy = "refuse"
         await transport.disconnect("schedule")
         const events = Array.from({ length: random.int(1, 5) }, () =>
-          serverEvent(random.pick(["post", "edit", "delete", "react", "otherDeviceRead", "openState", "rename", "pin", "access"] as const)),
+          serverEvent(random.pick(["post", "edit", "delete", "react", "otherDeviceRead", "otherDeviceMark", "openState", "archive", "rename", "pin", "access", "move", "people"] as const)),
         )
         const sent = random.bool() ? localIntent(random.pick(["send", "markRead"] as const)) : undefined
         for (const id of chatIds) if (random.bool()) model.pruneJournal(`chat:${id}`, model.bucketSeq(`chat:${id}`))
@@ -492,9 +672,14 @@ export const runSchedule = async (
       return compareReplica(model, await harness.snapshot(), { unverifiableReactions, userPruned })
     }
     // What is wrong here stays wrong on screen until something else brings the chat again.
-    await harness.heal({ reconnect: false })
+    const heal = async (options?: { reconnect: boolean }) => {
+      await harness.heal(options)
+      await harness.runUntil(() => running === 0, { stepMs: 500, maxMs: 120_000, description: "every call is answered" })
+      await harness.settle()
+    }
+    await heal({ reconnect: false })
     const live = await compare()
-    await harness.heal()
+    await heal()
     const divergences = [
       ...live.map((divergence) => ({ ...divergence, property: `before a reconnect, ${divergence.property}` })),
       ...(await compare()),

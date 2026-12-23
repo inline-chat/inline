@@ -1,8 +1,7 @@
 import { Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { ChatID } from "@inline/ids"
 import type { Db } from "../../database"
-import { chatParticipantGroupKey, chatParticipantKey, DbObjectKind } from "../../database/models"
-import { markRosterIncomplete } from "../updates/membership"
+import { deleteParticipant, deleteParticipantGroup, markRosterIncomplete } from "../updates/membership"
 import type { ChatParticipantTarget } from "./add-chat-participant"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
@@ -30,6 +29,10 @@ export class RemoveChatParticipantTransaction implements Transaction<RemoveChatP
     return lanes.participant(this.context)
   }
 
+  get recordedIn() {
+    return this.context.chatId
+  }
+
   input(context: RemoveChatParticipantContext): RpcCall["input"] {
     return {
       oneofKind: "removeChatParticipant",
@@ -42,18 +45,16 @@ export class RemoveChatParticipantTransaction implements Transaction<RemoveChatP
   }
 
   optimistic(db: Db) {
-    const { chatId } = this.context
-    const ref =
-      this.context.userId != null
-        ? db.ref(DbObjectKind.ChatParticipant, chatParticipantKey(chatId, this.context.userId))
-        : db.ref(DbObjectKind.ChatParticipantGroup, chatParticipantGroupKey(chatId, this.context.groupId!))
-    if (db.get(ref)) db.delete(ref)
+    const { chatId, userId, groupId } = this.context
+    if (userId != null) deleteParticipant(db, chatId, userId)
+    else deleteParticipantGroup(db, chatId, groupId!)
   }
 
-  apply(result: RpcResult["result"] | undefined) {
+  apply(result: RpcResult["result"] | undefined, db: Db) {
     if (!result || result.oneofKind !== "removeChatParticipant") throw new Error("invalid")
-    // The removal is already on the device; the chat bucket's
-    // `participantDelete` follows through sync.
+    // Once more: a list read just before the removal may have come since. The
+    // chat bucket's `participantDelete` follows through sync.
+    this.optimistic(db)
   }
 
   failed(_error: unknown, db: Db) {

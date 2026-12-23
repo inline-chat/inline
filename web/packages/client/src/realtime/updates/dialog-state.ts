@@ -5,7 +5,7 @@ import {
   type DialogNotificationSettings,
   type UpdateUnreadActivity,
 } from "@inline-chat/protocol/core"
-import { inlineId, messageId, type MessageID } from "@inline/ids"
+import { inlineId, messageId, type DialogID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import {
   DbObjectKind,
@@ -13,12 +13,105 @@ import {
   type DialogFolder,
   type DialogNotificationMode,
 } from "../../database/models"
+import { changedSince, forgetChange, noteChange } from "./account-context"
 
 /*
  * Per-dialog state the sidebar and notifications need: notification mode,
  * folder, translation and unread activity (mentions and reactions), after
  * InlineKit's `Dialog` columns and `ChatActivityItem`.
  */
+
+/** What the account has set of a dialog. How far it is read, and its mark as unread, are not here. */
+const DIALOG_STATE = [
+  "archived",
+  "pinned",
+  "open",
+  "order",
+  "pinnedOrder",
+  "chatListHidden",
+  "followMode",
+  "collapsedMaxId",
+  "notificationMode",
+  "folderId",
+  "translationEnabled",
+  "unreadMentionsCount",
+  "unreadReactionsCount",
+  "unreadMentionIds",
+  "unreadReactionIds",
+] as const satisfies readonly (keyof Dialog)[]
+
+export type DialogStateField = (typeof DIALOG_STATE)[number]
+export type DialogState = Partial<Pick<Dialog, DialogStateField>>
+
+/** These changed: a copy of the dialog asked for before may still have them as they were (`upsertDialog`). */
+export const noteDialogState = (db: Db, dialog: Dialog, fields: readonly DialogStateField[]) => {
+  for (const field of fields) noteChange(db, `dialog:${dialog.id}:${field}`)
+}
+
+export const changeDialog = (db: Db, dialog: Dialog, change: DialogState) => {
+  noteDialogState(db, dialog, Object.keys(change) as DialogStateField[])
+  db.replace({ ...dialog, ...change })
+}
+
+/** What changed of a dialog since `asked`, as it is now. */
+export const dialogStateSince = (db: Db, dialog: Dialog, asked: number | undefined): DialogState =>
+  Object.fromEntries(
+    DIALOG_STATE.flatMap((field) => (changedSince(db, `dialog:${dialog.id}:${field}`, asked) ? [[field, dialog[field]]] : [])),
+  )
+
+/** Mark a dialog as unread, or take the mark away, ahead of the record of that. */
+export const markDialog = (db: Db, dialog: Dialog, unreadMark: boolean) => {
+  noteChange(db, `mark:${dialog.id}`)
+  db.replace({ ...dialog, unreadMark })
+}
+
+/** The marks made here that are still to be answered: the last one of each dialog, by who made it. */
+const ownMarks = new WeakMap<Db, Map<DialogID, object>>()
+
+const ownMarksOf = (db: Db) => {
+  let marks = ownMarks.get(db)
+  if (!marks) ownMarks.set(db, (marks = new Map()))
+  return marks
+}
+
+/** This device marks a dialog as unread, or reads one that is marked. That stays until it is answered (`settleMark`). */
+export const markHere = (db: Db, dialog: Dialog, unreadMark: boolean, change: object) => {
+  ownMarksOf(db).set(dialog.id, change)
+  markDialog(db, dialog, unreadMark)
+}
+
+/** `change` is answered. Whether another one was made here since, and is still to be: the mark is that one's then. */
+export const settleMark = (db: Db, id: DialogID | undefined, change: object): boolean => {
+  if (id === undefined) return false
+  const marks = ownMarksOf(db)
+  if (marks.get(id) === change) marks.delete(id)
+  return marks.has(id)
+}
+
+/** Whether the mark is newer than what was asked for at `asked`: it changed since, or was made here and is still to be answered. */
+export const markIsNewer = (db: Db, id: DialogID, asked: number | undefined): boolean =>
+  ownMarksOf(db).has(id) || changedSince(db, `mark:${id}`, asked)
+
+/**
+ * The mark as unread after a replayed record that sets it. One that is newer
+ * than the page stays, until the page gets to the record of it: what follows
+ * there is newer again. `older`: the record is known to be from before it.
+ */
+export const markAfterReplay = (
+  db: Db,
+  dialog: Dialog,
+  unreadMark: boolean,
+  asked: number | undefined,
+  older = false,
+): boolean => {
+  if (!markIsNewer(db, dialog.id, asked)) return unreadMark
+  const stored = dialog.unreadMark === true
+  if (stored === unreadMark && !older) {
+    forgetChange(db, `mark:${dialog.id}`)
+    ownMarksOf(db).delete(dialog.id)
+  }
+  return stored
+}
 
 /** Absent settings, or an unspecified mode, follow the global settings. */
 export const dialogNotificationMode = (
@@ -122,8 +215,7 @@ export const applyUnreadActivity = (
   update: UpdateUnreadActivity,
 ) => {
   const cleared = new Set(update.clearedMessageIds.map(String))
-  db.replace({
-    ...dialog,
+  changeDialog(db, dialog, {
     unreadMentionsCount: update.unreadMentionsCount,
     unreadReactionsCount: update.unreadReactionsCount,
     unreadMentionIds:

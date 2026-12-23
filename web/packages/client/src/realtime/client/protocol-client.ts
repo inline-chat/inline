@@ -125,6 +125,18 @@ export class ProtocolClient {
     })
   }
 
+  /**
+   * The same for sync, whose answers say how things are: such an answer comes
+   * once everything the server sent before it has been handled. Pushes wait
+   * for each other's writes, so one pushed before a page is read could be
+   * applied after the page, and undo what the page says came after it.
+   */
+  async callRpcInTurn(...call: Parameters<ProtocolClient["callRpc"]>): Promise<RpcResult["result"]> {
+    const result = await this.callRpc(...call)
+    await new Promise<void>((came) => void this.events.send({ type: "turn", came }))
+    return result
+  }
+
   private async startListeners() {
     if (this.listenersStarted) return
     this.listenersStarted = true

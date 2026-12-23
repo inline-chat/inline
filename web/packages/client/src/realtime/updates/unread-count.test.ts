@@ -32,7 +32,7 @@ const setup = (dialog: Dialog | null = dialogWith(0, 3)) => {
     unread: () => row()?.unreadCount,
     /** As sync commits the next records of the chat's log. */
     page: (...updates: Update[]) => {
-      countUnread(db, updates)
+      countUnread(db, peer, updates, updates.at(-1)?.seq ?? 0)
       applyUpdates(db, updates, "realtime")
     },
   }
@@ -125,6 +125,15 @@ describe("the unread count", () => {
     expect(unread()).toBe(1)
   })
 
+  it("takes nothing off for one of the account's own, also when another deletion names it again", () => {
+    const { db, page, unread } = setup()
+    page(posted(5, 4), posted(6, 5, { out: true }))
+    upsertDialog(db, dialogWith(1, 3), chatAt(6, 5))
+    page(deleted(7, 5))
+    page(deleted(8, 5, 2))
+    expect(unread()).toBe(1)
+  })
+
   it("lets a deleted message go that this device never had", () => {
     // A chat that was not opened here: only its last message is stored, and the server counted three.
     const { db, page, unread } = setup()
@@ -183,6 +192,18 @@ describe("the unread count", () => {
     applyUpdates(db, [read(5, 1)], "realtime")
     expect(unread()).toBe(0)
     page(posted(7, 6))
+    expect(unread()).toBe(1)
+  })
+
+  it("still knows the messages one by one when a copy says the same", () => {
+    const { db, unread, page } = setup()
+    page(posted(5, 4), posted(6, 5), posted(7, 6))
+    upsertDialog(db, dialogWith(3, 3), chatAt(7, 6))
+    expect(unread()).toBe(3)
+    // The read counts one: the last message was deleted before it, and that is still to come.
+    applyUpdates(db, [read(4, 1)], "realtime")
+    expect(unread()).toBe(2)
+    page(deleted(8, 6))
     expect(unread()).toBe(1)
   })
 

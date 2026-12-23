@@ -414,6 +414,20 @@ export class Db {
     const last = serverMessageNumber(chat.lastMsgId)
     if (last != null) return last
     // A message being sent is the chat's last: the newest confirmed one is below it.
+    return this.newestResidentMessage(chatId)
+  }
+
+  /**
+   * The newest server message of a chat that is stored here; 0 for none. It
+   * can be past the chat's last one: a copy of the chat says which one is the
+   * last now, and the ones deleted after it go with the chat's own updates.
+   */
+  async newestStoredMessage(chatId: ChatID): Promise<bigint> {
+    await this.scanChatMessages(chatId, () => true, { limit: 1, maxScanned: 1 })
+    return this.newestResidentMessage(chatId)
+  }
+
+  private newestResidentMessage(chatId: ChatID): bigint {
     return this.collection<
       DbObjectKind.Message,
       DbModels[DbObjectKind.Message]

@@ -5,6 +5,7 @@ import type { Db } from "../../database"
 import { DbObjectKind, messageKey, MessageSendingStatus } from "../../database/models"
 import type { AuthStore } from "../../auth"
 import { applySentUpdates } from "../updates"
+import { lostSince } from "./asked"
 import { Mutation, type Transaction } from "./transaction"
 import { generateTempId, randomPositiveInt64, toBigInt } from "./helpers"
 import type { OutgoingSend } from "./lanes"
@@ -101,12 +102,12 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
     }
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "sendMessage") {
       throw new Error("invalid")
     }
 
-    applySentUpdates(db, result.sendMessage.updates)
+    if (!lostSince(db, this.context.peerId, asked)) applySentUpdates(db, result.sendMessage.updates)
   }
 
   /** Whether its message is still in the chat. */

@@ -7,6 +7,7 @@ import {
   DbObjectKind,
   type UserGroupID,
 } from "../../database/models"
+import { noteChange } from "../updates/account-context"
 import { markRosterIncomplete, putUserGroup, saveParticipant, saveParticipantGroup } from "../updates/membership"
 import { upsertUser } from "./mappers"
 import { lanes } from "./lanes"
@@ -48,6 +49,10 @@ export class AddChatParticipantTransaction implements Transaction<AddChatPartici
     return lanes.participant(this.context)
   }
 
+  get recordedIn() {
+    return this.context.chatId
+  }
+
   input(context: AddChatParticipantContext): RpcCall["input"] {
     return {
       oneofKind: "addChatParticipant",
@@ -68,6 +73,7 @@ export class AddChatParticipantTransaction implements Transaction<AddChatPartici
   optimistic(db: Db) {
     const { chatId, date } = this.context
     if (!db.get(db.ref(DbObjectKind.Chat, chatId)) || db.get(grantRef(db, this.context))) return
+    noteChange(db, `people:${chatId}`)
     if (this.context.userId != null) {
       const userId = this.context.userId
       if (!db.get(db.ref(DbObjectKind.User, userId))) return

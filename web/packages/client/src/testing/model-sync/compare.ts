@@ -25,7 +25,11 @@ import type { ServerModel } from "../server-model"
  * | `dialog.listed` | A chat the account can reach has its dialog, which is its place in the lists. |
  * | `dialog.readMaxId` | The dialog's read boundary equals the model's. |
  * | `dialog.unread` | The dialog's unread count equals the model's. |
+ * | `dialog.unreadMark` | The dialog is marked as unread when the model's is. |
  * | `dialog.open` | The dialog is in the sidebar when it is in the model's. |
+ * | `dialog.archived` | The dialog is archived when the model's is. |
+ * | `chat.space` | The chat and its dialog, which lists go by, are in the space the model's chat is in, or in none. |
+ * | `people.set` | Where the replica says it holds everybody who is in a chat or a space, it does, and nobody else. |
  * | `chat.lastMsgId` | The chat's last message is the model's newest live message (or such a refused one). |
  * | `chat.date` | The chat's date is that message's, which lists order by. The server sends the day the chat was made. |
  * | `chat.title` | The chat's title equals the model's. |
@@ -219,6 +223,20 @@ export const compareReplica = (
     if (state.open != null && (dialog?.open ?? false) !== state.open) {
       add({ property: "dialog.open", chatId, detail: `replica ${dialog ? dialog.open : "no dialog"} model ${state.open}` })
     }
+    const archived = model.requireDialog(chat.id).archived ?? false
+    if ((dialog?.archived ?? false) !== archived) {
+      add({ property: "dialog.archived", chatId, detail: `replica ${dialog?.archived ?? false} model ${archived}` })
+    }
+    const spaces = [chatRow, dialog].flatMap((row) => (row ? [row.spaceId == null ? "none" : String(row.spaceId)] : []))
+    const space = String(chat.spaceId ?? "none")
+    if (spaces.some((id) => id !== space)) {
+      add({ property: "chat.space", chatId, detail: `replica chat and dialog ${spaces.join(" and ")} model ${space}` })
+    }
+    if (chatRow?.participantRosterComplete) {
+      const people = replica.participants.filter((row) => row.chatId === chatId).map((row) => String(row.userId)).sort().join(",")
+      const expected = chat.participants.map(String).sort().join(",")
+      if (people !== expected) add({ property: "people.set", chatId, detail: `replica [${people}] model [${expected}]` })
+    }
     const replicaRead = dialog?.readMaxId == null ? 0n : BigInt(dialog.readMaxId)
     const replicaUnread = dialog?.unreadCount ?? 0
     if (replicaRead !== state.readMaxId) {
@@ -244,6 +262,10 @@ export const compareReplica = (
         detail: `replica ${dialog?.notificationMode ?? "global"} model ${expectedMode ?? "global"}`,
       })
     }
+    const marked = model.requireDialog(chat.id).unreadMark ?? false
+    if ((dialog?.unreadMark ?? false) !== marked) {
+      add({ property: "dialog.unreadMark", chatId, detail: `replica ${dialog?.unreadMark ?? false} model ${marked}` })
+    }
     if (replicaUnread !== state.unreadCount) {
       add({
         property: "dialog.unread",
@@ -265,7 +287,7 @@ export const compareReplica = (
       const expected = model.spaceMembersThrough(spaceId, cursor)
       const stored = new Map(
         replica.spaceMembers
-          .filter((member) => BigInt(member.spaceId) === spaceId)
+          .filter((member) => BigInt(member.spaceId) === spaceId && BigInt(member.userId) !== model.selfUserId)
           .map((member) => [BigInt(member.userId), BigInt(member.memberId)]),
       )
       const describe = (members: Map<bigint, bigint>) =>
@@ -278,6 +300,11 @@ export const compareReplica = (
           property: "members.set",
           detail: `${id}@${cursor}: replica [${describe(stored)}] model [${describe(expected)}]`,
         })
+      }
+      if (replica.spaces.some((space) => space.id === String(spaceId) && space.memberRosterComplete)) {
+        const people = replica.spaceMembers.filter((row) => BigInt(row.spaceId) === spaceId).map((row) => String(row.userId)).sort().join(",")
+        const members = (model.spaces.get(spaceId)?.members ?? []).map(String).sort().join(",")
+        if (people !== members) add({ property: "people.set", detail: `${id}: replica [${people}] model [${members}]` })
       }
     }
     if (bucketId === "user" && !context.userPruned) {

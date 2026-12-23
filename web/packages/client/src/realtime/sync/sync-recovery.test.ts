@@ -9,8 +9,7 @@ import { chatId, messageId, spaceId, userId } from "@inline/ids"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Db } from "../../database"
 import { HISTORY_TOP } from "../../database/history-coverage"
-import { spaceMemberKey } from "../../database/models"
-import { DbObjectKind } from "../../database/models"
+import { DbObjectKind, messageKey, spaceMemberKey } from "../../database/models"
 import { MemorySyncStorage } from "./sync-storage"
 import {
   SyncEngine,
@@ -95,6 +94,60 @@ const createEngine = (options: { maxRetryAttempts?: number } = {}) => {
   return { db, storage, client, engine, stalls }
 }
 
+/** The history of chat 10 is too long to read: it is read as it is now, with the newest of its messages. */
+const repairChat = async (context: ReturnType<typeof createEngine>, now: { last: number; messages: number }) => {
+  const peer = { type: { oneofKind: "chat" as const, chat: { chatId: 10n } } }
+  context.client.handlers.set(Method.GET_UPDATES, (input) =>
+    input.oneofKind === "getUpdates" && input.getUpdates.bucket?.type.oneofKind === "chat"
+      ? tooLong(400)
+      : {
+          oneofKind: "getUpdates",
+          getUpdates: {
+            updates: [],
+            seq: input.oneofKind === "getUpdates" ? input.getUpdates.startSeq : 0n,
+            date: 0n,
+            final: true,
+            resultType: GetUpdatesResult_ResultType.EMPTY,
+            skippedSequences: [],
+          },
+        },
+  )
+  context.client.handlers.set(Method.GET_CHAT, () => ({
+    oneofKind: "getChat",
+    getChat: {
+      chat: { id: 10n, title: "Repaired", lastMsgId: BigInt(now.last), peerId: peer },
+      dialog: { peer, chatId: 10n, readMaxId: 250n, unreadCount: 50 },
+      pinnedMessageIds: [],
+      messages: [],
+    } as never,
+  }))
+  context.client.handlers.set(Method.GET_CHAT_HISTORY, () => ({
+    oneofKind: "getChatHistory",
+    getChatHistory: {
+      messages: Array.from({ length: now.messages }, (_, index) => ({
+        id: BigInt(now.last - index),
+        chatId: 10n,
+        fromId: 2n,
+        peerId: peer,
+        out: false,
+        date: BigInt(2_000 + now.last - index),
+        message: `m${now.last - index}`,
+      })),
+    } as never,
+  }))
+
+  await context.engine.connectionOpened()
+  await context.engine.processPush([
+    {
+      update: {
+        oneofKind: "chatHasNewUpdates",
+        chatHasNewUpdates: { chatId: 10n, peerId: peer, updateSeq: 400 },
+      },
+    } as never,
+  ])
+  await context.engine.idle()
+}
+
 describe("SyncEngine bounded recovery", () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -162,60 +215,32 @@ describe("SyncEngine bounded recovery", () => {
     const context = createEngine()
     context.db.insert({ kind: DbObjectKind.Chat, id: chatId(10), lastMsgId: messageId(100) })
     context.db.admitHistoryPage(chatId(10), [[1n, 100n]], [])
-    const peer = { type: { oneofKind: "chat" as const, chat: { chatId: 10n } } }
-    context.client.handlers.set(Method.GET_UPDATES, (input) =>
-      input.oneofKind === "getUpdates" && input.getUpdates.bucket?.type.oneofKind === "chat"
-        ? tooLong(400)
-        : {
-            oneofKind: "getUpdates",
-            getUpdates: {
-              updates: [],
-              seq: input.oneofKind === "getUpdates" ? input.getUpdates.startSeq : 0n,
-              date: 0n,
-              final: true,
-              resultType: GetUpdatesResult_ResultType.EMPTY,
-              skippedSequences: [],
-            },
-          },
-    )
-    context.client.handlers.set(Method.GET_CHAT, () => ({
-      oneofKind: "getChat",
-      getChat: {
-        chat: { id: 10n, title: "Repaired", lastMsgId: 300n, peerId: peer },
-        dialog: { peer, chatId: 10n, readMaxId: 250n, unreadCount: 50 },
-        pinnedMessageIds: [],
-        messages: [],
-      } as never,
-    }))
-    context.client.handlers.set(Method.GET_CHAT_HISTORY, () => ({
-      oneofKind: "getChatHistory",
-      getChatHistory: {
-        messages: Array.from({ length: 50 }, (_, index) => ({
-          id: BigInt(300 - index),
-          chatId: 10n,
-          fromId: 2n,
-          peerId: peer,
-          out: false,
-          date: BigInt(2_000 + 300 - index),
-          message: `m${300 - index}`,
-        })),
-      } as never,
-    }))
-
-    await context.engine.connectionOpened()
-    await context.engine.processPush([
-      {
-        update: {
-          oneofKind: "chatHasNewUpdates",
-          chatHasNewUpdates: { chatId: 10n, peerId: peer, updateSeq: 400 },
-        },
-      } as never,
-    ])
-    await context.engine.idle()
-
+    await repairChat(context, { last: 300, messages: 50 })
     expect(context.client.count(Method.GET_CHAT_HISTORY)).toBe(1)
     // The old [1, 100] is gone: the bucket skipped history it never saw.
     expect(context.db.historyCoverage(chatId(10))).toEqual([[251n, HISTORY_TOP]])
+    await context.engine.stop()
+  })
+
+  it("a chat repair takes away what was deleted, also when a copy of the chat came first", async () => {
+    const context = createEngine()
+    // The copy says 3 is the last one now. Its deletions are in the history that is too long to read.
+    context.db.insert({ kind: DbObjectKind.Chat, id: chatId(10), lastMsgId: messageId(3) })
+    for (const id of [1, 2, 3, 4, 5]) {
+      context.db.insert({
+        kind: DbObjectKind.Message,
+        id: messageKey(chatId(10), messageId(id)),
+        messageId: messageId(id),
+        chatId: chatId(10),
+        fromId: userId(2),
+        out: false,
+        date: 2_000 + id,
+        message: `m${id}`,
+      })
+    }
+    await repairChat(context, { last: 3, messages: 3 })
+    const stored = [1, 2, 3, 4, 5].filter((id) => context.db.get(context.db.ref(DbObjectKind.Message, messageKey(chatId(10), messageId(id)))))
+    expect(stored).toEqual([1, 2, 3])
     await context.engine.stop()
   })
 

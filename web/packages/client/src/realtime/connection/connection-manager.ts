@@ -366,6 +366,10 @@ export class ConnectionManager {
         }
         await this.events.send(event)
         return
+
+      case "turn":
+        await this.events.send(event)
+        return
     }
   }
 

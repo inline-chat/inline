@@ -299,22 +299,28 @@ export class ScriptedTransport implements Transport {
   }
 
   /**
-   * Stop holding and deliver the queue. `order` lists queue indexes to
+   * Deliver the queue and stop holding. `order` lists queue indexes to
    * deliver; indexes left out are dropped, repeated ones are duplicated.
+   * What the server sends meanwhile comes after them, as on one socket.
    */
   async release(order?: readonly number[]) {
-    this.holding = false
     const frames = this.outbound.splice(0)
     const indexes = order ?? frames.map((_, index) => index)
     for (const index of indexes) {
       const frame = frames[index]
       if (!frame) throw new RangeError(`No held frame at index ${index}`)
-      if (frame.connection !== this.connection || this.state !== "connected") {
-        this.lost.push(frame)
-        continue
-      }
-      await this.emit(frame.message)
+      await this.emitHeld(frame)
     }
+    for (let next = this.outbound.shift(); next; next = this.outbound.shift()) await this.emitHeld(next)
+    this.holding = false
+  }
+
+  private async emitHeld(frame: OutboundFrame) {
+    if (frame.connection !== this.connection || this.state !== "connected") {
+      this.lost.push(frame)
+      return
+    }
+    await this.emit(frame.message)
   }
 
   /** Remove held frames that match. Returns how many were dropped. */

@@ -36,7 +36,7 @@ import {
 } from "../realtime/transactions"
 import { isServerMessageId, keepMessages } from "../queries/rows"
 import { isRefused } from "../realtime/refused"
-import { purgeRevision, wasPurgedSince } from "../realtime/updates/account-context"
+import { changeRevision, wasPurgedSince } from "../realtime/updates/account-context"
 import { chatBucketId } from "../realtime/updates/membership"
 import { dialogForChat, inputPeerForChat } from "./peers"
 
@@ -135,7 +135,7 @@ export class ChatWindows {
       olderExhausted: false,
       failed: false,
       refused: false,
-      purges: purgeRevision(db),
+      purges: changeRevision(db),
       failedEdge: undefined,
       ensuring: new Map(),
       latestPage: undefined,
@@ -611,7 +611,7 @@ export class ChatWindows {
       }
       if (entry) {
         entry.refused = false
-        entry.purges = purgeRevision(db)
+        entry.purges = changeRevision(db)
       }
       // The account may see it after all, and nothing brought the chat itself.
       if (!db.get(db.ref(DbObjectKind.Chat, chatId))) this.options.readChat(chatId)

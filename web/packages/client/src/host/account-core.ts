@@ -18,6 +18,7 @@ import {
   type Message,
   type MessageKey,
   type PendingTransaction,
+  type Space,
 } from "../database/models"
 import { DbQueryPlanType } from "../database/types"
 import type { InlinePersistenceStore } from "../database/persistence"
@@ -28,9 +29,17 @@ import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime
 import { isRefused } from "../realtime/refused"
 import type { SyncEngine } from "../realtime/sync"
 import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
-import { purgeRevision, wasPurgedSince } from "../realtime/updates/account-context"
-import { chatBucketId } from "../realtime/updates/membership"
-import { getChat, getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
+import { changeRevision, wasPurgedSince } from "../realtime/updates/account-context"
+import { chatBucketId, spaceBucketId } from "../realtime/updates/membership"
+import {
+  getChat,
+  GetChatParticipantsTransaction,
+  getChats,
+  getMe,
+  GetSpaceMembersTransaction,
+  getUserSettings,
+} from "../realtime/transactions"
+import { readFresh } from "../realtime/transactions/asked"
 import { getDialogId } from "../realtime/transactions/mappers"
 import {
   deleteHostRecord,
@@ -351,6 +360,7 @@ export class AccountCore implements QueryAccount {
         options.onChanges(batch)
         this.feed.admit(inserted, this.committed)
         this.wantDirectChats(batch, inserted)
+        this.wantRejoinedSpaces(batch)
         if (this.media) {
           const messages = new Set<string>()
           for (const change of batch.changes) {
@@ -638,12 +648,14 @@ export class AccountCore implements QueryAccount {
     if (known && known.state !== "whole") return
     const read: { state: "loading" | "whole" | "partial" | "failed" } = { state: "loading" }
     this.rosters.set(key, read)
-    const transaction =
-      scope === "chat"
-        ? getChatParticipants({ chatId: id as ChatID })
-        : getSpaceMembers({ spaceId: id as SpaceID })
     void this.options.track(
-      this.realtime.execute(transaction).then(
+      readFresh(
+        (last) =>
+          scope === "chat"
+            ? new GetChatParticipantsTransaction({ chatId: id as ChatID }, last)
+            : new GetSpaceMembersTransaction({ spaceId: id as SpaceID }, last),
+        (transaction) => this.realtime.execute(transaction),
+      ).then(
         () => {
           read.state = this.rosterComplete(scope, id) ? "whole" : "partial"
           this.options.onRosterChange?.(scope, id)
@@ -676,6 +688,8 @@ export class AccountCore implements QueryAccount {
   /** The replica held no chats when this session started. */
   private startedEmpty = false
   private catalogAttempts = 0
+  /** The changes there were when the catalog was last asked for (`changeRevision`). */
+  private catalogAsked = 0
 
   /**
    * The chat catalog (`getChats`) once per session after the first
@@ -687,6 +701,7 @@ export class AccountCore implements QueryAccount {
     if (this.catalogState !== "idle" || this.stopping || this.options.sessionCatalog === false) return
     this.catalogState = "loading"
     this.catalogAttempts += 1
+    this.catalogAsked = changeRevision(this.db)
     void this.options.track(
       Promise.all([this.realtime.execute(getChats({ fill: true })), this.realtime.execute(getMe())]).then(
         () => {
@@ -916,6 +931,19 @@ export class AccountCore implements QueryAccount {
     }
   }
 
+  /**
+   * The account left a space and joined it again, now or in the history a new
+   * device replays: the space is back without the chats that went with it.
+   * Updates name some of them, the catalog all.
+   */
+  private wantRejoinedSpaces(batch: DbResidentChangeBatch) {
+    const rejoined = batch.changes.some(
+      ({ kind, object }) =>
+        kind === DbObjectKind.Space && object != null && wasPurgedSince(this.db, spaceBucketId((object as Space).id), this.catalogAsked),
+    )
+    if (rejoined) this.refreshCatalog()
+  }
+
   /** Forget that a chat could not be had, so that opening it asks again. */
   retryChat(chatId: ChatID) {
     const read = this.chatReads.get(chatId)
@@ -934,7 +962,7 @@ export class AccountCore implements QueryAccount {
       this.chatsAwaitingConnection.add(chatId)
       return
     }
-    const read = { purges: purgeRevision(this.db), waiting: true, stored: false }
+    const read = { purges: changeRevision(this.db), waiting: true, stored: false }
     this.chatReads.set(chatId, read)
     const settled = () => {
       read.waiting = false

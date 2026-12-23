@@ -30,13 +30,15 @@ import {
   applyUpdates,
   applyUpdateSidecars,
   hydrateDeletedMessages,
+  setPins,
+  updatesOfAnswer,
 } from "../updates/apply-updates"
 import {
   deferredMessageKeysFromUpdates,
   protocolMessageKey,
 } from "../updates/deferred-message-updates"
 import { isRefused } from "../refused"
-import { purgeRevision, wasPurgedSince } from "../updates/account-context"
+import { changeRevision, wasPurgedSince } from "../updates/account-context"
 import { markRosterIncomplete, purgeChat, purgeSpace, reconcileSpaceMember } from "../updates/membership"
 import { applySpaceSettings } from "../updates/settings"
 import { replayProjectedDeferredUpdates } from "../updates/deferred-replay"
@@ -171,6 +173,16 @@ const hintedChatKey = (
   }
   return { kind: "chat", peer: update.peerId }
 }
+
+/**
+ * The chat of a push that has no number of its own. The record of it is in
+ * the chat's history, which is read through `seq`. A chat that is not here is
+ * read from there only: nothing else says whether the account just got it or
+ * just lost it, and the server gives the records, with the dialog, to who has
+ * access.
+ */
+const pushedChat = ({ update }: Update) =>
+  update.oneofKind === "newChat" ? update.newChat.chat : update.oneofKind === "chatMoved" ? update.chatMoved.chat : undefined
 
 export class SyncEngine {
   private readonly db: Db
@@ -312,7 +324,7 @@ export class SyncEngine {
     }
     this.discoveryStall = undefined
     this.discoveryFailures = 0
-    this.requestBucket({ kind: "user" }, undefined, true)
+    this.readAccount()
     for (const work of this.workById.values()) this.startWork(work)
     this.startDiscovery(generation)
   }
@@ -453,6 +465,7 @@ export class SyncEngine {
       this.requestBucket(key, seq, false)
     }
 
+    const pushedChats: { key: SyncBucketKey; seq: number | undefined; known: boolean }[] = []
     try {
       if (direct.length === 0) return
       await this.db.hydrateDeferredUpdatesForMessageKeys(
@@ -460,16 +473,34 @@ export class SyncEngine {
       )
       await hydrateDeletedMessages(this.db, direct)
       await this.db.commit(() => {
-        applyUpdates(this.db, direct, "realtime")
+        const known = direct.filter((update) => {
+          const chat = pushedChat(update)
+          if (!chat?.peerId) return true
+          const known = this.db.get(this.db.ref(DbObjectKind.Chat, chatId(chat.id))) !== undefined
+          pushedChats.push({ key: { kind: "chat", peer: chat.peerId }, seq: chat.seq, known })
+          return known
+        })
+        applyUpdates(this.db, known, "realtime")
       })
       await this.updateLastSyncDate(maxUpdateDate(direct))
     } finally {
+      for (const { key, seq, known } of pushedChats) this.requestBucket(key, seq, !known)
       // Fetch every candidate bucket of an ambiguous sequence without
       // applying it to either cursor. Replay is safe; guessing is not.
       for (const key of ambiguousBuckets.values()) {
         this.requestBucket(key, undefined, true)
       }
     }
+  }
+
+  /** Read what is new in the account's history. */
+  readAccount() {
+    this.requestBucket({ kind: "user" }, undefined, true)
+  }
+
+  /** Read what is new in a chat's history. */
+  readChat(id: ChatID | bigint) {
+    this.requestBucket({ kind: "chat", peer: { type: { oneofKind: "chat", chat: { chatId: BigInt(id) } } } }, undefined, true)
   }
 
   /**
@@ -480,9 +511,7 @@ export class SyncEngine {
    * a gap, and waits for a fetch.
    */
   async processAnswer(result: RpcResult["result"]) {
-    const answer: unknown = Object.entries(result).find(([key]) => key === result.oneofKind)?.[1]
-    if (typeof answer !== "object" || answer === null || !("updates" in answer)) return
-    const sequenced = (answer.updates as Update[]).filter((update) => (update.seq ?? 0) > 0)
+    const sequenced = updatesOfAnswer(result).filter((update) => (update.seq ?? 0) > 0)
     if (sequenced.length > 0) await this.processPush(sequenced)
   }
 
@@ -592,7 +621,7 @@ export class SyncEngine {
 
   private async runWork(work: BucketWork) {
     while (this.connected && !this.stopped) {
-      const since = purgeRevision(this.db)
+      const since = changeRevision(this.db)
       let state = await this.storage.getBucketState(work.key)
       this.discardBufferedThrough(work, state.seq)
       // With the chat its cursor went too, so its first record would follow, also when it was on its way before the
@@ -623,10 +652,14 @@ export class SyncEngine {
       const targetSeq = work.targetSeq
       const startSeq = state.seq
       work.askedAtFetch = work.asked
-      // The latest may be past what was heard of so far (an update pushed before the connection was lost):
-      // an end here would stop short of it, and nothing says there is more.
-      state = await this.fetchBucket(work.key, requestedLatest ? undefined : targetSeq)
-      if (requestedLatest) work.fetchLatest = false
+      // Asked for the latest again meanwhile, it is read again: this answer may be from before that.
+      work.fetchLatest = false
+      try {
+        state = await this.fetchBucket(work.key)
+      } catch (error) {
+        work.fetchLatest ||= requestedLatest
+        throw error
+      }
       if (work.targetSeq != null && work.targetSeq <= state.seq) {
         work.targetSeq = undefined
       }
@@ -645,14 +678,18 @@ export class SyncEngine {
     }
   }
 
-  private async fetchBucket(
-    key: SyncBucketKey,
-    targetSeq?: number,
-  ) {
-    let sliceEnd = targetSeq
+  /**
+   * Read a bucket through what the server has now, not just through what was
+   * heard of. A page with an end is older than the moment it is asked for:
+   * it brings back what has changed since (a chat read here meanwhile is
+   * marked unread again), and nothing says there is more.
+   */
+  private async fetchBucket(key: SyncBucketKey) {
+    // A stretch the server does not replay in one go (`TOO_LONG`) is read in slices.
+    let sliceEnd: number | undefined
 
     while (this.connected && !this.stopped) {
-      const since = purgeRevision(this.db)
+      const since = changeRevision(this.db)
       let state = await this.storage.getBucketState(key)
       const input: RpcCall["input"] = {
         oneofKind: "getUpdates",
@@ -692,7 +729,6 @@ export class SyncEngine {
           )
         }
         const nextSliceEnd = Math.min(
-          targetSeq ?? serverSeq,
           serverSeq,
           state.seq + maxTotalUpdates,
         )
@@ -734,8 +770,9 @@ export class SyncEngine {
         since,
       )
 
-      if (targetSeq != null && state.seq >= targetSeq) return state
-      if (payload.final !== false) return state
+      if (payload.final === false) continue
+      if (sliceEnd == null) return state
+      sliceEnd = undefined
     }
 
     throw new Error("Bucket fetch interrupted")
@@ -830,10 +867,10 @@ export class SyncEngine {
     await hydrateDeletedMessages(this.db, updates)
     const fence = this.fencedApply(key, since, () => {
       this.db.batch(() => {
-        applyUpdateSidecars(this.db, sidecars)
+        applyUpdateSidecars(this.db, sidecars, since)
         this.certifyNewMessages(key, updates)
-        if (key.kind === "chat") countUnread(this.db, updates)
-        applyUpdates(this.db, updates, source)
+        if (key.kind === "chat") countUnread(this.db, key.peer, updates, seq)
+        applyUpdates(this.db, updates, source, since)
       })
     })
     const apply = fence.apply
@@ -867,8 +904,7 @@ export class SyncEngine {
   private readRegainedChats(updates: readonly Update[]) {
     for (const { update } of updates) {
       if (update.oneofKind !== "userAddedToChat") continue
-      const { chatId: id } = update.userAddedToChat
-      this.requestBucket({ kind: "chat", peer: { type: { oneofKind: "chat", chat: { chatId: id } } } }, undefined, true)
+      this.readChat(update.userAddedToChat.chatId)
     }
   }
 
@@ -942,6 +978,8 @@ export class SyncEngine {
     }
 
     const listed = this.listedCatalog()
+    const catalog = getChats()
+    const asked = changeRevision(this.db)
     const [chatsResult, meResult] = await Promise.all([
       this.limiter.run(() =>
         this.client.callRpc(
@@ -969,8 +1007,8 @@ export class SyncEngine {
     await this.db.hydrateDeferredUpdatesForMessageKeys(
       chatsResult.getChats.messages.map(protocolMessageKey),
     )
-    await this.commitRepair(key, next, purgeRevision(this.db), () => {
-      getChats().apply(chatsResult, this.db)
+    await this.commitRepair(key, next, changeRevision(this.db), () => {
+      catalog.apply(chatsResult, this.db, asked)
       getMe().apply(meResult, this.db)
       // A catalog proves no history interval, and the user bucket's gap may
       // have hidden chat-bucket work: every chat's coverage starts over
@@ -1017,7 +1055,7 @@ export class SyncEngine {
     targetSeq: number,
     targetDate: number,
   ): Promise<SyncBucketCursor> {
-    const since = purgeRevision(this.db)
+    const since = changeRevision(this.db)
     const result = await this.limiter.run(() =>
       this.client.callRpc(
         Method.GET_SPACE,
@@ -1092,10 +1130,10 @@ export class SyncEngine {
   ): Promise<SyncBucketCursor> {
     const peerId = protocolInputPeer(key.peer)
     if (!peerId) throw new SnapshotRepairRequired("invalid chat peer")
-    const since = purgeRevision(this.db)
+    const since = changeRevision(this.db)
     // What is here now and not in the snapshot is gone. What comes from here on (the answer to a send) stays.
     const storedId = chatIdForPeer(this.db, peerId)
-    const knownBefore = storedId && this.db.newestKnownMessage(storedId)
+    const knownBefore = storedId && (await this.db.newestStoredMessage(storedId))
 
     const chatResult = await this.limiter.run(() =>
       this.client.callRpc(
@@ -1172,7 +1210,7 @@ export class SyncEngine {
         const broken = this.db.residentMessageWindowFollowed(repairedId)?.hole
         if (chatResult.getChat.user) upsertUser(this.db, chatResult.getChat.user)
         upsertChat(this.db, chatResult.getChat.chat!)
-        upsertDialog(this.db, chatResult.getChat.dialog!, chatResult.getChat.chat)
+        upsertDialog(this.db, chatResult.getChat.dialog!, chatResult.getChat.chat, { asked: since })
         if (chatResult.getChat.anchorMessage) {
           upsertMessage(this.db, chatResult.getChat.anchorMessage)
         }
@@ -1206,20 +1244,13 @@ export class SyncEngine {
         const chat = this.db.get(
           this.db.ref(DbObjectKind.Chat, repairedId),
         )
-        if (chat) {
+        if (chat?.lastMsgId != null && !this.db.get(this.db.ref(DbObjectKind.Message, messageKey(repairedId, chat.lastMsgId)))) {
           const { lastMsgId, date } = chatResult.getChat.chat!
-          const lastGone = chat.lastMsgId != null && !this.db.get(this.db.ref(DbObjectKind.Message, messageKey(repairedId, chat.lastMsgId)))
           const last = lastMsgId == null ? undefined : messageId(lastMsgId)
           const lastRow = last && this.db.get(this.db.ref(DbObjectKind.Message, messageKey(repairedId, last)))
-          this.db.replace({
-            ...chat,
-            ...(lastGone ? { lastMsgId: last, date: lastRow?.date ?? (date == null ? chat.date : Number(date)) } : {}),
-            pinnedMessageIds:
-              chatResult.getChat.pinnedMessageIds.map((id) =>
-                messageId(id),
-              ),
-          })
+          this.db.replace({ ...chat, lastMsgId: last, date: lastRow?.date ?? (date == null ? chat.date : Number(date)) })
         }
+        setPins(this.db, repairedId, chatResult.getChat.pinnedMessageIds)
       })
     }
     const fence = this.fencedApply(key, since, applyRepair)

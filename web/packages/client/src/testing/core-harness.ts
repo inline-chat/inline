@@ -5,7 +5,9 @@ import { Db } from "../database"
 import {
   DbObjectKind,
   type Chat,
+  type ChatParticipant,
   type DeferredUpdate,
+  type Space,
   type SpaceMember,
   type Dialog,
   type Message,
@@ -83,7 +85,9 @@ export type ReplicaSnapshot = {
   pendingTransactions: PendingTransaction[]
   buckets: SyncBucketState[]
   deferredUpdates: DeferredUpdate[]
+  spaces: Space[]
   spaceMembers: SpaceMember[]
+  participants: ChatParticipant[]
   globalState?: SyncGlobalState
   /** Rows resident in the live Db's memory. */
   residentMessages: Message[]
@@ -397,7 +401,7 @@ export class CoreHarness {
     }
     const read = <K extends DbObjectKind>(kind: K) =>
       this.settleUntil(store.collection(kind).getAll())
-    const [messages, chats, dialogs, pendingTransactions, buckets, deferredUpdates, global, spaceMembers] =
+    const [messages, chats, dialogs, pendingTransactions, buckets, deferredUpdates, global, spaces, spaceMembers, participants] =
       await Promise.all([
         read(DbObjectKind.Message),
         read(DbObjectKind.Chat),
@@ -406,7 +410,9 @@ export class CoreHarness {
         read(DbObjectKind.SyncBucketState),
         read(DbObjectKind.DeferredUpdate),
         read(DbObjectKind.SyncGlobalState),
+        read(DbObjectKind.Space),
         read(DbObjectKind.SpaceMember),
+        read(DbObjectKind.ChatParticipant),
       ])
     return {
       messages,
@@ -415,7 +421,9 @@ export class CoreHarness {
       pendingTransactions,
       buckets,
       deferredUpdates,
+      spaces,
       spaceMembers,
+      participants,
       ...(global[0] ? { globalState: global[0] } : {}),
       residentMessages: db.queryCollection<
         DbObjectKind.Message,

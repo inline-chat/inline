@@ -177,7 +177,7 @@ describe("SyncEngine", () => {
       await context.engine.processPush([userHint, userHint])
       await requested.promise
       expect(calls).toHaveLength(1)
-      expect(calls[0]?.getUpdates).toMatchObject({ startSeq: 0n, seqEnd: 1n })
+      expect(calls[0]?.getUpdates).toMatchObject({ startSeq: 0n, seqEnd: 0n })
       expect(await context.storage.getBucketState({ kind: "user" })).toEqual({ seq: 0, date: 0 })
       response.resolve({ oneofKind: "getUpdates", getUpdates: {
         updates: [Update.create({ seq: 1, date: 1001n, update: {
@@ -214,37 +214,25 @@ describe("SyncEngine", () => {
     await context.engine.stop()
   })
 
-  it("leaves the cold-start budget after TOO_LONG and completes the bounded slice", async () => {
+  it("reads a stretch too long to replay in one go in slices, to its end", async () => {
     const context = createEngine()
-    let response = 0
-    context.client.userUpdates = () => {
-      response += 1
-      if (response === 1) {
-        return {
-          oneofKind: "getUpdates",
-          getUpdates: {
-            updates: [],
-            seq: 500n,
-            date: 1_500n,
-            final: false,
-            resultType: GetUpdatesResult_ResultType.TOO_LONG,
-            skippedSequences: [],
-          },
-        }
-      }
+    context.client.userUpdates = ({ getUpdates: { startSeq, seqEnd } }) => {
+      const tooLong = seqEnd === 0n && startSeq === 0n
+      const end = tooLong || seqEnd === 0n ? 1_500n : seqEnd
       return {
         oneofKind: "getUpdates",
         getUpdates: {
           updates: [],
-          seq: 500n,
+          seq: end,
           date: 1_500n,
-          final: true,
-          resultType: GetUpdatesResult_ResultType.EMPTY,
-          skippedSequences: Array.from({ length: 500 }, (_, index) => ({
-            seq: BigInt(index + 1),
-            reason:
-              SyncSkippedSequence_Reason.IRRELEVANT_TO_BUCKET,
-          })),
+          final: !tooLong,
+          resultType: tooLong ? GetUpdatesResult_ResultType.TOO_LONG : GetUpdatesResult_ResultType.EMPTY,
+          skippedSequences: tooLong
+            ? []
+            : Array.from({ length: Number(end - startSeq) }, (_, index) => ({
+                seq: startSeq + BigInt(index + 1),
+                reason: SyncSkippedSequence_Reason.IRRELEVANT_TO_BUCKET,
+              })),
         },
       }
     }
@@ -259,18 +247,12 @@ describe("SyncEngine", () => {
         ? [input.getUpdates]
         : [],
     )
-    expect(requests).toHaveLength(2)
-    expect(requests.map((request) => request.totalLimit)).toEqual([
-      50,
-      1_000,
+    expect(requests.map(({ startSeq, seqEnd, totalLimit }) => [startSeq, seqEnd, totalLimit])).toEqual([
+      [0n, 0n, 50],
+      [0n, 1_000n, 1_000],
+      [1_000n, 0n, 1_000],
     ])
-    expect(requests.map((request) => request.seqEnd)).toEqual([
-      0n,
-      500n,
-    ])
-    expect(
-      await context.storage.getBucketState({ kind: "user" }),
-    ).toEqual({ seq: 500, date: 1_500 })
+    expect(await context.storage.getBucketState({ kind: "user" })).toEqual({ seq: 1_500, date: 1_500 })
     await context.engine.stop()
   })
 
@@ -460,7 +442,7 @@ describe("SyncEngine", () => {
     await context.engine.processPush([
       Update.create({ seq: 4, date: 1_004n, update: { oneofKind: "updateReadMaxId", updateReadMaxId: { peerId: chatPeer, readMaxId: 9n, unreadCount: 0 } } }),
     ])
-    await vi.waitFor(() => expect(ends).toEqual([4n]))
+    await vi.waitFor(() => expect(ends).toEqual([0n]))
     context.engine.connectionInterrupted()
     drop(new Error("disconnected"))
     await context.engine.idle()

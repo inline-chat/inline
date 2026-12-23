@@ -30,6 +30,9 @@ const read = (readMaxId: number, unreadCount: number) =>
     },
   })
 
+const mark = (unreadMark: boolean) =>
+  Update.create({ update: { oneofKind: "markAsUnread", markAsUnread: { peerId: peer, unreadMark } } })
+
 describe("the read frontier only moves forward", () => {
   it("ignores a replayed read at or behind the stored frontier", () => {
     const db = setup(2, 1)
@@ -44,6 +47,33 @@ describe("the read frontier only moves forward", () => {
       readMaxId: messageId(3),
       unreadCount: 0,
     })
+  })
+
+  it("takes a mark as unread away when the read is replayed after it, and not when it is only late", () => {
+    const db = setup(2, 1)
+    applyUpdates(db, [mark(true), read(2, 0)], "syncCatchup")
+    expect(db.get(dialogRef(db))).toMatchObject({ unreadMark: false, unreadCount: 1 })
+    applyUpdates(db, [read(2, 0), mark(true)], "syncCatchup")
+    applyUpdates(db, [read(2, 0)], "realtime")
+    expect(db.get(dialogRef(db))).toMatchObject({ unreadMark: true })
+    applyUpdates(db, [read(3, 0)], "realtime")
+    expect(db.get(dialogRef(db))).toMatchObject({ unreadMark: false })
+  })
+
+  it("keeps a mark as unread when the record of the chat being opened is from before it", () => {
+    const db = setup(2, 1)
+    const opened = (readMaxId: bigint) =>
+      Update.create({
+        update: {
+          oneofKind: "chatOpen",
+          chatOpen: { chat: { id: 10n, title: "Chat", seq: 6 }, dialog: { peer, chatId: 10n, open: true, readMaxId, unreadCount: 0 } },
+        },
+      })
+    applyUpdates(db, [mark(true)], "realtime")
+    applyUpdates(db, [opened(2n)], "realtime")
+    expect(db.get(dialogRef(db))).toMatchObject({ open: true, unreadMark: true })
+    applyUpdates(db, [opened(3n)], "realtime")
+    expect(db.get(dialogRef(db))?.unreadMark ?? false).toBe(false)
   })
 
   it("keeps the stored frontier and its count when a snapshot is older", () => {

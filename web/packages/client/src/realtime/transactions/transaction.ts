@@ -69,6 +69,17 @@ export interface Transaction<Context = unknown> {
   readonly outgoing?: OutgoingSend
   /** Set on a change: it waits for the earlier ones of the same thing (`lanes`). */
   readonly lane?: string
+  /**
+   * The chat whose history gets a record of it that neither the answer nor a
+   * push tells this session of: once answered, the history is read.
+   */
+  readonly recordedIn?: ChatID
+  /**
+   * Set by `apply`: what is here is newer than the answer, or may be, and the
+   * answer was left out. A read is made again (`readFresh`). After a change the
+   * account's history is read, which has it in its place.
+   */
+  readonly stale?: boolean
   /** Dependencies made durable by a successful apply. */
   readonly satisfiedBlockersOnSuccess?: readonly TransactionBlocker[]
   /** Capture owner-local ordering state before this execution is queued. */
@@ -96,9 +107,10 @@ export interface Transaction<Context = unknown> {
   prepare?: (db: Db, auth: AuthStore) => void
   /**
    * Synchronous cache recipe. RealtimeClient commits this together with
-   * durable outbox completion in one database transaction.
+   * durable outbox completion in one database transaction. `asked`: the
+   * changes there were here when the call went out (`changeRevision`).
    */
-  apply(result: RpcResult["result"] | undefined, db: Db): void
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number): void
 
   /**
    * Synchronous cache recipe committed atomically with durable transaction

@@ -1,7 +1,7 @@
 import { Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
 import { DbObjectKind, type UserSettings } from "../../database/models"
-import { applyUpdates } from "../updates/apply-updates"
+import { applyAnswer } from "../updates/apply-updates"
 import {
   patchUserSettings,
   protocolUserSettings,
@@ -54,7 +54,7 @@ export class UpdateUserSettingsTransaction
     if (!result || result.oneofKind !== "updateUserSettings") {
       throw new Error("invalid")
     }
-    applyUpdates(db, result.updateUserSettings.updates)
+    applyAnswer(db, result.updateUserSettings.updates)
   }
 
   failed(_error: unknown, db: Db) {

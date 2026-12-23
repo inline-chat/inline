@@ -78,6 +78,10 @@ export type ModelDialog = {
   open?: boolean
   /** The server has no row for it yet: it makes one when the account asks for the chat or its list, or mutes it, or when the chat opens. */
   unmade?: boolean
+  /** Marked as unread by the account, until it reads the chat. */
+  unreadMark?: boolean
+  /** Put away by the account. A message from somebody else brings it back. */
+  archived?: boolean
   /** Per-chat notification mode; absent follows the global settings. */
   notificationMode?: DialogNotificationSettings_Mode
 }
@@ -149,7 +153,8 @@ export const encodeDialog = (
   ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
   readMaxId: dialog.readMaxId,
   unreadCount,
-  unreadMark: false,
+  unreadMark: dialog.unreadMark ?? false,
+  archived: dialog.archived ?? false,
   ...(dialog.open != null ? { open: dialog.open } : {}),
   ...(dialog.notificationMode != null
     ? { notificationSettings: { mode: dialog.notificationMode } }

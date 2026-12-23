@@ -7,6 +7,7 @@ import type {
 import { Method } from "@inline-chat/protocol/core"
 import type { MessageID } from "@inline/ids"
 import type { Db } from "../../database"
+import { lostSince } from "./asked"
 import { toBigInt } from "./helpers"
 import { messageModel } from "./mappers"
 import { Query, type Transaction } from "./transaction"
@@ -43,10 +44,11 @@ export class GetMessageReferencesTransaction
     return input
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "getMessages") {
       throw new Error("invalid")
     }
+    if (lostSince(db, this.context.peerId, asked)) return
     for (const message of result.getMessages.messages) {
       db.storeNonResidentObject(messageModel(message))
     }

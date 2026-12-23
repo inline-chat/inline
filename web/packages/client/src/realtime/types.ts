@@ -38,5 +38,7 @@ export type ClientEvent =
   | { type: "rpcResult"; msgId: bigint; rpcResult: RpcResult["result"] }
   | { type: "rpcError"; msgId: bigint; rpcError: RpcError }
   | { type: "updates"; updates: UpdatesPayload }
+  /** Everything received before has been handled when this one's turn comes (`ProtocolClient.callRpcInTurn`). */
+  | { type: "turn"; came: () => void }
 
 export type RealtimeConnectionState = "idle" | "connecting" | "updating" | "connected"

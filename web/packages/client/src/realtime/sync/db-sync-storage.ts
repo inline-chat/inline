@@ -2,7 +2,7 @@ import type { Log } from "@inline/log"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { DbQueryPlanType } from "../../database/types"
-import { purgeRevision, wasPurgedSince } from "../updates/account-context"
+import { changeRevision, wasPurgedSince } from "../updates/account-context"
 import type { SyncBucketCursor, SyncBucketKey, SyncState } from "./sync-types"
 import { SyncBucketAccessLost, syncBucketId } from "./sync-types"
 import type { SyncStorage } from "./sync-storage"
@@ -81,7 +81,7 @@ export class DbSyncStorage implements SyncStorage {
     const id = syncBucketId(key)
     try {
       await this.db.commit(() => {
-        const before = purgeRevision(this.db)
+        const before = changeRevision(this.db)
         apply()
         // The account's own removal was in it: the purge took the cursor along.
         if (wasPurgedSince(this.db, id, before)) return

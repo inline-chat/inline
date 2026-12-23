@@ -5,6 +5,7 @@ import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { dropPins } from "../updates"
 import { protocolMessageKey } from "../updates/deferred-message-updates"
+import { lostSince } from "./asked"
 import { chatIdForPeer } from "./dialog-for-peer"
 import { toBigInt } from "./helpers"
 import { upsertMessage } from "./mappers"
@@ -39,10 +40,11 @@ export class GetMessagesTransaction implements Transaction<GetMessagesContext> {
     return input
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "getMessages") {
       throw new Error("invalid")
     }
+    if (lostSince(db, this.context.peerId, asked)) return
 
     db.batch(() => {
       for (const message of result.getMessages.messages) {

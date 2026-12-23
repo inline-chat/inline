@@ -7,7 +7,14 @@
  * itself (edit, delete, reactions, logout) by applying its own events and
  * returning the updates they produce, as the server does.
  */
-import { Method, RpcError_Code, type RpcCall, type Update } from "@inline-chat/protocol/core"
+import {
+  Method,
+  RpcError_Code,
+  type RpcCall,
+  type RpcResult,
+  type ServerProtocolMessage,
+  type Update,
+} from "@inline-chat/protocol/core"
 import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
 import { userId as makeUserId, type UserID } from "@inline/ids"
 import { Log } from "@inline/log"
@@ -210,6 +217,25 @@ export class ModelHost {
     await this.settleUntil(this.endpoint.idle())
     await this.settleUntil(this.host.idle())
     await this.time.settle()
+  }
+
+  /** The connection drops and comes back. What the server recorded past this device's cursors is read again. */
+  async reconnect() {
+    await this.transport.disconnect("blip")
+    await this.until(() => this.ui.core(1)?.connection === "connected", "connected")
+    await this.synced()
+  }
+
+  /** Hold the next answer of a kind back. `arrive` hands it over, after whatever came since. */
+  late(kind: RpcResult["result"]["oneofKind"]) {
+    let answer: ServerProtocolMessage | undefined
+    this.endpoint.interceptor = ({ message }) => {
+      const { body } = message
+      if (answer || body.oneofKind !== "rpcResult" || body.rpcResult.result.oneofKind !== kind) return "deliver"
+      answer = message
+      return "drop"
+    }
+    return { held: () => answer != null, arrive: () => this.transport.deliver(answer!) }
   }
 
   intent(tx: TxId, intent: Intent) {

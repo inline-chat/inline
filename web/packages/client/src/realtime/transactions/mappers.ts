@@ -28,8 +28,10 @@ import {
   settleReadMessage,
   settleUpdatedMessage,
 } from "../updates/deferred-message-updates"
-import { dialogSnapshotState } from "../updates/dialog-state"
-import { applyEarlyRead, chatCursor, countFromCopy, countOfNewChat } from "../updates/unread-count"
+import { unansweredDialogState } from "./dialog-intent"
+import { dialogSnapshotState, dialogStateSince, markIsNewer } from "../updates/dialog-state"
+import { changedSince, noteChange } from "../updates/account-context"
+import { applyEarlyRead, chatCursor, countFromCopy, countOfNewChat, startCount } from "../updates/unread-count"
 
 const toSafeNumber = (value: bigint | number | undefined) => {
   if (value == null) return undefined
@@ -145,12 +147,18 @@ const lastMessageAfterCopy = (db: Db, id: ChatID, chat: Chat, existing: DbChat |
   return { lastMsgId: copied, date: copy?.date ?? (copied == null ? undefined : existing?.date) ?? toSafeNumber(chat.date) }
 }
 
+/**
+ * Store a copy of a chat. Its dialog, which the lists go by, is in the same
+ * space (the server allows no other), so a moved chat takes it along
+ * (InlineKit's `UpdateChatMoved.apply`).
+ */
 export const upsertChat = (db: Db, chat: Chat) => {
   const id = chatId(chat.id)
   const ref = db.ref(DbObjectKind.Chat, id)
   const existing = db.get(ref) as DbChat | undefined
-  // An answer that sync overtook on its way: what is here is newer.
-  if (existing && chat.seq && chat.seq < chatCursor(db, id)) return
+  // An answer that sync overtook on its way: what is here is newer. At 0 nothing had changed in it yet.
+  if (existing && chat.seq != null && chat.seq < chatCursor(db, id)) return
+  if (existing) startCount(db, id)
   const model: DbChat = {
     kind: DbObjectKind.Chat,
     id,
@@ -176,6 +184,10 @@ export const upsertChat = (db: Db, chat: Chat) => {
   } else {
     db.insert(model)
   }
+  const dialog = db.get(
+    db.ref(DbObjectKind.Dialog, getDialogId(model.peerUserId != null ? { peerUserId: model.peerUserId } : { peerThreadId: id })),
+  )
+  if (dialog && dialog.spaceId !== model.spaceId) db.replace({ ...dialog, spaceId: model.spaceId })
 }
 
 export const getDialogId = (
@@ -225,8 +237,9 @@ const readFrontierOrder = (
  *   read state is taken, never fields the user bucket owns (archive, pin,
  *   order, open). The read frontier only moves forward: a sidecar behind the
  *   stored frontier is ignored; at it, its count is taken; past it, both.
+ *   `asked`: when the page was asked for. A mark as unread made since stays.
  */
-export const applySidecarDialog = (db: Db, dialog: Dialog, chat: Chat | undefined) => {
+export const applySidecarDialog = (db: Db, dialog: Dialog, chat: Chat | undefined, asked?: number) => {
   const identity = dialogIdentity(dialog)
   if (!identity) return
   const existing = db.get(db.ref(DbObjectKind.Dialog, identity.id))
@@ -237,10 +250,11 @@ export const applySidecarDialog = (db: Db, dialog: Dialog, chat: Chat | undefine
   const incomingRead = toId(dialog.readMaxId, messageId)
   const order = readFrontierOrder(incomingRead, existing.readMaxId)
   if (order < 0 || dialog.unreadCount == null) return
+  const marked = markIsNewer(db, identity.id, asked)
   db.replace({
     ...existing,
     ...(order > 0
-      ? { readMaxId: incomingRead, unreadMark: dialog.unreadMark ?? false }
+      ? { readMaxId: incomingRead, unreadMark: marked ? existing.unreadMark : dialog.unreadMark ?? false }
       : {}),
     unreadCount: countAfterCopy(db, identity.chatId, dialog, chat, existing),
   })
@@ -268,19 +282,45 @@ const countAfterCopy = (
 /**
  * Store a copy of a dialog. `chat` is the chat that came with it, which says
  * how far the chat was when the server counted its unread messages.
+ *
+ * - `inOrder`: the copy is a record of the account's, as old as its place
+ *   there. A mark as unread has its own record, and is sent ahead of it with
+ *   no place, so one that is here stays.
+ * - `asked`: the copy is an answer, as old as the question at most. What
+ *   changed of the dialog since stays, and all but the read state when a
+ *   record of the whole dialog came.
+ *
+ * What this device changed and is still to be answered stays. A record of the
+ * account's sets all but the mark: the answer is left out then, and the record
+ * of the change is still to come.
  */
-export const upsertDialog = (db: Db, dialog: Dialog, chat: Chat | undefined) => {
+export const upsertDialog = (
+  db: Db,
+  dialog: Dialog,
+  chat: Chat | undefined,
+  { inOrder = false, asked }: { inOrder?: boolean; asked?: number | undefined } = {},
+) => {
   const identity = dialogIdentity(dialog)
   if (!identity) return
   const { chatId: exactChatId, id, peerUserId, peerThreadId } = identity
   const existing = db.get(db.ref(DbObjectKind.Dialog, id))
+  if (existing && changedSince(db, `dialog:${id}`, asked)) return applySidecarDialog(db, dialog, chat, asked)
+  if (inOrder) noteChange(db, `dialog:${id}`)
   // The read frontier never moves back: an older snapshot keeps the stored
   // frontier together with the count that belongs to it.
   const incomingRead = toId(dialog.readMaxId, messageId)
   const keepStoredRead =
     existing != null &&
     readFrontierOrder(incomingRead, existing.readMaxId) < 0
+  const keepStoredMark =
+    existing != null &&
+    (keepStoredRead ||
+      (inOrder && readFrontierOrder(incomingRead, existing.readMaxId) === 0) ||
+      markIsNewer(db, id, asked) ||
+      changedSince(db, `replay:${id}`, asked))
   const open = dialog.open !== undefined ? dialog.open : existing?.open
+  // The space is the chat's: a dialog can be a copy from before the chat moved.
+  const here = db.get(db.ref(DbObjectKind.Chat, exactChatId))
   const chatListHidden =
     dialog.chatListHidden !== undefined
       ? dialog.chatListHidden
@@ -294,14 +334,14 @@ export const upsertDialog = (db: Db, dialog: Dialog, chat: Chat | undefined) => 
     chatId: exactChatId,
     peerUserId,
     peerThreadId,
-    spaceId: toId(dialog.spaceId, spaceId),
+    spaceId: here ? here.spaceId : toId(dialog.spaceId, spaceId),
     archived: dialog.archived ?? undefined,
     pinned: dialog.pinned ?? undefined,
     readMaxId: keepStoredRead ? existing.readMaxId : incomingRead,
     unreadCount: keepStoredRead
       ? existing.unreadCount
       : countAfterCopy(db, exactChatId, dialog, chat, existing),
-    unreadMark: keepStoredRead
+    unreadMark: keepStoredMark
       ? existing.unreadMark
       : dialog.unreadMark ?? undefined,
     open,
@@ -319,7 +359,9 @@ export const upsertDialog = (db: Db, dialog: Dialog, chat: Chat | undefined) => 
     ...dialogSnapshotState(dialog, existing),
   }
   if (existing) {
-    db.replace(model)
+    db.replace(
+      inOrder ? model : { ...model, ...dialogStateSince(db, existing, asked), ...unansweredDialogState(db, existing) },
+    )
   } else {
     db.insert(model)
     applyEarlyRead(db, id)
@@ -479,6 +521,7 @@ export const upsertMessage = (
     const last = db.get(db.ref(DbObjectKind.Message, messageKey(model.chatId, chat.lastMsgId ?? model.messageId)))
     const behindSend = last != null && BigInt(last.messageId) < 0n && (model.date ?? 0) <= (last.date ?? 0)
     if (!behindSend) {
+      startCount(db, model.chatId)
       db.update({
         ...chat,
         lastMsgId: model.messageId,

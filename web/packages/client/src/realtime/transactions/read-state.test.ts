@@ -3,6 +3,8 @@ import { chatId, dialogId, messageId, userId } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../../database"
 import { DbObjectKind, messageKey } from "../../database/models"
+import { applyUpdates, changeRevision } from "../updates"
+import { upsertDialog } from "./mappers"
 import { decodePendingTransaction } from "./transaction-registry"
 import { markAsUnread } from "./mark-as-unread"
 import { readMessages } from "./read-messages"
@@ -118,6 +120,17 @@ describe("Inline read-state transactions", () => {
       expect(dialog(db)).toMatchObject({ readMaxId: messageId(14), unreadCount: 9 })
     })
 
+    it("also when this user has sent something since", () => {
+      const db = reading()
+      const read = readMessages({ peerId, maxId: messageId(14) })
+      read.optimistic(db)
+      const sent = messageId(-5)
+      db.insert({ kind: DbObjectKind.Message, id: messageKey(chat, sent), messageId: sent, chatId: chat, fromId: userId(1), out: true, date: 40 })
+      db.update({ ...db.get(db.ref(DbObjectKind.Chat, chat))!, lastMsgId: sent })
+      read.apply(answer(14, 1), db)
+      expect(dialog(db)).toMatchObject({ readMaxId: messageId(14), unreadCount: 1 })
+    })
+
     it("and an answer that is behind, by a later read or by a message that came since, changes nothing", () => {
       const db = reading()
       const first = readMessages({ peerId, maxId: messageId(12) })
@@ -130,6 +143,51 @@ describe("Inline read-state transactions", () => {
       db.update({ ...dialog(db), unreadCount: 3 })
       second.apply(answer(14, 2), db)
       expect(dialog(db).unreadCount).toBe(3)
+    })
+  })
+
+  describe("while a read made here is still to be answered, a mark as unread", () => {
+    const peer = { type: { oneofKind: "chat" as const, chat: { chatId: 801n } } }
+    const answer: RpcResult["result"] = {
+      oneofKind: "readMessages",
+      readMessages: {
+        updates: [
+          Update.create({ update: { oneofKind: "updateReadMaxId", updateReadMaxId: { peerId: peer, readMaxId: 30n, unreadCount: 0 } } }),
+        ],
+      },
+    }
+    const mark = Update.create({ update: { oneofKind: "markAsUnread", markAsUnread: { peerId: peer, unreadMark: true } } })
+    const marked = (db: Db) => db.get(db.ref(DbObjectKind.Dialog, dialogId(-801)))!.unreadMark
+    /** The dialog was marked, and is read here. */
+    const reading = () => {
+      const db = makeDb()
+      const read = readMessages({ peerId, maxId: messageId(30) })
+      read.optimistic(db)
+      expect(marked(db)).toBe(false)
+      return { db, read, asked: changeRevision(db) }
+    }
+
+    it("does not come back with an older record of the account's", () => {
+      const { db, read, asked } = reading()
+      applyUpdates(db, [mark], "syncCatchup")
+      expect(marked(db)).toBe(false)
+      read.apply(answer, db, asked)
+      expect(marked(db)).toBe(false)
+    })
+
+    it("stays when it was made here since", () => {
+      const { db, read, asked } = reading()
+      markAsUnread({ peerId }).optimistic(db)
+      read.apply(answer, db, asked)
+      expect(marked(db)).toBe(true)
+    })
+
+    it("stays when another device made it since", () => {
+      const { db, read, asked } = reading()
+      applyUpdates(db, [mark], "realtime")
+      read.apply(answer, db, asked)
+      expect(marked(db)).toBe(true)
+      expect(read.stale).toBe(true)
     })
   })
 
@@ -158,6 +216,23 @@ describe("Inline read-state transactions", () => {
       type: "mark_as_unread",
       replayPolicy: "idempotent",
     })
+  })
+
+  it("stays marked when it is marked twice, also against a copy that was asked for before the answers", () => {
+    const db = makeDb()
+    const dialog = () => db.get(db.ref(DbObjectKind.Dialog, dialogId(-801)))!
+    db.replace({ ...dialog(), unreadMark: false })
+    const marks = [markAsUnread({ peerId }), markAsUnread({ peerId })]
+    for (const mark of marks) mark.optimistic(db)
+    const asked = changeRevision(db)
+    const peer = { type: { oneofKind: "chat" as const, chat: { chatId: 801n } } }
+    const marked = Update.create({ update: { oneofKind: "markAsUnread", markAsUnread: { peerId: peer, unreadMark: true } } })
+    // The second one finds it marked: the server has nothing to say.
+    for (const [index, updates] of [[marked], []].entries()) {
+      marks[index]!.apply({ oneofKind: "markAsUnread", markAsUnread: { updates } }, db, asked)
+    }
+    upsertDialog(db, { peer, chatId: 801n, readMaxId: 10n, unreadCount: 4, unreadMark: false }, undefined, { asked })
+    expect(dialog().unreadMark).toBe(true)
   })
 
   it("restores both durable read intents from the outbox allowlist", () => {

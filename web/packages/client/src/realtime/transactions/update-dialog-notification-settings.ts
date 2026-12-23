@@ -1,8 +1,9 @@
 import { Method, type InputPeer, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
 import type { DialogNotificationMode } from "../../database/models"
-import { applyUpdates } from "../updates"
+import { applyAnswer } from "../updates"
 import { protocolDialogNotificationMode } from "../updates/dialog-state"
+import { dialogHeardSince } from "./asked"
 import { prepareDialogField, rollbackDialogField, setDialogField, type DialogFieldContext } from "./dialog-field"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
@@ -23,6 +24,8 @@ export class UpdateDialogNotificationSettingsTransaction
 {
   readonly method = Method.UPDATE_DIALOG_NOTIFICATION_SETTINGS
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
+
+  stale = false
 
   constructor(readonly context: UpdateDialogNotificationSettingsContext) {}
 
@@ -50,9 +53,10 @@ export class UpdateDialogNotificationSettingsTransaction
     setDialogField(db, this.context.peerId, "notificationMode", this.context.mode)
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "updateDialogNotificationSettings") throw new Error("invalid")
-    applyUpdates(db, result.updateDialogNotificationSettings.updates)
+    this.stale = dialogHeardSince(db, this.context.peerId, asked, ["notificationMode"])
+    if (!this.stale) applyAnswer(db, result.updateDialogNotificationSettings.updates)
   }
 
   failed(_error: unknown, db: Db) {

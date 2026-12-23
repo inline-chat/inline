@@ -1,6 +1,7 @@
 import type { InputPeer } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
 import type { Dialog } from "../../database/models"
+import { changeDialog, type DialogStateField } from "../updates/dialog-state"
 import { dialogForPeer } from "./dialog-for-peer"
 
 /**
@@ -24,21 +25,17 @@ export const prepareDialogField = <K extends keyof Dialog>(
   context.previous = dialog ? { value: dialog[field] } : null
 }
 
-export const setDialogField = <K extends keyof Dialog>(
+export const setDialogField = <K extends DialogStateField>(
   db: Db,
   peerId: InputPeer,
   field: K,
   value: Dialog[K] | undefined,
 ) => {
   const dialog = dialogForPeer(db, peerId)
-  if (!dialog || dialog[field] === value) return
-  const next = { ...dialog }
-  if (value === undefined) delete next[field]
-  else next[field] = value
-  db.replace(next)
+  if (dialog && dialog[field] !== value) changeDialog(db, dialog, { [field]: value })
 }
 
-export const rollbackDialogField = <K extends keyof Dialog>(
+export const rollbackDialogField = <K extends DialogStateField>(
   db: Db,
   context: DialogFieldContext<K>,
   field: K,

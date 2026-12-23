@@ -48,7 +48,7 @@ import { upsertChat, upsertDialog, upsertSpace, upsertUser } from "../realtime/t
 import { pinMessage } from "../realtime/transactions/pin-message"
 import { updateDialogOpen } from "../realtime/transactions/update-dialog-open"
 import { Mutation, Query } from "../realtime/transactions/transaction"
-import { applyUpdates } from "../realtime/updates"
+import { applyAnswer } from "../realtime/updates"
 import { purgeSpace, putUserGroup } from "../realtime/updates/membership"
 import { dialogForChat, directChatWith, inputPeerForChat } from "./peers"
 
@@ -493,8 +493,8 @@ const perform = async (
       let found: ChatID | undefined
       const transaction = new GetChatTransaction({ peerId: userPeer(intent.userId) })
       const apply = transaction.apply.bind(transaction)
-      transaction.apply = (result, writer) => {
-        apply(result, writer)
+      transaction.apply = (result, writer, asked) => {
+        apply(result, writer, asked)
         if (result?.oneofKind === "getChat" && result.getChat.chat) found = toChatId(result.getChat.chat.id)
       }
       await realtime.execute(transaction)
@@ -524,7 +524,7 @@ const perform = async (
             (result, writer) => {
               if (result?.oneofKind !== "changeUsername") throw new Error("invalid")
               if (result.changeUsername.user) upsertUser(writer, result.changeUsername.user)
-              applyUpdates(writer, result.changeUsername.updates)
+              applyAnswer(writer, result.changeUsername.updates)
             },
           ),
         )
@@ -544,7 +544,7 @@ const perform = async (
             (result, writer) => {
               if (result?.oneofKind !== "updateProfile") throw new Error("invalid")
               if (result.updateProfile.user) upsertUser(writer, result.updateProfile.user)
-              applyUpdates(writer, result.updateProfile.updates)
+              applyAnswer(writer, result.updateProfile.updates)
             },
           ),
         )
@@ -625,7 +625,7 @@ const perform = async (
           (result, writer) => {
             if (result?.oneofKind !== "setProfilePhoto") throw new Error("invalid")
             if (result.setProfilePhoto.user) upsertUser(writer, result.setProfilePhoto.user)
-            applyUpdates(writer, result.setProfilePhoto.updates)
+            applyAnswer(writer, result.setProfilePhoto.updates)
           },
         ),
       )
@@ -776,7 +776,7 @@ const perform = async (
             },
           },
           (result, writer) => {
-            if (result?.oneofKind === "updateMemberAccess") applyUpdates(writer, result.updateMemberAccess.updates)
+            if (result?.oneofKind === "updateMemberAccess") applyAnswer(writer, result.updateMemberAccess.updates)
           },
         ),
       )
@@ -792,7 +792,7 @@ const perform = async (
             deleteMember: { spaceId: protocolId(intent.spaceId), userId: protocolId(intent.userId), blockJoin: intent.block === true },
           },
           (result, writer) => {
-            if (result?.oneofKind === "deleteMember") applyUpdates(writer, result.deleteMember.updates)
+            if (result?.oneofKind === "deleteMember") applyAnswer(writer, result.deleteMember.updates)
           },
         ),
       )
@@ -1063,7 +1063,7 @@ const perform = async (
           (result, writer) => {
             // The server's updates say what went: this chat's messages, and reply threads with them.
             if (result?.oneofKind !== "clearChatHistory") throw new Error("invalid")
-            applyUpdates(writer, result.clearChatHistory.updates)
+            applyAnswer(writer, result.clearChatHistory.updates)
           },
         ),
       )

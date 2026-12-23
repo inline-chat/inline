@@ -209,9 +209,9 @@ const onApply = (
   hook: (rpcResult: RpcResult["result"] | undefined) => void,
 ) => {
   const apply = transaction.apply.bind(transaction)
-  transaction.apply = (rpcResult, db) => {
+  transaction.apply = (rpcResult, db, asked) => {
     hook(rpcResult)
-    apply(rpcResult, db)
+    apply(rpcResult, db, asked)
   }
 }
 

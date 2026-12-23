@@ -1,7 +1,10 @@
 import type { InputPeer, MarkAsUnreadInput, RpcCall, RpcResult } from "@inline-chat/protocol/core"
 import { Method } from "@inline-chat/protocol/core"
+import type { DialogID } from "@inline/ids"
 import type { Db } from "../../database"
-import { applyUpdates } from "../updates"
+import { applyAnswer } from "../updates"
+import { markDialog, markHere, settleMark } from "../updates/dialog-state"
+import { readStateHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
 import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
@@ -21,6 +24,8 @@ export class MarkAsUnreadTransaction implements Transaction<MarkAsUnreadContext>
     replayPolicy: "idempotent" as const,
   }
   readonly context: MarkAsUnreadContext
+  stale = false
+  private marked: DialogID | undefined
 
   constructor(context: MarkAsUnreadContext) {
     this.context = context
@@ -42,15 +47,27 @@ export class MarkAsUnreadTransaction implements Transaction<MarkAsUnreadContext>
   optimistic(db: Db) {
     if (!this.context.peerId) return
     const dialog = dialogForPeer(db, this.context.peerId)
-    if (dialog) db.replace({ ...dialog, unreadMark: true })
+    if (!dialog) return
+    this.marked = dialog.id
+    markHere(db, dialog, true, this)
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "markAsUnread") {
       throw new Error("invalid")
     }
 
-    applyUpdates(db, result.markAsUnread.updates)
+    if (settleMark(db, this.marked, this)) return
+    this.stale = readStateHeardSince(db, this.context.peerId, asked)
+    if (this.stale) return
+    applyAnswer(db, result.markAsUnread.updates)
+    // The server has it marked now, also when it says nothing, having it marked before.
+    const dialog = this.context.peerId && dialogForPeer(db, this.context.peerId)
+    if (dialog) markDialog(db, dialog, true)
+  }
+
+  failed(_error: unknown, db: Db) {
+    settleMark(db, this.marked, this)
   }
 }
 

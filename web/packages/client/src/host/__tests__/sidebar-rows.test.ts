@@ -9,7 +9,7 @@ import {
   type Patch,
   type RowKey,
 } from "@inline/core-protocol"
-import { chatId as makeChatId, dialogId, spaceId as makeSpaceId, userId as makeUserId } from "@inline/ids"
+import { chatId as makeChatId, dialogId, messageId, spaceId as makeSpaceId, userId as makeUserId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { DbObjectKind, messageDraftKey } from "../../database/models"
 import { ModelHost } from "./model-host"
@@ -201,6 +201,24 @@ describe("sidebar rows", () => {
     await mh.synced()
     expect(chatRowOf(mh, design)?.lastMessageId).toBe("3")
     expect(lastMessage(mh, design)?.text).toBe("m3")
+  })
+
+  it("keeps the unread count when the account deletes a message of its own", async () => {
+    const mh = new ModelHost()
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    mh.model.addChat({ id: 10n, participants: [2n] })
+    for (const fromId of [2n, mh.model.selfUserId, 2n]) mh.model.postMessage({ chatId: 10n, fromId, text: "hi" })
+    await mh.seedDisk()
+    await mh.start()
+    mh.ui.subscribeTo(2, { kind: "sidebar", mode: "all" })
+    await mh.synced()
+    const unread = () => (row(mh, rowKey("dialog", dialogId(10))) as DialogRow).unreadCount
+    expect(unread()).toBe(2)
+    mh.intent("d1", { kind: "deleteMessages", chatId: design, messageIds: [messageId(2)] })
+    await mh.final("d1")
+    await mh.synced()
+    expect(unread()).toBe(2)
   })
 
   it("keeps a message that failed to send as the preview while an older one is edited, until a newer one arrives", async () => {

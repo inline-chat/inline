@@ -3,6 +3,7 @@ import { MessageSendMode, Method } from "@inline-chat/protocol/core"
 import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applySentUpdates } from "../updates"
+import { lostSince } from "./asked"
 import { toBigInt } from "./helpers"
 import type { OutgoingSend } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
@@ -58,9 +59,9 @@ export class SendMediaMessageTransaction implements Transaction<SendMediaMessage
     }
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "sendMessage") throw new Error("invalid")
-    applySentUpdates(db, result.sendMessage.updates)
+    if (!lostSince(db, this.context.peerId, asked)) applySentUpdates(db, result.sendMessage.updates)
   }
 }
 
