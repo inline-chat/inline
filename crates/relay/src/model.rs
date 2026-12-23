@@ -174,9 +174,6 @@ pub enum ConnectorEvent {
     Health(ConnectorHealth),
 }
 
-/// Messages as `(id, reply_to)`.
-pub type AgentMessages = Vec<(i64, Option<i64>)>;
-
 /// A person as the agent sees them on a request card.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Person {
@@ -557,17 +554,6 @@ pub trait InlineSide: Send + Sync + 'static {
         chat_id: i64,
         post: &'a InlinePost,
     ) -> BoxFuture<'a, InlineResult<i64>>;
-    /// Messages in `chat_id` after `after` that this bot sent or that someone
-    /// sent through an agent ("Sent via"), as `(id, reply_to)`. People's own
-    /// messages are left out. Lets the relay see that the agent already
-    /// answered with its own Inline tools. The default knows of none.
-    fn agent_messages_after<'a>(
-        &'a self,
-        _chat_id: i64,
-        _after: i64,
-    ) -> BoxFuture<'a, InlineResult<AgentMessages>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
     /// Replaces the text of a bot message posted with [`InlineSide::post_in`].
     fn edit_in<'a>(
         &'a self,

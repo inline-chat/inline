@@ -2523,49 +2523,6 @@ impl Relay {
         })
     }
 
-    /// Whether the agent already answered `target` in Inline with its own
-    /// tools: a message it sent (as the bot, or "Sent via" an agent) after
-    /// the request that replies to it, or replies to nothing while it is the
-    /// chat's only waiting request. The relay's own posts don't count. On
-    /// error it answers no, so an answer is never lost (at worst doubled).
-    async fn answered_with_tools(&self, target: &GuestTarget) -> bool {
-        if target.message_id == 0 {
-            return false;
-        }
-        let found = match self
-            .inline
-            .agent_messages_after(target.chat_id, target.message_id)
-            .await
-        {
-            Ok(found) => found,
-            Err(error) => {
-                log::warn!(target: "inline::bridge::relay", "agent reply check failed: {error}");
-                return false;
-            }
-        };
-        let others_waiting = self
-            .waiting_requests()
-            .map(|waiting| {
-                waiting.iter().any(|(_, other)| {
-                    other.chat_id == target.chat_id && other.message_id != target.message_id
-                })
-            })
-            .unwrap_or(true);
-        found.iter().any(|(id, reply_to)| {
-            let ours = self
-                .store
-                .kv_get(&format!("guest.posted:{}:{id}", target.chat_id))
-                .ok()
-                .flatten()
-                .is_some();
-            !ours
-                && match reply_to {
-                    Some(parent) => *parent == target.message_id,
-                    None => !others_waiting,
-                }
-        })
-    }
-
     /// Handles remote messages that belong to a guest: the echo of a guest's
     /// request (never mirrored to the owner) and the agent's answers to it.
     /// Returns `true` when the message is fully handled.
@@ -2682,11 +2639,6 @@ impl Relay {
         let Some(target) = self.request_answered(message, turn)? else {
             return Ok(false);
         };
-        if self.answered_with_tools(&target).await {
-            // Its note here ("Replied in # Pricing") stays in the agent's app.
-            self.store.kv_set(&reply_key, "kept")?;
-            return Ok(true);
-        }
         let inline_id = self
             .inline
             .post_in(
@@ -2702,8 +2654,6 @@ impl Relay {
                 },
             )
             .await?;
-        self.store
-            .kv_set(&format!("guest.posted:{}:{inline_id}", target.chat_id), "1")?;
         self.store.kv_set(
             &reply_key,
             &serde_json::to_string(&GuestReply {

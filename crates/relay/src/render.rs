@@ -64,19 +64,6 @@ pub fn lane_header(chat_title: Option<&str>) -> String {
     )
 }
 
-/// One message in a lane. The owner's go as written; anyone else's say who
-/// it is from, so the agent never takes them for the owner.
-pub fn lane_message(sender: Option<&str>, text: &str) -> String {
-    match sender {
-        Some(sender) => format!(
-            "💬 From {} via Inline, not from me:\n\n{}",
-            one_line(sender),
-            clip(text, "…")
-        ),
-        None => clip(text, "…"),
-    }
-}
-
 fn one_line(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()

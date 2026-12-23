@@ -34,8 +34,6 @@ struct FakeInline {
     owner_reactions: Mutex<Vec<(i64, String, bool)>>,
     guest_posts: Mutex<Vec<(i64, i64, InlinePost)>>,
     guest_edits: Mutex<Vec<(i64, i64, String)>>,
-    /// Messages the agent sent with its own Inline tools: (chat, id, reply_to).
-    tool_messages: Mutex<Vec<(i64, i64, Option<i64>)>>,
     /// Typing shown in other chats: (chat, active).
     typing_in: Mutex<Vec<(i64, bool)>>,
 }
@@ -237,32 +235,6 @@ impl InlineSide for FakeInline {
                 .unwrap()
                 .push((chat_id, id, post.clone()));
             Ok(id)
-        })
-    }
-    fn agent_messages_after<'a>(
-        &'a self,
-        chat_id: i64,
-        after: i64,
-    ) -> BoxFuture<'a, InlineResult<Vec<(i64, Option<i64>)>>> {
-        Box::pin(async move {
-            // The bot's own posts count too, as they would in Inline.
-            let mut found: Vec<(i64, Option<i64>)> = self
-                .guest_posts
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(chat, id, _)| *chat == chat_id && *id > after)
-                .map(|(_, id, post)| (*id, post.reply_to))
-                .collect();
-            found.extend(
-                self.tool_messages
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(chat, id, _)| *chat == chat_id && *id > after)
-                    .map(|(_, id, reply_to)| (*id, *reply_to)),
-            );
-            Ok(found)
         })
     }
     fn edit_in<'a>(
@@ -4061,116 +4033,6 @@ async fn parallel_requests_route_exactly_and_header_answers_stay_with_the_owner(
         ]
     );
     assert_eq!(h.inline.texts(), vec!["on track", "on both"]);
-}
-
-#[tokio::test]
-async fn an_answer_the_agent_already_posted_with_tools_stays_in_its_app() {
-    let h = harness();
-    *h.connector.reply_threads.lock().unwrap() = true;
-
-    let a1 = guest_with_echoes(&h, guest(77, 5, "fix the chart")).await;
-    // The agent answers in Inline itself, replying to the request...
-    h.inline
-        .tool_messages
-        .lock()
-        .unwrap()
-        .push((77, 50, Some(5)));
-    // ...then notes it in its own app, in two parts.
-    remote(
-        &h,
-        RemoteMessage {
-            reply_to: Some(a1[1].0.clone()),
-            ..agent("d1", "Replied in # Pricing", "r")
-        },
-    )
-    .await;
-    remote(
-        &h,
-        RemoteMessage {
-            reply_to: Some(a1[1].0.clone()),
-            ..agent("d2", "(the chart query)", "r")
-        },
-    )
-    .await;
-    assert!(guest_posts(&h).is_empty());
-    assert!(h.inline.posts().is_empty());
-
-    // Next request, answered only in the agent's app: posted, in two parts;
-    // the relay's own first part doesn't hide the second.
-    let a2 = guest_with_echoes(&h, guest(77, 60, "and the date")).await;
-    remote(
-        &h,
-        RemoteMessage {
-            reply_to: Some(a2[0].0.clone()),
-            ..agent("d3", "March 14", "r")
-        },
-    )
-    .await;
-    remote(
-        &h,
-        RemoteMessage {
-            reply_to: Some(a2[0].0.clone()),
-            ..agent("d4", "budget 40k", "r")
-        },
-    )
-    .await;
-    assert_eq!(
-        guest_posts(&h),
-        vec![
-            (77, Some(60), "March 14".to_owned()),
-            (77, Some(60), "budget 40k".to_owned()),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_tool_answer_to_one_parallel_request_does_not_hide_the_other() {
-    let h = harness();
-    *h.connector.reply_threads.lock().unwrap() = true;
-
-    let a1 = guest_with_echoes(&h, guest(77, 5, "fix the chart")).await;
-    let a2 = guest_with_echoes(&h, guest(77, 6, "and the date")).await;
-    // Tools answer request 6, after both were asked.
-    h.inline
-        .tool_messages
-        .lock()
-        .unwrap()
-        .push((77, 50, Some(6)));
-    // A tool message that quotes nothing can't be told apart while two wait.
-    h.inline.tool_messages.lock().unwrap().push((77, 51, None));
-    remote(
-        &h,
-        RemoteMessage {
-            reply_to: Some(a1[1].0.clone()),
-            ..agent("d1", "chart fixed", "r")
-        },
-    )
-    .await;
-    remote(
-        &h,
-        RemoteMessage {
-            reply_to: Some(a2[0].0.clone()),
-            ..agent("d2", "Replied in # Pricing", "r")
-        },
-    )
-    .await;
-    assert_eq!(
-        guest_posts(&h),
-        vec![(77, Some(5), "chart fixed".to_owned())]
-    );
-
-    // With one request waiting, an unquoted tool message answers it.
-    let a3 = guest_with_echoes(&h, guest(77, 70, "budget?")).await;
-    h.inline.tool_messages.lock().unwrap().push((77, 71, None));
-    remote(
-        &h,
-        RemoteMessage {
-            reply_to: Some(a3[0].0.clone()),
-            ..agent("d3", "Replied in # Pricing", "r")
-        },
-    )
-    .await;
-    assert_eq!(guest_posts(&h).len(), 1);
 }
 
 #[tokio::test]
