@@ -32,6 +32,22 @@ struct MessageActionInteractionStateTests {
     state.fail(key: oldKey)
   }
 
+  @Test("a press nobody got stops loading and can be made again")
+  func pressNobodyGotStopsLoading() {
+    let state = MessageActionInteractionState()
+    let key = MessageActionInteractionState.LoadingKey(
+      peerId: Peer.thread(id: 44),
+      messageId: 10,
+      rev: 1,
+      actionId: "btn_1_1"
+    )
+
+    #expect(state.begin(key: key))
+    state.attachInteractionId(0, for: key)
+    #expect(!state.isLoading(key: key))
+    #expect(state.begin(key: key))
+  }
+
   @Test("a control's answer reaches its handler whether it lands before or after the call returns")
   func controlAnswersReachTheirHandler() {
     let state = MessageActionInteractionState()
