@@ -31,7 +31,7 @@ pub use page::Malformed;
 use inline_protocol::proto;
 use inline_session::{Instant, Rng};
 use keys::{Aliases, Routing, route};
-use page::{Page, max_date, same_effect};
+use page::{Page, contradicts, max_date, same_effect};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
@@ -1167,7 +1167,7 @@ impl Sync {
                     skipped.contains(seq)
                         || updates
                             .get(seq)
-                            .is_some_and(|fetched| !same_effect(fetched, live))
+                            .is_some_and(|fetched| contradicts(fetched, live))
                 });
                 bucket.buffer.retain(|seq, _| *seq > through);
                 if conflict {

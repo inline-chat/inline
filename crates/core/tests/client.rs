@@ -10,7 +10,7 @@ use inline_core::client::{CallOptions, Config, Input, Output, WaitEnd};
 use inline_core::link::{self, Attempt, Close, Why};
 use inline_core::outbox::{Blocked, Ephemeral, Item, ItemId, Settlement};
 use inline_core::sync::{
-    Bootstrap, BucketKey, ChatPeer, Cursor, RepairReason, Restored, StoreOp, StoreResult,
+    Bootstrap, BucketKey, ChatPeer, Cursor, Problem, RepairReason, Restored, StoreOp, StoreResult,
 };
 use inline_core::testing::trace::{Step, Traced, commit, replay};
 use inline_core::testing::{EPOCH, hint_for, update_for};
@@ -1447,6 +1447,67 @@ fn a_missed_page_is_fetched_and_live_updates_continue_after_it() {
     s.commit_all();
     assert_eq!(s.core.core().cursor(CHAT).seq, 4);
     s.finish("missed-page");
+}
+
+#[test]
+fn an_edit_the_page_leaves_out_does_not_contradict_it() {
+    use proto::update::Update;
+    let mut s = Script::online(40);
+    s.take();
+    let edit = |seq: i64, id: i64| {
+        let mut update = update_for(CHAT, seq, EPOCH);
+        let Some(Update::NewMessage(new)) = update.update.take() else {
+            unreachable!()
+        };
+        let message = new.message.map(|message| proto::Message { id, ..message });
+        update.update = Some(Update::EditMessage(proto::UpdateEditMessage { message }));
+        update
+    };
+    let left_out = |seq: i64| proto::Update {
+        update: Some(Update::ChatSkipPts(proto::UpdateChatSkipPts { chat_id: 5 })),
+        ..update_for(CHAT, seq, EPOCH)
+    };
+    let conflict = |s: &Script| {
+        s.out.iter().any(|o| {
+            matches!(
+                o,
+                Output::Problem {
+                    problem: Problem::LiveConflict,
+                    ..
+                }
+            )
+        })
+    };
+    let page = |updates: Vec<proto::Update>| {
+        proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+            seq: updates.last().and_then(|update| update.seq).unwrap().into(),
+            date: EPOCH,
+            r#final: Some(true),
+            result_type: proto::get_updates_result::ResultType::Slice as i32,
+            updates,
+            ..Default::default()
+        })
+    };
+    // The first change is missed. Of two edits the server sends the last.
+    s.input(Input::Updates(vec![edit(2, 7), edit(3, 7)]));
+    s.wait(300);
+    let (call, _) = s.sent_sync().expect("a fetch");
+    s.answer(
+        call,
+        page(vec![update_for(CHAT, 1, EPOCH), left_out(2), edit(3, 7)]),
+    );
+    assert!(!conflict(&s));
+    s.commit_all();
+    assert_eq!(s.core.core().cursor(CHAT).seq, 3);
+    // An edit of another message is still a contradiction.
+    s.input(Input::Updates(vec![edit(5, 7)]));
+    s.wait(300);
+    let (call, _) = s.sent_sync().expect("a fetch");
+    s.answer(call, page(vec![left_out(4), edit(5, 8)]));
+    assert!(conflict(&s));
+    s.commit_all();
+    assert_eq!(s.core.core().cursor(CHAT).seq, 5);
+    s.finish("edit-left-out");
 }
 
 #[test]
