@@ -89,9 +89,7 @@ struct StickerPackPage: View {
     #endif
   }
 
-  private func addTitle(_ info: InlineProtocol.StickerPack) -> LocalizedStringKey {
-    info.count == 1 ? "Add 1 Sticker" : "Add \(info.count) Stickers"
-  }
+  private func addTitle(_ info: InlineProtocol.StickerPack) -> LocalizedStringKey { "Add \(info.count) Stickers" }
 
   private func add(_ info: InlineProtocol.StickerPack) {
     request.run { try await store.add(info) }
