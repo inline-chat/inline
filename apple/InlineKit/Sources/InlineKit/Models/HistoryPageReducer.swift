@@ -38,7 +38,8 @@ enum HistoryPageReducer {
           case let .voice(value):
             guard value.hasVoice, value.voice.id > 0 else { throw HistoryPageAdmissionError.rejected("voice id") }
           case .nudge: break
-          case nil: throw HistoryPageAdmissionError.rejected("unknown media kind")
+          // A kind from after this app: the message keeps its text rather than costing the whole page.
+          case nil: break
         }
       }
       var attachmentIDs: Set<Int64> = []
@@ -50,7 +51,7 @@ enum HistoryPageReducer {
             guard task.id > 0 else { throw HistoryPageAdmissionError.rejected("task id") }
           case let .urlPreview(preview):
             guard preview.id > 0 else { throw HistoryPageAdmissionError.rejected("link preview id") }
-          case nil: throw HistoryPageAdmissionError.rejected("unknown attachment kind")
+          case nil: break
         }
       }
       if scope != .timeline {
