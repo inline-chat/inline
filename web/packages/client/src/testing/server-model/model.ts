@@ -666,31 +666,26 @@ export class ServerModel {
   }
 
   /**
-   * The account changes a chat's notification mode on another device: a
-   * user-bucket `dialogNotificationSettings`. `undefined` resets it to the
-   * global settings.
+   * The account changes a chat's notification mode, on another device unless
+   * a session is given: a user-bucket `dialogNotificationSettings`, pushed
+   * without its sequence. `undefined` resets it to the global settings.
    */
   setNotificationMode(
     chatId: bigint,
     mode: DialogNotificationSettings_Mode | undefined,
-  ) {
+    exceptSession?: number,
+  ): Update {
     const dialog = this.madeDialog(chatId)
     if (mode == null) delete dialog.notificationMode
     else dialog.notificationMode = mode
-    const live = this.journal("user", (seq, date) =>
-      Update.create({
-        seq,
-        date: BigInt(date),
-        update: {
-          oneofKind: "dialogNotificationSettings",
-          dialogNotificationSettings: {
-            peerId: chatPeer(chatId),
-            ...(mode != null ? { notificationSettings: { mode } } : {}),
-          },
-        },
-      }),
-    )
-    this.broadcast({ updates: [live], kind: "durable" })
+    const update = {
+      oneofKind: "dialogNotificationSettings" as const,
+      dialogNotificationSettings: { peerId: chatPeer(chatId), ...(mode != null ? { notificationSettings: { mode } } : {}) },
+    }
+    this.journal("user", (seq, date) => Update.create({ seq, date: BigInt(date), update }))
+    const live = Update.create({ update })
+    this.broadcast({ updates: [live], kind: "read" }, exceptSession)
+    return live
   }
 
   /**
@@ -866,6 +861,13 @@ export class ServerModel {
         this.setArchived(chat.id, archived, sessionId)
         const update = { oneofKind: "dialogArchived" as const, dialogArchived: { peerId: chatPeer(chat.id), archived } }
         return { result: { oneofKind: "updateDialogArchived", updateDialogArchived: { updates: [Update.create({ update })] } } }
+      }
+      case "updateDialogNotificationSettings": {
+        const { peerId, notificationSettings } = input.updateDialogNotificationSettings
+        const chat = this.reachable(inputPeerChatId(peerId))
+        if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
+        const live = this.setNotificationMode(chat.id, notificationSettings?.mode, sessionId)
+        return { result: { oneofKind: "updateDialogNotificationSettings", updateDialogNotificationSettings: { updates: [live] } } }
       }
       case "pinMessage": {
         const chat = this.reachable(inputPeerChatId(input.pinMessage.peerId))

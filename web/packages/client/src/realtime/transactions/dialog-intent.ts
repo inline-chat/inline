@@ -1,21 +1,12 @@
 import type { InputPeer } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
 import type { Dialog } from "../../database/models"
-import { noteDialogState } from "../updates/dialog-state"
+import { noteDialogState, type DialogState, type DialogStateField } from "../updates/dialog-state"
 import { dialogForPeer } from "./dialog-for-peer"
 
 export type DialogIntentId = number
-export type DialogIntentField =
-  | "open"
-  | "order"
-  | "archived"
-  | "chatListHidden"
-  | "pinned"
-  | "pinnedOrder"
-  | "followMode"
-export type DialogIntentSnapshot = Partial<
-  Pick<Dialog, DialogIntentField>
->
+export type DialogIntentField = DialogStateField
+export type DialogIntentSnapshot = DialogState
 
 let nextIntentId = Date.now()
 const latestIntentByDatabase = new WeakMap<

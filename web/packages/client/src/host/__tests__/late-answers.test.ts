@@ -497,6 +497,35 @@ describe("calls made here at once, where the server takes the second first", () 
   })
 })
 
+describe("changes of a chat that wait for each other", () => {
+  const archived = (value: boolean): Intent => ({ kind: "setDialogArchived", chatId: plan, archived: value })
+  const mode = (value: "none" | "all"): Intent => ({ kind: "setDialogNotifications", chatId: plan, mode: value })
+  const opened: Intent = { kind: "setDialogOpen", chatId: plan, open: true }
+  const cases: [what: string, changes: Intent[], field: keyof DialogRow, value: unknown][] = [
+    ["opened, then archived", [opened, archived(true)], "archived", true],
+    ["archived, then taken back out", [archived(true), archived(false)], "archived", false],
+    ["opened, then muted", [opened, mode("none")], "notificationMode", "none"],
+    ["muted, then not", [mode("none"), mode("all")], "notificationMode", "all"],
+  ]
+
+  it.each(cases)("%s: the answer to the first shows nothing older for a moment", async (_what, changes, field, value) => {
+    await boot({ online: false })
+    mh.ui.subscribeTo(4, { kind: "sidebar", mode: "archived" })
+    changes.forEach((intent, index) => mh.intent(`${index}`, intent))
+    await mh.until(() => changes.every((_, index) => mh.ui.result(`${index}`)?.status === "accepted"), "accepted")
+    const from = mh.ui.patches.length
+    mh.endpoint.sideBySide = true
+    goOnline()
+    await mh.final(`${changes.length - 1}`)
+    await mh.synced()
+    const seen = mh.ui.patches
+      .slice(from)
+      .flatMap(({ rows }) => rows.flatMap((change) => ("row" in change && change.row.kind === "dialog" && change.row.chatId === plan ? [change.row] : [])))
+    expect(seen.map((row) => row[field])).toEqual(seen.map(() => value))
+    expect(([...mh.ui.rows(2), ...mh.ui.rows(4)].find((row) => (row as DialogRow).chatId === plan) as DialogRow)[field]).toBe(value)
+  })
+})
+
 describe("a message sent here, whose answer comes late", () => {
   const send = () => mh.intent("tx", { kind: "sendText", chatId: plan, clientKey: "501", text: "mine" })
 
