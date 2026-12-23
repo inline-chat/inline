@@ -1596,7 +1596,7 @@ export class DemoServerModel extends ServerModel {
       const found =
         kind === "nudge"
           ? MessageMedia.create({ media })
-          : id != null && kind !== "sticker"
+          : id != null && kind !== "sticker" && kind !== "gif" && kind !== "remoteVideo"
             ? this.transfers.media(kind, id)
             : undefined
       if (!found && !again) return fail(RpcError_Code.MEDIA_NOT_OWNED, "media")
