@@ -1869,6 +1869,11 @@ export class Db {
     return task
   }
 
+  /** False once it is closing: what was accepted until then is still written, and nothing more. */
+  get acceptsWrites() {
+    return this.persistenceState === "open"
+  }
+
   private assertWritable() {
     if (
       this.persistenceState !== "open" &&
@@ -2069,7 +2074,12 @@ export class Db {
           }
         }
         this.writeQueue.shift()
-        this.publish(entry.refs, entry.changes)
+        try {
+          this.publish(entry.refs, entry.changes)
+        } catch (error) {
+          // It is written all the same, and the ones behind it are waiting.
+          this.logger.error("observer.failed", { error })
+        }
         entry.resolve()
       }
     } finally {

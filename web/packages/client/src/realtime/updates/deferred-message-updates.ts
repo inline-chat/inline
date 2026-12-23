@@ -232,7 +232,8 @@ export class DeferredMessageUpdateOwner {
           keys.add(change.object.id)
         }
       }
-      if (keys.size === 0) return
+      // While it closes they stay on disk, for the next time the message is read.
+      if (keys.size === 0 || !db.acceptsWrites) return
       db.batch(() => {
         for (const key of keys) {
           replayDeferredMessageUpdates(db, key)

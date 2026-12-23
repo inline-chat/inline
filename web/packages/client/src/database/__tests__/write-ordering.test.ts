@@ -1,4 +1,5 @@
 import { userId } from "@inline/ids"
+import { Log } from "@inline/log"
 import { describe, expect, it, vi } from "vitest"
 import { DatabaseCommitError, Db, type DbResidentChangeBatch } from "../index"
 import { DbObjectKind, type User } from "../models"
@@ -105,6 +106,28 @@ describe("invariant 6: one writer per account, one ordered write queue", () => {
 })
 
 describe("invariant 1: nothing is published before the write that contains it commits", () => {
+  it("an observer that fails keeps neither its write nor the ones behind it from ending", async () => {
+    const gated = createGatedStore()
+    const logged: unknown[] = []
+    const logger = new Log("test", { sink: false, recordSinks: [{ write: (record) => void logged.push(record) }] })
+    const db = new Db({ autoHydrate: false, persistenceStore: gated.store, logger })
+    await db.openPersistence()
+    db.subscribeToResidentChanges(({ changes }) => {
+      if (changes.some(({ id }) => id === userId(1))) throw new Error("observer")
+    })
+
+    gated.holdWrites()
+    db.insert(user(1, "observed"))
+    db.insert(user(2, "behind it"))
+    const last = db.commit(() => db.insert(user(3, "behind it")))
+    gated.releaseWrites()
+    await last
+    await db.closePersistence()
+
+    expect(gated.writes.map(putIds)).toEqual([["1"], ["2"], ["3"]])
+    expect(logged).toHaveLength(1)
+  })
+
   it("invariant 1: observers and the resident stream hear of a write only after its commit", async () => {
     const gated = createGatedStore()
     const db = new Db({ autoHydrate: false, persistenceStore: gated.store })
