@@ -3376,7 +3376,8 @@ function uploadKind(type: "photo" | "video" | "document" | "voice"): UploadKind 
 
 /** A photo goes up without its place, time and camera; a document keeps the file as it is. */
 async function toPhotoSource(input: InlineSdkUploadFileParams["file"]): Promise<UploadByteSource> {
-  // It is read whole, so a file the server would refuse is refused before that.
+  // It is read whole, so its size is checked first, by the server's limit for what is uploaded:
+  // a file that only its metadata or an attached video takes over it is refused too.
   if (input instanceof Blob && input.size > INLINE_MEDIA_UPLOAD_MAX_BYTES.photo) {
     throw new Error("uploadFile: a photo can be up to 40 MB; send a larger one as a document")
   }

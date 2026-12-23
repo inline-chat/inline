@@ -28,9 +28,10 @@ const PARALLEL_PARTS: usize = 4;
 /// A file that fits in one part goes whole inside its create, which stores and finishes it in one
 /// round trip. Servers that predate `inline_data` ignore it and the part uploads as usual.
 const INLINE_MAX_BYTES: u64 = NEGOTIATED_PART_SIZE as u64;
-/// The server's limit for a photo (`INLINE_MEDIA_UPLOAD_MAX_BYTES` in
-/// `packages/protocol`). A photo is read whole, so a larger file is refused
-/// before that.
+/// The largest photo file this reads. A photo is read whole, so the size of
+/// the file is checked first, by the server's limit for what is uploaded
+/// (`INLINE_MEDIA_UPLOAD_MAX_BYTES` in `packages/protocol`): a file that only
+/// its metadata or an attached video takes over it is refused too.
 const PHOTO_MAX_BYTES: u64 = 40_000_000;
 
 /// What earlier creates showed about the server, as Apple's `DurableUploadCoordinator` remembers
