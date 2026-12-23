@@ -157,6 +157,11 @@ struct ShareContentTests {
     #expect(chats.matching("review resume", selected: []).map(\.id) == [3])
     #expect(chats.matching("archived", selected: []).map(\.id) == [4])
     #expect(chats.matching("", selected: [4]).map(\.id) == [1, 2, 3, 4])
+    // Chosen by searching: on top, the latest first. Taken back, a chat keeps its place, unless it
+    // is archived.
+    #expect(chats.matching("", selected: [3, 4], found: [3, 4]).map(\.id) == [4, 3, 1, 2])
+    #expect(chats.matching("", selected: [], found: [3, 4]).map(\.id) == [3, 1, 2])
+    #expect(chats.matching("review resume", selected: [3], found: [3]).map(\.id) == [3])
   }
 
   @Test("removes what an abandoned share left, not what another is using")
