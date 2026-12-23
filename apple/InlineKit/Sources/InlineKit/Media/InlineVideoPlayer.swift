@@ -48,6 +48,11 @@ public final class InlineVideoPlayer {
     observe(item)
   }
 
+  /// Loops a silent video that is on this device.
+  public convenience init(looping file: URL) {
+    self.init(source: InlineVideoSource(url: file), startTime: 0, loops: true)
+  }
+
   public var currentTime: Double {
     guard hasStarted else { return startTime }
     let seconds = player.currentTime().seconds

@@ -56,7 +56,10 @@ public enum Api {
           Task(priority: .utility) { await ReadStateSync.shared.resumePending() }
           guard importTask == nil else { continue }
           // What changed while this device was away isn't sent again, and asking sooner fails.
-          Task { @MainActor in StickerLibraryStore.shared.refresh() }
+          Task { @MainActor in
+            StickerLibraryStore.shared.refresh()
+            GifStore.shared.refresh()
+          }
           importTask = Task(priority: .utility) {
             // Once per connection: ids expire on the server while an app stays open for days.
             if Auth.shared.handle.isLoggedIn(), AppDatabase.shared.isPersistent {

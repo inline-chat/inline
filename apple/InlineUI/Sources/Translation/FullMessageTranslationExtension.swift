@@ -48,6 +48,7 @@ public extension FullMessage {
         return preview
       }
     }
+    if videoInfo?.video.isShownAsGif == true { return MessagePreviewText.video(isAnimated: true) }
     guard message.documentId != nil else { return nil }
     return MessagePreviewText.document(
       fileName: documentInfo?.document.fileName,
@@ -98,6 +99,7 @@ public extension EmbeddedMessage {
         return preview
       }
     }
+    if videoInfo?.video.isShownAsGif == true { return MessagePreviewText.video(isAnimated: true) }
     guard message.documentId != nil else { return nil }
     return MessagePreviewText.document(
       fileName: document?.fileName,

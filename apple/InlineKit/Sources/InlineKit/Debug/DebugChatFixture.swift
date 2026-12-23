@@ -106,6 +106,9 @@ public final class DebugChatFixture {
       // With `--sticker-harness`, they are stickers.
       let stickers = StickerDebugFixture.isRequested ? try StickerDebugFixture.seedLibrary(db) : []
       let firstSticker = messageCount - stickers.count + 1
+      // With `--gif-harness`, GIFs.
+      let gifs = GifDebugFixture.isRequested ? GifDebugFixture.items() : []
+      let firstGif = messageCount - gifs.count + 1
       for index in Int(floor) ... messageCount {
         if let bridge, index >= firstBridge {
           let item = bridge.messages[index - firstBridge]
@@ -116,6 +119,11 @@ public final class DebugChatFixture {
             blockContentPayload: item.blocks, entities: item.entities
           )
           try message.saveMessage(db)
+        } else if index >= firstGif {
+          try GifDebugFixture.insert(
+            db, gifs[index - firstGif], messageId: Int64(index), chatId: chatId, me: 1, other: 2,
+            date: start.addingTimeInterval(Double(index) * step)
+          )
         } else if index >= firstSticker {
           try StickerDebugFixture.insert(
             db, stickers[index - firstSticker], messageId: Int64(index), chatId: chatId, me: 1, other: 2,

@@ -26,6 +26,13 @@ public enum ExperimentalFeatureFlags {
     UserDefaults.standard.bool(forKey: newThreadComposerKey)
   }
 
+  public static let gifsKey = "experimental.gifs"
+
+  /// The GIF picker, "My GIFs" and loading from KLIPY without asking. GIFs from others show either way.
+  public static var gifsEnabled: Bool { gifsEnabled(in: .standard) }
+
+  static func gifsEnabled(in userDefaults: UserDefaults) -> Bool { userDefaults.bool(forKey: gifsKey) }
+
   public static let fileBrowserKey = "experimental.fileBrowser"
 
   public static var fileBrowserEnabled: Bool {
