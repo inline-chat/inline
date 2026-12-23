@@ -127,6 +127,8 @@ import { resolveDownloadFile } from "@in/server/modules/files/downloadAccess"
 import { createFloodGuardedLog } from "@in/server/utils/floodGuardedLog"
 import { Log } from "@in/server/utils/log"
 import { validateWebhookUrl } from "@in/server/modules/botUpdates/webhookSecurity"
+import { isGifFile } from "@in/server/modules/gifs/gifsModel"
+import { withRemoteVideoLink } from "@in/server/modules/remoteVideo"
 import { isStickerStill } from "@in/server/modules/stickers/messageStickers"
 import { BotUpdateProjector, botMessageText, encodeBotActions, encodeBotMedia } from "@in/server/modules/botUpdates/projector"
 import { decodeAgentThreadContext } from "@in/server/modules/agentConfiguration"
@@ -190,7 +192,7 @@ type BotMessageSource = {
   readonly blockContent?: DbFullMessage["blockContent"]
   readonly blockContentPhotos?: DbFullMessage["blockContentPhotos"]
   readonly replyToMsgId?: number | bigint | null | undefined
-} & Partial<Pick<DbFullMessage, "photo" | "video" | "document" | "voice" | "mediaType" | "actions" | "sticker">>
+} & Partial<Pick<DbFullMessage, "photo" | "video" | "document" | "voice" | "mediaType" | "actions" | "sticker" | "remoteVideo">>
 
 type BotMessageReference = Omit<BotMessage, "chat" | "reply_to_message">
 
@@ -686,9 +688,10 @@ const dateSeconds = (date: number | Date): number =>
     : Number(date)
 
 const toBotChatLastMessageFromDb = (
-  message: BotMessageSource,
+  stored: BotMessageSource,
   usersById?: Map<number, BotUserJson>,
 ): BotChatLastMessage => {
+  const message = withRemoteVideoLink(stored)
   const fromId = Number(message.fromId)
   const richMessage = encodeBotRichMessageFromStored({
     text: message.text,
@@ -844,10 +847,11 @@ const toBotMessageLiteFromProto = (
 }
 
 const toBotMessageLiteFromDb = (
-  message: BotMessageSource,
+  stored: BotMessageSource,
   inputPeer: InputPeer,
   usersById?: Map<number, BotUserJson>,
 ): BotMessageReference => {
+  const message = withRemoteVideoLink(stored)
   const fromId = Number(message.fromId)
   const richMessage = encodeBotRichMessageFromStored({
     text: message.text,
@@ -1096,9 +1100,9 @@ export const ensureBotFileAccess = async (
     ) candidate
     limit ${BOT_FILE_CHAT_LIMIT}
   `)
-  // Every message with a sticker shares its still, which can be in more chats than are looked at here. Like the
-  // sticker's own file, it is open to whoever was given it.
-  if (candidates.length === BOT_FILE_CHAT_LIMIT && await isStickerStill(file.id)) return
+  // Every message with a sticker shares its still, and every message with a GIF its files, which can be in more
+  // chats than are looked at here. Like a sticker's own file, they are open to whoever was given them.
+  if (candidates.length === BOT_FILE_CHAT_LIMIT && (await isStickerStill(file.id) || await isGifFile(file.id))) return
   if (candidates.length > 0) {
     const chatRows = await db
       .select()

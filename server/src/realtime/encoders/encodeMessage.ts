@@ -36,6 +36,7 @@ import { encodeMessageAttachment } from "@in/server/realtime/encoders/encodeMess
 import { displayMessageText } from "@in/server/modules/message/displayText"
 import type { SystemMessage } from "@in/server/modules/systemMessages"
 import { projectReadyBlockPhotos } from "@in/server/modules/message/blockContent"
+import { withRemoteVideo } from "@in/server/modules/remoteVideo"
 import { encodeSticker, REMOVED_STICKER_TEXT, type DbMessageSticker } from "@in/server/modules/stickers/encode"
 
 type EncodableMessage = DbMessage & {
@@ -278,7 +279,7 @@ export const encodeMessage = ({
     agentSession: message.agentSession,
   }
 
-  return sticker?.isTakenDown ? withoutSticker(messageProto) : messageProto
+  return sticker?.isTakenDown ? withoutSticker(messageProto) : withRemoteVideo(messageProto, message.remoteVideo)
 }
 
 export const encodeFullMessage = ({
@@ -436,5 +437,5 @@ export const encodeFullMessage = ({
     agentSession: message.agentSession,
   }
 
-  return message.sticker?.isTakenDown ? withoutSticker(messageProto) : messageProto
+  return message.sticker?.isTakenDown ? withoutSticker(messageProto) : withRemoteVideo(messageProto, message.remoteVideo)
 }

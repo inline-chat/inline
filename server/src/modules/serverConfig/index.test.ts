@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { isInviteCodesRequired } from "@in/server/env"
-import { resolveServerConfigValue } from "./index"
+import { AdminServerConfigKey, AdminServerConfigValue } from "@in/server/controllers/adminSchemas.effect"
+import { resolveServerConfigValue, SERVER_CONFIG_KEYS } from "./index"
 
 describe("server configuration precedence", () => {
   it("uses server, environment, database, legacy, then default order", () => {
@@ -104,5 +105,13 @@ describe("server configuration precedence", () => {
       if (priorLegacyMode === undefined) delete process.env["INVITE_CODES_REQUIRED"]
       else process.env["INVITE_CODES_REQUIRED"] = priorLegacyMode
     }
+  })
+})
+
+describe("the admin settings page", () => {
+  it("knows every setting, or none of them load", () => {
+    expect([...AdminServerConfigKey.literals].sort()).toEqual([...SERVER_CONFIG_KEYS].sort())
+    expect(AdminServerConfigValue.literals).toContain(resolveServerConfigValue("gifs.klipy", {}).value)
+    expect(resolveServerConfigValue("gifs.klipy", {})).toEqual({ value: "off", source: "default" })
   })
 })

@@ -26,6 +26,7 @@ import { botGrantRequirement, encodeBotRichMessageFromStored } from "@in/server/
 import type { UpdateGroup } from "@in/server/modules/updates"
 import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 import { Log } from "@in/server/utils/log"
+import { withRemoteVideoLink } from "@in/server/modules/remoteVideo"
 import { isSubthreadParentMessage } from "@in/server/modules/subthreads"
 import { canMessageBot } from "@in/server/modules/agents/access"
 import { resolveAgentAccess, satisfiesGrantRequirement } from "@in/server/modules/agents/grants"
@@ -271,12 +272,13 @@ async function loadUsers(ids: number[]): Promise<Map<number, BotUserJson>> {
 }
 
 const messageReference = (
-  message: DbFullMessage,
+  stored: DbFullMessage,
   chatRow: DbChat,
   chat: BotEventChat,
   users: Map<number, BotUserJson>,
   botUserId: number,
 ) => {
+  const message = withRemoteVideoLink(stored)
   const peerId: BotPeerId = chat.type === "user"
     ? { user_id: privateChatPeerUserId(chatRow, botUserId) }
     : { chat_id: chat.chat_id }

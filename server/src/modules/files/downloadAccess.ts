@@ -1,9 +1,10 @@
-import type { FileMessageLocation, FilePeerPhotoLocation, FileStickerLocation } from "@inline-chat/protocol/core"
+import type { FileGifLocation, FileMessageLocation, FilePeerPhotoLocation, FileStickerLocation } from "@inline-chat/protocol/core"
 import { peerPhotoUserId, resolvePeerPhotoFile } from "@in/server/modules/users/peerPhotoAccess"
 import { eq, sql } from "drizzle-orm"
 import { db } from "@in/server/db"
 import { getFileByUniqueId } from "@in/server/db/models/files"
 import { chats, filePartHashes, spaces } from "@in/server/db/schema"
+import { getGifFile } from "@in/server/modules/gifs/gifsModel"
 import { getStickerFile } from "@in/server/modules/stickers/messageStickers"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -16,8 +17,10 @@ export async function resolveDownloadFile(
   message?: FileMessageLocation,
   peerPhoto?: FilePeerPhotoLocation,
   sticker?: FileStickerLocation,
+  gif?: FileGifLocation,
 ) {
-  if ([message, peerPhoto, sticker].filter(Boolean).length > 1) return undefined
+  if ([message, peerPhoto, sticker, gif].filter(Boolean).length > 1) return undefined
+  if (gif) return getGifFile(gif.gifId, fileUniqueId)
   if (sticker) {
     const file = await getStickerFile(sticker.stickerId, sticker.still)
     return file && (!fileUniqueId || file.fileUniqueId === fileUniqueId) ? file : undefined

@@ -361,6 +361,7 @@ export const AdminServerConfigKey = Schema.Literals([
   "auth.session_upgrade_mode",
   "realtime.upgraded_session_transport",
   "email.default_provider",
+  "gifs.klipy",
 ])
 export const AdminServerConfigValue = Schema.Literals([
   "open",
@@ -373,6 +374,8 @@ export const AdminServerConfigValue = Schema.Literals([
   "v2",
   "ses",
   "resend",
+  "on",
+  "off",
 ])
 export const AdminServerConfigSource = Schema.Literals([
   "server_override",

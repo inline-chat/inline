@@ -76,6 +76,7 @@ const baseMessage: DbMessage = {
   viaApp: null,
   viaBotUserId: null,
   viaName: null,
+    remoteVideo: null,
 }
 
 describe("system message insertion updates", () => {

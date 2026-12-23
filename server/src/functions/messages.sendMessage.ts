@@ -7,6 +7,7 @@ import {
   type AgentThreadContext,
   type BlockContent,
   type InputMessageVia,
+  type RemoteVideo,
 } from "@inline-chat/protocol/core"
 import { ensureBotCanReachDmPeer } from "@in/server/modules/contacts/contacts"
 import { ChatModel } from "@in/server/db/models/chats"
@@ -66,6 +67,7 @@ import { deliverSentMessage } from "@in/server/modules/message/delivery"
 import { URGENT_NUDGE_TEXT } from "@in/server/modules/message/delivery/notifications"
 import type { DbMessageSticker } from "@in/server/modules/stickers/encode"
 import { findSendableSticker, recordStickerUse } from "@in/server/modules/stickers/stickersModel"
+import { findGifVideo, recordGifUse } from "@in/server/modules/gifs/gifsModel"
 
 type Input = {
   peerId: InputPeer
@@ -79,7 +81,11 @@ type Input = {
   documentId?: bigint
   voiceId?: bigint
   stickerId?: bigint
-  /** A copy of another message, with or without a header saying so. */
+  /** A GIF Inline stores. The message gets its video, which stays the same for everyone who sends it. */
+  gifId?: bigint
+  /** Checked by the caller, with `checkRemoteVideo` or by being in a message already. */
+  remoteVideo?: RemoteVideo
+  /** A copy of another message, with or without a header saying so. Its media isn't checked again. */
   isForward?: boolean
   nudge?: boolean
   sendDate?: number
@@ -388,7 +394,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
   let dbFullDocument: DbFullDocument | undefined
   let dbFullVoice: DbFullVoice | undefined
   let sticker: DbMessageSticker | undefined
-  let mediaType: "photo" | "video" | "document" | "nudge" | "voice" | null = null
+  let mediaType: DbMessage["mediaType"] = null
 
   if (input.nudge) {
     mediaType = "nudge"
@@ -407,6 +413,16 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
   } else if (input.photoId) {
     dbFullPhoto = await loadOwnedMedia(FileModel.getPhotoById(input.photoId), photoFiles, currentUserId)
     mediaType = "photo"
+  } else if (input.gifId) {
+    dbFullVideo = await findGifVideo(input.gifId)
+    if (!dbFullVideo) throw RealtimeRpcError.BadRequestWithReason("This GIF isn't available.")
+    mediaType = "video"
+  } else if (input.remoteVideo) {
+    mediaType = "remote_video"
+  } else if (input.videoId && input.isForward) {
+    // A forwarded GIF is still someone else's upload, see `forwardMessages`.
+    dbFullVideo = await FileModel.getVideoById(input.videoId)
+    mediaType = "video"
   } else if (input.videoId) {
     dbFullVideo = await loadOwnedMedia(
       FileModel.getVideoById(input.videoId),
@@ -463,7 +479,8 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
       mediaType === "photo" ||
       mediaType === "video" ||
       mediaType === "document" ||
-      mediaType === "voice"
+      mediaType === "voice" ||
+      mediaType === "remote_video"
     if (!hasConsumableInput) throw RealtimeRpcError.BadRequest()
   }
 
@@ -544,6 +561,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
           voiceId: dbFullVoice?.id ?? null,
           isSticker,
           stickerId: sticker?.id ?? null,
+          remoteVideo: input.remoteVideo ?? null,
           hasLink: hasLink,
           countsAsUnread,
           entitiesEncrypted: encryptedEntities?.encrypted ?? null,
@@ -618,6 +636,16 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
   if (sticker && !input.isForward) {
     applicationBackgroundWork.track(recordStickerUse(currentUserId, sticker.id).catch((error) => {
       log.warn("sticker use was not recorded", { error })
+    }))
+  }
+
+  // Only what comes from the GIF picker, while apps hide it. People who can't see the list don't get one.
+  const sentGif = input.gifId && !input.isForward ? dbFullVideo : undefined
+  if (sentGif) {
+    applicationBackgroundWork.track((async () => {
+      if (!(await senderIsBot())) await recordGifUse(currentUserId, sentGif.id)
+    })().catch((error) => {
+      log.warn("a sent GIF was not kept", { error })
     }))
   }
 

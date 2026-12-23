@@ -6,6 +6,8 @@ import { bigserial } from "drizzle-orm/pg-core"
 import { integer } from "drizzle-orm/pg-core"
 import { index } from "drizzle-orm/pg-core"
 import { bytea, creationDate } from "@in/server/db/schema/common"
+import { encryptedProto } from "@in/server/db/schema/encrypted"
+import { RemoteVideo } from "@inline-chat/protocol/core"
 import type { AnyPgColumn } from "drizzle-orm/pg-core"
 import { relations } from "drizzle-orm/_relations"
 import { files } from "@in/server/db/schema/files"
@@ -93,7 +95,7 @@ export const messages = pgTable(
     groupedId: bigint("grouped_id", { mode: "bigint" }),
 
     /** media id, photo, video, document, etc */
-    mediaType: text("media_type", { enum: ["photo", "video", "document", "nudge", "voice"] }),
+    mediaType: text("media_type", { enum: ["photo", "video", "document", "nudge", "voice", "remote_video"] }),
     photoId: bigint("photo_id", { mode: "number" }).references(() => photos.id),
     videoId: bigint("video_id", { mode: "number" }).references(() => videos.id),
     documentId: bigint("document_id", { mode: "number" }).references(() => documents.id),
@@ -123,6 +125,9 @@ export const messages = pgTable(
 
     /** The signing bot's name when the message was sent; agents are named from the known list. */
     viaName: varchar("via_name", { length: 64 }),
+
+    /** The video on another site it shows, with media type `remote_video`. */
+    remoteVideo: encryptedProto("remote_video", "message.remote_video", RemoteVideo),
   },
   (table) => ({
     messageIdPerChatUnique: unique("msg_id_per_chat_unique").on(table.messageId, table.chatId),

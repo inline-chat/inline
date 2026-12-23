@@ -25,6 +25,7 @@ export const FileModel = {
   getPhotoById: getPhotoById,
   getPhotosByIds: getPhotosByIds,
   getVideoById: getVideoById,
+  getVideosByIds: getVideosByIds,
   getDocumentById: getDocumentById,
   getVoiceById: getVoiceById,
 
@@ -276,6 +277,16 @@ async function getVideoById(videoId: bigint): Promise<DbFullVideo | undefined> {
   }
 
   return processFullVideo(result)
+}
+
+/** The ones that exist, in no particular order. */
+async function getVideosByIds(videoIds: number[]): Promise<DbFullVideo[]> {
+  if (videoIds.length === 0) return []
+  const results = await db._query.videos.findMany({
+    where: inArray(videos.id, videoIds),
+    with: { file: true, photo: { with: { photoSizes: { with: { file: true } } } } },
+  })
+  return results.filter((video) => video.file).map(processFullVideo)
 }
 
 export async function cloneVideoById(videoId: number, newOwnerId: number): Promise<number> {

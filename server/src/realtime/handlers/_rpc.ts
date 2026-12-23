@@ -4,6 +4,13 @@ import { requestBotFilesystem, answerBotFilesystem } from "@in/server/functions/
 import { Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { HandlerContext } from "@in/server/realtime/types"
 import {
+  getGifSearchConfigHandler,
+  getSavedGifsHandler,
+  searchGifsHandler,
+  updateGifLibraryHandler,
+  updateSavedGifsHandler,
+} from "@in/server/realtime/handlers/gifs"
+import {
   deleteStickerPackHandler,
   getStickerLibraryHandler,
   getStickerPackHandler,
@@ -1484,6 +1491,26 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
     case Method.REPORT_STICKER_PACK: {
       if (call.input.oneofKind !== "reportStickerPack") throw RealtimeRpcError.BadRequest()
       return { oneofKind: "reportStickerPack", reportStickerPack: await reportStickerPackHandler(call.input.reportStickerPack, handlerContext) }
+    }
+    case Method.GET_SAVED_GIFS: {
+      if (call.input.oneofKind !== "getSavedGifs") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "getSavedGifs", getSavedGifs: await getSavedGifsHandler(call.input.getSavedGifs, handlerContext) }
+    }
+    case Method.UPDATE_SAVED_GIFS: {
+      if (call.input.oneofKind !== "updateSavedGifs") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "updateSavedGifs", updateSavedGifs: await updateSavedGifsHandler(call.input.updateSavedGifs, handlerContext) }
+    }
+    case Method.SEARCH_GIFS: {
+      if (call.input.oneofKind !== "searchGifs") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "searchGifs", searchGifs: await searchGifsHandler(call.input.searchGifs) }
+    }
+    case Method.GET_GIF_SEARCH_CONFIG: {
+      if (call.input.oneofKind !== "getGifSearchConfig") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "getGifSearchConfig", getGifSearchConfig: await getGifSearchConfigHandler(call.input.getGifSearchConfig, handlerContext) }
+    }
+    case Method.UPDATE_GIF_LIBRARY: {
+      if (call.input.oneofKind !== "updateGifLibrary") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "updateGifLibrary", updateGifLibrary: await updateGifLibraryHandler(call.input.updateGifLibrary, handlerContext) }
     }
     default:
       throw RealtimeRpcError.UnsupportedRpcMethod(call.method)

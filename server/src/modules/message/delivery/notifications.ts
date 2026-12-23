@@ -271,7 +271,7 @@ async function prepareNotificationForUser({
     isSticker: messageInfo.message.isSticker,
     stickerEmoji: messageInfo.sticker?.emojis[0],
     documentFileName: messageInfo.document?.fileName,
-    isAnimated: messageInfo.video?.isAnimated,
+    isAnimated: messageInfo.video?.isAnimated ?? messageInfo.message.remoteVideo?.isAnimated,
     voiceDuration: messageInfo.voice?.duration,
     isAlbum: Boolean(messageInfo.message.groupedId),
   })

@@ -16,7 +16,7 @@ id="${m.messageId}"
 sentAt="${m.date.toISOString()}"
 senderUserId="${m.fromId}" 
 ${m.replyToMsgId ? `replyToMsgId="${m.replyToMsgId}"` : ""}>
-${m.photoId ? "[photo attachment]" : ""} ${m.videoId ? "[video attachment]" : ""} ${
+${m.photoId ? "[photo attachment]" : ""} ${m.videoId || m.remoteVideo ? "[video attachment]" : ""} ${
     m.documentId ? "[document attachment]" : ""
   } ${m.voiceId ? "[voice attachment]" : ""} ${m.text ? m.text : "[empty caption]"}
   ${m.entities ? formatEntities(m.entities) : ""}

@@ -11,9 +11,10 @@ import { ChatModel } from "@in/server/db/models/chats"
 import { REMOVED_STICKER_TEXT } from "@in/server/modules/stickers/encode"
 import { FileModel } from "@in/server/db/models/files"
 import { MessageModel } from "@in/server/db/models/messages"
+import { UsersModel } from "@in/server/db/models/users"
 import { db } from "@in/server/db"
 import { urlPreview } from "@in/server/db/schema/attachments"
-import { messages, subthreadParentMessages } from "@in/server/db/schema"
+import { gifs, messages, subthreadParentMessages } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -256,8 +257,10 @@ const forwardInOrder = async (
       fromId: messages.fromId,
       groupedId: messages.groupedId,
       mediaType: messages.mediaType,
+      gifVideoId: gifs.videoId,
     })
     .from(messages)
+    .leftJoin(gifs, eq(gifs.videoId, messages.videoId))
     .where(
       and(
         eq(messages.chatId, sourceChat.id),
@@ -297,6 +300,14 @@ const forwardInOrder = async (
 
   // Album members forwarded together stay one album in the destination, under a new id.
   const forwardedGroupedIds = forwardedAlbumIds(sources)
+  const gifVideoIds = new Set(sources.map(({ gifVideoId }) => gifVideoId))
+
+  let senderIsBotLookup: Promise<boolean> | undefined
+  const senderIsBot = () =>
+    (senderIsBotLookup ??=
+      context.isBot !== undefined
+        ? Promise.resolve(context.isBot)
+        : UsersModel.getUserById(currentUserId).then((user) => user?.bot === true))
 
   for (const messageId of input.messageIds) {
     let sourceMessage: Awaited<ReturnType<typeof MessageModel.getMessage>>
@@ -383,7 +394,11 @@ const forwardInOrder = async (
       photoId = BigInt(clonedPhotoId)
     }
 
-    if (sourceMessage.videoId) {
+    if (sourceMessage.videoId && gifVideoIds.has(sourceMessage.videoId) && !(await senderIsBot())) {
+      // A video that is already someone's GIF stays the same one, so it is still that GIF. Any other is copied, for
+      // its new sender to send again by its ID. A bot always gets a copy, which it can send again by its file.
+      videoId = BigInt(sourceMessage.videoId)
+    } else if (sourceMessage.videoId) {
       const clonedVideoId = await FileModel.cloneVideoById(sourceMessage.videoId, currentUserId)
       videoId = BigInt(clonedVideoId)
     }
@@ -414,6 +429,7 @@ const forwardInOrder = async (
         documentId: documentId,
         voiceId: voiceId,
         stickerId,
+        remoteVideo: sourceMessage.remoteVideo ?? undefined,
         isForward: true,
         isSticker: sourceMessage.isSticker ?? false,
         forwardHeader: forwardHeader,

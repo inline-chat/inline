@@ -1,6 +1,6 @@
 import { PUSH_TEXT, pushString, type PushLoc, type PushTextKey } from "./pushText"
 
-export type MessageNotificationMediaType = "photo" | "video" | "document" | "voice" | "nudge" | null | undefined
+export type MessageNotificationMediaType = "photo" | "video" | "document" | "voice" | "nudge" | "remote_video" | null | undefined
 
 type MessageNotificationBodyInput = {
   messageText?: string
@@ -19,6 +19,7 @@ const mediaPrefix = (mediaType: MessageNotificationMediaType): string => {
     case "photo":
       return "🖼️ "
     case "video":
+    case "remote_video":
       return "🎥 "
     case "document":
       return "📄 "
@@ -126,7 +127,7 @@ export const messageNotificationPreview = ({
     return text === "🚨" ? fixed(PUSH_TEXT.urgentNudge) : fixed(PUSH_TEXT.nudge)
   }
   if (text) {
-    const prefix = isSticker ? "🖼️ " : mediaType === "video" && isAnimated ? "🎞️ " : mediaPrefix(mediaType)
+    const prefix = isSticker ? "🖼️ " : (mediaType === "video" || mediaType === "remote_video") && isAnimated ? "🎞️ " : mediaPrefix(mediaType)
     return { text: notificationBodyText(prefix + text) }
   }
   if (isSticker) {
@@ -143,6 +144,7 @@ export const messageNotificationPreview = ({
     case "photo":
       return fixed(PUSH_TEXT.photo)
     case "video":
+    case "remote_video":
       return fixed(isAnimated ? PUSH_TEXT.gif : PUSH_TEXT.video)
     case "document": {
       const fileName = truncatePreview(normalizedText(documentFileName), maxDocumentFileNamePreviewBytes)
