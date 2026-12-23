@@ -2139,6 +2139,44 @@ async fn a_sender_hears_that_a_held_message_still_waits() {
     assert_eq!(posted.lock().unwrap().containing(waits), 1);
 }
 
+/// A bridge that stopped takes no more messages: the next start gets them.
+#[tokio::test]
+async fn a_message_after_the_bridge_stopped_waits_for_the_next_start() {
+    use inline_client::ClientBackend;
+    let backend = inline_client::InMemoryBackend::new();
+    let (runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    // `run_v2_provider` keeps this handle until after its events are gone.
+    let bot = runtime.agent.bot.clone();
+    let mut events = bot.take_lossless_events().unwrap();
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    runtime
+        .run(&mut events, std::future::ready(()))
+        .await
+        .unwrap();
+    drop(events);
+    backend.push_event_batch(vec![typed(10, 531, "anyone there?")]);
+    // Time enough for a client that still runs to take it.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let waiting = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        backend.receive_events(),
+    )
+    .await
+    .expect("the stopped bridge took the message")
+    .unwrap();
+    assert!(matches!(
+        &waiting[..],
+        [ClientEvent::MessageStored { message }] if message.message_id.get() == 531
+    ));
+    drop(bot);
+}
+
 /// Deliveries of `events` to a connected bot, as the run loop gets them.
 async fn deliveries(
     runtime: &Runtime,

@@ -141,6 +141,8 @@ const CATALOG_WAIT: Duration = Duration::from_secs(3);
 const WORK_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a stopping bridge waits for its works to end what they show.
 const WORK_FINISH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the bot's client may take to stop.
+const CLIENT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `/status` waits for the work to name its MCP servers.
 const MCP_SERVERS_TIMEOUT: Duration = Duration::from_secs(1);
 /// A runtime step slower than this is logged by name.
@@ -894,6 +896,10 @@ impl Runtime {
         for work in works {
             work.task.abort();
         }
+        // Left connected, the client would take in what comes next and, with
+        // nobody left to read it, count it as handled. Stopped, it leaves that
+        // to the next start.
+        let _ = tokio::time::timeout(CLIENT_STOP_TIMEOUT, self.agent.bot.shutdown()).await;
         result.map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::ConnectionAborted, error).into()
         })
