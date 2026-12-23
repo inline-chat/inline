@@ -323,6 +323,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
         canReply = message.canReply && displayMode != .threadAnchor
         resetSelfSizingState()
         messageView.updateAcknowledgement(to: message)
+        messageView.animateAcknowledgementChange(from: currentMessage)
         updateSwipeAvailability()
         setNeedsLayout()
         return
@@ -371,6 +372,8 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
 
     resetSelfSizingState()
 
+    let previous = self.message
+    let ackWidth = messageView?.bubbleWidthBeforeAckChange(to: message)
     // update it first
     configuredContentSizeCategory = traitCollection.preferredContentSizeCategory
     prevText = message.displayText
@@ -395,6 +398,7 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
       animatedReactionEmoji: animatedReactionEmoji,
       initialMetadataStatus: initialMetadataStatus
     )
+    messageView?.animateAcknowledgementChange(from: previous, bubbleWidth: ackWidth)
 
     contentView.transform = Self.contentTransform
 
@@ -446,9 +450,11 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
 
   private func setSendAnimationTargetPrepared(_ prepared: Bool) {
     SendMessageAnimationActions.performWithoutAnimation {
-      clearSendAnimationTargetLayerAnimations()
-      // Ordinary visible cells also pass through here. Leave their lazy metadata views alone.
-      if prepared || isPreparedForSendAnimationTarget {
+      // An Ack confirmation can refresh a visible row while the pill and bubble are still moving.
+      let isSendTarget = prepared || isPreparedForSendAnimationTarget
+      let pill = showsNextMessageView ? nextMessageView?.acknowledgementView : messageView?.acknowledgementView
+      clearSendAnimationTargetLayerAnimations(excluding: isSendTarget ? nil : pill)
+      if isSendTarget {
         sendStatusView?.isInFlight = prepared
       }
       isPreparedForSendAnimationTarget = prepared
@@ -669,8 +675,10 @@ class MessageCollectionViewCell: UICollectionViewCell, UIGestureRecognizerDelega
     return count
   }
 
-  private func clearSendAnimationTargetLayerAnimations() {
-    SendMessageAnimationActions.removeAnimationsRecursively(from: self)
+  private func clearSendAnimationTargetLayerAnimations(excluding pill: MessageAcknowledgementView? = nil) {
+    // The legacy bubble animates a separate content clip. Keep it aligned with its gradient through confirmation.
+    let clip = pill == nil ? nil : messageView?.bubbleView.ackClipAnimations
+    SendMessageAnimationActions.removeAnimationsRecursively(from: self, excluding: pill, keeping: clip)
   }
 
   func sendAnimationTargetGeometryInWindow() -> SendMessageAnimationTargetGeometry? {

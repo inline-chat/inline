@@ -148,6 +148,41 @@ final class MessageBubbleView: UIView {
     MessageBubbleGeometry.path(in: bounds, side: side)
   }
 
+  var presentedAckWidth: CGFloat { lightingLayer.presentation()?.bounds.width ?? bounds.width }
+
+  private static let ackWidthPrefix = "ack.width."
+  var ackClipAnimations: (layer: CALayer, prefix: String) {
+    (contentView.layer, Self.ackWidthPrefix)
+  }
+
+  /// The gradient and its mask normally update with actions disabled. Move both edges and the
+  /// content clip on the same curve without stretching the text, corners or tail.
+  func animateAckWidth(from width: CGFloat, rightAligned: Bool, pill: MessageAcknowledgementView) {
+    let delta = bounds.width - width
+    guard width > 0, abs(delta) > 0.5, !lightingLayer.isHidden, !UIAccessibility.isReduceMotionEnabled else { return }
+    let start = CACurrentMediaTime()
+    func animate(_ layer: CALayer, _ key: String, from value: Any) {
+      let change = CABasicAnimation(keyPath: key)
+      change.fromValue = value
+      change.duration = 0.24
+      change.beginTime = layer.convertTime(start, from: nil)
+      change.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.7, 0.3, 1)
+      layer.add(change, forKey: Self.ackWidthPrefix + key)
+    }
+    for surface in [lightingLayer, contentView.layer] {
+      animate(surface, "bounds.size.width", from: surface.bounds.width - delta)
+      animate(surface, "position.x", from: surface.position.x + (rightAligned ? delta : -delta) / 2)
+    }
+    let old = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+    animate(fillLayer, "path", from: MessageBubbleGeometry.path(in: old, side: side).cgPath)
+    if !pill.isHidden {
+      pill.openingSide = rightAligned ? 1 : 0
+      if rightAligned, pill.isDescendant(of: contentView) {
+        animate(pill.layer, "position.x", from: pill.layer.position.x - delta)
+      }
+    }
+  }
+
   func configureContinuousGradient(topAlpha: CGFloat, bottomAlpha: CGFloat) {
     if let lightingAlphas,
        abs(lightingAlphas.top - topAlpha) <= 0.0001,

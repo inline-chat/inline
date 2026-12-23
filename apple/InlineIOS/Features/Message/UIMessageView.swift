@@ -288,8 +288,7 @@ class UIMessageView: UIView {
   }
 
   private var requiresMultilineContentLayout: Bool {
-    hasAcknowledgement ||
-      hasMessageActionRows ||
+    hasMessageActionRows ||
       !fullMessage.reactions.isEmpty ||
       shouldShowVoiceMessage ||
       fullMessage.message.documentId != nil ||
@@ -305,9 +304,10 @@ class UIMessageView: UIView {
           !text.containsEmoji
     else { return .multiline }
 
+    let ackWidth = hasAcknowledgement ? fullMessage.acknowledgementPillWidth + StackPadding.inlineTextMetadataSpacing : 0
     return MessageTextLayoutPolicy.mode(
       textWidth: singleLineTextWidth,
-      metadataWidth: MessageTimeAndStatus.measuredWidth(for: fullMessage, compatibleWith: traitCollection),
+      metadataWidth: MessageTimeAndStatus.measuredWidth(for: fullMessage, compatibleWith: traitCollection) + ackWidth,
       maximumBubbleContentWidth: maximumBubbleContentWidth,
       horizontalPadding: StackPadding.leading,
       spacing: StackPadding.inlineTextMetadataSpacing
@@ -399,6 +399,7 @@ class UIMessageView: UIView {
 
   let acknowledgementView = MessageAcknowledgementView()
   private var acknowledgementWidthConstraint: NSLayoutConstraint?
+  private var previousAckBubbleWidth: CGFloat?
 
   // MARK: - Initialization
 
@@ -886,6 +887,22 @@ class UIMessageView: UIView {
     setNeedsLayout()
   }
 
+  /// A different Ack width rebuilds a legacy row. Carry the visible width over to the new fill.
+  func bubbleWidthBeforeAckChange(to message: FullMessage) -> CGFloat? {
+    guard window != nil, fullMessage.id == message.id, fullMessage.acknowledgements != message.acknowledgements,
+          fullMessage.isAcknowledgementOnlyUpdate(to: message), !UIAccessibility.isReduceMotionEnabled
+    else { return nil }
+    return bubbleView.presentedAckWidth
+  }
+
+  func animateAcknowledgementChange(from previous: FullMessage?, bubbleWidth: CGFloat? = nil) {
+    guard let previous, previous.id == fullMessage.id,
+          previous.acknowledgements != fullMessage.acknowledgements else { return }
+    if let bubbleWidth { previousAckBubbleWidth = bubbleWidth }
+    if hasAcknowledgement { acknowledgementView.prepareArrival(from: previous) }
+    setNeedsLayout()
+  }
+
   func canUpdateAcknowledgementInPlace(to updatedMessage: FullMessage) -> Bool {
     let wasVisible = hasAcknowledgement
     let isVisible = displayMode != .threadAnchor
@@ -900,7 +917,7 @@ class UIMessageView: UIView {
     if shouldShowFloatingMetadata || shouldShowReactionsOutsideBubble || isEmojiOnlyMessage || isSticker {
       return .overlay
     }
-    return outgoing ? .outgoingBubble : .incomingBubble
+    return outgoing ? .outgoingBubble(bubbleColor) : .incomingBubble
   }
 
   private func configureAcknowledgementView() {
@@ -1677,6 +1694,7 @@ class UIMessageView: UIView {
   func setupSingleLineMessage() {
     singleLineContainer.addArrangedSubview(messageLabel)
     singleLineContainer.addArrangedSubview(metadataView)
+    addAcknowledgementIfNeeded(to: singleLineContainer)
     containerStack.addArrangedSubview(singleLineContainer)
   }
 
@@ -2312,9 +2330,16 @@ class UIMessageView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    if let previousAckBubbleWidth, !bubbleView.bounds.isEmpty {
+      self.previousAckBubbleWidth = nil
+      bubbleView.layoutIfNeeded()
+      let right = effectiveUserInterfaceLayoutDirection == .rightToLeft ? !outgoing : outgoing
+      bubbleView.animateAckWidth(from: previousAckBubbleWidth, rightAligned: right, pill: acknowledgementView)
+    }
     if let acknowledgementWidthConstraint {
       let width = min(fullMessage.acknowledgementPillWidth, max(fullMessage.acknowledgementMinimumPillWidth, bubbleView.contentView.bounds.width))
       if acknowledgementWidthConstraint.constant != width { acknowledgementWidthConstraint.constant = width }
+      if !acknowledgementView.bounds.isEmpty { acknowledgementView.playArrival() }
     }
   }
 
