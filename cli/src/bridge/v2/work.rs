@@ -1287,13 +1287,11 @@ impl Actor {
                 tokio::time::timeout(END_WORK_WITHIN, end_work(&session, UserId(actor))).await;
             log::debug!(target: "inline::bridge::v2", "chat={} handing back queued={queued:?} ended={ended:?}", self.chat_id);
         }
-        // Left pending, it would take the session back after a restart.
-        let dropped = self.drop_waiting();
         self.event(HoldEvent::ReleaseRequested {
             cause: ReleaseCause::Asked,
         })
         .await;
-        again.or_else(|| (dropped > 0).then(|| super::runtime::held_dropped(dropped)))
+        again
     }
 
     /// Takes this bridge's input out of the native queue, so nothing starts
@@ -1654,6 +1652,7 @@ impl Actor {
                 )
             });
         };
+        let card = self.card_by_interaction.get(&interaction).copied();
         // The card's resolution names who answered.
         let name = self.agent.names.of(actor).await;
         self.renderer.name_user(actor, name);
@@ -1670,12 +1669,14 @@ impl Actor {
             .await
         {
             Ok(inline_agent_bridge::harness::OpOutcome::Accepted { native }) => {
-                // Codex async questions come back as follow-up input.
+                // Codex async questions come back as follow-up input. It goes
+                // the way a typed message does, so it is not lost unread.
                 if let Some(text) = native.get("follow_up").and_then(|value| value.as_str())
                     && !text.is_empty()
                 {
+                    let id = InputId::new(uuid::Uuid::new_v4().to_string()).ok()?;
                     let input = Input {
-                        id: InputId::new(uuid::Uuid::new_v4().to_string()).ok()?,
+                        id: id.clone(),
                         content: inline_agent_bridge::harness::InputContent::text(text),
                         origin: if actor == self.agent.owner_user_id {
                             inline_agent_bridge::harness::Origin::Owner {
@@ -1686,20 +1687,20 @@ impl Actor {
                                 user: UserId(actor),
                             }
                         },
-                        delivery: match live_turn(&session) {
-                            Some(turn) => Delivery::Steer {
-                                expected_turn: turn,
-                                priority: SteerPriority::Next,
-                            },
-                            None => Delivery::Turn,
-                        },
+                        delivery: Delivery::Turn,
                     };
-                    if let Err(error) = session.send(input).await {
-                        return Some(format!(
-                            "The answer was recorded but not sent: {}",
-                            error.reason()
-                        ));
+                    let pending = PendingInput {
+                        id: id.clone(),
+                        sender: UserId(actor),
+                        required: Operation::Answer,
+                    };
+                    let card = card.unwrap_or_default();
+                    let ledger = &self.agent.ledger;
+                    if let Err(error) = ledger.begin(id.as_str(), self.chat_id, card, actor) {
+                        return Some(format!("The answer was recorded but not sent: {error}"));
                     }
+                    self.inputs.insert(id, (input, pending.clone(), card));
+                    Box::pin(self.deliver(pending)).await;
                 }
                 None
             }
@@ -2192,6 +2193,7 @@ impl Actor {
             // Until its sender knows, the next start says it.
             if settled {
                 self.mark(&input, InputState::Failed);
+                self.inputs.remove(&input);
             }
         }
     }
@@ -2249,6 +2251,7 @@ impl Actor {
 
     /// An input whose delivery was unknown is settled by the session: it ran.
     async fn settled(&mut self, input: &InputId) {
+        self.answer_replies.remove(input);
         if let Some(uncertain) = self.uncertain.remove(input)
             && uncertain.restarted
         {
@@ -2603,16 +2606,26 @@ impl Actor {
             for report in &reports {
                 let _ = self.agent.ledger.remove_lead_event(&report.event_id);
             }
+            // Sent again if the agent never read it, with what it carried.
+            if let Some((kept, _, _)) = self.inputs.get_mut(&pending.id) {
+                kept.content = input.content.clone();
+            }
         } else {
             self.return_reports(reports);
         }
         match result {
             Ok(receipt) => {
-                // A bare write stays Sent until the harness shows taking it.
-                if receipt.acceptance == Acceptance::Accepted {
+                // A bare write, or input that joins or follows a running turn,
+                // stays Sent until the agent shows reading it: it is lost
+                // with that turn or that process.
+                let read = matches!(
+                    receipt.disposition,
+                    InputDisposition::Started { .. } | InputDisposition::Absorbed
+                );
+                if read && receipt.acceptance == Acceptance::Accepted {
                     self.mark(&pending.id, InputState::Accepted);
                 }
-                self.answer_to = self.answer_replies.remove(&pending.id);
+                self.answer_to = self.answer_replies.get(&pending.id).copied();
                 // `send_message` with `reply_thread: "current"` anchors here.
                 if let (Some(tools), Some(native)) = (&self.agent.tools, &self.native) {
                     tools.record_request(native, self.chat_id, message_id);
@@ -2765,14 +2778,25 @@ impl Actor {
     async fn released(&mut self, cause: ReleaseCause) {
         self.finish_output().await;
         self.drop_session();
+        let agent = &self.agent.agent_name;
         if cause != ReleaseCause::Asked {
+            // Asked, and then a message came in before it let go.
+            if let Some(notice) = self.release_notice.take() {
+                let text =
+                    format!("{agent} was not released: a new message came in, so it goes on here.");
+                self.edit(notice, &paragraph(&text), None).await;
+            }
             return;
         }
         let mut builder = DocBuilder::new();
         builder.paragraph(&format!(
-            "{} is released. Nothing from Inline runs until it is mentioned again.",
-            self.agent.agent_name
+            "{agent} is released. Nothing from Inline runs until it is mentioned again."
         ));
+        // Left pending, it would take the session back after a restart.
+        let dropped = self.drop_waiting();
+        if dropped > 0 {
+            builder.paragraph(&super::runtime::held_dropped(dropped));
+        }
         if let (Some(native), Some(provider)) = (&self.native, self.agent.handoff_provider()) {
             match handoff_instruction(
                 provider,
@@ -3300,6 +3324,12 @@ impl Actor {
                     self.mark(id, InputState::Consumed);
                     self.inputs.remove(id);
                     self.settled(id).await;
+                }
+                // It runs next, as in the agent's own app.
+                InputFact::Unread => {
+                    if self.inputs.contains_key(id) {
+                        self.wait(id, true);
+                    }
                 }
                 // Taken out of the queue by this bridge (`take_queued`).
                 InputFact::Cancelled if self.removing.remove(id) => {}
@@ -4389,8 +4419,10 @@ impl Actor {
 
     /// Why this work holds a runtime update, if it does. A turn or card
     /// counts only while its session lives: a request that ended with its
-    /// process can never be answered, so it must not hold an update. A
-    /// usage limit holds nothing once its turn ended; the notice stays.
+    /// process can never be answered, so it must not hold an update. Nor do
+    /// messages that wait without a session: they run after the restart,
+    /// which would also end a pause. A usage limit holds nothing once its
+    /// turn ended; the notice stays.
     fn update_busy_reason(&self) -> Option<&'static str> {
         let live = self.session.is_some();
         let card = matches!(
@@ -4404,7 +4436,7 @@ impl Actor {
             Some("waiting on an answer")
         } else if live && self.turn.is_some() {
             Some("running a turn")
-        } else if !self.inputs.is_empty() || !self.uncertain.is_empty() {
+        } else if (live || self.paused) && !(self.inputs.is_empty() && self.uncertain.is_empty()) {
             Some("delivering a message")
         } else if !self.outbox.is_empty() || !self.edits.is_empty() {
             Some("posting to Inline")
@@ -4422,9 +4454,25 @@ impl Actor {
 
     /// A session that ended took its turn and open requests with it. Nothing
     /// waits on them any more, and their cards answer as no longer pending.
+    /// Whether it read the messages it had taken shows when it opens again.
     fn forget_ended_session(&mut self) {
         if self.session.is_some() {
             return;
+        }
+        for (id, (_, _, message_id)) in &self.inputs {
+            if self.held.contains(id) || self.uncertain.contains_key(id) {
+                continue;
+            }
+            if let Ok(Some(record)) = self.agent.ledger.get(id.as_str())
+                && record.state == InputState::Sent
+            {
+                let uncertain = Uncertain {
+                    chat_id: record.chat_id,
+                    message_id: *message_id,
+                    restarted: false,
+                };
+                self.uncertain.insert(id.clone(), uncertain);
+            }
         }
         self.turn = None;
         self.turn_started = None;
@@ -5757,6 +5805,9 @@ pub(crate) mod recovery_tests {
         pub(crate) end_turn: Box<dyn Fn()>,
         /// Stops that reached the session: `interrupt` or a stopped child.
         pub(crate) stops: Box<dyn Fn() -> Vec<String>>,
+        /// The next answer comes back as this input, as Codex's asynchronous
+        /// questions do.
+        pub(crate) follow_up: Box<dyn Fn(&str)>,
     }
 
     fn card_input(agent: &Agent, message: i64) -> Command {
@@ -5874,10 +5925,60 @@ pub(crate) mod recovery_tests {
         );
         assert_eq!(
             input_state(&agent, "card-input-61"),
-            Some(InputState::Accepted)
+            Some(InputState::Sent),
+            "not read before the card is answered"
         );
         assert!(work.card_waiting(), "the card still waits");
         assert_eq!(work.cards[&70].interaction, card);
+    }
+
+    /// The answer to one of Codex's asynchronous questions is input too: when
+    /// its turn is cut off before Codex reads it, it runs next.
+    pub(crate) async fn an_answer_dropped_unread_runs_next(
+        agent: Arc<Agent>,
+        harness: CardHarness,
+    ) {
+        let mut work = actor(agent.clone());
+        work.command(card_input(&agent, 60)).await;
+        let question = open_card(&mut work, &harness, "question-1", 70);
+        (harness.follow_up)("Blue");
+        let tap = ActionData::Decision {
+            i: question.as_str().to_owned(),
+            d: "deny".to_owned(),
+        };
+        assert_eq!(work.action(70, 1, tap).await, None);
+        let answer = (harness.sent)()[1].clone();
+        assert_eq!(answer.content.text, "Blue");
+        let Delivery::Steer { expected_turn, .. } = answer.delivery else {
+            panic!("into the running turn");
+        };
+        let ledger = || input_state(&agent, answer.id.as_str());
+        assert_eq!(ledger(), Some(InputState::Sent));
+
+        (harness.open)(Vec::new());
+        (harness.end_turn)();
+        let unread = Event::Input {
+            id: answer.id.clone(),
+            fact: InputFact::Unread,
+        };
+        let ended = Event::Turn {
+            turn: expected_turn,
+            phase: TurnPhase::Completed {
+                outcome: inline_agent_bridge::TurnOutcome::Interrupted,
+                inputs_consumed: Vec::new(),
+                error: None,
+                duration_ms: None,
+            },
+        };
+        for (seq, event) in [(101, unread), (102, ended)] {
+            let event = envelope(&work, seq, event);
+            work.envelope(event).await;
+        }
+        let sent = (harness.sent)();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2].id, answer.id);
+        assert_eq!(sent[2].content.text, "Blue");
+        assert_eq!(sent[2].delivery, Delivery::Turn);
     }
 
     /// A session that ends with a card up (its process exits or the
@@ -5908,6 +6009,26 @@ pub(crate) mod recovery_tests {
         work.event(HoldEvent::Detached).await;
         assert!(work.session.is_none());
         assert_eq!(work.update_busy_reason(), None, "nothing holds the update");
+        // Nor does a message that waits: it runs after the restart. That
+        // would end a pause, so a paused one does.
+        let Command::Input {
+            input,
+            pending,
+            message_id,
+            ..
+        } = card_input(&agent, 61)
+        else {
+            unreachable!()
+        };
+        let waits = input.id.clone();
+        work.inputs
+            .insert(waits.clone(), (*input, pending, message_id));
+        work.wait(&waits, false);
+        assert_eq!(work.update_busy_reason(), None);
+        work.paused = true;
+        assert_eq!(work.update_busy_reason(), Some("delivering a message"));
+        work.paused = false;
+        work.drop_waiting();
         assert!(work.turn.is_none());
         assert!(work.waiting.is_none());
         let tap = ActionData::Decision {

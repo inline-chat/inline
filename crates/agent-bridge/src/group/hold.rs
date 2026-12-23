@@ -331,11 +331,22 @@ impl HoldMachine {
                 state
             }
             // The harness's own confirmation, or the process exiting.
-            (S::Closing { cause, reopen, .. }, E::NativeReleased | E::Detached) => {
+            (
+                S::Closing {
+                    cause,
+                    reopen: false,
+                    ..
+                },
+                E::NativeReleased | E::Detached,
+            ) => {
                 effects.push(HoldEffect::Released { cause });
-                if !reopen {
-                    return S::Released;
-                }
+                S::Released
+            }
+            // It goes on here for a newer message, whatever it closed for.
+            (S::Closing { reopen: true, .. }, E::NativeReleased | E::Detached) => {
+                effects.push(HoldEffect::Released {
+                    cause: ReleaseCause::Stale,
+                });
                 effects.push(HoldEffect::Acquire);
                 S::Acquiring
             }
@@ -510,7 +521,7 @@ mod tests {
             assert!(machine.handle(HoldEvent::AcquireRequested, 1).is_empty());
             assert_eq!(
                 machine.handle(HoldEvent::NativeReleased, 2),
-                [released(ReleaseCause::Asked), HoldEffect::Acquire]
+                [released(ReleaseCause::Stale), HoldEffect::Acquire]
             );
         }
     }
@@ -532,7 +543,7 @@ mod tests {
         );
         assert_eq!(
             machine.handle(HoldEvent::Detached, 30 * MIN + 2),
-            [released(ReleaseCause::Idle), HoldEffect::Acquire]
+            [released(ReleaseCause::Stale), HoldEffect::Acquire]
         );
     }
 

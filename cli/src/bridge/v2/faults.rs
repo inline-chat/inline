@@ -102,6 +102,16 @@ struct FakeSession {
     children_hang: std::sync::atomic::AtomicBool,
     /// Lets the session go when asked, after writing this.
     last_words: Mutex<Option<String>>,
+    /// Like Codex, answers that it will let go or stop a child, and says on
+    /// the stream when it has.
+    lets_go_later: std::sync::atomic::AtomicBool,
+    /// With `lets_go_later`: the test says when it has.
+    still_closing: std::sync::atomic::AtomicBool,
+    /// Input it took into the running turn and drops unread when that turn is
+    /// interrupted, as Codex does.
+    unread: Mutex<Vec<InputId>>,
+    /// The next answer comes back as this input.
+    follow_up: Mutex<Option<String>>,
 }
 
 impl FakeSession {
@@ -206,6 +216,23 @@ impl Session for FakeSession {
         match &op {
             Op::Interrupt { .. } => {
                 self.stops.lock().unwrap().push("interrupt".to_owned());
+                let unread = std::mem::take(&mut *self.unread.lock().unwrap());
+                if !unread.is_empty() {
+                    let turn = self.live.lock().unwrap().take().expect("a turn runs");
+                    for id in unread.into_iter().rev() {
+                        let fact = InputFact::Unread;
+                        self.hub.emit(Event::Input { id, fact });
+                    }
+                    self.hub.emit(Event::Turn {
+                        turn,
+                        phase: inline_agent_bridge::harness::TurnPhase::Completed {
+                            outcome: inline_agent_bridge::TurnOutcome::Interrupted,
+                            inputs_consumed: Vec::new(),
+                            error: None,
+                            duration_ms: None,
+                        },
+                    });
+                }
                 if self.closes_on_stop.load(Ordering::SeqCst) {
                     self.live.lock().unwrap().take();
                     self.hub.emit(Event::State {
@@ -246,6 +273,10 @@ impl Session for FakeSession {
                 _ => "(answers)".to_owned(),
             };
             answers.push((interaction.as_str().to_owned(), decision));
+            if let Some(text) = self.follow_up.lock().unwrap().take() {
+                let native = serde_json::json!({ "follow_up": text });
+                return Box::pin(async move { Ok(OpOutcome::Accepted { native }) });
+            }
         }
         Box::pin(async { Ok(OpOutcome::accepted()) })
     }
@@ -266,9 +297,18 @@ impl Session for FakeSession {
             };
             self.live.lock().unwrap().take();
             self.hub.emit(said("last-words", &text));
+            let mut outcome = inline_agent_bridge::harness::ReleaseOutcome::NativeReleased;
+            if self.lets_go_later.load(Ordering::SeqCst) {
+                outcome = inline_agent_bridge::harness::ReleaseOutcome::Unsubscribed;
+                if !self.still_closing.load(Ordering::SeqCst) {
+                    self.hub.emit(Event::State {
+                        state: inline_agent_bridge::harness::RunState::Released,
+                    });
+                }
+            }
             Ok(Released {
                 key: self.key.clone(),
-                outcome: inline_agent_bridge::harness::ReleaseOutcome::NativeReleased,
+                outcome,
             })
         })
     }
@@ -652,6 +692,10 @@ fn session_fixture_on(
         closes_on_stop: Default::default(),
         children_hang: Default::default(),
         last_words: Mutex::new(None),
+        lets_go_later: Default::default(),
+        still_closing: Default::default(),
+        unread: Mutex::new(Vec::new()),
+        follow_up: Mutex::new(None),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -2240,6 +2284,19 @@ async fn running_with_owner_away() -> (
     oneshot::Sender<()>,
     Cleanup,
 ) {
+    restarted_with_owner_away(|_, _| ()).await
+}
+
+/// The same, started after `before`.
+async fn restarted_with_owner_away(
+    before: impl FnOnce(&Runtime, &inline_client::InMemoryBackend),
+) -> (
+    Arc<std::sync::atomic::AtomicBool>,
+    inline_client::InMemoryBackend,
+    Arc<FakeHarness>,
+    oneshot::Sender<()>,
+    Cleanup,
+) {
     let backend = inline_client::InMemoryBackend::new();
     let (mut runtime, harness, mut cleanup) =
         session_fixture_on(false, false, true, backend.clone());
@@ -2253,6 +2310,7 @@ async fn running_with_owner_away() -> (
     for chat_id in [9, 10] {
         runtime.loop_roots.insert(chat_id, chat_id);
     }
+    before(&runtime, &backend);
     let bot = runtime.agent.bot.clone();
     let mut events = bot.take_lossless_events().unwrap();
     bot.connect(inline_client::ConnectRequest::new(
@@ -2654,7 +2712,9 @@ async fn a_release_during_a_turn_stops_it_and_shows_how_to_continue() {
 /// after a restart.
 #[tokio::test]
 async fn a_release_drops_the_messages_that_wait() {
-    let (runtime, harness, mut cleanup) = session_fixture(false, true, false);
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, false, backend);
     let tx = spawn_work(&runtime, &mut cleanup);
     let (_, command) = input(&runtime, 711);
     tx.send(command).await.unwrap();
@@ -2663,16 +2723,44 @@ async fn a_release_drops_the_messages_that_wait() {
     tx.send(command).await.unwrap();
     until(|| state(&runtime, &waits) == Some(InputState::Pending)).await;
     *harness.session.last_words.lock().unwrap() = Some("Closing".to_owned());
-    assert_eq!(
-        release(&tx).await.as_deref(),
-        Some("Dropped the message that was still waiting.")
-    );
+    assert_eq!(release(&tx).await, None);
+    let dropped = "Dropped the message that was still waiting.";
+    assert_eq!(posted.lock().unwrap().containing(dropped), 1);
     assert_eq!(state(&runtime, &waits), Some(InputState::Discarded));
     // The next message takes the session back.
     let (next, command) = input(&runtime, 713);
     tx.send(command).await.unwrap();
     until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 2);
+}
+
+/// A message that comes in while the session still closes goes on in it, so
+/// nothing says to continue in a terminal.
+#[tokio::test]
+async fn a_message_during_a_release_goes_on_here() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    working_turn(&runtime, &harness, &tx, &posted).await;
+    let session = &harness.session;
+    *session.last_words.lock().unwrap() = Some("Half an answer".to_owned());
+    session.lets_go_later.store(true, Ordering::SeqCst);
+    session.still_closing.store(true, Ordering::SeqCst);
+    assert_eq!(release(&tx).await, None);
+    let (next, command) = input(&runtime, 717);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &next) == Some(InputState::Pending)).await;
+    session.hub.emit(Event::State {
+        state: inline_agent_bridge::harness::RunState::Released,
+    });
+    until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
+    let posted = posted.lock().unwrap();
+    let shown = &posted.messages;
+    let goes_on = "Fault was not released: a new message came in, so it goes on here.";
+    assert_eq!(posted.containing(goes_on), 1, "{shown:?}");
+    assert_eq!(posted.containing("Releasing Fault."), 0, "{shown:?}");
+    assert_eq!(posted.containing("--resume"), 0, "{shown:?}");
 }
 
 /// A session open in a terminal: the chat says so for each message, and the
@@ -2701,9 +2789,9 @@ async fn a_session_open_elsewhere_is_tried_again_by_the_next_message() {
         2
     );
     harness.elsewhere.store(false, Ordering::SeqCst);
-    let (last, command) = input(&runtime, 716);
+    let (_, command) = input(&runtime, 716);
     tx.send(command).await.unwrap();
-    until(|| state(&runtime, &last) == Some(InputState::Accepted)).await;
+    until(|| received_ids(&harness).len() == 3).await;
     let received = harness.session.received.lock().unwrap();
     let ran: Vec<&str> = received.iter().map(|input| input.id.as_str()).collect();
     let sent = [714, 715, 716].map(|message| input_id(2, 9, message, "direct"));
@@ -4487,7 +4575,141 @@ async fn a_steering_harness_still_steers_the_running_turn() {
     let steered = harness.session.received.lock().unwrap()[1].clone();
     assert_eq!(steered.id.as_str(), second);
     assert!(matches!(steered.delivery, Delivery::Steer { .. }));
-    assert_eq!(state(&runtime, &second), Some(InputState::Accepted));
+    assert_eq!(state(&runtime, &second), Some(InputState::Sent), "not read");
+}
+
+/// Starts a turn and sends two more messages into it, which it never reads.
+async fn turn_with_unread(
+    runtime: &Runtime,
+    harness: &FakeHarness,
+    tx: &work::CommandSender,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for message in 730..733 {
+        let (id, command) = input(runtime, message);
+        tx.send(command).await.unwrap();
+        ids.push(id);
+        until(|| received_ids(harness).len() == ids.len()).await;
+    }
+    let unread = ids[1..].iter().map(|id| InputId::new(id.clone()).unwrap());
+    *harness.session.unread.lock().unwrap() = unread.collect();
+    ids
+}
+
+/// Codex drops what it took into a turn but had not read when the turn is cut
+/// off ("No, and tell Codex what to do differently", or Stop). It runs next,
+/// once and in order, as in Codex's own app.
+#[tokio::test]
+async fn messages_dropped_unread_with_their_turn_run_next() {
+    let (runtime, harness, mut cleanup) = session_fixture(false, true, true);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let ids = turn_with_unread(&runtime, &harness, &tx).await;
+    let (reply, answer) = oneshot::channel();
+    tx.send(Command::Control {
+        control: Control::Stop,
+        actor: 1,
+        reply,
+    })
+    .await
+    .unwrap();
+    assert_eq!(answer.await.unwrap(), None);
+    until(|| received_ids(&harness).len() == 5).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(received_ids(&harness)[3..], ids[1..]);
+    assert_eq!(
+        harness.session.received.lock().unwrap()[3].delivery,
+        Delivery::Turn
+    );
+}
+
+/// `/release` drops them too, and says so.
+#[tokio::test]
+async fn a_release_drops_messages_its_turn_did_not_read() {
+    for later in [false, true] {
+        let backend = inline_client::InMemoryBackend::new();
+        let posted = record_posts(&backend);
+        let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+        let tx = spawn_work(&runtime, &mut cleanup);
+        let ids = turn_with_unread(&runtime, &harness, &tx).await;
+        *harness.session.last_words.lock().unwrap() = Some("Closing".to_owned());
+        harness.session.lets_go_later.store(later, Ordering::SeqCst);
+        assert_eq!(release(&tx).await, None);
+        let dropped = "Dropped the messages that were still waiting.";
+        until(|| posted.lock().unwrap().containing(dropped) == 1).await;
+        for id in &ids[1..] {
+            assert_eq!(state(&runtime, id), Some(InputState::Discarded));
+        }
+        assert_eq!(received_ids(&harness).len(), 3);
+    }
+}
+
+/// An agent that goes away with messages it took but never showed as read may
+/// have read them: their sender is told, and they are not sent twice.
+#[tokio::test]
+async fn messages_unread_when_their_agent_goes_away_are_reported() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let ids = turn_with_unread(&runtime, &harness, &tx).await;
+    harness.session.live.lock().unwrap().take();
+    harness.session.hub.emit(Event::State {
+        state: inline_agent_bridge::harness::RunState::Offline,
+    });
+    until(|| posted.lock().unwrap().containing("stopped unexpectedly") == 1).await;
+    let (next, command) = input(&runtime, 733);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
+    let told = "Fault could not confirm whether this ran.";
+    assert_eq!(posted.lock().unwrap().containing(told), 2);
+    for id in &ids[1..] {
+        assert_eq!(state(&runtime, id), Some(InputState::Failed));
+    }
+    assert_eq!(received_ids(&harness)[3..], [next]);
+}
+
+/// The bridge stops with messages its agent took and had not read: whether
+/// they ran is unknown, so the next start tells their sender once and never
+/// sends them again.
+#[tokio::test]
+async fn messages_unread_when_the_bridge_stops_are_reported() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    runtime.ensure_work(9, None).await.unwrap();
+    let tx = runtime.works[&9].tx.clone();
+    let ids = turn_with_unread(&runtime, &harness, &tx).await;
+    for id in &ids[1..] {
+        assert_eq!(state(&runtime, id), Some(InputState::Sent));
+    }
+    for (_, work) in runtime.works.drain() {
+        work.task.abort();
+        cleanup.tasks.push(work.task);
+    }
+    drop(runtime);
+    harness.session.live.lock().unwrap().take();
+
+    let told = "Fault could not confirm whether this ran";
+    for message in [733, 734] {
+        let mut restarted = runtime_on(&mut cleanup, harness.clone(), backend.clone());
+        restarted.recover().await;
+        restarted.ensure_work(9, None).await.unwrap();
+        let (next, command) = input(&restarted, message);
+        restarted.works[&9].tx.send(command).await.unwrap();
+        until(|| state(&restarted, &next) == Some(InputState::Accepted)).await;
+        for id in &ids[1..] {
+            assert_eq!(state(&restarted, id), Some(InputState::Failed));
+        }
+        assert_eq!(posted.lock().unwrap().containing(told), 2);
+        for (_, work) in restarted.works.drain() {
+            work.task.abort();
+            cleanup.tasks.push(work.task);
+        }
+        harness.session.live.lock().unwrap().take();
+    }
+    assert_eq!(received_ids(&harness)[..3], ids);
+    assert_eq!(received_ids(&harness).len(), 5);
 }
 
 /// An edited message that is waiting for the turn is still one message:
@@ -4546,11 +4768,15 @@ fn card_harness(harness: &Arc<FakeHarness>) -> work::recovery_tests::CardHarness
     let open = harness.session.clone();
     let end = harness.session.clone();
     let stops = harness.session.clone();
+    let answers = harness.session.clone();
     work::recovery_tests::CardHarness {
         sent: Box::new(move || sent.received.lock().unwrap().clone()),
         open: Box::new(move |ids| *open.open.lock().unwrap() = ids),
         end_turn: Box::new(move || *end.live.lock().unwrap() = None),
         stops: Box::new(move || stops.stops.lock().unwrap().clone()),
+        follow_up: Box::new(move |text| {
+            *answers.follow_up.lock().unwrap() = Some(text.to_owned());
+        }),
     }
 }
 
@@ -4570,6 +4796,16 @@ async fn a_message_typed_while_a_card_waits_goes_straight_in() {
 async fn an_offline_session_is_let_go_and_reopened() {
     let (runtime, harness, _cleanup) = session_fixture(false, true, true);
     work::recovery_tests::an_offline_session_is_let_go(
+        runtime.agent.clone(),
+        card_harness(&harness),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_answer_dropped_unread_with_its_turn_runs_next() {
+    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
+    work::recovery_tests::an_answer_dropped_unread_runs_next(
         runtime.agent.clone(),
         card_harness(&harness),
     )

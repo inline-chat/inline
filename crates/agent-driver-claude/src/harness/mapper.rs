@@ -640,6 +640,7 @@ impl ClaudeMapper {
         let key = match fact {
             InputFact::Consumed { .. } => "consumed",
             InputFact::Cancelled => "cancelled",
+            InputFact::Unread => "unread",
             InputFact::Rejected { .. } => "rejected",
         };
         if !self.facts.insert((input.as_str().to_string(), key)) {

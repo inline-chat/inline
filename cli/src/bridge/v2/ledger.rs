@@ -25,9 +25,10 @@ pub(crate) enum InputState {
     Received,
     /// Held in Inline: paused, acquiring, released or moved out of the queue.
     Pending,
-    /// Written; the harness's receipt has not arrived.
+    /// Written; the agent has not shown reading it. It can still be lost with
+    /// the turn or the process it went to.
     Sent,
-    /// The harness accepted it (started, steered, queued or absorbed).
+    /// The harness started a turn with it, or absorbed it.
     Accepted,
     /// The harness consumed it in a turn.
     Consumed,
