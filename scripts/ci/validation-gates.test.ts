@@ -66,6 +66,8 @@ describe("Apple lane inputs", () => {
     expect(lanesTouchedBy("apple/InlineRealtimeCore/Sources/Example.swift")).toEqual(["contracts", "swift-utilities"])
     expect(lanesTouchedBy("apple/TimelineLab/Sources/Example.swift")).toEqual(["contracts"])
     expect(lanesTouchedBy("apple/InlineKit/README.md")).toEqual(["contracts"])
+    expect(lanesTouchedBy("scripts/macos/fetch-sparkle.sh")).toEqual(["contracts", "macos-app"])
+    expect(lanesTouchedBy("cli/tests/fixtures/signed-channel.json")).toEqual(["swift-main"])
     expect(lanesTouchedBy("packages/protocol/trust-roots/inline-protocol-production.json")).toEqual(["swift-main", "macos-app", "ios-app"])
     expect(lanesTouchedBy("proto/core.proto")).toEqual(["contracts"])
     expect(lanesTouchedBy("scripts/macos/release-app.ts")).toEqual(["contracts"])

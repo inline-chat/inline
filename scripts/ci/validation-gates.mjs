@@ -57,10 +57,12 @@ export function appleLaneInputs(readManifest) {
   }
   return {
     contracts: { include: [...appleCommonInputs, "apple/", "proto/", "scripts/", "package.json", "bun.lock"], exclude: [], ignore: () => false },
-    // Swift secure-transport tests consume canonical trust roots from packages/protocol.
-    "swift-main": { include: [...appleCommonInputs, ...packageDirs("swift-main"), "packages/protocol/"], exclude: [], ignore: docs },
+    // Swift secure-transport tests consume canonical trust roots from packages/protocol,
+    // and the CLI installer tests verify the CLI's signed channel fixture.
+    "swift-main": { include: [...appleCommonInputs, ...packageDirs("swift-main"), "packages/protocol/", "cli/tests/fixtures/signed-channel.json"], exclude: [], ignore: docs },
     "swift-utilities": { include: [...appleCommonInputs, ...packageDirs("swift-utilities")], exclude: [], ignore: docs },
-    "macos-app": { include: [...appleCommonInputs, "apple/", "packages/protocol/"], exclude: appExcludes("macos-app", [...appleNonAppDirs, ...appleIOSOnlyDirs]), ignore: docs },
+    // Its Release build links the Sparkle that this script pins and unpacks.
+    "macos-app": { include: [...appleCommonInputs, "apple/", "packages/protocol/", "scripts/macos/fetch-sparkle.sh"], exclude: appExcludes("macos-app", [...appleNonAppDirs, ...appleIOSOnlyDirs]), ignore: docs },
     "ios-app": { include: [...appleCommonInputs, "apple/", "packages/protocol/"], exclude: appExcludes("ios-app", [...appleNonAppDirs, ...appleMacOnlyDirs]), ignore: docs },
   }
 }
