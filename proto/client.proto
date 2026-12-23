@@ -17,6 +17,10 @@ message MessageContentPayload {
   MessageVia via = 8;
   // The pack sticker this message is.
   Sticker sticker = 9;
+  // The video on another site this message shows.
+  RemoteVideo remote_video = 10;
+  // The stored GIF an unsent message is, so it is sent again by its ID.
+  optional int64 gif_id = 11;
 }
 
 message MessageVoiceContent {

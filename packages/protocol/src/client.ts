@@ -11,6 +11,7 @@ import type { PartialMessage } from "@protobuf-ts/runtime";
 import { reflectionMergePartial } from "@protobuf-ts/runtime";
 import { MessageType } from "@protobuf-ts/runtime";
 import { RpcCall } from "./core.js";
+import { RemoteVideo } from "./core.js";
 import { Sticker } from "./core.js";
 import { MessageVia } from "./core.js";
 import { MessageSubthread } from "./core.js";
@@ -63,6 +64,18 @@ export interface MessageContentPayload {
      * @generated from protobuf field: Sticker sticker = 9;
      */
     sticker?: Sticker;
+    /**
+     * The video on another site this message shows.
+     *
+     * @generated from protobuf field: RemoteVideo remote_video = 10;
+     */
+    remoteVideo?: RemoteVideo;
+    /**
+     * The stored GIF an unsent message is, so it is sent again by its ID.
+     *
+     * @generated from protobuf field: optional int64 gif_id = 11;
+     */
+    gifId?: bigint;
 }
 /**
  * @generated from protobuf message client.MessageVoiceContent
@@ -130,7 +143,9 @@ class MessageContentPayload$Type extends MessageType<MessageContentPayload> {
             { no: 6, name: "counts_as_unread", kind: "scalar", opt: true, T: 8 /*ScalarType.BOOL*/ },
             { no: 7, name: "reply_quote", kind: "scalar", opt: true, T: 9 /*ScalarType.STRING*/ },
             { no: 8, name: "via", kind: "message", T: () => MessageVia },
-            { no: 9, name: "sticker", kind: "message", T: () => Sticker }
+            { no: 9, name: "sticker", kind: "message", T: () => Sticker },
+            { no: 10, name: "remote_video", kind: "message", T: () => RemoteVideo },
+            { no: 11, name: "gif_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
     create(value?: PartialMessage<MessageContentPayload>): MessageContentPayload {
@@ -171,6 +186,12 @@ class MessageContentPayload$Type extends MessageType<MessageContentPayload> {
                 case /* Sticker sticker */ 9:
                     message.sticker = Sticker.internalBinaryRead(reader, reader.uint32(), options, message.sticker);
                     break;
+                case /* RemoteVideo remote_video */ 10:
+                    message.remoteVideo = RemoteVideo.internalBinaryRead(reader, reader.uint32(), options, message.remoteVideo);
+                    break;
+                case /* optional int64 gif_id */ 11:
+                    message.gifId = reader.int64().toBigInt();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -210,6 +231,12 @@ class MessageContentPayload$Type extends MessageType<MessageContentPayload> {
         /* Sticker sticker = 9; */
         if (message.sticker)
             Sticker.internalBinaryWrite(message.sticker, writer.tag(9, WireType.LengthDelimited).fork(), options).join();
+        /* RemoteVideo remote_video = 10; */
+        if (message.remoteVideo)
+            RemoteVideo.internalBinaryWrite(message.remoteVideo, writer.tag(10, WireType.LengthDelimited).fork(), options).join();
+        /* optional int64 gif_id = 11; */
+        if (message.gifId !== undefined)
+            writer.tag(11, WireType.Varint).int64(message.gifId);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
