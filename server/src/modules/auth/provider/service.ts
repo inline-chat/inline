@@ -189,7 +189,7 @@ export async function completeProviderCallback(input: {
     hashProviderSecret(randomSecret()),
   )
   if (!attempt || attempt.provider !== input.provider || attempt.status !== "pending_provider") {
-    throw new Error("Provider sign-in attempt is invalid or expired")
+    throw new ProviderAttemptInactiveError()
   }
 
   try {
@@ -623,6 +623,13 @@ function parseAppleUser(value: string | undefined): { name?: { firstName?: strin
 export class ProviderUnavailableError extends Error {
   constructor(readonly provider: AccountProvider) {
     super(`${provider} sign-in is not configured`)
+  }
+}
+
+/** The callback's attempt expired, was already used, or never existed. People cause this by reloading or going back. */
+export class ProviderAttemptInactiveError extends Error {
+  constructor() {
+    super("Provider sign-in attempt is invalid or expired")
   }
 }
 

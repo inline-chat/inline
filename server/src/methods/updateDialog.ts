@@ -10,6 +10,8 @@ import type { HandlerContext } from "@in/server/controllers/helpers"
 import type { Peer, Update } from "@inline-chat/protocol/core"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import {
   emitChatListOpenUpdates,
@@ -43,8 +45,17 @@ export const Response = Type.Object({
 
 export const handler = async (
   input: Static<typeof Input>,
-  { currentUserId, currentSessionId }: HandlerContext,
+  context: HandlerContext,
 ): Promise<Static<typeof Response>> => {
+  const { dialog } = await changeDialog(input, context)
+  return { dialog }
+}
+
+/** `archiveUpdate` is what the caller's other sessions got, when the change was stored. */
+export const changeDialog = async (
+  input: Static<typeof Input>,
+  { currentUserId, currentSessionId }: HandlerContext,
+): Promise<Static<typeof Response> & { archiveUpdate?: Update }> => {
   if (input.order !== undefined && !FractionalIndex.isValid(input.order)) {
     throw new InlineError(InlineError.ApiError.BAD_REQUEST)
   }
@@ -88,7 +99,7 @@ export const handler = async (
   }
 
   let previousArchived: boolean | null | undefined
-  let shouldPublishArchiveUpdate = false
+  let storedArchive: UpdateSeqAndDate | undefined
   let shouldPromoteToChatList = false
 
   let dialog = await db.transaction(async (tx) => {
@@ -183,18 +194,16 @@ export const handler = async (
       throw new InlineError(InlineError.ApiError.INTERNAL)
     }
 
-    shouldPublishArchiveUpdate = input.archived !== undefined && input.archived !== previousArchived
-
-    if (shouldPublishArchiveUpdate) {
+    if (input.archived !== undefined && input.archived !== previousArchived) {
       const userUpdate: ServerUpdate["update"] = {
         oneofKind: "userDialogArchived",
         userDialogArchived: {
           peerId: outputPeer,
-          archived: input.archived ?? false,
+          archived: input.archived,
         },
       }
 
-      await UserBucketUpdates.enqueue({ userId: currentUserId, update: userUpdate }, { tx })
+      storedArchive = await UserBucketUpdates.enqueue({ userId: currentUserId, update: userUpdate }, { tx })
     }
 
     return updatedDialog
@@ -204,8 +213,11 @@ export const handler = async (
     throw new InlineError(InlineError.ApiError.INTERNAL)
   }
 
-  if (shouldPublishArchiveUpdate) {
-    const update: Update = {
+  let archiveUpdate: Update | undefined
+  if (storedArchive) {
+    archiveUpdate = {
+      seq: storedArchive.seq,
+      date: encodeDateStrict(storedArchive.date),
       update: {
         oneofKind: "dialogArchived",
         dialogArchived: {
@@ -215,7 +227,7 @@ export const handler = async (
       },
     }
 
-    RealtimeUpdates.pushToUser(currentUserId, [update], { skipSessionId: currentSessionId })
+    RealtimeUpdates.pushToUser(currentUserId, [archiveUpdate], { skipSessionId: currentSessionId })
   }
 
   if (shouldPromoteToChatList && dialog.chatId) {
@@ -240,5 +252,5 @@ export const handler = async (
   // AI did this, check more
   const unreadCount = await DialogsModel.getUnreadCount(dialog.chatId, currentUserId)
 
-  return { dialog: encodeDialogInfo({ ...dialog, unreadCount }) }
+  return { dialog: encodeDialogInfo({ ...dialog, unreadCount }), archiveUpdate }
 }

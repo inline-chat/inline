@@ -681,6 +681,34 @@ describe("NUL in message text", () => {
     expect(encodeFullMessage({ message: processed, encodingForUserId: 100, encodingForPeer: { peer } }).blockContent).toBeUndefined()
   })
 
+  it("keeps blocks and drops entities an older edit left on the message", () => {
+    const { row, blockContent } = storedProgressRow("before🚀 after")
+    const payload = encryptStoredBlockContent({ text: "before🚀 after", blockContent })
+    const processed = MessageModel.processMessage({
+      ...row,
+      blockContent: {
+        ...row.blockContent!,
+        payloadEncrypted: payload.encrypted,
+        payloadIv: payload.iv,
+        payloadTag: payload.authTag,
+      },
+    })
+    expect(processed.blockContent).toEqual(blockContent)
+    expect(processed.entities).toBeNull()
+  })
+
+  it("uses the block copy's entities when the message has different ones", () => {
+    const { row, entities } = storedProgressRow("before🚀 after")
+    const older = encryptBinary(MessageEntities.toBinary(MessageEntities.create({
+      entities: [{ type: MessageEntity_Type.ITALIC, offset: 0n, length: 6n, entity: { oneofKind: undefined } }],
+    })))
+    const processed = MessageModel.processMessage({
+      ...row, entitiesEncrypted: older.encrypted, entitiesIv: older.iv, entitiesTag: older.authTag,
+    })
+    expect(processed.blockContent).not.toBeNull()
+    expect(processed.entities).toEqual(entities)
+  })
+
   it("replaces NUL only for display", () => {
     expect(displayMessageText("a\0b\0")).toBe("a�b�")
     expect(displayMessageText("plain")).toBe("plain")

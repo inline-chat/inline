@@ -11,6 +11,7 @@ import { handler as readMessagesHandler } from "@in/server/methods/readMessages"
 import { readMessages } from "@in/server/functions/messages.readMessages"
 import { UpdatesModel } from "@in/server/db/models/updates"
 import { getMessages } from "@in/server/functions/messages.getMessages"
+import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
 
 // Test state
 let currentUser: DbUser
@@ -418,6 +419,7 @@ describe("markAsUnread", () => {
     }
 
     await markAsUnread({ peer: childPeerId }, context)
+    await applicationBackgroundWork.waitForIdle()
 
     const afterMarkParentMessages = await getMessages(
       {
@@ -458,6 +460,7 @@ describe("markAsUnread", () => {
         ip: undefined,
       },
     )
+    await applicationBackgroundWork.waitForIdle()
 
     const afterReadParentMessages = await getMessages(
       {

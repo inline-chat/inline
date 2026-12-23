@@ -9,6 +9,7 @@ import { getUpdateGroup, type UpdateGroup } from "@in/server/modules/updates"
 import { invalidateChatInfoCache } from "@in/server/modules/cache/chatInfo"
 import { publishCacheInvalidation } from "@in/server/modules/cache/cluster"
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { Log } from "@in/server/utils/log"
 import { eq } from "drizzle-orm"
@@ -297,6 +298,8 @@ const pushUpdates = async ({
   }
 
   const chatInfoUpdate: Update = {
+    seq: chat.updateSeq ?? undefined,
+    date: chat.lastUpdateDate ? encodeDateStrict(chat.lastUpdateDate) : undefined,
     update: {
       oneofKind: "chatInfo",
       chatInfo: updatePayload.chatInfo,

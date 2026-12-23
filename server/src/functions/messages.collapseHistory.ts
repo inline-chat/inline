@@ -10,6 +10,7 @@ import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { sql } from "drizzle-orm"
 
@@ -42,7 +43,7 @@ export const collapseHistory = async (input: Input, context: FunctionContext): P
         : chat.minUserId
       : null
 
-  const effectiveMaxId = await db.transaction(async (tx) => {
+  const { maxId: effectiveMaxId, stored } = await db.transaction(async (tx) => {
     const [dialog] = await tx
       .insert(dialogs)
       .values({
@@ -78,7 +79,7 @@ export const collapseHistory = async (input: Input, context: FunctionContext): P
       },
     }
 
-    await UserBucketUpdates.enqueue(
+    const stored = await UserBucketUpdates.enqueue(
       {
         userId: context.currentUserId,
         update: userUpdate,
@@ -86,10 +87,12 @@ export const collapseHistory = async (input: Input, context: FunctionContext): P
       { tx },
     )
 
-    return maxId
+    return { maxId, stored }
   })
 
   const update: Update = {
+    seq: stored.seq,
+    date: encodeDateStrict(stored.date),
     update: {
       oneofKind: "dialogCollapsedMaxId",
       dialogCollapsedMaxId: {
