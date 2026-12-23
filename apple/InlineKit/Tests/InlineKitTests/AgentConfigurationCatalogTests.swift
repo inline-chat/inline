@@ -1,3 +1,4 @@
+import Foundation
 import InlineProtocol
 import Testing
 
@@ -184,6 +185,53 @@ struct AgentConfigurationCatalogTests {
     #expect(snapshot.reasoningOptions(forModelID: nil)?.isEmpty == true)
     #expect(snapshot.automaticReasoningTitle(forModelID: nil) == "Use default")
     #expect(snapshot.compatibleReasoningEffortID("high", forModelID: nil) == nil)
+  }
+
+  @Test("a thread names its reasoning level only when the level is known")
+  @MainActor
+  func reasoningLevelTitle() throws {
+    let database = AppDatabase.shared
+    try #require(!database.isPersistent)
+    let botUserID: Int64 = 56_001
+    let catalog = InlineProtocol.AgentConfigurationCatalog.with {
+      $0.models = .with {
+        $0.options = [
+          .with { $0.id = "opus"; $0.label = "Opus 5.6"; $0.defaultReasoningEffortID = "medium" },
+          .with { $0.id = "sonnet"; $0.label = "Sonnet 5.6" },
+        ]
+        $0.defaultModelID = "opus"
+      }
+      $0.reasoning = .with {
+        $0.options = [
+          .with { $0.id = "medium"; $0.label = "Medium" },
+          .with { $0.id = "high"; $0.label = "High" },
+        ]
+      }
+    }
+    let payload = try catalog.serializedData()
+    try database.dbWriter.write { db in
+      try StoredAgentConfigurationCatalog(botUserId: botUserID, payload: payload, fetchedAt: Date()).save(db)
+    }
+
+    func titles(modelID: String?, reasoningID: String?) -> [String?] {
+      let context = InlineProtocol.AgentThreadContext.with {
+        $0.botUserID = botUserID
+        if let modelID { $0.configuration.modelID = modelID }
+        if let reasoningID { $0.configuration.reasoningEffortID = reasoningID }
+      }
+      let chat = Chat(
+        id: 56_002, date: Date(), type: .thread, title: "Agent", spaceId: nil,
+        agentContext: Chat.serializedAgentContext(context)
+      )
+      let model = AgentThreadToolbarModel(peer: .thread(id: 56_002))
+      model.apply(.init(chat: chat, bot: User(id: botUserID, email: nil, firstName: "Agent")))
+      defer { model.cancel() }
+      return [model.modelTitle, model.reasoningLevelTitle, model.reasoningTitle]
+    }
+
+    #expect(titles(modelID: nil, reasoningID: nil) == ["Opus 5.6", "Medium", "Medium"])
+    #expect(titles(modelID: "sonnet", reasoningID: nil) == ["Sonnet 5.6", nil, "Automatic"])
+    #expect(titles(modelID: "sonnet", reasoningID: "high") == ["Sonnet 5.6", "High", "High"])
   }
 
   @Test("default IDs must resolve to compatible typed choices")
