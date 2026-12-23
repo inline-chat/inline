@@ -378,6 +378,9 @@ public actor UpdatesEngine: Sendable {
             deferredEffects.append(.agentSettings(agentSettings.settings))
           }
 
+        case .stickers:
+          deferredEffects.append(.stickerLibraryChanged)
+
         default:
           break
       }
@@ -1870,6 +1873,7 @@ enum RealtimeUpdateDiagnostics {
       case .agentSettings: return "agentSettings"
       case .unreadActivity: return "unreadActivity"
       case .composeSuggestion: return "composeSuggestion"
+      case .stickers: return "stickers"
     }
   }
 }
@@ -2251,6 +2255,7 @@ enum DeferredUpdateEffect: Sendable {
   case fetchMissingDialog(peer: Peer)
   /// What is stored here could not settle a chat's unread count (see `UnreadState`).
   case checkUnreadCount(peer: Peer)
+  case stickerLibraryChanged
 
   nonisolated func perform() {
     switch self {
@@ -2279,6 +2284,8 @@ enum DeferredUpdateEffect: Sendable {
         Task { await MissingDialogFetcher.shared.fetch(peer) }
       case let .checkUnreadCount(peer):
         ReadStateSync.shared.schedule(peer, validatingCount: true)
+      case .stickerLibraryChanged:
+        Task { @MainActor in StickerLibraryStore.shared.refresh() }
     }
   }
 }

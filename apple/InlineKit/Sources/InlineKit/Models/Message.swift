@@ -674,7 +674,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
 
   private static func hasContentPayload(_ payload: Client_MessageContentPayload) -> Bool {
     payload.hasVoice || payload.hasActions || payload.hasReplies || payload.hasServiceMessage || payload.hasSubthread || payload.hasCountsAsUnread
-      || payload.hasVia
+      || payload.hasVia || payload.hasSticker
   }
 
   private static func contentPayload(from voice: InlineProtocol.Voice) -> Client_MessageContentPayload {
@@ -707,6 +707,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
     }
     if message.hasCountsAsUnread { payload.countsAsUnread = message.countsAsUnread }
     if message.hasVia { payload.via = message.via }
+    if message.hasSticker { payload.sticker = message.sticker }
 
     return hasContentPayload(payload) ? payload : nil
   }
@@ -846,6 +847,10 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
           merged.via = existing.via
         }
 
+        if !incoming.hasSticker, existing.hasSticker {
+          merged.sticker = existing.sticker
+        }
+
         return hasContentPayload(merged) ? merged : nil
 
       case let (incoming?, nil):
@@ -968,6 +973,12 @@ public extension Message {
   var serviceMessage: MessageService? {
     guard let contentPayload, contentPayload.hasServiceMessage else { return nil }
     return contentPayload.serviceMessage
+  }
+
+  /// The pack sticker this message is. Nil for the older stickers that are only a photo.
+  var sticker: InlineProtocol.Sticker? {
+    guard let contentPayload, contentPayload.hasSticker else { return nil }
+    return contentPayload.sticker
   }
 
   var isServiceMessage: Bool {
@@ -1172,7 +1183,7 @@ public extension Message {
     } else if let text, !text.isEmpty {
       text
     } else if isSticker == true {
-      "🖼️ Sticker"
+      MessagePreviewText.sticker(sticker)
     } else if fileId != nil {
       "📄 File"
     } else if let _ = photoId {
@@ -1195,7 +1206,7 @@ public extension Message {
     } else if let text, !text.isEmpty {
       text
     } else if isSticker == true {
-      "Sticker"
+      MessagePreviewText.sticker(sticker, fallbackEmoji: nil)
     } else if fileId != nil {
       "File"
     } else if let _ = photoId {
@@ -1217,6 +1228,11 @@ public extension Message {
 }
 
 public enum MessagePreviewText {
+  /// A pack sticker reads as the emoji it stands for.
+  public static func sticker(_ sticker: InlineProtocol.Sticker?, fallbackEmoji: String? = "🖼️") -> String {
+    [sticker?.emojis.first ?? fallbackEmoji, "Sticker"].compactMap(\.self).joined(separator: " ")
+  }
+
   public static func document(fileName: String?, includesEmoji: Bool = true) -> String {
     let normalizedName = fileName?
       .components(separatedBy: .whitespacesAndNewlines)
@@ -1239,7 +1255,7 @@ public extension InlineProtocol.Message {
     } else if hasMessage {
       message
     } else if isSticker == true {
-      "🖼️ Sticker"
+      MessagePreviewText.sticker(hasSticker ? sticker : nil)
     } else if case .nudge = media.media {
       "👋 Nudge"
     } else if media.photo.hasPhoto {
@@ -1261,7 +1277,7 @@ public extension InlineProtocol.Message {
     } else if hasMessage {
       message
     } else if isSticker == true {
-      "Sticker"
+      MessagePreviewText.sticker(hasSticker ? sticker : nil, fallbackEmoji: nil)
     } else if case .nudge = media.media {
       "Nudge"
     } else if media.photo.hasPhoto {
@@ -1612,6 +1628,12 @@ public extension Message {
           incoming: message.contentPayload,
           existing: existing.contentPayload
         )
+      }
+      // Its pack was taken down: the server now sends words in the sticker's place.
+      if !protocolMessage.hasSticker, !protocolMessage.isSticker, message.contentPayload?.hasSticker == true {
+        message.contentPayload?.clearSticker()
+        if let payload = message.contentPayload, !hasContentPayload(payload) { message.contentPayload = nil }
+        message.photoId = protocolMessage.hasMedia ? message.photoId : nil
       }
       if authoritativeSnapshot || protocolMessage.hasMedia, !protocolMessage.media.voice.hasVoice {
         message.setVoiceContent(nil)

@@ -25,6 +25,8 @@ public struct SendMessageTransaction: Transaction2 {
     public var chatId: Int64
     public var replyToMsgId: Int64?
     public var isSticker: Bool?
+    /// The pack sticker to send.
+    public var sticker: InlineProtocol.Sticker?
     public var isNudge: Bool
     public var entities: MessageEntities?
     public var sendMode: MessageSendMode?
@@ -37,6 +39,7 @@ public struct SendMessageTransaction: Transaction2 {
       case chatId
       case replyToMsgId
       case isSticker
+      case sticker
       case isNudge
       case entities
       case sendMode
@@ -50,6 +53,7 @@ public struct SendMessageTransaction: Transaction2 {
       chatId: Int64,
       replyToMsgId: Int64?,
       isSticker: Bool?,
+      sticker: InlineProtocol.Sticker? = nil,
       isNudge: Bool,
       entities: MessageEntities?,
       sendMode: MessageSendMode?,
@@ -61,6 +65,7 @@ public struct SendMessageTransaction: Transaction2 {
       self.chatId = chatId
       self.replyToMsgId = replyToMsgId
       self.isSticker = isSticker
+      self.sticker = sticker
       self.isNudge = isNudge
       self.entities = entities
       self.sendMode = sendMode
@@ -75,6 +80,7 @@ public struct SendMessageTransaction: Transaction2 {
       chatId = try container.decode(Int64.self, forKey: .chatId)
       replyToMsgId = try container.decodeIfPresent(Int64.self, forKey: .replyToMsgId)
       isSticker = try container.decodeIfPresent(Bool.self, forKey: .isSticker)
+      sticker = try container.decodeIfPresent(Data.self, forKey: .sticker).map { try .init(serializedBytes: $0) }
       isNudge = try container.decodeIfPresent(Bool.self, forKey: .isNudge) ?? false
       entities = try container.decodeIfPresent(MessageEntities.self, forKey: .entities)
       if let rawValue = try container.decodeIfPresent(Int.self, forKey: .sendMode) {
@@ -93,6 +99,7 @@ public struct SendMessageTransaction: Transaction2 {
       try container.encode(chatId, forKey: .chatId)
       try container.encodeIfPresent(replyToMsgId, forKey: .replyToMsgId)
       try container.encodeIfPresent(isSticker, forKey: .isSticker)
+      try container.encodeIfPresent(sticker?.serializedData(), forKey: .sticker)
       if isNudge {
         try container.encode(isNudge, forKey: .isNudge)
       }
@@ -111,6 +118,7 @@ public struct SendMessageTransaction: Transaction2 {
     chatId: Int64,
     replyToMsgId: Int64? = nil,
     isSticker: Bool? = nil,
+    sticker: InlineProtocol.Sticker? = nil,
     isNudge: Bool = false,
     entities: MessageEntities? = nil,
     sendMode: MessageSendMode? = nil
@@ -121,7 +129,8 @@ public struct SendMessageTransaction: Transaction2 {
       peerId: peerId,
       chatId: chatId,
       replyToMsgId: replyToMsgId,
-      isSticker: isSticker,
+      isSticker: isSticker ?? (sticker == nil ? nil : true),
+      sticker: sticker,
       isNudge: isNudge,
       entities: entities,
       sendMode: sendMode,
@@ -142,6 +151,7 @@ public struct SendMessageTransaction: Transaction2 {
       if let entities = context.entities { $0.entities = entities }
       if let sendMode = context.sendMode { $0.sendMode = sendMode }
       if context.isNudge { $0.media = InputMedia.fromNudge() }
+      if let sticker = context.sticker { $0.media = InputMedia.fromStickerId(sticker.id) }
     })
   }
 
@@ -206,6 +216,7 @@ public struct SendMessageTransaction: Transaction2 {
       photoId: nil,
       videoId: nil,
       documentId: nil,
+      contentPayload: context.sticker.map { sticker in .with { $0.sticker = sticker } },
       blockContentPayload: .literalBlocks(text: context.text, entities: context.entities),
       transactionId: nil, // No longer using transaction ID in new system
       isSticker: context.isSticker,
@@ -272,6 +283,10 @@ public struct SendMessageTransaction: Transaction2 {
     // overtake the local projection.
     await MainActor.run {}
     #endif
+
+    if let sticker = context.sticker {
+      Task { @MainActor in StickerLibraryStore.shared.noteSent(sticker) }
+    }
 
     // Clear typing status (after the message: queued before it, its main actor work went ahead of the message)
     Task(priority: .utility) {
@@ -381,6 +396,7 @@ public extension Transaction2 where Self == SendMessageTransaction {
     chatId: Int64,
     replyToMsgId: Int64? = nil,
     isSticker: Bool? = nil,
+    sticker: InlineProtocol.Sticker? = nil,
     isNudge: Bool = false,
     entities: MessageEntities? = nil,
     sendMode: MessageSendMode? = nil
@@ -391,6 +407,7 @@ public extension Transaction2 where Self == SendMessageTransaction {
       chatId: chatId,
       replyToMsgId: replyToMsgId,
       isSticker: isSticker,
+      sticker: sticker,
       isNudge: isNudge,
       entities: entities,
       sendMode: sendMode
