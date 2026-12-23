@@ -16,6 +16,7 @@ import {
 } from "../../database/models"
 import type { InlinePersistenceCollection } from "../../database/persistence"
 import { DbQueryPlanType } from "../../database/types"
+import { forgetLiveMessageChanges } from "../updates"
 import { MemorySyncStorage, type SyncStorage } from "./sync-storage"
 import { DbSyncStorage } from "./db-sync-storage"
 import { SyncEngine, type SyncBucketStall, type SyncEngineOptions, type SyncRpcClient } from "./sync-engine"
@@ -69,7 +70,7 @@ class FakeSyncClient implements SyncRpcClient {
   readonly calls: Array<{ method: Method; input: RpcCall["input"] }> = []
   chatUpdates: (
     input: Extract<RpcCall["input"], { oneofKind: "getUpdates" }>,
-  ) => RpcResult["result"] = () => ({
+  ) => RpcResult["result"] | Promise<RpcResult["result"]> = () => ({
     oneofKind: "getUpdates",
     getUpdates: {
       updates: [],
@@ -385,6 +386,59 @@ describe("SyncEngine", () => {
     )
     expect(chatFetches).toHaveLength(0)
     expect(await context.storage.getBucketState(chatKey)).toMatchObject({ seq: 3 })
+    await context.engine.stop()
+  })
+
+  it("fetches after a reconnect what was pushed before it and still waited: that copy lacks what came since", async () => {
+    const context = createEngine()
+    const reaction = (emoji: string) => ({ emoji, userId: 7n, messageId: 102n, chatId: 10n, date: 1_004n })
+    const edit = (...emoji: string[]) =>
+      Update.create({
+        seq: 4,
+        date: 1_004n,
+        update: {
+          oneofKind: "editMessage",
+          editMessage: {
+            message: { id: 102n, chatId: 10n, fromId: 7n, out: false, date: 1_002n, message: "edited", reactions: { reactions: emoji.map(reaction) } },
+          },
+        },
+      })
+    await context.storage.setBucketState(chatKey, { seq: 1, date: 1_001 })
+    await context.engine.connectionOpened()
+    await context.engine.processPush([messageUpdate(2, 102)])
+    await context.engine.idle()
+
+    // The edit comes ahead of change 3, and waits for the read of it. A reaction is pushed, and the connection drops.
+    let drop = (_error: Error) => {}
+    context.client.chatUpdates = () => new Promise((_resolve, reject) => void (drop = reject))
+    await context.engine.processPush([edit("👀")])
+    await vi.waitFor(() => expect(context.client.calls.at(-1)?.input.oneofKind).toBe("getUpdates"))
+    await context.engine.processPush([messageUpdate(3, 103)])
+    await context.engine.processPush([
+      Update.create({ update: { oneofKind: "updateReaction", updateReaction: { reaction: reaction("🎉") } } }),
+    ])
+    context.engine.connectionInterrupted()
+    drop(new Error("disconnected"))
+    await context.engine.idle()
+
+    context.client.chatUpdates = () => ({
+      oneofKind: "getUpdates",
+      getUpdates: {
+        updates: [messageUpdate(3, 103), edit("👀", "🎉")],
+        seq: 4n,
+        date: 1_004n,
+        final: true,
+        resultType: GetUpdatesResult_ResultType.SLICE,
+        skippedSequences: [],
+      },
+    })
+    forgetLiveMessageChanges(context.db)
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+    const message = context.db.get(context.db.ref(DbObjectKind.Message, messageKey(chatId(10), messageId(102))))
+    expect(message?.message).toBe("edited")
+    expect(message?.reactions?.reactions.map(({ emoji }) => emoji)).toEqual(["👀", "🎉"])
+    expect(await context.storage.getBucketState(chatKey)).toMatchObject({ seq: 4 })
     await context.engine.stop()
   })
 

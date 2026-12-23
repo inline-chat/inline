@@ -293,6 +293,9 @@ export class SyncEngine {
     this.stopped = false
     const generation = ++this.connectionGeneration
     this.discoveryAnswered = false
+    // Pushed on the last connection and still waiting for a change before it: its copy of a message is from then, and
+    // would undo a reaction pushed since. It is fetched (`targetSeq` stays), as the server has it now.
+    for (const work of this.workById.values()) work.buffered.clear()
     this.setCatchingUp(true)
     // Not the end: each read below initializes again, under its own bounded retries.
     await this.storage.initialize().catch((error: unknown) => {
