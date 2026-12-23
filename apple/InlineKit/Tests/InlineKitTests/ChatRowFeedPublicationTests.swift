@@ -239,18 +239,18 @@ struct ChatRowFeedPublicationTests {
   }
 
   @Test @MainActor
-  func collapsedHistoryThroughTheSectionedModelIsAPresentationChange() async throws {
+  func clearingCollapsedHistoryIsAPresentationChange() async throws {
     let fixture = try await RowFixture()
-    let sectioned = MessagesSectionedViewModel(
+    let model = MessagesProgressiveViewModel(
       peer: fixture.peer, initialState: fixture.initialState(rows: Array(fixture.messages[89 ... 99])),
-      collapsedMaxId: 92, database: fixture.database, publisher: fixture.publisher
+      collapsedMaxId: 92, database: fixture.database, publisher: fixture.publisher, currentUserId: 1
     )
-    defer { sectioned.dispose() }
-    let initial = try #require(sectioned.rowFeed.snapshot)
+    defer { model.dispose() }
+    let initial = try #require(model.rowFeed.snapshot)
     #expect(initial.rows.contains { $0.id == .collapsedHistory })
     #expect(Self.messageIDs(initial).first == 93)
-    sectioned.setCollapsedMaxId(nil)
-    let after = try #require(sectioned.rowFeed.snapshot)
+    model.rowFeed.setCollapsedMaxId(nil)
+    let after = try #require(model.rowFeed.snapshot)
     #expect(after.reason == .presentation)
     #expect(Self.messageIDs(after).first == 90)
     #expect(!after.rows.contains { $0.id == .collapsedHistory })

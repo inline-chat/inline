@@ -13,7 +13,6 @@ import UIKit
 ///
 /// - `--timeline-harness-open latest|unread|saved` picks the opening.
 /// - `--timeline-harness-count N` seeds N messages (420).
-/// - `--timeline-harness-collection` shows the collection view list instead, for comparison.
 /// - `--timeline-harness-push` pushes the chat onto a stack, so it can be swiped back.
 /// - `--timeline-harness-prepare` (with push) reads the chat's window before each push, as the app does.
 /// - `--timeline-legacy-rows` shows every message with the older view, to check the fallback rows.
@@ -327,8 +326,7 @@ private struct TimelineHarnessChat: UIViewRepresentable {
     Self.applyEdgeTuning()
     let view = ChatContainerView(
       peerId: fixture.peer, chatId: fixture.chatId, spaceId: nil, initialMessages: initialState,
-      isPreview: CommandLine.arguments.contains("--timeline-harness-preview"), theme: theme,
-      usesTimeline: !CommandLine.arguments.contains("--timeline-harness-collection")
+      isPreview: CommandLine.arguments.contains("--timeline-harness-preview"), theme: theme
     )
     box.container = view
     // A focus asked for as the chat opens, as a notification or search result opens it.

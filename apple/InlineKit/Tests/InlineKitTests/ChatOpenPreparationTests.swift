@@ -15,8 +15,9 @@ struct ChatOpenPreparationTests {
     let state = try await fixture.prepare()
 
     let reads = fixture.countStatements {
-      let model = MessagesSectionedViewModel(peer: fixture.thread, reversed: true, initialState: state,
-                                             database: fixture.database, publisher: fixture.publisher)
+      let model = MessagesProgressiveViewModel(peer: fixture.thread, reversed: true, initialState: state,
+                                               database: fixture.database, publisher: fixture.publisher,
+                                               currentUserId: 1)
       #expect(model.messages.count == 31)
       #expect(model.threadAnchor?.message.messageId == (threadHasParent ? 5 : nil))
       model.dispose()

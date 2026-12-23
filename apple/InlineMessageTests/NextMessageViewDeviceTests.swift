@@ -162,8 +162,8 @@ struct NextMessageViewDeviceTests {
       if !row.insetBy(dx: -0.5, dy: -0.5).contains(bubble) {
         failures.append("\(cell.message?.id ?? 0): bubble \(bubble) outside row \(row)")
       }
-      if let geometry = cell.sendAnimationTargetGeometryInWindow() {
-        if !geometry.bubbleFrame.insetBy(dx: -1, dy: -1).contains(geometry.textFrame) {
+      if let target = view.sendAnimationTargetFrames() {
+        if !target.bubble.insetBy(dx: -1, dy: -1).contains(target.text) {
           failures.append("\(cell.message?.id ?? 0): send target text outside bubble")
         }
       } else {
@@ -172,19 +172,22 @@ struct NextMessageViewDeviceTests {
     }
     #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
 
-    // Add the first reaction to a message: the row and its bubble must move together.
+    // Add the first reaction to a message: the row and its bubble must move together. The row's
+    // bounds take the new height at once and the rows below it move, so its height on screen is the
+    // distance to the next row's top.
     let cell = try #require(cells.filter { $0.message?.reactions.isEmpty == true && $0.showsNextMessageView }
       .max { ($0.message?.message.messageId ?? 0) < ($1.message?.message.messageId ?? 0) })
     var message = try #require(cell.message)
-    let oldRow = cell.bounds.height
+    let rowID = ChatRowID.message(message.id)
+    let oldRow = try #require(fixture.base.presentedHeight(of: rowID))
     let oldBubble = try #require(cell.nextMessageView?.bubbleView.frame.height)
     message.reactions = Self.reactions(1, on: message)
     fixture.publisher.publisher.send(.update(.init(message: message, animated: true, peer: fixture.peer)))
     try await Task.sleep(for: .milliseconds(110))
-    let presentedRow = try #require(cell.layer.presentation()).bounds.height
+    let presentedRow = try #require(fixture.base.presentedHeight(of: rowID))
     let presentedBubble = try #require(cell.nextMessageView?.bubbleView.layer.presentation()).bounds.height
     try await fixture.settle(milliseconds: 700)
-    let newRow = cell.bounds.height
+    let newRow = try #require(fixture.base.presentedHeight(of: rowID))
     let newBubble = try #require(cell.nextMessageView?.bubbleView.frame.height)
     let rowProgress = progress(presentedRow, from: oldRow, to: newRow)
     let bubbleProgress = progress(presentedBubble, from: oldBubble, to: newBubble)
@@ -198,7 +201,7 @@ struct NextMessageViewDeviceTests {
       #expect(problems.isEmpty, "after the animated reaction: \(problems.joined(separator: "\n"))")
     }
     #expect(newRow > oldRow)
-    #expect(abs(newRow - (cell.nextMessageView?.layout?.size.height ?? 0)) <= 0.5)
+    #expect(abs(cell.bounds.height - (cell.nextMessageView?.layout?.size.height ?? 0)) <= 0.5)
     if let rowProgress, let bubbleProgress {
       #expect(rowProgress > 0.02 && rowProgress < 0.98, "row did not animate: \(rowProgress)")
       #expect(abs(rowProgress - bubbleProgress) < 0.15, "row \(rowProgress) vs bubble \(bubbleProgress)")
@@ -305,7 +308,7 @@ struct NextMessageViewDeviceTests {
     checkRows("initial")
 
     // A newer outgoing message after an outgoing one takes its tail.
-    var previous = try #require(fixture.model.messages.first)
+    var previous = try #require(fixture.base.newestMessage)
     previous.message.out = true
     previous.message.status = .sent
     fixture.publisher.publisher.send(.update(.init(message: previous, animated: false, peer: fixture.peer)))
@@ -326,7 +329,8 @@ struct NextMessageViewDeviceTests {
     checkRows("after arrival")
 
     // Larger text: every visible row re-plans to its new height.
-    fixture.list.window?.rootViewController?.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+    fixture.base.controller.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+    fixture.base.controller.view.updateTraitsIfNeeded()
     try await fixture.settle(milliseconds: 600)
     checkRows("accessibility text")
     let sizes = fixture.visibleCells.compactMap { $0.nextMessageView?.content?.context.contentSizeCategory }
@@ -341,25 +345,22 @@ struct NextMessageViewDeviceTests {
     let fixture = try await ListFixture(count: 12)
     defer { fixture.close() }
     try await fixture.settle()
-    let list = fixture.list
+    let base = fixture.base
     let cell = try #require(fixture.visibleCells.filter { $0.message?.reactions.isEmpty == true && $0.showsNextMessageView }
       .min { ($0.nextMessageView?.layout?.bubble.frame.width ?? 0) < ($1.nextMessageView?.layout?.bubble.frame.width ?? 0) })
-    let indexPath = try #require(list.indexPath(for: cell))
     let view = try #require(cell.nextMessageView)
     let container = view.bubbleContentView
     let bubbleInWindow = container.convert(container.bounds, to: fixture.window)
-    let point = container.convert(CGPoint(x: container.bounds.midX, y: container.bounds.midY), to: list)
-    let configuration = try #require(list.delegate?.collectionView?(list, contextMenuConfigurationForItemsAt: [indexPath], point: point))
-    let highlight = try #require(list.delegate?.collectionView?(list, contextMenuConfiguration: configuration, highlightPreviewForItemAt: indexPath))
+    let point = container.convert(CGPoint(x: container.bounds.midX, y: container.bounds.midY), to: fixture.list)
+    let configuration = try #require(base.menuConfiguration(cell, at: point))
+    let highlight = try #require(base.highlightPreview(configuration))
     #expect(highlight.view === container, "the lift should use the bubble-sized container")
     #expect(abs(highlight.view.bounds.width - bubbleInWindow.width) < 0.5)
     let liftCenter = highlight.target.container.convert(highlight.target.center, to: fixture.window)
     #expect(abs(liftCenter.x - bubbleInWindow.midX) < 0.5 && abs(liftCenter.y - bubbleInWindow.midY) < 0.5, "lift is off the bubble")
 
-    // A reaction lands while UIKit still presents the menu (its animator hasn't completed): the
-    // bubble must not move under UIKit's lifted preview.
-    let presenting = MenuAnimator()
-    list.delegate?.collectionView?(list, willDisplayContextMenu: configuration, animator: presenting)
+    // A reaction lands while UIKit still holds the lifted bubble (before the menu shows): the
+    // bubble must not move under UIKit's preview.
     var message = try #require(cell.message)
     let before = container.frame
     message.reactions = Self.reactions(1, on: message)
@@ -368,10 +369,13 @@ struct NextMessageViewDeviceTests {
     #expect(container.frame == before, "bubble changed under the context menu")
     #expect(cell.nextMessageView?.reactionViews.isEmpty == true)
 
-    let dismissal = try #require(list.delegate?.collectionView?(list, contextMenuConfiguration: configuration, dismissalPreviewForItemAt: indexPath))
+    // Once the menu draws its own preview, the row takes the held update.
+    base.displayMenu(configuration)
+    try await fixture.settle(milliseconds: 100)
+    let dismissal = try #require(base.dismissalPreview(configuration))
     #expect(dismissal.view === container)
-    let animator = MenuAnimator()
-    list.delegate?.collectionView?(list, willEndContextMenuInteraction: configuration, animator: animator)
+    let animator = TimelineTestMenuAnimator()
+    base.endMenu(configuration, animator: animator)
     animator.animate()
     animator.complete()
     try await fixture.settle(milliseconds: 700)
@@ -470,60 +474,6 @@ struct NextMessageViewDeviceTests {
     Attachment.record("\(steps) reaction toggles", named: "reaction-churn.txt")
     #expect(steps >= 300)
     #expect(failures.isEmpty, "\(failures.count) problems:\n\(failures.prefix(30).joined(separator: "\n"))")
-  }
-
-  @Test("Voice messages keep their first width; nothing resizes after the first frame")
-  func voiceWidth() async throws {
-    // Covers the legacy view; voice rows draw with the next view.
-    let fixture = try await ListFixture(count: 12, implementation: .legacy) { index, message in
-      guard index.isMultiple(of: 2) else { return }
-      var voice = Client_MessageVoiceContent()
-      voice.duration = Int32(3 + index)
-      voice.waveform = Data((0 ..< 48).map { UInt8(($0 * 37 + index * 11) % 255) })
-      var payload = Client_MessageContentPayload()
-      payload.voice = voice
-      message.message.contentPayload = payload
-      message.message.text = index.isMultiple(of: 4) ? nil : "Voice note with a caption"
-    }
-    defer { fixture.close() }
-    // The first frame the list ever shows.
-    fixture.list.layoutIfNeeded()
-    CATransaction.flush()
-    func widths() -> [Int64: CGFloat] {
-      var result: [Int64: CGFloat] = [:]
-      for cell in fixture.visibleCells where cell.message?.message.hasVoice == true {
-        guard let id = cell.message?.id, let view = cell.messageView else { continue }
-        result[id] = view.bubbleView.bounds.width
-      }
-      return result
-    }
-    let first = widths()
-    try await fixture.settle(milliseconds: 800)
-    var failures: [String] = []
-    var preferred: [Int64: CGFloat] = [:]
-    // Solving the row again must give the same width, so it must not hinge on a priority tie.
-    for cell in fixture.visibleCells where cell.message?.message.hasVoice == true {
-      guard let message = cell.message, let voice = cell.messageView?.voiceMessageView else { continue }
-      preferred[message.id] = VoiceMessageView.preferredWidth(duration: message.message.voiceContent?.duration ?? 0)
-      voice.invalidateIntrinsicContentSize()
-      cell.setNeedsLayout()
-      cell.layoutIfNeeded()
-      if voice.hasAmbiguousLayout {
-        failures.append("voice \(cell.message?.id ?? 0): ambiguous width (intrinsic \(voice.intrinsicContentSize))")
-      }
-    }
-    try await fixture.settle(milliseconds: 300)
-    let settled = widths()
-    #expect(first.count >= 2, "no voice rows were drawn")
-    for (id, width) in first {
-      guard let after = settled[id] else { continue }
-      if abs(after - width) > 0.5 { failures.append("voice \(id): \(width) → \(after)") }
-      if let preferred = preferred[id], after < preferred {
-        failures.append("voice \(id) settled at \(after), narrower than the \(preferred) pt its length asks for")
-      }
-    }
-    Attachment.record("first \(first)\nsettled \(settled)", named: "voice-width.txt")
-    #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
   }
 
   @Test("The native avatar draws like the SwiftUI avatar it replaces")
@@ -687,7 +637,7 @@ struct NextMessageViewDeviceTests {
   func fileReactionInList() async throws {
     let kinds = Self.kinds(outgoing: false)
     let fixture = try await ListFixture(count: 10) { index, message in
-      // Every row is another kind, newest first.
+      // Every row is another kind, oldest first.
       let kind = kinds[index % kinds.count].1
       let identity = message.message
       message = kind
@@ -718,15 +668,16 @@ struct NextMessageViewDeviceTests {
       $0.message?.documentInfo != nil && $0.message?.message.text?.isEmpty == false && $0.showsNextMessageView
     })
     var message = try #require(cell.message)
-    let oldRow = cell.bounds.height
+    let rowID = ChatRowID.message(message.id)
+    let oldRow = try #require(fixture.base.presentedHeight(of: rowID))
     let oldBubble = try #require(cell.nextMessageView?.bubbleContentView.frame.height)
     message.reactions = Self.reactions(1, on: message)
     fixture.publisher.publisher.send(.update(.init(message: message, animated: true, peer: fixture.peer)))
     try await Task.sleep(for: .milliseconds(110))
-    let presentedRow = try #require(cell.layer.presentation()).bounds.height
+    let presentedRow = try #require(fixture.base.presentedHeight(of: rowID))
     let presentedBubble = try #require(cell.nextMessageView?.bubbleContentView.layer.presentation()).bounds.height
     try await fixture.settle(milliseconds: 700)
-    let newRow = cell.bounds.height
+    let newRow = try #require(fixture.base.presentedHeight(of: rowID))
     let newBubble = try #require(cell.nextMessageView?.bubbleContentView.frame.height)
     let rowProgress = progress(presentedRow, from: oldRow, to: newRow)
     let bubbleProgress = progress(presentedBubble, from: oldBubble, to: newBubble)
@@ -851,15 +802,16 @@ struct NextMessageViewDeviceTests {
     let view = try #require(cell.nextMessageView)
     let richView = try #require(view.subviews(of: MessageRichView.self).first)
     let toggle = try #require(richView.subviews.compactMap { $0 as? UIControl }.first)
-    let oldRow = cell.bounds.height
+    let rowID = try #require(fixture.base.id(of: cell))
+    let oldRow = try #require(fixture.base.presentedHeight(of: rowID))
     let oldBubble = view.bubbleContentView.frame.height
     let oldNodes = view.layout?.rich?.nodes.count ?? 0
     toggle.sendActions(for: .touchUpInside)
     try await Task.sleep(for: .milliseconds(110))
-    let presentedRow = try #require(cell.layer.presentation()).bounds.height
+    let presentedRow = try #require(fixture.base.presentedHeight(of: rowID))
     let presentedBubble = try #require(view.bubbleContentView.layer.presentation()).bounds.height
     try await fixture.settle(milliseconds: 700)
-    let newRow = cell.bounds.height
+    let newRow = try #require(fixture.base.presentedHeight(of: rowID))
     let newBubble = view.bubbleContentView.frame.height
     #expect((view.layout?.rich?.nodes.count ?? 0) > oldNodes, "the disclosure's children did not appear")
     #expect(newRow > oldRow)
@@ -928,33 +880,32 @@ struct NextMessageViewDeviceTests {
     let fixture = try await ListFixture(count: 200)
     defer { fixture.close() }
     try await fixture.settle()
+    let base = fixture.base
     var failures: [String] = []
     var checkedCells = 0
-    let list = fixture.list
-    let maxOffset = max(0, list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom)
-    var offset = -list.adjustedContentInset.top
-    while offset < maxOffset {
-      list.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
-      list.layoutIfNeeded()
+    // From the oldest row to the newest, a few rows a step, so row views are recycled across messages.
+    let ids = base.messageRowIDs
+    for index in stride(from: 0, to: ids.count, by: 5) {
+      base.center(ids[index])
       for cell in fixture.visibleCells where cell.showsNextMessageView {
         checkedCells += 1
-        guard let message = cell.message, let view = cell.nextMessageView else { continue }
+        guard let id = base.id(of: cell), let view = cell.nextMessageView,
+              let message = base.snapshotMessage(id) else { continue }
         if view.content?.message.id != message.id {
-          failures.append("cell \(message.id) shows \(view.content?.message.id ?? 0)")
+          failures.append("row \(message.id) shows \(view.content?.message.id ?? 0)")
         }
         if view.textView.layout.text.string != message.displayText {
-          failures.append("cell \(message.id) draws stale text")
+          failures.append("row \(message.id) draws stale text")
         }
         if view.reactionViews.count != message.groupedReactions.count {
-          failures.append("cell \(message.id) has \(view.reactionViews.count) pills for \(message.groupedReactions.count)")
+          failures.append("row \(message.id) has \(view.reactionViews.count) pills for \(message.groupedReactions.count)")
         }
         if abs(cell.bounds.height - (view.layout?.size.height ?? -1)) > 0.5 {
-          failures.append("cell \(message.id) height \(cell.bounds.height) vs plan \(view.layout?.size.height ?? -1)")
+          failures.append("row \(message.id) height \(cell.bounds.height) vs plan \(view.layout?.size.height ?? -1)")
         }
       }
-      offset += list.bounds.height * 0.7
     }
-    Attachment.record("checked \(checkedCells) visible cells while scrolling", named: "reuse.txt")
+    Attachment.record("checked \(checkedCells) visible rows while scrolling", named: "reuse.txt")
     #expect(checkedCells > 100)
     #expect(failures.isEmpty, "\(failures.count) problems:\n\(failures.prefix(30).joined(separator: "\n"))")
   }
@@ -1075,7 +1026,7 @@ struct NextMessageViewDeviceTests {
     views.forEach { $0.removeFromSuperview() }
   }
 
-  @Test("Profile: prepare, plan, apply and draw per message, and list scrolling against the current view")
+  @Test("Profile: prepare, plan, apply and draw per message, and timeline list scrolling")
   func profile() async throws {
     let stage = try Stage()
     defer { stage.close() }
@@ -1130,25 +1081,24 @@ struct NextMessageViewDeviceTests {
       }
     }
 
-    // Scrolling: the same 200 rows in both views, 24 pt per step (a fast fling at 60 Hz).
+    // Scrolling: 200 rows in the timeline list, from the oldest to the newest, 24 pt per step (a fast
+    // fling at 60 Hz).
     var scrolling: [String: [Double]] = [:]
-    for implementation in [MessageViewImplementation.next, .legacy] {
-      let fixture = try await ListFixture(count: 200, implementation: implementation)
+    do {
+      let fixture = try await ListFixture(count: 200)
       defer { fixture.close() }
       try await fixture.settle()
-      let list = fixture.list
-      let maxOffset = max(0, list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom)
+      let base = fixture.base
+      let oldest = try #require(base.messageRowIDs.first)
       for pass in ["first pass", "second pass"] {
-        var offset = -list.adjustedContentInset.top
-        list.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
-        list.layoutIfNeeded()
+        base.center(oldest)
         CATransaction.flush()
-        while offset < maxOffset {
-          offset += 24
-          scrolling["\(implementation) \(pass)", default: []].append({
+        var steps = 0
+        while !base.list.layout.isAtBottom, steps < 2_000 {
+          steps += 1
+          scrolling["timeline \(pass)", default: []].append({
             let duration = clock.measure {
-              list.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
-              list.layoutIfNeeded()
+              base.scroll(by: -24)
               CATransaction.flush()
             }
             return Double(duration.components.attoseconds) / 1e15 + Double(duration.components.seconds) * 1e3
@@ -1219,7 +1169,8 @@ struct NextMessageViewDeviceTests {
       defer { fixture.close() }
       try await fixture.settle(milliseconds: 400)
       let list = fixture.list
-      let interaction = try #require(list.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+      let menuView = fixture.base.view
+      let interaction = try #require(fixture.base.menuInteraction)
       try #require(interaction.responds(to: present), "UIKit has no menu presentation hook")
       let open = unsafeBitCast(interaction.method(for: present), to: Present.self)
       try await fixture.eachRow { cell in
@@ -1246,8 +1197,8 @@ struct NextMessageViewDeviceTests {
         open(interaction, present, point)
         try await Task.sleep(for: .milliseconds(variant == "quick close" ? 60 : 700))
         let during = Self.menuArtifacts().count
-        if variant != "quick close", during <= baseline || !list.isContextMenuInteractionActive {
-          failures.append("\(label): the menu never opened (\(during) menu views, active \(list.isContextMenuInteractionActive))")
+        if variant != "quick close", during <= baseline || !menuView.isContextMenuInteractionActive {
+          failures.append("\(label): the menu never opened (\(during) menu views, active \(menuView.isContextMenuInteractionActive))")
         }
         if variant == "reaction under the menu", var message = cell.message {
           message.reactions = Self.reactions(1, on: message)
@@ -1256,12 +1207,13 @@ struct NextMessageViewDeviceTests {
         }
         interaction.dismissMenu()
         if variant == "reopen while closing" {
+          // The list takes no new menu until the closing one completes; the second hold may open nothing.
           try await Task.sleep(for: .milliseconds(80))
           open(interaction, present, point)
           try await Task.sleep(for: .milliseconds(700))
           interaction.dismissMenu()
         }
-        let gone = try await Self.menuDismissal(baseline: baseline) { list.isContextMenuInteractionActive }
+        let gone = try await Self.menuDismissal(baseline: baseline) { menuView.isContextMenuInteractionActive }
         try await Task.sleep(for: .milliseconds(100))
         list.layoutIfNeeded()
 
@@ -1271,9 +1223,9 @@ struct NextMessageViewDeviceTests {
           failures.append("\(label): the preview stayed \(gone) ms after dismissal; a plain UIKit menu leaves in \(plainDismissal) ms")
         }
         if left.count > baseline { failures.append("\(label): menu left \(left.count - baseline) views on screen: \(left)") }
-        if list.isContextMenuInteractionActive { failures.append("\(label): the list still thinks a menu is open") }
+        if menuView.isContextMenuInteractionActive { failures.append("\(label): the list still thinks a menu is open") }
         for other in fixture.visibleCells {
-          if other.nextMessageView?.bubbleContentView.isHidden == true || other.messageView?.bubbleView.isHidden == true {
+          if other.nextMessageView?.bubbleContentView.isHidden == true || other.shownLegacyView?.bubbleView.isHidden == true {
             failures.append("\(label): row \(other.message?.id ?? 0) stayed hidden after the menu")
           }
         }
@@ -1316,7 +1268,9 @@ struct NextMessageViewDeviceTests {
       defer { fixture.close() }
       try await fixture.settle(milliseconds: 400)
       let list = fixture.list
-      let interaction = try #require(list.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+      let menuView = fixture.base.view
+      let interaction = try #require(fixture.base.menuInteraction)
+      let menu = try #require(fixture.base.menu)
       let open = unsafeBitCast(interaction.method(for: present), to: Present.self)
       let label = outgoing ? "outgoing" : "incoming"
       guard let cell = fixture.visibleCells.first(where: { $0.message?.message.messageId == 3 }),
@@ -1328,7 +1282,7 @@ struct NextMessageViewDeviceTests {
       open(interaction, present, view.convert(CGPoint(x: text.minX + 8, y: text.minY + 8), to: list))
       // After UIKit has let go of the lifted bubble; earlier picks wait for it (see below).
       try await Task.sleep(for: .milliseconds(1_300))
-      guard list.isContextMenuInteractionActive else {
+      guard menuView.isContextMenuInteractionActive else {
         failures.append("\(label): the menu never opened")
         continue
       }
@@ -1340,12 +1294,12 @@ struct NextMessageViewDeviceTests {
       }
       sampler.start()
       // The optimistic write reaches the list a few milliseconds after the tap.
-      list.reactFromContextMenu(messageStableId: message.id) {
+      menu.react {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
           fixture.publisher.publisher.send(.update(.init(message: update, animated: true, peer: fixture.peer)))
         }
       }
-      let gone = try await Self.menuDismissal(baseline: 0) { list.isContextMenuInteractionActive }
+      let gone = try await Self.menuDismissal(baseline: 0) { menuView.isContextMenuInteractionActive }
       try await Task.sleep(for: .milliseconds(400))
       sampler.stop()
       let summary = sampler.summary()
@@ -1370,75 +1324,6 @@ struct NextMessageViewDeviceTests {
     #expect(failures.isEmpty, "\(failures.count) problems:\n\(failures.prefix(20).joined(separator: "\n"))")
   }
 
-  @Test("A menu reaction never changes the row while UIKit holds the bubble, however early it's picked")
-  func menuReactionWaitsForUIKit() async throws {
-    let present = NSSelectorFromString("_presentMenuAtLocation:")
-    typealias Present = @convention(c) (AnyObject, Selector, CGPoint) -> Void
-    var report: [String] = []
-    var failures: [String] = []
-    // A reaction picked early (UIKit still holds the lifted bubble) and late; for the late one, a
-    // second update (the server's echo) racing the dismissal.
-    for (tap, echo) in [(450, -1), (650, -1), (1_300, 0), (1_300, 40), (1_300, 120)] {
-      let rows = (1 ... 5).map { Self.message(Int64($0), Self.strings[$0 % 3], outgoing: $0 != 3, reactions: 0) }
-      let fixture = try await ListFixture(rows: rows)
-      defer { fixture.close() }
-      try await fixture.settle(milliseconds: 400)
-      let list = fixture.list
-      let interaction = try #require(list.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
-      let open = unsafeBitCast(interaction.method(for: present), to: Present.self)
-      guard let cell = fixture.visibleCells.first(where: { $0.message?.message.messageId == 3 }),
-            let view = cell.nextMessageView, let text = view.layout?.frame(.text), var message = cell.message,
-            let before = view.layout?.size
-      else {
-        failures.append("tap \(tap): no row")
-        continue
-      }
-      let label = "tap \(tap) ms\(echo >= 0 ? ", echo +\(echo) ms" : "")"
-      let start = CACurrentMediaTime()
-      func now() -> Int { Int((CACurrentMediaTime() - start) * 1_000) }
-      var events: [String] = []
-      var sizes: [String: CGSize] = [:]
-      list.onContextMenuEvent = { event in
-        let size = cell.nextMessageView?.layout?.size ?? .zero
-        events.append("\(event)@\(now()) h=\(Int(size.height))")
-        sizes[event] = size
-      }
-      open(interaction, present, view.convert(CGPoint(x: text.minX + 8, y: text.minY + 8), to: list))
-      try await Task.sleep(for: .milliseconds(tap))
-      message.reactions = Self.reactions(1, on: message)
-      let first = message
-      var second = message
-      second.reactions = Self.reactions(3, on: message)
-      list.reactFromContextMenu(messageStableId: message.id) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-          fixture.publisher.publisher.send(.update(.init(message: first, animated: true, peer: fixture.peer)))
-          events.append("update@\(now())")
-          guard echo >= 0 else { return }
-          DispatchQueue.main.asyncAfter(deadline: .now() + Double(echo) / 1_000) {
-            fixture.publisher.publisher.send(.update(.init(message: second, animated: true, peer: fixture.peer)))
-            events.append("echo@\(now())")
-          }
-        }
-      }
-      _ = try await Self.menuDismissal(baseline: 0) { list.isContextMenuInteractionActive }
-      try await Task.sleep(for: .milliseconds(400))
-      list.onContextMenuEvent = nil
-      report.append("\(label): \(events.joined(separator: ", "))")
-      // UIKit lets go of the lifted bubble when its present animation completes. Until then, and
-      // from the dismissal preview until the menu's completion, the row must keep its shape.
-      guard let presented = sizes["presented"], let held = sizes["dismissalPreview"], let done = sizes["completion"] else {
-        failures.append("\(label): missing menu events: \(events)")
-        continue
-      }
-      if presented != before { failures.append("\(label): the row changed before UIKit let go of the bubble") }
-      if held == before { failures.append("\(label): the menu closed before the row had the reaction") }
-      if done != held { failures.append("\(label): the row changed while the preview flew back") }
-      if cell.nextMessageView?.reactionViews.isEmpty != false { failures.append("\(label): no reaction on the row") }
-    }
-    Attachment.record(report.joined(separator: "\n"), named: "menu-reaction-timing.txt")
-    #expect(failures.isEmpty, "\(failures.count) problems:\n\(failures.joined(separator: "\n"))\n\(report.joined(separator: "\n"))")
-  }
-
   @Test("A thread's parent draws with the next view, without its thread summary, and animates reactions in place")
   func threadAnchor() async throws {
     var failures: [String] = []
@@ -1451,9 +1336,11 @@ struct NextMessageViewDeviceTests {
       defer { fixture.close() }
       try await fixture.settle(milliseconds: 400)
       let label = outgoing ? "outgoing" : "incoming"
-      let cells = { fixture.list.visibleCells.compactMap { $0 as? MessageCollectionViewCell }.filter { $0.displayMode == .threadAnchor } }
-      guard let cell = cells().first else {
-        // The anchor sits above the newest rows; bring it into view.
+      // The anchor sits above the newest rows; bring it into view.
+      let anchorID = ChatRowID.threadParent(parent.id)
+      fixture.base.center(anchorID)
+      try await fixture.settle(milliseconds: 200)
+      guard let cell = fixture.base.row(anchorID) else {
         failures.append("\(label): no anchor row on screen")
         continue
       }
@@ -1727,11 +1614,8 @@ struct NextMessageViewDeviceTests {
           inner.setNeedsLayout()
         }
         cell.layoutIfNeeded()
-        let attributes = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
-        attributes.frame = cell.frame
-        let fitted = cell.preferredLayoutAttributesFitting(attributes)
-        if abs(fitted.frame.height - layout.size.height) > 0.5 {
-          failures.append("\(name): self-sizing reports \(fitted.frame.height), plan \(layout.size.height)")
+        if abs(cell.bounds.height - layout.size.height) > 0.5 {
+          failures.append("\(name): row \(cell.bounds.height), plan \(layout.size.height)")
         }
         try await Task.sleep(for: .milliseconds(120))
         cell.layoutIfNeeded()
@@ -1746,7 +1630,9 @@ struct NextMessageViewDeviceTests {
       }
       // Re-running the list layout keeps every row where it was.
       let rowFrames = Dictionary(fixture.visibleCells.map { ($0.message?.id ?? 0, $0.frame) }, uniquingKeysWith: { a, _ in a })
-      fixture.list.collectionViewLayout.invalidateLayout()
+      fixture.base.view.setNeedsLayout()
+      fixture.list.setNeedsLayout()
+      fixture.base.view.layoutIfNeeded()
       try await fixture.settle(milliseconds: 300)
       for cell in fixture.visibleCells {
         if let old = rowFrames[cell.message?.id ?? 0], !close(old, cell.frame, tolerance: 0.5) {
@@ -1780,16 +1666,19 @@ struct NextMessageViewDeviceTests {
         userInfo: UserInfo(user: Self.sender)
       ))
 
+      // The row's bounds take the new height at once; its height on screen is how far its top sits
+      // above the list's usable bottom, where the only row rests.
+      let rowID = ChatRowID.message(message.id)
       for (step, next) in [("add", message), ("remove", original)] {
-        let oldRow = cell.bounds.height
+        let oldRow = fixture.base.presentedHeight(of: rowID) ?? cell.bounds.height
         let oldBubble = view.bubbleContentView.frame
         fixture.publisher.publisher.send(.update(.init(message: next, animated: true, peer: fixture.peer)))
         try await Task.sleep(for: .milliseconds(110))
-        let presentedRow = cell.layer.presentation()?.bounds.height ?? cell.bounds.height
+        let presentedRow = fixture.base.presentedHeight(of: rowID) ?? cell.bounds.height
         let presentedBubble = view.bubbleContentView.layer.presentation()?.frame ?? view.bubbleContentView.frame
         let pill = view.reactionViews["🫡"]?.layer.presentation()
         try await fixture.settle(milliseconds: 700)
-        let newRow = cell.bounds.height
+        let newRow = fixture.base.presentedHeight(of: rowID) ?? cell.bounds.height
         let newBubble = view.bubbleContentView.frame
         let samples = [
           ("row", progress(presentedRow, from: oldRow, to: newRow)),
@@ -1847,7 +1736,7 @@ struct NextMessageViewDeviceTests {
       }, uniquingKeysWith: { a, _ in a })
       for (style, variant) in [(UIUserInterfaceStyle.dark, ThemeAppearanceVariant.dark), (.light, .light)] {
         fixture.window.overrideUserInterfaceStyle = style
-        fixture.list.applyTheme(ThemeManager.shared.snapshot(variant: variant))
+        fixture.base.view.applyTheme(ThemeManager.shared.snapshot(variant: variant))
         try await fixture.settle(milliseconds: 600)
         let now = state()
         for (id, frames) in light {
@@ -2450,31 +2339,23 @@ struct NextMessageViewDeviceTests {
     }
   }
 
+  /// The production timeline list (`TimelineMessagesView`) over `count` messages, oldest first, in the light
+  /// theme.
   @MainActor final class ListFixture {
-    let window: UIWindow
-    let list: MessagesCollectionView
-    let model: MessagesSectionedViewModel
-    let publisher: MessagesPublisher
-    let peer = Peer.user(id: 9_019)
+    let base: TimelineTestList
+    var window: UIWindow { base.window }
+    var list: TimelineListView<ChatRowID> { base.list }
+    var model: MessagesProgressiveViewModel { base.model }
+    var publisher: MessagesPublisher { base.publisher }
+    var peer: Peer { base.peer }
 
     init(
       count: Int,
-      implementation: MessageViewImplementation = .next,
       anchor: FullMessage? = nil,
       customize: (Int, inout FullMessage) -> Void = { _, _ in }
     ) async throws {
-      let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-      window = UIWindow(windowScene: scene)
-      // The list uses the light theme; don't let a phone in dark mode mix in dark system colors.
-      window.overrideUserInterfaceStyle = .light
-      let controller = UIViewController()
-      window.rootViewController = controller
-      controller.view.backgroundColor = .systemBackground
-      window.isHidden = false
-      let database = AppDatabase.empty()
-      publisher = MessagesPublisher(database: database)
       let strings = NextMessageViewDeviceTests.strings
-      let rows = (1 ... count).reversed().map { index -> FullMessage in
+      let rows = (1 ... count).map { index -> FullMessage in
         var value = NextMessageViewDeviceTests.message(
           Int64(index),
           strings[index % strings.count],
@@ -2487,22 +2368,10 @@ struct NextMessageViewDeviceTests {
         customize(index, &value)
         return value
       }
-      model = MessagesSectionedViewModel(
-        peer: peer, reversed: true,
-        initialState: .init(
-          messages: rows,
-          threadAnchor: .resolved(anchor),
-          loadedWindowMetadata: MessagesProgressiveViewModel.unknownLoadedWindowMetadata(for: rows)
-        ),
-        database: database, publisher: publisher
+      // The list uses the light theme; don't let a phone in dark mode mix in dark system colors.
+      base = try await TimelineTestList(
+        peer: .user(id: 9_019), chatId: 9_019, rows: rows, threadAnchor: anchor, style: .light
       )
-      list = MessagesCollectionView(
-        peerId: peer, chatId: 9_019, spaceId: nil, isPreview: true,
-        theme: ThemeManager.shared.snapshot(variant: .light),
-        viewModel: model, messageViewImplementation: implementation
-      )
-      controller.view.addSubview(list)
-      list.frame = controller.view.bounds
     }
 
     /// A list of exactly `rows`, oldest first, each keeping a fresh list identity (message id = position).
@@ -2524,32 +2393,19 @@ struct NextMessageViewDeviceTests {
       }
     }
 
-    var visibleCells: [MessageCollectionViewCell] {
-      list.visibleCells.compactMap { $0 as? MessageCollectionViewCell }
-    }
+    var visibleCells: [TimelineRowView] { base.visibleCells }
 
-    /// Scrolls each message row to the middle in turn and hands over its cell.
-    func eachRow(_ body: (MessageCollectionViewCell) async throws -> Void) async throws {
-      for section in 0 ..< list.numberOfSections {
-        for item in 0 ..< list.numberOfItems(inSection: section) {
-          let path = IndexPath(item: item, section: section)
-          list.scrollToItem(at: path, at: .centeredVertically, animated: false)
-          list.layoutIfNeeded()
-          try await Task.sleep(for: .milliseconds(80))
-          guard let cell = list.cellForItem(at: path) as? MessageCollectionViewCell, cell.message != nil else { continue }
-          try await body(cell)
-        }
-      }
+    /// Puts each message row in the middle in turn and hands over its row view.
+    func eachRow(_ body: (TimelineRowView) async throws -> Void) async throws {
+      try await base.eachRow(body)
     }
 
     func settle(milliseconds: Int = 250) async throws {
-      try await Task.sleep(for: .milliseconds(milliseconds))
-      list.layoutIfNeeded()
+      try await base.settle(milliseconds: milliseconds)
     }
 
     func close() {
-      window.isHidden = true
-      model.dispose()
+      base.close()
     }
   }
 }
@@ -2649,15 +2505,6 @@ private extension CALayer {
   }
 }
 
-@MainActor private final class MenuAnimator: NSObject, UIContextMenuInteractionAnimating {
-  var previewViewController: UIViewController? { nil }
-  private var animations: [() -> Void] = []
-  private var completions: [() -> Void] = []
-  func addAnimations(_ animations: @escaping () -> Void) { self.animations.append(animations) }
-  func addCompletion(_ completion: @escaping () -> Void) { completions.append(completion) }
-  func animate() { animations.forEach { $0() } }
-  func complete() { completions.forEach { $0() } }
-}
 
 /// SplitMix64, so lab runs repeat exactly.
 private struct SeededRandom {

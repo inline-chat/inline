@@ -1,5 +1,6 @@
 @testable import InlineIOS
 @testable import InlineKit
+import InlineIOSUI
 import Testing
 import UIKit
 
@@ -27,30 +28,6 @@ struct ChatMessageTextSizeTests {
     #expect(normal.pointSize == 17)
     #expect(large.pointSize > normal.pointSize)
     #expect(try font(at: .large).pointSize == normal.pointSize)
-  }
-
-  @Test("Unchanged messages are reconfigured after changing text size")
-  func unchangedCell() throws {
-    var message = MessageTestFixtures.compactText()
-    message.message.text = "A message that is already on screen"
-    message.message.blockContentPayload = nil
-    let cell = MessageCollectionViewCell(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
-    func configure() {
-      cell.configure(
-        with: message, firstInGroup: true, lastInGroup: true, spaceId: nil,
-        collectionWidth: 320, theme: ThemeManager.shared.snapshot(variant: .light)
-      )
-    }
-    cell.traitOverrides.preferredContentSizeCategory = .large
-    cell.updateTraitsIfNeeded()
-    configure()
-    let first = try #require(cell.messageView)
-    configure()
-    #expect(cell.messageView === first)
-    cell.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
-    cell.updateTraitsIfNeeded()
-    configure()
-    #expect(cell.messageView !== first)
   }
 
   @Test("Status symbols grow with the timestamp in every delivery state", arguments: [MessageSendingStatus.sent, .sending, .failed])
@@ -253,18 +230,9 @@ struct ChatMessageTextSizeTests {
 
   @Test("An open list reflows Persian and English and stays at the bottom")
   func liveListReflow() async throws {
-    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-    let window = UIWindow(windowScene: scene)
-    let controller = UIViewController()
-    controller.traitOverrides.preferredContentSizeCategory = .large
-    window.rootViewController = controller
-    window.isHidden = false
-    defer { window.isHidden = true }
-    let database = AppDatabase.empty()
-    let publisher = MessagesPublisher(database: database)
     let peer = Peer.user(id: 9_007)
     let template = MessageTestFixtures.compactText()
-    let rows = (1 ... 30).reversed().map { id -> FullMessage in
+    let rows = (1 ... 30).map { id -> FullMessage in
       var row = template
       row.message.globalId = 90_000 + Int64(id)
       row.message.messageId = Int64(id)
@@ -279,99 +247,82 @@ struct ChatMessageTextSizeTests {
       row.message.blockContentPayload = nil
       return row
     }
-    let model = MessagesSectionedViewModel(
-      peer: peer, reversed: true,
-      initialState: .init(messages: rows,
-        loadedWindowMetadata: MessagesProgressiveViewModel.unknownLoadedWindowMetadata(for: rows)),
-      database: database, publisher: publisher
+    let fixture = try await TimelineTestList(
+      peer: peer, chatId: 9_007, rows: rows, width: 350, contentSizeCategory: .large
     )
-    defer { model.dispose() }
-    let list = MessagesCollectionView(
-      peerId: peer, chatId: 9_007, spaceId: nil, isPreview: true,
-      theme: ThemeManager.shared.snapshot(variant: .light), viewModel: model,
-      messageViewImplementation: .legacy
-    )
-    list.frame = CGRect(x: 0, y: 0, width: 350, height: 600)
-    controller.view.addSubview(list)
-    list.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(150))
-    list.setContentOffset(CGPoint(x: 0, y: -list.contentInset.top), animated: false)
+    defer { fixture.close() }
+    let controller = fixture.controller
+    fixture.view.frame.size.height = 600
+    try await fixture.settle(milliseconds: 150)
+    fixture.scrollToLatest()
+
+    /// Every visible row draws at the category, takes its planned height and shows all of its text.
+    func checkRows(_ category: UIContentSizeCategory) throws -> [Int64: CGFloat] {
+      let cells = fixture.visibleCells
+      try #require(!cells.isEmpty)
+      var bodySizes: [Int64: CGFloat] = [:]
+      for cell in cells {
+        let view = try #require(cell.nextMessageView, "row \(cell.message?.id ?? 0) is not drawn by the message view")
+        let layout = try #require(view.layout)
+        #expect(view.content?.context.contentSizeCategory == category)
+        #expect(abs(cell.bounds.height - layout.size.height) <= 0.5)
+        let text = view.textView.layout.text.attributedString
+        let font = try #require(text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        bodySizes[cell.message?.message.messageId ?? 0] = font.pointSize
+        #expect(view.textView.bounds.height + 1 >= view.textView.layout.size.height)
+      }
+      return bodySizes
+    }
+
     var normalHeight: CGFloat = 0
+    var normalSize: CGFloat = 0
     for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge, .extraSmall] {
       controller.traitOverrides.preferredContentSizeCategory = category
       controller.view.updateTraitsIfNeeded()
-      try await Task.sleep(for: .milliseconds(150))
-      list.layoutIfNeeded()
-      let cells = list.visibleCells.compactMap { $0 as? MessageCollectionViewCell }
-      try #require(!cells.isEmpty)
-      for cell in cells {
-        let view = try #require(cell.messageView)
-        let text = try #require(view.messageLabel.attributedText)
-        let font = try #require(text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
-        let expected = UIFont.preferredFont(forTextStyle: .body,
-          compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
-        #expect(abs(font.pointSize - expected.pointSize) < 0.1)
-        #expect(view.messageLabel.bounds.height + 1 >= font.lineHeight)
-        let textView = view.messageLabel
-        let requiredSize = textView.sizeThatFits(CGSize(
-          width: textView.bounds.width, height: CGFloat.greatestFiniteMagnitude
-        ))
-        #expect(requiredSize.height <= textView.bounds.height + 1)
+      try await fixture.settle(milliseconds: 150)
+      let sizes = try checkRows(category)
+      let newest = try #require(fixture.row(.message(rows[29].id)))
+      let size = try #require(sizes[30])
+      switch category {
+        case .large:
+          normalHeight = newest.bounds.height
+          normalSize = size
+        case .accessibilityExtraExtraExtraLarge:
+          #expect(newest.bounds.height > normalHeight)
+          #expect(size > normalSize)
+        default:
+          #expect(size < normalSize)
       }
-      let first = try #require(cells.first { $0.message?.message.messageId == 30 })
-      if category == .large { normalHeight = first.bounds.height }
-      if category == .accessibilityExtraExtraExtraLarge { #expect(first.bounds.height > normalHeight) }
-      #expect(abs(list.contentOffset.y + list.contentInset.top) < 1)
+      #expect(fixture.list.layout.isAtBottom)
     }
-    // A reader in older history should keep the same visible row and offset.
-    list.contentOffset.y = max(0, (list.contentSize.height - list.bounds.height) / 2)
-    list.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(150))
-    let viewport = list.bounds.inset(by: list.adjustedContentInset)
-    let anchor = try #require(list.visibleCells.compactMap { $0 as? MessageCollectionViewCell }
-      .min { abs($0.frame.minY - viewport.midY) < abs($1.frame.minY - viewport.midY) })
-    let anchorID = try #require(anchor.message?.id)
-    let offset = anchor.frame.minY - list.contentOffset.y
+
+    // A reader in older history keeps the row the list reads from, at the same place.
+    fixture.center(.message(rows[14].id))
+    try await fixture.settle(milliseconds: 150)
+    #expect(!fixture.list.layout.isAtBottom)
+    let anchor = try #require(fixture.readingPlace)
     controller.traitOverrides.preferredContentSizeCategory = .extraLarge
     controller.view.updateTraitsIfNeeded()
-    try await Task.sleep(for: .milliseconds(200))
-    list.layoutIfNeeded()
-    let updatedAnchor = try #require(list.visibleCells.compactMap { $0 as? MessageCollectionViewCell }
-      .first { $0.message?.id == anchorID })
-    #expect(abs(updatedAnchor.frame.minY - list.contentOffset.y - offset) < 2)
-    // Scroll the latest rows fully offscreen, change size in older history,
-    // then return them to the viewport. This exercises the real reuse path.
-    let latestIDs = Set(list.visibleCells.compactMap { ($0 as? MessageCollectionViewCell)?.message?.id })
-    list.contentOffset.y = max(0, list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom)
-    list.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(150))
-    let olderIDs = Set(list.visibleCells.compactMap { ($0 as? MessageCollectionViewCell)?.message?.id })
+    try await fixture.settle(milliseconds: 200)
+    let anchorTop = try #require(fixture.top(of: anchor.id))
+    #expect(abs(anchorTop - anchor.top) < 2)
+
+    // Scroll the latest rows fully offscreen, change size in older history, then return them to the
+    // viewport. Rows made again or kept aside must take the new size.
+    let latestIDs = Set(fixture.visibleCells.compactMap { $0.message?.id })
+    fixture.center(.message(rows[2].id))
+    try await fixture.settle(milliseconds: 150)
+    let olderIDs = Set(fixture.visibleCells.compactMap { $0.message?.id })
     #expect(!olderIDs.isEmpty)
     #expect(olderIDs != latestIDs)
     controller.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
     controller.view.updateTraitsIfNeeded()
-    try await Task.sleep(for: .milliseconds(200))
-    list.layoutIfNeeded()
-    for offsetY in [list.contentOffset.y, -list.contentInset.top] {
-      list.setContentOffset(CGPoint(x: 0, y: offsetY), animated: false)
-      list.layoutIfNeeded()
-      try await Task.sleep(for: .milliseconds(150))
-      let visible = list.visibleCells.compactMap { $0 as? MessageCollectionViewCell }
-      try #require(!visible.isEmpty)
-      for cell in visible {
-        let view = try #require(cell.messageView)
-        let rendered = try #require(view.messageLabel.attributedText)
-        let font = try #require(rendered.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
-        let expected = UIFont.preferredFont(forTextStyle: .body,
-          compatibleWith: UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge))
-        #expect(abs(font.pointSize - expected.pointSize) < 0.1)
-        #expect(view.messageLabel.sizeThatFits(CGSize(width: view.messageLabel.bounds.width,
-          height: CGFloat.greatestFiniteMagnitude)).height <= view.messageLabel.bounds.height + 1)
-      }
-    }
-    let visibleMessageIDs = list.visibleCells.compactMap { ($0 as? MessageCollectionViewCell)?.message?.message.messageId }
+    try await fixture.settle(milliseconds: 200)
+    _ = try checkRows(.accessibilityExtraExtraExtraLarge)
+    fixture.scrollToLatest()
+    try await fixture.settle(milliseconds: 150)
+    _ = try checkRows(.accessibilityExtraExtraExtraLarge)
+    let visibleMessageIDs = fixture.visibleCells.compactMap { $0.message?.message.messageId }
     #expect(visibleMessageIDs.contains(30))
-    list.removeFromSuperview()
   }
-
 }

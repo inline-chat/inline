@@ -502,7 +502,7 @@ final class HarnessUITests: XCTestCase {
     XCTAssertTrue(app.buttons["Script"].exists, "a tap that stopped the fling opened something")
   }
   /// UIKit's accessibility audit of the chat screen at rest, scrolled into history and with the keyboard up.
-  /// Issues are printed, not failed, so the two lists can be compared (`--timeline-harness-collection`).
+  /// Issues are printed, not failed.
   nonisolated(unsafe) static var auditIssues: [String] = []
 
   func testAccessibilityAudit() throws {
