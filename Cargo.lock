@@ -2372,6 +2372,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hostname",
+ "image",
  "inline-protocol",
  "inline-session",
  "log",
