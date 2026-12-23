@@ -788,7 +788,30 @@ export class SidebarController {
   #scrollTo(top: number): void {
     // The signal moves at once so the window includes the target in this task.
     this.#scrollTop.set(top)
-    if (this.#scroller) this.#scroller.scrollTop = top
+    this.#applyScroll()
+  }
+
+  /**
+   * The list's height, then the offset. A browser cuts a scroll to the room
+   * there is and sends no event for it, so rows that arrive together with the
+   * scroll (the first list, a new chat at the end) need their room first.
+   */
+  #applyScroll(): void {
+    if (!this.#scroller || !this.#listbox) return
+    this.#fitList()
+    this.#scroller.scrollTop = this.#scrollTop.peek()
+  }
+
+  #fitList(): void {
+    const height = `${this.contentHeight.peek()}px`
+    if (this.#listbox && this.#listbox.style.height !== height) this.#listbox.style.height = height
+  }
+
+  /** Both elements are here: put the list where the window already is, then go by what the scroller says. */
+  #startScroll(): void {
+    if (!this.#scroller || !this.#listbox) return
+    this.#applyScroll()
+    this.setViewport(this.#scroller.scrollTop, this.#scroller.clientHeight)
   }
 
   #elementOf(key: RowKey): HTMLElement | undefined {
@@ -922,9 +945,7 @@ export class SidebarController {
 
   #attachScroller(element: HTMLElement): Dispose {
     this.#scroller = element
-    const wanted = this.#scrollTop.peek()
-    if (wanted > 0) element.scrollTop = wanted
-    this.setViewport(element.scrollTop, element.clientHeight)
+    this.#startScroll()
     const onScroll = () => this.scrolled(element.scrollTop)
     element.addEventListener("scroll", onScroll, { passive: true })
     const resize =
@@ -957,6 +978,11 @@ export class SidebarController {
     element.setAttribute("aria-label", this.label)
     element.setAttribute("aria-orientation", "vertical")
     element.tabIndex = -1
+    const stopHeight = effect(() => {
+      this.contentHeight.get()
+      untracked(() => this.#fitList())
+    })
+    this.#startScroll()
     const onKeyDown = (event: KeyboardEvent) => {
       if (this.handleKeyDown(event)) event.stopPropagation()
     }
@@ -1037,6 +1063,7 @@ export class SidebarController {
     element.addEventListener("focusin", onFocusIn)
     element.addEventListener("focusout", onFocusOut)
     return () => {
+      stopHeight()
       element.removeEventListener("keydown", onKeyDown)
       element.removeEventListener("click", onClick)
       element.removeEventListener("auxclick", onClick)

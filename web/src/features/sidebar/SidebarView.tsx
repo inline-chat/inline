@@ -157,7 +157,7 @@ function SidebarList(props: { controller: SidebarController; unreadStyle: Unread
     <div
       ref={attach(props.controller.listbox)}
       aria-busy={props.controller.busy.get() ? "true" : undefined}
-      {...sx(styles.listbox, dynamic.height(props.controller.contentHeight.get()))}
+      {...stylex.attrs(styles.listbox)}
     >
       <Repeat count={props.controller.slotCount.get()}>
         {(slot) => <SidebarRow controller={props.controller} slot={slot} unreadStyle={props.unreadStyle} />}
@@ -386,6 +386,5 @@ const styles = stylex.create({
 })
 
 const dynamic = stylex.create({
-  height: (value: number) => ({ height: `${value}px` }),
   width: (value: string) => ({ width: value }),
 })

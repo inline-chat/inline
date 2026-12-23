@@ -74,7 +74,7 @@ Why not render every row with cheap rows:
 
 - **DOM budget.** A row is about 10 nodes; 5,000 rows are about 50,000, against the budget of about 15,000 for the whole app (`docs/performance.md`, "Bounded DOM").
 - **First paint.** Mounting 5,000 components with a store subscription each costs tens of milliseconds on the throttled profile, against 150 ms for the whole warm start. `content-visibility` would skip layout and paint, but not node creation or the view's work.
-- **Fixed heights make it exact.** Mac rows have one height per density, so an index maps to an offset by arithmetic: no measuring, no estimates, no jumps.
+- **Fixed heights make it exact.** Mac rows have one height per density, so an index maps to an offset by arithmetic: no measuring, no estimates, no jumps. The controller also sets the list's height, always before a scroll: a browser cuts a scroll to the room there is, and says nothing about it.
 
 What stays honest:
 

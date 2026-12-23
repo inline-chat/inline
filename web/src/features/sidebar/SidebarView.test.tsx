@@ -115,9 +115,8 @@ const viewChanges = (fn: () => void): number => {
 const rowOf = (n: number) => mounted.container.querySelector<HTMLElement>(`[data-sidebar-key="${keyOf(n)}"]`)
 const options = () => [...mounted.container.querySelectorAll<HTMLElement>('[role="option"]')]
 
-beforeEach(() => {
-  clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight")
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => VIEWPORT })
+/** The sidebar before the core has answered. */
+const start = () => {
   time = manualTime()
   const scheduler = createScheduler({ clock: time, frames: time.frames, idleSource: time.idleSource })
   endpoint = scriptedEndpoint()
@@ -130,6 +129,12 @@ beforeEach(() => {
   mounted = mount(() => (
     <SidebarView model={model} os="mac" handle={handle} typingFor={(item) => typing.get(item.chatId)} />
   ))
+}
+
+beforeEach(() => {
+  clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight")
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => VIEWPORT })
+  start()
   const seeded = seed()
   dialogs = seeded.dialogs
   deliver(seeded.rows, seeded.dialogs)
@@ -290,6 +295,27 @@ describe("SidebarView", () => {
     expect(selected).toEqual([rowOf(5)])
     // Each row: aria-selected and its class.
     expect(changes).toBe(4)
+  })
+
+  it("a list that arrives with a chat far down open is scrolled to it, with its rows in view", () => {
+    mounted.unmount()
+    counter.dispose()
+    start()
+    workspace.open({ kind: "chat", chatId: cid(50) })
+    // A browser cuts a scroll to the room the list has at that moment, without a scroll event; happy-dom keeps any number.
+    const listbox = mounted.container.querySelector<HTMLElement>('[role="listbox"]')!
+    const scroller = listbox.parentElement!
+    let top = 0
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => top,
+      set: (value: number) => (top = Math.max(0, Math.min(value, (Number.parseFloat(listbox.style.height) || 0) - VIEWPORT))),
+    })
+    const seeded = seed()
+    deliver(seeded.rows, seeded.dialogs)
+    const at = Number(/translateY\((\d+)px\)/.exec(rowOf(50)!.style.transform)?.[1])
+    expect(at).toBeGreaterThan(VIEWPORT)
+    expect(top).toBeGreaterThan(at - VIEWPORT)
+    expect(top).toBeLessThanOrEqual(at)
   })
 
   it("a new current row writes attributes on those two rows only", () => {
