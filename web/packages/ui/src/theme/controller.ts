@@ -10,8 +10,8 @@
  */
 
 import { computed, effect, type ReadSignal, signal } from "@inline/reactive"
+import { CANVAS_COLORS } from "./canvas"
 import type { ThemeId, Variant } from "./catalog"
-import { canvasColors } from "./palette"
 import {
   type Appearance,
   type AppearanceSettings,
@@ -402,7 +402,7 @@ export class AppearanceController {
   }
 
   private writeBootRecord(appearance: Appearance, theme: ThemeId): void {
-    const canvas = canvasColors(theme)
+    const canvas = CANVAS_COLORS[theme]
     const record: BootRecord = { v: BOOT_RECORD_VERSION, a: appearance, l: canvas.light, d: canvas.dark }
     const text = JSON.stringify(record)
     if (this.read(APPEARANCE_BOOT_KEY) !== text) this.write(APPEARANCE_BOOT_KEY, text)

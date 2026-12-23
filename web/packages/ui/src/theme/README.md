@@ -30,7 +30,7 @@ Changed in `tokens/color.stylex.ts`, conditions only:
 
 ## Themes
 
-`catalog.ts` holds the Mac catalog as data; `palette.ts` derives every value with the Mac app's formulas; `generate.ts` renders `themes.ts` (one `createTheme` per theme for `color` and one for `themeColor`) and `tokens/theme-color.stylex.ts`. StyleX needs literal values, so these files are checked in; `generate.test.ts` fails if they drift.
+`catalog.ts` holds the Mac catalog as data; `palette.ts` derives every value with the Mac app's formulas; `generate.ts` renders `themes.ts` (one `createTheme` per theme for `color` and one for `themeColor`), `tokens/theme-color.stylex.ts`, and `canvas.ts` (the window colors the controller hands to the boot script). StyleX needs literal values, and the app should not load the formulas for two colors, so these files are checked in; `generate.test.ts` fails if they drift.
 
 A theme sets these `color` tokens, all of them, the System theme included: `accent`, `accentHover`, `accentPressed`, `prominent`, `focusRing`, `bubble`, `windowBackground`, `sidebarBackground`, `secondaryBubble`; and both `themeColor` tokens. Every other `color` token is listed in `SHARED_COLOR_TOKENS`: AppKit values the Mac app does not theme either. A test reads `color.stylex.ts` and fails unless the two lists partition it exactly, so a new token must be classified.
 
