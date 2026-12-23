@@ -1824,6 +1824,8 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
           towards: direction(of: .message(messageID), from: messageIdOnScreen())
         ))
         focusResolved(focus, opening: false)
+        // The jump's own layout ran while the focus was still pending, which reads nothing.
+        readPass(force: true)
         return
       }
       if !hasOpened, let snapshot = viewModel.rowFeed.snapshot, messageRow(messageID, in: snapshot) != nil { return }
