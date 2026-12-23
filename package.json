@@ -70,6 +70,7 @@
   "overrides": {
     "@aws-sdk/core@3.749.0>fast-xml-parser": "4.5.7",
     "@effect/platform-node-shared": "4.0.0-beta.98",
+    "domutils": "4.1.2",
     "@inline-chat/protocol": "workspace:*",
     "@inline-chat/realtime-sdk": "workspace:*",
     "@inline-chat/oauth-core": "workspace:*",

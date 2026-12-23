@@ -40,21 +40,15 @@ public enum SpaceCatalogStore {
       .map(\.id))
   }
 
-  /// Replaces only active-catalog inclusion. Space, Chat, Message, and File
-  /// cache rows are deliberately untouched.
+  /// Takes every Space but these out of the active catalog, and returns the ones
+  /// it took out. Space, Chat, Message, and File cache rows are deliberately
+  /// untouched.
   @discardableResult
-  public static func replaceActiveSpaceIDs(
-    _ activeIDs: Set<Int64>,
+  public static func excludeAll(
+    except listedIDs: Set<Int64>,
     in db: Database
   ) throws -> Set<Int64> {
-    let existingActiveIDs = try activeSpaceIDs(db)
-    let omittedIDs = existingActiveIDs.subtracting(activeIDs)
-
-    if !activeIDs.isEmpty {
-      try SpaceCatalogExclusion
-        .filter(activeIDs.contains(SpaceCatalogExclusion.Columns.spaceId))
-        .deleteAll(db)
-    }
+    let omittedIDs = try activeSpaceIDs(db).subtracting(listedIDs)
     for spaceID in omittedIDs {
       try SpaceCatalogExclusion(spaceId: spaceID).save(db)
     }

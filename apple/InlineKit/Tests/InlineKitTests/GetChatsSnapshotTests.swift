@@ -1016,6 +1016,86 @@ struct GetChatsSnapshotTests {
     }
   }
 
+  @Test("dropping what is not listed leaves alone what the server never lists", arguments: [false, true])
+  func dropsUnlisted(startsOver: Bool) throws {
+    let queue = try makeInMemoryDB()
+    try queue.write { (db: Database) throws in
+      _ = try User.save(db, user: makeUser(id: 1))
+      for id: Int64 in [1, 2] { try Space(from: makeSpace(id: id, seq: 5)).save(db) }
+      func add(_ id: Int64, parent: Int64? = nil, isHidden: Bool = false, createState: ChatCreateState? = nil) throws {
+        var chat = Chat(from: makeChat(id: id, spaceID: 1, parentChatID: parent, seq: 5))
+        chat.createState = createState
+        try chat.save(db)
+        _ = try GRDBSyncStorage.seedSnapshotBucketState(for: .chat(peer: makeChatPeer(id: id)), seq: 5, in: db)
+        try makeDialog(chatID: id).saveFull(db)
+        if isHidden { try db.execute(sql: "UPDATE dialog SET chatListHidden = 1 WHERE peerThreadId = ?", arguments: [id]) }
+      }
+      try add(10)
+      try add(20)
+      // Under a listed chat: hidden, hidden below that, and one the list would have.
+      try add(11, parent: 10, isHidden: true)
+      try add(12, parent: 11, isHidden: true)
+      try add(13, parent: 10)
+      try add(21, parent: 20, isHidden: true)
+      try add(22, parent: 21, isHidden: true)
+      // Shared without the chat above it.
+      try Chat(from: makeChat(id: 40, spaceID: 1, seq: 5)).save(db)
+      try add(41, parent: 40, isHidden: true)
+      try add(30, createState: .pending)
+      try add(31, createState: .failed)
+      try makeFolder(id: 2, title: "Omitted").saveFull(db)
+
+      var result = InlineProtocol.GetChatsResult()
+      result.spaces = [makeSpace(id: 1, seq: 5)]
+      result.chats = [makeChat(id: 10, spaceID: 1, seq: 8)]
+      result.dialogs = [makeDialog(chatID: 10)]
+      let imported = try GetChatsTransaction.applySnapshot(
+        result,
+        userProjectionAdmission: .alreadyValidated,
+        replacesActiveCatalog: startsOver,
+        dropsUnlisted: !startsOver,
+        in: db
+      )
+
+      #expect(imported.failures.isEmpty)
+      #expect(imported.retiredBucketKeys == Set([.space(id: 2)] + [13, 20, 21, 22].map { .chat(peer: makeChatPeer(id: $0)) }))
+      #expect(try Dialog.catalogActive().fetchAll(db).map(\.id).sorted() == [10, 11, 12, 30, 31, 41])
+      #expect(try Space.catalogActive().fetchAll(db).map(\.id) == [1])
+      #expect(try DialogFolder.fetchCount(db) == 0)
+      #expect(try Chat.fetchCount(db) == 11)
+      if !startsOver {
+        // The chat it has is behind, and catches up by itself.
+        #expect(imported.catchUpTargets[.chat(peer: makeChatPeer(id: 10))] == 8)
+        #expect(try bucketState(for: .chat(peer: makeChatPeer(id: 10)), in: db)?.seq == 5)
+      }
+    }
+  }
+
+  @Test("a listed chat or space that cannot be stored is not dropped, and does not save others", arguments: [false, true])
+  func keepsListedFailures(startsOver: Bool) throws {
+    let queue = try makeInMemoryDB()
+    try queue.write { (db: Database) throws in
+      try Space(from: makeSpace(id: 1, seq: 5)).save(db)
+      try Chat(from: makeChat(id: 10, spaceID: 1, seq: 5)).saveFull(db)
+      try Chat(from: makeChat(id: 20, spaceID: 1, seq: 5)).saveFull(db)
+      try makeDialog(chatID: 10).saveFull(db)
+      try makeDialog(chatID: 20).saveFull(db)
+      var result = InlineProtocol.GetChatsResult()
+      result.spaces = [makeSpace(id: 1, seq: -1)]
+      result.chats = [makeChat(id: 10, spaceID: 1, seq: -1)]
+      let imported = try GetChatsTransaction.applySnapshot(
+        result,
+        userProjectionAdmission: .alreadyValidated,
+        replacesActiveCatalog: startsOver,
+        dropsUnlisted: !startsOver,
+        in: db
+      )
+      #expect(!imported.failures.isEmpty)
+      #expect(try Space.catalogActive().fetchCount(db) == 1)
+      #expect(try Dialog.catalogActive().fetchAll(db).map(\.id) == [10])
+    }
+  }
+
   @Test("ordinary catalog application never treats omission as deletion")
   func ordinaryCatalogOmissionIsInert() throws {
     let queue = try makeInMemoryDB()

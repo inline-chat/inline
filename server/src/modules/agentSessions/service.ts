@@ -50,7 +50,7 @@ import {
 import { processOutgoingText } from "@in/server/modules/message/processOutgoingText"
 import { validateOutgoingMessageText } from "@in/server/modules/message/messageTextLimits"
 import { getUpdateGroupFromInputPeer } from "@in/server/modules/updates"
-import { sendProjectedMessageNotification } from "@in/server/functions/messages.sendMessage"
+import { sendProjectedMessageNotification } from "@in/server/modules/message/delivery/notifications"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { encodeOutputPeerFromChat, encodePeerFromChat } from "@in/server/realtime/encoders/encodePeer"

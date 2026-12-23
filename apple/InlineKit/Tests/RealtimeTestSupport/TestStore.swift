@@ -8,6 +8,8 @@ public actor TestStore: ApplyUpdates, SyncStorage {
   /// Every applied update, in order.
   public private(set) var applied: [Update] = []
   public private(set) var repairs: [String] = []
+  /// The snapshots the account was rebuilt from.
+  public private(set) var accounts: [UserRepairSnapshot] = []
   /// Fails the next writes.
   private var failures: [UpdateApplyFailure] = []
   private var failedRepairs = 0
@@ -125,6 +127,7 @@ public actor TestStore: ApplyUpdates, SyncStorage {
       failedRepairs -= 1
       return nil
     }
+    accounts.append(snapshot)
     // Like the app's store, it keeps a position that is ahead, and then only looks
     // at the chats if it is told to.
     let stored = getBucketState(for: .user)

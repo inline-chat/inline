@@ -1,4 +1,3 @@
-import type { Update } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { dialogs } from "@in/server/db/schema"
 import type { DbChat } from "@in/server/db/schema"
@@ -6,7 +5,7 @@ import type { UpdateGroup } from "@in/server/modules/updates"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { and, eq, inArray } from "drizzle-orm"
-import { emitChatListOpenUpdates, isLinkedSubthread, promoteLinkedSubthreadDialogsToChatList } from "@in/server/modules/subthreads"
+import { RealtimeUpdates } from "@in/server/realtime/message"
 
 type UnarchiveIfNeededInput = {
   chat: DbChat
@@ -15,15 +14,12 @@ type UnarchiveIfNeededInput = {
   userIds?: number[]
 }
 
-type UnarchiveIfNeededOutput = {
-  updates: { userId: number; update: Update }[]
-}
-
-export const unarchiveIfNeeded = async (input: UnarchiveIfNeededInput): Promise<UnarchiveIfNeededOutput> => {
+/** Takes the chat out of the archive for its recipients. Answers whose dialogs changed, for `announceUnarchived`. */
+export const unarchiveIfNeeded = async (input: UnarchiveIfNeededInput): Promise<number[]> => {
   const { chat, updateGroup, senderUserId } = input
   const candidateUserIds = (input.userIds ?? updateGroup.userIds).filter((userId) => userId !== senderUserId)
   if (candidateUserIds.length === 0) {
-    return { updates: [] }
+    return []
   }
 
   const archivedRows = await db
@@ -38,7 +34,7 @@ export const unarchiveIfNeeded = async (input: UnarchiveIfNeededInput): Promise<
     )
 
   if (archivedRows.length === 0) {
-    return { updates: [] }
+    return []
   }
 
   const targets = archivedRows.map((row) => ({
@@ -76,29 +72,14 @@ export const unarchiveIfNeeded = async (input: UnarchiveIfNeededInput): Promise<
     )
   })
 
-  if (isLinkedSubthread(chat)) {
-    const { activatedDialogs } = await promoteLinkedSubthreadDialogsToChatList({
-      chat,
-      userIds: targets.map((target) => target.userId),
-    })
-    await emitChatListOpenUpdates({
-      chat,
-      dialogs: activatedDialogs,
-    })
+  return targets.map((target) => target.userId)
+}
+
+export function announceUnarchived(chat: DbChat, userIds: number[]): void {
+  for (const userId of userIds) {
+    const peerId = encodeOutputPeerFromChat(chat, { currentUserId: userId })
+    void RealtimeUpdates.pushToUser(userId, [
+      { update: { oneofKind: "dialogArchived", dialogArchived: { peerId, archived: false } } },
+    ])
   }
-
-  const updates = targets.map((target) => ({
-    userId: target.userId,
-    update: {
-      update: {
-        oneofKind: "dialogArchived" as const,
-        dialogArchived: {
-          peerId: target.peerId,
-          archived: false,
-        },
-      },
-    },
-  }))
-
-  return { updates }
 }

@@ -28,6 +28,8 @@ const reviewedUncheckedCallers = new Set([
   "functions/messages.pinMessage.ts",
   "functions/messages.readMessages.ts",
   "functions/messages.sendMessage.ts",
+  // Compares an album retry's chat with the chat of the sender's own stored messages, and returns neither.
+  "functions/messages.sendMultiMedia.ts",
   // Authorized by ensureCanClearHistory before and under the chat row lock.
   "functions/messages.setChatAutoDelete.ts",
   "functions/messages.showInChatList.ts",

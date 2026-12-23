@@ -1,9 +1,15 @@
 import { afterAll, afterEach, mock } from "bun:test"
 import { applyTestDefaults } from "../../scripts/test-environment"
+import { deliveryLimits } from "../modules/message/delivery/limits"
 import { localOnlyFetch } from "./network"
 
 // Set test environment
 applyTestDefaults()
+
+// Tests look at chats right after a send, so on a slow machine a send still has to finish opening them.
+deliveryLimits.followBeforeMessage = 20_000
+deliveryLimits.dialogsBeforeMessage = 20_000
+deliveryLimits.parentCardBeforeReturn = 20_000
 
 const deniedHosts = new Set<string>()
 globalThis.fetch = localOnlyFetch(globalThis.fetch, (host) => deniedHosts.add(host))

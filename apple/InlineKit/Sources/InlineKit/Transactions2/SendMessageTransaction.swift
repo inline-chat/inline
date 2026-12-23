@@ -326,12 +326,13 @@ public struct SendMessageTransaction: Transaction2 {
         return try Message.pending(db, temporaryId: context.temporaryMessageId)
       }
 
+      // The user cancelled it meanwhile: nothing is left that could have failed.
+      guard let message else { return }
+
       // Update UI
-      if let message {
-        Task { @MainActor in
-          try await Task.sleep(for: .milliseconds(100))
-          MessagesPublisher.shared.messageUpdatedSync(message: message, peer: message.peerId, animated: true)
-        }
+      Task { @MainActor in
+        try await Task.sleep(for: .milliseconds(100))
+        MessagesPublisher.shared.messageUpdatedSync(message: message, peer: message.peerId, animated: true)
       }
 
       #if os(macOS)

@@ -8,6 +8,7 @@ mod bot_settings;
 #[cfg(test)]
 mod contract_tests;
 mod directory;
+mod lost;
 #[cfg(test)]
 mod review_tests;
 
@@ -3572,6 +3573,8 @@ impl SdkBackend {
                 "user bucket repair checkpoint did not cover the recovery target",
             ));
         }
+        // Before the list is made: what comes later is not missing from it.
+        let stored = self.stored_catalog().await?;
         let chats = self
             .call_realtime(&session, proto::GetChatsInput::default())
             .await?;
@@ -3591,6 +3594,7 @@ impl SdkBackend {
                 "user bucket snapshot did not include user settings",
             )
         })?;
+        let lost = self.find_lost(&session, stored, &chats).await?;
 
         let _write = self.account_write_lease(generation).await?;
         self.remember_directory_account(InlineId::new(user.id))
@@ -3609,6 +3613,8 @@ impl SdkBackend {
             user_id: user.user_id,
         });
         events.push(ClientEvent::UserSettingsChanged {});
+        // Last: another try finds nothing left to tell about these.
+        events.extend(self.forget_lost(user.user_id, lost).await?);
         Ok(SyncBucketRepair {
             events,
             checkpoint: Some(crate::SyncBucketState {
@@ -6297,7 +6303,8 @@ fn is_invalid_input_error_name(name: &str) -> bool {
 fn is_not_found_error_name(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_uppercase().as_str(),
-        "PEER_ID_INVALID" | "MESSAGE_ID_INVALID" | "CHAT_ID_INVALID"
+        // A chat in a space that the account left is refused by its space.
+        "PEER_ID_INVALID" | "MESSAGE_ID_INVALID" | "CHAT_ID_INVALID" | "SPACE_ID_INVALID"
     )
 }
 
@@ -12522,7 +12529,7 @@ mod tests {
         assert_eq!(error.retry_after_seconds, Some(23));
     }
 
-    fn connect_session() -> StoredSession {
+    pub(super) fn connect_session() -> StoredSession {
         StoredSession {
             auth: AuthCredential::AccessToken {
                 token: AuthToken::try_new("secret-token").unwrap(),

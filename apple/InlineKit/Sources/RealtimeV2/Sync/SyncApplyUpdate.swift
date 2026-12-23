@@ -187,6 +187,10 @@ public struct UserRepairSnapshot: Sendable {
   /// An authoritative account rebase may replace active catalog inclusion.
   /// Projection audits and other scoped repairs must leave omissions inert.
   public let replacesActiveCatalog: Bool
+  /// Changes of the account were given up on, and one of them may have taken a
+  /// chat or a space away. What the account has and the snapshot does not goes;
+  /// everything else stays as it is.
+  public let dropsUnlisted: Bool
   /// Forces a snapshot projection audit even when the durable user cursor has
   /// already reached the checkpoint. This is reserved for zero-date bootstrap
   /// and exceptional global watermark recovery, and never rewinds the cursor.
@@ -212,6 +216,7 @@ public struct UserRepairSnapshot: Sendable {
     bootstrapCatalogPersistence: UserBootstrapCatalogPersistence? = nil,
     catalogHistoryAdmission: ColdHistoryBootstrapAdmission? = nil,
     replacesActiveCatalog: Bool = false,
+    dropsUnlisted: Bool = false,
     requiresProjectionAudit: Bool = false,
     reason: String
   ) {
@@ -225,6 +230,7 @@ public struct UserRepairSnapshot: Sendable {
     self.bootstrapCatalogPersistence = bootstrapCatalogPersistence
     self.catalogHistoryAdmission = catalogHistoryAdmission
     self.replacesActiveCatalog = replacesActiveCatalog
+    self.dropsUnlisted = dropsUnlisted
     self.requiresProjectionAudit = requiresProjectionAudit
     self.reason = reason
   }

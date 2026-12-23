@@ -2,7 +2,8 @@
 // Builds the Inline DMG with our install background.
 //
 // create-dmg has no background option, so this replays its build with the
-// globally installed package's own appdmg and volume-icon composer. Apart from
+// package's own appdmg and volume-icon composer: CREATE_DMG_DIR, else the pinned
+// install in scripts/macos/dmg, else a global one. Apart from
 // the window background, the result matches `create-dmg --identity=...`.
 // Runs under Node, not Bun: appdmg depends on native Node addons.
 //
@@ -23,8 +24,10 @@ if (!appPath || !dmgPath || !identity) {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const background = path.join(here, "background.png"); // appdmg picks up background@2x.png beside it
 
+const pinnedCreateDmg = path.join(here, "node_modules", "create-dmg");
 const createDmgDir =
   process.env.CREATE_DMG_DIR ||
+  (existsSync(path.join(pinnedCreateDmg, "package.json")) ? pinnedCreateDmg : "") ||
   path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "create-dmg");
 const createDmgRequire = createRequire(path.join(createDmgDir, "package.json"));
 const appdmg = createDmgRequire("appdmg");

@@ -13,7 +13,7 @@
 {"at":0,"do":["Stored","5dd1c1e6:3",["Done"]],"out":[["Status","Online",false],["Timeout",15000]]},
 {"at":0,"do":["Submit",{"lane":"a","replay":"Safe"}],"id":1,"out":[["Prepare",1],["Timeout",15000]]},
 {"at":0,"do":["Prepared",1,"CAIqBhICaGkgAQ=="],"out":[["Send",3,"CAIqBhICaGkgAQ=="],["Timeout",12000]]},
-{"at":0,"do":["Answered",3,["Error","EAMgrQMoBw=="]],"out":[["Timeout",7000]]},
+{"at":0,"do":["Answered",3,["Error","EAMgrQMoBw=="]],"out":[["Unsent",1],["Timeout",7000]]},
 {"at":7000,"do":["Timeout"],"out":[["Prepare",1],["Timeout",15000]]},
 {"at":7000,"do":["Prepared",1,"CAIqBhICaGkgAQ=="],"out":[["Send",4,"CAIqBhICaGkgAQ=="],["Timeout",19000]]},
 {"at":7000,"do":["Answered",4,["Error","EAQg9AM="]],"out":[["Timeout",9176]]},

@@ -164,9 +164,10 @@ pub enum Output {
     Prepare(ItemId),
     /// Apply this item's result and answer with [`Input::Applied`].
     Apply(ItemId, proto::RpcResult),
-    /// This item, which may run only once, did not run. It goes again later,
-    /// after another [`Output::Prepare`]. Take "may have run" back from its
-    /// record, or a restart gives up on it.
+    /// This item, which is not a read, did not run. It goes again later, after
+    /// another [`Output::Prepare`]. Take "may have run" back from its record:
+    /// after a restart, work that may have run cannot be cancelled, and is given
+    /// up on when it may run only once.
     Unsent(ItemId),
     /// The item ended. Forget its record.
     Settled(ItemId, Settlement<Answer>),
@@ -363,6 +364,9 @@ impl Core {
             }
             Input::Released { call, transmitted } => {
                 self.unacked.remove(&call);
+                if transmitted && let Some(Owner::Outbox(item)) = self.owners.get(&call) {
+                    self.outbox.lost_answer(*item);
+                }
                 self.calls.released(call, transmitted, self.ready.is_some());
             }
             Input::Updates(updates) => self.sync(sync::Input::Live(updates)),
@@ -410,13 +414,13 @@ impl Core {
         self.settle();
     }
 
-    /// Cancels an item that waits. Returns whether it was cancelled: one that is
-    /// on its way goes on.
+    /// Cancels an item that cannot have run. Returns whether it was cancelled; any
+    /// other goes on, and settles as usual. See [`Outbox::cancel`].
     pub fn cancel_item(&mut self, now: Instant, item: ItemId) -> bool {
         self.advance(now);
         let call = self.item_calls.get(&item).copied();
-        let left = call.is_some_and(|call| self.calls.is_on_wire(call));
-        let cancelled = self.outbox.cancel(item, left);
+        let on_wire = call.is_some_and(|call| self.calls.is_on_wire(call));
+        let cancelled = self.outbox.cancel(item, on_wire);
         if cancelled && let Some(call) = call {
             self.item_calls.remove(&item);
             self.abandon(call);
