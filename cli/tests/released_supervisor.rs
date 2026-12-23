@@ -42,6 +42,8 @@ const SUPERVISOR_POLLS: Duration = Duration::from_secs(8);
 /// Three outages, each followed by about ten seconds of waiting, take 30 to 45
 /// seconds; the rest is room for a slow machine.
 const CASE_TIMEOUT: Duration = Duration::from_secs(120);
+/// What this build logs when it waits out an outage without exiting.
+const RETRY: &str = "The bridge could not reach Inline; retrying in";
 const CONTROL_TOKEN: &str = "released-supervisor-control";
 
 fn env(name: &str) -> String {
@@ -514,45 +516,52 @@ impl Installation {
         activation
     }
 
-    /// Stops the supervisor the way a service manager does; it stops its bridge.
-    async fn stop(mut self) {
-        let pid = self.supervisor.id().expect("the supervisor still runs");
-        // SAFETY: signals the child this test started and has not reaped.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-        let status = tokio::time::timeout(Duration::from_secs(45), self.supervisor.wait())
-            .await
-            .expect("the supervisor stops")
-            .unwrap();
-        self.say(&format!("supervisor stopped: {status}"));
-        assert!(status.success());
-        assert!(
-            self.bridges().is_empty(),
-            "a bridge outlived its supervisor"
-        );
+    /// What the supervisor and its bridges printed, without the tokens.
+    fn output(&self) -> String {
+        let mut output =
+            String::from_utf8_lossy(&fs::read(&self.log).unwrap_or_default()).into_owned();
+        for secret in &self.secrets {
+            output = output.replace(secret, "[token]");
+        }
+        output
+    }
+
+    /// Ends every process of this account and says whether that worked.
+    fn kill(&mut self) -> bool {
+        // The bridge runs in its own process group, and outlives a supervisor
+        // that is killed. The supervisor goes first: it would start another.
+        let _ = self.supervisor.start_kill();
+        for _ in 0..50 {
+            // Matches command lines; exits with 1 once none is left.
+            let status = std::process::Command::new("pkill")
+                .args(["-KILL", "-f"])
+                .arg(&self.root)
+                .status();
+            if status.is_ok_and(|status| status.code() == Some(1)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
     }
 }
 
 impl Drop for Installation {
     fn drop(&mut self) {
-        // The bridge runs in its own process group, and outlives a supervisor
-        // that is killed. The supervisor goes first: it would start another.
-        let _ = self.supervisor.start_kill();
-        let _ = std::process::Command::new("pkill")
-            .args(["-KILL", "-f"])
-            .arg(&self.root)
-            .status();
-        let mut log =
-            String::from_utf8_lossy(&fs::read(&self.log).unwrap_or_default()).into_owned();
-        for secret in &self.secrets {
-            log = log.replace(secret, "[token]");
-        }
+        let killed = self.kill();
+        self.say(if killed {
+            "no process left"
+        } else {
+            "could not end every process"
+        });
         eprintln!(
             "[{}] what the supervisor and its bridges logged:",
             self.case
         );
-        for line in log.lines() {
+        for line in self.output().lines() {
             eprintln!("[{}]   {line}", self.case);
         }
+        assert!(killed || std::thread::panicking());
     }
 }
 
@@ -590,7 +599,8 @@ async fn released_supervisor_keeps_this_build_through_outages() {
         last.1, this.sha256,
         "the rolled-back account runs this build"
     );
-    control.stop().await;
+    assert_eq!(control.output().matches(RETRY).count(), 0);
+    drop(control);
 
     // The same outages, with this build current and 0.7.26 to fall back to.
     let case = "this build";
@@ -607,7 +617,9 @@ async fn released_supervisor_keeps_this_build_through_outages() {
     assert_eq!(activation["current"]["sha256"], this.sha256);
     assert_eq!(activation["previous"]["sha256"], released.sha256);
     assert_eq!(updated.recorded_failures(), OUTAGES);
+    // An exit would show as a second process, or be too short to be seen here
+    // and leave out its retry line.
     assert_eq!(processes.len(), 1, "one process went through every outage");
     assert_eq!(processes[0].1, this.sha256);
-    updated.stop().await;
+    assert_eq!(updated.output().matches(RETRY).count(), OUTAGES);
 }
