@@ -28,7 +28,13 @@ export const LANGUAGE_NAMES: Record<Language, string> = {
 }
 
 const KIT = ["InlineKit/Sources/InlineKit", "InlineKit/Sources/RealtimeV2"]
-const UI = ["InlineUI/Sources/InlineUI", "InlineUI/Sources/InlineTheme", "InlineUI/Sources/Invite", "InlineUI/Sources/Translation"]
+const UI = [
+  "InlineUI/Sources/InlineUI",
+  "InlineUI/Sources/InlineTheme",
+  "InlineUI/Sources/InlineStickers",
+  "InlineUI/Sources/Invite",
+  "InlineUI/Sources/Translation",
+]
 
 export type CatalogConfig = {
   /** Short name used in reports. */
