@@ -138,6 +138,20 @@ describe("while a chat is being opened", () => {
     )
   })
 
+  it("it is archived, as the answer says, also before a close made here is answered", async () => {
+    await boot()
+    mh.model.requireDialog(10n).archived = true
+    const closed = mh.late("updateDialogOpen")
+    mh.intent("tx", { kind: "setDialogOpen", chatId: plan, open: false })
+    await mh.until(closed.held, "closed")
+    mh.ui.subscribeTo(3, { kind: "chat", chatId: plan })
+    await mh.time.advance(1_000)
+    expect(listed()).toEqual(["11"])
+    await closed.arrive()
+    await mh.synced()
+    expect(listed()).toEqual(["11"])
+  })
+
   it("it does not come back when the account was taken out of it", () =>
     opened(
       () => mh.model.removeSelf(10n),

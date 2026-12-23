@@ -32,12 +32,10 @@ import {
   type DialogIntentSnapshot,
 } from "./dialog-intent"
 
-const openIntentFields = [
-  "open",
-  "order",
-  "archived",
-  "chatListHidden",
-] as const
+/** What opening a chat changes here. */
+const openedFields = ["open", "order", "archived", "chatListHidden"] as const
+/** Closing it leaves the rest alone: a copy that comes meanwhile says whether it is archived. */
+const closedFields = ["open", "order"] as const
 
 export type UpdateDialogOpenContext = {
   peerId: InputPeer
@@ -90,6 +88,10 @@ export class UpdateDialogOpenTransaction
     return lanes.dialog(this.context.peerId)
   }
 
+  private get fields() {
+    return this.context.open ? openedFields : closedFields
+  }
+
   input(context: UpdateDialogOpenContext) {
     const payload: UpdateDialogOpenInput = {
       peerId: context.peerId,
@@ -114,7 +116,7 @@ export class UpdateDialogOpenTransaction
     }
     const dialog = dialogForPeer(db, this.context.peerId)
     this.context.previousState = dialog
-      ? snapshotDialogIntent(dialog, openIntentFields)
+      ? snapshotDialogIntent(dialog, this.fields)
       : null
     this.context.optimisticOrder = this.context.open
       ? dialog?.order ??
@@ -134,7 +136,7 @@ export class UpdateDialogOpenTransaction
             ? this.context.optimisticOrder
             : undefined,
         },
-        openIntentFields,
+        this.fields,
       )
     }
   }
@@ -145,7 +147,7 @@ export class UpdateDialogOpenTransaction
       db,
       this.context.peerId,
       this.context.intentId!,
-      openIntentFields,
+      this.fields,
     )
     const dialog = dialogForPeer(db, this.context.peerId)
     if (!dialog) return
@@ -169,9 +171,9 @@ export class UpdateDialogOpenTransaction
     }
 
     const response = result.updateDialogOpen
-    this.stale = !response.deletedChat && dialogHeardSince(db, this.context.peerId, asked, openIntentFields)
+    this.stale = !response.deletedChat && dialogHeardSince(db, this.context.peerId, asked, this.fields)
     if (this.stale) {
-      leaveDialogIntentResult(db, this.context.peerId, this.context.intentId!, openIntentFields)
+      leaveDialogIntentResult(db, this.context.peerId, this.context.intentId!, this.fields)
       return
     }
     if (response.user) upsertUser(db, response.user)
@@ -187,7 +189,7 @@ export class UpdateDialogOpenTransaction
         db,
         this.context.peerId,
         this.context.intentId!,
-        openIntentFields,
+        this.fields,
         () => undefined,
       )
       if (hasOtherIntent || this.context.peerId.type.oneofKind !== "chat") return
@@ -206,7 +208,7 @@ export class UpdateDialogOpenTransaction
       db,
       this.context.peerId,
       this.context.intentId!,
-      openIntentFields,
+      this.fields,
       () => upsertDialog(db, response.dialog!, response.chat, { asked }),
     )
   }
@@ -216,7 +218,7 @@ export class UpdateDialogOpenTransaction
       db,
       this.context.peerId,
       this.context.intentId!,
-      openIntentFields,
+      this.fields,
       this.context.previousState,
       this.context.optimisticState,
     )

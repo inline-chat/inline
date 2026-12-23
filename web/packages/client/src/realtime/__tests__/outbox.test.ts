@@ -187,11 +187,7 @@ describe("durable transaction outbox", () => {
     )
     expect(record?.context).toMatchObject({
       open: false,
-      previousState: {
-        open: true,
-        order: "a0",
-        archived: false,
-      },
+      previousState: { open: true, order: "a0" },
     })
     expect(
       db.get(db.ref(DbObjectKind.Dialog, dialogId(-10))),
