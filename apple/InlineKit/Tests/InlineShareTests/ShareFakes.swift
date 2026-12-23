@@ -118,11 +118,15 @@ extension InputPeer {
 final class FakePreparer: ShareFilePreparing {
   let failures = OSAllocatedUnfairLock<[String: [any Error]]>(uncheckedState: [:])
   let running = OSAllocatedUnfairLock(initialState: (now: 0, most: 0))
+  let started = OSAllocatedUnfairLock<[String]>(initialState: [])
+  /// Files that take until they are removed from here.
+  let slow = OSAllocatedUnfairLock<Set<String>>(initialState: [])
 
   func prepare(_ file: ShareFile) async throws -> PreparedShareFile {
     running.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
     defer { running.withLock { $0.now -= 1 } }
-    try await Task.sleep(for: .milliseconds(2))
+    started.withLock { $0.append(file.name) }
+    repeat { try await Task.sleep(for: .milliseconds(2)) } while slow.withLock { $0.contains(file.name) }
     if let failure = failures.withLockUnchecked({ failures -> (any Error)? in
       guard failures[file.name]?.isEmpty == false else { return nil }
       return failures[file.name]?.removeFirst()

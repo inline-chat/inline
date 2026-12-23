@@ -81,6 +81,8 @@ actor ShareDelivery {
   private let finishGate = NativeUploadFinishGate()
   private var items: [Item]
   private var work: Task<Void, Never>?
+  private var isPreparing = false
+  private var preparingWaiters: [CheckedContinuation<Void, Never>] = []
   private var chats: [Int64: ShareMessages] = [:]
   private var isSending = false
   private var isCanceled = false
@@ -230,6 +232,8 @@ actor ShareDelivery {
 
   private func prepare(_ index: Int) async -> PreparedShareFile? {
     if let prepared = items[index].prepared { return prepared }
+    await beginPreparing()
+    defer { endPreparing() }
     do {
       try Task.checkCancellation()
       let prepared = try await preparer.prepare(items[index].file)
@@ -243,6 +247,20 @@ actor ShareDelivery {
       settle(index, .failure(error))
       return nil
     }
+  }
+
+  /// Waits until no other file is being prepared. Send and Try Again start on the files that failed
+  /// while an earlier round may still be busy with the others.
+  private func beginPreparing() async {
+    if isPreparing {
+      await withCheckedContinuation { preparingWaiters.append($0) }
+    } else {
+      isPreparing = true
+    }
+  }
+
+  private func endPreparing() {
+    if preparingWaiters.isEmpty { isPreparing = false } else { preparingWaiters.removeFirst().resume() }
   }
 
   private static func uploadID(for file: ShareFile) -> String { "share:\(file.id.uuidString)" }

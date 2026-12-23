@@ -80,6 +80,24 @@ struct ShareDeliveryTests {
     #expect(preparer.running.withLock { $0.most } == 1)
   }
 
+  @Test("a file that failed waits for the one being prepared when Send tries it again")
+  func preparesInTurnAfterFailure() async throws {
+    preparer.failures.withLockUnchecked { $0["a.jpg"] = [CocoaError(.fileReadUnknown)] }
+    preparer.slow.withLock { $0 = ["b.mov"] }
+    let delivery = delivery([.fake("a.jpg"), .fake("b.mov", .video)])
+    await delivery.start()
+    try await eventually("a failed, b is being prepared") { preparer.started.withLock { $0 } == ["a.jpg", "b.mov"] }
+
+    async let sent: Void = delivery.send(text: nil, to: [.thread(1)])
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(preparer.started.withLock { $0.count } == 2)
+    preparer.slow.withLock { $0 = [] }
+    try await sent
+    #expect(preparer.running.withLock { $0.most } == 1)
+    #expect(preparer.started.withLock { $0 } == ["a.jpg", "b.mov", "a.jpg"])
+    #expect(transport.now.albums.count == 1)
+  }
+
   @Test("each file uploads once, whatever the number of chats")
   func uploadsOnce() async throws {
     let delivery = delivery([.fake("a.jpg")])
