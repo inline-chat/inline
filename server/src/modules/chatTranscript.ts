@@ -1,3 +1,4 @@
+import { REMOVED_STICKER_TEXT } from "@in/server/modules/stickers/encode"
 import type { DbFullDocument, DbFullPhoto, DbFullVideo, DbFullVoice } from "@in/server/db/models/files"
 import type { DbFullMessage, ProcessedLinkEmbed } from "@in/server/db/models/messages"
 import { getSignedMediaPhotoUrl, getSignedUrl } from "@in/server/modules/files/path"
@@ -93,7 +94,8 @@ export function normalizeChatTranscriptMessage(
   message: DbFullMessage,
   options: { includeMedia: boolean; nowSeconds: number },
 ): ChatTranscriptMessage {
-  const markdownText = message.text?.trim()
+  const isRemovedSticker = message.sticker?.isTakenDown === true
+  const markdownText = isRemovedSticker ? REMOVED_STICKER_TEXT : message.text?.trim()
     ? toMd(message.text, message.entities).trim()
     : undefined
 
@@ -103,7 +105,7 @@ export function normalizeChatTranscriptMessage(
     markdownText,
     replyToMessageId: message.replyToMsgId ?? undefined,
     forwarded: message.fwdFromMessageId != null,
-    media: options.includeMedia ? collectMedia(message, options.nowSeconds) : [],
+    media: options.includeMedia && !isRemovedSticker ? collectMedia(message, options.nowSeconds) : [],
     fallback: message.mediaType === "nudge" ? "👋 Nudge" : undefined,
   }
 }

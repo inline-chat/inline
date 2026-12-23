@@ -68,6 +68,7 @@ const baseMessage: DbMessage = {
   voiceId: null,
   fileId: null,
   isSticker: false,
+  stickerId: null,
   pinnedAt: null,
   hasLink: false,
   blockContentId: null,

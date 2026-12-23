@@ -107,6 +107,9 @@ export const messages = pgTable(
     /** if this message is a sticker */
     isSticker: boolean("is_sticker").default(false),
 
+    /** The pack sticker it is; `photo_id` holds that sticker's still picture. No foreign key: stickers are never deleted, and a key would scan this table. */
+    stickerId: bigint("sticker_id", { mode: "bigint" }),
+
     hasLink: boolean("has_link"),
 
     /** False for historical projections that must remain visible without becoming unread. */

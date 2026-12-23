@@ -26,6 +26,7 @@ export const sendMessage = async (
       videoId: media?.oneofKind === "video" ? media.video.videoId : undefined,
       documentId: media?.oneofKind === "document" ? media.document.documentId : undefined,
       voiceId: media?.oneofKind === "voice" ? media.voice.voiceId : undefined,
+      stickerId: media?.oneofKind === "sticker" ? media.sticker.stickerId : undefined,
       nudge: media?.oneofKind === "nudge",
       sendDate: input.temporarySendDate ? Number(input.temporarySendDate) : undefined,
       isSticker: input.isSticker ?? false,

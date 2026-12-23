@@ -30,7 +30,7 @@ describe("content backfill completion constraints", () => {
       select conname, convalidated from pg_constraint
       where conname like '%content_encrypted_v1' or conname in ('messages_no_plaintext_v1', 'replay_no_plaintext_v1')
     `)
-    expect(constraints).toHaveLength(12)
+    expect(constraints).toHaveLength(15)
     expect(constraints.every((constraint) => constraint.convalidated)).toBe(true)
 
     const user = await testUtils.createUser()

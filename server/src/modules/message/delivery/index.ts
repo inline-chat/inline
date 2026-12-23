@@ -16,6 +16,7 @@ import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
 import { recordAbuseSignal } from "@in/server/modules/monitoring/abuseAlerts"
 import { recordChatParticipation } from "@in/server/modules/notifications/desktopPushSuppression"
+import type { DbMessageSticker } from "@in/server/modules/stickers/encode"
 import { queueFirstMessageExperience } from "@in/server/modules/subthreadParentMaterialization"
 import {
   emitMessageSubthreadUpdateIfNeeded,
@@ -59,7 +60,13 @@ export type SentMessage = {
   text: string | undefined
   entities: MessageEntities | undefined
   mentionedUserIds: ReadonlySet<number>
-  media: { photo?: DbFullPhoto; video?: DbFullVideo; document?: DbFullDocument; voice?: DbFullVoice }
+  media: {
+    photo?: DbFullPhoto
+    video?: DbFullVideo
+    document?: DbFullDocument
+    voice?: DbFullVoice
+    sticker?: DbMessageSticker
+  }
   /** Previews or tasks stored with the message, as opposed to links resolved after it. */
   hasStoredAttachments: boolean
   previewRoutes: PreviewRoute[]
