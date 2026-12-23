@@ -215,7 +215,7 @@ describe("block tree: every kind", () => {
     })
     expect(only(built, "planProposal")).toMatchObject({ chip: "Awaiting approval", showButtons: true, note: undefined, defaultTitle: "Plan" })
     expect(only(built, "planProposal").buttons.map((button) => button.actionId)).toEqual(["approve", "deny"])
-    expect(only(built, "approval")).toMatchObject({ chip: "Approved", note: "Approved", showButtons: false, buttons: [] })
+    expect(only(built, "approval")).toMatchObject({ chip: "Approved", note: undefined, showButtons: false, buttons: [] })
     expect(only(built, "review")).toMatchObject({ chip: "1 finding", findings: [{ priorityLabel: "P1", lines: "3-5" }] })
     expect(only(built, "taskSuggestion")).toMatchObject({ chip: undefined, showButtons: false })
     expect(only(built, "nextStep")).toMatchObject({ chip: "Waiting on you", blocking: true })
@@ -378,9 +378,9 @@ describe("agent cards", () => {
     })
     expect(plan).toEqual([
       ["Awaiting approval", undefined],
-      ["Approved", "Approved"],
-      ["Kept planning", "Kept planning"],
-      ["Expired", "Expired"],
+      ["Approved", undefined],
+      ["Kept planning", undefined],
+      ["Expired", undefined],
       ["Replaced", "Replaced by a newer request"],
     ])
     const approval = states.map(
@@ -391,6 +391,26 @@ describe("agent cards", () => {
       (state) => only(tree(text, [{ kind: "taskSuggestion", title: r("Task"), state, actionIds: [] }]), "taskSuggestion").chip,
     )
     expect(task).toEqual([undefined, "Started", "Dismissed", "Expired", "Replaced"])
+  })
+
+  it("says once what a decided card came to, in the words of the footer after it", () => {
+    const text = "Run it\nYes, and don't ask again (answered by Mo)\nAfter"
+    const title = at(text, "Run it")
+    const outcome: ContentBlock = { kind: "footer", text: at(text, "Yes, and don't ask again (answered by Mo)") }
+    const after: ContentBlock = { kind: "paragraph", text: at(text, "After") }
+    const approval = (state: "pending" | "accepted" | "declined"): ContentBlock => ({ kind: "approval", title, children: [], state, actionIds: [] })
+    const plan: ContentBlock = { kind: "planProposal", title, children: [], state: "declined", actionIds: [] }
+    const told = (blocks: ContentBlock[]) =>
+      tree(text, blocks).blocks.map((block) => ("note" in block ? `${block.kind}: ${block.note}` : block.kind))
+    const words = "Yes, and don't ask again (answered by Mo)"
+
+    expect(told([approval("accepted"), outcome, after])).toEqual([`approval: ${words}`, "paragraph"])
+    expect(told([plan, outcome])).toEqual([`planProposal: ${words}`])
+    // Not an outcome: a card still open, a footer elsewhere, one without words.
+    expect(told([approval("pending"), outcome])).toEqual(["approval: undefined", "footer"])
+    expect(told([approval("accepted"), after, outcome])).toEqual(["approval: undefined", "paragraph", "footer"])
+    expect(told([after, outcome])).toEqual(["paragraph", "footer"])
+    expect(told([approval("accepted"), { kind: "footer", text: { offset: 0, length: 0 } }])).toEqual(["approval: undefined", "footer"])
   })
 
   it("expires open task suggestions and offers the started thread", () => {
