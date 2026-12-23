@@ -11,6 +11,7 @@ use agent_client_protocol::schema::{ProtocolVersion, v1 as acp};
 use agent_client_protocol::{Agent, Client, ConnectTo, ConnectionTo, Responder};
 use base64::Engine;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
+use inline_agent_bridge::harness::EffectiveSettings;
 use inline_agent_bridge::{
     AgentDriver, AgentEvent, AgentEventReceiver, AgentEventSender, ApplyTiming, ApprovalDecision,
     ApprovalRequest, AuthenticationRequired, DriverCapabilities, DriverCommand, DriverError,
@@ -26,9 +27,9 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use crate::elicitation::{ElicitationField, answer_response, normalize_form};
 use crate::host_tools::AcpHostToolProxy;
 use crate::mapping::{
-    ToolCallSnapshots, available_commands, permission_command, permission_options,
-    permission_paths, permission_summary, select_config_id, session_modes, session_update_events,
-    settings_catalog, turn_outcome,
+    ToolCallSnapshots, available_commands, effective_settings, permission_command,
+    permission_options, permission_paths, permission_summary, select_config_id, session_modes,
+    session_update_events, settings_catalog, turn_outcome,
 };
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1209,6 +1210,17 @@ impl AcpDriver {
                 },
             );
         }
+    }
+
+    /// What the session's turn runs with, given what it asked for.
+    pub(crate) fn effective_settings(
+        &self,
+        session_id: &ProviderSessionId,
+        asked: &TurnOptions,
+    ) -> Option<EffectiveSettings> {
+        let sessions = self.sessions.lock().expect("ACP session registry poisoned");
+        let session = sessions.sessions.get(session_id.as_str())?;
+        Some(effective_settings(&session.config_options, asked))
     }
 
     async fn apply_config_option(

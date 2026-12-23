@@ -238,6 +238,7 @@ impl CodexHarness {
             permission_mode: super::mapper::permission_mode(&response),
             mode: None,
             folder: text(response.get("cwd")).map(PathBuf::from),
+            ..EffectiveSettings::default()
         };
         let inner = match early {
             Some(inner) if inner.thread == thread => inner,

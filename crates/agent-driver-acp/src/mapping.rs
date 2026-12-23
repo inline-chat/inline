@@ -5,10 +5,11 @@ use agent_client_protocol::schema::v1::{
     RequestPermissionRequest, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
+use inline_agent_bridge::harness::{EffectiveSettings, SettingsChange};
 use inline_agent_bridge::{
     ActivityDetail, ActivitySemanticKind, ActivityStatus, ActivityTextStream, ActivityUpsert,
     AgentEvent, ApprovalOption, DriverCommand, DriverModelOption, DriverSettingOption,
-    DriverSettingsCatalog, FileChange, PlanStep, PlanStepStatus, TurnId, TurnOutcome,
+    DriverSettingsCatalog, FileChange, PlanStep, PlanStepStatus, TurnId, TurnOptions, TurnOutcome,
     native_tool_activity, sanitize_visible_command,
 };
 
@@ -891,6 +892,39 @@ pub(crate) fn session_modes(
         .iter()
         .any(|mode| mode.id.to_string() == current)
         .then(|| SessionModeState::new(current, available_modes))
+}
+
+/// What a turn runs with, and what it asked for that the agent does not offer.
+pub(crate) fn effective_settings(
+    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
+    asked: &TurnOptions,
+) -> EffectiveSettings {
+    use agent_client_protocol::schema::v1::SessionConfigOptionCategory as Category;
+
+    let current = |category: Category| {
+        let option = options
+            .iter()
+            .find(|option| option.category.as_ref() == Some(&category))?;
+        let value = current_select_value(option)?;
+        select_setting(option)?
+            .into_iter()
+            .find(|candidate| candidate.value == value)
+    };
+    let not_offered = |category: Category, value: &Option<String>| {
+        value
+            .clone()
+            .filter(|value| select_config_id(options, category, value).is_none())
+    };
+    EffectiveSettings {
+        model: current(Category::Model),
+        effort: current(Category::ThoughtLevel).map(|level| level.value),
+        not_offered: SettingsChange {
+            model: not_offered(Category::Model, &asked.model),
+            effort: not_offered(Category::ThoughtLevel, &asked.reasoning),
+            ..SettingsChange::default()
+        },
+        ..EffectiveSettings::default()
+    }
 }
 
 /// The option a value belongs to, and whether it is already selected; `None`

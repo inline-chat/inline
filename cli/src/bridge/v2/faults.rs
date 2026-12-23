@@ -2328,6 +2328,74 @@ async fn a_message_held_as_its_agent_exits_is_kept() {
     assert_eq!(harness.opened.lock().unwrap().len(), 2);
 }
 
+/// A saved model the agent no longer offers: the thread hears once what the
+/// turns run on, and `/status` names it.
+#[tokio::test]
+async fn a_saved_model_that_is_gone_is_told_once_and_shown_in_status() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, true, false, backend);
+    let saved = SettingsChange {
+        model: Some("terra".to_owned()),
+        ..SettingsChange::default()
+    };
+    runtime.thread_settings.insert(9, saved.clone());
+    let handle = work::spawn(
+        runtime.agent.clone(),
+        9,
+        Known {
+            agent_session_id: Some(1),
+            native: Some(ProviderSessionId::new("fault-session").unwrap()),
+            from_v1: false,
+            fork_from: None,
+            fork_at: None,
+        },
+        OutputMode::Detailed,
+        saved.clone(),
+    );
+    let tx = handle.tx.clone();
+    runtime.works.insert(9, handle);
+    for message in [730, 731] {
+        let (id, command) = input(&runtime, message);
+        tx.send(command).await.unwrap();
+        until(|| live(&harness)).await;
+        harness.session.hub.emit(Event::Turn {
+            turn: harness.session.live.lock().unwrap().clone().unwrap(),
+            phase: inline_agent_bridge::harness::TurnPhase::Started {
+                inputs: vec![InputId::new(id).unwrap()],
+            },
+        });
+        harness.session.hub.emit(Event::Settings {
+            effective: inline_agent_bridge::harness::EffectiveSettings {
+                model: Some(DriverSettingOption {
+                    value: "sol".into(),
+                    label: "Sol".into(),
+                    description: None,
+                    disabled: false,
+                }),
+                not_offered: saved.clone(),
+                ..Default::default()
+            },
+        });
+        let answer = format!("answer {message}");
+        harness.session.hub.emit(said(&answer, &answer));
+        finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
+        until(|| posted.lock().unwrap().containing(&answer) == 1).await;
+    }
+    assert_eq!(
+        posted
+            .lock()
+            .unwrap()
+            .containing("The saved model terra isn't offered now, so sol is used."),
+        1
+    );
+    let status = runtime.status(9, 1).await;
+    assert!(
+        status.contains("Model: sol (terra was not offered). Reasoning: default."),
+        "{status}"
+    );
+}
+
 /// Starts a turn that runs a command, and waits for its progress.
 async fn working_turn(
     runtime: &Runtime,

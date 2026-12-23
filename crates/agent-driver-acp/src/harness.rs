@@ -566,7 +566,7 @@ impl Session for AcpSession {
                     let started = self
                         .inner
                         .driver
-                        .start_turn(&self.inner.session, turn_input, options)
+                        .start_turn(&self.inner.session, turn_input, options.clone())
                         .await
                         .map_err(|error| {
                             // The agent woke by itself just before.
@@ -588,6 +588,13 @@ impl Session for AcpSession {
                             inputs: vec![input.id.clone()],
                         },
                     });
+                    if let Some(effective) = self
+                        .inner
+                        .driver
+                        .effective_settings(&self.inner.session, &options)
+                    {
+                        self.inner.emit(Event::Settings { effective });
+                    }
                     pump_stream(self.inner.clone(), turn.clone(), started.events);
                     Ok(InputReceipt {
                         input: input.id,

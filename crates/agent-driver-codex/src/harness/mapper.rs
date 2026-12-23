@@ -2235,6 +2235,7 @@ fn effective_settings(settings: &Value) -> EffectiveSettings {
             .or_else(|| string(settings.get("approvalPolicy"))),
         mode: string(settings.pointer("/collaborationMode/mode")),
         folder: string(settings.get("cwd")).map(PathBuf::from),
+        ..EffectiveSettings::default()
     }
 }
 

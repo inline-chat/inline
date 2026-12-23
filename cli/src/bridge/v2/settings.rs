@@ -5,7 +5,7 @@
 //! session works there. Item IDs match what the apps already read
 //! (`ComposeAgentSettingsItem`).
 
-use inline_agent_bridge::harness::{Catalog, SettingsChange};
+use inline_agent_bridge::harness::{Catalog, EffectiveSettings, SettingsChange};
 use inline_agent_bridge::{DriverSettingOption, DriverUsageWindow};
 use inline_client::{
     AgentConfigurationCatalog, AgentModelCatalog, AgentModelOption, AgentProjectCatalog,
@@ -706,6 +706,64 @@ pub(crate) fn merge(into: &mut SettingsChange, change: &SettingsChange) {
     }
 }
 
+/// What to tell the thread about saved values the last turn could not use:
+/// a line for each that is still saved and was not told `before`.
+pub(crate) fn not_offered(
+    saved: &SettingsChange,
+    before: &EffectiveSettings,
+    now: &EffectiveSettings,
+) -> Vec<String> {
+    let told = &before.not_offered;
+    let line = |what: &str, command: &str, value: &Option<String>, used: Option<&str>| {
+        let value = value.as_deref()?;
+        let instead = used.map_or_else(
+            || "the agent uses its own".to_owned(),
+            |used| format!("{used} is used"),
+        );
+        Some(format!(
+            "The saved {what} {value} isn't offered now, so {instead}. Change it with {command}."
+        ))
+    };
+    let mut lines = Vec::new();
+    let model = &now.not_offered.model;
+    if *model == saved.model && *model != told.model {
+        lines.extend(line("model", "/model", model, model_in_use(now)));
+    }
+    let effort = &now.not_offered.effort;
+    if *effort == saved.effort && *effort != told.effort {
+        lines.extend(line(
+            "reasoning level",
+            "/reasoning",
+            effort,
+            now.effort.as_deref(),
+        ));
+    }
+    lines
+}
+
+/// A setting as `/status` shows it: the saved value, or what the last turn
+/// ran on where the agent did not offer that one.
+pub(crate) fn in_use(
+    saved: &Option<String>,
+    not_offered: &Option<String>,
+    used: Option<&str>,
+) -> String {
+    match (saved, used) {
+        (Some(saved), Some(used)) if not_offered.as_ref() == Some(saved) => {
+            format!("{used} ({saved} was not offered)")
+        }
+        (Some(saved), None) if not_offered.as_ref() == Some(saved) => {
+            format!("{saved} (not offered, so the agent uses its own)")
+        }
+        (Some(saved), _) => saved.clone(),
+        (None, _) => "default".to_owned(),
+    }
+}
+
+pub(crate) fn model_in_use(settings: &EffectiveSettings) -> Option<&str> {
+    settings.model.as_ref().map(|model| model.value.as_str())
+}
+
 /// The change as the harness takes it: cleared fields are left out, since
 /// the harness has no "back to default" for a running session. The folder is
 /// where a session opens, never a change to one that is open.
@@ -1369,5 +1427,74 @@ mod tests {
         assert_eq!(change.model.as_deref(), Some(""));
         assert_eq!(change.effort.as_deref(), Some(""));
         assert_eq!(bound(None, None, &catalog()).model.as_deref(), Some(""));
+    }
+
+    fn ran_on(model: &str, effort: &str, not_offered: SettingsChange) -> EffectiveSettings {
+        EffectiveSettings {
+            model: Some(DriverSettingOption {
+                value: model.into(),
+                label: model.into(),
+                description: None,
+                disabled: false,
+            }),
+            effort: Some(effort.into()),
+            not_offered,
+            ..EffectiveSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_saved_value_the_agent_no_longer_offers_is_told_once() {
+        let change = |model: Option<&str>, effort: Option<&str>| SettingsChange {
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            ..SettingsChange::default()
+        };
+        let saved = change(Some("terra"), Some("max"));
+        let none = EffectiveSettings::default();
+        let both = ran_on("sol", "high", saved.clone());
+        assert_eq!(
+            not_offered(&saved, &none, &both),
+            [
+                "The saved model terra isn't offered now, so sol is used. Change it with /model.",
+                "The saved reasoning level max isn't offered now, so high is used. Change it with /reasoning.",
+            ]
+        );
+        assert!(not_offered(&saved, &both, &both).is_empty());
+        // Fixing one says nothing more about the other.
+        let fixed = change(Some("terra"), Some("low"));
+        let model_only = ran_on("sol", "low", change(Some("terra"), None));
+        assert!(not_offered(&fixed, &both, &model_only).is_empty());
+        // Cleared or changed since the session took it: nothing to tell.
+        assert!(not_offered(&change(None, None), &none, &both).is_empty());
+        assert!(not_offered(&change(Some("sol"), None), &none, &both).is_empty());
+        // An agent that reports no model of its own.
+        let unknown = EffectiveSettings {
+            not_offered: change(Some("terra"), None),
+            ..EffectiveSettings::default()
+        };
+        assert_eq!(
+            not_offered(&saved, &none, &unknown),
+            [
+                "The saved model terra isn't offered now, so the agent uses its own. Change it with /model."
+            ]
+        );
+    }
+
+    #[test]
+    fn status_names_what_the_last_turn_ran_on() {
+        let some = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            in_use(&some("terra"), &some("terra"), Some("sol")),
+            "sol (terra was not offered)"
+        );
+        assert_eq!(
+            in_use(&some("terra"), &some("terra"), None),
+            "terra (not offered, so the agent uses its own)"
+        );
+        // Changed since that turn: the next message takes it.
+        assert_eq!(in_use(&some("luna"), &some("terra"), Some("sol")), "luna");
+        assert_eq!(in_use(&some("terra"), &None, Some("terra")), "terra");
+        assert_eq!(in_use(&None, &some("terra"), Some("sol")), "default");
     }
 }

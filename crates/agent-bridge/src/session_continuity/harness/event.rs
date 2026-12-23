@@ -12,7 +12,7 @@ use serde_json::{Number, Value};
 
 use super::{
     ChildRef, DecisionId, FieldId, InputId, InteractionId, ItemId, QueueEntryId, RunState,
-    SessionKey, UserId,
+    SessionKey, SettingsChange, UserId,
 };
 use crate::{
     AgentMessagePhase, DriverSettingOption, DriverUsageWindow, PlanStep, SessionCheckpoint, TurnId,
@@ -869,6 +869,10 @@ pub struct EffectiveSettings {
     /// Working folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    /// What the turn asked for and the harness does not offer now: it runs
+    /// on `model` and `effort` instead.
+    #[serde(default, skip_serializing_if = "SettingsChange::is_empty")]
+    pub not_offered: SettingsChange,
 }
 
 /// Token, context and account usage.

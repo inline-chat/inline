@@ -847,6 +847,7 @@ async fn restore(
             permission_mode: spec.settings.permission_mode.clone(),
             mode: info.get("agent").and_then(Value::as_str).map(str::to_owned),
             folder: Some(folder.to_path_buf()),
+            ..Default::default()
         };
         if settings.effort.is_none() {
             settings.effort = spec.settings.effort.clone();
