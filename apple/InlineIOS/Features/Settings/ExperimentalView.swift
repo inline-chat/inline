@@ -26,6 +26,10 @@ struct ExperimentalView: View {
         SettingsItem(icon: "arrow.up.circle", iconColor: .green, title: String(localized: "Upload While Writing")) {
           Toggle("Upload While Writing", isOn: $earlyUploadsEnabled)
             .labelsHidden()
+            .onChange(of: earlyUploadsEnabled) {
+              // The share extension follows this setting from the copy the app writes for it.
+              Task { await AppDataUpdater.shared.updateSharedData() }
+            }
         }
       } header: {
         Text("Files")

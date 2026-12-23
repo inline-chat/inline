@@ -211,23 +211,18 @@ private extension NotificationService {
     boolValue(content.userInfo["isThread"]) && (content.title.nonEmpty ?? content.subtitle.nonEmpty) != nil
   }
 
-  /// The sender's photo: the app's own copy when it is the one the push names, else a download,
-  /// else whatever copy there is, which beats a blank avatar on a bad connection.
+  /// The sender's photo: the app's own copy when it is the one the push names, else a download.
   @concurrent
   static func avatarImageData(for sender: SenderPayload, from url: URL) async -> Data? {
     let exported = SharedSnapshotStore.appGroupFileURL(relativePath: SharedSnapshotStore.avatarDirectoryName())
       .flatMap { InlineNotificationAvatar.exported(userID: sender.id, photoURL: url, in: $0) }
-    if let exported, exported.isCurrent, let data = avatarImageData(CGImageSourceCreateWithURL(exported.url as CFURL, nil)) {
+    if let exported, let data = avatarImageData(CGImageSourceCreateWithURL(exported as CFURL, nil)) {
       return data
     }
     guard !Task.isCancelled else { return nil }
-    if let data = await InlineNotificationAvatar.data(from: url), data.count <= InlineNotificationAvatar.maximumBytes,
-       let image = avatarImageData(CGImageSourceCreateWithData(data as CFData, nil))
-    {
-      return image
-    }
-    guard !Task.isCancelled else { return nil }
-    return exported.flatMap { avatarImageData(CGImageSourceCreateWithURL($0.url as CFURL, nil)) }
+    guard let data = await InlineNotificationAvatar.data(from: url), data.count <= InlineNotificationAvatar.maximumBytes
+    else { return nil }
+    return avatarImageData(CGImageSourceCreateWithData(data as CFData, nil))
   }
 
   static func avatarImageData(_ source: CGImageSource?) -> Data? {
