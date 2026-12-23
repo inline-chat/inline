@@ -1223,10 +1223,13 @@ impl Renderer {
                 }
             }
         }
-        // One progress message for the whole turn uses the turn's own time.
+        // One progress message for the whole turn uses the turn's own time. A
+        // bridge that stops may end a turn before hearing that it started.
         let elapsed = if self.turn_slots <= 1 {
-            duration_ms.unwrap_or_else(|| now.saturating_sub(self.turn_started_ms))
-                + std::mem::take(&mut self.start_lead_ms)
+            duration_ms.unwrap_or_else(|| match self.turn {
+                Some(_) => now.saturating_sub(self.turn_started_ms),
+                None => self.slot_elapsed(now),
+            }) + std::mem::take(&mut self.start_lead_ms)
         } else {
             self.slot_elapsed(now)
         };
@@ -5302,6 +5305,33 @@ mod tests {
             kinds[card + 1].starts_with("progress 2: Waiting for your answer"),
             "{kinds:?}"
         );
+    }
+
+    #[test]
+    fn a_turn_that_ends_before_it_started_counts_from_its_message() {
+        let now = 1_798_068_458_000;
+        // As the bridge ends a turn when it stops: without a duration.
+        let stopped = || {
+            turn(TurnPhase::Completed {
+                outcome: TurnOutcome::Interrupted,
+                inputs_consumed: vec![],
+                error: None,
+                duration_ms: None,
+            })
+        };
+        let mut renderer = Renderer::new(OutputMode::Detailed, Vocabulary::Claude, "Claude");
+        renderer.starting(now);
+        let ops = run(&mut renderer, vec![(now + 3_000, stopped())]);
+        assert_eq!(kinds(&ops), vec!["end 1: Stopped after 3s".to_owned()]);
+        // Nor from the start of the turn before it.
+        let begun = turn(TurnPhase::Started { inputs: vec![] });
+        run(
+            &mut renderer,
+            vec![(now + 5_000, begun), (now + 9_000, stopped())],
+        );
+        renderer.starting(now + 60_000);
+        let ops = run(&mut renderer, vec![(now + 62_000, stopped())]);
+        assert_eq!(kinds(&ops), vec!["end 3: Stopped after 2s".to_owned()]);
     }
 
     #[test]
