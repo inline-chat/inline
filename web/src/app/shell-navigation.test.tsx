@@ -492,6 +492,25 @@ describe("Rename Thread", () => {
     expect(document.activeElement).toBe(title())
   })
 
+  it("Escape in a field left as it was does not take the page away with what was typed in another", async () => {
+    h.core.setChat({ kind: "chat", id: chatId("5"), title: "Ops", emoji: "🚢" })
+    mounted = mount(() => <PaneArea services={info} shell={shell} />)
+    open(chat("5"))
+    await rename()
+    type('input[name="title"]', "Shipping")
+    const emoji = find<HTMLInputElement>('input[name="emoji"]')
+    for (const text of ["🚢", ""]) {
+      type('input[name="emoji"]', text)
+      escape(emoji)
+      expect([shown().kind, title().value]).toEqual(["chatInfo", "Shipping"])
+    }
+    // Both as they came: nothing would be lost.
+    type('input[name="title"]', "Ops")
+    type('input[name="emoji"]', "🚢")
+    escape(emoji)
+    expect(shown().kind).toBe("chat")
+  })
+
   it("does not take focus when chat info opens for something else later", async () => {
     // Chat info's code has not arrived yet: the rename is still waiting for its field when the user leaves.
     await rename()

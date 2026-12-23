@@ -87,6 +87,13 @@ export const isPage = (destination: Destination): boolean => pageKinds.has(desti
 /** Pages that keep their form for the session (`page-forms.ts`): Escape leaves them from a field with text too. */
 const keptFormKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace"])
 
+/** Whether a field of the form has another text than it came with. */
+const typedIn = (form: HTMLFormElement | null | undefined): boolean =>
+  Array.from(form?.elements ?? []).some((element) => {
+    const { value, defaultValue } = element as Partial<HTMLInputElement>
+    return defaultValue !== undefined && value !== defaultValue
+  })
+
 const layoutVersion = 1
 
 type StoredLayout = { v: typeof layoutVersion; split: SplitViewState }
@@ -385,16 +392,16 @@ export class ShellModel {
   }
 
   /**
-   * A field with text typed in it keeps Escape (it may clear or cancel), except on a page that keeps its form;
-   * a search field always does.
+   * A field with text typed in it, or in another of its form, keeps Escape (it may clear or cancel), except on a page
+   * that keeps its form; a search field with text always does.
    */
   #escapeLeavesField(field: unknown): boolean {
-    if (isEmptyField(field)) return true
-    const { type, value, defaultValue } = (field ?? {}) as { type?: unknown; value?: unknown; defaultValue?: unknown }
-    if (type === "search") return false
-    // The text it came with, such as a thread's title: nothing would be lost.
-    if (typeof value === "string" && value === defaultValue) return true
-    return keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind)
+    const empty = isEmptyField(field)
+    const { type, value, defaultValue, form } = (field ?? {}) as Partial<HTMLInputElement>
+    if (type === "search" && !empty) return false
+    if (keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind)) return true
+    // Empty, or the text it came with, such as a thread's title: nothing would be lost.
+    return (empty || (typeof value === "string" && value === defaultValue)) && !typedIn(form)
   }
 
   /** Leave a pane's page: back to what the pane showed before it, or the empty view when it showed nothing. */
