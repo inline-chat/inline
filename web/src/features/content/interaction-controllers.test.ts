@@ -4,7 +4,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { createManualClock } from "@inline/ui"
 import { describe, expect, it } from "vitest"
 import { ActionRunner, buttonDisclosure, COPY_PREVIEW_GRAPHEMES, disclosureText, presentButton } from "./buttons"
-import { ContentMemo, DisclosureState, hasContent, messageHasContent } from "./content-memo"
+import { ContentMemo, DisclosureState, hasContent } from "./content-memo"
 import { createContentEnv } from "./env"
 import { splitFileName } from "./file-name"
 import { FormController, formLockReason, formSendFailedText } from "./form-controller"
@@ -325,17 +325,6 @@ describe("ContentMemo", () => {
     const before = state.open.peek()
     state.set(key, false)
     expect(state.open.peek()).toBe(before)
-  })
-
-  it("tells from the row alone whether the content slot has anything", () => {
-    expect(messageHasContent(row({ text: "hi" }))).toBe(false)
-    expect(messageHasContent(row({ media: { kind: "nudge" } }))).toBe(false)
-    expect(messageHasContent(row({ attachments: [{ kind: "unknown", id: "1" as never }] }))).toBe(false)
-    expect(messageHasContent(row({ actions: [[]] }))).toBe(false)
-    expect(messageHasContent(row({ replies: { kind: "reply", chatId: "9" as ChatID, count: 0, hasUnread: false, recentUserIds: [] } }))).toBe(false)
-    expect(messageHasContent(row({ via: { kind: "app", app: "codex" } }))).toBe(true)
-    expect(messageHasContent(row({ blocks: [{ kind: "separator" }] }))).toBe(true)
-    expect(messageHasContent(row({ forward: {}, service: { kind: "unknown" } }))).toBe(false)
   })
 
   it("reports nothing to draw for a plain or nudge message", () => {

@@ -7,28 +7,22 @@ Lab: `web/lab-content.html` (`src/lab/content/`). `?appearance=dark&theme=pink&d
 ## Plugging into a message row
 
 ```tsx
-import { contentRenderer, createContentEnv } from "~/features/content"
+import { createContentEnv, MessageContent } from "~/features/content"
 
 const env = createContentEnv({ handlers, names, me, canUse })        // once per list (or app)
-const context: MessageRowContext = { times, isDM, handlers, renderContent: contentRenderer(env) }
+const content = slottedContent((message, slot) => (
+  <MessageContent message={message()} env={env} sections={CONTENT_SLOT_SECTIONS[slot]} />
+))
+const context: MessageRowContext = { times, isDM, handlers, content }
 ```
 
-`contentRenderer(env)` returns null for a message with nothing to draw (`messageHasContent`), so text-only rows keep their layout. Keep `env` and the renderer stable: a new `env` rebuilds every row's content. Render service messages (`row.service`) with `ServiceRow` instead of a message row; it returns null for a transcript turn by its own speaker, which is an ordinary message.
-
-### Placement (read before wiring)
-
-The row has one slot, above the text. `MessageContent` draws its sections in a fixed order (`forward`, `media`, `blocks`, `attachments`, `via`, `buttons`, `replies`); pass `sections` to draw a subset once the row has more slots. Until the row changes (see the report's "Needs from others"):
-
-- **Rich block messages draw their text twice**: the blocks are a projection of `row.text`, and the row also renders `row.text`. The lab works around it by handing the row a copy without `text` and `entities` and giving `MessageContent` the full row. The row needs a way to let the content replace its text.
-- Link previews, "Sent via", bot buttons and the reply summary belong below the text (buttons and the summary below the bubble on the Mac); today they sit above it.
-- Stickers and PNG photos without a caption are `noBubble` in the model; the row still draws its bubble.
+The row decides which slots a message fills and where they go (`features/message/README.md`, "Content slots"); `sections` picks what one slot draws, in the fixed order of `allSections`. Keep `env` and `content` stable: a new `env` rebuilds every row's content. Render service messages (`row.service`) with `ServiceRow` instead of a message row; it returns null for a transcript turn by its own speaker, which is an ordinary message.
 
 ## Components
 
 | Component | Props | Notes |
 | --- | --- | --- |
 | `MessageContent` | `message: MessageRow`, `env: ContentEnv`, `sections?: readonly ContentSection[]`, `highlightRanges?` | One per row. Creates a `RowContent` (model memo, disclosure state, buttons in flight) with `createDerivedModel` from env, row ID and tone (`message.out`), and keys everything under it on that `RowContent`. A fresh row copy rebuilds the models through `ContentMemo`; one memo per section stops an unchanged part from updating. |
-| `contentRenderer(env, sections?)` | | A `renderContent` for `MessageRowContext`. |
 | `ServiceRow` | `message`, `env`, `itemKey?` | A whole timeline row (centered pill; transcripts start-aligned, full width). Link segments call `onServiceLink`. |
 | `ForwardLine`, `ViaLine`, `RepliesSummary` | `model`, `ctx: RowContent` | Exported for a row that places them itself. |
 | `VisualMedia`, `DocumentRow`, `VoiceRow`, `BlockImage`, `Album`, `PhotoBox` | model plus `ctx` | Media pieces. `PhotoBox` is a non-interactive photo of known size for use inside links and cards. |

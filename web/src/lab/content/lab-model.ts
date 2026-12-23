@@ -19,7 +19,6 @@ import {
   type MediaSource,
   type MediaSources,
   type MediaSourceState,
-  messageHasContent,
   PreviewUrls,
   type RevealStatus,
 } from "../../features/content"
@@ -203,8 +202,7 @@ export class ContentLab {
 
   readonly #registry = new Map<string, Registered>()
   readonly #blobs = new Map<string, Promise<Blob | undefined>>()
-  readonly #full = new Map<MessageRowId, Signal<MessageRow>>()
-  readonly #display = new Map<MessageRowId, Signal<MessageRow>>()
+  readonly #rows = new Map<MessageRowId, Signal<MessageRow>>()
   readonly #titles = new Map<MessageRowId, string>()
   readonly #previews = new PreviewUrls()
   #sources: LabSources
@@ -234,13 +232,8 @@ export class ContentLab {
 
   // -- rows
 
-  /** The row the message row view gets: block messages without their text (see README, "Needs from others"). */
-  display(rowId: MessageRowId): ReadSignal<MessageRow | undefined> {
-    return this.#display.get(rowId) ?? missingRow
-  }
-
-  full(rowId: MessageRowId): MessageRow | undefined {
-    return this.#full.get(rowId)?.peek()
+  row(rowId: MessageRowId): ReadSignal<MessageRow | undefined> {
+    return this.#rows.get(rowId) ?? missingRow
   }
 
   title(rowId: MessageRowId): string {
@@ -248,14 +241,12 @@ export class ContentLab {
   }
 
   #add(row: MessageRow, title: string): void {
-    this.#full.set(row.id, signal(row))
-    this.#display.set(row.id, signal(displayRow(row)))
+    this.#rows.set(row.id, signal(row))
     this.#titles.set(row.id, title)
   }
 
   #set(row: MessageRow): void {
-    this.#full.get(row.id)?.set(row)
-    this.#display.get(row.id)?.set(displayRow(row))
+    this.#rows.get(row.id)?.set(row)
   }
 
   note(text: string): void {
@@ -541,20 +532,6 @@ export class ContentLab {
 }
 
 const missingRow: ReadSignal<MessageRow | undefined> = signal(undefined)
-
-/** Rows with blocks reach the row view without their text, so the text is drawn once (by the blocks). */
-const displayRow = (row: MessageRow): MessageRow => {
-  if (!row.blocks?.length) return row
-  const copy: MessageRow = { ...row, text: "" }
-  delete copy.entities
-  return copy
-}
-
-/** Whether the row's content slot has anything (block rows are judged on their full row). */
-export const labHasContent = (lab: ContentLab, display: MessageRow): boolean => {
-  const full = lab.full(display.id) ?? display
-  return messageHasContent(full)
-}
 
 type Measured = { height: number; media: { key: string; height: number }[] }
 

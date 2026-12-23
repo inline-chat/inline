@@ -15,7 +15,7 @@
 
 import "@inline/reactive/solid"
 import * as stylex from "@stylexjs/stylex"
-import type { MessageRow, MessageRowId } from "@inline/core-protocol"
+import type { MessageRowId } from "@inline/core-protocol"
 import { type Appearance, THEME_IDS, THEME_TITLES, type ThemeId } from "@inline/ui/theme"
 import { startDocumentAppearance } from "@inline/ui/theme/stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
@@ -25,9 +25,9 @@ import { render } from "@solidjs/web"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { createTimeFormatter } from "@inline/chat-ui"
 import { type ContentEnv, MessageContent, ServiceRow } from "../../features/content"
-import { createMessageTimes, type MessageRowContext, MessageRowSignalView, presentSender } from "../../features/message"
+import { CONTENT_SLOT_SECTIONS, createMessageTimes, type MessageRowContext, MessageRowSignalView, presentSender, slottedContent } from "../../features/message"
 import { userById } from "./fixtures"
-import { ContentLab, labHasContent, STREAM_ROW_ID } from "./lab-model"
+import { ContentLab, STREAM_ROW_ID } from "./lab-model"
 
 if (import.meta.env.DEV) {
   void import("virtual:stylex:runtime")
@@ -97,8 +97,7 @@ const contextFor = (env: ContentEnv): MessageRowContext => {
       times,
       isDM: false,
       handlers: env.handlers,
-      renderContent: (display: MessageRow) =>
-        labHasContent(lab, display) ? <MessageContent message={lab.full(display.id) ?? display} env={env} /> : null,
+      content: slottedContent((message, slot) => <MessageContent message={message()} env={env} sections={CONTENT_SLOT_SECTIONS[slot]} />),
     }
     contexts.set(env, context)
   }
@@ -108,14 +107,14 @@ const contextFor = (env: ContentEnv): MessageRowContext => {
 function LabRow(props: { rowId: MessageRowId; title: string; context: MessageRowContext }) {
   // The sender of the row's first version, built once per row (rows keep their ID).
   const sender = createMemo(() => {
-    const initial = lab.full(props.rowId)
+    const initial = lab.row(props.rowId).peek()
     const user = initial && !initial.out ? userById.get(initial.fromId) : undefined
     return user ? presentSender(user) : undefined
   })
   return (
     <figure {...stylex.attrs(styles.fixture)}>
       <figcaption {...stylex.attrs(styles.caption)}>{props.title}</figcaption>
-      <MessageRowSignalView row={lab.display(props.rowId)} firstInGroup lastInGroup context={props.context} sender={sender()} />
+      <MessageRowSignalView row={lab.row(props.rowId)} firstInGroup lastInGroup context={props.context} sender={sender()} />
     </figure>
   )
 }

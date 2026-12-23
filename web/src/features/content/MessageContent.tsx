@@ -4,13 +4,8 @@
  * buttons and the reply thread summary. Driven only by props: the row, and
  * an environment shared by the list (`createContentEnv`).
  *
- * Plug it into a row:
- *
- *   const env = createContentEnv({ handlers, names })     // once per list
- *   const context: MessageRowContext = { ..., renderContent: contentRenderer(env) }
- *
- * The slot is drawn above the row's text, so today everything lands there;
- * `sections` picks parts once the row has more slots (README, "Placement").
+ * A row has a slot for each place content goes; `sections` picks what one of
+ * them draws (README, "Plugging into a message row").
  */
 
 import * as stylex from "@stylexjs/stylex"
@@ -24,7 +19,7 @@ import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { Attachments } from "./AttachmentViews"
 import { RichBlocks } from "./BlockViews"
 import { ButtonRows } from "./ButtonViews"
-import { hasContent, messageHasContent } from "./content-memo"
+import { hasContent } from "./content-memo"
 import type { ContentEnv } from "./env"
 import { DocumentRow, VisualMedia, VoiceRow } from "./MediaViews"
 import { contentText } from "./RichText"
@@ -149,16 +144,6 @@ const visualOf = (media: MediaModel) =>
   media.kind === "photo" || media.kind === "video" || media.kind === "gif" ? (media as MediaOf<"photo" | "video" | "gif">) : undefined
 const documentOf = (media: MediaModel) => (media.kind === "document" ? media : undefined)
 const voiceOf = (media: MediaModel) => (media.kind === "voice" ? media : undefined)
-
-/**
- * A `renderContent` for `MessageRowContext`: the content, or null when the
- * message has none, so text-only rows keep their plain layout. Create it once
- * per environment (and sections) and keep it on the context.
- */
-export const contentRenderer =
-  (env: ContentEnv, sections?: readonly ContentSection[]) =>
-  (message: MessageRow): JSX.Element =>
-    messageHasContent(message) ? <MessageContent message={message} env={env} sections={sections} /> : null
 
 const styles = stylex.create({
   root: {

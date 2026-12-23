@@ -35,7 +35,6 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 | `emojiEngine` | Optional `ReadSignal<EmojiEngine \| undefined>`: the emoji feature's `services.loader.engine`. Chips are then named "thumbs up, 3, including you" (`reactionChipLabel`); before it loads, or without it, by the emoji ("👍, 3, including you"). Its one change (the data arriving) updates the chips' names, once. |
 | `reactorsFor` | Optional `(rowId, emoji) => Reactor[] \| undefined`: who reacted, in order, for the chip's tooltip ("Ada, You", `reactionTooltip`). Nothing supplies it yet: `ReactionSummary` has no reactor list (see "Needs"). Without it the tooltip says "You" when the viewer is the one reactor, and nothing otherwise. |
 | `viewerId` | Optional: the viewer's user ID, so the tooltip says "You". |
-| `renderContent` | Deprecated: the old single slot above the text, ignored when `content` is set. |
 
 ### Content slots
 

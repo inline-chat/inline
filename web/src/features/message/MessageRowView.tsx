@@ -106,11 +106,6 @@ export type MessageRowContext = {
   readonly reactorsFor?: (rowId: MessageRowId, emoji: string) => readonly Reactor[] | undefined
   /** The viewer's user ID, so the tooltip says "You". */
   readonly viewerId?: string
-  /**
-   * @deprecated The first, single slot (inside the bubble above the text).
-   * Use `content`; kept so existing callers compile. Ignored when `content` is set.
-   */
-  readonly renderContent?: (message: MessageRow) => JSX.Element
 }
 
 export type MessageRowViewProps = {
@@ -166,10 +161,6 @@ export function MessageRowView(props: MessageRowViewProps) {
     const content = text()
     return content !== null && content.document.blocks.length > 0
   }
-  const legacy = createMemo(() => {
-    const context = props.context
-    return !context.content && context.renderContent ? present(context.renderContent(props.message)) : null
-  })
   const layout = createMemo(() => {
     const content = text()
     const shape = plan()
@@ -179,7 +170,7 @@ export function MessageRowView(props: MessageRowViewProps) {
       firstInGroup: props.firstInGroup,
       lastInGroup: props.lastInGroup,
       emoji: content?.emoji ?? "none",
-      hasExtras: hasReply() || shape !== null || legacy() !== null || unsupported(),
+      hasExtras: hasReply() || shape !== null || unsupported(),
       noBubble: shape?.noBubble === true,
       textDir: content?.document.dir,
       interfaceDir: props.context.interfaceDir,
@@ -194,7 +185,7 @@ export function MessageRowView(props: MessageRowViewProps) {
   const above = createMemo(() => {
     const source = props.context.content
     const shape = plan()
-    if (!source || !shape?.above) return legacy()
+    if (!source || !shape?.above) return null
     // Rich blocks draw the text, so they get the find ranges; otherwise the row's text does.
     const ranges = shape.replacesText ? findRanges() : undefined
     return present(source.render(current, "above", ranges ? { highlightRanges: ranges } : noOptions))

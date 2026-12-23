@@ -15,7 +15,7 @@ export {
   type GrantCheck,
   presentButton,
 } from "./buttons"
-export { type ContentModels, ContentMemo, DisclosureState, hasContent, messageHasContent } from "./content-memo"
+export { type ContentModels, ContentMemo, DisclosureState, hasContent } from "./content-memo"
 export {
   type ContentDebug,
   type ContentEnv,
@@ -58,7 +58,6 @@ export { AlbumGrid } from "./AlbumGrid"
 export {
   allSections,
   type ContentSection,
-  contentRenderer,
   MessageContent,
   MessageMedia,
   type MessageContentProps,
