@@ -756,7 +756,7 @@ const styles = stylex.create({
   },
   tailStart: {
     insetInlineStart: "-6px",
-    transform: { default: "scaleX(-1)", ":dir(rtl)": null },
+    transform: { default: "scaleX(-1)", ":dir(rtl)": "none" },
   },
   tailIncoming: { color: color.secondaryBubble },
   tailOutgoing: { color: { default: color.bubble, "@media (prefers-contrast: more)": color.selectedContentBackground } },
