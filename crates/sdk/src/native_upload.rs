@@ -28,6 +28,10 @@ const PARALLEL_PARTS: usize = 4;
 /// A file that fits in one part goes whole inside its create, which stores and finishes it in one
 /// round trip. Servers that predate `inline_data` ignore it and the part uploads as usual.
 const INLINE_MAX_BYTES: u64 = NEGOTIATED_PART_SIZE as u64;
+/// The server's limit for a photo (`INLINE_MEDIA_UPLOAD_MAX_BYTES` in
+/// `packages/protocol`). A photo is read whole, so a larger file is refused
+/// before that.
+const PHOTO_MAX_BYTES: u64 = 40_000_000;
 
 /// What earlier creates showed about the server, as Apple's `DurableUploadCoordinator` remembers
 /// it. Process-wide; every create corrects it.
@@ -940,15 +944,22 @@ async fn open_source(
     input: &NativeUploadInput,
 ) -> Result<(Box<dyn UploadSource>, u64), NativeUploadError> {
     let mut file = tokio::fs::File::open(&input.path).await?;
+    let byte_count = file.metadata().await?.len();
     if input.kind != proto::UploadKind::Photo {
-        let byte_count = file.metadata().await?.len();
         return Ok((Box::new(file), byte_count));
+    }
+    if byte_count > PHOTO_MAX_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a photo can be up to 40 MB; send a larger one as a document",
+        )
+        .into());
     }
     let mut photo = Vec::new();
     file.read_to_end(&mut photo).await?;
     let photo = without_metadata(photo).ok_or_else(|| {
         std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
+            std::io::ErrorKind::InvalidInput,
             "there is no picture in this photo",
         )
     })?;
@@ -2274,6 +2285,36 @@ mod tests {
         }
         assert_eq!(tokio::fs::read(&path).await.unwrap(), photo);
         tokio::fs::remove_file(path).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_photo_over_the_limit_is_refused_before_it_is_read() {
+        let path = std::env::temp_dir().join(format!("inline-photo-{}", uuid::Uuid::new_v4()));
+        // Starts like a photo and holds nothing: reading it finds no picture.
+        tokio::fs::write(&path, [0xFF, 0xD8]).await.unwrap();
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .await
+            .unwrap();
+        let mut refusals = Vec::new();
+        for length in [PHOTO_MAX_BYTES, PHOTO_MAX_BYTES + 1] {
+            file.set_len(length).await.unwrap();
+            let photo =
+                NativeUploadInput::new(&path, "photo.jpg", "image/jpeg", proto::UploadKind::Photo);
+            refusals.push(
+                open_source(&photo)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            );
+        }
+        tokio::fs::remove_file(path).await.unwrap();
+        let [Err(read), Err(refused)] = &refusals[..] else {
+            panic!("{refusals:?}");
+        };
+        assert!(read.contains("there is no picture"), "{read}");
+        assert!(refused.contains("up to 40 MB"), "{refused}");
     }
 }
 
