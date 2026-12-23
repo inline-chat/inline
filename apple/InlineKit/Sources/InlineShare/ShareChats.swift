@@ -28,10 +28,16 @@ public struct ShareChats: Sendable {
   /// The chat a share suggestion stands for.
   public func chat(forConversation identifier: String) -> SharedChat? { all.first { $0.isConversation(identifier) } }
 
-  /// Archived chats stay out of the list until searched for; a chosen one stays visible.
-  public func matching(_ query: String, selected: Set<Int64>) -> [SharedChat] {
+  /// Archived chats stay out of the list until searched for; a chosen one stays visible. Chats
+  /// `found` by searching come first, the latest on top, so what was just chosen is in view.
+  public func matching(_ query: String, selected: Set<Int64>, found: [Int64] = []) -> [SharedChat] {
     let words = Self.normalized(query, locale).split(whereSeparator: \.isWhitespace)
-    guard !words.isEmpty else { return all.filter { $0.archived != true || selected.contains($0.id) } }
+    guard !words.isEmpty else {
+      let listed = all.filter { $0.archived != true || selected.contains($0.id) }
+      guard !found.isEmpty else { return listed }
+      let first = found.reversed().compactMap { id in listed.first { $0.id == id } }
+      return first + listed.filter { !found.contains($0.id) }
+    }
     return all.filter { chat in
       guard let text = searchTexts[chat.id] else { return false }
       return words.allSatisfy { text.contains($0) }
