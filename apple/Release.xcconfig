@@ -1,3 +1,5 @@
 DEV_HOST = api.inline.chat
 USE_PRODUCTION_API = YES
 DISPLAY_NAME = Inline
+// Written by ci_scripts/ci_post_clone.sh on Xcode Cloud; absent locally.
+#include? "Commit.generated.xcconfig"

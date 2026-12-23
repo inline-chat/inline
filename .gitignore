@@ -105,6 +105,7 @@ server/dist
 buildServer.json
 
 apple/Local.xcconfig
+apple/Commit.generated.xcconfig
 
 .eslintcache
 
