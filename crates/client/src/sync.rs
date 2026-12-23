@@ -1373,6 +1373,51 @@ mod tests {
         assert_eq!(*host.applied.lock().unwrap(), vec![1]);
     }
 
+    /// A button press as the server pushes it: numbered in the bot's bucket.
+    fn press(host: &FakeHost) -> proto::Update {
+        let mut update = host.write(BucketKey::User);
+        update.update = Some(proto::update::Update::MessageActionInvoked(
+            proto::UpdateMessageActionInvoked {
+                interaction_id: i64::from(update.seq.unwrap()),
+                chat_id: 7,
+                message_id: 3,
+                actor_user_id: 1600,
+                action_id: "open".to_owned(),
+                ..Default::default()
+            },
+        ));
+        update
+    }
+
+    #[tokio::test]
+    async fn a_button_press_runs_once_across_a_restart() {
+        let store = Arc::new(InMemoryStore::default());
+        let host = FakeHost::new();
+        let sync = manager(&store);
+        sync.discover(&host).await.unwrap();
+        let press = press(&host);
+        sync.process_realtime(&host, vec![press]).await.unwrap();
+        assert_eq!(*host.applied.lock().unwrap(), vec![1]);
+        manager(&store).discover(&host).await.unwrap();
+        assert_eq!(*host.applied.lock().unwrap(), vec![1]);
+        assert_eq!(cursor_of(&store, BucketKey::User).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_button_press_does_not_run_again_with_the_next_update() {
+        let store = Arc::new(InMemoryStore::default());
+        let host = FakeHost::new();
+        let sync = manager(&store);
+        sync.discover(&host).await.unwrap();
+        let press = press(&host);
+        sync.process_realtime(&host, vec![press]).await.unwrap();
+        host.write(BucketKey::User);
+        sync.process_realtime(&host, vec![hint_for(BucketKey::User, 2)])
+            .await
+            .unwrap();
+        assert_eq!(*host.applied.lock().unwrap(), vec![1, 2]);
+    }
+
     #[tokio::test]
     async fn seeding_skips_user_history() {
         let store = Arc::new(InMemoryStore::default());

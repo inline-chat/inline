@@ -214,6 +214,46 @@ fn a_live_copy_that_contradicts_the_page_yields_to_it() {
 }
 
 #[test]
+fn a_press_that_arrives_across_a_gap_keeps_its_secret_answers() {
+    let press = |text: Option<&str>| proto::Update {
+        seq: Some(2),
+        update: Some(proto::update::Update::MessageActionInvoked(
+            proto::UpdateMessageActionInvoked {
+                interaction_id: 2,
+                form: Some(proto::MessageFormSubmission {
+                    values: vec![proto::MessageFormValue {
+                        redacted: text.is_none(),
+                        value: text
+                            .map(|text| proto::message_form_value::Value::Text(text.to_owned())),
+                        ..Default::default()
+                    }],
+                }),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    };
+    let mut h = Harness::new(SyncConfig::default(), 3);
+    h.input(Input::Connected);
+    h.settle();
+    h.server_write(BucketKey::User, false);
+    let stored = Entry::Update(Box::new(press(None)));
+    h.server.skip(BucketKey::User, stored, h.date());
+    h.input(Input::Live(vec![press(Some("key"))]));
+    let mut applied = Vec::new();
+    run(&mut h, |h| {
+        if let StoreOp::Apply { updates, .. } = &h.writes[0].1 {
+            applied.extend(updates.clone());
+        }
+        false
+    });
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[1], press(Some("key")));
+    assert!(!problems(&h).contains(&Problem::LiveConflict));
+    assert_eq!(h.store.cursor(BucketKey::User).seq, 2);
+}
+
+#[test]
 fn a_repair_inside_a_latest_pass_keeps_catching_up() {
     let config = SyncConfig {
         page_limit: 2,

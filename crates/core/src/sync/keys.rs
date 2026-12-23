@@ -148,9 +148,12 @@ pub fn bucket_of(update: &proto::Update) -> Option<BucketKey> {
         | Update::UpdateReadMaxId(_)
         | Update::UnreadActivity(_)
         | Update::ChatOpen(_)
-        // Each control is one command. Applied outside the bucket, the cursor
-        // stays behind it and the next catch-up runs it a second time.
-        | Update::AgentSessionControl(_) => Some(BucketKey::User),
+        // Each control and button press is one command. Applied outside the
+        // bucket, the cursor stays behind it and the next catch-up runs it a
+        // second time.
+        | Update::AgentSessionControl(_)
+        | Update::MessageActionInvoked(_)
+        | Update::MessageActionAnswered(_) => Some(BucketKey::User),
         Update::NewChat(value) => chat_bucket(value.chat.as_ref()?.peer_id.as_ref()?),
         Update::ChatMoved(value) => chat_bucket(value.chat.as_ref()?.peer_id.as_ref()?),
         Update::ParticipantAdd(value) => Some(chat(value.chat_id)),

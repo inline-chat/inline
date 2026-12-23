@@ -143,8 +143,24 @@ pub(crate) fn same_effect(left: &proto::Update, right: &proto::Update) -> bool {
         (Some(Update::DeleteMessages(left)), Some(Update::DeleteMessages(right))) => {
             !left.message_ids.is_empty() && left.message_ids == right.message_ids
         }
+        (Some(Update::MessageActionInvoked(left)), Some(Update::MessageActionInvoked(right))) => {
+            left.interaction_id == right.interaction_id
+        }
+        (Some(Update::MessageActionAnswered(left)), Some(Update::MessageActionAnswered(right))) => {
+            left.interaction_id == right.interaction_id
+        }
         _ => false,
     }
+}
+
+/// Whether the server's stored copy of this update can lack something the live
+/// one has: it never keeps a form's secret answers or an answer's private link.
+pub(crate) fn stored_without_secrets(update: &proto::Update) -> bool {
+    use proto::update::Update;
+    matches!(
+        update.update,
+        Some(Update::MessageActionInvoked(_) | Update::MessageActionAnswered(_))
+    )
 }
 
 pub(crate) fn max_date<'a>(updates: impl IntoIterator<Item = &'a proto::Update>) -> i64 {
