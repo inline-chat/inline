@@ -5443,6 +5443,7 @@ pub(crate) fn update_kind(update: &proto::update::Update) -> &'static str {
         Update::AgentSettings(_) => "agent_settings",
         Update::UnreadActivity(_) => "unread_activity",
         Update::Stickers(_) => "stickers",
+        Update::SavedGifs(_) => "saved_gifs",
     }
 }
 
@@ -12028,6 +12029,7 @@ mod tests {
                         reactions: None,
                         is_sticker: None,
                         sticker: None,
+                        remote_video: None,
                         has_link: None,
                         entities: None,
                         send_mode: None,
