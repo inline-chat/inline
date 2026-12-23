@@ -46,7 +46,7 @@ export const readStateHeardSince = (db: Db, peer: InputPeer | undefined, asked: 
   heardSince(db, peer, asked, (id) => [`mark:${id}`, `replay:${id}`])
 
 /** Reads of something before it is taken as it is, as InlineKit's `fetchPageWithFreshAdmission` does. */
-const READS = 3
+export const READS = 3
 
 /**
  * Read something and store it. A change can overtake the answer, which would

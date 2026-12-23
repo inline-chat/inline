@@ -53,6 +53,12 @@ export const changeDialog = (db: Db, dialog: Dialog, change: DialogState) => {
   db.replace({ ...dialog, ...change })
 }
 
+/** Whether anything the account has set of a dialog, or how far it is read, changed since `asked`. */
+export const dialogChangedSince = (db: Db, id: DialogID, asked: number) =>
+  [`dialog:${id}` as const, `mark:${id}` as const, ...DIALOG_STATE.map((field) => `dialog:${id}:${field}` as const)].some((change) =>
+    changedSince(db, change, asked),
+  )
+
 /** What changed of a dialog since `asked`, as it is now. */
 export const dialogStateSince = (db: Db, dialog: Dialog, asked: number | undefined): DialogState =>
   Object.fromEntries(

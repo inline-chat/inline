@@ -238,6 +238,111 @@ describe("a page of the account's history, and a notice that came before it", ()
   })
 })
 
+describe("a page of the account's history that is asked for before a change made here, and comes after it", () => {
+  /** The next page with a record of what these tests change. */
+  const latePage = () =>
+    mh.late(
+      "getUpdates",
+      (result) =>
+        result.oneofKind === "getUpdates" &&
+        result.getUpdates.updates.some(({ update }) =>
+          ["dialogArchived", "chatOpen", "markAsUnread", "updateReadMaxId"].includes(update.oneofKind ?? ""),
+        ),
+    )
+  let made = 0
+  const change = async (intent: Intent) => {
+    const tx = `change ${(made += 1)}`
+    mh.intent(tx, intent)
+    await mh.final(tx)
+  }
+  const archive = (archived: boolean): Intent => ({ kind: "setDialogArchived", chatId: plan, archived })
+  const shown = () => [...mh.ui.rows(2), ...mh.ui.rows(4)].find((row) => (row as DialogRow).chatId === plan) as DialogRow
+  /** The page comes, and what is here is what the server has, then and after a reconnect. */
+  const settled = async (page: ReturnType<typeof latePage>, right: () => void) => {
+    await page.arrive()
+    await mh.synced()
+    right()
+    await mh.reconnect()
+    right()
+  }
+  const start = async (more?: () => void) => {
+    await boot(more ? { more } : {})
+    mh.ui.subscribeTo(4, { kind: "sidebar", mode: "archived" })
+    await mh.synced()
+  }
+  /** Away for a moment. The page asked for on the way back is late. */
+  const back = async (meanwhile: () => void = () => {}) => {
+    const page = latePage()
+    const reconnected = mh.transport.disconnect("away")
+    meanwhile()
+    await reconnected
+    await mh.until(page.held, "asked for the page")
+    return page
+  }
+
+  it("leaves a chat archived that another device had taken out before", async () => {
+    await start(() => (mh.model.requireDialog(10n).archived = true))
+    const page = await back(() => mh.model.setArchived(10n, false))
+    await change(archive(true))
+    await settled(page, () => expect(shown().archived).toBe(true))
+  })
+
+  it("leaves a chat closed that another device had closed and opened before", async () => {
+    await start()
+    const page = await back(() => {
+      mh.model.setOpen(10n, false)
+      mh.model.setOpen(10n, true)
+    })
+    await change({ kind: "setDialogOpen", chatId: plan, open: false })
+    await settled(page, () => expect(shown().open).toBe(false))
+  })
+
+  it("does not take a chat out of the archive again that this device had taken out the last time", async () => {
+    await start()
+    await change(archive(true))
+    await mh.time.advance(3_600_000)
+    await change(archive(false))
+    const page = await back()
+    await change(archive(true))
+    await settled(page, () => expect(shown().archived).toBe(true))
+  })
+
+  it("nor when it was all done in one go, and the page is the one that tells the order", async () => {
+    await start()
+    const page = latePage()
+    mh.intent("in", archive(true))
+    mh.intent("out", archive(false))
+    await mh.until(page.held, "asked for the page")
+    await change(archive(true))
+    await settled(page, () => expect(shown().archived).toBe(true))
+  })
+
+  it("leaves a chat in the list that somebody wrote in since", async () => {
+    await start()
+    const page = latePage()
+    mh.intent("out", archive(false))
+    mh.intent("in", archive(true))
+    await mh.until(page.held, "asked for the page")
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "two" })
+    await mh.time.advance(1_000)
+    await settled(page, () => expect(shown().archived).toBe(false))
+  })
+
+  it.each<[what: string, unread: boolean]>([
+    ["marked unread, read, and marked unread again", true],
+    ["read, marked unread, and read again", false],
+  ])("%s", async (_what, unread) => {
+    await start()
+    const set = (value: boolean) => change(value ? { kind: "markUnread", chatId: plan } : { kind: "readAll", chatId: plan })
+    await set(unread)
+    await mh.time.advance(3_600_000)
+    await set(!unread)
+    const page = await back()
+    await set(unread)
+    await settled(page, () => expect(shown().unreadMark).toBe(unread))
+  })
+})
+
 describe("a chat marked unread here while offline, and read on another device before", () => {
   it("stays marked, also when the read comes first", async () => {
     await boot({ online: false })

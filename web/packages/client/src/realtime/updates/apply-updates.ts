@@ -49,7 +49,7 @@ import {
   applyResidentMessageAttachmentUpdate,
   messageAttachmentUpdateTargetKey,
 } from "./message-attachment-update"
-import { accountUserId, noteChange } from "./account-context"
+import { accountUserId, changeRevision, noteChange } from "./account-context"
 import {
   deleteParticipant,
   deleteParticipantGroup,
@@ -68,6 +68,7 @@ import {
   applyUnreadActivity,
   changeDialog,
   dialogNotificationMode,
+  dialogChangedSince,
   markAfterReplay,
   markDialog,
   putDialogFolder,
@@ -1124,6 +1125,47 @@ export const applySentUpdates = (db: Db, updates: Update[]): UpdateApplyReport =
   })
   return report
 }
+
+/** The dialogs a record of the account's history sets something in. */
+const recordedDialogs = ({ update }: Update): (Peer | undefined)[] => {
+  switch (update.oneofKind) {
+    case "updateReadMaxId":
+      return [update.updateReadMaxId.peerId]
+    case "markAsUnread":
+      return [update.markAsUnread.peerId]
+    case "dialogArchived":
+      return [update.dialogArchived.peerId]
+    case "dialogFollowMode":
+      return [update.dialogFollowMode.peerId]
+    case "dialogCollapsedMaxId":
+      return [update.dialogCollapsedMaxId.peerId]
+    case "dialogNotificationSettings":
+      return [update.dialogNotificationSettings.peerId]
+    case "dialogTranslation":
+      return [update.dialogTranslation.peerId]
+    case "unreadActivity":
+      return [update.unreadActivity.peerId]
+    case "chatOpen":
+      return [update.chatOpen.dialog?.peer]
+    case "dialogFolder":
+      return update.dialogFolder.dialogs.map(({ peer }) => peer)
+    default:
+      return []
+  }
+}
+
+/**
+ * Whether a page of the account's history sets something in a dialog that
+ * changed here after it was asked for. Which of the two is newer it does not
+ * say. One asked for now does: it has both, in order. (Settings need no such
+ * care: a change of them is answered with its number.)
+ */
+export const isOvertaken = (db: Db, updates: readonly Update[], asked: number) =>
+  changeRevision(db) > asked &&
+  updates.flatMap(recordedDialogs).some((peer) => {
+    const id = dialogIdForPeer(peer)
+    return id != null && dialogChangedSince(db, id, asked)
+  })
 
 /** `asked`: for a fetched page, the changes there were here when it was asked for (`changeRevision`). */
 export const applyUpdates = (

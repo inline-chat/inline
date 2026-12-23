@@ -833,7 +833,7 @@ export class ServerModel {
       case "readMessages": {
         const chat = this.reachable(inputPeerChatId(input.readMessages.peerId))
         if (!chat) return rpcError(RpcError_Code.PEER_ID_INVALID, "peer")
-        const maxId = input.readMessages.maxId
+        const maxId = input.readMessages.maxId ?? latestMessage(chat)?.id
         const live =
           maxId == null ? undefined : this.applyRead(chat.id, maxId)
         if (live) {

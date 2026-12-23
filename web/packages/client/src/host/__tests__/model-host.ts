@@ -226,12 +226,12 @@ export class ModelHost {
     await this.synced()
   }
 
-  /** Hold the next answer of a kind back. `arrive` hands it over, after whatever came since. */
-  late(kind: RpcResult["result"]["oneofKind"]) {
+  /** Hold the next answer of a kind back, the first that `is` it. `arrive` hands it over, after whatever came since. */
+  late(kind: RpcResult["result"]["oneofKind"], is: (result: RpcResult["result"]) => boolean = () => true) {
     let answer: ServerProtocolMessage | undefined
     this.endpoint.interceptor = ({ message }) => {
       const { body } = message
-      if (answer || body.oneofKind !== "rpcResult" || body.rpcResult.result.oneofKind !== kind) return "deliver"
+      if (answer || body.oneofKind !== "rpcResult" || body.rpcResult.result.oneofKind !== kind || !is(body.rpcResult.result)) return "deliver"
       answer = message
       return "drop"
     }

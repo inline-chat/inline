@@ -15,6 +15,7 @@ import { chatId, messageId, spaceId, type ChatID, type MessageID } from "@inline
 import type { Db } from "../../database"
 import { DbObjectKind, messageKey } from "../../database/models"
 import { DbQueryPlanType } from "../../database/types"
+import { READS } from "../transactions/asked"
 import { chatIdForPeer } from "../transactions/dialog-for-peer"
 import { getChats } from "../transactions/get-chats"
 import { getMe } from "../transactions/get-me"
@@ -30,6 +31,7 @@ import {
   applyUpdates,
   applyUpdateSidecars,
   hydrateDeletedMessages,
+  isOvertaken,
   setPins,
   updatesOfAnswer,
 } from "../updates/apply-updates"
@@ -687,6 +689,7 @@ export class SyncEngine {
   private async fetchBucket(key: SyncBucketKey) {
     // A stretch the server does not replay in one go (`TOO_LONG`) is read in slices.
     let sliceEnd: number | undefined
+    let reads = 1
 
     while (this.connected && !this.stopped) {
       const since = changeRevision(this.db)
@@ -759,6 +762,11 @@ export class SyncEngine {
       if (endSeq === state.seq && payload.final === false) {
         throw new InvalidSyncEnvelope("non-final getUpdates page made no progress")
       }
+      if (key.kind === "user" && reads < READS && isOvertaken(this.db, payload.updates, since)) {
+        reads += 1
+        continue
+      }
+      reads = 1
       state = await this.commitBucketPage(
         key,
         state,
