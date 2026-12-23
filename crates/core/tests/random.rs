@@ -12,7 +12,7 @@
 use inline_core::calls::{CallId, Class, Replay};
 use inline_core::client::{CallOptions, Config, Input, Output};
 use inline_core::link::{Attempt, Close};
-use inline_core::outbox::{Blocked, Ephemeral, Item, ItemId};
+use inline_core::outbox::{Blocked, Ephemeral, Item, ItemId, Settlement};
 use inline_core::sync::{
     Bootstrap, BucketKey, ChatPeer, Cursor, OpId, Restored, StoreOp, StoreResult,
 };
@@ -43,6 +43,10 @@ struct World {
     applies: Vec<ItemId>,
     calls: BTreeSet<u64>,
     items: BTreeSet<u64>,
+    /// Items that change something and that no newer one replaces.
+    changes: BTreeSet<u64>,
+    /// Those that may have run in an earlier try.
+    may_have_changed: BTreeSet<u64>,
     waits: BTreeSet<u64>,
 }
 
@@ -82,6 +86,8 @@ impl World {
             applies: Vec::new(),
             calls: BTreeSet::new(),
             items: BTreeSet::new(),
+            changes: BTreeSet::new(),
+            may_have_changed: BTreeSet::new(),
             waits: BTreeSet::new(),
         }
     }
@@ -126,10 +132,18 @@ impl World {
                 Output::Prepare(item) => self.prepares.push(item),
                 Output::Apply(item, _) => self.applies.push(item),
                 // It is prepared again, or it was cancelled meanwhile.
-                Output::Unsent(item) => assert!(!self.prepares.contains(&item)),
+                Output::Unsent(item) => {
+                    assert!(!self.prepares.contains(&item));
+                    assert!(!self.may_have_changed.contains(&item.0));
+                }
                 Output::Finished(call, _) => assert!(self.calls.remove(&call.0)),
-                Output::Settled(item, _) => {
+                Output::Settled(item, settlement) => {
                     assert!(self.items.remove(&item.0));
+                    // Only the server can tell what became of it.
+                    assert!(
+                        settlement != Settlement::Cancelled
+                            || !self.may_have_changed.contains(&item.0)
+                    );
                     self.prepares.retain(|id| *id != item);
                 }
                 Output::Reached(wait, _) => assert!(self.waits.remove(&wait.0)),
@@ -140,6 +154,29 @@ impl World {
 
     fn input(&mut self, input: Input) {
         self.step(Step::Input(input));
+    }
+
+    /// The request of an item. One that changes something says whose it is.
+    fn request(&self, item: ItemId) -> proto::RpcCall {
+        if !self.changes.contains(&item.0) {
+            return call();
+        }
+        proto::RpcCall {
+            method: proto::Method::SendMessage as i32,
+            input: Some(proto::rpc_call::Input::SendMessage(
+                proto::SendMessageInput {
+                    random_id: Some(item.0 as i64),
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+
+    /// The answer to this request is lost, or says that the server failed.
+    fn unclear(&mut self, request: &proto::RpcCall) {
+        if let Some(proto::rpc_call::Input::SendMessage(input)) = &request.input {
+            self.may_have_changed.insert(input.random_id() as u64);
+        }
     }
 
     /// Lets time pass until the next deadline, or `millis`.
@@ -162,8 +199,11 @@ impl World {
             return;
         };
         self.input(Input::Closed(attempt, close));
-        for (call, _) in std::mem::take(&mut self.sent) {
+        for (call, request) in std::mem::take(&mut self.sent) {
             let transmitted = self.pick(3) > 0;
+            if transmitted {
+                self.unclear(&request);
+            }
             self.input(Input::Released { call, transmitted });
         }
     }
@@ -230,7 +270,15 @@ impl World {
                     }),
                     maybe_sent: self.pick(8) == 0,
                 };
-                self.step(Step::Submit(item));
+                let changes = item.replay != Replay::Read && item.ephemeral.is_none();
+                let maybe_sent = item.maybe_sent;
+                let id = self.step(Step::Submit(item));
+                if changes {
+                    self.changes.insert(id);
+                }
+                if changes && maybe_sent {
+                    self.may_have_changed.insert(id);
+                }
             }
             9 => {
                 let id = u64::from(self.pick(20)) + 1;
@@ -267,7 +315,7 @@ impl World {
             24..30 => self.random_write(),
             30..33 => {
                 if let Some(item) = self.prepares.pop() {
-                    let request = (self.pick(8) > 0).then(call);
+                    let request = (self.pick(8) > 0).then(|| self.request(item));
                     self.input(Input::Prepared(item, request));
                 } else if let Some(item) = self.applies.pop() {
                     self.input(Input::Applied(item));
@@ -304,10 +352,13 @@ impl World {
                 Input::Acked(call)
             }
             1 => Input::Refused(call),
-            2 => Input::Released {
-                call,
-                transmitted: self.pick(2) == 0,
-            },
+            2 => {
+                let transmitted = self.pick(2) == 0;
+                if transmitted {
+                    self.unclear(&request);
+                }
+                Input::Released { call, transmitted }
+            }
             3 | 4 => {
                 use proto::rpc_error::Code;
                 let (kind, code, retry_after_seconds) = [
@@ -318,6 +369,9 @@ impl World {
                     (Code::PeerIdInvalid, 400, 0),
                     (Code::BadRequest, 400, 0),
                 ][self.pick(6) as usize];
+                if kind == Code::InternalError {
+                    self.unclear(&request);
+                }
                 Input::Answered(
                     call,
                     Err(proto::RpcError {
@@ -472,7 +526,7 @@ impl World {
                 self.input(Input::Stored(op, written(&write, false)));
             }
             while let Some(item) = self.prepares.pop() {
-                self.input(Input::Prepared(item, Some(call())));
+                self.input(Input::Prepared(item, Some(self.request(item))));
             }
             while let Some(item) = self.applies.pop() {
                 self.input(Input::Applied(item));

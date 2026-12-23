@@ -20,8 +20,10 @@
 //!   [`Settlement::Unknown`]; it is never sent as a new request.
 //! - An item that did not run (it never left, or the server refused it) is
 //!   prepared again before its next try.
-//! - Only work that waits can be cancelled. Cancelling work that is on its way
-//!   changes nothing here; the host may stop waiting for it.
+//! - Only work that cannot have run can be cancelled. Cancelling any other
+//!   changes nothing here: only its answer tells what became of it. The host may
+//!   stop waiting for it. A read changes nothing, so one that waits can always
+//!   be cancelled.
 
 use crate::calls::{Outcome, Replay};
 use inline_session::{Instant, Rng};
@@ -143,8 +145,8 @@ pub enum Settlement<A> {
     /// It waited too long (blocked, or ephemeral), or was ephemeral and there
     /// was no connection. Its bytes never left.
     Expired,
-    /// It was cancelled while it waited, or replaced by a newer ephemeral item.
-    /// Work that may be sent again can have run in an earlier try.
+    /// It was cancelled before it can have run, or replaced by a newer ephemeral
+    /// item. A replaced one can have run in an earlier try.
     Cancelled,
     /// The host could not prepare its request.
     Unprepared,
@@ -158,10 +160,11 @@ pub enum Output<A> {
     Prepare(ItemId),
     /// Apply this item's result and answer with [`Outbox::applied`].
     Apply(ItemId, A),
-    /// This item, which may run only once, did not run: the server refused it, or
-    /// it never left. It goes again later, after another
-    /// [`Prepare`](Output::Prepare). Until then its record should say so, or a
-    /// restart gives up on it.
+    /// This item, which is not a read, did not run: the server refused it, or it
+    /// never left. It goes again later, after another
+    /// [`Prepare`](Output::Prepare). Until then its record should say so: after a
+    /// restart, work that may have run cannot be cancelled, and is given up on when
+    /// it may run only once.
     Unsent(ItemId),
     /// The item ended. Forget its record.
     Settled(ItemId, Settlement<A>),
@@ -193,6 +196,8 @@ struct Entry {
     retries: u32,
     /// How often in a row the server refused to run it.
     refusals: u32,
+    /// An earlier try, or an earlier process, may have run it.
+    may_have_run: bool,
 }
 
 /// The queue. `A` is an answer.
@@ -255,6 +260,7 @@ impl<A> Outbox<A> {
         } else {
             State::Queued
         };
+        let may_have_run = item.maybe_sent;
         self.items.insert(
             id,
             Entry {
@@ -262,6 +268,7 @@ impl<A> Outbox<A> {
                 state,
                 retries: 0,
                 refusals: 0,
+                may_have_run,
             },
         );
         id
@@ -280,19 +287,30 @@ impl<A> Outbox<A> {
         }
     }
 
-    /// Cancels work that waits. Returns whether it was cancelled; work that is on
-    /// its way goes on and settles as usual. `left` says whether a connection has
-    /// its call: one that waits for the next connection has not left.
-    pub fn cancel(&mut self, id: ItemId, left: bool) -> bool {
-        let waits = self.items.get(&id).is_some_and(|entry| match entry.state {
-            State::Blocked | State::Queued | State::Preparing | State::RetryAt(_) => true,
-            State::OnWire => !left,
-            State::Applying => false,
+    /// The answer to a try of this item is lost, so that try may have run,
+    /// whatever becomes of the next ones.
+    pub fn lost_answer(&mut self, id: ItemId) {
+        if let Some(entry) = self.items.get_mut(&id) {
+            entry.may_have_run = true;
+        }
+    }
+
+    /// Cancels work that cannot have run. Returns whether it was cancelled; any
+    /// other goes on and settles as usual. `on_wire` says whether a connection has
+    /// the item's call: one that waits for the next connection has not left.
+    pub fn cancel(&mut self, id: ItemId, on_wire: bool) -> bool {
+        let can = self.items.get(&id).is_some_and(|entry| {
+            let left = match entry.state {
+                State::Blocked | State::Queued | State::Preparing | State::RetryAt(_) => false,
+                State::OnWire => on_wire,
+                State::Applying => true,
+            };
+            !left && !entry.may_have_changed()
         });
-        if waits {
+        if can {
             self.settle(id, Settlement::Cancelled);
         }
-        waits
+        can
     }
 
     /// The answer to [`Output::Prepare`]. Returns whether the item still wants
@@ -342,14 +360,20 @@ impl<A> Outbox<A> {
                 Verdict::Failed if once || replay == Replay::IfLost => {
                     self.settle(id, Settlement::Rejected(answer));
                 }
-                Verdict::Failed => self.retry(id, None, Settlement::Rejected(answer), now, rng),
+                Verdict::Failed => {
+                    entry.may_have_run = true;
+                    self.retry(id, None, Settlement::Rejected(answer), now, rng);
+                }
                 Verdict::SlowDown { retry_after } => {
                     self.retry(id, retry_after, Settlement::Rejected(answer), now, rng);
                     self.unsent(id);
                 }
             },
             Outcome::Unknown if once => self.settle(id, Settlement::Unknown),
-            Outcome::Unknown => self.retry(id, None, Settlement::Unknown, now, rng),
+            Outcome::Unknown => {
+                entry.may_have_run = true;
+                self.retry(id, None, Settlement::Unknown, now, rng);
+            }
             // It never ran, so it may go again however often that takes.
             Outcome::Refused | Outcome::Full => {
                 entry.refusals += 1;
@@ -514,7 +538,8 @@ impl<A> Outbox<A> {
     }
 
     fn unsent(&mut self, id: ItemId) {
-        if self.replay(id) == Some(Replay::Once) {
+        let says_so = |entry: &Entry| !entry.may_have_run && entry.item.replay != Replay::Read;
+        if self.items.get(&id).is_some_and(says_so) {
             self.queue.push_back(Output::Unsent(id));
         }
     }
@@ -527,6 +552,11 @@ impl<A> Outbox<A> {
 }
 
 impl Entry {
+    /// Whether an earlier try may have changed something.
+    fn may_have_changed(&self) -> bool {
+        self.may_have_run && self.item.replay != Replay::Read
+    }
+
     /// When this unsent entry goes stale.
     fn expiry(&self) -> Option<Instant> {
         let waits = matches!(
@@ -751,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_works_while_it_waits_even_after_a_try_that_may_have_run() {
+    fn work_that_may_have_run_cannot_be_cancelled_until_it_is_known() {
         let mut outbox = queue();
         let restored = outbox.submit(
             Item {
@@ -760,11 +790,50 @@ mod tests {
             },
             false,
         );
-        assert!(outbox.cancel(restored, false));
-        let retried = outbox.submit(send("a"), true);
+        assert!(!outbox.cancel(restored, false));
+        let lost = outbox.submit(send("b"), true);
+        let failed = outbox.submit(send("c"), true);
         start(&mut outbox, at(0));
-        finish(&mut outbox, retried, Outcome::Unknown, Verdict::Failed);
-        assert!(outbox.cancel(retried, false));
+        finish(&mut outbox, lost, Outcome::Unknown, Verdict::Failed);
+        finish(
+            &mut outbox,
+            failed,
+            Outcome::Answered("500"),
+            Verdict::Failed,
+        );
+        assert!(!outbox.cancel(lost, false));
+        assert!(!outbox.cancel(failed, false));
+        // A later try that did not run says nothing about the earlier one.
+        assert_eq!(start(&mut outbox, at(60_000)), [lost, failed]);
+        finish(&mut outbox, lost, Outcome::Refused, Verdict::Failed);
+        assert!(!outbox.cancel(lost, false));
+        succeed(&mut outbox, failed);
+        assert!(!outbox.contains(failed));
+    }
+
+    #[test]
+    fn work_that_did_not_run_can_be_cancelled_after_a_try() {
+        let mut outbox = queue();
+        let refused = outbox.submit(send("a"), true);
+        let unsent = outbox.submit(send("b"), true);
+        let busy = outbox.submit(send("c"), true);
+        let read = outbox.submit(
+            Item {
+                replay: Replay::Read,
+                ..send("d")
+            },
+            true,
+        );
+        start(&mut outbox, at(0));
+        finish(&mut outbox, refused, Outcome::Refused, Verdict::Failed);
+        finish(&mut outbox, unsent, Outcome::Unsent, Verdict::Failed);
+        let slow = Verdict::SlowDown { retry_after: None };
+        finish(&mut outbox, busy, Outcome::Answered("busy"), slow);
+        // Whether a read ran makes no difference.
+        finish(&mut outbox, read, Outcome::Unknown, Verdict::Failed);
+        for item in [refused, unsent, busy, read] {
+            assert!(outbox.cancel(item, false));
+        }
         assert!(outbox.is_empty());
     }
 
@@ -773,13 +842,23 @@ mod tests {
         let mut outbox = queue();
         let edit = outbox.submit(Item::default(), true);
         let message = outbox.submit(send("a"), true);
-        assert_eq!(start(&mut outbox, at(0)), [edit, message]);
-        finish(&mut outbox, edit, Outcome::Unsent, Verdict::Failed);
-        // Only work that a restart would give up on.
-        finish(&mut outbox, message, Outcome::Unsent, Verdict::Failed);
+        let read = outbox.submit(
+            Item {
+                replay: Replay::Read,
+                ..send("b")
+            },
+            true,
+        );
+        let all = [edit, message, read];
+        assert_eq!(start(&mut outbox, at(0)), all);
+        for item in all {
+            finish(&mut outbox, item, Outcome::Unsent, Verdict::Failed);
+        }
+        // Whether a read ran makes no difference.
         assert_eq!(outbox.poll_output(), Some(Output::Unsent(edit)));
+        assert_eq!(outbox.poll_output(), Some(Output::Unsent(message)));
         assert_eq!(outbox.poll_output(), None);
-        assert_eq!(start(&mut outbox, at(0)), [edit, message]);
+        assert_eq!(start(&mut outbox, at(0)), all);
         // However often the server refuses it.
         let mut now = 0;
         for _ in 0..20 {
@@ -791,6 +870,10 @@ mod tests {
         let busy = Verdict::SlowDown { retry_after: None };
         finish(&mut outbox, edit, Outcome::Answered("busy"), busy);
         assert_eq!(outbox.poll_output(), Some(Output::Unsent(edit)));
+        // An earlier try may have run: what became of a later one says nothing.
+        outbox.lost_answer(message);
+        finish(&mut outbox, message, Outcome::Refused, Verdict::Failed);
+        assert_eq!(outbox.poll_output(), None);
     }
 
     #[test]

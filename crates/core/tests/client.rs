@@ -903,12 +903,16 @@ fn blocked_work_waits_for_what_it_needs() {
 }
 
 #[test]
-fn work_that_waits_can_be_cancelled_and_work_on_its_way_cannot() {
+fn work_that_never_ran_can_be_cancelled_and_work_that_may_have_cannot() {
     let mut s = Script::online(19);
     s.take();
     let first = s.submit(in_lane("a"));
     let second = s.submit(in_lane("a"));
-    s.prepare();
+    let read = s.submit(Item {
+        replay: Replay::Read,
+        ..Item::default()
+    });
+    let calls = s.prepare();
     assert_eq!(s.step(Step::CancelItem(first)), 0);
     assert_eq!(s.step(Step::CancelItem(second)), 1);
     assert!(
@@ -924,19 +928,41 @@ fn work_that_waits_can_be_cancelled_and_work_on_its_way_cannot() {
             .iter()
             .any(|o| matches!(o, Output::Settled(done, Settlement::Unprepared) if *done == third))
     );
-    // The connection goes, and with it the answer to the first one: it waits for
-    // the next connection, and does not have to go again.
+    // The connection goes, and with it both answers. The first one may have run,
+    // and only the answer to another try tells what became of it. The read
+    // changed nothing.
     s.input(Input::Closed(Attempt(1), Close::Error));
-    s.input(Input::Released {
-        call: CallId(3),
-        transmitted: true,
-    });
+    for call in &calls {
+        s.input(Input::Released {
+            call: *call,
+            transmitted: true,
+        });
+    }
     s.take();
-    assert_eq!(s.step(Step::CancelItem(first)), 1);
+    assert_eq!(s.step(Step::CancelItem(first)), 0);
+    assert_eq!(s.step(Step::CancelItem(read)), 1);
     s.wait(3_000);
     s.connect(2, false);
     s.quiet();
-    assert_eq!(s.prepare(), []);
+    assert_eq!(s.prepare(), [calls[0]]);
+    // Nor do later tries that did not run.
+    let busy = Err(error(429, proto::rpc_error::Code::RateLimit, 1));
+    s.input(Input::Answered(calls[0], busy));
+    assert_eq!(s.step(Step::CancelItem(first)), 0);
+    s.wait(1_000);
+    let again = s.prepare();
+    s.input(Input::Refused(again[0]));
+    assert_eq!(s.step(Step::CancelItem(first)), 0);
+    assert!(!s.out.iter().any(|o| matches!(o, Output::Unsent(_))));
+    s.wait(1_500);
+    let again = s.prepare();
+    s.answer(again[0], sent());
+    s.input(Input::Applied(first));
+    assert!(
+        s.out
+            .iter()
+            .any(|o| matches!(o, Output::Settled(done, Settlement::Done) if *done == first))
+    );
     s.finish("cancelled-work");
 }
 
