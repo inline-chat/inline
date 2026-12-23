@@ -8,7 +8,6 @@ const transaction = (name: string): Transaction<{ name: string }> => ({
   method: Method.GET_ME,
   kind: Query(),
   context: { name },
-  blockers: [],
   input: () => ({ oneofKind: "getMe", getMe: {} }) as RpcCall["input"],
   apply: (_result, _db: Db) => undefined,
 })
@@ -16,7 +15,7 @@ const transaction = (name: string): Transaction<{ name: string }> => ({
 const drain = (queue: Transactions): string[] => {
   const ids: string[] = []
   for (;;) {
-    const next = queue.dequeue(() => "blocked")
+    const next = queue.dequeue()
     if (!next) return ids
     ids.push(next.wrapper.id)
   }
@@ -33,7 +32,7 @@ describe("Transaction order across retries", () => {
     const queue = new Transactions()
     queue.enqueue(transaction("a"), { id: "a" })
     queue.enqueue(transaction("b"), { id: "b" })
-    expect(queue.dequeue(() => "blocked")?.wrapper.id).toBe("a")
+    expect(queue.dequeue()?.wrapper.id).toBe("a")
     queue.running("a", 1n)
     queue.requeue("a")
     expect(drain(queue)).toEqual(["a", "b"])

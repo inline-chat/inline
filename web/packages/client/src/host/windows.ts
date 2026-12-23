@@ -473,7 +473,8 @@ export class ChatWindows {
         ? db.promoteResidentMessageWindowToLatest(chatId, pageSize)
         : db.hydrateMessageWindow(chatId, { limit: pageSize, ...bound }).then(() => undefined),
     )
-    this.askLatest(chatId)
+    // A thread the server is still making has nothing the device does not.
+    if (db.get(db.ref(DbObjectKind.Chat, chatId))?.createState !== "pending") this.askLatest(chatId)
   }
 
   /** `opening`: the window has no reader yet, only rows other views put in memory. */

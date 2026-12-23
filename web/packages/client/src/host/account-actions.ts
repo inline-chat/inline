@@ -10,7 +10,8 @@
  * `offline` before anything is sent), is sent once, and settles `confirmed`
  * after its result is committed, carrying what it made (`created`) or a
  * `link`. A refusal the server names (a taken username, a bad invite)
- * carries a short readable `message`.
+ * carries a short readable `message`. A thread is the exception: it is in the
+ * outbox, and made on the next connection when this one ends first.
  */
 import {
   Method,
@@ -148,15 +149,16 @@ type Report = (result: IntentResult) => void
 
 /**
  * One RPC whose result is applied in the commit that settles it. Transient:
- * the realtime client refuses it offline and never replays it.
+ * the realtime client refuses it offline and never replays it. The context
+ * names the chat it is about, so that one still being made is made first.
  */
-class RpcActionTransaction implements Transaction<Record<string, never>> {
+class RpcActionTransaction implements Transaction<{ readonly chatId?: ChatID }> {
   readonly kind = Mutation({ transient: true })
-  readonly context = {}
   constructor(
     readonly method: Method,
     private readonly rpcInput: RpcCall["input"],
     private readonly applyResult: (result: RpcResult["result"] | undefined, db: Db) => void = () => undefined,
+    readonly context: { readonly chatId?: ChatID } = {},
   ) {}
   input(): RpcCall["input"] {
     return this.rpcInput
@@ -182,7 +184,7 @@ const optionalText = (value: unknown, max: number) => value === undefined || tex
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /** What a person reads when the server refuses an action for a reason it names. */
-const refusalMessage = (code: number | undefined): string | undefined => {
+const refusalMessage = (code: number | undefined, message: string | undefined): string | undefined => {
   switch (code) {
     case RpcError_Code.USERNAME_TAKEN:
       return "That username is taken."
@@ -205,6 +207,9 @@ const refusalMessage = (code: number | undefined): string | undefined => {
       return "This chat isn't available."
     case RpcError_Code.RATE_LIMIT:
       return "Too many attempts. Wait a minute and try again."
+    case RpcError_Code.BAD_REQUEST:
+      // Of the many reasons with this code, the one that is for the person (`messages.createChat.ts`).
+      return message === "A thread with that name already exists" ? `${message}.` : undefined
     default:
       return undefined
   }
@@ -219,7 +224,7 @@ const failure = (tx: TxId, error: unknown): IntentResult => {
       return { tx, status: "uncertain" }
     }
     if (error.kind === "rpc-error") {
-      const message = refusalMessage(error.errorCode)
+      const message = refusalMessage(error.errorCode, error.rpcMessage)
       return { tx, status: "rejected", reason: "server", ...(message ? { message } : {}) }
     }
     // Intents are validated before sending: an `invalid` here is a result
@@ -243,11 +248,9 @@ const chatOf = (db: Db, id: ChatID) => db.get(db.ref(DbObjectKind.Chat, id))
 const keepOpen = (account: AccountActionsAccount, chatId: ChatID) => {
   const dialog = dialogForChat(account.db, chatId)
   if (dialog?.open === true || dialog?.pinned === true) return
-  // A thread made with a reserved ID is accepted before the server has it:
-  // the open waits for the chat (`requiresChatCreated`), as on the Mac. Durable,
-  // so it is not awaited here.
+  // Durable, so it is not awaited here. The server may still have to make the thread: this waits until it has.
   void account.realtime
-    .execute(updateDialogOpen({ peerId: inputPeerForChat(account.db, chatId), open: true, requiresChatCreated: true }))
+    .execute(updateDialogOpen({ peerId: inputPeerForChat(account.db, chatId), open: true }))
     .catch(() => {
       // The row still shows as the selected chat's temporary row.
     })
@@ -486,6 +489,7 @@ const perform = async (
         participants,
       })
       keepOpen(account, created)
+      await realtime.threadMade(created)
       return confirmed({ created: { chatId: created } })
     }
 
@@ -600,6 +604,7 @@ const perform = async (
                 }))
             })
           },
+          { chatId: intent.chatId },
         ),
       )
       return confirmed({ commands })
@@ -816,6 +821,7 @@ const perform = async (
               upsertChat(writer, result.updateChatVisibility.chat)
             }
           },
+          { chatId: intent.chatId },
         ),
       )
       return confirmed()
@@ -839,6 +845,7 @@ const perform = async (
               writer.update(intent.spaceId !== undefined ? { ...rest, spaceId: intent.spaceId } : rest)
             }
           },
+          { chatId: intent.chatId },
         ),
       )
       // The thread's dialog moves with it; the catalog brings the dialog's new space.
@@ -1026,6 +1033,7 @@ const perform = async (
             if (result?.oneofKind !== "updateChatInfo") throw new Error("invalid")
             if (result.updateChatInfo.chat) upsertChat(writer, result.updateChatInfo.chat)
           },
+          { chatId: intent.chatId },
         ),
       )
       return confirmed()
@@ -1043,6 +1051,7 @@ const perform = async (
             if (dialog) writer.delete(writer.ref(DbObjectKind.Dialog, dialog.id))
             if (chatOf(writer, intent.chatId)) writer.delete(writer.ref(DbObjectKind.Chat, intent.chatId))
           },
+          { chatId: intent.chatId },
         ),
       )
       return confirmed()
@@ -1065,6 +1074,7 @@ const perform = async (
             if (result?.oneofKind !== "clearChatHistory") throw new Error("invalid")
             applyAnswer(writer, result.clearChatHistory.updates)
           },
+          { chatId: intent.chatId },
         ),
       )
       return confirmed()
@@ -1117,6 +1127,7 @@ const perform = async (
               rev: Number(translation.msgRev),
             }))
           },
+          { chatId: intent.chatId },
         ),
       )
       return confirmed({ translations })
@@ -1135,6 +1146,7 @@ const perform = async (
             if (result?.oneofKind !== "getUnreadActivity") throw new Error("invalid")
             messageIds = result.getUnreadActivity.messageIds.map((id) => toMessageId(id))
           },
+          { chatId: intent.chatId },
         ),
       )
       return confirmed({ messageIds })
@@ -1145,16 +1157,21 @@ const perform = async (
       // "All" are those this device knows of, as on the Mac: one that comes in meanwhile stays unread.
       const newest = all ? db.get(db.ref(DbObjectKind.Chat, intent.chatId))?.lastMsgId : undefined
       await realtime.execute(
-        new RpcActionTransaction(Method.READ_ACTIVITY, {
-          oneofKind: "readActivity",
-          readActivity: {
-            peerId: inputPeerForChat(db, intent.chatId),
-            messageIds: (intent.messageIds ?? []).map((id) => BigInt(id)),
-            allMentions: intent.allMentions === true,
-            allReactions: intent.allReactions === true,
-            ...(isPositiveId(newest) ? { maxId: BigInt(newest) } : {}),
+        new RpcActionTransaction(
+          Method.READ_ACTIVITY,
+          {
+            oneofKind: "readActivity",
+            readActivity: {
+              peerId: inputPeerForChat(db, intent.chatId),
+              messageIds: (intent.messageIds ?? []).map((id) => BigInt(id)),
+              allMentions: intent.allMentions === true,
+              allReactions: intent.allReactions === true,
+              ...(isPositiveId(newest) ? { maxId: BigInt(newest) } : {}),
+            },
           },
-        }),
+          undefined,
+          { chatId: intent.chatId },
+        ),
       )
       return confirmed()
     }

@@ -891,9 +891,10 @@ export class AccountCore implements QueryAccount {
   /**
    * A chat is open, stored or not: read it from the server once per session,
    * and once more when it is here after the account could not reach it, or
-   * lost it (its pins went with it).
+   * lost it (its pins went with it). Not one made here that the server does not have.
    */
   wantChat(chatId: ChatID) {
+    if (this.db.get(this.db.ref(DbObjectKind.Chat, chatId))?.createState !== undefined) return
     const read = this.chatReads.get(chatId)
     if (!read) return this.readChat(chatId)
     if (read.waiting || !this.storesChat(chatId)) return

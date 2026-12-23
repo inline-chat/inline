@@ -1,11 +1,7 @@
 import { Log } from "@inline/log"
 import { AsyncChannel } from "../../utils/async-channel"
 import { Lanes, placeOf, sendPlace, type OutgoingSend } from "./lanes"
-import type {
-  Transaction,
-  TransactionBlocker,
-  TransactionBlockerState,
-} from "./transaction"
+import type { Readiness, Transaction } from "./transaction"
 import type { TransactionId } from "./transaction-id"
 import { TransactionId as TransactionIdFactory } from "./transaction-id"
 import type { TransactionWrapper } from "./transaction-wrapper"
@@ -25,7 +21,6 @@ export class Transactions {
   private inFlight = new Map<TransactionId, TransactionWrapper>()
   private sent = new Map<TransactionId, TransactionWrapper>()
   private rpcMap = new Map<bigint, TransactionId>()
-  private satisfiedBlockers = new Set<string>()
   private heldQueueIds = new Set<TransactionId>()
   /** In flight, with nobody waiting for the answer (`abandon`). */
   private abandoned = new Set<TransactionId>()
@@ -108,11 +103,7 @@ export class Transactions {
     this.queue.set(id, wrapper)
   }
 
-  dequeue(
-    resolveBlocker: (
-      blocker: TransactionBlocker,
-    ) => TransactionBlockerState = () => "blocked",
-  ):
+  dequeue(readiness: (transaction: Transaction) => Readiness = () => "ready"):
     | { state: "ready"; wrapper: TransactionWrapper }
     | { state: "failed"; wrapper: TransactionWrapper }
     | null {
@@ -120,11 +111,8 @@ export class Transactions {
       if (this.heldQueueIds.has(wrapper.id)) continue
       const place = placeOf(wrapper.id, wrapper.transaction)
       if (place && !this.lanes.isNext(place.holder)) continue
-      const state = this.blockerState(
-        wrapper.transaction,
-        resolveBlocker,
-      )
-      if (state === "blocked") continue
+      const state = readiness(wrapper.transaction)
+      if (state === "waiting") continue
       this.queue.delete(wrapper.id)
       if (state === "failed") {
         this.forget(wrapper.id, wrapper.transaction)
@@ -134,17 +122,6 @@ export class Transactions {
       return { state: "ready", wrapper }
     }
     return null
-  }
-
-  satisfy(blockers: readonly TransactionBlocker[]) {
-    let changed = false
-    for (const blocker of blockers) {
-      const key = this.blockerKey(blocker)
-      if (this.satisfiedBlockers.has(key)) continue
-      this.satisfiedBlockers.add(key)
-      changed = true
-    }
-    if (changed) void this.queueStream.send(undefined)
   }
 
   running(transactionId: TransactionId, rpcMsgId: bigint) {
@@ -371,7 +348,6 @@ export class Transactions {
     this.inFlight.clear()
     this.sent.clear()
     this.rpcMap.clear()
-    this.satisfiedBlockers.clear()
     this.heldQueueIds.clear()
     this.order.clear()
     this.lanes.clear()
@@ -384,33 +360,6 @@ export class Transactions {
   private shouldRetryAfterTransportLoss(transaction: Transaction) {
     if (transaction.kind.kind === "query") return true
     return transaction.kind.config.retryAfterTransportLoss === true
-  }
-
-  private blockerState(
-    transaction: Transaction,
-    resolveBlocker: (
-      blocker: TransactionBlocker,
-    ) => TransactionBlockerState,
-  ): TransactionBlockerState {
-    for (const blocker of transaction.blockers ?? []) {
-      if (this.satisfiedBlockers.has(this.blockerKey(blocker))) {
-        continue
-      }
-      const state = resolveBlocker(blocker)
-      if (state === "satisfied") {
-        this.satisfiedBlockers.add(this.blockerKey(blocker))
-        continue
-      }
-      return state
-    }
-    return "satisfied"
-  }
-
-  private blockerKey(blocker: TransactionBlocker) {
-    switch (blocker.type) {
-      case "chatCreated":
-        return `chatCreated:${blocker.chatId}`
-    }
   }
 
   private shouldRetryAfterAck(transaction: Transaction) {

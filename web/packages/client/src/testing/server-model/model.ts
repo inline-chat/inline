@@ -175,6 +175,8 @@ export class ServerModel {
   private nextSessionId = 1
   private nextSpaceMemberId = 1n
   private nextReservedChatId = 900_000n
+  /** Handed out by `reserveChatIds` and not used yet. */
+  private readonly reservedChatIds = new Set<bigint>()
 
   constructor(options: ServerModelOptions) {
     this.selfUserId = options.selfUserId ?? 1n
@@ -233,7 +235,7 @@ export class ServerModel {
    * sidebar until its first message, or not even then (`messagesOpen: false`,
    * as in a thread that mentions nobody).
    */
-  startChat(options: { id: bigint; title?: string; spaceId?: bigint; participants?: bigint[]; messagesOpen?: boolean }) {
+  startChat(options: { id: bigint; title?: string; spaceId?: bigint; participants?: bigint[]; messagesOpen?: boolean }, exceptSession?: number) {
     const chat = this.addChat(options)
     const dialog = this.requireDialog(chat.id)
     dialog.unmade = true
@@ -242,7 +244,31 @@ export class ServerModel {
       // A replay encodes the chat as it is then.
       Update.create({ seq, date: BigInt(date), update: { oneofKind: "newChat", newChat: { chat: this.encodeChat(chat) } } }),
     )
-    this.broadcast({ updates: [live], kind: "durable" })
+    this.broadcast({ updates: [live], kind: "durable" }, exceptSession)
+    return chat
+  }
+
+  /** The thread that answers a message, if it has one. */
+  replyThread(message: ModelMessage): ModelChat | undefined {
+    for (const chat of this.chats.values()) {
+      if (chat.parent?.chatId === message.chatId && chat.parent.messageId === message.id) return chat
+    }
+    return undefined
+  }
+
+  /** Somebody answers a message in a thread of its own. Everybody in the chat learns it from the message, as from an edit. */
+  startReplyThread(message: ModelMessage, options: { id: bigint; title?: string }): ModelChat {
+    const parent = this.requireChat(message.chatId)
+    const chat = this.addChat({
+      id: options.id,
+      title: options.title ?? message.text,
+      ...(parent.spaceId != null ? { spaceId: parent.spaceId } : {}),
+      participants: parent.participants,
+      parent: { chatId: parent.id, messageId: message.id },
+    })
+    message.replies = chat.id
+    const live = this.journalChat(parent.id, (seq, date) => this.messageUpdate("editMessage", parent.id, message.id, seq, date))
+    this.publish(parent.id, { updates: [live], kind: "durable" })
     return chat
   }
 
@@ -1000,10 +1026,45 @@ export class ServerModel {
           result: {
             oneofKind: "reserveChatIds",
             reserveChatIds: {
-              reservations: Array.from({ length: count }, () => ({
-                chatId: this.nextReservedChatId++,
-                expiresAt,
-              })),
+              reservations: Array.from({ length: count }, () => {
+                this.reservedChatIds.add(this.nextReservedChatId)
+                return { chatId: this.nextReservedChatId++, expiresAt }
+              }),
+            },
+          },
+        }
+      }
+      case "createChat": {
+        const { title, spaceId, participants, reservedChatId } = input.createChat
+        if (reservedChatId != null && !this.reservedChatIds.delete(reservedChatId)) return rpcError(RpcError_Code.BAD_REQUEST, "reservation")
+        const chat = this.startChat({
+          id: reservedChatId ?? this.nextReservedChatId++,
+          ...(title != null ? { title } : {}),
+          ...(spaceId != null ? { spaceId } : {}),
+          participants: participants.flatMap((entry) => entry.userId ?? []),
+        }, sessionId)
+        const dialog = encodeDialog(chat, this.madeDialog(chat.id), 0)
+        return { result: { oneofKind: "createChat", createChat: { chat: this.encodeChat(chat), dialog } } }
+      }
+      case "createSubthread": {
+        const { parentChatId, parentMessageId, title, reservedChatId } = input.createSubthread
+        const parent = this.reachable(parentChatId)
+        if (!parent) return rpcError(RpcError_Code.CHAT_ID_INVALID, "chat")
+        const anchor = parent.messages.get(parentMessageId ?? 0n)
+        if (!anchor) return rpcError(RpcError_Code.MESSAGE_ID_INVALID, "message")
+        let chat = this.replyThread(anchor)
+        if (!chat) {
+          // A message that has a thread leaves the reservation as it is.
+          if (reservedChatId != null && !this.reservedChatIds.delete(reservedChatId)) return rpcError(RpcError_Code.BAD_REQUEST, "reservation")
+          chat = this.startReplyThread(anchor, { id: reservedChatId ?? this.nextReservedChatId++, ...(title != null ? { title } : {}) })
+        }
+        return {
+          result: {
+            oneofKind: "createSubthread",
+            createSubthread: {
+              chat: this.encodeChat(chat),
+              dialog: encodeDialog(chat, this.madeDialog(chat.id), this.unreadCount(chat.id)),
+              anchorMessage: encodeMessage(anchor, this.selfUserId),
             },
           },
         }

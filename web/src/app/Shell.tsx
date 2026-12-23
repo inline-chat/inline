@@ -69,8 +69,9 @@ export function Shell(props: { services: AppServices; session: AccountSession })
               clock: browserClock(),
               ...(services.runtime.storage ? { storage: services.runtime.storage } : {}),
               keyboard: services.runtime.app.keyboard,
+              refused: ({ title, text, tone }) => void opened.model?.toasts.show({ title, description: text, tone, duration: 6000 }),
               onPerform: (outcome) => {
-                if (outcome.kind === "openUser" || (outcome.kind === "open" && outcome.intent === "here")) {
+                if (outcome.kind === "openUser" || outcome.kind === "createThread" || (outcome.kind === "open" && outcome.intent === "here")) {
                   opened.model?.focusComposerWhenReady()
                 }
               },

@@ -11,11 +11,7 @@ import { DbObjectKind } from "../../database/models"
 import { dialogHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
 import { lanes } from "./lanes"
-import {
-  chatCreatedBlocker,
-  Mutation,
-  type Transaction,
-} from "./transaction"
+import { Mutation, type Transaction } from "./transaction"
 import {
   upsertChat,
   upsertDialog,
@@ -45,7 +41,6 @@ export type UpdateDialogOpenContext = {
   previousState?: DialogIntentSnapshot | null
   optimisticState?: DialogIntentSnapshot
   optimisticOrder?: string
-  requiresChatCreated?: boolean
 }
 
 export class UpdateDialogOpenTransaction
@@ -68,20 +63,6 @@ export class UpdateDialogOpenTransaction
       ...context,
       intentId: context.intentId ?? nextDialogIntentId(),
     }
-  }
-
-  get blockers() {
-    if (
-      this.context.requiresChatCreated !== true ||
-      this.context.peerId.type.oneofKind !== "chat"
-    ) {
-      return []
-    }
-    return [
-      chatCreatedBlocker(
-        chatId(this.context.peerId.type.chat.chatId),
-      ),
-    ]
   }
 
   get lane() {

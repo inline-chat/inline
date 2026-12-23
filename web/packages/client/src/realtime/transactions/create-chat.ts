@@ -7,14 +7,15 @@ import {
 } from "@inline/ids"
 import type { AuthStore } from "../../auth"
 import type { Db } from "../../database"
-import { DbObjectKind } from "../../database/models"
+import { HISTORY_TOP } from "../../database/history-coverage"
+import { DbObjectKind, messageDraftKey } from "../../database/models"
+import { purgeChat } from "../updates/membership"
 import {
   getDialogId,
   upsertChat,
   upsertDialog,
 } from "./mappers"
 import {
-  chatCreatedBlocker,
   Mutation,
   type Transaction,
   type TransactionKind,
@@ -81,12 +82,6 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     return input
   }
 
-  get satisfiedBlockersOnSuccess() {
-    return this.context.reservedChatId == null
-      ? []
-      : [chatCreatedBlocker(this.context.reservedChatId)]
-  }
-
   prepare(db: Db) {
     const reservedChatId = this.context.reservedChatId
     if (reservedChatId == null || this.context.reservationClaimed === true) {
@@ -125,6 +120,8 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
       untitled: title == null ? true : undefined,
       createState: "pending",
     })
+    // Nobody has written in it: there is no history to ask for.
+    db.admitHistoryPage(reservedChatId, [[1n, HISTORY_TOP]], [])
     const dialogId = getDialogId({ peerThreadId: reservedChatId })
     if (db.get(db.ref(DbObjectKind.Dialog, dialogId))) return
     db.insert({
@@ -183,7 +180,10 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     }
     const existing = db.get(db.ref(DbObjectKind.Chat, reservedChatId))
     if (!existing) return
-    db.replace({ ...existing, createState: "failed" })
+    // What was written in it stays, to be copied or taken away. Without that, nothing is left of it.
+    const draft = db.get(db.ref(DbObjectKind.MessageDraft, messageDraftKey({ peerKind: "chat", peerThreadId: reservedChatId })))
+    if (existing.lastMsgId != null || draft?.text) db.replace({ ...existing, createState: "failed" })
+    else purgeChat(db, reservedChatId)
   }
 }
 

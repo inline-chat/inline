@@ -63,6 +63,7 @@ A fake server end for `Transport`. Every frame crosses a real protobuf encode an
 - a chat is encoded with its bucket's sequence and, as its date, the day it was made (not its last message's);
 - `getChats` leaves out a reply thread (`addChat({ parent })`) that is not in the sidebar; `getChat` brings the message it answers;
 - a chat somebody starts has no dialog here (`newChat` brings none, and a page's sidecars leave it out) until the account asks for the chat or its list, or mutes it, or a message opens it;
+- `createChat` takes an ID handed out by `reserveChatIds` once, and refuses it after that, also when only the answer was lost; `createSubthread` gives a message's thread back when it has one, and tells everybody in the chat through an edit of that message;
 - a message to a closed chat opens it: a user-bucket `chatOpen`, pushed before the message, with a frozen copy of the chat and its dialog that has the message counted;
 - a chat that is opened is out of the archive too, and a message takes it out of there; neither is pushed as a change of the archive when the chat was opened;
 - a deletion is refused when none of its messages exist, and names all of them, those already gone included, when one does;

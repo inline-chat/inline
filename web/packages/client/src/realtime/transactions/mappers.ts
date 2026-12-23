@@ -121,8 +121,8 @@ export const upsertUser = (db: Db, user: User) => {
   upsert(db, model)
 }
 
-/** The same for a chat: a copy of it is always whole (InlineKit's `Chat(from:)`). */
-const CLEARABLE_CHAT_FIELDS = ["emoji", "description", "untitled", "spaceId", "parentChatId", "parentMessageId"] as const
+/** The same for a chat: a copy of it is always whole (InlineKit's `Chat(from:)`), and the server has made what it gives a copy of (`createState`). */
+const CLEARABLE_CHAT_FIELDS = ["emoji", "description", "untitled", "spaceId", "parentChatId", "parentMessageId", "createState"] as const
 
 /**
  * A chat's last message once a copy of the chat is here, and the date of its

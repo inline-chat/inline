@@ -1,5 +1,8 @@
+import type { InputPeer } from "@inline-chat/protocol/core"
 import {
+  chatId as toChatId,
   messageId,
+  type ChatID,
   type InlineID,
   type InlineIDKind,
   type MessageID,
@@ -19,6 +22,14 @@ export const toNumber = (value: bigint | number | undefined) => {
     throw new RangeError(`Unsafe Inline numeric field: ${String(value)}`)
   }
   return number
+}
+
+/** The chat a call is about, or forwards to: its context names it, or the peer. A direct chat may go by its person alone. */
+export const chatOfContext = (context: unknown): ChatID | undefined => {
+  const { chatId, peerId, toPeerId } = (context ?? {}) as { chatId?: ChatID; peerId?: InputPeer; toPeerId?: InputPeer }
+  if (chatId !== undefined) return chatId
+  const { type } = peerId ?? toPeerId ?? {}
+  return type?.oneofKind === "chat" ? toChatId(type.chat.chatId) : undefined
 }
 
 const randomUint32 = () => {

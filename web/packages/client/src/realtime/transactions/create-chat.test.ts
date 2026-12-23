@@ -1,9 +1,10 @@
 import { Chat, Dialog, Method } from "@inline-chat/protocol/core"
-import { chatId, dialogId, spaceId, userId } from "@inline/ids"
+import { chatId, dialogId, messageId, spaceId, userId } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { AuthStore } from "../../auth"
 import { Db } from "../../database"
-import { DbObjectKind } from "../../database/models"
+import { HISTORY_TOP } from "../../database/history-coverage"
+import { DbObjectKind, messageDraftKey } from "../../database/models"
 import { createChat } from "./create-chat"
 import { decodePendingTransaction } from "./transaction-registry"
 
@@ -167,16 +168,15 @@ describe("CreateChatTransaction", () => {
       peerThreadId: reservedChatId,
       open: false,
     })
-    expect(transaction.satisfiedBlockersOnSuccess).toEqual([
-      { type: "chatCreated", chatId: reservedChatId },
-    ])
+    // Nobody has written in it: its history is known to be empty.
+    expect(db.historyCoverage(reservedChatId)).toEqual([[1n, HISTORY_TOP]])
     expect(transaction.input(transaction.context)).toMatchObject({
       oneofKind: "createChat",
       createChat: { reservedChatId: 901n },
     })
   })
 
-  it("refuses unclaimed persisted creates and marks an accepted create failed", () => {
+  it("restores only a create that claimed its ID", () => {
     const reservedChatId = chatId(902)
     expect(
       decodePendingTransaction({
@@ -190,12 +190,6 @@ describe("CreateChatTransaction", () => {
       }),
     ).toBeUndefined()
 
-    const db = new Db({ autoHydrate: false })
-    db.insert({
-      kind: DbObjectKind.Chat,
-      id: reservedChatId,
-      createState: "pending",
-    })
     const restored = decodePendingTransaction({
       kind: DbObjectKind.PendingTransaction,
       id: "accepted-create",
@@ -210,9 +204,41 @@ describe("CreateChatTransaction", () => {
       status: "pending",
     })
     expect(restored).toBeDefined()
-    restored?.failed?.({ kind: "rpc-error" }, db, new AuthStore())
-    expect(db.get(db.ref(DbObjectKind.Chat, reservedChatId))?.createState).toBe(
-      "failed",
-    )
+  })
+
+  it("leaves nothing of a refused thread, unless something was written in it", () => {
+    const id = chatId(903)
+    const made = (written?: (db: Db) => void) => {
+      const db = new Db({ autoHydrate: false })
+      const auth = new AuthStore()
+      const transaction = createChat({ title: "Launch", isPublic: false, reservedChatId: id })
+      db.insert({ kind: DbObjectKind.ReservedChatID, id, chatId: id, expiresAt: Math.floor(Date.now() / 1_000) + 300, createdAt: Date.now() })
+      db.batch(() => {
+        transaction.prepare(db)
+        transaction.optimistic(db, auth)
+        written?.(db)
+        transaction.failed({ kind: "rpc-error" }, db)
+      })
+      return {
+        createState: db.get(db.ref(DbObjectKind.Chat, id))?.createState,
+        dialog: db.get(db.ref(DbObjectKind.Dialog, dialogId(-903))) !== undefined,
+        history: db.historyCoverage(id).length,
+      }
+    }
+    const kept = { createState: "failed", dialog: true, history: 1 }
+    expect(made()).toEqual({ createState: undefined, dialog: false, history: 0 })
+    expect(made((db) => db.update({ kind: DbObjectKind.Chat, id, lastMsgId: messageId(-1) }))).toEqual(kept)
+    const draft = (text: string) => (db: Db) =>
+      db.insert({
+        kind: DbObjectKind.MessageDraft,
+        id: messageDraftKey({ peerKind: "chat", peerThreadId: id }),
+        peerKind: "chat",
+        peerThreadId: id,
+        text,
+        revision: 1,
+        updatedAt: 1,
+      })
+    expect(made(draft("Half a tho"))).toEqual(kept)
+    expect(made(draft(""))).toMatchObject({ createState: undefined })
   })
 })

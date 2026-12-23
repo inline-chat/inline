@@ -52,6 +52,8 @@ export type ModelMessage = {
   media?: MessageMedia
   /** The text holds a link (`FILTER_LINKS`). */
   hasLink?: boolean
+  /** The thread that answers it. */
+  replies?: bigint
   /** Sent without a badge (`countsAsUnread: false`: a bot's silent message, a thread's backlink). */
   quiet?: boolean
 }
@@ -106,6 +108,7 @@ export const encodeMessage = (message: ModelMessage, selfUserId: bigint): Messag
   ...(message.replyToMsgId != null ? { replyToMsgId: message.replyToMsgId } : {}),
   ...(message.media ? { media: message.media } : {}),
   ...(message.hasLink ? { hasLink: true } : {}),
+  ...(message.replies != null ? { replies: { chatId: message.replies, replyCount: 0, hasUnread: false, recentReplierUserIds: [] } } : {}),
   ...(message.quiet ? { countsAsUnread: false, sendMode: MessageSendMode.MODE_SILENT } : {}),
   ...(message.reactions.length > 0
     ? {

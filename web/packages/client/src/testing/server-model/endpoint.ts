@@ -72,6 +72,8 @@ export type ModelServerEndpointOptions = {
 export class ModelServerEndpoint {
   interceptor: FrameInterceptor
   beforeRpc: ((call: { method: Method; input: RpcCall["input"] }) => void) | undefined
+  /** How long the server works on a call before it counts, in ms. The calls after it are answered meanwhile. */
+  takes: ((input: RpcCall["input"]) => number) | undefined
   autoOpen: boolean
   ackRpcs: boolean
   rejectWith: ConnectionError_Reason | undefined
@@ -103,6 +105,12 @@ export class ModelServerEndpoint {
       if (this.sideBySide && message.body.oneofKind === "rpcCall") {
         this.together.push({ message, connection: transport.connection })
         if (this.together.length === 1) setTimeout(() => this.answerTogether(), 1)
+        return
+      }
+      const takes = message.body.oneofKind === "rpcCall" ? (this.takes?.(message.body.rpcCall.input) ?? 0) : 0
+      if (takes > 0) {
+        // It is done also when the connection ends meanwhile; the answer is then lost.
+        setTimeout(() => this.enqueue(() => this.handle(message)), takes)
         return
       }
       this.enqueue(() => this.handle(message))

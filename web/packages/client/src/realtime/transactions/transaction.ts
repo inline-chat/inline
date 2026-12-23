@@ -36,19 +36,8 @@ export const Mutation = (config: MutationConfig = {}): TransactionKind => ({
   config,
 })
 
-export type TransactionBlocker = {
-  type: "chatCreated"
-  chatId: ChatID
-}
-
-export type TransactionBlockerState =
-  | "blocked"
-  | "satisfied"
-  | "failed"
-
-export const chatCreatedBlocker = (
-  chatId: ChatID,
-): TransactionBlocker => ({ type: "chatCreated", chatId })
+/** Whether a queued call may go out: it waits for the chat it is about, or fails with it. */
+export type Readiness = "ready" | "waiting" | "failed"
 
 export interface Transaction<Context = unknown> {
   readonly method: Method
@@ -63,8 +52,6 @@ export interface Transaction<Context = unknown> {
      */
     replayPolicy: "idempotent"
   }
-  /** Dependencies that must be satisfied before this transaction is sent. */
-  readonly blockers?: readonly TransactionBlocker[]
   /** Set on a message: it waits for the ones accepted before it in its chat (`Lanes`). */
   readonly outgoing?: OutgoingSend
   /** Set on a change: it waits for the earlier ones of the same thing (`lanes`). */
@@ -80,8 +67,6 @@ export interface Transaction<Context = unknown> {
    * account's history is read, which has it in its place.
    */
   readonly stale?: boolean
-  /** Dependencies made durable by a successful apply. */
-  readonly satisfiedBlockersOnSuccess?: readonly TransactionBlocker[]
   /** Capture owner-local ordering state before this execution is queued. */
   beforeExecute?: (db: Db) => void
   /**
