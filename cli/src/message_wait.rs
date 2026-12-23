@@ -309,6 +309,8 @@ pub(crate) fn parse_wait_duration(flag: &str, raw: &str) -> Result<Duration, Str
     amount
         .checked_mul(seconds_per_unit)
         .map(Duration::from_secs)
+        // A clock that cannot hold the end time would panic when it is added.
+        .filter(|duration| Instant::now().checked_add(*duration).is_some())
         .ok_or_else(|| format!("{flag} is too large"))
 }
 
@@ -781,5 +783,7 @@ mod tests {
         assert!(parse_wait_duration("--timeout", "soon").is_err());
         assert!(parse_wait_duration("--timeout", "5w").is_err());
         assert!(parse_wait_duration("--timeout", "").is_err());
+        let too_long = u64::MAX.to_string();
+        assert!(parse_wait_duration("--timeout", &too_long).is_err());
     }
 }
