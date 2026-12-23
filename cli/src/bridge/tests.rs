@@ -80,11 +80,15 @@ fn instance_lock_contention_is_a_typed_duplicate_not_an_io_error() {
         "bridge_already_running"
     );
     drop(owner);
-    assert!(
-        try_acquire_instance_lock(&path)
-            .expect("lock file")
-            .is_some()
-    );
+    // A program another test is starting holds a copy of the lock for a moment.
+    let released = Instant::now();
+    while try_acquire_instance_lock(&path)
+        .expect("lock file")
+        .is_none()
+    {
+        assert!(released.elapsed() < Duration::from_secs(5), "still locked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[tokio::test]
