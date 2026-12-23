@@ -211,10 +211,14 @@ final class NewThreadComposeModel: ObservableObject {
     agentCatalog?.reasoningOptions(forModelID: effectiveModelID) ?? []
   }
 
+  /// The level the thread will run at; nil while the harness picks one it hasn't named.
+  var reasoningLevelTitle: String? {
+    label(effectiveReasoningID, in: reasoningOptions)
+  }
+
   var reasoningTitle: String? {
     guard agentCatalog != nil else { return nil }
-    if let title = label(effectiveReasoningID, in: reasoningOptions) { return title }
-    return automaticReasoningTitle != nil ? String(localized: "Automatic") : nil
+    return reasoningLevelTitle ?? (automaticReasoningTitle != nil ? String(localized: "Automatic") : nil)
   }
 
   var automaticReasoningTitle: String? {

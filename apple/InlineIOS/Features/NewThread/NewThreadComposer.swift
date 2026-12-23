@@ -357,14 +357,17 @@ struct NewThreadComposer: View {
           )
         }
         if let title = model.reasoningTitle {
+          // A level that isn't known has no word to show, only its glyph.
+          let isKnown = model.reasoningLevelTitle != nil
           ComposeAgentOptionMenu(
             title: title,
-            systemImage: nil,
+            systemImage: isKnown ? nil : "brain",
             automaticTitle: model.automaticReasoningTitle,
             options: model.reasoningOptions,
             selection: model.selectedReasoningID,
             isDisabled: model.isSending || model.reasoningOptions.isEmpty,
             accessibilityName: "Reasoning",
+            showsTitle: isKnown,
             select: model.selectReasoning
           )
         }
