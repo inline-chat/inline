@@ -1031,20 +1031,24 @@ impl Runtime {
         Ok(())
     }
 
-    /// Never silently: tells the sender this message was not taken.
+    /// Never silently: tells the sender this message was not taken. When
+    /// Inline is slow that goes on beside the run loop.
     async fn not_taken(
         &self,
         chat_id: i64,
         message_id: i64,
         error: &(dyn std::error::Error + Send + Sync),
-    ) -> bool {
-        let text = format!("{} could not take this: {error}", self.config.agent_name);
-        self.reply(chat_id, message_id, &text).await
+    ) {
+        let (agent, error) = (self.agent.clone(), error.to_string());
+        let told = tokio::spawn(async move { refuse(&agent, chat_id, message_id, &error).await });
+        let _ = tokio::time::timeout(WORK_LOOKUP_PATIENCE, told).await;
     }
 
     /// Holds a chat, with the messages `left` from a previous run, until its
     /// work is known, or the answer to an `unknown` question about the chat.
-    /// `message_id` is the first that waits.
+    /// When its work stays unknown those left are refused here, and go on
+    /// waiting while not even that reaches Inline. `message_id` is the first
+    /// that waits.
     fn hold(
         &mut self,
         chat_id: i64,
@@ -1057,7 +1061,7 @@ impl Runtime {
         let mut connected = self.connected.subscribe();
         let input = self.work_query(chat_id);
         self.held.entry(chat_id).or_insert_with(|| {
-            let read = left.clone();
+            let mut left_now = left.clone();
             let lookup = skills::AbortOnDrop::spawn(async move {
                 if let Some(question) = unknown {
                     // People may be talking to each other here, so nobody is
@@ -1075,12 +1079,20 @@ impl Runtime {
                         log::warn!(target: "inline::bridge::v2", "chat={chat_id} still held: Inline does not answer about {question:?}");
                     }
                 }
-                let mut result = Err(LookupError::Passing(String::new()));
-                for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().enumerate() {
+                let tries = HELD_LOOKUP_RETRIES.len();
+                let later = std::iter::repeat(HELD_LOOKUP_RETRIES[tries - 1]);
+                for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().chain(later).enumerate() {
                     tokio::time::sleep(wait).await;
-                    result = look_up_held(&agent, &access, chat_id, input.clone(), &read).await;
-                    if !matches!(result, Err(LookupError::Passing(_))) {
-                        break;
+                    let result =
+                        look_up_held(&agent, &access, chat_id, input.clone(), &left_now).await;
+                    let done = match &result {
+                        Ok(_) => true,
+                        Err(LookupError::Passing(_)) if index + 1 < tries => false,
+                        Err(error) => refuse_left(&agent, chat_id, &mut left_now, error).await,
+                    };
+                    if done {
+                        let _ = tx.send((chat_id, Some(result)));
+                        return;
                     }
                     if index + 1 == HELD_LOOKUPS_BEFORE_NOTICE {
                         let text = format!(
@@ -1090,7 +1102,6 @@ impl Runtime {
                         reply_as(&agent, chat_id, message_id, &text).await;
                     }
                 }
-                let _ = tx.send((chat_id, Some(result)));
             });
             HeldChat {
                 left,
@@ -1109,23 +1120,24 @@ impl Runtime {
         chat_id: i64,
         result: Option<Result<HeldAnswer, LookupError>>,
     ) -> Result<(), String> {
-        let Some(held) = self.held.remove(&chat_id) else {
+        let Some(mut held) = self.held.remove(&chat_id) else {
             return Ok(());
         };
         let mut read = Vec::new();
-        if let Some(result) = result {
-            let known = match result {
-                Ok((work, found)) => {
-                    read = found;
-                    Ok(work)
-                }
-                Err(error) => {
-                    log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
-                    // Final, so none of them is held again.
-                    Err(LookupError::Final(error.to_string()))
-                }
-            };
-            self.looked_up.insert(chat_id, known);
+        match result {
+            Some(Ok((work, found))) => {
+                self.looked_up.insert(chat_id, Ok(work));
+                read = found;
+            }
+            Some(Err(error)) => {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
+                // Final, so none of them is held again.
+                let known = Err(LookupError::Final(error.to_string()));
+                self.looked_up.insert(chat_id, known);
+                // Those who sent these were told.
+                held.left.clear();
+            }
+            None => {}
         }
         let mut left = held.left.into_iter();
         while let Some(message_id) = left.next() {
@@ -1197,13 +1209,6 @@ impl Runtime {
         let id = |kind| input_id(self.config.bot_user_id, chat_id, message_id, kind);
         let ledger = &self.agent.ledger;
         let direct = id("direct");
-        if let Some(Err(error)) = self.looked_up.get(&chat_id) {
-            // Unless its sender hears that, the next start takes it again.
-            if self.not_taken(chat_id, message_id, error).await {
-                let _ = ledger.set(&direct, InputState::Failed);
-            }
-            return true;
-        }
         let Some(message) = read
             .iter()
             .find(|message| message.message_id.get() == message_id)
@@ -6912,6 +6917,25 @@ async fn look_up_held(
     Ok((work, read))
 }
 
+/// Tells the senders of messages left from a previous run that they were not
+/// taken, and says whether all of them know by now.
+async fn refuse_left(
+    agent: &Agent,
+    chat_id: i64,
+    left: &mut Vec<i64>,
+    error: &LookupError,
+) -> bool {
+    while let Some(&message_id) = left.first() {
+        if !refuse(agent, chat_id, message_id, &error.to_string()).await {
+            return false;
+        }
+        let id = input_id(agent.bot_user_id, chat_id, message_id, "direct");
+        let _ = agent.ledger.set(&id, InputState::Failed);
+        left.remove(0);
+    }
+    true
+}
+
 /// One message as Inline has it now, unless it was deleted.
 async fn read_message(
     bot: &InlineClient,
@@ -6933,15 +6957,36 @@ async fn read_message(
 /// A short reply from the agent to one message.
 /// Whether the reply is settled: posted, or refused for good.
 async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) -> bool {
+    let random_id = rand::random::<i64>().abs().max(1);
+    reply_once(agent, chat_id, message_id, text, random_id).await
+}
+
+/// Tells a message's sender that it was not taken. Said again it is the same
+/// reply, so one that was slow to arrive never shows twice.
+async fn refuse(agent: &Agent, chat_id: i64, message_id: i64, error: &str) -> bool {
+    let text = format!("{} could not take this: {error}", agent.agent_name);
+    let key = format!("{chat_id}:{message_id}");
+    let random_id = crate::bridge::helpers::interaction_random_id("v2-not-taken", &key).get();
+    reply_once(agent, chat_id, message_id, &text, random_id).await
+}
+
+async fn reply_once(
+    agent: &Agent,
+    chat_id: i64,
+    message_id: i64,
+    text: &str,
+    random_id: i64,
+) -> bool {
     let mut builder = DocBuilder::new();
     builder.paragraph(text);
-    match api::send_doc(
+    match api::send_doc_as(
         &agent.bot,
         chat_id,
         Some(message_id),
         &builder.finish(),
         None,
         Notify::Normal,
+        random_id,
     )
     .await
     {

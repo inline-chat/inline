@@ -2679,32 +2679,193 @@ async fn a_new_message_runs_after_those_left_from_before_a_restart() {
     assert_eq!(texts(&harness), ["elsewhere", "one", "two", "three"]);
 }
 
-/// When Inline stays away, the sender hears that a message left from before
-/// the restart was not taken. While that can't be said either, the next start
-/// takes the message again.
+/// While Inline doesn't say whether a message left from before the restart is
+/// for the agent (whose thread it is, the agent's part in a shared one, what
+/// its sender may do), it keeps its record and waits. Then it runs, before
+/// newer ones.
 #[tokio::test]
-async fn a_message_left_from_before_a_restart_is_never_dropped_in_silence() {
-    let backend = inline_client::InMemoryBackend::new();
-    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
-    let (left, _) = input(&runtime, 20);
-    let away = || Some(Err(LookupError::Passing("connection closed".into())));
-    backend.handle_rpc(|_, _| {
-        let offline = inline_client::ClientErrorCategory::Network;
-        Box::pin(async move { Err(inline_client::BackendError::new(offline, "offline")) })
+async fn a_message_left_from_before_a_restart_waits_until_inline_says_whom_it_is_for() {
+    let to_agent = |message_id, sender, text: &str| {
+        let mut message = mention_from_agent(message_id);
+        message.chat_id = InlineId::new(21);
+        message.sender_id = InlineId::new(sender);
+        message.metadata.sender_is_bot = Some(false);
+        message.content = inline_client::MessageContent::Text { text: text.into() };
+        message
+    };
+    for open in ["thread", "part", "sender"] {
+        let left = input_id(2, 21, 20, "direct");
+        let (creator, sender) = match open {
+            "thread" => (2, 1),
+            "part" => (1, 1),
+            _ => (1, 3),
+        };
+        let mut inline = None;
+        let (_owner, backend, harness, _stop, cleanup) =
+            restarted_with_owner_away(false, |runtime, backend| {
+                runtime.agent.ledger.begin(&left, 21, 20, sender).unwrap();
+                backend.insert_message(to_agent(20, sender, "@Fault left"));
+                let unspecified = proto::DialogFollowMode::Unspecified;
+                let unknown = threads(backend, &[(21, creator, unspecified)]);
+                {
+                    let mut unknown = unknown.lock().unwrap();
+                    unknown.away = open == "thread";
+                    unknown.guest = Some(Guest::Named);
+                    unknown.guest_unread = open == "sender";
+                    if open == "part" {
+                        unknown.part = None;
+                    }
+                }
+                inline = Some(unknown);
+            })
+            .await;
+        let inline = inline.unwrap();
+        backend.push_event_batch(vec![
+            ClientEvent::MessageStored {
+                message: to_agent(562, 1, "@Fault newer"),
+            },
+            typed(10, 563, "elsewhere"),
+        ]);
+        until(|| texts(&harness) == ["elsewhere"]).await;
+        refused_for_long(&inline, 1).await;
+        assert_eq!(texts(&harness), ["elsewhere"], "{open}");
+        let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
+        let state = ledger.get(&left).unwrap().unwrap().state;
+        assert_eq!(state, InputState::Received, "{open}");
+
+        {
+            let mut inline = inline.lock().unwrap();
+            inline.away = false;
+            inline.guest_unread = false;
+            inline.part = Some(proto::AgentParticipationMode::Active);
+        }
+        until(|| texts(&harness) == ["elsewhere", "@Fault left", "@Fault newer"]).await;
+    }
+}
+
+/// The random IDs of the refusals ("could not take this") Inline is sent, as
+/// they start and as they arrive.
+#[derive(Clone, Default)]
+struct Refusals {
+    started: Arc<Mutex<Vec<i64>>>,
+    arrived: Arc<Mutex<Vec<i64>>>,
+}
+
+/// Each refusal takes Inline `slow`. Until `answers` no reply is confirmed,
+/// though it arrived.
+fn record_refusals(
+    backend: &inline_client::InMemoryBackend,
+    slow: Duration,
+    answers: Arc<std::sync::atomic::AtomicBool>,
+) -> Refusals {
+    let refusals = Refusals::default();
+    let kept = refusals.clone();
+    backend.handle_rpc(move |_, input| {
+        let (kept, answers) = (kept.clone(), answers.clone());
+        Box::pin(async move {
+            let failed = |category| Err(inline_client::BackendError::new(category, "away"));
+            let proto::rpc_call::Input::SendMessage(send) = input else {
+                return failed(inline_client::ClientErrorCategory::Network);
+            };
+            let random_id = send.random_id.unwrap();
+            if send.message.unwrap().contains("could not take this") {
+                kept.started.lock().unwrap().push(random_id);
+                tokio::time::sleep(slow).await;
+                kept.arrived.lock().unwrap().push(random_id);
+            }
+            if !answers.load(Ordering::SeqCst) {
+                return failed(inline_client::ClientErrorCategory::Timeout);
+            }
+            Ok(proto::rpc_result::Result::SendMessage(
+                proto::SendMessageResult {
+                    updates: vec![proto::Update {
+                        update: Some(proto::update::Update::UpdateMessageId(
+                            proto::UpdateMessageId {
+                                message_id: 5_000,
+                                random_id,
+                            },
+                        )),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ))
+        })
     });
+    refusals
+}
 
-    runtime.recover().await;
-    runtime.take_held(9, away()).await.unwrap();
-    assert_eq!(state(&runtime, &left), Some(InputState::Received));
+/// When Inline stays away, the sender hears that a message left from before
+/// the restart was not taken. While not even that gets through it goes on
+/// waiting, newer ones behind it: it runs once Inline is back, or its sender
+/// is told, once.
+#[tokio::test(start_paused = true)]
+async fn a_message_left_from_before_a_restart_is_never_dropped_in_silence() {
+    for runs in [true, false] {
+        let mut left = None;
+        let (back, backend, harness, _stop, cleanup) =
+            restarted_with_owner_away(false, |runtime, backend| {
+                left = Some(input(runtime, 20).0);
+                backend.insert_message(dm_message(20, "left"));
+            })
+            .await;
+        let answers = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refusals = record_refusals(&backend, Duration::ZERO, answers.clone());
+        let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
+        let left = left.unwrap();
+        let state = || ledger.get(&left).unwrap().unwrap().state;
+        backend.push_event_batch(vec![typed(9, 505, "newer")]);
 
-    let posted = record_posts(&backend);
-    connect(&runtime).await;
-    runtime.recover().await;
-    runtime.take_held(9, away()).await.unwrap();
-    assert_eq!(state(&runtime, &left), Some(InputState::Failed));
-    let refused = "Fault could not take this: connection closed";
-    assert_eq!(posted.lock().unwrap().containing(refused), 1);
-    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+        // Given up after a minute, but nobody can be told. It is tried again
+        // every minute.
+        tokio::time::sleep(Duration::from_secs(150)).await;
+        assert!(refusals.arrived.lock().unwrap().len() > 1);
+        assert_eq!(state(), InputState::Received);
+        assert!(texts(&harness).is_empty());
+
+        if runs {
+            back.store(true, Ordering::SeqCst);
+        } else {
+            answers.store(true, Ordering::SeqCst);
+        }
+        tokio::time::sleep(HELD_LOOKUP_RETRIES[199]).await;
+        if runs {
+            until(|| texts(&harness).len() == 2).await;
+            assert_eq!(texts(&harness), ["left", "newer"]);
+        } else {
+            until(|| state() == InputState::Failed).await;
+            assert!(texts(&harness).is_empty());
+        }
+        // However often it was said, Inline shows one reply for one ID. The
+        // newer message has its own.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let shown: HashSet<i64> = refusals.arrived.lock().unwrap().iter().copied().collect();
+        assert_eq!(shown.len(), if runs { 1 } else { 2 });
+    }
+}
+
+/// A refusal Inline is slow to take still arrives, once, and holds up the
+/// other chats for five seconds at most.
+#[tokio::test(start_paused = true)]
+async fn a_slow_refusal_holds_up_no_other_chat() {
+    let (_back, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let answers = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let refusals = record_refusals(&backend, Duration::from_secs(30), answers);
+    backend.push_event_batch(vec![typed(9, 511, "do it")]);
+    let sent = tokio::time::Instant::now();
+    while refusals.started.lock().unwrap().is_empty() {
+        assert!(sent.elapsed() < Duration::from_secs(120));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let refused = tokio::time::Instant::now();
+    backend.push_event_batch(vec![typed(10, 512, "elsewhere")]);
+    while texts(&harness) != ["elsewhere"] {
+        assert!(refused.elapsed() < Duration::from_secs(6));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(refusals.arrived.lock().unwrap().is_empty());
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(refusals.arrived.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
