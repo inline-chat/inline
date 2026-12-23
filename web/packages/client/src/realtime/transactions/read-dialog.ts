@@ -40,14 +40,15 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
   optimistic(db: Db) {
     const dialog = dialogForPeer(db, this.context.peerId)
     if (!dialog) return
-    const chat = db.get(db.ref(DbObjectKind.Chat, dialog.chatId))
+    // Another device can have read past what has come here, and one that is still being sent has no ID to read to.
+    const last = db.get(db.ref(DbObjectKind.Chat, dialog.chatId))?.lastMsgId
     const activity: DialogState = this.context.keepActivity
       ? {}
       : { unreadMentionsCount: 0, unreadReactionsCount: 0, unreadMentionIds: [], unreadReactionIds: [] }
     noteDialogState(db, dialog, Object.keys(activity) as DialogStateField[])
     const read = {
       ...dialog,
-      ...(chat?.lastMsgId != null ? { readMaxId: chat.lastMsgId } : {}),
+      ...(last != null && BigInt(last) > BigInt(dialog.readMaxId ?? 0) ? { readMaxId: last } : {}),
       unreadCount: 0,
       ...activity,
     }

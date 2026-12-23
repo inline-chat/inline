@@ -238,6 +238,48 @@ describe("a page of the account's history, and a notice that came before it", ()
   })
 })
 
+describe("a chat marked as read", () => {
+  it("stays read as far as another device has read it, past what has come here", async () => {
+    await boot()
+    const late: ServerProtocolMessage[] = []
+    mh.endpoint.interceptor = ({ kind, message }) => {
+      if (kind !== "push" || message.body.oneofKind !== "message" || message.body.message.payload.oneofKind !== "update") return "deliver"
+      if (message.body.message.payload.update.updates[0]?.update.oneofKind !== "newMessage") return "deliver"
+      late.push(message)
+      return "drop"
+    }
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "two" })
+    mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "three" })
+    mh.model.readOnOtherDevice(10n, 3n)
+    await mh.time.advance(20)
+    expect(dialog().readMaxId).toBe("3")
+    const answer = mh.late("readMessages")
+    mh.intent("read", { kind: "readAll", chatId: plan })
+    await mh.until(answer.held, "asked")
+    expect(dialog()).toMatchObject({ readMaxId: "3", unreadCount: 0 })
+    for (const message of late) await mh.transport.deliver(message)
+    await answer.arrive()
+    await mh.final("read")
+    await mh.synced()
+    expect(dialog()).toMatchObject({ readMaxId: "3", unreadCount: 0 })
+  })
+
+  it("is not read up to a message that is still being sent", async () => {
+    await boot({ online: false })
+    mh.intent("send", { kind: "sendText", chatId: plan, clientKey: "601", text: "mine" })
+    await mh.until(() => mh.ui.result("send")?.status === "accepted", "accepted")
+    const before = dialog().readMaxId
+    mh.intent("read", { kind: "readAll", chatId: plan })
+    await mh.until(() => mh.ui.result("read")?.status === "accepted", "accepted")
+    expect(dialog()).toMatchObject({ unreadCount: 0 })
+    expect(dialog().readMaxId).toBe(before)
+    goOnline()
+    await mh.final("read")
+    await mh.synced()
+    expect(dialog()).toMatchObject({ readMaxId: String(mh.model.requireDialog(10n).readMaxId), unreadCount: 0 })
+  })
+})
+
 describe("a page of the account's history that is asked for before a change made here, and comes after it", () => {
   /** The next page with a record of what these tests change. */
   const latePage = () =>
