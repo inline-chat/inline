@@ -168,18 +168,22 @@ private struct ShareChatPicker: View {
   @Binding var caption: String
   let onSend: () -> Void
 
+  /// Chats chosen by searching, in that order. They move to the top of the list.
+  @State private var found: [Int64] = []
+
+  private static let top = "top"
+
   var body: some View {
-    if #available(iOS 26.0, *) {
-      list
-        .safeAreaBar(edge: .bottom, spacing: 0) { bar }
-        .scrollEdgeEffectStyle(.hard, for: .bottom)
-    } else {
+    // A plain background is part of the bar, so it moves with it. The system's scroll edge effect
+    // jumps to where the keyboard will end and blurs the chats in between.
+    ScrollViewReader { scroll in
       list
         .safeAreaInset(edge: .bottom, spacing: 0) {
           bar
-            .background(.bar)
+            .background(Color(uiColor: .systemBackground))
             .overlay(alignment: .top) { Divider() }
         }
+        .onChange(of: found) { scroll.scrollTo(Self.top, anchor: .top) }
     }
   }
 
@@ -203,10 +207,11 @@ private struct ShareChatPicker: View {
   }
 
   private var list: some View {
-    let visible = chats.matching(searchText, selected: selected)
+    let visible = chats.matching(searchText, selected: selected, found: found)
     return List {
       if !isSearching {
         SharePreview(model: model)
+          .id(Self.top)
           .listRowSeparator(.hidden)
           .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
       }
@@ -251,6 +256,7 @@ private struct ShareChatPicker: View {
       selected.formSymmetricDifference([chat.id])
       // A chat found by searching is ready to send to, and Send is where the search field was.
       if isSearching, selected.contains(chat.id) {
+        found = found.filter { $0 != chat.id } + [chat.id]
         searchText = ""
         isSearching = false
       }
