@@ -44,6 +44,8 @@ export const scenario: Scenario = {
       { activate: appBundleId },
       { tap: "Bob", timeout: 15 },
       { wait: "Message", timeout: 15 }, { sleep: 1 }, { shot: "chat" },
+      // The chat opens at its first unread message. Only a list at the newest one would read what arrives next.
+      { tap: "Scroll to Bottom", timeout: 5 }, { sleep: 2 }, { shot: "newest" },
       { tap: "More", timeout: 5 }, { shot: "menu" }, { tap: "Search", timeout: 5 },
       { wait: "Close Search", timeout: 5 }, { type: word },
       { sleep: 2 }, { tree: "results" }, { shot: "results" },
@@ -76,7 +78,7 @@ export const scenario: Scenario = {
 
     await proof.step("the app jumps to the older match, back to the newer one, then closes the search", async () => {
       const r = await driver.done
-      for (const name of ["chat", "menu", "results", "still-results", "older-match", "newer-match", "closed"]) {
+      for (const name of ["chat", "newest", "menu", "results", "still-results", "older-match", "newer-match", "closed"]) {
         const file = readdirSync(device).find((f) => f.endsWith(`-${name}.png`))
         if (file) proof.attach(`${name}.png`, { file: join(device, file) })
       }
