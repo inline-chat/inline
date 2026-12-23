@@ -1,4 +1,4 @@
-import { spawnSync } from "bun";
+import { spawnSync } from "./child-process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,

@@ -1,11 +1,11 @@
-import { spawnSync } from "bun";
+import { childEnv, spawnSync } from "./child-process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import { basename, dirname, resolve } from "path";
 import { createInterface } from "node:readline";
 import { readBuiltAppMetadata, readDmgAppMetadata, metadataMismatches, type BuiltAppMetadata } from "./app-release-metadata";
 import { getR2Context } from "./release-direct";
-import { assertSparkleKeyInUse, assertSparkleKeyPair, sparklePublicKey, sparkleVersion, verifiedUpdateSignature } from "./sparkle-keys";
+import { assertSparkleKeyInUse, assertSparkleKeyPair, retiredSparkleKeys, sparklePublicKey, sparkleVersion, verifiedUpdateSignature } from "./sparkle-keys";
 import {
   macosReleaseSourceStatusLines,
   macosSourceSnapshotPathsFromManifest,
@@ -169,6 +169,7 @@ function usage(): string {
     "  - This script intentionally does not auto-load scripts/.env. Export env vars in your shell.",
     "  - Skipped steps stay visible in the append-only summary.",
     "  - --rollback only republishes appcast.xml; it does not rebuild or downgrade already-installed builds.",
+    "  - --rollback refuses a target build that embeds a retired update key, with no override: ship a fixed build instead.",
     "  - Existing appcast fetch/parse failures stop the release unless --create-new-appcast sees an actual 404.",
   ].join("\n");
 }
@@ -462,7 +463,18 @@ function sparklePrivateKey(): string {
   return (process.env.SPARKLE_PRIVATE_KEY || process.env.MACOS_SPARKLE_PRIVATE_KEY || requireEnv("SPARKLE_PRIVATE_KEY")).trim();
 }
 
-/** The DMG step loads appdmg from the global npm create-dmg package. */
+/**
+ * Prefers create-dmg pinned with its whole tree in scripts/macos/dmg, when installed, over a
+ * global one. build-direct.sh and create-dmg.mjs follow the same rule.
+ */
+export function usePinnedCreateDmg(rootDir: string, env: Record<string, string | undefined> = process.env): void {
+  const modules = resolve(rootDir, "scripts/macos/dmg/node_modules");
+  if (env.CREATE_DMG_DIR || !existsSync(resolve(modules, "create-dmg/package.json"))) return;
+  env.CREATE_DMG_DIR = resolve(modules, "create-dmg");
+  env.PATH = `${resolve(modules, ".bin")}:${env.PATH ?? ""}`;
+}
+
+/** The DMG step loads appdmg from the create-dmg package in CREATE_DMG_DIR, or a global one. */
 function createDmgPackageLoads(): boolean {
   const script = `const dir = process.env.CREATE_DMG_DIR || require("path").join(require("child_process").execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "create-dmg"); require("module").createRequire(require("path").join(dir, "package.json"))("appdmg");`;
   const res = spawnSync({ cmd: ["node", "-e", script], stdout: "ignore", stderr: "ignore" });
@@ -626,6 +638,32 @@ export async function firstVacantMacBuild(
     if (!await exists(String(build))) return String(build);
   }
   throw new Error("Unable to allocate an unoccupied macOS DMG build in the next 100 numbers.");
+}
+
+/**
+ * Downloads the DMG a rollback would make newest on a feed and refuses it when it is not
+ * the expected build or embeds a retired update key: fresh downloads and every install that
+ * still trusts that key would get it. Drop-build needs no check: it never removes the newest.
+ */
+export function assertRemoteDmgKeyInUse(url: string, build: string, path: string, retired = retiredSparkleKeys()): BuiltAppMetadata {
+  const download = spawnSync({ cmd: ["curl", "-fsSL", "--retry", "4", "--retry-all-errors", url, "-o", path], stdout: "pipe", stderr: "pipe" });
+  try {
+    if (download.exitCode !== 0) {
+      throw new Error(`DMG not reachable at ${url} (curl exit ${download.exitCode ?? download.signalCode}): ${new TextDecoder().decode(download.stderr).trim()}`);
+    }
+    const metadata = readDmgAppMetadata(path);
+    if (metadata.buildNumber !== build) {
+      throw new Error(`${url} holds build ${metadata.buildNumber}, not build ${build}.`);
+    }
+    try {
+      assertSparkleKeyInUse(metadata.sparklePublicKey, retired);
+    } catch (error) {
+      throw new Error(`Build ${build} would be the newest item, and ${error instanceof Error ? error.message : String(error)} Ship a build signed with the current key instead.`);
+    }
+    return metadata;
+  } finally {
+    rmSync(path, { force: true });
+  }
 }
 
 export function safeResumeTask(taskId: string, operation: "release" | "rollback" | "drop-build"): string {
@@ -813,7 +851,7 @@ export function assertNightlyMainStillSelected(ctx: Pick<ReleaseContext, "channe
   // and no older than the current channel.
   const qualification = spawnSync({
     cmd: ["python3", resolve(ctx.rootDir, "scripts/ci/nightly-tip-gate.py"), "qualify-macos"],
-    env: { ...process.env, EXPECTED_SHA: expected, MACOS_RELEASE_CHANNEL: ctx.channel },
+    env: childEnv({ EXPECTED_SHA: expected, MACOS_RELEASE_CHANNEL: ctx.channel }),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -873,9 +911,6 @@ function writeReleaseHistory(ctx: ReleaseContext, action: "release" | "rollback"
   ui.info(`Wrote release history: ${path}`);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
 
 async function promptPickChannel(): Promise<ReleaseChannel> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -1089,7 +1124,7 @@ async function runStreaming(
   let lastErrorLine = "";
   const proc = Bun.spawn(cmd, {
     cwd: opts.cwd,
-    env: { ...process.env, ...opts.env },
+    env: childEnv(opts.env),
     stdin: "inherit",
     stdout: "pipe",
     stderr: "pipe",
@@ -1290,6 +1325,7 @@ function buildResumeCommand(ctx: ReleaseContext, fromTask: string): string {
 
 async function main() {
   const rootDir = resolve(import.meta.dir, "../..");
+  usePinnedCreateDmg(rootDir);
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY && !process.env.CI);
   const ui = new Ui();
 
@@ -1489,7 +1525,7 @@ async function main() {
       if (commandExists("create-dmg") && !createDmgPackageLoads()) {
         // A Homebrew `create-dmg` shell script also satisfies `command -v`, but
         // DMG packaging needs the npm package's appdmg after a full Xcode build.
-        missing.push("create-dmg (npm: npm install -g --allow-scripts=fs-xattr,macos-alias create-dmg@8.1.0)");
+        missing.push("create-dmg (pinned: npm ci --prefix scripts/macos/dmg --ignore-scripts && npm rebuild --prefix scripts/macos/dmg fs-xattr macos-alias)");
       }
     }
     if (!ctx.rollback && !ctx.dropBuild && taskEnabled(opts, "upload-sentry-dsyms")) {
@@ -1670,29 +1706,19 @@ async function main() {
 
     tasks.push({
       id: "verify-rollback-dmg",
-      title: "Verify rollback DMG availability",
+      title: "Verify the rollback DMG and its update key",
       enabled: true,
       dryRun: (ctx, ui) => {
         ui.info("Would run:");
-        ui.info("  curl -fsI <selected-rollback-dmg-url>");
+        ui.info("  curl -fsSL <selected-rollback-dmg-url> -o <temp>/remote-Inline.dmg");
+        ui.info("  Refuse it unless it is the selected build and its SUPublicEDKey is not retired.");
       },
       run: async (ctx, ui) => {
         if (!ctx.dmgUrl) {
           throw new Error("Rollback DMG URL missing. prepare-rollback must run first.");
         }
-        for (let attempt = 1; attempt <= 3; attempt++) {
-          ui.log(`curl -I ${ctx.dmgUrl} (attempt ${attempt}/3)`);
-          const res = spawnSync({ cmd: ["curl", "-fsI", ctx.dmgUrl], stdout: "pipe", stderr: "pipe" });
-          if (res.exitCode === 0) {
-            ui.detail("Verified DMG", ctx.dmgUrl);
-            return;
-          }
-          if (attempt === 3) {
-            const err = new TextDecoder().decode(res.stderr).trim();
-            throw new Error(`Rollback DMG not reachable at ${ctx.dmgUrl}${err ? `\n${err}` : ""}`);
-          }
-          await sleep(1000);
-        }
+        assertRemoteDmgKeyInUse(ctx.dmgUrl, ctx.rollbackSelectedBuild, resolve(ctx.tempDir, "remote-Inline.dmg"));
+        ui.detail("Verified DMG", `${ctx.dmgUrl} (build ${ctx.rollbackSelectedBuild}, current update key)`);
       },
     });
 
@@ -1818,6 +1844,7 @@ async function main() {
         }
       },
     });
+
 
     tasks.push({
       id: "validate-appcast",
@@ -2103,6 +2130,8 @@ async function main() {
       if (!existsSync(ctx.dmgPath)) throw new Error(`DMG not found at ${ctx.dmgPath}`);
       if (!existsSync(ctx.appPath)) throw new Error(`App not found at ${ctx.appPath}`);
 
+      // sign_update handles the private key: use it only from a checked Sparkle zip.
+      await runStreaming(ui, ["bash", resolve(ctx.rootDir, "scripts/macos/fetch-sparkle.sh"), sparkleVersion, ctx.sparkleDir], { cwd: ctx.rootDir });
       const signUpdateBin = resolve(ctx.sparkleDir, "bin/sign_update");
       if (!existsSync(signUpdateBin)) {
         throw new Error(`Sparkle tool not found: ${signUpdateBin}\nExpected Sparkle tools under --sparkle-dir (default: <root>/.action/sparkle/${sparkleVersion}).`);

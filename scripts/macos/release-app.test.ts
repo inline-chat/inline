@@ -1,12 +1,14 @@
 import { spawnSync } from "bun";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { metadataMismatches, type BuiltAppMetadata } from "./app-release-metadata";
 import { macosReleaseSourceDiffPaths, macosReleaseSourceStatusLines } from "./macos-source-snapshot";
 import {
   appcastXmlForBuildAllocation,
+  assertRemoteDmgKeyInUse,
+  usePinnedCreateDmg,
   assertNightlyMainStillSelected,
   decideAppcastFetch,
   firstVacantMacBuild,
@@ -14,6 +16,7 @@ import {
   releaseIntegrityGateErrors,
   safeResumeTask,
 } from "./release-app";
+import { childEnv } from "./child-process";
 
 const releaseAppSource = readFileSync(resolve(import.meta.dir, "release-app.ts"), "utf8");
 const buildDirectSource = readFileSync(resolve(import.meta.dir, "build-direct.sh"), "utf8");
@@ -195,6 +198,78 @@ describe("release integrity helpers", () => {
     expect(identity).toContain("assertSparkleKeyInUse(appMetadata.sparklePublicKey)");
     expect(releaseAppSource).toContain('verifiedUpdateSignature(readFileSync(ctx.signUpdatePath, "utf8"), readFileSync(ctx.dmgPath), appPublicKey)');
     expect(releaseAppSource).toContain('"--require-signature", ctx.updateSignature');
+  });
+
+  test.skipIf(process.platform !== "darwin")("rollback and drop-build refuse a DMG with a retired update key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "inline-rollback-dmg-"));
+    try {
+      const source = join(dir, "source");
+      mkdirSync(source);
+      const app = join(source, "Inline.app");
+      const copy = spawnSync({ cmd: ["cp", "-R", resolve(import.meta.dir, "test-fixtures/app-release-metadata"), app] });
+      expect(copy.exitCode).toBe(0);
+      const dmg = join(dir, "Inline.dmg");
+      const create = spawnSync({ cmd: ["hdiutil", "create", "-quiet", "-srcfolder", source, "-volname", "Inline", "-format", "UDZO", dmg], stderr: "pipe" });
+      expect(create.exitCode).toBe(0);
+      const url = `file://${dmg}`;
+      const download = join(dir, "remote-Inline.dmg");
+      const appKey = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+      expect(assertRemoteDmgKeyInUse(url, "4766", download, {}).sparklePublicKey).toBe(appKey);
+      expect(() => assertRemoteDmgKeyInUse(url, "4766", download, { [appKey]: "2026-12-20" })).toThrow("Build 4766 would be the newest item");
+      expect(() => assertRemoteDmgKeyInUse(url, "4767", download, {})).toThrow("holds build 4766, not build 4767");
+      expect(() => assertRemoteDmgKeyInUse(`file://${dir}/missing.dmg`, "4766", download, {})).toThrow("DMG not reachable");
+      expect(existsSync(download)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000); // hdiutil plus curl retrying the missing file for ~15 s
+
+  test("no child process gets the update signing key, and the app build drops release-only keys", () => {
+    const saved = { ...process.env };
+    try {
+      Object.assign(process.env, { SPARKLE_PRIVATE_KEY: "a", MACOS_SPARKLE_PRIVATE_KEY: "b", PREVIOUS_SPARKLE_PRIVATE_KEY: "c", MACOS_SPARKLE_PUBLIC_KEY: "d" });
+      const env = childEnv({ CHANNEL: "tip" });
+      expect([env.SPARKLE_PRIVATE_KEY, env.MACOS_SPARKLE_PRIVATE_KEY, env.PREVIOUS_SPARKLE_PRIVATE_KEY]).toEqual([undefined, undefined, undefined]);
+      expect([env.MACOS_SPARKLE_PUBLIC_KEY, env.CHANNEL]).toEqual(["d", "tip"]);
+    } finally {
+      for (const name of ["SPARKLE_PRIVATE_KEY", "MACOS_SPARKLE_PRIVATE_KEY", "PREVIOUS_SPARKLE_PRIVATE_KEY", "MACOS_SPARKLE_PUBLIC_KEY"]) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
+    expect(releaseAppSource).not.toMatch(/env: \{ \.\.\.process\.env/);
+    const build = readFileSync(resolve(import.meta.dir, "build-direct.sh"), "utf8");
+    const drop = build.indexOf("unset MACOS_SPARKLE_PRIVATE_KEY SPARKLE_PRIVATE_KEY PREVIOUS_SPARKLE_PRIVATE_KEY");
+    expect(drop).toBeGreaterThan(build.indexOf('source "${RELEASE_CONFIG_ROOT}/scripts/.env"'));
+    expect(build.slice(drop, build.indexOf("\n", build.indexOf("export -n", drop)))).toMatch(/PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY SENTRY_AUTH_TOKEN GH_TOKEN GITHUB_TOKEN\nexport -n APPLE_NOTARIZATION_KEY APPLE_PASSWORD$/);
+    for (const tool of ["create-dmg --version", "xcodebuild \\", "bun run"]) expect(build.indexOf(tool), tool).toBeGreaterThan(drop);
+  });
+
+  test("releases prefer the pinned create-dmg when it is installed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "inline-pinned-create-dmg-"));
+    try {
+      const empty: Record<string, string | undefined> = { PATH: "/usr/bin" };
+      usePinnedCreateDmg(dir, empty);
+      expect(empty).toEqual({ PATH: "/usr/bin" });
+      mkdirSync(join(dir, "scripts/macos/dmg/node_modules/create-dmg"), { recursive: true });
+      writeFileSync(join(dir, "scripts/macos/dmg/node_modules/create-dmg/package.json"), "{}");
+      const env: Record<string, string | undefined> = { PATH: "/usr/bin" };
+      usePinnedCreateDmg(dir, env);
+      expect(env.CREATE_DMG_DIR).toBe(join(dir, "scripts/macos/dmg/node_modules/create-dmg"));
+      expect(env.PATH).toBe(`${join(dir, "scripts/macos/dmg/node_modules/.bin")}:/usr/bin`);
+      const chosen: Record<string, string | undefined> = { PATH: "/usr/bin", CREATE_DMG_DIR: "/chosen" };
+      usePinnedCreateDmg(dir, chosen);
+      expect(chosen).toEqual({ PATH: "/usr/bin", CREATE_DMG_DIR: "/chosen" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rollback checks the DMG it makes newest; drop-build never changes the newest", () => {
+    const rollback = releaseAppSource.slice(releaseAppSource.indexOf('id: "verify-rollback-dmg"'), releaseAppSource.indexOf('id: "validate-appcast"', releaseAppSource.indexOf('id: "verify-rollback-dmg"')));
+    expect(rollback).toContain("assertRemoteDmgKeyInUse(ctx.dmgUrl, ctx.rollbackSelectedBuild,");
+    expect(releaseAppSource).not.toContain('id: "verify-prune-dmg"');
+    expect(readFileSync(resolve(import.meta.dir, "prune_appcast.py"), "utf8")).toContain("Refusing to drop the latest appcast item");
   });
 
   test("source cleanliness ignores unrelated work and catches every macOS release input", () => {

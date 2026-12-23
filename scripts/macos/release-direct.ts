@@ -1,4 +1,5 @@
 import { S3Client } from "bun";
+import { spawnSync } from "./child-process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -35,7 +36,7 @@ export function validateDmgAttestation(
     throw new Error("DMG upload requires valid DMG_EXPECTED_SIZE and DMG_EXPECTED_SHA256 attestation values.");
   }
   const actualSize = Bun.file(dmgPath).size;
-  const hashResult = Bun.spawnSync(["shasum", "-a", "256", dmgPath]);
+  const hashResult = spawnSync({ cmd: ["shasum", "-a", "256", dmgPath], stdout: "pipe", stderr: "pipe" });
   const actualSha256 = new TextDecoder().decode(hashResult.stdout).trim().split(/\s+/, 1)[0] ?? "";
   if (hashResult.exitCode !== 0 || actualSize !== expectedSize || actualSha256 !== expectedSha256) {
     throw new Error(`DMG attestation mismatch: actual ${actualSize} bytes sha256 ${actualSha256 || "unavailable"}; expected ${expectedSize} bytes sha256 ${expectedSha256}.`);

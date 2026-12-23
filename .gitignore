@@ -199,3 +199,5 @@ scripts/.release-tmp/
 
 # Local verification kit state (scripts/verify)
 .verify/
+# create-dmg for macOS releases, pinned with its whole tree
+!scripts/macos/dmg/package-lock.json
