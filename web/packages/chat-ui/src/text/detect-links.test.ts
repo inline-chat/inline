@@ -58,6 +58,31 @@ describe("links without an entity", () => {
     expect(found("a-".repeat(25_000) + "://")).toEqual([])
     expect(performance.now() - started).toBeLessThan(1_000)
   })
+
+  // The time grows with the length of the text, not with its square.
+  it.each([
+    ["closing brackets", "https://a" + ")".repeat(100_000), "https://a"],
+    ["dots", "https://a" + ".".repeat(100_000) + "b", "https://a" + ".".repeat(100_000) + "b"],
+    ["commas after a path", "a.com/" + ",".repeat(100_000) + "b", "a.com/" + ",".repeat(100_000) + "b"],
+  ])("ends a link quickly after a long run of %s", (_what, text, link) => {
+    const started = performance.now()
+    expect(found(text)).toEqual([link])
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
+  it("keeps a bracket the link opened, however many close", () => {
+    expect(found("(see https://a.co/x_(y)))")).toEqual(["https://a.co/x_(y)"])
+    expect(found("https://a.co/((b)")).toEqual(["https://a.co/((b)"])
+    // Only the punctuation at the very end is the sentence's, as on the Mac.
+    expect(found("(see https://x.com/docs.)")).toEqual(["https://x.com/docs."])
+  })
+
+  it("leaves a bare domain inside a link with a scheme alone, in a message full of both", () => {
+    const text = "https://a.co/b.io c.io ".repeat(4_000)
+    const started = performance.now()
+    expect(found(text)).toEqual(Array.from({ length: 4_000 }, () => ["https://a.co/b.io", "c.io"]).flat())
+    expect(performance.now() - started).toBeLessThan(500)
+  })
 })
 
 describe("in a message", () => {

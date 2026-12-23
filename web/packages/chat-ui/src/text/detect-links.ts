@@ -37,43 +37,50 @@ const bareDomain = new RegExp(
 /** What may stand right before a bare domain: nothing, a space, or an opening bracket or quote. */
 const opensDomain = /[\s([{"']/
 
-const closers: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" }
+const sentenceEnd = /[,.!?:;'"]/
 
-const count = (value: string, character: string): number => value.split(character).length - 1
-
-/** Punctuation that ends the sentence, not the link; a closing bracket stays when the link opened it. */
-const trimEnd = (value: string): string => {
-  let result = value.replace(/[,.!?:;'"]+$/, "")
-  for (;;) {
-    const opener = closers[result.charAt(result.length - 1)]
-    if (opener === undefined || count(result, result.charAt(result.length - 1)) <= count(result, opener)) return result
-    result = result.slice(0, -1)
+/**
+ * Where a link found as `value` ends: before the punctuation that ends the
+ * sentence, and before a closing parenthesis it did not open (the one bracket
+ * a match can hold). One pass, however long the run is.
+ */
+const linkLength = (value: string): number => {
+  let end = value.length
+  while (end > 0 && sentenceEnd.test(value.charAt(end - 1))) end -= 1
+  if (value.charAt(end - 1) !== ")") return end
+  let unopened = 0
+  for (let i = 0; i < end; i += 1) {
+    const character = value.charAt(i)
+    if (character === ")") unopened += 1
+    else if (character === "(") unopened -= 1
   }
+  for (; unopened > 0 && value.charAt(end - 1) === ")"; unopened -= 1) end -= 1
+  return end
 }
 
 /** The ranges of `text` that read as links, in order, never overlapping. */
 export const detectLinks = (text: string): readonly DetectedLink[] => {
-  const found: DetectedLink[] = []
+  const explicit: DetectedLink[] = []
   if (text.includes("://")) {
     for (const match of text.matchAll(explicitScheme)) {
       const value = match[1] ?? ""
       const start = match.index + match[0].length - value.length
-      const end = start + trimEnd(value).length
-      if (end > start) found.push({ start, end })
+      const end = start + linkLength(value)
+      if (end > start) explicit.push({ start, end })
     }
   }
   // Prose with only sentence-ending dots skips the scan.
-  if (/\.[^\s\d.]/.test(text)) {
-    const explicit = found.length
-    for (const match of text.matchAll(bareDomain)) {
-      const start = match.index
-      const end = start + trimEnd(match[0]).length
-      if (start > 0 && !opensDomain.test(text.charAt(start - 1))) continue
-      let taken = false
-      for (let i = 0; i < explicit && !taken; i += 1) taken = found[i]!.start < end && start < found[i]!.end
-      if (!taken) found.push({ start, end })
-    }
-    if (found.length > explicit && explicit > 0) found.sort((a, b) => a.start - b.start)
+  if (!/\.[^\s\d.]/.test(text)) return explicit
+  const found: DetectedLink[] = []
+  let next = 0
+  for (const match of text.matchAll(bareDomain)) {
+    const start = match.index
+    if (start > 0 && !opensDomain.test(text.charAt(start - 1))) continue
+    const end = start + linkLength(match[0])
+    // Both lists are in order: what ends before this one starts is behind.
+    while (next < explicit.length && explicit[next]!.end <= start) found.push(explicit[next++]!)
+    if (next < explicit.length && explicit[next]!.start < end) continue
+    found.push({ start, end })
   }
-  return found
+  return found.length === 0 ? explicit : found.concat(explicit.slice(next))
 }
