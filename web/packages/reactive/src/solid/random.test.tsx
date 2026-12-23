@@ -126,7 +126,8 @@ const run = async (seed: number, steps: number) => {
 describe("the Solid bridge under random sequences", () => {
   const only = Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.SEED)
   const seeds = Number.isFinite(only) && only > 0 ? [only] : Array.from({ length: 40 }, (_, i) => 1000 + i)
+  // 3,200 steps: 3 s in Chrome on GitHub, close to the 5 s default on a slow day.
   it(`views match the graph after every step, and nothing leaks (${seeds.length} seeds)`, async () => {
     for (const seed of seeds) await run(seed, 80)
-  })
+  }, 30_000)
 })
