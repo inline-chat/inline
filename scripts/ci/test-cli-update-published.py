@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Opt-in CI smoke: released pre-updater clients -> first signed updater -> candidate.
+"""Opt-in CI smoke of released upgrades through the public feeds.
+
+1. Newest stable -> newest alpha over the live signed channel feed, as every
+   stable user will upgrade when that alpha becomes stable.
+2. Released pre-updater clients -> first signed updater -> candidate.
 
 All executable, account and receipt files live in a disposable directory. No
 service is installed or restarted. Only public release storage is contacted;
@@ -93,18 +97,22 @@ def released_binary(version, target, manifest, directory):
     return binary
 
 
-def exercise(baseline, old, updater, target, directory):
-    case = directory / f"case-{baseline}-{target}"
+def verified_alpha(signed):
+    verifier = "import {authenticatedChannelVersion} from './scripts/cli-release-signing.ts'; console.log(JSON.stringify(await authenticatedChannelVersion(await Bun.stdin.text(),'alpha')));"
+    return json.loads(command(["bun", "--no-env-file", "-e", verifier], data=signed))
+
+
+def disposable(name, channel, directory):
+    case = directory / f"case-{name}"
     case.mkdir()
     home = case / "home"
     home.mkdir()
     launcher = case / "inline"
-    shutil.copy2(old, launcher)
     auth = case / "secrets.json"
     state = case / "state.json"
     auth.write_text(json.dumps({"apiBaseUrl": API, "deviceId": "qualification-only"}))
     state.write_text(json.dumps({"apiBaseUrl": API, "currentUser": None, "updatedAt": 123,
-                                 "updateChannel": "alpha" if "alpha" in baseline else None}))
+                                 "updateChannel": channel}))
     receipts = case / "delivery.sqlite"
     with sqlite3.connect(receipts) as db:
         db.execute("CREATE TABLE receipts (id TEXT PRIMARY KEY)")
@@ -112,8 +120,60 @@ def exercise(baseline, old, updater, target, directory):
     env = {key: value for key, value in os.environ.items() if not key.startswith("INLINE_")}
     env.update(HOME=str(home), INLINE_DATA_DIR=str(case), INLINE_STATE_PATH=str(state),
                INLINE_SECRETS_PATH=str(auth), INLINE_CLI_TELEMETRY="off", INLINE_DISABLE_AUTOUPDATE="1",
-               INLINE_API_BASE_URL=API, INLINE_REALTIME_URL="wss://127.0.0.1:9",
-               INLINE_RELEASE_MANIFEST_URL=f"{BASE}/v{FIRST_UPDATER}/manifest.json")
+               INLINE_API_BASE_URL=API, INLINE_REALTIME_URL="wss://127.0.0.1:9")
+    return launcher, auth, state, receipts, env
+
+
+def exercise_current(stable, old, alpha, new, target, directory):
+    # No saved channel, as on a default stable install. With no manifest
+    # override, the client derives and verifies channels/alpha.json itself.
+    launcher, auth, state, receipts, env = disposable(f"current-{target}", None, directory)
+    shutil.copy2(old, launcher)
+    canaries = {path: path.read_bytes() for path in [auth, state, receipts]}
+
+    def call(binary, *args):
+        return command([str(binary), *args], env=env, timeout=240)
+
+    assert call(launcher, "--version").strip() == f"inline {stable}".encode()
+    fresh = json.loads(call(launcher, "update", "status", "--json"))
+    assert fresh["channel"] == "stable" and fresh["autoUpdate"] and fresh["launchers"] == {}
+    # A saved opt-out is not the default, so it proves the setting carries over.
+    # It stops background updates only, never the explicit one below.
+    call(launcher, "update", "config", "--auto", "off", "--json")
+    check = json.loads(call(launcher, "update", "--check", "--channel", "alpha", "--json"))
+    assert check["latest_version"] == alpha, f"Alpha feed moved from {alpha} to {check['latest_version']} mid-run; rerun"
+    assert check["current_version"] == stable and check["channel"] == "alpha" and check["target"] == target
+    assert check["supported"] and check["verified"] and check["update_available"]
+    updated = json.loads(call(launcher, "update", "--channel", "alpha", "--json"))
+    assert updated["currentVersion"] == stable
+    assert updated["outcome"] == "staged" and updated["failure"] is None and updated["retryAt"] is None
+    assert updated["staged"]["version"] == alpha
+    assert digest(launcher) == digest(new), "The launcher is not the released alpha binary"
+    assert call(launcher, "--version").strip() == f"inline {alpha}".encode()
+    # The stable client's saved settings and registration must survive in the
+    # upgraded launcher and in the candidate. Compare only fields it wrote, so
+    # a later version may add its own.
+    saved = json.loads((launcher.parent / "runtime/update.json").read_bytes())
+    assert saved["channel"] == "alpha" and saved["channelOverride"] and not saved["autoUpdate"]
+    (path, receipt), = saved["launchers"].items()
+    assert Path(path).samefile(launcher)
+    assert receipt == {"sha256": digest(new), "version": alpha}
+    for binary in [launcher, CANDIDATE]:
+        status = json.loads(call(binary, "update", "status", "--json"))
+        for key, value in saved.items():
+            assert status[key] == value, f"{binary.name} reads {key} differently after the upgrade"
+        if binary == launcher:
+            assert status["currentVersion"] == alpha and status["installationMethod"] == "managed"
+    for path, content in canaries.items():
+        assert path.read_bytes() == content, f"Account/receipt canary changed: {path.name}"
+    print(f"PASS {target}: {stable} -> {alpha}; signed live feed, exact released binary, settings and registration, account preservation", flush=True)
+
+
+def exercise(baseline, old, updater, target, directory):
+    launcher, auth, state, receipts, env = disposable(
+        f"{baseline}-{target}", "alpha" if "alpha" in baseline else None, directory)
+    shutil.copy2(old, launcher)
+    env["INLINE_RELEASE_MANIFEST_URL"] = f"{BASE}/v{FIRST_UPDATER}/manifest.json"
 
     def call(binary, *args, environment=env, expected=0):
         return command([str(binary), *args], env=environment, expected=expected, timeout=240)
@@ -173,9 +233,22 @@ def main():
     assert CANDIDATE.is_file()
     with tempfile.TemporaryDirectory(prefix="inline-released-upgrade-") as temporary:
         directory = Path(temporary)
-        signed = metadata(f"v{FIRST_UPDATER}/channel.alpha.json", directory)
-        verifier = "import {authenticatedChannelVersion} from './scripts/cli-release-signing.ts'; console.log(JSON.stringify(await authenticatedChannelVersion(await Bun.stdin.text(),'alpha')));"
-        release = json.loads(command(["bun", "--no-env-file", "-e", verifier], data=signed))
+        stable = json.loads(metadata("manifest.json", directory))
+        alpha = json.loads(metadata("alpha/manifest.json", directory))
+        # The feed clients follow must name the pointer's exact release.
+        feed = verified_alpha(metadata("channels/alpha.json", directory))
+        for key in ("version", "sourceSha", "targets"):
+            assert feed[key] == alpha[key], f"Alpha feed and pointer disagree on {key}; rerun if an alpha was publishing"
+        assert "-" not in stable["version"]
+        if stable["version"] == alpha["version"]:
+            # A stable release also advances the alpha feed.
+            print(f"SKIP newest stable -> newest alpha: both are {stable['version']}", flush=True)
+        else:
+            for target in targets:
+                old = released_binary(stable["version"], target, stable, directory)
+                new = released_binary(alpha["version"], target, alpha, directory)
+                exercise_current(stable["version"], old, alpha["version"], new, target, directory)
+        release = verified_alpha(metadata(f"v{FIRST_UPDATER}/channel.alpha.json", directory))
         manifests = {v: baseline_manifest(v, targets, directory) for v in BASELINES}
         for target in targets:
             updater = released_binary(FIRST_UPDATER, target, release, directory)
