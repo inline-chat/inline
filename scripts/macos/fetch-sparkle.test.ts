@@ -97,6 +97,18 @@ describe("fetch-sparkle.sh", () => {
     expectReal();
   });
 
+  test.skipIf(!existsSync(realZip))("restores an execute bit cleared since an earlier run", () => {
+    expect(fetch("2.9.3", realZip).exitCode).toBe(0);
+    const signUpdate = join(root, "sparkle/bin/sign_update");
+    expect(statSync(signUpdate).mode & 0o100).toBe(0o100);
+
+    chmodSync(signUpdate, 0o644);
+    expect(fetch("2.9.3", join(root, "missing.zip")).exitCode).toBe(0);
+    expect(statSync(signUpdate).mode & 0o100).toBe(0o100);
+    expect(readFileSync(join(root, "curl.log"), "utf8")).toBe("called\n");
+    expectReal();
+  });
+
   test.skipIf(!existsSync(realZip))("unpacks a folder it did not check again from the matching zip beside it", () => {
     unchecked();
     copyFileSync(realZip, join(root, "sparkle/sparkle.zip"));
