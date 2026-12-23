@@ -163,7 +163,7 @@ Framework-free, pure and total like the text model. Input is a `MessageRow` (or 
 | `serviceRowModel(row, { sender })` | Segments with tones and links: "Ada linked from [[Title]]", "You linked to this thread", "Someone pinned a message", "Transcript · ..." (left-aligned), transcript status rows with thread links, an unknown event's text. Undefined for a transcript turn by its sender (an ordinary message) |
 | `serviceFallbackText(row)`, `isTranscriptSpeech(row)` | Preview text without names ("Linked from X", "Pinned a message") |
 | `forwardHeaderModel(forward, { title, me })` | "Forwarded from: Title" or "Forwarded from a private chat", and the click target |
-| `viaModel(via, { botName, sender })`, `sameVia(a, b)` | "Sent via Claude Code", the tooltip, the badge; the grouping test |
+| `viaModel(via, { botName, sender })` | "Sent via Claude Code", the tooltip, the badge |
 | `repliesSummaryModel(replies, locale)` | "3 replies", "Subthread · 1 message", up to 3 avatars, unread; hidden for an empty reply thread or an untitled subthread |
 
 Names come from the caller, so these models stay free of app state.

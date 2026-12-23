@@ -1,7 +1,7 @@
 import type { MessageRow, ServiceContent } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
-import { forwardHeaderModel, sameVia, viaModel } from "./headers"
+import { forwardHeaderModel, viaModel } from "./headers"
 import { repliesSummaryModel } from "./replies"
 import { isTranscriptSpeech, serviceFallbackText, serviceRowModel } from "./service"
 
@@ -95,9 +95,6 @@ describe("headers", () => {
       tooltip: "The sender sent this using their bot Scout.",
     })
     expect(viaModel({ kind: "bot", botUserId: "30" as UserID }).label).toBe("Sent via a bot")
-    expect(sameVia({}, {})).toBe(true)
-    expect(sameVia({ via: { kind: "app", app: "codex" } }, {})).toBe(false)
-    expect(sameVia({ via: { kind: "app", app: "codex", name: "A" } }, { via: { kind: "app", app: "codex" } })).toBe(true)
   })
 
   it("words the reply summary and hides what the Mac hides", () => {

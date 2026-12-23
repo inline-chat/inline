@@ -5,7 +5,7 @@
  * caller.
  */
 
-import type { ForwardHeader, MessageRow, ViaInfo } from "@inline/core-protocol"
+import type { ForwardHeader, ViaInfo } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 
 // ---------------------------------------------------------------------------
@@ -80,12 +80,4 @@ export const viaModel = (via: ViaInfo, names: { botName?: string; sender?: strin
     name,
     badge: { kind: "app", app },
   }
-}
-
-/** Whether two messages may group: same `via` (both absent counts) and neither is a service row. */
-export const sameVia = (a: Pick<MessageRow, "via">, b: Pick<MessageRow, "via">): boolean => {
-  if (!a.via || !b.via) return !a.via && !b.via
-  if (a.via.kind === "bot" && b.via.kind === "bot") return a.via.botUserId === b.via.botUserId
-  if (a.via.kind === "app" && b.via.kind === "app") return a.via.app === b.via.app
-  return false
 }
