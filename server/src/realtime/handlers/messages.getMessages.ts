@@ -22,5 +22,5 @@ export const getMessages = async (
     },
   )
 
-  return { seq: result.seq, messages: result.messages }
+  return result
 }

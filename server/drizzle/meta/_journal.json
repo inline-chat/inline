@@ -1324,6 +1324,13 @@
       "when": 1797783585324,
       "tag": "0188_photo-transparent",
       "breakpoints": true
+    },
+    {
+      "idx": 189,
+      "version": "7",
+      "when": 1798053316980,
+      "tag": "0189_message-acknowledgements",
+      "breakpoints": true
     }
   ]
 }

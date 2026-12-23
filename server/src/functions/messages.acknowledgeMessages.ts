@@ -1,9 +1,10 @@
 import type { AcknowledgeMessagesInput, AcknowledgeMessagesResult, ChatAcknowledgement, Update } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
+import { encodeMessageAck } from "@in/server/db/models/acknowledgements"
 import { ChatModel } from "@in/server/db/models/chats"
 import { UsersModel } from "@in/server/db/models/users"
 import { UpdatesModel } from "@in/server/db/models/updates"
-import { chats, acknowledgements, messages, UpdateBucket } from "@in/server/db/schema"
+import { chats, acknowledgements, messageAcknowledgements, messages, UpdateBucket } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
@@ -31,6 +32,7 @@ const encodeCursor = (chatId: number, userId: number, state: CursorState): ChatA
   maxId: BigInt(state.maxId),
   revision: BigInt(state.revision),
   cleared: state.cleared,
+  messageAck: encodeMessageAck({ ...state, messageId: state.maxId, userId }),
 })
 
 const nextRevision = (updateSeq: number | null): number => {
@@ -44,9 +46,14 @@ const nextRevision = (updateSeq: number | null): number => {
 /** Explicit ACK state only: no read, notification, dialog, or reaction mutation. */
 export async function acknowledgeMessages(input: AcknowledgeMessagesInput, context: FunctionContext): Promise<AcknowledgeMessagesResult> {
   if (!input.peerId) throw RealtimeRpcError.PeerIdInvalid()
-  if (input.maxId <= 0n || input.maxId > BigInt(MAX_INT32)) throw RealtimeRpcError.BadRequest()
+  const independent = input.messageId !== undefined
+  const targetId = input.messageId ?? input.maxId
+  if ((independent && input.maxId !== 0n) || targetId <= 0n || targetId > BigInt(MAX_INT32)) {
+    throw RealtimeRpcError.BadRequest()
+  }
   if (input.expectedRevision < 0n || input.expectedRevision > BigInt(MAX_INT32)) throw RealtimeRpcError.BadRequest()
-  const requestedMaxId = Number(input.maxId)
+  const messageId = Number(targetId)
+  const userId = context.currentUserId
   const expectedRevision = Number(input.expectedRevision)
   const chat = await ChatModel.getChatFromInputPeerUnchecked(input.peerId, context)
   await AccessGuards.ensureChatAccess(chat, context.currentUserId)
@@ -67,93 +74,80 @@ export async function acknowledgeMessages(input: AcknowledgeMessagesInput, conte
       .where(and(eq(acknowledgements.chatId, chat.id), eq(acknowledgements.userId, context.currentUserId)))
       .limit(1)
 
-    if (input.clear) {
-      // Clear is compare-and-set against the marker the person actually saw.
-      if (
-        !previous
-        || previous.cleared
-        || previous.maxId !== requestedMaxId
-        || previous.revision !== expectedRevision
-      ) {
-        return {
-          acknowledgement: previous ? encodeCursor(chat.id, context.currentUserId, previous) : undefined,
-          changed: false as const,
-        }
-      }
+    const key = { chatId: chat.id, messageId, userId }
+    const exactKey = and(
+      eq(messageAcknowledgements.chatId, chat.id),
+      eq(messageAcknowledgements.messageId, messageId),
+      eq(messageAcknowledgements.userId, userId),
+    )
+    const [stored] = await tx.select().from(messageAcknowledgements).where(exactKey).limit(1)
+    // An older server writes only the marker, during a deploy or a rollback.
+    // When it is newer, it is this message's state.
+    const exact = previous?.maxId === messageId && previous.revision > (stored?.revision ?? -1)
+      ? { ...key, revision: previous.revision, cleared: previous.cleared }
+      : stored
 
-      const revision = nextRevision(lockedChat.updateSeq)
-      const acknowledgement = encodeCursor(chat.id, context.currentUserId, {
-        maxId: previous.maxId,
-        revision,
-        cleared: true,
-      })
-      await tx.update(acknowledgements)
-        .set({ revision, cleared: true })
-        .where(and(eq(acknowledgements.chatId, chat.id), eq(acknowledgements.userId, context.currentUserId)))
-      const change = await UpdatesModel.insertUpdate(tx, {
-        bucket: UpdateBucket.Chat,
-        entity: lockedChat,
-        update: { oneofKind: "acknowledgement", acknowledgement },
-      })
-      if (change.seq !== revision) throw RealtimeRpcError.InternalError()
-      await tx.update(chats).set({ updateSeq: change.seq, lastUpdateDate: change.date }).where(eq(chats.id, chat.id))
-      return { acknowledgement, changed: true as const, ...change }
-    }
+    // Old callers compare against their single visible marker. New callers
+    // compare against only this message, even on a retry of the first write.
+    const observed = independent ? exact : previous
+    const sameTarget = independent || previous?.maxId === messageId
+    const stale = expectedRevision !== (observed?.revision ?? 0)
+    // Pre-revision clients can advance to an unseen target. A delayed zero
+    // cannot revive a cleared ACK or move back to an already touched message.
+    const legacyAdvance = !independent && previous !== undefined && expectedRevision === 0
+      && messageId > previous.maxId && !exact
+    const unchanged = input.clear
+      ? !sameTarget || !observed || observed.cleared
+      : sameTarget && observed?.cleared === false
+    const ignored = unchanged || (stale && !legacyAdvance)
 
-    // Validate an existing target even on no-op requests, while preserving deleted-target retry safety.
-    const [target] = await tx.select({
-      id: messages.messageId,
-      fromId: messages.fromId,
-      systemMessageEncrypted: messages.systemMessageEncrypted,
-      systemMessageIv: messages.systemMessageIv,
-      systemMessageTag: messages.systemMessageTag,
-    }).from(messages)
-      .where(and(eq(messages.chatId, chat.id), eq(messages.messageId, requestedMaxId)))
-      .for("key share")
-      .limit(1)
-    const isServiceTarget = target
-      && (
-        target.systemMessageEncrypted !== null
-        || target.systemMessageIv !== null
-        || target.systemMessageTag !== null
-      )
-    if (target && (target.fromId === context.currentUserId || isServiceTarget)) {
-      throw RealtimeRpcError.BadRequest()
-    }
-
-    const alreadyActive = previous?.cleared === false && requestedMaxId === previous.maxId
-    const matchesObservedState = previous
-      ? expectedRevision === previous.revision
-      : expectedRevision === 0
-    // Compatibility for clients released with the old high-water contract.
-    // They send revision zero when advancing, but still cannot move backward.
-    const legacyAdvance = previous !== undefined
-      && expectedRevision === 0
-      && requestedMaxId > previous.maxId
-    if (alreadyActive || (!matchesObservedState && !legacyAdvance)) {
-      return {
-        acknowledgement: previous ? encodeCursor(chat.id, context.currentUserId, previous) : undefined,
-        changed: false as const,
+    if (!input.clear) {
+      // Preserve deleted-target retry safety without admitting new invalid targets.
+      const [target] = await tx.select({
+        systemMessageEncrypted: messages.systemMessageEncrypted,
+        systemMessageIv: messages.systemMessageIv,
+        systemMessageTag: messages.systemMessageTag,
+      }).from(messages)
+        .where(and(eq(messages.chatId, chat.id), eq(messages.messageId, messageId)))
+        .for("key share")
+        .limit(1)
+      if (!target && !ignored) throw RealtimeRpcError.BadRequest()
+      if (target && (target.systemMessageEncrypted !== null
+        || target.systemMessageIv !== null || target.systemMessageTag !== null)) {
+        throw RealtimeRpcError.BadRequest()
       }
     }
-    if (!target) throw RealtimeRpcError.BadRequest()
+
+    if (ignored) {
+      const cursor = previous ? encodeCursor(chat.id, userId, previous) : undefined
+      if (independent && cursor) cursor.messageAck = exact ? encodeMessageAck(exact) : undefined
+      return { acknowledgement: independent && !exact ? undefined : cursor, changed: false as const }
+    }
 
     const revision = nextRevision(lockedChat.updateSeq)
-    const acknowledgement = encodeCursor(chat.id, context.currentUserId, {
-      maxId: requestedMaxId,
-      revision,
-      cleared: false,
-    })
-    await tx.insert(acknowledgements).values({
-      chatId: chat.id,
-      userId: context.currentUserId,
-      maxId: requestedMaxId,
-      revision,
-      cleared: false,
-    }).onConflictDoUpdate({
-      target: [acknowledgements.chatId, acknowledgements.userId],
-      set: { maxId: requestedMaxId, revision, cleared: false },
-    })
+    const state = { ...key, revision, cleared: input.clear }
+    // A clear on a hidden message leaves the legacy marker and its CAS
+    // revision untouched. Its envelope still carries the new exact change.
+    const keepMarker = input.clear && previous && previous.maxId !== messageId
+    const marker = keepMarker ? previous : { maxId: messageId, revision, cleared: input.clear }
+    if (!keepMarker) {
+      // Older apps read this one marker per person and chat.
+      await tx.insert(acknowledgements).values({ chatId: chat.id, userId, ...marker }).onConflictDoUpdate({
+        target: [acknowledgements.chatId, acknowledgements.userId],
+        set: marker,
+      })
+    }
+    if (input.clear) {
+      // An undo only changes a state that exists; the message may be gone.
+      await tx.update(messageAcknowledgements).set({ revision, cleared: true }).where(exactKey)
+    } else {
+      await tx.insert(messageAcknowledgements).values(state).onConflictDoUpdate({
+        target: [messageAcknowledgements.chatId, messageAcknowledgements.messageId, messageAcknowledgements.userId],
+        set: { revision, cleared: false },
+      })
+    }
+    const acknowledgement = encodeCursor(chat.id, userId, marker)
+    acknowledgement.messageAck = encodeMessageAck(state)
     const change = await UpdatesModel.insertUpdate(tx, {
       bucket: UpdateBucket.Chat,
       entity: lockedChat,

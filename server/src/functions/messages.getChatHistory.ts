@@ -1,5 +1,5 @@
-import { getChatAcknowledgements } from "@in/server/db/models/acknowledgements"
-import type { InputPeer, Message, ChatAcknowledgements } from "@inline-chat/protocol/core"
+import { getChatAcknowledgements, getMessageAcknowledgements } from "@in/server/db/models/acknowledgements"
+import type { InputPeer, MessageAcks, Message, ChatAcknowledgements } from "@inline-chat/protocol/core"
 import { MessageModel } from "@in/server/db/models/messages"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
@@ -30,6 +30,7 @@ type Input = {
 type Output = {
   messages: Message[]
   acknowledgements: ChatAcknowledgements
+  messageAcks: MessageAcks
   seq: bigint
 }
 
@@ -135,7 +136,9 @@ export const getChatHistory = async (input: Input, context: FunctionContext): Pr
     return {
       seq: BigInt(chat.updateSeq ?? 0),
       messages: encodedMessages,
+      // Older apps read the one-marker cursors; newer apps read each returned message's Acks.
       acknowledgements: { cursors: (await getChatAcknowledgements([chat.id], { tx })).get(chat.id) ?? [] },
+      messageAcks: await getMessageAcknowledgements(tx, chat.id, messages.map(message => message.messageId)),
     }
   })
 }
