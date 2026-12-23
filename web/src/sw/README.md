@@ -181,7 +181,7 @@ The fakes (`testing/`) model one registration with installing, waiting and activ
 
 ## Must still be verified in real browsers
 
-- Cold offline launch from a deep link (Chromium, Firefox, Safari), including the core worker and the WASM coming from the cache: dedicated workers are controlled, and `instantiateStreaming` works on a cached response.
+- Cold offline launch from a deep link (Chromium, Firefox, Safari), including the core worker and the WASM coming from the cache: dedicated workers are controlled, and `instantiateStreaming` works on a cached response. Seen working in WebKit (macOS 27.2) with the production build and its headers, the web server stopped; not in Safari itself.
 - Update with an old tab open: apply in one tab while another, older tab lazy-loads offline; a hidden idle tab reloads; a visible tab shows the offer.
 - `navigator.serviceWorker.register` under the enforcing CSP with the `inline-script-url` policy, and failure without it.
 - Safari: registration, install of the roughly 900 kB WASM within storage limits, eviction behavior, and back-forward cache restores (`clients.matchAll` and bfcache pages).
