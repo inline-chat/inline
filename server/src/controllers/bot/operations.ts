@@ -127,7 +127,8 @@ import { resolveDownloadFile } from "@in/server/modules/files/downloadAccess"
 import { createFloodGuardedLog } from "@in/server/utils/floodGuardedLog"
 import { Log } from "@in/server/utils/log"
 import { validateWebhookUrl } from "@in/server/modules/botUpdates/webhookSecurity"
-import { BotUpdateProjector, encodeBotActions, encodeBotMedia } from "@in/server/modules/botUpdates/projector"
+import { isStickerStill } from "@in/server/modules/stickers/messageStickers"
+import { BotUpdateProjector, botMessageText, encodeBotActions, encodeBotMedia } from "@in/server/modules/botUpdates/projector"
 import { decodeAgentThreadContext } from "@in/server/modules/agentConfiguration"
 import {
   encodeBotEntities,
@@ -189,7 +190,7 @@ type BotMessageSource = {
   readonly blockContent?: DbFullMessage["blockContent"]
   readonly blockContentPhotos?: DbFullMessage["blockContentPhotos"]
   readonly replyToMsgId?: number | bigint | null | undefined
-} & Partial<Pick<DbFullMessage, "photo" | "video" | "document" | "voice" | "mediaType" | "actions">>
+} & Partial<Pick<DbFullMessage, "photo" | "video" | "document" | "voice" | "mediaType" | "actions" | "sticker">>
 
 type BotMessageReference = Omit<BotMessage, "chat" | "reply_to_message">
 
@@ -703,7 +704,7 @@ const toBotChatLastMessageFromDb = (
       usersById?.get(fromId) ??
       minimalUnknownUser(fromId),
     date: dateSeconds(message.date),
-    text: message.text ?? undefined,
+    text: botMessageText(message),
     entities: richMessage ? undefined : encodeBotEntities(message.entities, { usersById }),
     rich_message: richMessage,
   }
@@ -868,7 +869,7 @@ const toBotMessageLiteFromDb = (
     edit_date: message.editDate
       ? dateSeconds(message.editDate)
       : undefined,
-    text: message.text ?? undefined,
+    text: botMessageText(message),
     entities: richMessage ? undefined : encodeBotEntities(message.entities, { usersById }),
     rich_message: richMessage,
     media:
@@ -1057,6 +1058,8 @@ const toProtocolActions = (
   })
 }
 
+const BOT_FILE_CHAT_LIMIT = 1000
+
 export const ensureBotFileAccess = async (
   file: NonNullable<Awaited<ReturnType<typeof FileModel.getFileByUniqueId>>>,
   botUserId: number,
@@ -1074,7 +1077,10 @@ export const ensureBotFileAccess = async (
       left join photo_sizes video_thumbnail on video_thumbnail.photo_id = video.photo_id
       left join voices voice on voice.id = message.voice_id
       where message.file_id = ${file.id}
-        or direct_photo.file_id = ${file.id}
+        or (direct_photo.file_id = ${file.id} and not exists (
+          select 1 from stickers sticker join sticker_packs pack on pack.id = sticker.pack_id
+          where sticker.id = message.sticker_id and pack.taken_down_at is not null
+        ))
         or document.file_id = ${file.id}
         or document_thumbnail.file_id = ${file.id}
         or video.file_id = ${file.id}
@@ -1088,8 +1094,11 @@ export const ensureBotFileAccess = async (
       join photo_sizes block_photo on block_photo.photo_id = block_image.photo_id
       where block_photo.file_id = ${file.id}
     ) candidate
-    limit 1000
+    limit ${BOT_FILE_CHAT_LIMIT}
   `)
+  // Every message with a sticker shares its still, which can be in more chats than are looked at here. Like the
+  // sticker's own file, it is open to whoever was given it.
+  if (candidates.length === BOT_FILE_CHAT_LIMIT && await isStickerStill(file.id)) return
   if (candidates.length > 0) {
     const chatRows = await db
       .select()

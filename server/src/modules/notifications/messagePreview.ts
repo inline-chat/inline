@@ -6,6 +6,7 @@ type MessageNotificationBodyInput = {
   messageText?: string
   mediaType: MessageNotificationMediaType
   isSticker?: boolean | null
+  stickerEmoji?: string
   documentFileName?: string | null
   isAnimated?: boolean | null
   voiceDuration?: number | null
@@ -110,6 +111,7 @@ export const messageNotificationPreview = ({
   messageText,
   mediaType,
   isSticker,
+  stickerEmoji,
   documentFileName,
   isAnimated,
   voiceDuration,
@@ -128,7 +130,7 @@ export const messageNotificationPreview = ({
     return { text: notificationBodyText(prefix + text) }
   }
   if (isSticker) {
-    return fixed(PUSH_TEXT.sticker)
+    return stickerEmoji ? { text: notificationBodyText(`${stickerEmoji} Sticker`) } : fixed(PUSH_TEXT.sticker)
   }
   if (isAlbum && (mediaType === "photo" || mediaType === "video")) {
     return fixed(PUSH_TEXT.album)

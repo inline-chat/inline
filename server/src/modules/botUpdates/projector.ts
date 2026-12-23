@@ -1,3 +1,4 @@
+import { REMOVED_STICKER_TEXT } from "@in/server/modules/stickers/encode"
 import type {
   BotActivationReason,
   BotAgent,
@@ -228,7 +229,12 @@ const photoFile = (photo: DbFullMessage["photo"]): BotFile | undefined => {
   return size?.file ? { ...toFile(size.file), width: size.width ?? undefined, height: size.height ?? undefined } : undefined
 }
 
+/** What a bot reads for a message: its text, or the line that stands for a sticker that was taken down. */
+export const botMessageText = (message: { text?: string | null; sticker?: DbFullMessage["sticker"] }): string | undefined =>
+  message.sticker?.isTakenDown ? REMOVED_STICKER_TEXT : message.text ?? undefined
+
 export const encodeBotMedia = (message: DbFullMessage): BotMedia | undefined => {
+  if (message.sticker?.isTakenDown) return undefined
   const photo = photoFile(message.photo)
   if (photo) return { type: "photo", file: photo }
   if (message.video) return {
@@ -292,7 +298,7 @@ const messageReference = (
     from: toUser(users.get(message.fromId) ?? message.from),
     date: unixSeconds(message.date),
     edit_date: message.editDate ? unixSeconds(message.editDate) : undefined,
-    text: message.text ?? undefined,
+    text: botMessageText(message),
     entities: richMessage ? undefined : encodeBotEntities(message.entities, { usersById: users }),
     rich_message: richMessage,
     media: encodeBotMedia(message),

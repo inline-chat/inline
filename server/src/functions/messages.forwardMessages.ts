@@ -8,6 +8,7 @@ import {
   type Photo,
 } from "@inline-chat/protocol/core"
 import { ChatModel } from "@in/server/db/models/chats"
+import { REMOVED_STICKER_TEXT } from "@in/server/modules/stickers/encode"
 import { FileModel } from "@in/server/db/models/files"
 import { MessageModel } from "@in/server/db/models/messages"
 import { db } from "@in/server/db"
@@ -339,6 +340,14 @@ const forwardInOrder = async (
       }
     }
 
+    // What is left of a sticker that was taken down is the line that says so.
+    if (sourceMessage.sticker?.isTakenDown) {
+      sourceMessage = {
+        ...sourceMessage, text: REMOVED_STICKER_TEXT, entities: null, blockContent: null, messageAttachments: [],
+        photoId: null, stickerId: null, isSticker: false,
+      }
+    }
+
     let attachments: { urlPreviewId: bigint }[] | undefined
     if (sourceMessage.messageAttachments && sourceMessage.messageAttachments.length > 0) {
       const clonedPreviews: { urlPreviewId: bigint }[] = []
@@ -367,7 +376,9 @@ const forwardInOrder = async (
     let documentId: bigint | undefined
     let voiceId: bigint | undefined
 
-    if (sourceMessage.photoId) {
+    // A pack sticker is forwarded as itself, so it still plays and opens its pack.
+    const stickerId = sourceMessage.stickerId ?? undefined
+    if (sourceMessage.photoId && stickerId === undefined) {
       const clonedPhotoId = await FileModel.clonePhotoById(sourceMessage.photoId, currentUserId)
       photoId = BigInt(clonedPhotoId)
     }
@@ -402,6 +413,8 @@ const forwardInOrder = async (
         videoId: videoId,
         documentId: documentId,
         voiceId: voiceId,
+        stickerId,
+        isForward: true,
         isSticker: sourceMessage.isSticker ?? false,
         forwardHeader: forwardHeader,
         messageAttachments: attachments,

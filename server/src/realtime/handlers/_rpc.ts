@@ -3,6 +3,15 @@ import { transcribeVoiceDraft } from "./voice.transcribeDraft"
 import { requestBotFilesystem, answerBotFilesystem } from "@in/server/functions/bot.filesystem"
 import { Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { HandlerContext } from "@in/server/realtime/types"
+import {
+  deleteStickerPackHandler,
+  getStickerLibraryHandler,
+  getStickerPackHandler,
+  importStickerPackHandler,
+  reportStickerPackHandler,
+  saveStickerPackHandler,
+  updateStickerLibraryHandler,
+} from "@in/server/realtime/handlers/stickers"
 import { getMe } from "@in/server/realtime/handlers/getMe"
 import { Log } from "@in/server/utils/log"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -1447,6 +1456,34 @@ export const handleRpcCall = async (call: RpcCall, handlerContext: HandlerContex
         oneofKind: "updateDialogArchived",
         updateDialogArchived: await updateDialogArchivedV3(call.input.updateDialogArchived, handlerContext),
       }
+    }
+    case Method.GET_STICKER_LIBRARY: {
+      if (call.input.oneofKind !== "getStickerLibrary") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "getStickerLibrary", getStickerLibrary: await getStickerLibraryHandler(call.input.getStickerLibrary, handlerContext) }
+    }
+    case Method.UPDATE_STICKER_LIBRARY: {
+      if (call.input.oneofKind !== "updateStickerLibrary") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "updateStickerLibrary", updateStickerLibrary: await updateStickerLibraryHandler(call.input.updateStickerLibrary, handlerContext) }
+    }
+    case Method.GET_STICKER_PACK: {
+      if (call.input.oneofKind !== "getStickerPack") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "getStickerPack", getStickerPack: await getStickerPackHandler(call.input.getStickerPack, handlerContext) }
+    }
+    case Method.IMPORT_STICKER_PACK: {
+      if (call.input.oneofKind !== "importStickerPack") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "importStickerPack", importStickerPack: await importStickerPackHandler(call.input.importStickerPack, handlerContext) }
+    }
+    case Method.SAVE_STICKER_PACK: {
+      if (call.input.oneofKind !== "saveStickerPack") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "saveStickerPack", saveStickerPack: await saveStickerPackHandler(call.input.saveStickerPack, handlerContext) }
+    }
+    case Method.DELETE_STICKER_PACK: {
+      if (call.input.oneofKind !== "deleteStickerPack") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "deleteStickerPack", deleteStickerPack: await deleteStickerPackHandler(call.input.deleteStickerPack, handlerContext) }
+    }
+    case Method.REPORT_STICKER_PACK: {
+      if (call.input.oneofKind !== "reportStickerPack") throw RealtimeRpcError.BadRequest()
+      return { oneofKind: "reportStickerPack", reportStickerPack: await reportStickerPackHandler(call.input.reportStickerPack, handlerContext) }
     }
     default:
       throw RealtimeRpcError.UnsupportedRpcMethod(call.method)

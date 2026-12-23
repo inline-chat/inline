@@ -4,7 +4,7 @@ Server-side encryption at rest (not end-to-end): the server decrypts content to 
 
 ## Coverage
 
-- Encrypted: message text, entities, rich blocks, translations, attachment content, thread titles/descriptions/emoji, reactions, staged filenames, preview site names, external-task URLs, voice waveforms, legacy server drafts, protocol replay results (separate replay cipher).
+- Encrypted: message text, entities, rich blocks, translations, attachment content, thread titles/descriptions/emoji, reactions, staged filenames, preview site names, external-task URLs, voice waveforms, sticker pack titles, sticker emoji and keywords, sticker reports, legacy server drafts, protocol replay results (separate replay cipher).
 - Keyed lookups: thread titles (scoped to space or home-thread owner, JS lowercase + ASCII trim) and reactions use HMAC equality tokens; URL-preview and image-job fingerprints are HMAC-SHA-256.
 - Not encrypted: IDs, relationships, timestamps, sizes, MIME types, digests, provider identifiers. R2 media relies on provider encryption.
 

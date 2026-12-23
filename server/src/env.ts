@@ -116,6 +116,11 @@ export const isGridCallTransferEnabled = () => {
   const value = process.env["GRID_CALL_TRANSFER_ENABLED"]?.trim().toLowerCase()
   return value === "true" || value === "1"
 }
+/** Off until stickers are released: no pack can be made, and no sticker sent. Ones already sent still show. */
+export const areStickersEnabled = () => {
+  const value = process.env["STICKERS_ENABLED"]?.trim().toLowerCase()
+  return value === "true" || value === "1"
+}
 export const LIVEKIT_CLOUD_URL = process.env["LIVEKIT_CLOUD_URL"]
 export const LIVEKIT_CLOUD_API_KEY = process.env["LIVEKIT_CLOUD_API_KEY"]
 export const LIVEKIT_CLOUD_API_SECRET = process.env["LIVEKIT_CLOUD_API_SECRET"]

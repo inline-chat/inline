@@ -41,6 +41,9 @@ export function sealContent(value: Uint8Array, purpose: string): Buffer {
   finally { secret.fill(0) }
 }
 
+/** Plain text like this can't be read back once stored, so it must be refused before that. */
+export const looksSealed = (value: string): boolean => value.startsWith(MARKER)
+
 export const isSealedContent = (value: Uint8Array): boolean =>
   value.byteLength >= MAGIC.length && Buffer.from(value).subarray(0, MAGIC.length).equals(MAGIC)
 

@@ -28,6 +28,11 @@ export const contentTables: readonly Table[] = [
   { name: "url_preview_cache", id: "id", fields: [{ name: "site_name", purpose: "preview.siteName" }] },
   { name: "block_content_image_jobs", id: "id", fields: [] },
   { name: "external_tasks", id: "id", fields: [{ name: "url", purpose: "externalTasks.url" }] },
+  { name: "sticker_packs", id: "id", fields: [{ name: "title", purpose: "stickerPacks.title" }] },
+  { name: "stickers", id: "id", fields: [
+    { name: "emojis", purpose: "stickers.emojis" }, { name: "keywords", purpose: "stickers.keywords" },
+  ] },
+  { name: "sticker_reports", id: "id", fields: [{ name: "reason", purpose: "stickerReports.reason" }] },
 ]
 
 const stringValue = (value: unknown): string => {

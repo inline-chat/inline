@@ -269,6 +269,7 @@ async function prepareNotificationForUser({
     messageText,
     mediaType: messageInfo.message.mediaType,
     isSticker: messageInfo.message.isSticker,
+    stickerEmoji: messageInfo.sticker?.emojis[0],
     documentFileName: messageInfo.document?.fileName,
     isAnimated: messageInfo.video?.isAnimated,
     voiceDuration: messageInfo.voice?.duration,

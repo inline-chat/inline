@@ -201,6 +201,7 @@ export const editMessage = async (input: Input, context: FunctionContext): Promi
     video: fullMessage.video ?? undefined,
     document: fullMessage.document ?? undefined,
     voice: fullMessage.voice ?? undefined,
+    sticker: fullMessage.sticker,
   }
   const threadProjection = (
     await getMessageThreadProjectionsMap({
