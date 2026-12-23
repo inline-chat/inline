@@ -345,6 +345,70 @@ struct ReloadUnderLiveChangesTests {
     #expect(window.model.messages.last?.message.text == "Second")
   }
 
+  @Test("a row read before the first edit doesn't undo it")
+  func lateRowFromBeforeTheFirstEdit() throws {
+    let window = try WindowFixture(messages: 40)
+    defer { window.model.dispose() }
+    let unedited = try window.editSilently(40, text: "Unedited", revision: 0)
+    try window.edit(40, text: "Edited", revision: 1)
+    window.publish(.update(.init(message: unedited, animated: false, peer: WindowFixture.peer)))
+    #expect(window.model.messages.last?.message.text == "Edited")
+  }
+
+  @Test("edits that arrive in the wrong order while it reads leave the newest one")
+  func editsOutOfOrderDuringTheRead() async throws {
+    let window = try WindowFixture(messages: 40)
+    defer { window.model.dispose() }
+    try window.edit(40, text: "Read", revision: 1)
+    window.reload()
+    await Task.yield()
+    window.waitForReads()
+    let second = try window.editSilently(40, text: "Second", revision: 2)
+    let third = try window.editSilently(40, text: "Third", revision: 3)
+    window.publish(.update(.init(message: third, animated: false, peer: WindowFixture.peer)))
+    window.publish(.update(.init(message: second, animated: false, peer: WindowFixture.peer)))
+    #expect(window.model.hasPendingReload)
+    try await window.settle()
+
+    #expect(window.model.messages.last?.message.text == "Third")
+    try window.expectMatchesDatabase()
+  }
+
+  /// The reload has read message 40. It is deleted, and then its own publication arrives, read before that.
+  @Test("a message deleted while it reads doesn't come back with a late publication")
+  func lateAddAfterADeletionDuringTheRead() async throws {
+    let window = try WindowFixture(messages: 40)
+    defer { window.model.dispose() }
+    let row = try window.editSilently(40, text: "To delete", revision: 1)
+    window.reload()
+    await Task.yield()
+    window.waitForReads()
+    try window.delete(40)
+    window.publish(.add(.init(messages: [row], peer: WindowFixture.peer)))
+    #expect(window.model.hasPendingReload)
+    try await window.settle()
+
+    #expect(window.model.messages.last?.message.messageId == 39)
+    try window.expectMatchesDatabase()
+  }
+
+  /// A message deleted and published as new again is right as published: only the database can tell.
+  @Test("a message that came back while it reads stays")
+  func messageBackAfterADeletionDuringTheRead() async throws {
+    let window = try WindowFixture(messages: 40)
+    defer { window.model.dispose() }
+    window.reload()
+    await Task.yield()
+    window.waitForReads()
+    try window.delete(40)
+    try window.receive(40)
+    #expect(window.model.hasPendingReload)
+    try await window.settle()
+
+    #expect(window.model.messages.last?.message.messageId == 40)
+    try window.expectMatchesDatabase()
+  }
+
   /// Catch-up deleted message 41 and asked for a reload. The message's own publication, read before that,
   /// arrives while the reload is reading.
   @Test("a message published late doesn't come back once it is gone")

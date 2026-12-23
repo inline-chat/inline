@@ -9,6 +9,8 @@ struct PublicationsDuringRead {
   private var rows: [Int64: FullMessage] = [:]
   private var deletedMessageIDs: Set<Int64> = []
   private var laterChanges: [LaterChange] = []
+  /// A message was published as new after it was deleted. The row may have been read before that.
+  private var addedAfterDeletion = false
   /// Rows published as new, by `FullMessage.id`.
   private(set) var addedIDs: Set<Int64> = []
   /// The database changed in a way only a read can tell, maybe after this one read.
@@ -25,12 +27,12 @@ struct PublicationsDuringRead {
     switch update {
       case let .add(change) where change.peer == peer:
         for message in change.messages {
-          rows[message.id] = message
+          keep(message)
           addedIDs.insert(message.id)
-          deletedMessageIDs.remove(message.message.messageId)
+          if deletedMessageIDs.remove(message.message.messageId) != nil { addedAfterDeletion = true }
         }
       case let .update(change) where change.peer == peer:
-        rows[change.message.id] = change.message
+        keep(change.message)
       case let .delete(change) where change.peer == peer:
         deletedMessageIDs.formUnion(change.messageIds)
       case let .pinnedMessages(change):
@@ -44,6 +46,12 @@ struct PublicationsDuringRead {
       default:
         break
     }
+  }
+
+  /// Two publications of a row can arrive in either order.
+  private mutating func keep(_ message: FullMessage) {
+    if let known = rows[message.id], Self.isStale(message, comparedTo: known) { return }
+    rows[message.id] = message
   }
 
   /// The rows a read returned, as they are after these changes. Rows it did not return are left out:
@@ -69,10 +77,11 @@ struct PublicationsDuringRead {
     }
   }
 
-  /// Whether a row reads differently than it was published, at the same revision. Reactions and silent
-  /// catch-up writes leave the revision as it was, so either can be the older one: only reading again tells.
+  /// Whether only reading again tells what is right: a message was published as new after it was deleted, or
+  /// a row reads differently than it was published, at the same revision. Reactions and silent catch-up
+  /// writes leave the revision as it was, so either can be the older one.
   func disagrees(with read: [FullMessage]) -> Bool {
-    read.contains { row in
+    addedAfterDeletion || read.contains { row in
       guard let published = rows[row.id] else { return false }
       return published.message.rev == row.message.rev && published != row
         && (published.message.messageId > 0) == (row.message.messageId > 0)
@@ -88,7 +97,7 @@ struct PublicationsDuringRead {
   /// row is known: a send already has its server ID, which never goes away again, or a later edit is in.
   static func isStale(_ published: FullMessage, comparedTo known: FullMessage) -> Bool {
     if known.message.messageId > 0, published.message.messageId <= 0 { return true }
-    // Revision 0 is a server that didn't say.
-    return published.message.rev > 0 && published.message.rev < known.message.rev
+    // Saving a message never lowers its revision, so a row at 0 was read before its first edit.
+    return published.message.rev < known.message.rev
   }
 }
