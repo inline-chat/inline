@@ -133,7 +133,10 @@ private struct InlineSceneRoot: View {
       }
       .onChange(of: auth.isLoggedIn) { _, isLoggedIn in
         // Signing in while the app is open: start tracking bot access right away.
-        if isLoggedIn { AgentGrantStore.shared.start() }
+        if isLoggedIn {
+          AgentGrantStore.shared.start()
+          StickerLibraryStore.shared.start()
+        }
       }
       .onChange(of: scenePhase) { _, newValue in
         if newValue == .active {
@@ -141,7 +144,10 @@ private struct InlineSceneRoot: View {
           synchronizeUserSettings()
           ExtensionHealth.flush()
           // Which bots this person can reach: decides composers, mentions and search.
-          if auth.isLoggedIn { AgentGrantStore.shared.start() }
+          if auth.isLoggedIn {
+            AgentGrantStore.shared.start()
+            StickerLibraryStore.shared.start()
+          }
           // After a real trip to the background (not Control Center or a
           // permission prompt), renew Grid presence and reconnect media now
           // rather than at the next heartbeat. A process that never opened

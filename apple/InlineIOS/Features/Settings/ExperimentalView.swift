@@ -16,6 +16,9 @@ struct ExperimentalView: View {
   @AppStorage(TimelineFeature.preferenceKey)
   private var timelineEnabled = true
 
+  @AppStorage(ExperimentalFeatureFlags.stickersKey)
+  private var stickersEnabled = false
+
   @AppStorage(MessageAlbumView.layoutStyleKey)
   private var albumLayout = AlbumLayoutStyle.telegram.rawValue
 
@@ -64,6 +67,18 @@ struct ExperimentalView: View {
         Text("Messages")
       } footer: {
         Text("Holding a message opens Inline's menu, where you can select and quote part of the text. Turn it off to use the system menu. Reopen the chat after changing it.")
+      }
+
+      Section {
+        SettingsItem(icon: "face.smiling.inverse", iconColor: .yellow, title: String(localized: "Stickers")) {
+          Toggle("Stickers", isOn: $stickersEnabled)
+            .labelsHidden()
+            .onChange(of: stickersEnabled) { _, enabled in
+              if enabled { StickerLibraryStore.shared.start() }
+            }
+        }
+      } footer: {
+        Text("Work in progress. Send stickers, make packs, and add packs from Telegram, once they are turned on for Inline. Reopen the chat after changing it.")
       }
 
       if SettingsBuildAudience.showsDebugTools {

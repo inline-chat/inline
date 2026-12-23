@@ -117,6 +117,7 @@ final class TimelineHarnessModel {
         dense: arguments.contains("--timeline-harness-dense"), database: .shared, publisher: .shared
       )
       TimelineMessagesView.debugCurrentUserId = fixture.currentUserId
+      if StickerDebugFixture.isRequested { StickerLibraryStore.shared.start() }
       // Chat state is saved in user defaults and the fixture's peer is the same every launch, so a reply
       // left by one run would otherwise raise the composer for the next.
       ChatState.shared.clearReplyingMessageId(peer: fixture.peer)

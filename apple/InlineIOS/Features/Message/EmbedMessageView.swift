@@ -483,7 +483,8 @@ private extension EmbedMessageView {
     let resolvedText = (displayText ?? message.text)?.replacingOccurrences(of: "\n", with: " ")
 
     let baseContent: String = if message.isSticker == true {
-      "Sticker"
+      // The row draws its own icon for a sticker without an emoji.
+      MessagePreviewText.sticker(message.sticker, fallbackEmoji: nil)
     } else if message.hasVideo {
       if message.hasText, let resolvedText {
         resolvedText

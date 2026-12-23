@@ -239,6 +239,11 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   var activePickerMode: MediaPickerMode = .photos
   var currentPreviewUsesAttachmentPicker = false
   weak var attachmentPickerViewController: UIViewController?
+  /// The height the sticker picker takes in the keyboard's place: the keyboard's own, once seen.
+  var stickerKeyboardHeight: CGFloat = 336
+  let stickerTapDelegate = ComposeStickerTapDelegate()
+  var stickerSuggestions: ComposeStickerSuggestionsView?
+  lazy var stickerButton = makeStickerButton()
 
   // MARK: - UI Components
 
@@ -366,6 +371,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    noteOnScreen()
     if window != nil {
       setupAutocompleteManager()
       layoutIfNeeded()
@@ -478,6 +484,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     composeContent.addSubview(voiceInputView)
     composeContent.addSubview(agentRowView)
     composeContent.addSubview(agentStopView)
+    installStickerButton(in: composeContent)
     addGestureRecognizer(voiceHoldGesture)
 
     setupInitialHeight()
@@ -877,7 +884,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     )
   }
 
-  private var trailingControlState: ComposeTrailingControlState {
+  var trailingControlState: ComposeTrailingControlState {
     ComposeTrailingControlState.resolve(
       canSend: canSend,
       canStartVoiceRecording: canStartVoiceRecording,
@@ -2769,6 +2776,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     if syncVoiceAvailability {
       updateVoiceAvailability(animated: false)
     }
+    updateStickerButton()
     let controlState = trailingControlState
     if !syncVoiceAvailability {
       // Callers coordinating their own height reset still need the microphone

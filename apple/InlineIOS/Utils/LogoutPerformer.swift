@@ -98,6 +98,7 @@ enum LogoutPerformer {
     await MainActor.run {
       AgentWorkStateStore.shared.removeAll()
       AgentGrantStore.shared.removeAll()
+      StickerLibraryStore.shared.reset()
       MessageFormDraftStore.shared.reset()
       MediaPlaybackPositionStore.shared.reset()
       PeerBotCommandsStore.shared.clear()
