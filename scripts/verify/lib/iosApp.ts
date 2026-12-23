@@ -9,21 +9,34 @@ const installed = (udid: string) =>
   spawnSync("xcrun", ["simctl", "get_app_container", udid, appBundleId], { encoding: "utf8" }).status === 0
 
 /** Steps that sign the app in through its own UI when it shows the welcome screen. */
-export const signInSteps = (email: string): DriverStep[] => [
-  { launch: appBundleId },
-  { if: "Get Started", then: [
-    { tap: "Get Started" },
-    { tapIfPresent: "Continue with Email", timeout: 4 },
-    { type: `${email}\n` },
-    { tapIfPresent: "Continue", timeout: 3 },
+export const signInSteps = (email: string): DriverStep[] => {
+  const typeCode: DriverStep[] = [
     { typeFile: join(outboxDir, "codes", `${email}.txt`), timeout: 20 },
     { sleep: 3 },
-    { tapIfPresent: "Allow", in: "springboard", timeout: 6 }, // the notification permission alert
-  ] },
-  // The app reopens the chat it was left in.
-  { if: "All Chats", timeout: 10, else: [{ tapIfPresent: "Back", timeout: 5 }] },
-  { wait: "All Chats", timeout: 20 },
-]
+  ]
+  // On a busy Mac typed digits can get lost. The app sends a full code by itself, so a button that still
+  // says Continue means the field does not hold one.
+  const typeAgainIfLost: DriverStep = { if: "Continue", timeout: 1, then: [{ clear: true }, ...typeCode] }
+  return [
+    { launch: appBundleId },
+    { if: "Get Started", then: [
+      { tap: "Get Started" },
+      { tapIfPresent: "Continue with Email", timeout: 4 },
+      // Return sends the address. Continue is only for when it did not: the next screen has one too.
+      { type: `${email}\n` },
+      { if: "Enter confirmation code", timeout: 20, else: [
+        { tapIfPresent: "Continue", timeout: 3 },
+        { wait: "Enter confirmation code", timeout: 20 },
+      ] },
+      { sleep: 1 },
+      ...typeCode, typeAgainIfLost, typeAgainIfLost,
+      { tapIfPresent: "Allow", in: "springboard", timeout: 6 }, // the notification permission alert
+    ] },
+    // The app reopens the chat it was left in.
+    { if: "All Chats", timeout: 10, else: [{ tapIfPresent: "Back", timeout: 5 }] },
+    { wait: "All Chats", timeout: 20 },
+  ]
+}
 
 /** Boots the simulator, installs the built app if needed, and signs it in as `email`. */
 export const readyApp = (email: string, outDir: string) => {
