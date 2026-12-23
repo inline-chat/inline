@@ -9,8 +9,11 @@
 import type { MessageID, UserID } from "@inline/ids"
 import { batch, computed, signal, type ReadSignal } from "@inline/reactive"
 import {
+  FIRST_FRAME_ROWS,
   MIN_CORRECTION_PX,
   OFFSET_ROUNDING_TOLERANCE_PX,
+  REST_DELAY_MS,
+  REST_ROWS_PER_FRAME,
   SCROLL_IDLE_MS,
   UNREAD_SPINNER_DELAY_MS,
   UNREAD_FETCH_IDLE_GIVE_UP_MS,
@@ -32,6 +35,7 @@ import {
   jumpToLatestCount,
   landingOffset,
   planEdges,
+  planFirstFrame,
   planJump,
   planLanding,
   planTrim,
@@ -158,6 +162,8 @@ export type TimelineDebug = {
   jump: "load" | "land" | null
   animating: boolean
   readFrontier: MessageID | undefined
+  /** Rows of the opening window that are still to come, above and below. */
+  rest: { older: number; newer: number }
   /** The offset the controller intends, the offset it last saw, and the sub-pixel phase it keeps. */
   offsets: { intended: number; last: number; phase: number }
 }
@@ -288,6 +294,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
    */
   let abandonedJump: PendingJump | null = null
   let placement: Placement | null = null
+  /** Rows of the opening window that are not rendered yet, on each side (`setOpeningRange`). */
+  let rest = { older: 0, newer: 0 }
+  let cancelRest: (() => void) | undefined
   let unreadFetch: UnreadFetch | null = null
   /** Stops the timers of a jump whose rows are loading. */
   let endJumpWait: (() => void) | undefined
@@ -502,6 +511,60 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     range.set({ start, end })
     followsHead = start === 0
     followsTail = end === items.length
+  }
+
+  /**
+   * Opening: render the rows around the place first and keep the others of
+   * the window (`full`) for the frames after. `tryPlace` adds what the first
+   * frame lacks before it paints, `scheduleRest` the others.
+   */
+  const setOpeningRange = (full: Range, before: number, at: number, after: number) => {
+    setRange({ start: Math.max(full.start, at - before), end: Math.min(full.end, at + after) })
+    const { start, end } = range.peek()
+    rest = { older: start - full.start, newer: full.end - end }
+  }
+
+  /** What is still to come, of what is loaded now: rows can go and separators come along with the first row of a side. */
+  const restNow = () => {
+    const { start, end } = range.peek()
+    return { older: clamp(rest.older, 0, start), newer: clamp(rest.newer, 0, items.length - end) }
+  }
+
+  const openAtTail = () => setOpeningRange(tailRange(), FIRST_FRAME_ROWS, items.length, 0)
+  /** With the row at the top of the view: what is above it shows under the header only. */
+  const openBelow = (index: number, full: Range) => setOpeningRange(full, FIRST_FRAME_ROWS / 4, index, FIRST_FRAME_ROWS)
+  const openAround = (index: number, full: Range) => setOpeningRange(full, FIRST_FRAME_ROWS / 2, index, FIRST_FRAME_ROWS / 2)
+
+  const renderRest = (add: { older: number; newer: number }) => {
+    const { older, newer } = restNow()
+    const { start, end } = range.peek()
+    setRange({ start: start - Math.min(add.older, older), end: end + Math.min(add.newer, newer) })
+    const now = range.peek()
+    rest = { older: older - (start - now.start), newer: newer - (now.end - end) }
+  }
+
+  /** The rest of the opening window, some rows a frame, once the chat has been on screen for a moment. */
+  const scheduleRest = (wait = REST_DELAY_MS) => {
+    const { older, newer } = restNow()
+    if (cancelRest || (older === 0 && newer === 0)) return
+    cancelRest = clock.setTimeout(() => {
+      cancelRest = frames.request(guard(() => {
+        cancelRest = undefined
+        renderRest({ older: REST_ROWS_PER_FRAME, newer: REST_ROWS_PER_FRAME })
+        scheduleRest(0)
+      }))
+    }, wait)
+  }
+
+  const stopRest = () => {
+    cancelRest?.()
+    cancelRest = undefined
+  }
+
+  /** The user or a jump moves the list: what they come near is rendered as they go (`checkEdges`). */
+  const dropRest = () => {
+    stopRest()
+    rest = { older: 0, newer: 0 }
   }
 
   /** Map the rendered range onto new items by the keys at its edges. */
@@ -736,6 +799,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       refreshLatest()
       evaluateRead()
       fillIfShort()
+      scheduleRest()
     }))
   }
 
@@ -784,11 +848,32 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     else {
       evaluateRead()
       fillIfShort()
+      scheduleRest()
     }
     refreshLatest()
   }
 
   const domHas = (key: ItemKey | undefined) => key !== undefined && domIndex.has(key)
+
+  /**
+   * With the chat placed, would part of the view be empty? Then render more
+   * of the opening window and place it once those rows are in. The view
+   * commits them in the same task, so no frame shows the gap.
+   */
+  const lacksRows = (from: number, to: number): boolean => {
+    const { older, newer } = restNow()
+    if (older === 0 && newer === 0) return false
+    const { start, end } = range.peek()
+    // Rows asked for a moment ago are on their way.
+    if (!domHas(items[start]?.key) || !domHas(items[end - 1]?.key)) return true
+    const top = host.rowRect(items[start]!.key)?.top
+    const bottom = host.rowRect(items[end - 1]!.key)?.bottom
+    if (top === undefined || bottom === undefined) return false
+    const { offset, viewportHeight, contentHeight } = geometry()
+    const add = planFirstFrame({ offset, viewportHeight, contentHeight, rows: end - start, top, bottom, from, to, older, newer })
+    if (add) renderRest(add)
+    return add !== null
+  }
 
   const tryPlace = () => {
     const p = placement
@@ -799,6 +884,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       // Placed at the bottom of what is rendered; a newer window that arrives later stays pinned.
       const last = items[range.peek().end - 1]?.key
       if (last !== undefined && !domHas(last)) return
+      if (lacksRows(g.contentHeight - g.offset, g.viewportHeight)) return
       placement = null
       toBottom()
       setMode("following")
@@ -807,6 +893,15 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }
     const rect = host.rowRect(p.key)
     if (!rect || !domHas(p.key)) return
+    if (p.kind === "center") {
+      const uncovered = g.viewportHeight - insets.top - insets.bottom
+      if (
+        rect.bottom - rect.top > uncovered
+          ? lacksRows(rect.top, insets.top)
+          : lacksRows((rect.top + rect.bottom) / 2, insets.top + uncovered / 2)
+      )
+        return
+    } else if (lacksRows(rect.top, insets.top + p.offset)) return
     placement = null
     if (p.kind === "center") {
       writeOffset(
@@ -992,6 +1087,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     abandonedJump = null
     hold = null
     followNext = false
+    dropRest()
     if (placement && placement.kind !== "unreadWait") placement = null
   }
 
@@ -1008,7 +1104,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     cancelMotion()
     placement = { kind: "latest" }
     if (!win.atLatest) send(() => options.request?.("latest"))
-    else setRange(tailRange())
+    else openAtTail()
     setMode("following")
     tryPlace()
   }
@@ -1253,6 +1349,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       }
     }
     captureAnchors()
+    scheduleRest()
   }
 
   function detach() {
@@ -1265,6 +1362,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (!placement && !hidden.peek()) captureAnchors()
     cancelIdle?.()
     cancelIdle = undefined
+    stopRest()
     userScrolling = false
     inputHeld = false
     unsubscribe?.()
@@ -1302,17 +1400,17 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       if (target.kind === "unread") {
         const line = indexByKey.get(UNREAD_LINE_KEY)
         if (line !== undefined) {
-          setRange(aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, page)))
+          openBelow(line, aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, page)))
           placement = { kind: "hold", key: UNREAD_LINE_KEY, offset: 0 }
           mode.set("restoring")
         } else if (win.atLatest && !win.hasOlder && win.loading === "none") {
           // Everything is loaded and nothing unread is shown: open at latest.
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "latest" }
           mode.set("following")
         } else {
           // Not cached: stay hidden while history around the line loads.
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "unreadWait" }
           mode.set("restoring")
           hidden.set(true)
@@ -1330,27 +1428,27 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       } else if (target.kind === "place") {
         const found = indexOf(target.place.messageId)
         if (found) {
-          setRange(aroundRange(found.index, page, page))
+          openBelow(found.index, aroundRange(found.index, page, page))
           placement = { kind: "hold", key: found.key, offset: target.place.offset }
           mode.set("restoring")
         } else {
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "latest" }
           mode.set("following")
         }
       } else if (target.kind === "message") {
         const found = indexOf(target.messageId)
         if (found) {
-          setRange(aroundRange(found.index, page, page))
+          openAround(found.index, aroundRange(found.index, page, page))
           placement = { kind: "center", key: found.key, highlight: target.highlight ?? true }
           mode.set("target")
         } else {
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "latest" }
           mode.set("following")
         }
       } else {
-        setRange(tailRange())
+        openAtTail()
         placement = { kind: "latest" }
         mode.set("following")
       }
@@ -1402,7 +1500,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (win.loading !== "none") fetch.sawLoading = true
     const line = indexByKey.get(UNREAD_LINE_KEY)
     if (line !== undefined) {
-      setRange(aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, pageSize())))
+      openBelow(line, aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, pageSize())))
       placement = { kind: "hold", key: UNREAD_LINE_KEY, offset: 0 }
       return
     }
@@ -1520,6 +1618,24 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }
   }
 
+  /**
+   * The first page of a chat, or a page above a reader who rests at the
+   * bottom: as when a chat opens, only what the view lacks is needed now.
+   */
+  const stageOlder = (previous: readonly TimelineItem[]) => {
+    if (mode.peek() !== "following" || !pinned || !canFollow() || jump || placement || hidden.peek()) return
+    const head = firstMessageKey(previous)
+    if (head === undefined) openAtTail()
+    else {
+      const { start: first, end } = range.peek()
+      const start = includeLeading(indexByKey.get(head) ?? 0)
+      if (start <= first) return
+      setRange({ start, end })
+      rest = { older: Math.min(start - first, pageSize()), newer: 0 }
+    }
+    placement = { kind: "latest" }
+  }
+
   const setItems: TimelineController["setItems"] = (next, window) => {
     if (disposed) return
     batch(() => {
@@ -1534,7 +1650,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       win = window
       updateInflight(previous)
       const carried = carryRange(previous)
+      if (!carried) dropRest()
       setRange(carried ?? tailRange())
+      stageOlder(previous)
       resumeAbandonedJump()
       handleUnreadFetchItems()
       handleJumpItems()
@@ -1710,6 +1828,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       jump: jump?.stage ?? null,
       animating: animation !== null,
       readFrontier,
+      rest: restNow(),
       offsets: { intended, last: lastOffset, phase },
     }),
   }

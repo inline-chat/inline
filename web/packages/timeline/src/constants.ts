@@ -67,6 +67,19 @@ export const INITIAL_ROWS_BASE = 30
 /** Rows when the viewport has no height yet. Mac: `defaultInitialLimit` fallback = 60. */
 export const INITIAL_ROWS_FALLBACK = 60
 
+/**
+ * A chat opens with this many rows of its window, more when they do not fill
+ * the view (`planFirstFrame`, before anything paints), and the others follow
+ * once the first frame is on screen. Web-only: the Mac's table makes views
+ * for the rows on screen alone, while a browser builds and lays out every
+ * row it is given, and that is most of what opening a chat costs.
+ */
+export const FIRST_FRAME_ROWS = 20
+/** The others wait this long: the first frames belong to the chat that just opened, and one passed by on the way to another never builds them. */
+export const REST_DELAY_MS = 100
+/** Then this many come in with each frame. */
+export const REST_ROWS_PER_FRAME = 20
+
 /** Ask for older or newer rows within this many viewports of an edge. Mac: `handleBoundsChange`, `currentScrollOffset < viewportSize.height`. */
 export const LOAD_MORE_VIEWPORTS = 1
 

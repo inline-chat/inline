@@ -94,6 +94,7 @@ These are waiting on the project owner and are tracked outside this repository: 
 
 Newest first. One line each: date, what changed, why.
 
+- 2026-12-23: A chat opens with a screenful of rows, and the rest of its first window (about one and a half screens) follows from 100 ms later, 20 rows a frame. The browser builds and lays out every row it is given, so this was half of what opening a chat cost: from disk 141 to 67 ms on the slowed-down CPU (`performance.md`). The rows already on screen do not move.
 - 2026-12-23: The replica keeps its rollback journal between commits (`journal_mode = PERSIST`), and a catch-up publishes every 50 ms instead of once per chat. On an account with 1,100 chats the worker spent whole seconds on both (`performance.md`). No schema change: the mode is set at each open, and a build without it reads the same files.
 - 2026-12-22: Contract, optional (UI to core worker only, not the server): `WindowResource.noAccess` says that the account cannot reach a chat of which nothing is stored. `failed` alone read as a loading error with Try Again, also after the account had been removed from the chat on screen.
 - 2026-12-21: Contract, optional (UI to core worker only, not the server): `MediaRef.photoFile` names a photo in a message's blocks or link previews. Those images used the row's signed URL directly. They go through the core now, which gets a fresh one when it is needed.

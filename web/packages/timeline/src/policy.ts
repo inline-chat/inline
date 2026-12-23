@@ -54,6 +54,48 @@ export const initialWindowSize = (viewportHeight: number): number =>
 
 export type Range = { start: number; end: number }
 
+export type FirstFrameInput = {
+  offset: number
+  viewportHeight: number
+  contentHeight: number
+  /** Number of rendered rows, the top of the first and the bottom of the last, in viewport coordinates. */
+  rows: number
+  top: number
+  bottom: number
+  /** The chat opens with this point of the content (in viewport coordinates now) `to` px below the viewport's top. */
+  from: number
+  to: number
+  /** Rows of the opening window that are not rendered, above and below. */
+  older: number
+  newer: number
+}
+
+/** Rows added beyond the measured gap, so rows a little shorter than the average still close it. */
+const SPARE_ROWS = 2
+
+/**
+ * The rows a first frame still lacks: with the chat placed, part of the view
+ * would be empty although there are rows for it. Null when it is filled, or
+ * nothing is left to fill it with.
+ *
+ * With newer rows still to come it reaches past the follow zone too: at the
+ * end of what is rendered, a reader would pass for one who follows latest.
+ */
+export const planFirstFrame = (input: FirstFrameInput): { older: number; newer: number } | null => {
+  const { viewportHeight, older, newer } = input
+  let shift = input.to - input.from
+  // With no rows left on a side, that end of the list stops at the edge of the view.
+  if (newer === 0) shift = Math.max(shift, viewportHeight - (input.contentHeight - input.offset))
+  if (older === 0) shift = Math.min(shift, input.offset)
+  const rowHeight = Math.max(1, (input.bottom - input.top) / Math.max(1, input.rows))
+  const lacking = (gap: number, left: number) => (gap <= 0 ? 0 : Math.min(left, Math.ceil(gap / rowHeight) + SPARE_ROWS))
+  const add = {
+    older: lacking(input.top + shift, older),
+    newer: lacking(viewportHeight + 2 * FOLLOW_ZONE_PX - input.bottom - shift, newer),
+  }
+  return add.older > 0 || add.newer > 0 ? add : null
+}
+
 export type EdgeInput = {
   offset: number
   viewportHeight: number

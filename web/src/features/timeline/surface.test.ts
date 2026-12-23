@@ -51,6 +51,11 @@ const setup = (count = 40) => {
   const commit = () => fake.setRows(controller.rendered.peek().map((item) => ({ key: item.key, height: 50 })))
   controller.open({ target: { kind: "latest" }, items: build(), window: LIVE })
   commit()
+  // The first frame has a screenful; the rest of the window follows.
+  while (controller.debug().rest.older > 0) {
+    fake.frame()
+    commit()
+  }
   /** Run frames to the landing, committing after each, as the view renders after each signal change. */
   const land = () => {
     commit()

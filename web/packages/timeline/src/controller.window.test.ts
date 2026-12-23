@@ -108,8 +108,14 @@ describe("load more edge cases", () => {
     h.advance(300)
     expect(h.requests).toEqual(["older"])
     // A page landed and the list is still short: ask for the next one.
-    h.update(history(190, 200), LATEST_PAGE)
+    h.update(history(194, 200), LATEST_PAGE)
     h.advance(300)
+    expect(h.fake.contentHeight()).toBeLessThan(600)
+    expect(h.requests).toEqual(["older", "older"])
+    // This one fills it.
+    h.update(history(185, 200), LATEST_PAGE)
+    h.advance(300)
+    expect(h.fake.contentHeight()).toBeGreaterThan(600)
     expect(h.requests).toEqual(["older", "older"])
   })
 })

@@ -17,7 +17,7 @@ Two terms used below. A chat is **resident** when its window of rows is held in 
 
 ### Window
 
-- Start values: an initial window of about one and a half screens of rows (the Mac client uses `screenHeight / 24 + 30` rows); grow by pages while scrolling; trim to about 200 rows around the viewport once the window passes about 300.
+- Start values: an initial window of about one and a half screens of rows (the Mac client uses `screenHeight / 24 + 30` rows), of which the first frame has a screenful and the others follow, without moving anything; grow by pages while scrolling; trim to about 200 rows around the viewport once the window passes about 300.
 - Trim only rows far from the viewport, never while the user is scrolling, and compensate the offset in the same frame.
 - Load older when the top of the window is within one viewport of the scroll position, and newer within one viewport of the end, and only in response to user movement.
 - While connected, a window shows only contiguous certified history (see `core.md`). Never stitch cached rows across a hole; an earlier version did and showed a gap in the middle of a conversation.

@@ -10,6 +10,7 @@ import {
   jumpToLatestCount,
   landingOffset,
   planEdges,
+  planFirstFrame,
   planJump,
   planLanding,
   planTrim,
@@ -59,6 +60,39 @@ describe("window sizes and edges", () => {
     expect(planEdges(bottom)).toEqual({ range: { start: 100, end: 350 }, requests: [] })
     expect(planEdges({ ...bottom, range: { start: 100, end: 400 } })).toEqual({ requests: ["newer"] })
     expect(planEdges({ ...bottom, range: { start: 100, end: 400 }, hasNewer: false })).toEqual({ requests: [] })
+  })
+})
+
+describe("the rows a first frame lacks", () => {
+  // Twenty rows of 30 px fill a view of 600 px; at the latest message the content's end lies on the view's.
+  const latest = { offset: 0, viewportHeight: 600, contentHeight: 600, rows: 20, top: 0, bottom: 600, from: 600, to: 600, older: 40, newer: 0 }
+  // The sixth of 26 rows at the top of the view, with rows on both sides to come.
+  const place = { ...latest, contentHeight: 780, rows: 26, bottom: 780, from: 150, to: 0, older: 30, newer: 30 }
+
+  it("is nothing when the view is full, or there are no more", () => {
+    expect(planFirstFrame(latest)).toBeNull()
+    expect(planFirstFrame({ ...latest, rows: 10, top: 300, older: 0 })).toBeNull()
+    expect(planFirstFrame({ ...place, contentHeight: 900, rows: 30, bottom: 900 })).toBeNull()
+  })
+
+  it("closes the gap above the latest messages, with two rows to spare", () => {
+    // Ten rows of 30 px and 300 px of nothing.
+    expect(planFirstFrame({ ...latest, rows: 10, top: 300 })).toEqual({ older: 12, newer: 0 })
+    expect(planFirstFrame({ ...latest, rows: 10, top: 300, older: 5 })).toEqual({ older: 5, newer: 0 })
+  })
+
+  it("fills the view below a place, and past the follow zone", () => {
+    // 630 px from the place down: the view is full, but its end is 30 px away.
+    expect(planFirstFrame(place)).toEqual({ older: 0, newer: 4 })
+    expect(planFirstFrame({ ...place, contentHeight: 450, rows: 15, bottom: 450 })).toEqual({ older: 0, newer: 15 })
+  })
+
+  it("counts on the list stopping at its end", () => {
+    // Nothing newer: the last row rests on the bottom edge, and the space opens above.
+    const end = { ...place, contentHeight: 450, rows: 15, bottom: 450, newer: 0 }
+    expect(planFirstFrame(end)).toEqual({ older: 7, newer: 0 })
+    // Nothing older: the first row stays at the top.
+    expect(planFirstFrame({ ...place, from: 30, to: 300, older: 0, newer: 0 })).toBeNull()
   })
 })
 
