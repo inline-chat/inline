@@ -4366,32 +4366,18 @@ fn card_harness(harness: &Arc<FakeHarness>) -> work::recovery_tests::CardHarness
     }
 }
 
-/// While an approval card waits, a typed message is held with a note, not
-/// lost in the blocked turn; answering the card lets it in.
+/// A message typed while an approval card waits goes to the agent at once,
+/// and the card stays open.
 #[tokio::test]
-async fn a_message_typed_while_a_card_waits_goes_in_once_it_is_answered() {
+async fn a_message_typed_while_a_card_waits_goes_straight_in() {
     let (runtime, harness, _cleanup) = session_fixture(false, true, true);
-    work::recovery_tests::input_waits_for_an_open_card(
+    work::recovery_tests::input_goes_past_an_open_card(
         runtime.agent.clone(),
         card_harness(&harness),
     )
     .await;
 }
 
-/// With two cards up, answering the newer one still holds input for the
-/// older one.
-#[tokio::test]
-async fn held_input_waits_for_every_open_card() {
-    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
-    work::recovery_tests::input_waits_for_every_open_card(
-        runtime.agent.clone(),
-        card_harness(&harness),
-    )
-    .await;
-}
-
-/// A card left by a session that ended holds nothing in the next one, and
-/// input it held is offered once.
 #[tokio::test]
 async fn an_offline_session_is_let_go_and_reopened() {
     let (runtime, harness, _cleanup) = session_fixture(false, true, true);
@@ -4424,13 +4410,6 @@ async fn a_card_left_a_day_is_stopped_for_an_update() {
         card_harness(&harness),
     )
     .await;
-}
-
-#[tokio::test]
-async fn a_card_from_an_ended_session_holds_no_input() {
-    let (runtime, harness, _cleanup) = session_fixture(false, true, true);
-    work::recovery_tests::stale_card_holds_nothing(runtime.agent.clone(), card_harness(&harness))
-        .await;
 }
 
 #[tokio::test]

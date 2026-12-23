@@ -1568,10 +1568,13 @@ impl ClaudeMapper {
                 None,
             ),
         };
-        if matches!(decision, PermissionDecision::Deny { .. })
-            && let Some(tool_use) = &request.tool_use_id
-        {
-            self.denied_tool_uses.insert(tool_use.clone());
+        if let Some(tool_use) = &request.tool_use_id {
+            if matches!(decision, PermissionDecision::Deny { .. }) {
+                self.denied_tool_uses.insert(tool_use.clone());
+            } else if let Some(tool) = self.tools.get_mut(tool_use) {
+                // It runs from now, not from when it asked.
+                tool.started = tokio::time::Instant::now();
+            }
         }
         self.pending.remove(interaction.as_str());
         Ok(AnswerPlan {
@@ -4432,6 +4435,29 @@ mod tests {
         let mut tools = mapper.detachable_tools(std::time::Duration::ZERO);
         tools.sort();
         assert_eq!(tools, vec!["toolu_agent", "toolu_bash"]);
+    }
+
+    /// A steer sent while a command waits for approval must not push that
+    /// command to the background the moment it is allowed.
+    #[test]
+    fn an_approved_command_is_only_as_old_as_its_approval() {
+        let age = std::time::Duration::from_secs(3);
+        let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000001");
+        mapper.message(&message(steer_tool_use("toolu_bash", "Bash")));
+        asked(
+            &mut mapper,
+            "p1",
+            json!({"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_bash",
+                "input": {"command": "sleep 60"}}),
+        );
+        mapper.tools.get_mut("toolu_bash").unwrap().started -= age;
+        assert_eq!(mapper.detachable_tools(age), ["toolu_bash"]);
+        let allow = InteractionResponse::Decision {
+            decision: DecisionId::new(ALLOW).unwrap(),
+            message: None,
+        };
+        answered(&mut mapper, "p1", allow).unwrap();
+        assert!(mapper.detachable_tools(age).is_empty());
     }
 
     fn aborted_outcome(mapper: &mut ClaudeMapper, input: &str) -> TurnOutcome {
