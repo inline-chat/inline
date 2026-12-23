@@ -21,7 +21,9 @@ mock.module("@in/server/libs/openAI", () => ({ openaiClient: undefined }))
 describe("bridge v2 end to end", () => {
   const host = useLiveRealtimeHost()
 
-  async function runRustSide(testName: string) {
+  const runRustSide = (testName: string) => runCargoTest("--bin", "inline", `bridge::v2::e2e::${testName}`)
+
+  async function runCargoTest(...target: string[]) {
     const suffix = crypto.randomUUID()
     const owner = await testUtils.createUser(`bridge-v2-owner-${suffix}@example.test`)
     const bot = await testUtils.createUser(`bridge-v2-bot-${suffix}@example.test`)
@@ -45,8 +47,7 @@ describe("bridge v2 end to end", () => {
     const origin = `127.0.0.1:${host.server.port}`
     const repo = path.resolve(import.meta.dir, "../../../..")
     const cargo = Bun.spawn(
-      ["cargo", "test", "-j", "2", "-p", "inline-cli", "--bin", "inline", `bridge::v2::e2e::${testName}`,
-        "--", "--ignored", "--exact", "--nocapture"],
+      ["cargo", "test", "-j", "2", "-p", "inline-cli", ...target, "--", "--ignored", "--exact", "--nocapture"],
       {
         cwd: repo,
         env: {
@@ -94,5 +95,10 @@ describe("bridge v2 end to end", () => {
 
   test("Claude Code: a DM answers, uses Inline tools, asks for approval and releases", async () => {
     await runRustSide("claude_round_trip_through_inline")
+  }, 30 * 60_000)
+
+  // Needs the released 0.7.26 CLI, which harness-compat.yml downloads (see cli/tests/released_supervisor.rs).
+  test.skipIf(!process.env["INLINE_E2E_RELEASED_CLI"])("the 0.7.26 update supervisor keeps this build through three outages, and rolls 0.7.26 back", async () => {
+    await runCargoTest("--test", "released_supervisor")
   }, 30 * 60_000)
 })

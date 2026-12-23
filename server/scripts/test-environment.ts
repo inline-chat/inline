@@ -10,6 +10,8 @@ const runtimeVariables = [
 // (the bridge v2 run builds and drives the Rust CLI with a local Codex).
 const optInVariables = [
   "INLINE_BRIDGE_V2_E2E_TARGET",
+  // The released CLI whose update supervisor runs this build (cli/tests/released_supervisor.rs).
+  "INLINE_E2E_RELEASED_CLI",
   // The opt-in real-session bridge lab (cli/src/bridge/v2/e2e.rs).
   "INLINE_V2_E2E_REAL_OUT", "INLINE_V2_E2E_REAL_CLAUDE", "INLINE_V2_E2E_REAL_CODEX",
 ] as const
