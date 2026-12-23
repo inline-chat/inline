@@ -191,7 +191,8 @@ Mid-turn direct input steers the running turn when the provider supports it.
 - `/release` or `/terminal` stops the turn and its background work, drops the
   messages that still wait, and posts the command to continue once the session
   has closed (Codex `thread/closed`, Claude's process exit): continuing it
-  before that fails. Do not drive one session from two clients at once.
+  before that fails. A message that comes in while it closes opens it again
+  instead. Do not drive one session from two clients at once.
 - OpenCode 2.2+ shares the live session with the owner's terminal: `/terminal`
   gives the `opencode --session <id>` command.
 
@@ -208,8 +209,10 @@ Mid-turn direct input steers the running turn when the provider supports it.
   (default) shows prose plus grouped, collapsible tool rows and a separate final
   answer; **Friendly** shows only short prose updates and the answer.
   Approvals, questions and errors are cards in both. A message typed while a
-  card is open goes to the agent, which reads it once the card is answered. A
-  consumed steer ends the current progress message.
+  card is open goes to the agent, which reads it once the card is answered. One
+  the agent had not read when its turn was cut off ("No, and tell Codex what to
+  do differently", `/stop`) runs next: Codex drops those, so its driver says so
+  (`InputFact::Unread`). A consumed steer ends the current progress message.
 - Approvals, plans, questions, reviews and suggestions render as native blocks
   (`bridge/v2/blocks/`). Approving needs the approve grant; any grant may answer
   a question.
@@ -322,9 +325,11 @@ Implemented in `bridge/update_supervisor.rs` and `bridge/update_activity.rs`.
   pending updates. The binary in the bridge `bin` directory is the supervisor's.
 - Restarts keep session bindings, thread settings and durable delivery records.
   A message that never reached the agent runs after the restart, read again
-  from Inline, so an edit counts and a deleted one does not run. One that may
-  have reached it is settled with the session and never sent twice. A `/new`
-  task or a widget press can't be read back: its sender is asked to repeat it.
+  from Inline, so an edit counts and a deleted one does not run; while Inline
+  can't answer, it is tried again every minute. Waiting messages do not hold an
+  update. One that may have reached the agent is settled with the session and
+  never sent twice. A `/new` task or a widget press can't be read back: its
+  sender is asked to repeat it.
 - Before a store schema migration, a sibling backup of the bridge database is
   written. Stop every bridge process before restoring one.
 

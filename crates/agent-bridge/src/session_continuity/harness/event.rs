@@ -852,6 +852,9 @@ pub enum InputFact {
     },
     /// The harness dropped or cancelled it (Claude `cancelQueued`, queue delete).
     Cancelled,
+    /// The harness dropped it with the turn it was steered into, which was
+    /// cut off before the agent read it (Codex). It never ran.
+    Unread,
     /// The harness rejected it.
     Rejected {
         /// Native reason.

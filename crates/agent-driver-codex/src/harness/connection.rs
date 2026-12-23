@@ -1587,13 +1587,21 @@ impl Session for CodexSession {
                     self.inner.emit_all(lost);
                     InputDisposition::Started { turn }
                 }
-                Delivery::Steer { expected_turn, .. } => InputDisposition::Steered {
-                    turn: response
+                Delivery::Steer { expected_turn, .. } => {
+                    let turn = response
                         .get("turnId")
                         .and_then(Value::as_str)
                         .and_then(|turn| TurnId::new(turn).ok())
-                        .unwrap_or_else(|| expected_turn.clone()),
-                },
+                        .unwrap_or_else(|| expected_turn.clone());
+                    let unread = self
+                        .inner
+                        .mapper
+                        .lock()
+                        .expect("mapper poisoned")
+                        .steered(turn.clone(), input.id.clone());
+                    self.inner.emit_all(unread);
+                    InputDisposition::Steered { turn }
+                }
                 Delivery::Queue => InputDisposition::Queued {
                     entry: response
                         .pointer("/queuedSubmission/id")
