@@ -887,7 +887,8 @@ class MessageViewAppKit: NSView {
 
     let desiredView: NSView?
     if hasVoiceInDocumentSlot {
-      voiceMessageView.configure(message: fullMessage.message, outgoing: usesOutgoingBubbleStyle)
+      // Accent like the file buttons beside it; white in your own bubble.
+      voiceMessageView.configure(message: fullMessage.message, outgoing: usesOutgoingBubbleStyle, accentColor: Theme.accentColor)
       desiredView = voiceMessageView
     } else if let album = props.album, album.hasFiles {
       let files = albumFilesView ?? {
