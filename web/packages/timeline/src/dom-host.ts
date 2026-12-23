@@ -213,6 +213,12 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
   let pointerInputSent = false
   let touchY: number | undefined
   let touchDirection: "up" | "down" | undefined
+  /**
+   * What the fingers went down on. A touch's events go to that element to the end, also when it is gone from the page
+   * (an agent's message changing under the finger) and nothing of them reaches the container: they are heard there.
+   */
+  const touched = new Set<EventTarget>()
+  const passive = { passive: true } as const
 
   const onWheel = (event: WheelEvent) => {
     // Ctrl with a wheel is pinch zoom on trackpads, not scrolling.
@@ -221,14 +227,30 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
   }
 
   const onTouchStart = (event: TouchEvent) => {
+    const { target } = event
+    if (target && !touched.has(target)) {
+      touched.add(target)
+      target.addEventListener("touchmove", onTouchMove, passive)
+      target.addEventListener("touchend", onTouchEnd, passive)
+      target.addEventListener("touchcancel", onTouchEnd, passive)
+    }
     touchY = event.touches[0]?.clientY
     touchDirection = undefined
     offset.touchStart()
     emit({ kind: "input", source: "touch", held: true })
   }
 
-  const onTouchMove = (event: TouchEvent) => {
-    const y = event.touches[0]?.clientY
+  const letGo = () => {
+    for (const target of touched) {
+      target.removeEventListener("touchmove", onTouchMove)
+      target.removeEventListener("touchend", onTouchEnd)
+      target.removeEventListener("touchcancel", onTouchEnd)
+    }
+    touched.clear()
+  }
+
+  const onTouchMove = (event: Event) => {
+    const y = (event as TouchEvent).touches[0]?.clientY
     if (y === undefined || touchY === undefined) return
     const dy = y - touchY
     touchY = y
@@ -240,8 +262,9 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
     emit({ kind: "input", source: "touch", direction, held: true })
   }
 
-  const onTouchEnd = (event: TouchEvent) => {
-    if (event.touches.length > 0) return
+  const onTouchEnd = (event: Event) => {
+    if ((event as TouchEvent).touches.length > 0) return
+    letGo()
     touchY = undefined
     touchDirection = undefined
     offset.touchEnd()
@@ -308,12 +331,8 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
   }
   const onActivity = () => emit({ kind: "activity", ...activity() })
 
-  const passive = { passive: true } as const
   container.addEventListener("wheel", onWheel, passive)
   container.addEventListener("touchstart", onTouchStart, passive)
-  container.addEventListener("touchmove", onTouchMove, passive)
-  container.addEventListener("touchend", onTouchEnd, passive)
-  container.addEventListener("touchcancel", onTouchEnd, passive)
   container.addEventListener("keydown", onKeyDown)
   container.addEventListener("pointerdown", onPointerDown)
   container.addEventListener("scroll", onScroll, passive)
@@ -351,9 +370,7 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
       cancelScrollEndFallback?.()
       container.removeEventListener("wheel", onWheel)
       container.removeEventListener("touchstart", onTouchStart)
-      container.removeEventListener("touchmove", onTouchMove)
-      container.removeEventListener("touchend", onTouchEnd)
-      container.removeEventListener("touchcancel", onTouchEnd)
+      letGo()
       container.removeEventListener("keydown", onKeyDown)
       container.removeEventListener("pointerdown", onPointerDown)
       container.removeEventListener("scroll", onScroll)
