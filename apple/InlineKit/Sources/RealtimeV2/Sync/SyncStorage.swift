@@ -80,6 +80,17 @@ public struct DirectChat: Sendable {
   }
 }
 
+/// The chats and spaces on the account's list.
+public struct AccountCatalog: Equatable, Sendable {
+  public var dialogIDs: Set<Int64>
+  public var spaceIDs: Set<Int64>
+
+  public init(dialogIDs: Set<Int64> = [], spaceIDs: Set<Int64> = []) {
+    self.dialogIDs = dialogIDs
+    self.spaceIDs = spaceIDs
+  }
+}
+
 /// Where sync left off. A read throws when the answer cannot be had right now, which is not the
 /// same as there being none.
 public protocol SyncStorage: Sendable {
@@ -99,6 +110,8 @@ public protocol SyncStorage: Sendable {
   func getHistoryRevision(for key: BucketKey) async throws -> Int64
   /// Counts removals of chats and spaces.
   func getRemovalRevision() async throws -> Int64
+  /// What is on the account's list here now, less what the server does not know yet.
+  func getAccountCatalog() async throws -> AccountCatalog
 
   /// Forgets every position.
   @discardableResult
@@ -114,4 +127,5 @@ public extension SyncStorage {
   func getDirectChats() async throws -> [DirectChat] { [] }
   func getHistoryRevision(for _: BucketKey) async throws -> Int64 { 0 }
   func getRemovalRevision() async throws -> Int64 { 0 }
+  func getAccountCatalog() async throws -> AccountCatalog { AccountCatalog() }
 }

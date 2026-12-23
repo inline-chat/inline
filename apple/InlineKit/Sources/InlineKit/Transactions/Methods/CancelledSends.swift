@@ -29,6 +29,8 @@ final class CancelledSends: Sendable {
   private struct State {
     var pending: [Int64: Pending] = [:]
     var landed: Set<Landed> = []
+    /// Being deleted on the server, by random ID.
+    var deleting: Set<Int64> = []
   }
 
   private static let key = "cancelledSends"
@@ -54,13 +56,32 @@ final class CancelledSends: Sendable {
     }
   }
 
-  /// The chat a cancelled send landed in, or nil when `randomId` wasn't cancelled.
+  /// The chat a cancelled send landed in, or nil when `randomId` wasn't cancelled. It says so
+  /// until the message is deleted: what the caller stores may be rolled back, or the app quit.
   func land(randomId: Int64, messageId: Int64) -> Target? {
     state.withLock { state in
-      guard let target = state.pending.removeValue(forKey: randomId)?.target else { return nil }
-      save(state.pending)
+      guard let target = state.pending[randomId]?.target else { return nil }
       state.landed.insert(Landed(chatId: target.chatId, messageId: messageId))
       return target
+    }
+  }
+
+  /// Deletes a send that landed, once however often that is heard, and then forgets it.
+  func delete(
+    randomId: Int64,
+    isolation _: isolated (any Actor)? = #isolation,
+    _ delete: () async throws -> Void
+  ) async throws {
+    guard state.withLock({ $0.pending[randomId] != nil && $0.deleting.insert(randomId).inserted }) else { return }
+    defer { state.withLock { _ = $0.deleting.remove(randomId) } }
+    try await delete()
+    forget(randomId: randomId)
+  }
+
+  /// It is deleted, or the user sends it after all.
+  func forget(randomId: Int64) {
+    state.withLock { state in
+      if state.pending.removeValue(forKey: randomId) != nil { save(state.pending) }
     }
   }
 

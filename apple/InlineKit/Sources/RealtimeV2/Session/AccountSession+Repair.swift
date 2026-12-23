@@ -138,6 +138,8 @@ extension AccountSession {
     }
 
     let removalRevision = try await dependencies.syncStorage.getRemovalRevision()
+    // Before the list is made: a chat that comes after it is not missing there.
+    let catalogBefore = try await dependencies.syncStorage.getAccountCatalog()
     async let fetchedMe = fetch(.getMe, .getMe(.init()))
     async let fetchedSettings = fetch(.getUserSettings, .getUserSettings(.init()))
     guard case let .getChats(chats) = try await fetch(.getChats, .getChats(.init())) else {
@@ -154,7 +156,8 @@ extension AccountSession {
         projection: .chats(chats),
         checkpointState: checkpoint,
         mutationToken: token,
-        catalogHistoryAdmission: admission
+        catalogHistoryAdmission: admission,
+        catalogBefore: catalogBefore
       )
       guard case let .chats(persisted)? = await persist(part) else { return .failed(permanent: false) }
       install(persisted.seededStates)
@@ -184,6 +187,7 @@ extension AccountSession {
       catalogHistoryAdmission: admission,
       replacesActiveCatalog: replacesCatalog,
       dropsUnlisted: dropsUnlisted,
+      catalogBefore: catalogBefore,
       requiresProjectionAudit: isAudit,
       reason: "\(reason)"
     )

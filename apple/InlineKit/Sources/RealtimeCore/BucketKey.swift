@@ -255,4 +255,12 @@ extension Update {
       return false
     }
   }
+
+  /// Whether this fetched update says something else than the live copy of the
+  /// same sequence. A skip does not: the server leaves out what a later update
+  /// replaces.
+  func contradicts(_ live: Update) -> Bool {
+    if case .chatSkipPts = update { return false }
+    return !hasSameEffect(as: live)
+  }
 }

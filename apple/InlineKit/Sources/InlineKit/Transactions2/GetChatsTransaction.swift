@@ -157,12 +157,15 @@ public struct GetChatsTransaction: Transaction2 {
 
   /// `dropsUnlisted` takes what is here and not in the snapshot out of the active
   /// catalog. `replacesActiveCatalog` does so too, and starts what is in it over
-  /// from there. Without either, not being in the snapshot means nothing.
+  /// from there. Without either, not being in the snapshot means nothing. Only what
+  /// was here before the server made the snapshot, `catalogBefore`, can be missing
+  /// from it; without that, what is here now.
   static func applySnapshot(
     _ result: InlineProtocol.GetChatsResult,
     userProjectionAdmission: UserProjectionAdmission = .missingOnly,
     replacesActiveCatalog: Bool = false,
     dropsUnlisted: Bool = false,
+    catalogBefore: AccountCatalog? = nil,
     coldBootstrapChatIDs: Set<Int64> = [],
     in db: Database
   ) throws -> SnapshotImportResult {
@@ -460,7 +463,7 @@ public struct GetChatsTransaction: Transaction2 {
       }
       if replacesActiveCatalog || dropsUnlisted {
         // A record that could not be stored is listed all the same.
-        retiredBucketKeys = try dropUnlisted(result, in: db)
+        retiredBucketKeys = try dropUnlisted(result, of: catalogBefore ?? AccountCatalog(in: db), in: db)
       }
       if replacesActiveCatalog, failures.reports.isEmpty {
         for chat in chats {
@@ -566,22 +569,25 @@ public struct GetChatsTransaction: Transaction2 {
     }
   }
 
-  /// Takes what the server's list of everything the account has does not have out
-  /// of the active catalog, retaining cached Space, Dialog read state, Chat,
-  /// Message, and File rows. Returns what sync need not follow anymore.
+  /// Takes what the account had before, and the server's list of everything it has
+  /// does not, out of the active catalog, retaining cached Space, Dialog read
+  /// state, Chat, Message, and File rows. Returns what sync need not follow
+  /// anymore.
   private static func dropUnlisted(
     _ list: InlineProtocol.GetChatsResult,
+    of before: AccountCatalog,
     in db: Database
   ) throws -> Set<BucketKey> {
     var retiredBucketKeys = Set<BucketKey>()
 
-    for spaceID in try SpaceCatalogStore.excludeAll(except: Set(list.spaces.map(\.id)), in: db) {
+    for spaceID in try SpaceCatalogStore.exclude(before.spaceIDs.subtracting(list.spaces.map(\.id)), in: db) {
       retiredBucketKeys.insert(.space(id: spaceID))
     }
 
     let listedPeers = list.dialogs.map(\.peer) + list.chats.map(\.peerID)
     let listedDialogIDs = Set(listedPeers.filter(validPeer).map { Dialog.getDialogId(peerId: $0.toPeer()) })
-    for dialog in try Dialog.catalogActive().fetchAll(db) where !listedDialogIDs.contains(dialog.id) {
+    let unlistedDialogIDs = before.dialogIDs.subtracting(listedDialogIDs)
+    for dialog in try Dialog.catalogActive().fetchAll(db) where unlistedDialogIDs.contains(dialog.id) {
       if try isLeftOut(dialog, of: listedDialogIDs, in: db) { continue }
       if let key = bucketKey(for: dialog) {
         retiredBucketKeys.insert(key)
@@ -597,16 +603,15 @@ public struct GetChatsTransaction: Transaction2 {
     return retiredBucketKeys
   }
 
-  /// Whether the server's list leaves this chat out although the account has it:
-  /// the server does not know it yet, or it is a reply thread hidden from the
-  /// list. Such a thread goes when the chat it hangs from does.
+  /// Whether the server's list leaves this chat out although the account has it: it
+  /// is a reply thread hidden from the list. That goes when the chat it hangs from
+  /// does.
   private static func isLeftOut(
     _ dialog: Dialog,
     of listedDialogIDs: Set<Int64>,
     in db: Database
   ) throws -> Bool {
     guard let chatID = dialog.peerThreadId, var chat = try Chat.fetchOne(db, key: chatID) else { return false }
-    if chat.createState != nil { return true }
     var dialog = dialog
     var seen: Set<Int64> = []
     while dialog.chatListHidden == true, let parentID = chat.parentChatId, seen.insert(parentID).inserted {

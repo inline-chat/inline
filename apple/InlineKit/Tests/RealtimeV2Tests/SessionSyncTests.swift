@@ -176,6 +176,8 @@ struct SessionSyncTests {
   func refusedAccountChange() async throws {
     let store = TestStore.synced([.user: .at(1)])
     await store.fail(with: .rejected(category: "sync_apply:reducer_failed:newChat:foreign_key"))
+    let before = AccountCatalog(dialogIDs: [10], spaceIDs: [1])
+    await store.setCatalog(before)
     let removal = Update.OneOf_Update.userRemovedFromChat(.with { $0.chatID = 10 })
     let history = [BucketKey.user: [Update.OneOf_Update.updateUserSettings(.init())]]
     let server = Mutex<TestServer?>(nil)
@@ -183,6 +185,7 @@ struct SessionSyncTests {
       // This happens after the position was taken, and nobody says so.
       if call.method == .getChats, let server = server.withLock({ $0 }) {
         await server.write(.user, .updateUserSettings(.init()), push: false)
+        await store.setCatalog(AccountCatalog(dialogIDs: [10, 11], spaceIDs: [1]))
       }
       return await Self.account(call)
     }
@@ -195,6 +198,8 @@ struct SessionSyncTests {
       let accounts = await store.accounts
       #expect(accounts.map(\.checkpointState.seq) == [3])
       #expect(accounts.map(\.dropsUnlisted) == [true])
+      // A chat that came while the server made its list is not missing there.
+      #expect(accounts.map(\.catalogBefore) == [before])
       // Its chats and spaces are in order: they keep their own positions.
       #expect(accounts.map(\.replacesActiveCatalog) == [false])
     }

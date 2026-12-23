@@ -875,7 +875,7 @@ struct SyncEngine {
         guard live.seq > start.seq, live.seq <= content.through else { return false }
         if content.skipped.contains(Int64(live.seq)) { return true }
         fetched = fetched.drop { $0.seq < live.seq }
-        return fetched.first.map { $0.seq == live.seq && !$0.hasSameEffect(as: live) } ?? false
+        return fetched.first.map { $0.seq == live.seq && $0.contradicts(live) } ?? false
       }
       buckets[key]!.buffer.remove(through: content.through)
       if conflict { queue.append(.problem(key, .liveConflict)) }

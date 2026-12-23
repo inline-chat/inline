@@ -11,7 +11,7 @@ const ASKED_AT_ONCE: usize = 8;
 /// What is stored of the account's chats and spaces.
 #[derive(Debug)]
 pub(super) struct StoredCatalog {
-    /// Each chat, with the one it is a reply thread of.
+    /// Each chat, with the one above it for a reply thread hidden from the list.
     chats: HashMap<InlineId, Option<InlineId>>,
     spaces: Vec<InlineId>,
 }
@@ -37,7 +37,11 @@ impl SdkBackend {
                 .map_err(store_error_to_backend)?
                 .dialogs
                 .iter()
-                .map(|dialog| (dialog.chat_id, dialog.parent_chat_id))
+                .map(|dialog| {
+                    let is_hidden = dialog.chat_list_hidden == Some(true);
+                    let above = dialog.parent_chat_id.filter(|_| is_hidden);
+                    (dialog.chat_id, above)
+                })
                 .collect(),
             spaces: directory
                 .map_err(store_error_to_backend)?
@@ -52,10 +56,9 @@ impl SdkBackend {
     /// Finds the stored chats and spaces that the account cannot reach anymore,
     /// given the server's list, made since, of everything it can.
     ///
-    /// That list leaves out reply threads that are hidden from it, and losing a
-    /// chat deletes its messages here. So the server is asked about each chat
-    /// that is not listed. A reply thread is as reachable as the chat it hangs
-    /// from: it is only asked about when that one is lost.
+    /// Losing a chat deletes its messages here, so the server is asked about each
+    /// chat that is not listed. A reply thread hidden from the list is only asked
+    /// about when the chat it hangs from is lost: there can be very many.
     pub(super) async fn find_lost(
         &self,
         session: &StoredSession,
@@ -246,12 +249,32 @@ mod tests {
         }
     }
 
-    /// Rebuilds an account that has these chats, given with their parents, and
-    /// these spaces. Returns the chats it has then, what it was told, and what the
-    /// server was asked.
+    /// A stored chat.
+    fn stored(id: i64) -> DialogRecord {
+        DialogRecord::new(InlineId::new(id))
+    }
+
+    /// A stored reply thread that the list shows.
+    fn thread(id: i64, parent: i64) -> DialogRecord {
+        DialogRecord {
+            parent_chat_id: Some(InlineId::new(parent)),
+            ..stored(id)
+        }
+    }
+
+    /// One that it does not.
+    fn hidden(id: i64, parent: i64) -> DialogRecord {
+        DialogRecord {
+            chat_list_hidden: Some(true),
+            ..thread(id, parent)
+        }
+    }
+
+    /// Rebuilds an account that has these chats. Returns what it was told, the
+    /// chats it has then, and what the server was asked.
     async fn rebuild(
         store: &InMemoryStore,
-        chats: &[(i64, Option<i64>)],
+        chats: Vec<DialogRecord>,
         server: Server,
     ) -> (BackendResult<Vec<ClientEvent>>, Vec<i64>, Vec<i64>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -306,11 +329,7 @@ mod tests {
             }
         });
         store.save_session(connect_session()).await.unwrap();
-        for (id, parent) in chats {
-            let dialog = DialogRecord {
-                parent_chat_id: parent.map(InlineId::new),
-                ..DialogRecord::new(InlineId::new(*id))
-            };
+        for dialog in chats {
             store.record_dialog(dialog).await.unwrap();
         }
         let backend = SdkBackend::builder()
@@ -353,41 +372,43 @@ mod tests {
             listed: vec![7],
             spaces: Vec::new(),
             other: |chat| match chat {
-                // Lost: a chat, one that no longer exists, a reply thread, one in a
-                // space it left, and one that only a bot of its is in.
+                // Lost: a chat, some that no longer exist, one in a space it left,
+                // and one that only a bot of its is in.
                 8 => Err(proto::rpc_error::Code::PeerIdInvalid),
-                9 | 81 => Err(proto::rpc_error::Code::ChatIdInvalid),
+                9 | 72 | 81 => Err(proto::rpc_error::Code::ChatIdInvalid),
                 13 => Err(proto::rpc_error::Code::SpaceIdInvalid),
                 14 => Ok(Some(5)),
-                // The server lists no hidden ones, and may be in trouble.
-                10 | 82 => Ok(None),
+                10 | 73 | 82 => Ok(None),
+                // It may be in trouble.
                 _ => Err(proto::rpc_error::Code::InternalError),
             },
             asked: Mutex::default(),
         };
-        let chats = [
-            (7, None),
-            (71, Some(7)),
-            (711, Some(71)),
-            (8, None),
-            (81, Some(8)),
-            (82, Some(81)),
-            (9, None),
-            (10, None),
-            (101, Some(10)),
-            (11, None),
+        let chats = vec![
+            stored(7),
+            hidden(71, 7),
+            hidden(711, 71),
+            thread(72, 7),
+            thread(73, 7),
+            stored(8),
+            hidden(81, 8),
+            hidden(82, 81),
+            stored(9),
+            stored(10),
+            hidden(101, 10),
+            stored(11),
             // Its chat was never seen here.
-            (121, Some(12)),
-            (13, None),
-            (14, None),
+            hidden(121, 12),
+            stored(13),
+            stored(14),
         ];
-        let (events, left, asked) = rebuild(&InMemoryStore::new(), &chats, server).await;
-        assert_eq!(deleted(&events.unwrap()), [8, 9, 13, 14, 81]);
-        assert_eq!(left, [7, 10, 11, 71, 82, 101, 121, 711]);
+        let (events, left, asked) = rebuild(&InMemoryStore::new(), chats, server).await;
+        assert_eq!(deleted(&events.unwrap()), [8, 9, 13, 14, 72, 81]);
+        assert_eq!(left, [7, 10, 11, 71, 73, 82, 101, 121, 711]);
         assert_eq!(
             asked,
-            [8, 9, 10, 11, 13, 14, 81, 82, 121],
-            "nothing under a reachable chat"
+            [8, 9, 10, 11, 13, 14, 72, 73, 81, 82, 121],
+            "nothing hidden under a reachable chat"
         );
     }
 
@@ -400,7 +421,7 @@ mod tests {
             asked: Mutex::default(),
         };
         let store = InMemoryStore::new();
-        let (events, left, _) = rebuild(&store, &[(8, None)], server).await;
+        let (events, left, _) = rebuild(&store, vec![stored(8)], server).await;
         assert!(events.is_err(), "it is tried again");
         assert_eq!(left, [8], "and nothing of the list is in yet");
     }
@@ -427,7 +448,7 @@ mod tests {
             other: |_| Ok(None),
             asked: Mutex::default(),
         };
-        let (events, _, asked) = rebuild(&store, &[], server).await;
+        let (events, _, asked) = rebuild(&store, Vec::new(), server).await;
         let removed: Vec<_> = events
             .unwrap()
             .into_iter()

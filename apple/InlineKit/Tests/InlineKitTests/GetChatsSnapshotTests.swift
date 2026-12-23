@@ -1044,6 +1044,12 @@ struct GetChatsSnapshotTests {
       try add(30, createState: .pending)
       try add(31, createState: .failed)
       try makeFolder(id: 2, title: "Omitted").saveFull(db)
+      let before = try AccountCatalog(in: db)
+      // While the server made its list, a thread and a space came, and one that was
+      // being created then is there now.
+      try Space(from: makeSpace(id: 3, seq: 5)).save(db)
+      try add(50)
+      try db.execute(sql: "UPDATE chat SET createState = NULL WHERE id = 30")
 
       var result = InlineProtocol.GetChatsResult()
       result.spaces = [makeSpace(id: 1, seq: 5)]
@@ -1054,15 +1060,16 @@ struct GetChatsSnapshotTests {
         userProjectionAdmission: .alreadyValidated,
         replacesActiveCatalog: startsOver,
         dropsUnlisted: !startsOver,
+        catalogBefore: before,
         in: db
       )
 
       #expect(imported.failures.isEmpty)
       #expect(imported.retiredBucketKeys == Set([.space(id: 2)] + [13, 20, 21, 22].map { .chat(peer: makeChatPeer(id: $0)) }))
-      #expect(try Dialog.catalogActive().fetchAll(db).map(\.id).sorted() == [10, 11, 12, 30, 31, 41])
-      #expect(try Space.catalogActive().fetchAll(db).map(\.id) == [1])
+      #expect(try Dialog.catalogActive().fetchAll(db).map(\.id).sorted() == [10, 11, 12, 30, 31, 41, 50])
+      #expect(try Space.catalogActive().fetchAll(db).map(\.id).sorted() == [1, 3])
       #expect(try DialogFolder.fetchCount(db) == 0)
-      #expect(try Chat.fetchCount(db) == 11)
+      #expect(try Chat.fetchCount(db) == 12)
       if !startsOver {
         // The chat it has is behind, and catches up by itself.
         #expect(imported.catchUpTargets[.chat(peer: makeChatPeer(id: 10))] == 8)

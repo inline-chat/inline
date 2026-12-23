@@ -151,6 +151,14 @@ pub(crate) fn same_effect(left: &proto::Update, right: &proto::Update) -> bool {
     }
 }
 
+/// Whether a fetched update says something else than the live copy of the same
+/// sequence. A skip does not: the server leaves out what a later update
+/// replaces.
+pub(crate) fn contradicts(fetched: &proto::Update, live: &proto::Update) -> bool {
+    !matches!(fetched.update, Some(proto::update::Update::ChatSkipPts(_)))
+        && !same_effect(fetched, live)
+}
+
 pub(crate) fn max_date<'a>(updates: impl IntoIterator<Item = &'a proto::Update>) -> i64 {
     updates
         .into_iter()

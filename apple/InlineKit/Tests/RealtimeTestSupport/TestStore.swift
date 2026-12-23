@@ -16,6 +16,7 @@ public actor TestStore: ApplyUpdates, SyncStorage {
   private var failedRevisions = 0
   /// The removals the store knows of.
   private var removalRevision: Int64 = 0
+  private var catalog = AccountCatalog()
   /// What each stored page said it knew of removals.
   public private(set) var expectedRevisions: [Int64?] = []
   private var gate: Gate?
@@ -65,6 +66,10 @@ public actor TestStore: ApplyUpdates, SyncStorage {
     }
     return removalRevision
   }
+
+  public func getAccountCatalog() -> AccountCatalog { catalog }
+
+  public func setCatalog(_ value: AccountCatalog) { catalog = value }
 
   public func setRemovalRevision(_ value: Int64) { removalRevision = value }
 
