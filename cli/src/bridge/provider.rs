@@ -397,15 +397,15 @@ fn probe_configured_provider_with_runtime(
                 "Codex {parsed_version} is too old for this Inline bridge; update Codex/ChatGPT, then retry"
             ));
         }
-        let auth = probe_command(
+        // Codex fails this command when it is signed out. What it prints when
+        // signed in depends on the way ("Logged in using ChatGPT", "API key
+        // configured") and has changed between versions.
+        probe_command(
             provider_id,
             executable,
             &["login", "status"],
             "Codex authentication",
         )?;
-        if !auth.to_ascii_lowercase().contains("logged in") {
-            return Err("Codex is not authenticated; run `codex login` and retry".to_string());
-        }
         return Ok(ProviderProbe {
             provider_id: "codex",
             display_name: "Codex",
@@ -1256,6 +1256,22 @@ mod tests {
             .expect("setup must retry an inconclusive inventory probe");
         assert_eq!(probe.executable, executable);
         assert_eq!(probe.version, "opencode v2.0.32");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_is_signed_in_however_it_words_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("codex");
+        let probe = |status: &str| {
+            std::fs::write(&executable, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.180.0'; else {status}; fi\n")).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            probe_configured_provider("codex", &executable)
+        };
+        probe("echo 'Logged in using ChatGPT' >&2").expect("ChatGPT");
+        probe("echo 'API key configured - sk-***' >&2").expect("API key");
+        assert!(probe("echo 'Not logged in' >&2; exit 1").is_err());
     }
 
     #[cfg(unix)]
