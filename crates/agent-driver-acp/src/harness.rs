@@ -724,7 +724,6 @@ impl Session for AcpSession {
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError> {
         Box::pin(async move {
             let _mutation = self.inner.mutation.lock().await;
-            let cancelled = self.live_work().interactions;
             let turn = self.inner.running_turn();
             if let Some(turn) = turn {
                 self.inner.stop_turn(turn).await?;
@@ -754,9 +753,6 @@ impl Session for AcpSession {
                 } else {
                     ReleaseOutcome::Unsubscribed
                 },
-                cancelled_interactions: cancelled,
-                pending_inputs: Vec::new(),
-                stopped_children: Vec::new(),
             })
         })
     }

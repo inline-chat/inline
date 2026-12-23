@@ -17,11 +17,11 @@ use inline_agent_bridge::harness::{
     Availability, AvailabilityMatrix, CapabilityManifest, Catalog, CatalogMode, CatalogScope,
     CompatTier, DEFAULT_HUB_CAPACITY, Delivery, DeliveryKind, Event, EventHub, EventStream,
     ExecutableInfo, ExecutableSource, ForkPoint, HarnessDriver, HarnessFuture, HeldBy, HeldSurface,
-    Input, InputDisposition, InputReceipt, InteractionId, LiveWork, ModeId, Op, OpError, OpKind,
-    OpOutcome, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QueueEntryId, ReleaseOutcome,
-    Released, RunState, RunStateTracker, RuntimeHealth, RuntimeInfo, SendError, Session,
-    SessionKey, SessionPage, SessionQuery, SessionSummary, SettingsScope, SetupReason,
-    SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer,
+    Input, InputDisposition, InputReceipt, LiveWork, ModeId, Op, OpError, OpKind, OpOutcome,
+    OpenError, OpenMode, OpenSpec, Origin, OutputMode, QueueEntryId, ReleaseOutcome, Released,
+    RunState, RunStateTracker, RuntimeHealth, RuntimeInfo, SendError, Session, SessionKey,
+    SessionPage, SessionQuery, SessionSummary, SettingsScope, SetupReason, SteerPriority,
+    TakeOverError, TurnPhase, UnavailableMcpServer,
 };
 use inline_agent_bridge::{
     DriverCommand, DriverCommandInput, DriverError, DriverFuture, DriverModelOption,
@@ -2128,22 +2128,18 @@ impl Session for ClaudeSession {
             // All at once and with one deadline: closing ends whatever a
             // stuck CLI does not answer for.
             let client = &self.inner.client;
-            let queued = join_all(live.queued.iter().map(|queued| async {
-                let cancelled = timeout(
+            let queued = join_all(live.queued.iter().map(|queued| {
+                timeout(
                     RELEASE_REQUESTS,
                     client.cancel_async_message(queued.entry.as_str()),
-                );
-                matches!(cancelled.await, Ok(Ok(_)))
-                    .then(|| queued.input.clone())
-                    .flatten()
+                )
             }));
-            let children = join_all(live.children.iter().map(|child| async {
-                let stopped = timeout(RELEASE_REQUESTS, client.stop_task(child.id.as_str()));
-                matches!(stopped.await, Ok(Ok(_))).then(|| child.clone())
-            }));
-            let (pending_inputs, stopped_children) = tokio::join!(queued, children);
-            let pending_inputs = pending_inputs.into_iter().flatten().collect();
-            let stopped_children = stopped_children.into_iter().flatten().collect();
+            let children = join_all(
+                live.children
+                    .iter()
+                    .map(|child| timeout(RELEASE_REQUESTS, client.stop_task(child.id.as_str()))),
+            );
+            tokio::join!(queued, children);
             self.inner.emit(Event::State {
                 state: RunState::Releasing,
             });
@@ -2158,13 +2154,9 @@ impl Session for ClaudeSession {
             } else {
                 ReleaseOutcome::Unsubscribed
             };
-            let cancelled_interactions: Vec<InteractionId> = live.interactions.clone();
             Ok(Released {
                 key: self.inner.key.clone(),
                 outcome,
-                cancelled_interactions,
-                pending_inputs,
-                stopped_children,
             })
         })
     }

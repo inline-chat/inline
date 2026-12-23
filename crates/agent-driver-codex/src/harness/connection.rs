@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use inline_agent_bridge::harness::{
-    AvailabilityMatrix, Catalog, CatalogFolder, CatalogMode, CatalogScope, ChildKind, ChildRef,
-    CompatTier, DEFAULT_HUB_CAPACITY, Delivery, EffectiveSettings, Event, EventHub, EventStream,
+    AvailabilityMatrix, Catalog, CatalogFolder, CatalogMode, CatalogScope, ChildKind, CompatTier,
+    DEFAULT_HUB_CAPACITY, Delivery, EffectiveSettings, Event, EventHub, EventStream,
     ExecutableInfo, ExecutableSource, HarnessDriver, HarnessFuture, Input, InputDisposition,
     InputReceipt, LiveWork, ModeId, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
     QueueEntryId, QueueOp, QueuedInput, ReleaseOutcome, Released, RunState, RuntimeHealth,
@@ -1796,13 +1796,6 @@ impl Session for CodexSession {
                 .lock()
                 .expect("mapper poisoned")
                 .cancel_all();
-            let cancelled = events
-                .iter()
-                .filter_map(|event| match event {
-                    Event::InteractionClosed { id, .. } => Some(id.clone()),
-                    _ => None,
-                })
-                .collect();
             self.inner.emit_all(events);
             // The thread stays loaded through Codex's grace period; the stream
             // reports `Released` when `thread/closed` arrives.
@@ -1812,10 +1805,6 @@ impl Session for CodexSession {
             Ok(Released {
                 key: self.inner.key.clone(),
                 outcome: ReleaseOutcome::Unsubscribed,
-                cancelled_interactions: cancelled,
-                // Codex keeps its own queue across unload; nothing is held by Inline.
-                pending_inputs: Vec::new(),
-                stopped_children: Vec::<ChildRef>::new(),
             })
         })
     }

@@ -523,8 +523,7 @@ impl Session for IsolatedAcpSession {
     }
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError> {
         Box::pin(async move {
-            let cancelled_interactions = self.session.live_work().interactions;
-            let released = self.session.release().await;
+            let _ = self.session.release().await;
             // This process belongs to this session alone; killing/reaping it
             // confirms release without interrupting another Inline chat.
             let shutdown = self.epoch.shutdown().await;
@@ -537,15 +536,10 @@ impl Session for IsolatedAcpSession {
             }
             // A cancellation or transport error cannot retain ownership after
             // this session's process has been confirmed stopped.
-            let mut released = released.unwrap_or_else(|_| Released {
+            Ok(Released {
                 key: self.session.key().clone(),
                 outcome: ReleaseOutcome::NativeReleased,
-                cancelled_interactions,
-                pending_inputs: Vec::new(),
-                stopped_children: Vec::new(),
-            });
-            released.outcome = ReleaseOutcome::NativeReleased;
-            Ok(released)
+            })
         })
     }
 }

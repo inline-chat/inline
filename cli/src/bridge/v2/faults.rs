@@ -279,9 +279,6 @@ impl Session for FakeSession {
             Ok(Released {
                 key: self.key.clone(),
                 outcome: inline_agent_bridge::harness::ReleaseOutcome::NativeReleased,
-                cancelled_interactions: Vec::new(),
-                pending_inputs: Vec::new(),
-                stopped_children: Vec::new(),
             })
         })
     }

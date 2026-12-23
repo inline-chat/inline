@@ -636,23 +636,12 @@ impl Session for OpenCodeSession {
 
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError> {
         Box::pin(async move {
-            let pending_inputs = self
-                .inner
-                .state()
-                .mapper
-                .queue()
-                .into_iter()
-                .filter_map(|queued| queued.input)
-                .collect();
             self.inner.detach();
             Ok(Released {
                 key: self.inner.key.clone(),
                 // Nothing is held natively: the shared service keeps the
                 // session open to every client.
                 outcome: ReleaseOutcome::NativeReleased,
-                cancelled_interactions: Vec::new(),
-                pending_inputs,
-                stopped_children: Vec::new(),
             })
         })
     }
