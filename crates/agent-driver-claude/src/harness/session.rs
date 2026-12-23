@@ -1180,11 +1180,21 @@ impl DefaultChoice {
                 .or_else(|| Self::text(settings, "/effective/env/ANTHROPIC_MODEL"))
                 .or(launched)
                 .or_else(|| Self::text(settings, "/effective/model")),
-            effort: config
-                .effort
-                .clone()
-                .or_else(|| Self::text(settings, "/effective/effortLevel")),
+            effort: config.effort.clone().or_else(|| Self::set_effort(settings)),
         }
+    }
+
+    /// The effort in the person's settings. A level picked in an open session
+    /// becomes one of its settings too, as `flagSettings`, and `effective` has
+    /// it mixed in. The last source that sets a level wins.
+    fn set_effort(settings: &Value) -> Option<String> {
+        settings
+            .get("sources")?
+            .as_array()?
+            .iter()
+            .rev()
+            .filter(|source| Self::text(source, "/source").as_deref() != Some("flagSettings"))
+            .find_map(|source| Self::text(source, "/settings/effortLevel"))
     }
 
     fn text(settings: &Value, pointer: &str) -> Option<String> {
@@ -2452,6 +2462,30 @@ mod catalog_tests {
             DefaultChoice::applied(&json!({"applied": {"effort": null}})),
             DefaultChoice::default()
         );
+    }
+
+    /// The answers of Claude Code 2.1.356.
+    #[test]
+    fn a_level_picked_in_a_session_is_not_read_as_the_default() {
+        let effort = |sources: Value| {
+            let settings = json!({"effective": {"effortLevel": "high"}, "sources": sources});
+            DefaultChoice::configured(&settings, &shell("")).effort
+        };
+        let user = json!({"source": "userSettings", "settings": {}});
+        let project = json!({"source": "projectSettings", "settings": {"effortLevel": "low"}});
+        let local = json!({"source": "localSettings", "settings": {"effortLevel": "medium"}});
+        let picked = json!({"source": "flagSettings", "settings": {"effortLevel": "high"}});
+        assert_eq!(
+            effort(json!([user, project, picked])).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            effort(json!([user, project, local, picked])).as_deref(),
+            Some("medium")
+        );
+        // Nothing set: the listing read without a choice says it instead.
+        assert_eq!(effort(json!([user, picked])), None);
+        assert_eq!(effort(Value::Null), None);
     }
 
     /// A harness whose shell sets `ANTHROPIC_MODEL`; empty is not set.
