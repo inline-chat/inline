@@ -189,6 +189,7 @@ describe("demo parameter", () => {
   it("reads the scale, seed and storage, and ignores anything else", () => {
     expect(readDemoParams("?demo=small")).toEqual({ scale: "small" })
     expect(readDemoParams("?demo=large&seed=4&storage=memory")).toEqual({ scale: "large", seed: 4, storage: "memory" })
+    expect(readDemoParams("?demo=team")).toEqual({ scale: "team" })
     expect(readDemoParams("?demo=huge")).toBeUndefined()
     expect(readDemoParams("?demo=medium&seed=-1&storage=disk")).toEqual({ scale: "medium" })
     expect(readDemoParams("")).toBeUndefined()

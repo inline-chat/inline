@@ -262,6 +262,7 @@ export class DemoServerModel extends ServerModel {
       participants: plan.participants,
       createdAt: this.account.messageAt(plan, 1n)?.date ?? BigInt(plan.lastDate),
     })
+    if (plan.emoji) this.infos.set(plan.id, { emoji: plan.emoji })
     chat.messages = new DemoLazyMessages(
       plan.count,
       (id) => this.account.messageAt(plan, id),
@@ -733,6 +734,7 @@ export class DemoServerModel extends ServerModel {
       peerId: peerUserId != null ? userPeer(peerUserId) : chatPeer(chat.id),
       ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
       ...(plan?.isPublic != null ? { isPublic: plan.isPublic } : {}),
+      ...(plan?.parent ? { parentChatId: plan.parent.chatId, parentMessageId: plan.parent.messageId } : {}),
       ...(latest ? { lastMsgId: latest.id } : {}),
       date: chat.createdAt,
       // The server encodes a chat with its bucket's current sequence (`encodeChat.ts`).

@@ -17,6 +17,7 @@ The simulated server lives in the client package's test infrastructure, so Node 
 | File | What |
 | --- | --- |
 | `demo-account.ts` | `createDemoAccount({ seed, scale, anchor })`: the account plan. Structure from `generateSeedAccount`, texts from a corpus it generates, people and membership from `demo-people.ts`, content from `demo-content.ts`; every seeded message a pure function of (seed, chat, message ID). |
+| `demo-team.ts` | `scale: "team"`: a small invented company written by hand, with real sentences, emoji threads, a reply thread and an agent's answer. For looking at the app; the generated accounts are random words. |
 | `demo-people.ts` | Users (first and last names in five scripts, usernames, avatar or not), space rosters with roles. |
 | `demo-content.ts` | Message content: media specs and their wire encoding (memoized), entities, emoji-only, forwards, edits, bot blocks, buttons and forms, seeded holes; JSON for the saved state. |
 | `demo-bytes.ts` | Bytes made on demand: palette PNGs with stored deflate (size known from the dimensions alone), stripped thumbnails (a small JPEG encoder against the clients' fixed header), WAV voice notes, ASCII documents, seeded noise, avatar `data:` URLs. No canvas. |
@@ -41,7 +42,7 @@ await demo.send({ kind: "agent", action: "start", chatId: "1004", updatesPerSeco
 demo.status.get() // DemoStatus | undefined, a ReadSignal: bind it like any signal
 ```
 
-Options (all optional): `scale` `"small" | "medium" | "large"` (default `medium`), `seed` (default 1), `storage` `"opfs" | "memory"` (default `opfs`).
+Options (all optional): `scale` `"small" | "medium" | "large" | "team"` (default `medium`), `seed` (default 1), `storage` `"opfs" | "memory"` (default `opfs`).
 
 - **`opfs`** (default): the replica is a real OPFS SQLite replica under the namespace `demo-<scale>-<seed>-opfs`, and the simulated server saves its own state to `inline-demo/<namespace>.json` in OPFS. Reload, offline, multi-tab and leader takeover behave as in production.
 - **`memory`**: an in-memory replica and server; every load starts fresh.
