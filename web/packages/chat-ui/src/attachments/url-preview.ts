@@ -117,11 +117,10 @@ const primaryPhoto = (preview: UrlPreviewAttachment): PhotoInfo | undefined => {
   return preview.photo
 }
 
-/** The Mac's large-or-compact rule. */
+/** The Mac's large-or-compact rule: what the server asks for, or a video with a picture when it says nothing. */
 export const prefersLargeMedia = (preview: UrlPreviewAttachment): boolean => {
   const layout = preview.layout
-  if (layout?.showLargeMedia) return layout.hasLargeMedia
-  if (layout && !layout.hasLargeMedia) return false
+  if (layout) return layout.showLargeMedia && layout.hasLargeMedia
   return isVideo(preview) && primaryPhoto(preview) !== undefined
 }
 
