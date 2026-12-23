@@ -635,6 +635,7 @@ struct InMemoryBackendState {
     next_random_id: i64,
     next_transaction_id: u64,
     bot_capabilities: Vec<BotCapability>,
+    unanswered_history: Vec<InlineId>,
 }
 
 impl Default for InMemoryBackendState {
@@ -651,6 +652,7 @@ impl Default for InMemoryBackendState {
             next_random_id: 1,
             next_transaction_id: 1,
             bot_capabilities: Vec::new(),
+            unanswered_history: Vec::new(),
         }
     }
 }
@@ -693,6 +695,13 @@ impl InMemoryBackend {
         if let Some(messages) = state.messages.get_mut(&chat_id) {
             messages.sort_by_key(|message| (message.timestamp, message.message_id.get()));
         }
+    }
+
+    /// Never answers history requests for `chat_id`, as a connection that
+    /// went quiet.
+    pub fn leave_history_unanswered(&self, chat_id: InlineId) {
+        let mut state = self.state.lock().expect("in-memory backend poisoned");
+        state.unanswered_history.push(chat_id);
     }
 
     /// Answers raw RPCs ([`ClientBackend::invoke_rpc`]) with `handler`
@@ -1185,7 +1194,14 @@ impl ClientBackend for InMemoryBackend {
 
     fn history(&self, request: HistoryRequest) -> BoxFuture<'static, BackendResult<HistoryPage>> {
         let backend = self.clone();
-        Box::pin(async move { backend.history_now(request) })
+        let state = self.state.lock().expect("in-memory backend poisoned");
+        let unanswered = state.unanswered_history.contains(&request.chat_id);
+        Box::pin(async move {
+            if unanswered {
+                std::future::pending::<()>().await;
+            }
+            backend.history_now(request)
+        })
     }
 
     fn cached_history(

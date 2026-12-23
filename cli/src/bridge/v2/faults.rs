@@ -1272,12 +1272,13 @@ async fn messages_waiting_at_a_restart_run() {
 
     // Inline does not answer yet: they wait for it.
     runtime.recover().await;
-    runtime.run_unsent().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(state(&runtime, &first), Some(InputState::Received));
     assert_eq!(state(&runtime, &deleted), Some(InputState::Received));
 
     connect(&runtime).await;
-    runtime.run_unsent().await;
+    let (chat, found) = runtime.lookup_rx.as_mut().unwrap().recv().await.unwrap();
+    runtime.take_held(chat, found).await.unwrap();
     until(|| state(&runtime, &second) == Some(InputState::Accepted)).await;
     let sent = |harness: &FakeHarness| -> Vec<String> {
         let received = harness.session.received.lock().unwrap();
@@ -1295,7 +1296,7 @@ async fn messages_waiting_at_a_restart_run() {
         .await
         .unwrap();
     runtime.recover().await;
-    runtime.run_unsent().await;
+    assert!(runtime.held.is_empty());
     assert_eq!(sent(&harness), ["one, edited", "two"]);
     assert_eq!(
         posted
@@ -1316,7 +1317,8 @@ async fn a_stop_drops_messages_waiting_at_a_restart() {
     runtime.recover().await;
     assert_eq!(runtime.cancel_held(9).await, 1);
     connect(&runtime).await;
-    runtime.run_unsent().await;
+    runtime.recover().await;
+    assert!(runtime.held.is_empty());
     assert_eq!(state(&runtime, &waiting), Some(InputState::Discarded));
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
 }
@@ -1339,6 +1341,8 @@ async fn a_sender_the_bot_cannot_write_to_is_not_tried_again() {
     let (lost, _) = input(&runtime, 18);
     runtime.agent.ledger.set(&lost, InputState::Sent).unwrap();
     runtime.recover().await;
+    let (chat, found) = runtime.lookup_rx.as_mut().unwrap().recv().await.unwrap();
+    runtime.take_held(chat, found).await.unwrap();
     until(|| runtime.agent.ledger.unresolved().unwrap().is_empty()).await;
 }
 
@@ -2221,8 +2225,11 @@ fn mention_from_agent(message_id: i64) -> MessageRecord {
 }
 
 /// Fails chat 9's lookups until opened, as an owner connection that is
-/// reconnecting; other chats' answer.
-struct OwnerAwayFor9(Arc<std::sync::atomic::AtomicBool>);
+/// reconnecting, or never answers them (`hangs`); other chats' answer.
+struct OwnerAwayFor9 {
+    back: Arc<std::sync::atomic::AtomicBool>,
+    hangs: bool,
+}
 impl OwnerCalls for OwnerAwayFor9 {
     fn connect(
         &self,
@@ -2235,7 +2242,10 @@ impl OwnerCalls for OwnerAwayFor9 {
         input: proto::GetAgentSessionInput,
     ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
     {
-        if input.peer_id == Some(api::chat_peer(9)) && !self.0.load(Ordering::SeqCst) {
+        if input.peer_id == Some(api::chat_peer(9)) && !self.back.load(Ordering::SeqCst) {
+            if self.hangs {
+                return Box::pin(std::future::pending());
+            }
             return Box::pin(async { Err(LookupError::Passing("connection closed".into())) });
         }
         Owner.lookup(input)
@@ -2284,11 +2294,12 @@ async fn running_with_owner_away() -> (
     oneshot::Sender<()>,
     Cleanup,
 ) {
-    restarted_with_owner_away(|_, _| ()).await
+    restarted_with_owner_away(false, |_, _| ()).await
 }
 
 /// The same, started after `before`.
 async fn restarted_with_owner_away(
+    hangs: bool,
     before: impl FnOnce(&Runtime, &inline_client::InMemoryBackend),
 ) -> (
     Arc<std::sync::atomic::AtomicBool>,
@@ -2301,7 +2312,10 @@ async fn restarted_with_owner_away(
     let (mut runtime, harness, mut cleanup) =
         session_fixture_on(false, false, true, backend.clone());
     let back = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(OwnerAwayFor9(back.clone()));
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(OwnerAwayFor9 {
+        back: back.clone(),
+        hangs,
+    });
     runtime.agent.names.remember(1, "Owner".into()).await;
     runtime.own_threads.insert(10, true);
     runtime
@@ -2352,6 +2366,103 @@ async fn a_chat_whose_work_cannot_be_looked_up_waits_alone_and_in_order() {
     back.store(true, Ordering::SeqCst);
     until(|| texts(&harness).len() == 3).await;
     assert_eq!(texts(&harness), ["elsewhere", "first", "second"]);
+}
+
+/// What a message left from before a restart waits for.
+#[derive(Clone, Copy, Debug)]
+enum Away {
+    /// Its chat's work can't be looked up.
+    Fails,
+    /// The lookup never comes back.
+    Hangs,
+    /// The work is known, but Inline never returns the message.
+    Unread,
+}
+
+/// A message left from before a restart waits beside the run loop: other
+/// chats go on, its sender hears that it waits, and `/stop` drops it.
+#[tokio::test(start_paused = true)]
+async fn a_message_left_from_before_a_restart_holds_up_no_other_chat() {
+    for away in [Away::Fails, Away::Hangs, Away::Unread] {
+        let mut left = None;
+        let (back, backend, harness, _stop, cleanup) =
+            restarted_with_owner_away(matches!(away, Away::Hangs), |runtime, backend| {
+                left = Some(input(runtime, 20).0);
+                backend.insert_message(dm_message(20, "waits"));
+            })
+            .await;
+        if matches!(away, Away::Unread) {
+            backend.leave_history_unanswered(InlineId::new(9));
+            back.store(true, Ordering::SeqCst);
+        }
+        let posted = record_posts(&backend);
+        let ledger = Ledger::open(&cleanup.dir.join("ledger.sqlite")).unwrap();
+        let left = left.unwrap();
+        let state = || ledger.get(&left).unwrap().unwrap().state;
+        let started = tokio::time::Instant::now();
+
+        backend.push_event_batch(vec![typed(10, 503, "elsewhere")]);
+        until(|| texts(&harness) == ["elsewhere"]).await;
+        assert!(started.elapsed() < Duration::from_secs(1), "{away:?}");
+        let waits = "Fault can't start this yet because Inline isn't answering.";
+        while posted.lock().unwrap().containing(waits) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(60), "{away:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(state(), InputState::Received);
+
+        let asked = tokio::time::Instant::now();
+        backend.push_event_batch(vec![typed(9, 504, "/stop")]);
+        until(|| state() == InputState::Discarded).await;
+        assert!(asked.elapsed() < Duration::from_secs(1), "{away:?}");
+        assert_eq!(texts(&harness), ["elsewhere"]);
+    }
+}
+
+/// A new message runs after those left from before the restart.
+#[tokio::test]
+async fn a_new_message_runs_after_those_left_from_before_a_restart() {
+    let (back, backend, harness, _stop, _cleanup) =
+        restarted_with_owner_away(false, |runtime, backend| {
+            for (id, text) in [(21, "two"), (20, "one")] {
+                let _ = input(runtime, id);
+                backend.insert_message(dm_message(id, text));
+            }
+        })
+        .await;
+    backend.push_event_batch(vec![typed(9, 505, "three"), typed(10, 506, "elsewhere")]);
+    until(|| texts(&harness) == ["elsewhere"]).await;
+    back.store(true, Ordering::SeqCst);
+    until(|| texts(&harness).len() == 4).await;
+    assert_eq!(texts(&harness), ["elsewhere", "one", "two", "three"]);
+}
+
+/// When Inline stays away, the sender hears that a message left from before
+/// the restart was not taken. While that can't be said either, the next start
+/// takes the message again.
+#[tokio::test]
+async fn a_message_left_from_before_a_restart_is_never_dropped_in_silence() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    let (left, _) = input(&runtime, 20);
+    let away = || Err(LookupError::Passing("connection closed".into()));
+    backend.handle_rpc(|_, _| {
+        let offline = inline_client::ClientErrorCategory::Network;
+        Box::pin(async move { Err(inline_client::BackendError::new(offline, "offline")) })
+    });
+
+    runtime.recover().await;
+    runtime.take_held(9, away()).await.unwrap();
+    assert_eq!(state(&runtime, &left), Some(InputState::Received));
+
+    let posted = record_posts(&backend);
+    connect(&runtime).await;
+    runtime.recover().await;
+    runtime.take_held(9, away()).await.unwrap();
+    assert_eq!(state(&runtime, &left), Some(InputState::Failed));
+    let refused = "Fault could not take this: connection closed";
+    assert_eq!(posted.lock().unwrap().containing(refused), 1);
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

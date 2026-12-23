@@ -5,7 +5,7 @@
 //! records direct input in the ledger before acknowledging the delivery, and
 //! hands it to the thread's work actor (`work.rs`).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -453,9 +453,6 @@ pub(crate) struct Runtime {
     /// Chat → its messages waiting, in order, for a lookup of its work that
     /// failed. They stay unacknowledged, so a restart takes them again.
     held: HashMap<i64, HeldChat>,
-    /// Messages (chat, message) a previous run took and never sent to the
-    /// agent. Each is taken once more.
-    unsent: BTreeSet<(i64, i64)>,
     /// A held chat's work, once looked up, for the messages it held.
     looked_up: HashMap<i64, Result<proto::GetAgentSessionResult, LookupError>>,
     lookup_tx: mpsc::UnboundedSender<HeldLookup>,
@@ -573,13 +570,19 @@ pub(crate) struct Runtime {
 
 /// Messages of one chat waiting for its work to be looked up.
 struct HeldChat {
+    /// Those a previous run took and never sent to the agent, oldest first.
+    left: Vec<i64>,
     deliveries: VecDeque<LosslessEventDelivery>,
     /// Asks Inline again, beside the run loop.
     _lookup: skills::AbortOnDrop,
 }
 
-/// A held chat's lookup: its work, or why it could not be asked.
-type HeldLookup = (i64, Result<proto::GetAgentSessionResult, LookupError>);
+/// What a held chat waits for: its work, and the messages left from a
+/// previous run as Inline has them now.
+type HeldAnswer = (proto::GetAgentSessionResult, Vec<MessageRecord>);
+
+/// A held chat's lookup, or why it could not be asked.
+type HeldLookup = (i64, Result<HeldAnswer, LookupError>);
 
 /// Recent (chat, message) IDs, bounded so a long-lived bridge doesn't grow.
 #[derive(Default)]
@@ -686,7 +689,6 @@ impl Runtime {
             works: HashMap::new(),
             downloads: HashMap::new(),
             held: HashMap::new(),
-            unsent: BTreeSet::new(),
             looked_up: HashMap::new(),
             lookup_tx,
             lookup_rx: Some(lookup_rx),
@@ -880,14 +882,7 @@ impl Runtime {
                     }
                     note_slow("connection", started);
                 }
-                _ = heartbeat.tick() => {
-                    self.beat(true);
-                    if !self.unsent.is_empty()
-                        && let Some(_activity) = crate::bridge::update_activity::global().enter()
-                    {
-                        self.run_unsent().await;
-                    }
-                }
+                _ = heartbeat.tick() => self.beat(true),
                 Some((chat, result)) = lookups.recv(),
                     if !crate::bridge::update_activity::global().draining() =>
                 {
@@ -969,7 +964,9 @@ impl Runtime {
                 && matches!(error.downcast_ref(), Some(LookupError::Passing(_)))
             {
                 log::warn!(target: "inline::bridge::v2", "chat={chat_id} message={message_id} held: {error}");
-                self.hold(chat_id, message_id, delivery);
+                self.hold(chat_id, message_id, Vec::new())
+                    .deliveries
+                    .push_back(delivery);
                 return Ok(());
             }
             log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
@@ -991,44 +988,42 @@ impl Runtime {
         chat_id: i64,
         message_id: i64,
         error: &(dyn std::error::Error + Send + Sync),
-    ) {
+    ) -> bool {
         let text = format!("{} could not take this: {error}", self.config.agent_name);
-        self.reply(chat_id, message_id, &text).await;
+        self.reply(chat_id, message_id, &text).await
     }
 
-    /// Keeps a message, and the chat's next ones, until its work is known.
-    fn hold(&mut self, chat_id: i64, message_id: i64, delivery: LosslessEventDelivery) {
-        if let Some(held) = self.held.get_mut(&chat_id) {
-            held.deliveries.push_back(delivery);
-            return;
-        }
+    /// Holds a chat, with the messages `left` from a previous run, until its
+    /// work is known. `message_id` is the first that waits.
+    fn hold(&mut self, chat_id: i64, message_id: i64, left: Vec<i64>) -> &mut HeldChat {
         let (agent, tx) = (self.agent.clone(), self.lookup_tx.clone());
         let input = self.work_query(chat_id);
-        let lookup = skills::AbortOnDrop::spawn(async move {
-            let mut result = Err(LookupError::Passing(String::new()));
-            for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().enumerate() {
-                tokio::time::sleep(wait).await;
-                result = look_up(agent.owner.as_ref(), input.clone()).await;
-                if !matches!(result, Err(LookupError::Passing(_))) {
-                    break;
+        self.held.entry(chat_id).or_insert_with(|| {
+            let read = left.clone();
+            let lookup = skills::AbortOnDrop::spawn(async move {
+                let mut result = Err(LookupError::Passing(String::new()));
+                for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().enumerate() {
+                    tokio::time::sleep(wait).await;
+                    result = look_up_held(&agent, chat_id, input.clone(), &read).await;
+                    if !matches!(result, Err(LookupError::Passing(_))) {
+                        break;
+                    }
+                    if index + 1 == HELD_LOOKUPS_BEFORE_NOTICE {
+                        let text = format!(
+                            "{} can't start this yet because Inline isn't answering. It keeps trying for a few minutes; /stop drops the message.",
+                            agent.agent_name
+                        );
+                        reply_as(&agent, chat_id, message_id, &text).await;
+                    }
                 }
-                if index + 1 == HELD_LOOKUPS_BEFORE_NOTICE {
-                    let text = format!(
-                        "{} can't start this yet because Inline isn't answering. It keeps trying for a few minutes; /stop drops the message.",
-                        agent.agent_name
-                    );
-                    reply_as(&agent, chat_id, message_id, &text).await;
-                }
-            }
-            let _ = tx.send((chat_id, result));
-        });
-        self.held.insert(
-            chat_id,
+                let _ = tx.send((chat_id, result));
+            });
             HeldChat {
-                deliveries: VecDeque::from([delivery]),
+                left,
+                deliveries: VecDeque::new(),
                 _lookup: lookup,
-            },
-        );
+            }
+        })
     }
 
     /// Takes a chat's held messages now that its work is known. When it
@@ -1037,17 +1032,23 @@ impl Runtime {
     async fn take_held(
         &mut self,
         chat_id: i64,
-        result: Result<proto::GetAgentSessionResult, LookupError>,
+        result: Result<HeldAnswer, LookupError>,
     ) -> Result<(), String> {
         let Some(held) = self.held.remove(&chat_id) else {
             return Ok(());
         };
-        let known = result.map_err(|error| {
-            log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
-            // Final, so none of them is held again.
-            LookupError::Final(error.to_string())
-        });
+        let (known, read) = match result {
+            Ok((work, read)) => (Ok(work), read),
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
+                // Final, so none of them is held again.
+                (Err(LookupError::Final(error.to_string())), Vec::new())
+            }
+        };
         self.looked_up.insert(chat_id, known);
+        for message_id in held.left {
+            self.take_left(chat_id, message_id, &read).await;
+        }
         for delivery in held.deliveries {
             self.deliver(delivery).await?;
         }
@@ -1059,18 +1060,15 @@ impl Runtime {
     /// Drops a chat's messages still waiting for its work (`/stop`,
     /// `/release`), returning how many there were.
     async fn cancel_held(&mut self, chat_id: i64) -> usize {
-        let mut dropped = HashSet::new();
-        self.unsent.retain(|&(chat, message)| {
-            if chat == chat_id {
-                let id = input_id(self.config.bot_user_id, chat, message, "direct");
-                let _ = self.agent.ledger.set(&id, InputState::Discarded);
-                dropped.insert(InlineId::new(message));
-            }
-            chat != chat_id
-        });
         let Some(held) = self.held.remove(&chat_id) else {
-            return dropped.len();
+            return 0;
         };
+        let mut dropped = HashSet::new();
+        for message_id in held.left {
+            let id = input_id(self.config.bot_user_id, chat_id, message_id, "direct");
+            let _ = self.agent.ledger.set(&id, InputState::Discarded);
+            dropped.insert(InlineId::new(message_id));
+        }
         for delivery in held.deliveries {
             if let ClientEvent::MessageStored { message } = delivery.event()
                 && !message.is_outgoing
@@ -1106,43 +1104,32 @@ impl Runtime {
         Ok(())
     }
 
-    /// Takes the messages a previous run never sent once more, as Inline has
-    /// them now: one deleted since does not run. What Inline can't answer for
-    /// waits for the next heartbeat.
-    async fn run_unsent(&mut self) {
-        for (chat_id, message_id) in self.unsent.clone() {
-            let page = self
-                .agent
-                .bot
-                .history(inline_client::HistoryRequest {
-                    chat_id: InlineId::new(chat_id),
-                    limit: Some(1),
-                    before_message_id: Some(InlineId::new(message_id + 1)),
-                    after_message_id: None,
-                })
-                .await
-                .map_err(api::ApiError::from);
-            let message = match page {
-                Ok(page) => page
-                    .messages
-                    .into_iter()
-                    .find(|message| message.message_id.get() == message_id),
-                Err(error) if matches!(error.failure(), api::Failure::Retry(_)) => continue,
-                Err(_) => None,
-            };
-            if let Some(message) = message
-                && let Err(error) = self.on_message(&message).await
-            {
-                if matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
-                    continue;
-                }
-                self.not_taken(chat_id, message_id, &*error).await;
+    /// Takes a message a previous run never sent, as Inline has it now, like
+    /// one that just came: one deleted since does not run.
+    async fn take_left(&mut self, chat_id: i64, message_id: i64, read: &[MessageRecord]) {
+        let id = |kind| input_id(self.config.bot_user_id, chat_id, message_id, kind);
+        let ledger = &self.agent.ledger;
+        let direct = id("direct");
+        if let Some(Err(error)) = self.looked_up.get(&chat_id) {
+            // Unless its sender hears that, the next start takes it again.
+            if self.not_taken(chat_id, message_id, error).await {
+                let _ = ledger.set(&direct, InputState::Failed);
             }
-            // Deleted, or not for the agent any more.
-            if self.unsent.remove(&(chat_id, message_id)) {
-                let id = input_id(self.config.bot_user_id, chat_id, message_id, "direct");
-                let _ = self.agent.ledger.set(&id, InputState::Discarded);
-            }
+            return;
+        }
+        let Some(message) = read
+            .iter()
+            .find(|message| message.message_id.get() == message_id)
+        else {
+            let _ = ledger.set(&direct, InputState::Discarded);
+            return;
+        };
+        let taken = match ledger.forget(&direct, &id("command")) {
+            Ok(()) => self.on_message(message).await,
+            Err(error) => Err(error.into()),
+        };
+        if let Err(error) = taken {
+            self.not_taken(chat_id, message_id, &*error).await;
         }
     }
 
@@ -1162,6 +1149,7 @@ impl Runtime {
         // Written but unconfirmed: the thread's session settles them when it
         // opens, by what it shows it already consumed.
         let mut uncertain: HashMap<i64, Vec<(InputId, i64, i64)>> = HashMap::new();
+        let mut left: HashMap<i64, Vec<i64>> = HashMap::new();
         for record in unresolved {
             if held.contains(&record.input_id) {
                 continue;
@@ -1183,7 +1171,7 @@ impl Runtime {
             // Never written, so it never ran: its message is taken again.
             let (chat_id, message_id) = (record.chat_id, record.message_id);
             if record.input_id == input_id(self.config.bot_user_id, chat_id, message_id, "direct") {
-                self.unsent.insert((chat_id, message_id));
+                left.entry(chat_id).or_default().push(message_id);
                 continue;
             }
             // A `/new` task, a lead's direction or a widget press can't be
@@ -1228,6 +1216,10 @@ impl Runtime {
             if let Some(work) = self.works.get(&chat_id) {
                 let _ = work.tx.send(Command::Reconcile { inputs }).await;
             }
+        }
+        for (chat_id, mut messages) in left {
+            messages.sort_unstable();
+            self.hold(chat_id, messages[0], messages);
         }
         // Consumed inputs can still have an unpublished final or interaction.
         // Restore those works too; no input is resent.
@@ -3405,9 +3397,6 @@ impl Runtime {
         // another loop hop or replaying a command/mention.
         let agent_message = (message.chat_id.get(), message.message_id.get());
         let already_handled = || -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-            if self.unsent.contains(&agent_message) {
-                return Ok(false);
-            }
             if self.acted_agent_messages.contains(agent_message) {
                 return Ok(true);
             }
@@ -3716,7 +3705,6 @@ impl Runtime {
                 self.agent
                     .ledger
                     .begin(&id, chat_id, group.message_id, group.author.user_id)?
-                && !self.unsent.contains(&(chat_id, group.message_id))
             {
                 return Ok(());
             }
@@ -3963,12 +3951,10 @@ impl Runtime {
         };
         // Recorded before any download: an edit or a replay of a message
         // already taken never fetches its media again.
-        let unsent = self.unsent.remove(&(chat_id, group.message_id));
         if let Begin::Seen(_) =
             self.agent
                 .ledger
                 .begin(&id, chat_id, group.message_id, group.author.user_id)?
-            && !unsent
         {
             return Ok(());
         }
@@ -4007,21 +3993,15 @@ impl Runtime {
         if let Err(error) = opened {
             if !matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
                 self.agent.ledger.set(&id, InputState::Failed)?;
-            } else if unsent {
-                self.unsent.insert((chat_id, group.message_id));
             } else {
                 // Never written anywhere: the held delivery takes it again.
-                self.agent.ledger.forget_received(&id)?;
-                // A forwarded or skill command was marked done on arrival;
-                // without this the held delivery skips it as already run.
-                if group.command().is_some_and(|(name, _)| name != "queue") {
-                    self.agent.ledger.forget_consumed(&input_id(
-                        self.config.bot_user_id,
-                        chat_id,
-                        group.message_id,
-                        "command",
-                    ))?;
-                }
+                let command = input_id(
+                    self.config.bot_user_id,
+                    chat_id,
+                    group.message_id,
+                    "command",
+                );
+                self.agent.ledger.forget(&id, &command)?;
             }
             return Err(error);
         }
@@ -4251,27 +4231,11 @@ impl Runtime {
             let message = match recent.iter().find(|message| message.message_id == id) {
                 Some(message) => message.clone(),
                 None => {
-                    let Ok(page) = self
-                        .agent
-                        .bot
-                        .history(inline_client::HistoryRequest {
-                            chat_id: InlineId::new(group.chat_id),
-                            limit: Some(1),
-                            before_message_id: Some(InlineId::new(id + 1)),
-                            after_message_id: None,
-                        })
-                        .await
-                    else {
+                    let found = read_message(&self.agent.bot, group.chat_id, id).await;
+                    let Ok(Some(found)) = found else {
                         break;
                     };
-                    let Some(found) = page
-                        .messages
-                        .iter()
-                        .find(|message| message.message_id.get() == id)
-                    else {
-                        break;
-                    };
-                    context_message(found, &names)
+                    context_message(&found, &names)
                 }
             };
             next = message.reply_to;
@@ -6701,6 +6665,49 @@ async fn look_up(
     Err(LookupError::Passing(format!(
         "could not look up this thread's work: {error}"
     )))
+}
+
+/// What a held chat waits for, in one try.
+async fn look_up_held(
+    agent: &Agent,
+    chat_id: i64,
+    input: proto::GetAgentSessionInput,
+    left: &[i64],
+) -> Result<HeldAnswer, LookupError> {
+    let work = look_up(agent.owner.as_ref(), input).await?;
+    let mut read = Vec::new();
+    for &message_id in left {
+        let message = read_message(&agent.bot, chat_id, message_id);
+        match tokio::time::timeout(WORK_LOOKUP_PATIENCE, message).await {
+            Ok(Ok(message)) => read.extend(message),
+            // Not the bot's to read any more.
+            Ok(Err(error)) if !matches!(error.failure(), api::Failure::Retry(_)) => {}
+            _ => {
+                return Err(LookupError::Passing(
+                    "could not read this message again".to_owned(),
+                ));
+            }
+        }
+    }
+    Ok((work, read))
+}
+
+/// One message as Inline has it now, unless it was deleted.
+async fn read_message(
+    bot: &InlineClient,
+    chat_id: i64,
+    message_id: i64,
+) -> Result<Option<MessageRecord>, api::ApiError> {
+    let page = bot
+        .history(inline_client::HistoryRequest {
+            chat_id: InlineId::new(chat_id),
+            limit: Some(1),
+            before_message_id: Some(InlineId::new(message_id + 1)),
+            after_message_id: None,
+        })
+        .await?;
+    let mut messages = page.messages.into_iter();
+    Ok(messages.find(|message| message.message_id.get() == message_id))
 }
 
 /// A short reply from the agent to one message.
