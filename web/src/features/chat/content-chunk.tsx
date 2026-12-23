@@ -16,6 +16,10 @@ export { createContentEnv }
 export { createCoreMediaSources } from "../media/sources"
 /** What the content calls in the pane, and how it names people. */
 export { contentHandlers, contentNames } from "./content-handlers"
+/** What the title strip's and the pinned bar's menus offer. */
+export { ChatMenuDialogs, ChatMenus, pinnedEntries } from "./chat-menus"
+/** Selecting several messages, and the bar for them. */
+export { attachSelection, SelectionBar } from "./SelectionBar"
 /** Moving between messages with the keyboard, and saying new ones to a screen reader. */
 export { attachMessageReader } from "./message-reader"
 /** The unread mentions and reactions above jump-to-latest. */

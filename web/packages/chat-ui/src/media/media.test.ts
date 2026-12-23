@@ -8,7 +8,8 @@ import { fitMedia, singleMediaBox } from "./layout"
 import { mediaModel } from "./model"
 import { albumLayout, groupedMediaLayout, richImageBox } from "./rich-layout"
 import { strippedJpeg, strippedSize } from "./stripped"
-import { bestPhotoSize, photoVariantFor } from "./variants"
+import { photoVariantFor } from "./photo-variant"
+import { bestPhotoSize } from "./variants"
 
 const photo = (width: number, height: number, extra: Partial<PhotoInfo> = {}): PhotoInfo => ({
   id: "1" as PhotoID,

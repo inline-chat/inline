@@ -71,7 +71,7 @@ Plain typing, Enter to send, IME composition and undo are in the first frame and
 | Register in `chunkImporters` | Loads | Before it arrives |
 | --- | --- | --- |
 | `composerPaste: () => import("@inline/composer/paste")` | The first HTML paste or drop (`loadPasteModule`, `@inline/composer`); warm it in `afterFirstPaint` | Plain text and the composer's own payloads paste at once without it. An HTML paste is read from the clipboard inside the paste event and parsed when it arrives, inserted where the caret was, before anything typed meanwhile (keystrokes keep their order). If it cannot load, the plain text goes in. |
-| `composerAutocomplete: () => import("../features/composer/autocomplete-chunk")` | The first `@`, `:` or `/` (`loadAutocompleteChunk`, `autocomplete.ts`): the list's cursor (the kit listbox) and `AutocompletePopup` | No popup; rows are computed (sources start loading) and appear with the chunk; every key keeps its plain meaning meanwhile. Later composers have it from their first frame. |
+| `composerAutocomplete: () => import("../features/composer/autocomplete-chunk")` | The first `@`, `:` or `/` (`loadAutocompleteChunk`, `autocomplete.ts`): the list's cursor (the kit listbox), `AutocompletePopup` and where it goes | No popup; rows are computed (sources start loading) and appear with the chunk; every key keeps its plain meaning meanwhile. Later composers have it from their first frame. |
 | `attachmentStrip: () => import("../features/composer/AttachmentStripView")` | The shell's warm-up; or the first file added (`attachmentStripChunk.load()`, `strip-chunk.ts`; `ComposerAttachments.add` calls it) | Nothing (no file yet). To start it with the attachments model, call `attachmentStripChunk.load()` where `LazyAttachments.add` loads the attachments chunk. |
 
 `AttachButton` and `DropOverlay` stay in `AttachmentStrip.tsx` (first frame); `AttachmentStrip` is now a thin wrapper that renders `AttachmentStripView` once a file exists and the chunk is here.
@@ -118,16 +118,17 @@ const model = createComposerModel(withAttachments({ send, saveDraft, safeUrl, ..
 | `clipboard-key.ts` | The browser's clipboard key and `appClipboard`. |
 | `drop-target.ts` | `DropTarget`: files dragged over a chat pane. |
 | `AttachmentStrip.tsx` | `AttachmentStrip`, `AttachButton`, `DropOverlay`. |
-| `model.ts` | `createComposerModel`: controller, autocomplete, banner, error text, focus, and the `surface` and `popup` parts. |
+| `model.ts` | `createComposerModel`: controller, autocomplete, banner, error text, focus, and the `surface` part. |
 | `autocomplete.ts` | `createComposerAutocomplete`: rows from `suggest`, `onAccept`, the cursor once its chunk is here (`cursor`, `chunk` signals), key handling, `loadAutocompleteChunk`. DOM-free. |
 | `text.ts` | The send shortcut, error words, the type-anywhere and Escape rules. Pure. |
 | `type-anywhere.ts` | The document listeners for typing and pasting anywhere. |
 | `hold-typing.ts` | Holds what is typed between Mod+F or Mod+K and their field, so it never lands in the message being written. |
-| `dom.ts` | Browser glue: the rectangle of a model range (via `offsetToDomPoint`), editable-target check. |
+| `popup.ts` | Where the autocomplete popup goes (its part), with the rectangle of a model range (via `offsetToDomPoint`). In the autocomplete chunk. |
+| `dom.ts` | Whether an event target takes typed characters itself. |
 | `ComposerView.tsx`, `AutocompletePopup.tsx`, `icons.tsx` | Views. |
 | `composer.stylex.ts` | Composer metrics. |
 
-Tests (`bunx vitest run src/features/composer` from `web/`): the accept hook (once per accepted row, never for a dismissed list, a throwing hook), the autocomplete chunk (not loaded for plain typing, once on the first `@`, keys plain and in order until it arrives); probes (size and preview reach `attachFile`; a task later; one decode at a time across chats; failures and timeouts; oversize previews; removed before the probe ends), the preview encoder's size, color and type check, upload activity and `followUploadActivity`, editing with files (Mac rule), the strip's view loading on the first file; attachments (add, progress, remove, a refused stage and a failed upload with retry, send with one and with three, a rejected send keeping them and reusing client keys, a partly refused send, waiting for the core, limits, inside a real composer model, per-chat drafts), the drop target (Node `EventTarget`s), and the autocomplete list against the real composer controller and kit listbox (opening, cursor, query changes, key routing including composition, Escape, pointer accept, failing sources, one source call per query), the model (mentions as atoms, send and rejection words, live send key, banners and dismissal, emptiness, focus before mount, draft flush on dispose), the text rules, and type anywhere with a stand-in document. The `surface` and `popup` parts are browser glue and are checked in the lab.
+Tests (`bunx vitest run src/features/composer` from `web/`): the accept hook (once per accepted row, never for a dismissed list, a throwing hook), the autocomplete chunk (not loaded for plain typing, once on the first `@`, keys plain and in order until it arrives); probes (size and preview reach `attachFile`; a task later; one decode at a time across chats; failures and timeouts; oversize previews; removed before the probe ends), the preview encoder's size, color and type check, upload activity and `followUploadActivity`, editing with files (Mac rule), the strip's view loading on the first file; attachments (add, progress, remove, a refused stage and a failed upload with retry, send with one and with three, a rejected send keeping them and reusing client keys, a partly refused send, waiting for the core, limits, inside a real composer model, per-chat drafts), the drop target (Node `EventTarget`s), and the autocomplete list against the real composer controller and kit listbox (opening, cursor, query changes, key routing including composition, Escape, pointer accept, failing sources, one source call per query), the model (mentions as atoms, send and rejection words, live send key, banners and dismissal, emptiness, focus before mount, draft flush on dispose), the text rules, and type anywhere with a stand-in document. The `surface` part and the popup's (`popup.ts`) are browser glue and are checked in the lab.
 
 ## Labs for the new behavior
 
@@ -150,6 +151,6 @@ Chromium, WebKit (Safari) and Firefox, in the lab, light and dark, both directio
 
 ## Needs from the composer package
 
-- No caret or range rectangle API: `dom.ts` builds one from the exported `offsetToDomPoint`. A `rangeRect(root, range)` in the binding would remove that.
+- No caret or range rectangle API: `popup.ts` builds one from the exported `offsetToDomPoint`. A `rangeRect(root, range)` in the binding would remove that.
 - Nothing exposes "composition in progress"; the model listens for `compositionstart`/`compositionend` on the surface itself to hide the placeholder.
 - While a trigger is active but has no rows, Escape still dismisses the trigger (the controller marks it dismissed whenever `onAutocompleteKey` returns false), so a first Escape with an empty list does not clear a reply. Harmless; noted.

@@ -69,7 +69,6 @@ export type { DesktopBridge } from "./desktop-bridge"
 export { createWebPlatform, type WebPlatform, type WebPlatformOptions } from "./web"
 export { webEnvFromGlobals, type WebEnv } from "./web/env"
 export type { FaviconRenderer } from "./web/favicon"
-export { canvasFaviconRenderer } from "./web/favicon"
 export type { ExternalUrlCheck } from "./web/links"
 export { pickFiles, type FileInputLike, type PickFilesDocument, type PickFilesOptions } from "./web/pick-files"
 export {

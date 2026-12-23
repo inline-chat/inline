@@ -10,7 +10,8 @@ import { type DismissLayer, type DismissReason, pushDismissLayer } from "../foun
 import { type Dispose, disposeAll, listen, type Rect, setAttr, setBoolAttr } from "../foundations/dom"
 import { activateFocusScope, type FocusScope, type FocusTarget } from "../foundations/focus"
 import { createId } from "../foundations/id"
-import { hideLayer, LAYER_ATTRIBUTE, showLayer, trackLayer } from "../foundations/layer"
+import { trackLayer } from "../foundations/layer"
+import { hideLayer, LAYER_ATTRIBUTE, showLayer } from "../foundations/top-layer"
 import type { Placement } from "../foundations/position"
 import type { Part } from "../foundations/parts"
 

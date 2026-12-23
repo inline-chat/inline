@@ -1,4 +1,4 @@
-/** Views for Toggle (button and switch), SplitView and the toast region. */
+/** Views for Toggle (its button; the switch is `Switch.tsx`), SplitView and the toast region. */
 
 import * as stylex from "@stylexjs/stylex"
 import { attach, createModel } from "@inline/reactive/solid"
@@ -30,19 +30,6 @@ export function ToggleButton(props: { controller: ToggleController; children: JS
     >
       {props.children}
     </button>
-  )
-}
-
-/** An on/off switch (`role="switch"`) with a visible label. */
-export function Switch(props: { controller: ToggleController; label: string }) {
-  const on = () => props.controller.pressed.get()
-  return (
-    <label {...sx(styles.switchRow, props.controller.disabled.get() && styles.disabled)}>
-      <button type="button" ref={attach(props.controller.root)} {...sx(styles.switchTrack, shared.focusRing, on() && styles.switchOn)}>
-        <span {...sx(styles.switchThumb, on() && styles.switchThumbOn)} />
-      </button>
-      <span>{props.label}</span>
-    </label>
   )
 }
 
@@ -185,35 +172,6 @@ const styles = stylex.create({
     backgroundColor: { default: color.controlPressed, ":hover": color.controlPressed },
     color: color.accent,
   },
-  switchRow: { display: "inline-flex", alignItems: "center", gap: space.md, cursor: "default" },
-  disabled: { opacity: 0.5 },
-  switchTrack: {
-    position: "relative",
-    width: "32px",
-    height: "18px",
-    padding: 0,
-    borderStyle: "none",
-    borderRadius: radius.pill,
-    backgroundColor: color.controlTrack,
-    transitionProperty: "background-color",
-    transitionDuration: motion.durationFast,
-    flexShrink: 0,
-  },
-  switchOn: { backgroundColor: color.accent },
-  switchThumb: {
-    position: "absolute",
-    top: "2px",
-    insetInlineStart: "2px",
-    width: "14px",
-    height: "14px",
-    borderRadius: radius.pill,
-    backgroundColor: "#ffffff",
-    boxShadow: "0 1px 2px rgb(0 0 0 / 0.25)",
-    transitionProperty: "inset-inline-start",
-    transitionDuration: motion.durationFast,
-    transitionTimingFunction: motion.easeStandard,
-  },
-  switchThumbOn: { insetInlineStart: "16px" },
   split: { display: "flex", flexDirection: "row", minWidth: 0, minHeight: 0, height: "100%" },
   splitVertical: { flexDirection: "column" },
   pane: { position: "relative", minWidth: 0, minHeight: 0, overflow: "hidden", flexShrink: 0 },

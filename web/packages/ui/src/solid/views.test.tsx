@@ -31,11 +31,13 @@ import {
 } from "./Appearance"
 import { IconButton } from "./Button"
 import { Combobox, Listbox, Tabs } from "./Collections"
-import { SplitView, Switch, ToastRegion, ToggleButton } from "./Controls"
-import { Avatar, Badge, Kbd, Progress, ScrollArea, Separator } from "./Display"
+import { SplitView, ToastRegion, ToggleButton } from "./Controls"
+import { Avatar, Badge, Progress, ScrollArea, Separator } from "./Display"
+import { Kbd } from "./Kbd"
 import { LazyMenuContent } from "./LazyMenu"
 import { MenuContent } from "./Menu"
 import { Dialog, PopoverContent } from "./Overlays"
+import { Switch } from "./Switch"
 import { TextField } from "./TextField"
 
 // StyleX is compiled away in the app; here its runtime calls stand in as no-ops.

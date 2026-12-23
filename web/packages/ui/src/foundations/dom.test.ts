@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test } from "vitest"
 import { h, keydown, mount, setRect } from "../testing/dom"
 import { type DismissReason, openLayerCount, pushDismissLayer } from "./dismiss"
 import { activateFocusScope, getTabbables, RovingTabIndex } from "./focus"
-import { placeLayer, showLayer } from "./layer"
+import { placeLayer } from "./layer"
+import { showLayer } from "./top-layer"
 import { createModalityTracker } from "./modality"
 
 const press = (target: Element) =>

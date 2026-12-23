@@ -17,7 +17,7 @@ import { batch, computed, effect, type ReadSignal, type Signal, signal, untracke
 import { type Clock, systemClock, type TimerHandle } from "../foundations/clock"
 import { contains, type Direction, directionOf, type Dispose, disposeAll, listen, type Rect, rectOf, viewportRect } from "../foundations/dom"
 import { createId } from "../foundations/id"
-import { hideLayer, raiseLayer, showLayer } from "../foundations/layer"
+import { hideLayer, raiseLayer, showLayer } from "../foundations/top-layer"
 import type { Part } from "../foundations/parts"
 
 export type ToastTone = "neutral" | "success" | "warning" | "error"

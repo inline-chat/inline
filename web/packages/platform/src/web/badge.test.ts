@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createWebTitleAndBadge } from "./badge"
+import { webEnvFromGlobals } from "./env"
 import { canvasFaviconRenderer } from "./favicon"
 import { deferredFavicon, flush, makeTestEnv } from "./web-env.fixture"
 
@@ -111,6 +112,20 @@ describe("web title and badge", () => {
 describe("canvas favicon renderer", () => {
   it("is skipped where there is no 2D canvas (happy-dom)", () => {
     expect(canvasFaviconRenderer(document)).toBeNull()
+  })
+
+  it("comes to a page with the first count, and leaves the favicon alone where it cannot draw", async () => {
+    const { favicon } = webEnvFromGlobals()
+    expect(await favicon?.render("/favicon.ico", "3")).toBeNull()
+    const context = { clearRect() {}, drawImage() {}, beginPath() {}, arc() {}, fill() {}, fillText() {} }
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as never)
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:x")
+    vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(function (this: HTMLImageElement) {
+      queueMicrotask(() => this.onload?.(new Event("load")))
+    })
+    expect(await webEnvFromGlobals().favicon?.render("/favicon.ico", "3")).toBe("data:x")
+    expect(canvas).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
   })
 
   it("draws the base icon and the label into a PNG data URL", async () => {

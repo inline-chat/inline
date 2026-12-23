@@ -4,7 +4,7 @@
  * are here.
  *
  * The autocomplete popup: a `popover="manual"` layer placed at the trigger
- * character by the model's `popup` part, holding the UI kit listbox in its
+ * character (`popup.ts`), holding the UI kit listbox in its
  * passive form (focus stays in the editor, which points at the active row
  * with `aria-activedescendant`). Rows read their own active state, so moving
  * the cursor updates two rows.
@@ -22,6 +22,7 @@ import { For, Show } from "solid-js"
 import type { AutocompleteCursor, ComposerSuggestion } from "./autocomplete"
 import { composerSize } from "./composer.stylex"
 import type { ComposerModel } from "./model"
+import { popupPart } from "./popup"
 
 const listLabels = { mention: "People", emoji: "Emoji", command: "Commands", thread: "Threads", threadNumber: "Threads" } as const
 
@@ -29,8 +30,9 @@ const listLabels = { mention: "People", emoji: "Emoji", command: "Commands", thr
 export function AutocompletePopup(props: { model: ComposerModel; cursor: AutocompleteCursor }) {
   const autocomplete = () => props.model.autocomplete
   const listbox = createModel(() => props.cursor.listbox.passiveRoot)
+  const popup = createModel(() => popupPart(props.model))
   return (
-    <div ref={attach(props.model.popup)} popover="manual" {...stylex.attrs(styles.popup)}>
+    <div ref={attach(popup)} popover="manual" {...stylex.attrs(styles.popup)}>
       <div
         ref={attach(listbox)}
         aria-label={autocomplete().kind.get() ? listLabels[autocomplete().kind.get()!] : "Suggestions"}

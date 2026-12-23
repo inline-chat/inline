@@ -22,7 +22,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { Button, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
+import { IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { LazyContextMenu } from "@inline/ui"
 import type { PaneId } from "@inline/view"
 import { actionHandle, advancePinnedBar, emptyPinnedBar, pinnedBarTitle, updatePinnedBar, type PinnedBarState } from "@inline/view/features"
@@ -32,6 +32,7 @@ import { createMemo, Show, untrack } from "solid-js"
 import { FOCUS_REGION_ATTRIBUTE } from "../../app/focus"
 import { combinedSuggest } from "../../app/emoji-session"
 import type { AppServices } from "../../app/services"
+import type { Loadable } from "../../app/views"
 import type { ShellModel } from "../../app/shell-model"
 import { storageFullComposerNote } from "../../app/status"
 import { TitleStrip } from "../../app/TitleStrip"
@@ -43,7 +44,6 @@ import { createTimelineSurface, TimelineView } from "../timeline"
 import { createComposeReporter } from "../typing/outgoing"
 import { EmojiIcon } from "../../app/icons"
 import { chatDropTarget } from "./chat-attachments"
-import { albumOf } from "./albums"
 import { createChatComposer } from "./chat-composer"
 import { ComposerEmojiSlot } from "./composer-emoji"
 import { ChatContent } from "./chat-content"
@@ -52,8 +52,10 @@ import { ChatMentions } from "./chat-mentions"
 import { ChatCommands } from "./chat-commands"
 import { LazyThreadLinks } from "./thread-links-lazy"
 import { LazyChatTranslation } from "./chat-translation-lazy"
-import { MessageSelection } from "./message-selection"
+import type { ContentChunk } from "./content-chunk"
+import { menuKitWith } from "./menu-kit"
 import type { ConfirmRequest } from "./message-actions"
+import type { MessageSelection } from "./message-selection"
 import { ChatPaneModel, paneDestination, type OpenChat } from "./chat-pane-model"
 import { ChatHeader, PeerLocalTime } from "./ChatHeader"
 import { ChatToolbar } from "./ChatToolbar"
@@ -294,19 +296,8 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       }),
   )
   createModel(() => ({ dispose: shell.registerFind(paneId, find, () => surface.element()) }))
-  // Select in a message's menu: several messages to forward or delete (Mac `MessageSelectionCoordinator`).
-  const selection = createModel(() => {
-    const model = new MessageSelection({
-      selectable: (rowId) => {
-        const row = session.client.store.peekRow(rowKey("message", rowId)) as MessageRow | undefined
-        return !!row && row.messageId !== undefined && row.state === "sent" && row.service === undefined
-      },
-      group: (rowId) => albumOf(rowId)?.map((row) => row.id),
-      paint: { background: `color-mix(in srgb, ${color.accent} 12%, transparent)`, edge: color.accent },
-    })
-    const detach = shell.messageActions.registerSelection(chat.chatId, model, paneId)
-    return Object.assign(model, { dispose: () => detach() })
-  })
+  // Selecting messages (Select in a message's menu) comes with the content chunk, as the keys that move between them do.
+  const selecting = signal<{ readonly chunk: ContentChunk; readonly selection: MessageSelection } | undefined>(undefined)
   // Files dragged over the pane go to this chat's attachments, also while editing (the Mac's rule).
   const drop = createModel(() => chatDropTarget(attachments))
   // The message area: the media layer's visibility hints watch the timeline's scroll container, and the
@@ -316,30 +307,35 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
     const scroller = surface.element() ?? element.querySelector<HTMLElement>("[data-timeline-scroller]") ?? element
     const detachScroller = content.scroller(scroller)
     const detachToasts = shell.toasts.container.attach(element)
-    const detachSelection = selection.attach(element)
-    // Keys that move between messages, and new ones said to a screen reader: with the content chunk.
-    let detachReader: Dispose | undefined
-    const stopReader = effect(() => {
-      const chunk = content.chunk.get()
-      untracked(() => {
-        detachReader ??= chunk?.attachMessageReader(element, scroller, {
-          surface,
-          chat: chat.model,
-          store: session.client.store,
-          timeZone: services.timeZone,
-          clock: services.timelineClock,
-          actions: rowActions.controller,
-          selection,
-          translation,
-          emojiEngine: shell.emojiEngine,
-          focusComposer: () => composer.model.focus(),
-        })
+    // Selecting messages, keys that move between them, and new ones said to a screen reader.
+    const attachLate = (chunk: ContentChunk): Dispose => {
+      const { selection, detach } = chunk.attachSelection(element, shell, chat.chatId, paneId)
+      const detachReader = chunk.attachMessageReader(element, scroller, {
+        surface,
+        chat: chat.model,
+        store: session.client.store,
+        timeZone: services.timeZone,
+        clock: services.timelineClock,
+        actions: rowActions.controller,
+        selection,
+        translation,
+        emojiEngine: shell.emojiEngine,
+        focusComposer: () => composer.model.focus(),
       })
+      selecting.set({ chunk, selection })
+      return () => {
+        detachReader()
+        detach()
+      }
+    }
+    let detachLate: Dispose | undefined
+    const stopLate = effect(() => {
+      const chunk = content.chunk.get()
+      if (chunk) untracked(() => void (detachLate ??= attachLate(chunk)))
     })
     return () => {
-      stopReader()
-      detachReader?.()
-      detachSelection()
+      stopLate()
+      detachLate?.()
       detachScroller()
       if (typeof detachToasts === "function") detachToasts()
     }
@@ -412,6 +408,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
             session={session}
             chat={chat.model}
             isDirect={isDM()}
+            content={services.views.content}
             onOpenPeople={() => void session.workspace.openInPane(paneId, { kind: "chatInfo", chatId: chat.chatId })}
             copy={(text, what) =>
               void services.copyText(text).then((copied) => {
@@ -437,6 +434,7 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
       <PinnedBar
         store={session.client.store}
         chatId={chat.chatId}
+        content={services.views.content}
         onOpen={(messageId) => chat.timeline.jumpToMessage(messageId, { highlight: true })}
         unpin={(messageIds) => {
           for (const messageId of messageIds) {
@@ -471,11 +469,11 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
             {storageFullComposerNote}
           </p>
         </Show>
-        <SelectionOrComposer
-          selection={selection}
-          shell={shell}
-          session={session}
-          composer={
+        {/* While messages are selected, a bar with the count, Forward and Delete takes the composer's place. */}
+        <Show
+          when={selecting.get()?.selection.active.get() ? selecting.get() : undefined}
+          keyed
+          fallback={
             <div {...sx(styles.composerInset, services.appearance.centeredChats.get() && styles.composerCentered)}>
               <ComposerView
                 model={composer.model}
@@ -486,55 +484,14 @@ function ChatView(props: ChatPaneProps & { chat: OpenChat; content: ChatContent;
               />
             </div>
           }
-        />
+        >
+          {({ chunk, selection }) => <chunk.SelectionBar selection={selection} shell={shell} />}
+        </Show>
       </div>
       <Show when={attachments}>
         <DropOverlay target={drop} />
       </Show>
     </div>
-  )
-}
-
-/** While messages are selected, a bar with the count, Forward and Delete takes the composer's place. */
-function SelectionOrComposer(props: {
-  selection: MessageSelection
-  shell: ShellModel
-  session: ShellModel["session"]
-  composer: JSX.Element
-}) {
-  // Tracks each selected row, so a message deleted or arriving while selected updates the count and the buttons.
-  const targets = createMemo(() =>
-    [...props.selection.selected.get()].flatMap((rowId) => {
-      if (!props.session.client.store.row("message", rowId).get()) return []
-      const target = props.session.actions.target(rowId)
-      return target ? [target] : []
-    }),
-  )
-  return (
-    <Show when={props.selection.active.get()} fallback={props.composer}>
-      <div role="toolbar" aria-label="Selected messages" {...stylex.attrs(styles.selectionBar)}>
-        <Button variant="plain" onClick={() => props.selection.clear()}>
-          Cancel
-        </Button>
-        <span aria-live="polite" {...stylex.attrs(styles.selectionCount)}>
-          {targets().length === 1 ? "1 message selected" : `${targets().length} messages selected`}
-        </span>
-        <Button
-          variant="destructive"
-          disabled={!props.session.actions.canDeleteAll(targets())}
-          onClick={() => props.shell.messageActions.deleteMany(targets(), () => props.selection.clear())}
-        >
-          Delete
-        </Button>
-        <Button
-          variant="primary"
-          disabled={targets().length === 0}
-          onClick={() => props.shell.messageActions.startForward(targets(), () => props.selection.clear())}
-        >
-          Forward
-        </Button>
-      </div>
-    </Show>
   )
 }
 
@@ -648,6 +605,8 @@ class PinnedBarModel {
 function PinnedBar(props: {
   store: ViewStore
   chatId: ChatID
+  /** The content chunk: what the bar's menu offers is part of it. */
+  content: Loadable<ContentChunk>
   onOpen: (messageId: MessageID) => void
   unpin: (messageIds: readonly MessageID[]) => void
   ask: (request: ConfirmRequest) => void
@@ -663,33 +622,13 @@ function PinnedBar(props: {
     () =>
       new LazyContextMenu({
         label: "Pinned messages",
-        items: () => {
-          // `get`: the menu keeps its entries in a computed.
-          const current = model.state.get()
-          const id = current.shown
-          const count = current.messageIds.length
-          if (id === undefined) return []
-          return [
-            { type: "item", id: "go", label: "Go to Message", onSelect: () => props.onOpen(id) },
-            { type: "item", id: "unpin", label: "Unpin", onSelect: () => props.unpin([id]) },
-            ...(count > 1
-              ? [
-                  {
-                    type: "item" as const,
-                    id: "unpinAll",
-                    label: `Unpin All ${count} Messages…`,
-                    onSelect: () =>
-                      props.ask({
-                        title: `Unpin all ${count} messages?`,
-                        description: "They will be unpinned for everyone in this chat.",
-                        confirmLabel: "Unpin All",
-                        run: () => props.unpin(current.messageIds),
-                      }),
-                  },
-                ]
-              : []),
-          ]
-        },
+        kit: menuKitWith(props.content),
+        items: () =>
+          props.content.value.get()?.pinnedEntries(model.state.get(), {
+            onOpen: (messageId) => props.onOpen(messageId),
+            unpin: (messageIds) => props.unpin(messageIds),
+            ask: (request) => props.ask(request),
+          }) ?? [],
       }),
   )
   const count = () => state().messageIds.length
@@ -840,20 +779,6 @@ const styles = stylex.create({
     inlineSize: "100%",
     maxInlineSize: "850px",
     marginInline: "auto",
-  },
-  selectionBar: {
-    display: "flex",
-    alignItems: "center",
-    gap: space.sm,
-    paddingInline: space.lg,
-    paddingBlock: space.md,
-    borderBlockStart: `1px solid ${color.separator}`,
-  },
-  selectionCount: {
-    flexGrow: 1,
-    textAlign: "center",
-    color: color.secondaryLabel,
-    fontSize: font.sizeCallout,
   },
   emojiButton: {
     flexShrink: 0,

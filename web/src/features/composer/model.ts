@@ -22,8 +22,8 @@ import {
   type SendKey,
 } from "@inline/composer"
 import type { MessageID } from "@inline/ids"
-import { computed, effect, scoped, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
-import { hideLayer, placeLayer, showLayer, trackLayer, type Part, type Rect } from "@inline/ui"
+import { computed, effect, scoped, signal, type ReadSignal } from "@inline/reactive"
+import type { Part } from "@inline/ui"
 import {
   createComposerAutocomplete,
   type ComposerAutocomplete,
@@ -32,7 +32,6 @@ import {
 } from "./autocomplete"
 import type { ComposerAttachments } from "./attachments"
 import { appClipboard } from "./clipboard-key"
-import { clampRect, elementRect, textRect } from "./dom"
 import { escapeLeavesComposer, isPlainEscape, sendErrorText } from "./text"
 
 /** What a banner shows about the message being replied to or edited. */
@@ -117,8 +116,8 @@ export type ComposerModel = {
   readonly errorText: ReadSignal<string | null>
   /** The editable surface. */
   surface(options?: SurfaceOptions): Part
-  /** The autocomplete popup element (`popover="manual"`). */
-  readonly popup: Part
+  /** The attached surface's element, for what sits beside its text (`popup.ts`). */
+  surfaceElement(): HTMLElement | null
   /** Focus the editor without scrolling, with the caret where the model has it. Returns false before the surface is attached. */
   focus(): boolean
   /**
@@ -145,9 +144,6 @@ const sameBanner = (a: ComposerBanner | null, b: ComposerBanner | null) =>
     a.messageId === b.messageId &&
     a.preview?.senderName === b.preview?.senderName &&
     a.preview?.text === b.preview?.text)
-
-/** Placement of the autocomplete: above the trigger character, flipping below when there is no room. */
-const POPUP_PLACEMENT = { placement: "top-start", offset: 6, padding: 8 } as const
 
 export const createComposerModel = (options: ComposerModelOptions): ComposerModel => {
   const [model, disposeScope] = scoped(() => build(options))
@@ -325,67 +321,6 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     },
   })
 
-  /** The trigger character's box, kept inside the surface's visible area; the surface itself as a fallback. */
-  const anchorRect = (): Rect | null => {
-    const root = surfaceElement
-    if (!root) return null
-    const visible = elementRect(root)
-    const trigger = composer.autocomplete.peek()
-    const box = trigger ? textRect(root, trigger.range.from, trigger.range.from + 1) : null
-    return box ? clampRect(box, visible) : visible
-  }
-
-  const popup: Part = {
-    attach: (element) => {
-      const view = element.ownerDocument.defaultView
-      let stopTracking: Dispose | null = null
-      let frame = 0
-      /**
-       * Place again before the next paint. The rows for a new query render in
-       * a microtask after the signal changes, so a placement made in the
-       * change itself measures the old rows; the frame callback runs after
-       * that render and before paint, so the first painted frame is right.
-       */
-      const placeBeforePaint = () => {
-        if (!view || frame) return
-        frame = view.requestAnimationFrame(() => {
-          frame = 0
-          if (list.isOpen.peek()) placeLayer(element, { anchor: anchorRect, ...POPUP_PLACEMENT })
-        })
-      }
-      const stopOpen = effect(() => {
-        const open = list.isOpen.get()
-        untracked(() => {
-          stopTracking?.()
-          stopTracking = null
-          if (!open) {
-            hideLayer(element)
-            return
-          }
-          showLayer(element)
-          // Scroll, resize and the popup's own size changes.
-          stopTracking = trackLayer(element, { anchor: anchorRect, ...POPUP_PLACEMENT })
-          placeBeforePaint()
-        })
-      })
-      // The anchor moves when the surface grows or its lines reflow.
-      const stopFollow = effect(() => {
-        composer.doc.get()
-        list.suggestions.get()
-        untracked(() => {
-          if (list.isOpen.peek()) placeBeforePaint()
-        })
-      })
-      return () => {
-        if (frame && view) view.cancelAnimationFrame(frame)
-        stopFollow()
-        stopOpen()
-        stopTracking?.()
-        hideLayer(element)
-      }
-    },
-  }
-
   const focus = (): boolean => {
     const root = surfaceElement
     if (!root) return false
@@ -423,7 +358,7 @@ const build = (options: ComposerModelOptions): ComposerModel => {
     banner,
     errorText,
     surface,
-    popup,
+    surfaceElement: () => surfaceElement,
     focus,
     paste,
     send: () => {

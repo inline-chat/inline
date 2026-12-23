@@ -9,7 +9,6 @@ import type { Clock } from "../clock"
 import { systemClock } from "../clock"
 import type { NotificationPermissionState, StorageEstimate } from "../platform"
 import type { FaviconRenderer } from "./favicon"
-import { canvasFaviconRenderer } from "./favicon"
 
 /* oxlint-disable typescript/no-explicit-any -- DOM event listener parameters are bivariant by design */
 export interface EventTargetLike {
@@ -121,6 +120,22 @@ export const toEstimate = (value: { usage?: number; quota?: number }): StorageEs
   quota: value.quota ?? 0,
 })
 
+/** The canvas renderer, loaded for the first count shown. Without it (offline) the count is in the title alone. */
+const lateFaviconRenderer = (document: WebDocumentLike): FaviconRenderer => {
+  let renderer: Promise<FaviconRenderer | null> | undefined
+  return {
+    async render(baseHref, label) {
+      try {
+        renderer ??= import("./favicon").then((chunk) => chunk.canvasFaviconRenderer(document))
+        return (await (await renderer)?.render(baseHref, label)) ?? null
+      } catch {
+        renderer = undefined
+        return null
+      }
+    },
+  }
+}
+
 /** The real browser environment. Throws outside a window. */
 export const webEnvFromGlobals = (): WebEnv => {
   const g = globalThis as unknown as {
@@ -140,6 +155,6 @@ export const webEnvFromGlobals = (): WebEnv => {
     ...(g.Notification ? { Notification: g.Notification } : {}),
     ...(g.URL ? { URL: g.URL } : {}),
     clock: systemClock(),
-    favicon: canvasFaviconRenderer(g.document),
+    favicon: lateFaviconRenderer(g.document),
   }
 }
