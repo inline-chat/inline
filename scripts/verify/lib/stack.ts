@@ -117,6 +117,7 @@ export const up = async ({ watch = false, fresh = false, log = console.log }: Up
       // Real APNs (sandbox) too: simulators hold real development tokens. VERIFY_APNS=0 turns it off.
       INLINE_DEV_OUTBOX_APNS: process.env.VERIFY_APNS === "0" ? "" : "1",
       SEND_EMAIL: "",
+      STICKERS_ENABLED: "true",
     },
     detached: true,
     stdio: ["ignore", out, out],
