@@ -66,7 +66,7 @@ public struct GetMessagesTransaction: Transaction2 {
     let peerId = context.peer
 
     do {
-      _ = try await AppDatabase.shared.dbWriter.write { db in
+      try await AppDatabase.shared.dbWriter.write { db in
         try Self.apply(response, context: context, db: db)
       }
 
@@ -99,6 +99,11 @@ public struct GetMessagesTransaction: Transaction2 {
     else { throw HistoryPageAdmissionError.malformedPage }
     try HistoryPageReducer.validateMessages(response.messages, chatId: chatID, peer: context.peer, descending: false)
     _ = try HistoryPageReducer.save(response.messages, db: db)
+    if response.hasMessageAcks {
+      try Acknowledgement.savePage(
+        db, page: response.messageAcks, chatId: chatID, messageIds: Set(response.messages.map(\.id)), seq: response.seq
+      )
+    }
     try HistoryPageReducer.reconcileExactAbsences(
       requested: requested, returned: Set(response.messages.map(\.id)), chatId: chatID, token: token, db: db
     )
