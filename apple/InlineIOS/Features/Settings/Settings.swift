@@ -155,10 +155,15 @@ struct SettingsView: View {
 
 enum SettingsBuildAudience {
   static var showsDebugTools: Bool {
+    isDebugBuild || Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+  }
+
+  /// Builds made here, not the ones testers get.
+  static var isDebugBuild: Bool {
     #if DEBUG || DEBUG_BUILD
     true
     #else
-    Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+    false
     #endif
   }
 }
