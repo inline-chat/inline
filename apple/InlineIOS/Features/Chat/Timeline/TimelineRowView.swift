@@ -600,6 +600,7 @@ final class TimelineRowView: UIView {
     accessibilityElementsHidden = false
     setPick(nil, animated: false)
     isMenuSourceHidden = false
+    messageView?.playsMotion = false
     messageView?.timeView.statusView.prepareForReuse()
     isSendTargetHidden = false
     replyMessage = nil

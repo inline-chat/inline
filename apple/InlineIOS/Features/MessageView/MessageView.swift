@@ -42,6 +42,18 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   var onAvatarTap: (() -> Void)?
   var onPhotoTap: ((FullMessage, UIView, UIImage?, URL) -> Void)?
 
+  /// Off while the row is kept for reuse: a view isn't told that the one it is in was hidden, and its sticker or
+  /// video from another site would go on playing.
+  var playsMotion = true {
+    didSet {
+      guard playsMotion != oldValue else { return }
+      for block in blockViews.values {
+        (block.contentView as? NewVideoView)?.playsRemoteVideo = playsMotion
+        (block.contentView as? NewPhotoView)?.playsSticker = playsMotion
+      }
+    }
+  }
+
   /// The album grid this view draws, if its message is an album.
   var albumView: MessageAlbumView? {
     blockViews.values.lazy.compactMap { $0.contentView as? MessageAlbumView }.first

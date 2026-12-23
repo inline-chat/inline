@@ -154,7 +154,7 @@ class UIMessageView: UIView {
   }
 
   private var hasMedia: Bool {
-    message.hasPhoto || message.hasVideo || message.sticker != nil
+    message.hasPhoto || fullMessage.hasVideo || message.sticker != nil
   }
 
   /// A sticker from a pack has the photo's place. One just sent has no photo of its own yet.
@@ -196,7 +196,7 @@ class UIMessageView: UIView {
 
   private func shouldShowReactionsOutsideBubble(for fullMessage: FullMessage) -> Bool {
     let message = fullMessage.message
-    let hasMedia = message.hasPhoto || message.hasVideo
+    let hasMedia = message.hasPhoto || fullMessage.hasVideo
     return (hasMedia || message.isSticker == true) && !message.hasText && !fullMessage.reactions.isEmpty
   }
 
@@ -300,7 +300,7 @@ class UIMessageView: UIView {
       fullMessage.message.documentId != nil ||
       fullMessage.file != nil ||
       showsPhotoView ||
-      fullMessage.videoInfo != nil ||
+      fullMessage.hasVideo ||
       !fullMessage.attachments.isEmpty
   }
 
@@ -747,7 +747,7 @@ class UIMessageView: UIView {
     if showsPhotoView {
       newPhotoView.showHighlight()
     }
-    if fullMessage.videoInfo != nil {
+    if fullMessage.hasVideo {
       videoView.showHighlight()
     }
   }
@@ -756,7 +756,7 @@ class UIMessageView: UIView {
     if showsPhotoView {
       newPhotoView.clearHighlight()
     }
-    if fullMessage.videoInfo != nil {
+    if fullMessage.hasVideo {
       videoView.clearHighlight()
     }
   }
@@ -1397,7 +1397,7 @@ class UIMessageView: UIView {
   }
 
   func setupVideoViewIfNeeded() {
-    guard fullMessage.videoInfo != nil else { return }
+    guard fullMessage.hasVideo else { return }
 
     containerStack.addArrangedSubview(videoView)
 

@@ -124,7 +124,7 @@ final class MessageMenuActions: NSObject {
     let isMessageSending = message.status == .sending
     let isMessageFailed = message.status == .failed
 
-    var actions: [UIAction] = []
+    var actions: [UIMenuElement] = []
 
     if message.hasText, includesTextCopy {
       let copyAction = UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "square.on.square")) { _ in
@@ -231,8 +231,10 @@ final class MessageMenuActions: NSObject {
         StickerSheetPresenter.present(
           page, from: presenter, send: ComposeView.stickerSender(for: message.peerId, in: presenter?.viewIfLoaded?.window)
         )
-      }
+      } as [UIMenuElement]
     }
+
+    actions += GifMenu.elements(for: message, video: fullMessage.videoInfo?.video) { $0.show() }
 
     if hasPhoto {
       actions.append(copyPhotoAction)

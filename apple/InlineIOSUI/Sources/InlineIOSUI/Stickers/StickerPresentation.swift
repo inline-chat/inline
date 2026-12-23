@@ -5,23 +5,62 @@ import InlineStickers
 import SwiftUI
 import UIKit
 
-/// The sticker picker in the keyboard's place.
+/// The sticker and GIF pickers in the keyboard's place, one at a time.
 @MainActor
 public final class StickerKeyboardView: UIInputView {
+  public enum Tab: String, CaseIterable, Sendable {
+    case stickers, gifs
+
+    /// The ones that are turned on, in the order they are shown.
+    public static var enabled: [Tab] {
+      allCases.filter {
+        switch $0 {
+        case .stickers: ExperimentalFeatureFlags.stickersEnabled
+        case .gifs: ExperimentalFeatureFlags.gifsEnabled
+        }
+      }
+    }
+
+    public var title: String {
+      switch self {
+      case .stickers: String(localized: "Stickers")
+      case .gifs: String(localized: "GIFs")
+      }
+    }
+  }
+
   /// As tall as the keyboard it stands in for, but never most of a low window.
   public var height: CGFloat {
     didSet { if height != oldValue { invalidateIntrinsicContentSize() } }
   }
 
-  private let picker: StickerPickerView
+  private static let barHeight: CGFloat = 44
+  private static let tabKey = "stickerKeyboardTab"
 
-  public init(height: CGFloat, actions: StickerPickerActions) {
+  private let stickers: StickerPickerActions
+  private let gifs: GifPickerActions
+  private let tabs: [Tab]
+  private lazy var bar = UISegmentedControl(items: tabs.map(\.title))
+  private lazy var stickerPicker = StickerPickerView(showsPacks: true, actions: stickers)
+  private lazy var gifPicker = GifPickerView(actions: gifs)
+  private var shown: UIView?
+
+  public init(height: CGFloat, tabs: [Tab] = Tab.enabled, stickers: StickerPickerActions, gifs: GifPickerActions) {
     self.height = height
-    picker = StickerPickerView(showsPacks: true, actions: actions)
+    self.tabs = tabs
+    self.stickers = stickers
+    self.gifs = gifs
     super.init(frame: CGRect(x: 0, y: 0, width: 0, height: height), inputViewStyle: .keyboard)
     allowsSelfSizing = true
     translatesAutoresizingMaskIntoConstraints = false
-    addSubview(picker)
+    if tabs.count > 1 {
+      // The picker someone used last is the one they get.
+      let last = UserDefaults.standard.string(forKey: Self.tabKey)
+      bar.selectedSegmentIndex = tabs.firstIndex { $0.rawValue == last } ?? 0
+      bar.addAction(UIAction { [weak self] _ in self?.tabChanged() }, for: .valueChanged)
+      addSubview(bar)
+    }
+    showTab()
   }
 
   @available(*, unavailable)
@@ -31,6 +70,24 @@ public final class StickerKeyboardView: UIInputView {
 
   private var highest: CGFloat { (window?.windowScene?.coordinateSpace.bounds.height ?? .infinity) * 0.55 }
 
+  private var tab: Tab { tabs.isEmpty ? .stickers : tabs[max(bar.selectedSegmentIndex, 0)] }
+
+  private func tabChanged() {
+    UserDefaults.standard.set(tab.rawValue, forKey: Self.tabKey)
+    showTab()
+  }
+
+  private func showTab() {
+    shown?.removeFromSuperview()
+    let next: UIView = switch tab {
+    case .stickers: stickerPicker
+    case .gifs: gifPicker
+    }
+    shown = next
+    addSubview(next)
+    setNeedsLayout()
+  }
+
   override public func didMoveToWindow() {
     super.didMoveToWindow()
     invalidateIntrinsicContentSize()
@@ -38,9 +95,18 @@ public final class StickerKeyboardView: UIInputView {
 
   override public func layoutSubviews() {
     super.layoutSubviews()
-    picker.frame = bounds
+    // Alone, a picker reaches the bottom edge, and keeps its last row above the home indicator itself.
+    let below = tabs.count > 1 ? Self.barHeight + safeAreaInsets.bottom : 0
+    shown?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - below))
+    let width = min(bounds.width - 24, 280)
+    bar.frame = CGRect(x: (bounds.width - width) / 2, y: bounds.height - below + 6, width: width, height: 32)
     // The width changes when the device turns.
     if intrinsicContentSize.height != bounds.height { invalidateIntrinsicContentSize() }
+  }
+
+  override public func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    setNeedsLayout()
   }
 }
 

@@ -1007,6 +1007,7 @@ final class TimelineMessagesView: UIView, ChatMessageListHosting, SendMessageAni
     messageView.onContentStateChange = { [weak self] _ in self?.replanKeepingTop(id) }
     messageView.onRevealLineChange = { [weak self] _ in self?.replan(id, timing: Self.streamingLineTiming) }
     messageView.apply(plan.content, layout: plan.layout, motion: Self.motion(for: timing))
+    messageView.playsMotion = true
   }
 
   /// The actions button of a message row, shown when the user gave the hold another action; it opens

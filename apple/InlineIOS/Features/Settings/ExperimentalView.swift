@@ -19,6 +19,9 @@ struct ExperimentalView: View {
   @AppStorage(ExperimentalFeatureFlags.stickersKey)
   private var stickersEnabled = false
 
+  @AppStorage(ExperimentalFeatureFlags.gifsKey)
+  private var gifsEnabled = false
+
   @AppStorage(MessageAlbumView.layoutStyleKey)
   private var albumLayout = AlbumLayoutStyle.telegram.rawValue
 
@@ -79,6 +82,18 @@ struct ExperimentalView: View {
         }
       } footer: {
         Text("Work in progress. Send stickers, make packs, and add packs from Telegram, once they are turned on for Inline. Reopen the chat after changing it.")
+      }
+
+      Section {
+        SettingsItem(icon: "photo.stack", iconColor: .pink, title: String(localized: "GIFs")) {
+          Toggle("GIFs", isOn: $gifsEnabled)
+            .labelsHidden()
+            .onChange(of: gifsEnabled) { _, enabled in
+              if enabled { GifStore.shared.start() }
+            }
+        }
+      } footer: {
+        Text("Work in progress. Send GIFs from the button in the composer, and keep the ones you like in My GIFs. Reopen the chat after changing it.")
       }
 
       if SettingsBuildAudience.showsDebugTools {

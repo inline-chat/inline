@@ -34,6 +34,8 @@ final class NewPhotoView: UIView {
   private var sticker: InlineProtocol.Sticker? { fullMessage.message.sticker }
   private var opensStickerPack: Bool { ExperimentalFeatureFlags.stickersEnabled && (sticker?.packID ?? 0) != 0 }
   private var stickerView: StickerView?
+  /// Off while the row is kept for reuse.
+  var playsSticker = true { didSet { stickerView?.playsWhenVisible = playsSticker } }
   private static let stickerSide: CGFloat = 180
 
   private var hasText: Bool {
@@ -393,6 +395,7 @@ final class NewPhotoView: UIView {
     let view = stickerView ?? StickerView(frame: imageView.frame)
     if stickerView == nil {
       stickerView = view
+      view.playsWhenVisible = playsSticker
       insertSubview(view, belowSubview: highlightOverlay)
     }
     view.show(StickerAsset(sticker))

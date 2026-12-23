@@ -136,6 +136,7 @@ private struct InlineSceneRoot: View {
         if isLoggedIn {
           AgentGrantStore.shared.start()
           StickerLibraryStore.shared.start()
+          GifStore.shared.start()
         }
       }
       .onChange(of: scenePhase) { _, newValue in
@@ -147,6 +148,7 @@ private struct InlineSceneRoot: View {
           if auth.isLoggedIn {
             AgentGrantStore.shared.start()
             StickerLibraryStore.shared.start()
+            GifStore.shared.start()
           }
           // After a real trip to the background (not Control Center or a
           // permission prompt), renew Grid presence and reconnect media now
