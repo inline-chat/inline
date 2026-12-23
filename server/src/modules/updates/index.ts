@@ -1,6 +1,6 @@
 import { db } from "@in/server/db"
 import { eq } from "drizzle-orm"
-import { members } from "@in/server/db/schema"
+import { members, type DbChat } from "@in/server/db/schema"
 import { InlineError } from "@in/server/types/errors"
 import { ChatModel, getChatFromPeer } from "@in/server/db/models/chats"
 import { UsersModel } from "@in/server/db/models/users"
@@ -18,20 +18,13 @@ import type { TPeerInfo } from "@in/server/api-types"
 import invariant from "tiny-invariant"
 import type { InputPeer } from "@inline-chat/protocol/core"
 
-/**
- * Get the group of users that need to receive an update for an event
- */
-export const getUpdateGroup = async (peerId: TPeerInfo, context: { currentUserId: number }): Promise<UpdateGroup> => {
-  const chat = await getChatFromPeer(peerId, context)
-
+/** Get the group of users that need to receive an update for an event in this chat */
+export const getUpdateGroupForChat = async (chat: DbChat): Promise<UpdateGroup> => {
   if (chat.type === "private") {
     invariant(chat.minUserId && chat.maxUserId, "Private chat must have minUserId and maxUserId")
-    if (chat.minUserId === chat.maxUserId) {
-      // Saved message
-      return { type: "dmUsers", userIds: await UsersModel.getActiveUserIds([chat.minUserId]) }
-    }
-    // DMs
-    return { type: "dmUsers", userIds: await UsersModel.getActiveUserIds([chat.minUserId, chat.maxUserId]) }
+    // Saved messages have one user on both sides.
+    const userIds = Array.from(new Set([chat.minUserId, chat.maxUserId]))
+    return { type: "dmUsers", userIds: await UsersModel.getActiveUserIds(userIds) }
   } else if (chat.type === "thread") {
     const userIds = await getEffectiveAccessUserIds(chat)
     return chat.spaceId != null
@@ -42,32 +35,13 @@ export const getUpdateGroup = async (peerId: TPeerInfo, context: { currentUserId
   throw new InlineError(InlineError.ApiError.PEER_INVALID)
 }
 
-/**
- * Get the group of users that need to receive an update for an event
- */
+export const getUpdateGroup = async (peerId: TPeerInfo, context: { currentUserId: number }): Promise<UpdateGroup> =>
+  getUpdateGroupForChat(await getChatFromPeer(peerId, context))
+
 export const getUpdateGroupFromInputPeer = async (
   inputPeer: InputPeer,
   context: { currentUserId: number },
-): Promise<UpdateGroup> => {
-  const chat = await ChatModel.getChatFromInputPeerUnchecked(inputPeer, context)
-
-  if (chat.type === "private") {
-    invariant(chat.minUserId && chat.maxUserId, "Private chat must have minUserId and maxUserId")
-    if (chat.minUserId === chat.maxUserId) {
-      // Saved message
-      return { type: "dmUsers", userIds: await UsersModel.getActiveUserIds([chat.minUserId]) }
-    }
-    // DMs
-    return { type: "dmUsers", userIds: await UsersModel.getActiveUserIds([chat.minUserId, chat.maxUserId]) }
-  } else if (chat.type === "thread") {
-    const userIds = await getEffectiveAccessUserIds(chat)
-    return chat.spaceId != null
-      ? { type: "threadUsers", spaceId: chat.spaceId, userIds }
-      : { type: "threadUsers", userIds }
-  }
-
-  throw new InlineError(InlineError.ApiError.PEER_INVALID)
-}
+): Promise<UpdateGroup> => getUpdateGroupForChat(await ChatModel.getChatFromInputPeerUnchecked(inputPeer, context))
 
 export const getUpdateGroupForSpace = async (
   spaceId: number,

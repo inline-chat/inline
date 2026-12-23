@@ -574,15 +574,15 @@ test("a committed send retains its RPC receipt when sender authority disappears 
   if (!root) throw new Error("Expected public root")
   const resolving = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const original = updateGroups.getUpdateGroupFromInputPeer
+  const original = updateGroups.getUpdateGroupForChat
   let paused = false
-  const group = spyOn(updateGroups, "getUpdateGroupFromInputPeer").mockImplementation(async (inputPeer, actor) => {
-    if (!paused && actor.currentUserId === sender.id) {
+  const group = spyOn(updateGroups, "getUpdateGroupForChat").mockImplementation(async (chat) => {
+    if (!paused && chat.id === root.id) {
       paused = true
       resolving.resolve()
       await release.promise
     }
-    return original(inputPeer, actor)
+    return original(chat)
   })
   const pending = sendMessage({ peerId: peer(root.id), message: "Committed before revocation", randomId: 71234n }, context(sender.id))
   try {
