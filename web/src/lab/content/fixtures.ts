@@ -249,6 +249,7 @@ export const blockFixtures = (media: MediaFactory): Fixture[] => [
         },
         {
           kind: "list",
+          style: "unordered",
           items: [
             { checked: true, children: [{ kind: "paragraph", text: k1 }] },
             { checked: false, children: [{ kind: "paragraph", text: k2 }] },
