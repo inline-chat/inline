@@ -161,12 +161,6 @@ describe("live pushes of stored updates carry the stored sequence", () => {
     run: (input: { chatId: number; userId: number }) => Promise<{ updates: Update[] }>
   }[] = [
     {
-      name: "markAsUnread",
-      kind: "markAsUnread",
-      storedKind: "userMarkAsUnread",
-      run: ({ chatId, userId }) => markAsUnread({ peer: chatPeer(chatId) }, testUtils.functionContext({ userId })),
-    },
-    {
       name: "readMessages",
       kind: "updateReadMaxId",
       storedKind: "userReadMaxId",
@@ -207,6 +201,44 @@ describe("live pushes of stored updates carry the stored sequence", () => {
       expect(pushedTo(member.id, item.kind)).toEqual([{ kind: item.kind, seq: row!.seq, date: row!.date }])
       expect(returned.updates.filter((update) => update.update.oneofKind === item.kind).map(cursorOf))
         .toEqual([{ kind: item.kind, seq: row!.seq, date: row!.date }])
+    })
+  }
+
+  // Apple apps before August 2026 count a markAsUnread's sequence against the chat, while it is
+  // stored in the user's bucket. Its live copy goes out without one, as it always has.
+  const unreadMarkCases: {
+    name: string
+    unreadMark: boolean
+    run: (input: { chatId: number; userId: number }) => Promise<{ updates: Update[] }>
+  }[] = [
+    {
+      name: "marking a chat unread",
+      unreadMark: true,
+      run: ({ chatId, userId }) => markAsUnread({ peer: chatPeer(chatId) }, testUtils.functionContext({ userId })),
+    },
+    {
+      name: "a read that only clears the unread mark",
+      unreadMark: false,
+      run: ({ chatId, userId }) => readMessages({ peer: chatPeer(chatId) }, testUtils.functionContext({ userId })),
+    },
+  ]
+
+  for (const item of unreadMarkCases) {
+    test(`user bucket: ${item.name} stores the change and pushes markAsUnread without a sequence`, async () => {
+      const { member, chat } = await createThread(`push-seq-unread-mark-${item.unreadMark}`)
+      await db.update(schema.dialogs).set({ unreadMark: !item.unreadMark })
+        .where(and(eq(schema.dialogs.chatId, chat.id), eq(schema.dialogs.userId, member.id)))
+
+      const returned = await item.run({ chatId: chat.id, userId: member.id })
+
+      const row = (await stored(UpdateBucket.User, member.id)).find(
+        (candidate) => candidate.update.oneofKind === "userMarkAsUnread",
+      )
+      expect(row?.update).toMatchObject({ userMarkAsUnread: { unreadMark: item.unreadMark } })
+      const live = [{ kind: "markAsUnread", seq: undefined, date: undefined }]
+      expect(pushedTo(member.id, "markAsUnread")).toEqual(live)
+      expect(returned.updates.map(cursorOf)).toEqual(live)
+      expect(returned.updates[0]?.update).toMatchObject({ markAsUnread: { unreadMark: item.unreadMark } })
     })
   }
 
