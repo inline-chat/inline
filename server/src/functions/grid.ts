@@ -212,8 +212,8 @@ export async function createGridRoom(
       affectedSpaceIds: new Set([spaceId]),
       endedConnections: [],
     }
+    requireClaimFence(input.expectedMembershipId)
     const existing = await getActivePresenceWithRoom(tx, context.currentUserId, state)
-    assertPresenceFence(existing, context, input.expectedMembershipId)
     if (existing && existing.room.spaceId === spaceId && existing.room.title === null) {
       const [occupancy] = await tx
         .select({ value: count() })
@@ -283,8 +283,8 @@ export async function joinGridRoom(
       changedRoomId: room.id,
       endedConnections: [],
     }
+    requireClaimFence(input.expectedMembershipId)
     const existing = await getActivePresenceWithRoom(tx, context.currentUserId, state)
-    assertPresenceFence(existing, context, input.expectedMembershipId, { targetRoomId: room.id })
     if (existing?.room.id === room.id) {
       await movePresence(tx, context, room, existing, state, input.microphoneEnabled)
       return state
@@ -376,10 +376,11 @@ export async function leaveGridRoom(
 }
 
 /**
- * Moves the call to this device in its current room. From another device the
- * old device's participant is removed and this one gets a fresh membership.
- * From the device that already owns it (a cold Resume) the membership is kept,
- * so a retry is harmless and nobody in the room is disturbed.
+ * Moves the call to this device in its current room, whichever device holds it
+ * now: the newest tap wins. A call that has ended stays ended. From another
+ * device the old device's participant is removed and this one gets a fresh
+ * membership. From the device that already owns it (a cold Resume) the
+ * membership is kept, so a retry is harmless and nobody in the room is disturbed.
  */
 export async function moveGridCallHere(
   input: MoveGridCallHereInput,
@@ -388,18 +389,14 @@ export async function moveGridCallHere(
 ): Promise<MoveGridCallHereResult> {
   if (!isGridCallTransferEnabled()) throw gridClientUpgradeRequired()
   const callId = membershipFence(input.callId)
-  const expectedMembershipId = membershipFence(input.expectedMembershipId)
+  membershipFence(input.expectedMembershipId)
   const state = await db.transaction(async (tx) => {
     await lockGridMutations(tx)
     await ensureCurrentSession(tx, context)
     await lockUser(tx, context.currentUserId)
     const state: GridClaimMutationState = { affectedSpaceIds: new Set(), endedConnections: [] }
     const existing = await getActivePresenceWithRoom(tx, context.currentUserId, state)
-    if (
-      !existing ||
-      existing.presence.callId !== callId ||
-      existing.presence.mediaMembershipId !== expectedMembershipId
-    ) {
+    if (!existing || existing.presence.callId !== callId) {
       return state
     }
     await ensureGridAvailable(existing.room.spaceId, context.currentUserId, tx)
@@ -971,35 +968,16 @@ function commandMembershipFence(value: string | undefined): string | undefined {
 }
 
 /**
- * A claim may replace the user's current call only if the caller saw that
- * call: its fence names the current membership. Any of the user's devices may
- * take the call that way. With no call there is nothing to replace, and
- * re-joining the room this device already holds is a harmless retry.
+ * The newest join or create wins, from any of the user's devices, whatever
+ * call the device last saw. The field it sends is still required from apps
+ * that know about moving calls, so older apps keep their upgrade message.
  */
-function assertPresenceFence(
-  existing: Awaited<ReturnType<typeof getPresenceWithRoom>>,
-  context: FunctionContext,
-  value: string | undefined,
-  options: { targetRoomId?: number } = {},
-): void {
+function requireClaimFence(value: string | undefined): void {
   if (value === undefined) {
     if (isGridCallTransferEnabled()) throw gridClientUpgradeRequired()
     return
   }
-  const expected = membershipFence(value, true)
-  if (!existing) return
-  if (expected === existing.presence.mediaMembershipId) return
-  if (
-    options.targetRoomId !== undefined &&
-    existing.room.id === options.targetRoomId &&
-    existing.presence.ownerSessionId === context.currentSessionId
-  )
-    return
-  throw new RealtimeRpcError(
-    RealtimeRpcError.Code.BAD_REQUEST,
-    "The Grid call changed. Refresh before trying again.",
-    400,
-  )
+  membershipFence(value, true)
 }
 
 async function buildGrid(spaceId: number, context: FunctionContext): Promise<Grid> {

@@ -87,7 +87,7 @@ describe("Grid call ownership", () => {
     expect((await ownPresence(contexts[0]!)).mediaMembershipId).toBe(call.membershipId)
   })
 
-  test("OFF exact-fenced legacy Join can replace a foreign device while stale Join/Create remain rejected", async () => {
+  test("OFF legacy Join can replace a foreign device, and the old device's newer tap takes it back", async () => {
     const { space, contexts, created, targetContext, generation } = await activeCall()
     process.env["GRID_CALL_TRANSFER_ENABLED"] = ""
     const old = created.currentCall!
@@ -110,12 +110,18 @@ describe("Grid call ownership", () => {
       ),
     ).toBe(true)
     expect(effects.some((effect) => effect.kind === "close_connection")).toBe(false)
-    await expect(joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)).rejects.toThrow()
-    await expect(createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: old.membershipId }, contexts[0]!)).rejects.toThrow()
-    expect((await ownPresence(contexts[0]!)).mediaMembershipId).toBe(current.membershipId)
+    // The newest tap wins, whatever call the tapping device last saw.
+    const back = await joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)
+    expect(back.currentCall).toMatchObject({ roomId: old.roomId, ownedByCurrentSession: true })
+    expect((await ownPresence(contexts[0]!)).ownerSessionId).toBe(contexts[0]!.currentSessionId)
+    expect(back.grids[0]!.rooms[0]!.connection!.generation).toBe(generation)
+    const created2 = await createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: old.membershipId }, targetContext)
+    expect(created2.currentCall).toMatchObject({ ownedByCurrentSession: true })
+    expect(created2.currentCall!.roomId).not.toBe(old.roomId)
+    expect((await ownPresence(contexts[0]!)).ownerSessionId).toBe(targetContext.currentSessionId)
   })
 
-  test("OFF exact-fenced legacy Create can replace a foreign device without weakening its CAS", async () => {
+  test("OFF legacy Create can replace a foreign device, and the old device's newer tap takes it back", async () => {
     const { space, contexts, created, targetContext } = await activeCall()
     process.env["GRID_CALL_TRANSFER_ENABLED"] = ""
     const old = created.currentCall!
@@ -127,12 +133,12 @@ describe("Grid call ownership", () => {
     expect((await ownPresence(contexts[0]!)).ownerSessionId).toBe(targetContext.currentSessionId)
     expect(current.roomId).not.toBe(old.roomId)
     expect(current.membershipId).not.toBe(old.membershipId)
-    await expect(createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: old.membershipId }, contexts[0]!)).rejects.toThrow()
-    await expect(joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)).rejects.toThrow()
-    expect((await ownPresence(contexts[0]!)).mediaMembershipId).toBe(current.membershipId)
+    const back = await joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)
+    expect(back.currentCall).toMatchObject({ roomId: old.roomId, ownedByCurrentSession: true })
+    expect((await ownPresence(contexts[0]!)).ownerSessionId).toBe(contexts[0]!.currentSessionId)
   })
 
-  test("foreign exact fences cannot Leave, mute, Prepare, or renew; a claim with the current fence takes the call", async () => {
+  test("foreign exact fences cannot Leave, mute, Prepare, or renew; the newest claim takes the call", async () => {
     const { space, contexts, created, targetContext, generation } = await activeCall()
     process.env["GRID_CALL_TRANSFER_ENABLED"] = ""
     const call = created.currentCall!
@@ -150,20 +156,17 @@ describe("Grid call ownership", () => {
     await getGrid({ spaceId: BigInt(space.id), expectedMembershipId: call.membershipId }, targetContext)
     expect((await ownPresence(contexts[0]!)).leaseExpiresAt).toEqual(shortenedLease)
     process.env["GRID_CALL_TRANSFER_ENABLED"] = "true"
-    // A tap on another of the user's devices takes the call when it saw the current one.
-    await expect(
-      joinGridRoom({ roomId: call.roomId, expectedMembershipId: randomUUID() }, targetContext),
-    ).rejects.toThrow()
-    const taken = await joinGridRoom({ roomId: call.roomId, expectedMembershipId: call.membershipId }, targetContext)
+    // A tap on another of the user's devices takes the call, whatever call that device last saw.
+    const taken = await joinGridRoom({ roomId: call.roomId, expectedMembershipId: randomUUID() }, targetContext)
     expect(taken.currentCall).toMatchObject({ roomId: call.roomId, ownedByCurrentSession: true })
     expect(taken.grids[0]!.rooms[0]!.connection!.generation).toBe(generation)
     const moved = await ownPresence(contexts[0]!)
     expect(moved.ownerSessionId).toBe(targetContext.currentSessionId)
     expect(moved.mediaMembershipId).not.toBe(call.membershipId)
-    // The device that lost the call cannot take it back with what it saw before.
-    await expect(
-      createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: call.membershipId }, contexts[0]!),
-    ).rejects.toThrow()
+    // The device that lost the call takes it back with its next tap.
+    const back = await createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: call.membershipId }, contexts[0]!)
+    expect(back.currentCall).toMatchObject({ ownedByCurrentSession: true })
+    expect((await ownPresence(contexts[0]!)).ownerSessionId).toBe(contexts[0]!.currentSessionId)
   })
 
   test("browsing is read-only; only an exact admitted owner heartbeat renews", async () => {
@@ -228,7 +231,7 @@ describe("Grid call ownership", () => {
     expect(effects.some((effect) => effect.kind === "close_connection")).toBe(false)
   })
 
-  test("concurrent transfer intents claim the observed membership only once", async () => {
+  test("two devices moving the call at once both land, and the later one holds it", async () => {
     const { contexts, created, targetContext } = await activeCall()
     const otherSession = await testUtils.createSessionForUser(contexts[0]!.currentUserId, { clientType: "macos" })
     const otherContext = testUtils.functionContext({
@@ -237,15 +240,57 @@ describe("Grid call ownership", () => {
     })
     const input = { callId: created.currentCall!.callId, expectedMembershipId: created.currentCall!.membershipId }
     const results = await Promise.all([moveGridCallHere(input, targetContext), moveGridCallHere(input, otherContext)])
-    expect(results.filter((result) => result.moved)).toHaveLength(1)
+    expect(results.every((result) => result.moved)).toBe(true)
     const presence = await ownPresence(contexts[0]!)
-    const winnerContext = results[0]!.moved ? targetContext : otherContext
-    expect(presence.ownerSessionId).toBe(winnerContext.currentSessionId)
+    const winner = results.findIndex((result) => result.currentCall!.membershipId === presence.mediaMembershipId)
+    expect(presence.ownerSessionId).toBe([targetContext, otherContext][winner]!.currentSessionId)
     expect(presence.callId).toBe(input.callId)
     expect(await db.select().from(gridPresence)).toHaveLength(2)
   })
 
-  test("A to B to A cannot apply A's old Leave, mute, create, renew, Prepare, or move", async () => {
+  test("two devices tapping rooms at once: the later tap holds the call, whatever each last saw", async () => {
+    const { space, users, contexts } = await fixture(2)
+    // A friend makes a named room A, which stays when empty, then moves on to room B.
+    const roomA = (await createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: "" }, contexts[1]!))
+      .currentCall!.roomId
+    await setGridRoomTitle({ roomId: roomA, title: "A" }, contexts[1]!)
+    const roomB = (await createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: "" }, contexts[1]!))
+      .currentCall!.roomId
+    expect(roomB).not.toBe(roomA)
+    const phone = await testUtils.createSessionForUser(users[0]!.id, { clientType: "ios" })
+    const phoneContext = testUtils.functionContext({ userId: users[0]!.id, sessionId: phone.session.id })
+    // Neither device has seen the other's call; both taps land and the later one holds it.
+    const [mac, iPhone] = await Promise.all([
+      joinGridRoom({ roomId: roomA, expectedMembershipId: "" }, contexts[0]!),
+      joinGridRoom({ roomId: roomB, expectedMembershipId: "" }, phoneContext),
+    ])
+    const presence = await ownPresence(contexts[0]!)
+    const winner = presence.ownerSessionId === phoneContext.currentSessionId ? iPhone : mac
+    expect(winner.currentCall!.membershipId).toBe(presence.mediaMembershipId)
+    expect(presence.roomId).toBe(Number(winner === iPhone ? roomB : roomA))
+    // Each device then taps again with what it last saw; the newest tap still wins.
+    const macAgain = await joinGridRoom(
+      { roomId: roomB, expectedMembershipId: mac.currentCall!.membershipId },
+      contexts[0]!,
+    )
+    expect(macAgain.currentCall).toMatchObject({ roomId: roomB, ownedByCurrentSession: true })
+    const phoneAgain = await joinGridRoom(
+      { roomId: roomA, expectedMembershipId: iPhone.currentCall!.membershipId },
+      phoneContext,
+    )
+    expect(phoneAgain.currentCall).toMatchObject({ roomId: roomA, ownedByCurrentSession: true })
+    expect(await ownPresence(contexts[0]!)).toMatchObject({ roomId: Number(roomA), ownerSessionId: phoneContext.currentSessionId })
+    const macView = await getGridHome({}, contexts[0]!)
+    expect(macView.currentCall).toMatchObject({ roomId: roomA, ownedByCurrentSession: false })
+    // Leave keeps its check: the Mac's Leave names a call it no longer holds, so nothing changes.
+    await leaveGridRoom(
+      { expectedRoomId: roomB, expectedMembershipId: macAgain.currentCall!.membershipId },
+      contexts[0]!,
+    )
+    expect(await ownPresence(contexts[0]!)).toMatchObject({ roomId: Number(roomA), ownerSessionId: phoneContext.currentSessionId })
+  })
+
+  test("A to B to A: A's old Leave, mute, renew and Prepare do nothing, and B's delayed move takes the call", async () => {
     const { space, contexts, created, targetContext } = await activeCall()
     const old = created.currentCall!
     const toPhone = await moveGridCallHere(
@@ -271,9 +316,6 @@ describe("Grid call ownership", () => {
     // Re-joining the room A already holds is a harmless retry: it keeps the call.
     const rejoined = await joinGridRoom({ roomId: old.roomId, expectedMembershipId: old.membershipId }, contexts[0]!)
     expect(rejoined.currentCall!.membershipId).toBe(current.membershipId)
-    await expect(
-      createGridRoom({ spaceId: BigInt(space.id), expectedMembershipId: old.membershipId }, contexts[0]!),
-    ).rejects.toThrow()
     const prepared = await prepareGridConnection(
       { roomId: old.roomId, generation, expectedMembershipId: old.membershipId },
       contexts[0]!,
@@ -291,9 +333,10 @@ describe("Grid call ownership", () => {
       { callId: old.callId, expectedMembershipId: old.membershipId },
       targetContext,
     )
-    expect(staleMove.moved).toBe(false)
-    expect(staleMove.connection).toBeUndefined()
-    expect((await ownPresence(contexts[0]!)).mediaMembershipId).toBe(current.membershipId)
+    // The newest tap wins even when it was sent long ago, so a delayed tap can take the call.
+    expect(staleMove.moved).toBe(true)
+    expect(staleMove.currentCall).toMatchObject({ callId: old.callId, ownedByCurrentSession: true })
+    expect((await ownPresence(contexts[0]!)).ownerSessionId).toBe(targetContext.currentSessionId)
   })
 
   test("same-login cold Resume keeps the membership and the room, and a retry is harmless", async () => {
