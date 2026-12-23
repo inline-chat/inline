@@ -6,6 +6,7 @@ public struct ShareChats: Sendable {
   public let all: [SharedChat]
   private let users: [Int64: SharedUser]
   private let searchTexts: [Int64: String]
+  private let firstNames: [Int64: String]
   private let locale: Locale
 
   public init(_ data: ShareExtensionData, suggestedConversation: String? = nil, locale: Locale = .current) {
@@ -19,11 +20,19 @@ public struct ShareChats: Sendable {
     searchTexts = Dictionary(data.chats.map { chat in
       (chat.id, Self.normalized(chat.searchText ?? Self.searchText(chat, user: chat.peerUserId.flatMap { users[$0] }), locale))
     }, uniquingKeysWith: { first, _ in first })
+    firstNames = Self.firstNames(all, users: users, locale: locale)
   }
 
   public func user(of chat: SharedChat) -> SharedUser? { chat.peerUserId.flatMap { users[$0] } }
 
   public func title(of chat: SharedChat) -> String { chat.shareTitle(user: user(of: chat)) }
+
+  /// What a chosen chat is called beside the message: a person's first name, or the whole title when
+  /// someone else in the list has that first name too.
+  public func shortTitle(of chat: SharedChat) -> String { firstNames[chat.id] ?? title(of: chat) }
+
+  /// The chats with these ids, in that order.
+  public func chats(_ ids: [Int64]) -> [SharedChat] { ids.compactMap { id in all.first { $0.id == id } } }
 
   /// The chat a share suggestion stands for.
   public func chat(forConversation identifier: String) -> SharedChat? { all.first { $0.isConversation(identifier) } }
@@ -51,6 +60,18 @@ public struct ShareChats: Sendable {
     if lhs.pinned == true { return lhs.id > rhs.id }
     let (left, right) = (lhs.lastMessageDate ?? .distantPast, rhs.lastMessageDate ?? .distantPast)
     return left == right ? lhs.id > rhs.id : left > right
+  }
+
+  /// By chat, the first names nobody else in the list has.
+  private static func firstNames(_ chats: [SharedChat], users: [Int64: SharedUser], locale: Locale) -> [Int64: String] {
+    let people = chats.compactMap { chat -> (chat: Int64, name: String)? in
+      guard let user = chat.peerUserId.flatMap({ users[$0] }), let name = user.firstName.nonBlank,
+            chat.shareTitle(user: user).hasPrefix(name)
+      else { return nil }
+      return (chat.id, name)
+    }
+    let alone = Dictionary(grouping: people) { normalized($0.name, locale) }.values.filter { $0.count == 1 }
+    return Dictionary(alone.map { ($0[0].chat, $0[0].name) }, uniquingKeysWith: { first, _ in first })
   }
 
   private static func normalized(_ text: String, _ locale: Locale) -> String {

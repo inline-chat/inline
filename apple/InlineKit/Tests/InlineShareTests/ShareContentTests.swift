@@ -164,6 +164,33 @@ struct ShareContentTests {
     #expect(chats.matching("review resume", selected: [3], found: [3]).map(\.id) == [3])
   }
 
+  @Test("picked chats go by first name, unless someone else in the list has it too")
+  func shortTitles() {
+    func person(_ id: Int64, _ first: String, _ last: String, title: String = "") -> (SharedChat, SharedUser) {
+      (
+        SharedChat(
+          id: id, title: title, peerUserId: id * 10, peerThreadId: nil, lastMessageDate: nil,
+          pinned: nil, spaceName: nil, emoji: nil
+        ),
+        SharedUser(id: id * 10, firstName: first, lastName: last, displayName: nil)
+      )
+    }
+    let people = [
+      person(1, "Dana", "Whitfield"), person(2, "Dana", "Moreno"), person(3, "Cara", "Lindqvist"),
+      person(4, "Sam", "Okafor", title: "Support desk"), person(5, "", ""),
+    ]
+    let thread = SharedChat(
+      id: 6, title: "Coast trip", peerUserId: nil, peerThreadId: 6, lastMessageDate: nil,
+      pinned: nil, spaceName: nil, emoji: nil
+    )
+    let chats = ShareChats(ShareExtensionData(chats: people.map(\.0) + [thread], users: people.map(\.1)))
+    let picked = chats.chats([3, 1, 6, 2, 4, 5, 99])
+    #expect(picked.map(\.id) == [3, 1, 6, 2, 4, 5])
+    #expect(picked.dropLast().map { chats.shortTitle(of: $0) }
+      == ["Cara", "Dana Whitfield", "Coast trip", "Dana Moreno", "Support desk"])
+    #expect(chats.shortTitle(of: picked[5]) == chats.title(of: picked[5]))
+  }
+
   @Test("removes what an abandoned share left, not what another is using")
   func workspace() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
