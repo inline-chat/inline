@@ -1,0 +1,8 @@
+{
+  "name": "inline-macos-dmg-tools",
+  "private": true,
+  "description": "create-dmg for macOS releases, pinned with its whole tree. Install with npm ci.",
+  "dependencies": {
+    "create-dmg": "8.1.0"
+  }
+}

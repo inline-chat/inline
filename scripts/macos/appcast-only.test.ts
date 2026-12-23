@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "bun";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -11,6 +12,36 @@ const signUpdate = resolve(import.meta.dir, "test-fixtures/sign-update.txt");
 const existingAppcast = resolve(import.meta.dir, "test-fixtures/appcast-existing-build.xml");
 
 const executablePath = process.env.PATH ?? "/usr/bin:/bin";
+
+describe("standalone appcast keys", () => {
+  test("downloads and sign_update run with none of the keys the script loaded", () => {
+    const source = readFileSync(appcastOnlyPath, "utf8");
+    const helper = source.match(/^run_bare\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+    expect(helper).toBeDefined();
+    const result = spawnSync({
+      cmd: ["/bin/bash", "-c", `set -euo pipefail\n${helper}\nrun_bare env`],
+      env: {
+        PATH: executablePath,
+        HOME: "/tmp/home",
+        HTTPS_PROXY: "http://proxy.invalid:3128",
+        SPARKLE_PRIVATE_KEY: "private",
+        MACOS_SPARKLE_PRIVATE_KEY: "private",
+        PUBLIC_RELEASES_R2_ACCESS_KEY_ID: "access",
+        PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY: "secret",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(result.stderr.toString()).toBe("");
+    const names = result.stdout.toString().trim().split("\n").map((line) => line.split("=", 1)[0]).sort();
+    expect(names).toEqual(["HOME", "HTTPS_PROXY", "PATH"]);
+    for (const line of source.split("\n")) {
+      if (/(^|\$\()curl |fetch-sparkle\.sh"|bin\/sign_update"/.test(line.trim())) {
+        expect(line, line).toMatch(/run_bare (curl|bash|"\$\{SPARKLE_DIR\}\/bin\/sign_update")/);
+      }
+    }
+  });
+});
 
 describe("standalone appcast floor", () => {
   test("derives one floor from the selected app for generation and validation", () => {

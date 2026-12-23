@@ -138,6 +138,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.4"
+          no-cache: true
       - name: Apply release version
         if: needs.select.outputs.tag != ''
         run: bun --no-env-file scripts/ci/cli-release-version.ts apply "$INLINE_CLI_RELEASE_TAG"
@@ -368,6 +369,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.4"
+          no-cache: true
 
       - name: Apply release version
         if: needs.select.outputs.tag != ''
@@ -416,7 +418,7 @@ jobs:
       INLINE_CLI_RELEASE_TAG: ${{ needs.select.outputs.tag }}
       INLINE_CLI_GITHUB_TARGET: ${{ needs.select.outputs.sha }}
     runs-on: ${{ startsWith(matrix.target, 'aarch64-') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -467,6 +469,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.4"
+          no-cache: true
 
       - name: Apply release version
         if: steps.target.outputs.selected == 'true' && needs.select.outputs.tag != ''
@@ -482,16 +485,10 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Cache Rust builds
+      - name: Install Zig
         if: steps.target.outputs.selected == 'true'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: |
-            . -> target
-
-      - name: Setup Zig
-        if: steps.target.outputs.selected == 'true'
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        # Pinned and checksum-checked; setup-zig restores Zig from the shared Actions cache unchecked.
+        run: bash scripts/ci/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Install Linux Toolchain
         if: steps.target.outputs.selected == 'true'
@@ -602,6 +599,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.4"
+          no-cache: true
 
       - name: Apply release version
         if: steps.target.outputs.selected == 'true' && needs.select.outputs.tag != ''
@@ -616,13 +614,6 @@ jobs:
         uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Cache Rust builds
-        if: steps.target.outputs.selected == 'true'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: |
-            . -> target
 
       - name: Install macOS Toolchain
         if: steps.target.outputs.selected == 'true'
@@ -736,6 +727,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.4"
+          no-cache: true
       - name: Apply release version
         run: bun --no-env-file scripts/ci/cli-release-version.ts apply "$INLINE_CLI_RELEASE_TAG"
       - name: Read Release Channel

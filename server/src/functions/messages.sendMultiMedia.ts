@@ -60,14 +60,17 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
 
   // A retry of an album that already landed answers with the stored ids, like a
   // single send's retry. Some but not all stored means the items were sent
-  // apart, which this call can't complete as one album.
-  const storedAlbum = async (): Promise<{ updates: Update[] } | "none" | "partial"> => {
+  // apart, and any in another chat that the ids were used there; this call
+  // can't complete either as one album.
+  const storedAlbum = async (): Promise<{ updates: Update[] } | "none" | "mismatch"> => {
     const stored = await db
-      .select({ randomId: messages.randomId, messageId: messages.messageId })
+      .select({ randomId: messages.randomId, messageId: messages.messageId, chatId: messages.chatId })
       .from(messages)
       .where(and(eq(messages.fromId, context.currentUserId), inArray(messages.randomId, randomIds)))
     if (stored.length === 0) return "none"
-    if (stored.length !== items.length) return "partial"
+    if (stored.length !== items.length) return "mismatch"
+    const chat = await ChatModel.getChatFromInputPeerUnchecked(input.peerId, context)
+    if (stored.some((row) => row.chatId !== chat.id)) return "mismatch"
     const byRandomId = new Map(stored.map((row) => [row.randomId, row.messageId]))
     return {
       updates: randomIds.map((randomId) => ({
@@ -79,7 +82,7 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
     }
   }
   const earlier = await storedAlbum()
-  if (earlier === "partial") throw RealtimeRpcError.BadRequest()
+  if (earlier === "mismatch") throw RealtimeRpcError.BadRequest()
   if (earlier !== "none") return earlier
   // A bot pays for the whole album at once, or for none of it: paced item by
   // item, a bot short of tokens lost the ones its first items took, and one
@@ -176,7 +179,7 @@ export async function sendMultiMedia(input: Input, context: FunctionContext): Pr
       // Nothing of this call was stored. A concurrent retry of the same album may have
       // stored it first (this transaction then hit its random ids): answer with those ids.
       const stored = await storedAlbum()
-      if (stored !== "none" && stored !== "partial") return stored
+      if (stored !== "none" && stored !== "mismatch") return stored
       // The item that failed, not the others abandoned because of it.
       throw failure.error
     }

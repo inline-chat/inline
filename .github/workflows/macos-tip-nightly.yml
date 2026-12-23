@@ -69,40 +69,31 @@ jobs:
       actions: read
       checks: read
       contents: write
+    # Secrets go only to the two steps that read them: installs and package resolution run
+    # without them, and the checkout keeps no token. Inside the publish step, build-direct.sh
+    # drops what the app build does not need before Xcode and create-dmg run. Steps are not a
+    # boundary within one job: an earlier step can still reach later ones through GITHUB_ENV,
+    # GITHUB_PATH or the workspace.
     env:
       EXPECTED_SHA: ${{ needs.select.outputs.sha }}
       INLINE_NIGHTLY_MAIN_SHA: ${{ needs.select.outputs.sha }}
-      GH_TOKEN: ${{ github.token }}
       SCHEME: ${{ vars.MACOS_DIRECT_SCHEME }}
-      MACOS_CERTIFICATE_NAME: ${{ secrets.MACOS_CERTIFICATE_NAME }}
-      MACOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}
-      MACOS_SPARKLE_PUBLIC_KEY: ${{ secrets.MACOS_SPARKLE_PUBLIC_KEY }}
-      MACOS_SPARKLE_PRIVATE_KEY: ${{ secrets.MACOS_SPARKLE_PRIVATE_KEY }}
-      APPLE_NOTARIZATION_KEY: ${{ secrets.APPLE_NOTARIZATION_KEY }}
-      APPLE_NOTARIZATION_KEY_ID: ${{ secrets.APPLE_NOTARIZATION_KEY_ID }}
-      APPLE_NOTARIZATION_ISSUER: ${{ secrets.APPLE_NOTARIZATION_ISSUER }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      PUBLIC_RELEASES_R2_ACCESS_KEY_ID: ${{ secrets.PUBLIC_RELEASES_R2_ACCESS_KEY_ID }}
-      PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY: ${{ secrets.PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY }}
-      PUBLIC_RELEASES_R2_BUCKET: ${{ secrets.PUBLIC_RELEASES_R2_BUCKET }}
-      PUBLIC_RELEASES_R2_ENDPOINT: ${{ secrets.PUBLIC_RELEASES_R2_ENDPOINT }}
-      PUBLIC_RELEASES_R2_PUBLIC_BASE_URL: ${{ secrets.PUBLIC_RELEASES_R2_PUBLIC_BASE_URL }}
-      PUBLIC_RELEASES_R2_PREFIX: ${{ secrets.PUBLIC_RELEASES_R2_PREFIX }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+          no-cache: true
       - name: Verify checkout is still a green main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
@@ -117,8 +108,13 @@ jobs:
         run: |
           set -euo pipefail
           bun install --frozen-lockfile
-          npm install --global create-dmg@8.1.0
-          create-dmg --version
+          # create-dmg and its whole tree come from the committed lockfile. Only its two
+          # native modules run install scripts.
+          npm ci --prefix scripts/macos/dmg --ignore-scripts --no-audit --no-fund
+          npm rebuild --prefix scripts/macos/dmg fs-xattr macos-alias
+          echo "CREATE_DMG_DIR=$GITHUB_WORKSPACE/scripts/macos/dmg/node_modules/create-dmg" >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/scripts/macos/dmg/node_modules/.bin" >> "$GITHUB_PATH"
+          scripts/macos/dmg/node_modules/.bin/create-dmg --version
       - name: Resolve release dependencies
         run: |
           bash scripts/apple/resolve-ci-packages.sh \
@@ -137,6 +133,8 @@ jobs:
           test -n "$MACOS_CI_KEYCHAIN_PWD"
           certificate_path="$RUNNER_TEMP/inline-macos-signing.p12"
           keychain_path="$RUNNER_TEMP/inline-macos-signing.keychain-db"
+          # The keychain keeps the identity; the decoded file is not needed after import.
+          trap 'rm -f "$certificate_path"' EXIT
           printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$certificate_path"
           security create-keychain -p "$MACOS_CI_KEYCHAIN_PWD" "$keychain_path"
           security set-keychain-settings -lut 21600 "$keychain_path"
@@ -148,8 +146,30 @@ jobs:
       - name: Publish the frozen channel release
         env:
           CREATE_NEW_APPCAST: ${{ needs.select.outputs.create_new_appcast }}
+          GH_TOKEN: ${{ github.token }}
+          MACOS_CERTIFICATE_NAME: ${{ secrets.MACOS_CERTIFICATE_NAME }}
+          MACOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}
+          MACOS_SPARKLE_PUBLIC_KEY: ${{ secrets.MACOS_SPARKLE_PUBLIC_KEY }}
+          MACOS_SPARKLE_PRIVATE_KEY: ${{ secrets.MACOS_SPARKLE_PRIVATE_KEY }}
+          APPLE_NOTARIZATION_KEY: ${{ secrets.APPLE_NOTARIZATION_KEY }}
+          APPLE_NOTARIZATION_KEY_ID: ${{ secrets.APPLE_NOTARIZATION_KEY_ID }}
+          APPLE_NOTARIZATION_ISSUER: ${{ secrets.APPLE_NOTARIZATION_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          PUBLIC_RELEASES_R2_ACCESS_KEY_ID: ${{ secrets.PUBLIC_RELEASES_R2_ACCESS_KEY_ID }}
+          PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY: ${{ secrets.PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY }}
+          PUBLIC_RELEASES_R2_BUCKET: ${{ secrets.PUBLIC_RELEASES_R2_BUCKET }}
+          PUBLIC_RELEASES_R2_ENDPOINT: ${{ secrets.PUBLIC_RELEASES_R2_ENDPOINT }}
+          PUBLIC_RELEASES_R2_PUBLIC_BASE_URL: ${{ secrets.PUBLIC_RELEASES_R2_PUBLIC_BASE_URL }}
+          PUBLIC_RELEASES_R2_PREFIX: ${{ secrets.PUBLIC_RELEASES_R2_PREFIX }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           set -euo pipefail
+          # The release tag push asks gh for this step's token; nothing is written to disk.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0='!gh auth git-credential'
+          # The tag moves last, after testers have the build: prove the push works before anything is built.
+          git push --dry-run --force origin "$EXPECTED_SHA:refs/tags/$MACOS_RELEASE_CHANNEL"
           args=(--channel "$MACOS_RELEASE_CHANNEL" --source-commit "$EXPECTED_SHA")
           if [[ "$CREATE_NEW_APPCAST" == 'true' ]]; then
             args+=(--create-new-appcast)
@@ -159,6 +179,8 @@ jobs:
           fi
           bun --no-env-file scripts/macos/release-app.ts "${args[@]}"
       - name: Verify published GitHub and Sparkle state
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/nightly-tip-gate.py verify
 
   summary:

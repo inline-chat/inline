@@ -200,6 +200,45 @@ describe("Sparkle key swap", () => {
     expect(run().exitCode).toBe(0);
   });
 
+  test("the Sparkle downloader gets none of the environment the swap loaded", () => {
+    // sign_update is there but unchecked, so the swap checks it and fetch-sparkle.sh downloads.
+    mkdirSync(join(root, ".action/sparkle/2.9.3/bin"), { recursive: true });
+    writeFileSync(join(root, ".action/sparkle/2.9.3/bin/sign_update"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(root, ".action/sparkle/2.9.3/bin/sign_update"), 0o755);
+    writeFileSync(join(root, "bin/curl"), `#!/bin/sh\nenv > "${join(root, "curl.env")}"\nexit 22\n`);
+    chmodSync(join(root, "bin/curl"), 0o755);
+    const before = snapshot();
+    const result = run("--apply");
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain("do not match the pinned download");
+    const seen = readFileSync(join(root, "curl.env"), "utf8");
+    expect(seen.includes(old.privateKey)).toBe(false);
+    expect(seen).not.toMatch(/SPARKLE|FAKE_GH_STATE|FAKE_OP_STATE/);
+    expect(snapshot()).toEqual(before);
+  });
+
+  test("--forget-previous also finds an exported previous key", () => {
+    run("--apply");
+    writeFileSync(envFile(), readFileSync(envFile(), "utf8").replace("PREVIOUS_SPARKLE_PRIVATE_KEY=", "export PREVIOUS_SPARKLE_PRIVATE_KEY="));
+    expect(value("PREVIOUS_SPARKLE_PRIVATE_KEY") === old.privateKey).toBe(true);
+    expect(run("--forget-previous").exitCode).toBe(0);
+    expect(readFileSync(envFile(), "utf8").includes(old.privateKey)).toBe(false);
+  });
+
+  test("a staged copy left by a stopped swap is reported by a check and deleted by the next change", () => {
+    const before = readFileSync(envFile(), "utf8");
+    writeFileSync(`${envFile()}.rotating`, `${before}PREVIOUS_SPARKLE_PRIVATE_KEY=${old.privateKey}\n`, { mode: 0o600 });
+    const check = run();
+    expect(check.exitCode).toBe(0);
+    expect(check.output).toContain("scripts/.env.rotating was left by a swap that was stopped");
+    expect(existsSync(`${envFile()}.rotating`)).toBe(true);
+    const forget = run("--forget-previous");
+    expect(forget.exitCode).toBe(0);
+    expect(forget.output).toContain("Deleted scripts/.env.rotating");
+    expect(existsSync(`${envFile()}.rotating`)).toBe(false);
+    expect(readFileSync(envFile(), "utf8")).toBe(before);
+  });
+
   test("it stops before any change when the swap is not safe to start", () => {
     const cases: [string, () => void][] = [
       ["A macOS release is running", () => writeFileSync(github("runs.json"), '[{"status":"in_progress","url":"https://github.invalid/2"}]')],

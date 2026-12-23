@@ -17,7 +17,7 @@ import { db } from "@in/server/db"
 import type { Transaction } from "@in/server/db/types"
 import { DialogsModel } from "@in/server/db/models/dialogs"
 import { getActivityCountsForChats } from "@in/server/modules/activityItems"
-import { MessageModel } from "@in/server/db/models/messages"
+import { MessageModel, messageAttachmentRelations } from "@in/server/db/models/messages"
 import { UsersModel } from "@in/server/db/models/users"
 import { UpdatesModel, type UpdateBoxInput, type DecryptedUpdate } from "@in/server/db/models/updates"
 import {
@@ -324,51 +324,7 @@ async function processChatUpdates(input: ProcessChatUpdatesInput): Promise<Proce
   const fetchedAttachments = uniqueAttachmentIds.length > 0
     ? await db._query.messageAttachments.findMany({
         where: inArray(messageAttachments.id, uniqueAttachmentIds),
-        with: {
-          externalTask: true,
-          message: true,
-          linkEmbed: {
-            with: {
-              photo: {
-                with: {
-                  photoSizes: {
-                    with: {
-                      file: true,
-                    },
-                  },
-                },
-              },
-              video: {
-                with: {
-                  file: true,
-                  photo: {
-                    with: {
-                      photoSizes: {
-                        with: {
-                          file: true,
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-              document: {
-                with: {
-                  file: true,
-                  photo: {
-                    with: {
-                      photoSizes: {
-                        with: {
-                          file: true,
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
+        with: { ...messageAttachmentRelations, message: true },
       })
     : []
   const fetchedAttachmentById = new Map(fetchedAttachments.map((attachment) => [Number(attachment.id), attachment]))

@@ -138,4 +138,75 @@ describe("Apple manual release boundaries", () => {
     expect(publisher).toContain('--channel "$MACOS_RELEASE_CHANNEL" --source-commit "$EXPECTED_SHA"')
     expect(workflow("ios-early-testers.yml").jobs.release).toMatchObject({ environment: "apple" })
   })
+
+  it("jobs that build the published server images pin every action and restore no Bun binary", () => {
+    const jobs = Object.entries((workflow("server-test.yml") as any).jobs as Record<string, { steps: (Step & { uses?: string; if?: string })[] }>)
+      .filter(([, job]) => job.steps.some(step => step.if?.includes("inputs.publish_image") && step.uses?.startsWith("actions/upload-artifact@")))
+    expect(jobs.length).toBe(2)
+    for (const [name, job] of jobs) {
+      for (const step of job.steps.filter(step => step.uses)) {
+        expect(step.uses, name).toMatch(/@[0-9a-f]{40}$/)
+        if (step.uses!.startsWith("actions/checkout@")) expect(step.with?.["persist-credentials"], name).toBe(false)
+        if (step.uses!.startsWith("oven-sh/setup-bun@")) expect(step.with?.["no-cache"], name).toBe(true)
+      }
+    }
+  })
+
+  it("release builds restore nothing from the shared actions cache", () => {
+    // Any workflow on main can write cache entries, so a restored entry could carry code
+    // into a job that signs or publishes.
+    for (const file of ["cli-release.yml", "macos-tip-nightly.yml"]) {
+      const source = readFileSync(path.join(root, ".github/workflows", file), "utf8")
+      expect(source).not.toMatch(/Swatinem\/rust-cache|actions\/cache[@/]|mlugg\/setup-zig/)
+      for (const [name, job] of Object.entries(workflow(file).jobs)) {
+        for (const step of (job.steps ?? []) as (Step & { uses?: string })[]) {
+          if (step.uses?.startsWith("oven-sh/setup-bun@")) expect(step.with?.["no-cache"], `${file} ${name}`).toBe(true)
+        }
+      }
+    }
+  })
+
+  it("the Linux CLI build links with a pinned Zig whose checksum is checked", () => {
+    const steps = (workflow("cli-release.yml") as any).jobs["build-linux"].steps as Step[]
+    const install = steps.findIndex(step => step.run?.includes("bash scripts/ci/install-zig.sh"))
+    expect(install).toBeGreaterThan(0)
+    expect(install).toBeLessThan(steps.findIndex(step => step.name === "Build Target"))
+    const script = readFileSync(path.join(root, "scripts/ci/install-zig.sh"), "utf8")
+    expect(script).toMatch(/^version=\d+\.\d+\.\d+$/m)
+    expect(script.match(/expected=[0-9a-f]{64}\b/g)).toHaveLength(2)
+  })
+
+  it("the macOS publisher keeps secrets in the steps that use them and installs pinned tools", () => {
+    const mac = workflow("macos-tip-nightly.yml") as any
+    const release = mac.jobs.release
+    expect(JSON.stringify(mac.env ?? {})).not.toMatch(/secrets\.|github\.token/)
+    expect(JSON.stringify(release.env)).not.toMatch(/secrets\.|github\.token/)
+    const steps = release.steps as Step[]
+    expect(steps[0]?.with?.["persist-credentials"]).toBe(false)
+    const withSecrets = steps.filter(step => JSON.stringify(step.env ?? {}).includes("secrets."))
+    expect(withSecrets.map(step => step.name)).toEqual(["Import Developer ID certificate", "Publish the frozen channel release"])
+    const install = steps.find(step => step.name === "Install release tools")!.run!
+    expect(install).not.toContain("npm install")
+    expect(install).toContain("npm ci --prefix scripts/macos/dmg --ignore-scripts")
+    const lock = JSON.parse(readFileSync(path.join(root, "scripts/macos/dmg/package-lock.json"), "utf8"))
+    expect(lock.packages["node_modules/create-dmg"].version).toBe("8.1.0")
+    const scripted = Object.entries(lock.packages as Record<string, { hasInstallScript?: boolean }>)
+      .filter(([, entry]) => entry.hasInstallScript)
+      .map(([name]) => name.replace("node_modules/", ""))
+      .sort()
+    expect(install).toContain(`npm rebuild --prefix scripts/macos/dmg ${scripted.join(" ")}\n`)
+    expect(steps.find(step => step.name === "Import Developer ID certificate")!.run).toContain(`trap 'rm -f "$certificate_path"' EXIT`)
+    // The checkout keeps no token, so the tag push depends on this step's token and helper,
+    // and is proven before release-app.ts builds and publishes.
+    const publish = steps.find(step => step.name === "Publish the frozen channel release")!
+    expect(publish.env?.GH_TOKEN).toBe("${{ github.token }}")
+    const run = publish.run!
+    expect(run).toContain("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.https://github.com.helper GIT_CONFIG_VALUE_0='!gh auth git-credential'")
+    const dryRun = run.indexOf('git push --dry-run --force origin "$EXPECTED_SHA:refs/tags/$MACOS_RELEASE_CHANNEL"')
+    expect(dryRun).toBeGreaterThan(run.indexOf("export GIT_CONFIG_COUNT"))
+    expect(dryRun).toBeLessThan(run.indexOf("scripts/macos/release-app.ts"))
+    for (const name of ["Verify checkout is still a green main commit", "Verify published GitHub and Sparkle state"]) {
+      expect(steps.find(step => step.name === name)!.env?.GH_TOKEN, name).toBe("${{ github.token }}")
+    }
+  })
 })
