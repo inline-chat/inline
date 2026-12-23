@@ -18,8 +18,12 @@ struct EmojiPickerPopover2: View {
   }
 
   @MainActor
-  static func makeViewController(onSelect: @escaping (String) -> Void) -> NSViewController {
-    EmojiPicker2ViewController(onSelect: onSelect)
+  static func makeViewController(
+    drawsBackground: Bool = true, onSelect: @escaping (String) -> Void, onRequestClose: (() -> Void)? = nil
+  ) -> NSViewController {
+    let controller = EmojiPicker2ViewController(drawsBackground: drawsBackground, onSelect: onSelect)
+    controller.onRequestClose = onRequestClose
+    return controller
   }
 
   @MainActor
@@ -183,7 +187,11 @@ private final class EmojiPicker2ViewController: NSViewController, EmojiPicker2Ro
   private var onSelect: (String) -> Void
   var onRequestClose: (() -> Void)?
 
-  init(onSelect: @escaping (String) -> Void) {
+  /// Off where the picker sits on another view's background.
+  private let drawsBackground: Bool
+
+  init(drawsBackground: Bool = true, onSelect: @escaping (String) -> Void) {
+    self.drawsBackground = drawsBackground
     self.onSelect = onSelect
     super.init(nibName: nil, bundle: nil)
   }
@@ -196,13 +204,18 @@ private final class EmojiPicker2ViewController: NSViewController, EmojiPicker2Ro
   /// The material reaches under the caret; the picker stays in the safe area, which leaves the caret out.
   override func loadView() {
     let size = EmojiPickerPopover2.preferredContentSize
+    let picker = EmojiPicker2RootView(frame: NSRect(origin: .zero, size: size))
+    picker.delegate = self
+    guard drawsBackground else {
+      view = picker
+      return
+    }
+
     let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
     background.material = .popover
     background.blendingMode = .withinWindow
     background.state = .active
 
-    let picker = EmojiPicker2RootView(frame: background.bounds)
-    picker.delegate = self
     background.addSubview(picker)
     let body = background.safeAreaLayoutGuide
     NSLayoutConstraint.activate([

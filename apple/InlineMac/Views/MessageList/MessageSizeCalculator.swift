@@ -42,8 +42,8 @@ class MessageSizeCalculator {
   static let minimalAvatarSize: CGFloat = 30
   static let minimalMediaMaxWidth: CGFloat = 350
   static let minimalMediaMaxHeight: CGFloat = 300
-  static let stickerMaxSide: CGFloat = 120
-  static let minimalStickerMaxSide: CGFloat = stickerMaxSide
+  /// The longest side of a sticker from a pack, and of the older stickers that are only a small photo.
+  static func stickerMaxSide(_ message: InlineKit.Message) -> CGFloat { message.sticker == nil ? 120 : 180 }
   static let minimalDocumentMaxWidth: CGFloat = 420
   static let minimalAttachmentsMaxWidth: CGFloat = 350
   static var minimalGroupSpacing: CGFloat { Theme.messageMinimalGroupSpacing(for: .current) }
@@ -973,7 +973,10 @@ class MessageSizeCalculator {
       var width: CGFloat = 0
       var height: CGFloat = 0
 
-      if let file = message.file {
+      if let sticker = message.message.sticker {
+        width = CGFloat(sticker.w)
+        height = CGFloat(sticker.h)
+      } else if let file = message.file {
         width = ceil(CGFloat(file.width ?? 0))
         height = ceil(CGFloat(file.height ?? 0))
       } else if let photoInfo = message.photoInfo {
@@ -1000,7 +1003,7 @@ class MessageSizeCalculator {
           height: height,
           parentAvailableWidth: parentAvailableWidth - 2 * mediaInset,
           hasCaption: hasText,
-          maxSide: Self.stickerMaxSide
+          maxSide: Self.stickerMaxSide(message.message)
         )
       } else if message.file?.fileType == .photo || message.photoInfo != nil {
         photoSize = calculatePhotoSize(
@@ -2126,7 +2129,10 @@ class MessageSizeCalculator {
       var mediaIntrinsicWidth: CGFloat = 0
       var mediaIntrinsicHeight: CGFloat = 0
 
-      if let file = message.file {
+      if let sticker = message.message.sticker {
+        mediaIntrinsicWidth = CGFloat(sticker.w)
+        mediaIntrinsicHeight = CGFloat(sticker.h)
+      } else if let file = message.file {
         mediaIntrinsicWidth = ceil(CGFloat(file.width ?? 0))
         mediaIntrinsicHeight = ceil(CGFloat(file.height ?? 0))
       } else if let photoInfo = message.photoInfo {
@@ -2156,7 +2162,7 @@ class MessageSizeCalculator {
           parentAvailableWidth: parentAvailableWidth,
           hasCaption: hasText,
           style: .minimal,
-          maxSide: Self.minimalStickerMaxSide
+          maxSide: Self.stickerMaxSide(message.message)
         )
       } else if message.file?.fileType == .photo || message.photoInfo != nil {
         photoSize = calculatePhotoSize(
