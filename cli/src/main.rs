@@ -2484,7 +2484,7 @@ struct MessagesSendArgs {
     #[arg(
         long,
         requires = "attachments",
-        help = "Force image attachments to upload as files (requires --attach)"
+        help = "Send images as files, exactly as they are, with any location and camera data (requires --attach)"
     )]
     force_file: bool,
 

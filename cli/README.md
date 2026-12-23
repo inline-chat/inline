@@ -90,7 +90,8 @@ inline message wait -c 123                            # block until new messages
 
 Message text is Markdown; see `inline message send --help` for the supported
 syntax. Messages sent from a detected coding agent show "Sent via <agent>";
-pass `--as-me` to omit it.
+pass `--as-me` to omit it. JPEG, PNG and WebP photos are sent without their
+location and camera data; `--force-file` sends the file exactly as it is.
 
 ### Search
 

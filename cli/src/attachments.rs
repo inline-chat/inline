@@ -310,14 +310,21 @@ struct ConvertedPhoto {
 fn convert_webp_photo(path: &Path) -> Option<ConvertedPhoto> {
     use image::codecs::jpeg::JpegEncoder;
     use image::codecs::webp::WebPDecoder;
-    use image::{DynamicImage, ImageFormat};
+    use image::metadata::Orientation;
+    use image::{DynamicImage, ImageDecoder as _, ImageFormat};
 
     let reader = io::BufReader::new(fs::File::open(path).ok()?);
-    let decoder = WebPDecoder::new(reader).ok()?;
+    let mut decoder = WebPDecoder::new(reader).ok()?;
     if decoder.has_animation() {
         return None;
     }
-    let image = DynamicImage::from_decoder(decoder).ok()?;
+    // The new file says nothing about how the photo was held, so turn it here.
+    let exif = decoder.exif_metadata().ok().flatten().unwrap_or_default();
+    let orientation = Orientation::from_exif_chunk(exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif));
+    let mut image = DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
     let transparent = match &image {
         DynamicImage::ImageRgba8(pixels) => pixels.pixels().any(|pixel| pixel.0[3] < u8::MAX),
         other => other.color().has_alpha(),
@@ -693,6 +700,36 @@ mod tests {
         assert!(matches!(file.file_type, UploadFileType::Document));
         assert_eq!(file.upload_path, opaque);
         assert_eq!(file.file_name, "sunset.webp");
+    }
+
+    #[test]
+    fn a_webp_photo_taken_sideways_is_sent_upright() {
+        use image::ImageEncoder as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sideways.webp");
+        // Turned a quarter: orientation 6 and nothing else. Some writers put
+        // the JPEG prefix in front.
+        let exif = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        for exif in [exif.to_vec(), [&b"Exif\0\0"[..], exif].concat()] {
+            let mut encoder =
+                image::codecs::webp::WebPEncoder::new_lossless(fs::File::create(&path).unwrap());
+            encoder.set_exif_metadata(exif).unwrap();
+            encoder
+                .write_image(&[90; 4 * 3 * 3], 4, 3, image::ExtendedColorType::Rgb8)
+                .unwrap();
+
+            let photo = prepare_file_attachment(&path, 1, false, true).unwrap();
+
+            let sent = image::open(&photo.upload_path).unwrap();
+            assert_eq!((sent.width(), sent.height()), (3, 4));
+        }
+
+        // One cut short inside that note is still a photo.
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() - 9]).unwrap();
+        let photo = prepare_file_attachment(&path, 1, false, true).unwrap();
+        assert!(matches!(photo.file_type, UploadFileType::Photo));
     }
 
     #[test]
