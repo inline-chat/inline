@@ -6,7 +6,6 @@
  * exactly one above the last.
  */
 import {
-  rowKey,
   type CoreMessage,
   type IntentResult,
   type ListChange,
@@ -41,7 +40,8 @@ type Subscription = {
   deps?: QueryDeps
   keys?: RowKey[]
   resource?: ResourceValue
-  rowKeys: Set<RowKey>
+  /** The rows it holds, as its last result gave them. */
+  rows: ReadonlyMap<RowKey, Row>
 }
 
 type HeldRow = { row: Row; holders: Set<SubId> }
@@ -94,14 +94,14 @@ export class QueryContext {
       facts,
       ready,
       stale: true,
-      rowKeys: new Set(),
+      rows: new Map(),
     })
   }
 
   unsubscribe(sub: SubId): boolean {
     const state = this.subs.get(sub)
     if (!state) return false
-    for (const key of state.rowKeys) this.release(sub, key)
+    for (const key of state.rows.keys()) this.release(sub, key)
     this.subs.delete(sub)
     return true
   }
@@ -171,16 +171,19 @@ export class QueryContext {
       const result = computeQuery(state.query, env, state.facts)
       state.deps = result.deps
 
-      const next = new Set<RowKey>()
-      for (const row of result.rows) {
-        const key = rowKey(row.kind, row.id)
-        next.add(key)
-        this.hold(sub, key, row, upserts)
+      let kept = 0
+      for (const [key, row] of result.rows) {
+        const before = state.rows.get(key)
+        if (before) kept += 1
+        // The same row as last time (see `rowsOf`): held, and up to date.
+        if (before !== row) this.hold(sub, key, row, upserts)
       }
-      for (const key of state.rowKeys) {
-        if (!next.has(key)) this.release(sub, key)
+      if (kept < state.rows.size) {
+        for (const key of state.rows.keys()) {
+          if (!result.rows.has(key)) this.release(sub, key)
+        }
       }
-      state.rowKeys = next
+      state.rows = result.rows
 
       if (result.keys) {
         const change = diffList(sub, state.keys, result.keys)

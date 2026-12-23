@@ -6,10 +6,12 @@
 import {
   rowKeyOf,
   type ChatMediaFilter,
+  type ChatRow,
   type ComposeActivity,
   type CoreResource,
   type QueryDescriptor,
   type MessageRow,
+  type MessageRowId,
   type ResourceValue,
   type Row,
   type RowKey,
@@ -55,7 +57,6 @@ import {
   compareSpaces,
   displayName,
   folderRow,
-  fullSpaceRow,
   participantRow,
   settingsRow,
   spaceMemberRow,
@@ -135,8 +136,8 @@ export type SubscriptionFacts = {
 }
 
 export type QueryDeps = {
-  /** `${DbObjectKind}:${id}` of every object read by ID. */
-  refs: Set<string>
+  /** The IDs of every object read by ID, by kind. */
+  refs: Map<DbObjectKind, Set<string>>
   /** Kinds where any change can affect the result. */
   kinds: Set<DbObjectKind>
   /** Chats where any message change can affect the result. */
@@ -147,17 +148,17 @@ export type QueryDeps = {
 
 export type QueryResult = {
   /** Every row the subscription holds: list rows and the rows they need. */
-  rows: Row[]
+  rows: ReadonlyMap<RowKey, Row>
   /** The ordered list, for list queries. */
   keys?: RowKey[]
   resource?: ResourceValue
   deps: QueryDeps
 }
 
-export const depRef = (kind: DbObjectKind, id: string | number) => `${kind}:${id}`
+const noRows: ReadonlyMap<RowKey, Row> = new Map()
 
 const emptyDeps = (): QueryDeps => ({
-  refs: new Set(),
+  refs: new Map(),
   kinds: new Set(),
   messageChats: new Set(),
   core: false,
@@ -169,11 +170,78 @@ export const chatIdOfMessageKey = (key: string): ChatID =>
 
 export const affects = (deps: QueryDeps, change: DbResidentChange): boolean => {
   if (deps.kinds.has(change.kind)) return true
-  if (deps.refs.has(depRef(change.kind, String(change.id)))) return true
+  if (deps.refs.get(change.kind)?.has(String(change.id))) return true
   return (
     change.kind === DbObjectKind.Message &&
     deps.messageChats.has(chatIdOfMessageKey(String(change.id)))
   )
+}
+
+/** A row with its key. */
+type KeyedRow<R extends Row = Row> = { key: RowKey; row: R }
+
+const keyed = <R extends Row>(row: R): KeyedRow<R> => ({ key: rowKeyOf(row), row })
+
+/**
+ * Rows by stored object. Committed objects are immutable snapshots, so a row
+ * built once is used until the object changes, and an unchanged row is the
+ * same object in every recompute. The sidebar maps every open chat each time
+ * one of them changes: its cost is then the rows that changed, not the list.
+ */
+const rowsOf = <O extends object, R extends Row>(build: (object: O) => R) => {
+  const rows = new WeakMap<O, KeyedRow<R>>()
+  return (object: O): KeyedRow<R> => {
+    let built = rows.get(object)
+    if (!built) rows.set(object, (built = keyed(build(object))))
+    return built
+  }
+}
+
+const userRowOf = rowsOf(userRow)
+const dialogRowOf = rowsOf(dialogRow)
+const spaceRowOf = rowsOf(spaceRow)
+
+/** Chat rows by stored chat, until the chat or its last message's row ID changes. */
+const chatRows = new WeakMap<Chat, { last: MessageRowId | undefined; built: KeyedRow<ChatRow> }>()
+
+const chatRowOf = (chat: Chat, last: MessageRowId | undefined): KeyedRow<ChatRow> => {
+  const cached = chatRows.get(chat)
+  if (cached && cached.last === last) return cached.built
+  const built = keyed(chatRow(chat, last))
+  chatRows.set(chat, { last, built })
+  return built
+}
+
+/** Message rows by stored message, until the message or what the account adds to it changes. */
+const messageRows = new WeakMap<
+  Message,
+  {
+    clientKey: string | undefined
+    me: UserID
+    built: KeyedRow<MessageRow>
+    upload: MessageRow["upload"]
+    tx: TxId | undefined
+  }
+>()
+
+const messageRowOf = (message: Message, account: QueryAccount): KeyedRow<MessageRow> => {
+  const clientKey = account.clientKeyFor(message)
+  const me = account.userId
+  const upload = account.localUpload?.(message)
+  const tx = account.sendTx?.(message)
+  const cached = messageRows.get(message)
+  if (cached && cached.clientKey === clientKey && cached.me === me && cached.upload === upload && cached.tx === tx) {
+    return cached.built
+  }
+  let row = messageRow(message, clientKey, me)
+  if (upload) {
+    const media = localMedia(upload.attachment)
+    row = { ...row, ...(media && !row.media ? { media } : {}), upload }
+  }
+  if (tx && row.state !== "sent") row = { ...row, tx }
+  const built = keyed(row)
+  messageRows.set(message, { clientKey, me, built, upload, tx })
+  return built
 }
 
 class Collector {
@@ -182,26 +250,32 @@ class Collector {
 
   constructor(private readonly view: ReplicaView) {}
 
-  add(row: Row): RowKey {
-    const key = rowKeyOf(row)
+  /** The result depends on this object, stored or not. */
+  needs(kind: DbObjectKind, id: string) {
+    let ids = this.deps.refs.get(kind)
+    if (!ids) this.deps.refs.set(kind, (ids = new Set()))
+    ids.add(id)
+  }
+
+  add({ key, row }: KeyedRow): RowKey {
     this.rows.set(key, row)
     return key
   }
 
   chat(id: ChatID): Chat | undefined {
-    this.deps.refs.add(depRef(DbObjectKind.Chat, id))
+    this.needs(DbObjectKind.Chat, id)
     return this.view.get(DbObjectKind.Chat, id)
   }
 
   addUser(id: UserID | undefined) {
     if (!id) return undefined
-    this.deps.refs.add(depRef(DbObjectKind.User, id))
+    this.needs(DbObjectKind.User, id)
     const user = this.view.get(DbObjectKind.User, id)
-    return user ? this.add(userRow(user)) : undefined
+    return user ? this.add(userRowOf(user)) : undefined
   }
 
   message(key: string): Message | undefined {
-    this.deps.refs.add(depRef(DbObjectKind.Message, key))
+    this.needs(DbObjectKind.Message, key)
     return this.view.get(DbObjectKind.Message, key)
   }
 
@@ -216,23 +290,20 @@ class Collector {
   ): { key: RowKey; last: Message | undefined; lastKey: string | undefined } {
     const lastKey = chat.lastMsgId != null ? messageKey(chat.id, chat.lastMsgId) : undefined
     const last = lastKey ? this.message(lastKey) : undefined
-    const row = chatRow(
-      chat,
-      last ? cachedMessageRow(last, account.clientKeyFor(last), account.userId, account).id : undefined,
-    )
-    return { key: this.add(row), last, lastKey }
+    const key = this.add(chatRowOf(chat, last ? messageRowOf(last, account).row.id : undefined))
+    return { key, last, lastKey }
   }
 
   /** A message row (through the account's identity) and its sender's row. */
   addMessage(account: QueryAccount, message: Message): RowKey {
-    const key = this.add(cachedMessageRow(message, account.clientKeyFor(message), account.userId, account))
+    const key = this.add(messageRowOf(message, account))
     this.addUser(message.fromId)
     return key
   }
 
   result(keys?: RowKey[], resource?: ResourceValue): QueryResult {
     return {
-      rows: Array.from(this.rows.values()),
+      rows: this.rows,
       ...(keys ? { keys } : {}),
       ...(resource ? { resource } : {}),
       deps: this.deps,
@@ -240,47 +311,7 @@ class Collector {
   }
 }
 
-/**
- * Message rows by stored object. Committed objects are immutable snapshots,
- * so a row built once is reused until the object (or the client key that
- * names it) changes; the sidebar maps every chat's last message on each
- * recompute, and an equal row is then also identical, which makes its diff
- * free.
- */
-const messageRows = new WeakMap<
-  Message,
-  {
-    clientKey: string | undefined
-    me: UserID
-    row: MessageRow
-    upload: MessageRow["upload"]
-    tx: TxId | undefined
-  }
->()
-
-const cachedMessageRow = (
-  message: Message,
-  clientKey: string | undefined,
-  me: UserID,
-  account?: QueryAccount,
-): MessageRow => {
-  const upload = account?.localUpload?.(message)
-  const tx = account?.sendTx?.(message)
-  const cached = messageRows.get(message)
-  if (cached && cached.clientKey === clientKey && cached.me === me && cached.upload === upload && cached.tx === tx) {
-    return cached.row
-  }
-  let row = messageRow(message, clientKey, me)
-  if (upload) {
-    const media = localMedia(upload.attachment)
-    row = { ...row, ...(media && !row.media ? { media } : {}), upload }
-  }
-  if (tx && row.state !== "sent") row = { ...row, tx }
-  messageRows.set(message, { clientKey, me, row, upload, tx })
-  return row
-}
-
-const emptyList = (): QueryResult => ({ rows: [], keys: [], deps: emptyDeps() })
+const emptyList = (): QueryResult => ({ rows: noRows, keys: [], deps: emptyDeps() })
 
 export const computeQuery = (
   query: QueryDescriptor,
@@ -288,7 +319,7 @@ export const computeQuery = (
   facts: SubscriptionFacts = {},
 ): QueryResult => {
   if (query.kind === "core") {
-    return { rows: [], resource: env.core, deps: { ...emptyDeps(), core: true } }
+    return { rows: noRows, resource: env.core, deps: { ...emptyDeps(), core: true } }
   }
   const account = env.account
   if (!account || facts.invalid) {
@@ -302,20 +333,20 @@ export const computeQuery = (
       return { ...emptyList(), resource: { kind: "compose", activities: [] } }
     }
     if (query.kind === "media") {
-      return { rows: [], deps: emptyDeps(), resource: { kind: "media", state: "absent" } }
+      return { rows: noRows, deps: emptyDeps(), resource: { kind: "media", state: "absent" } }
     }
     if (query.kind === "chatMedia") {
       return { ...emptyList(), resource: { kind: "chatMedia", loading: false, hasMore: false, fetched: false } }
     }
     if (query.kind === "searchServerMessages" || query.kind === "searchUsers") {
       return {
-        rows: [],
+        rows: noRows,
         deps: emptyDeps(),
         resource: { kind: "remoteSearch", status: "failed", reason: facts.invalid ? "invalid" : "unavailable" },
       }
     }
     if (handledQuery(query)) {
-      return { rows: [], deps: emptyDeps(), resource: { kind: "search", status: "failed", reason: "unavailable" } }
+      return { rows: noRows, deps: emptyDeps(), resource: { kind: "search", status: "failed", reason: "unavailable" } }
     }
     return emptyList()
   }
@@ -339,9 +370,9 @@ export const computeQuery = (
       const key = collect.chatWithLast(account, chat).key
       // The chat's dialog, when the account has one: not in the list.
       const dialogId = dialogIdForChat(chat)
-      collect.deps.refs.add(depRef(DbObjectKind.Dialog, dialogId))
+      collect.needs(DbObjectKind.Dialog, dialogId)
       const dialog = view.get(DbObjectKind.Dialog, dialogId)
-      if (dialog) collect.add(dialogRow(dialog))
+      if (dialog) collect.add(dialogRowOf(dialog))
       // The pins, for the pinned bar, which goes through them one by one.
       const missing: string[] = []
       for (const pinned of chat.pinnedMessageIds ?? []) {
@@ -364,8 +395,8 @@ export const computeQuery = (
       // The draft's key depends on the chat's peer.
       collect.chat(query.chatId)
       const { key, draft } = account.draftFor(query.chatId)
-      collect.deps.refs.add(depRef(DbObjectKind.MessageDraft, key))
-      return collect.result(draft ? [collect.add(draftRow(query.chatId, draft))] : [])
+      collect.needs(DbObjectKind.MessageDraft, key)
+      return collect.result(draft ? [collect.add(keyed(draftRow(query.chatId, draft)))] : [])
     }
     case "sidebar":
       return sidebar(collect, account, query.mode, query.spaceId)
@@ -383,22 +414,22 @@ export const computeQuery = (
         .all(DbObjectKind.UserGroup)
         .filter((group) => group.spaceId === query.spaceId)
         .sort(compareGroups)
-      return collect.result(groups.map((group) => collect.add(userGroupRow(group))))
+      return collect.result(groups.map((group) => collect.add(keyed(userGroupRow(group)))))
     }
     case "spaces": {
       collect.deps.kinds.add(DbObjectKind.Space)
       const spaces = view.all(DbObjectKind.Space).sort(compareSpaces)
-      return collect.result(spaces.map((space) => collect.add(fullSpaceRow(space))))
+      return collect.result(spaces.map((space) => collect.add(spaceRowOf(space))))
     }
     case "userSettings": {
       collect.deps.kinds.add(DbObjectKind.UserSettings)
       const settings = view.get(DbObjectKind.UserSettings, "0")
-      return collect.result(settings ? [collect.add(settingsRow(settings))] : [])
+      return collect.result(settings ? [collect.add(keyed(settingsRow(settings)))] : [])
     }
     case "dialogFolders": {
       collect.deps.kinds.add(DbObjectKind.DialogFolder)
       const folders = view.all(DbObjectKind.DialogFolder).sort(compareFolders)
-      return collect.result(folders.map((folder) => collect.add(folderRow(folder))))
+      return collect.result(folders.map((folder) => collect.add(keyed(folderRow(folder)))))
     }
     case "composeActions": {
       const activities = (account.composeActivities?.(query.chatId) ?? []).slice()
@@ -503,18 +534,18 @@ const chatParticipants = (collect: Collector, account: QueryAccount, chatId: Cha
       return group ? [group] : []
     })
     .sort(compareGroups)
-  for (const group of groups) keys.push(collect.add(userGroupRow(group)))
+  for (const group of groups) keys.push(collect.add(keyed(userGroupRow(group))))
   const participants = view
     .all(DbObjectKind.ChatParticipant)
     .filter((participant) => participant.chatId === chatId)
     .map((participant) => {
-      collect.deps.refs.add(depRef(DbObjectKind.User, participant.userId))
+      collect.needs(DbObjectKind.User, participant.userId)
       const user = view.get(DbObjectKind.User, participant.userId)
       return { participant, userId: participant.userId, name: displayName(user) }
     })
     .sort(compareParticipants)
   for (const { participant } of participants) {
-    keys.push(collect.add(participantRow(participant)))
+    keys.push(collect.add(keyed(participantRow(participant))))
     collect.addUser(participant.userId)
   }
   // The people come after the chat: without it there is nothing to keep them with.
@@ -533,7 +564,7 @@ const chatParticipants = (collect: Collector, account: QueryAccount, chatId: Cha
 const spaceMembers = (collect: Collector, account: QueryAccount, spaceId: string): QueryResult => {
   const view = account.view
   collect.deps.kinds.add(DbObjectKind.SpaceMember)
-  collect.deps.refs.add(depRef(DbObjectKind.Space, spaceId))
+  collect.needs(DbObjectKind.Space, spaceId)
   const space = view.get(DbObjectKind.Space, spaceId)
   const members = view
     .all(DbObjectKind.SpaceMember)
@@ -541,7 +572,7 @@ const spaceMembers = (collect: Collector, account: QueryAccount, spaceId: string
     .sort(compareMembers(account.userId))
   const keys: RowKey[] = []
   for (const member of members) {
-    keys.push(collect.add(spaceMemberRow(member)))
+    keys.push(collect.add(keyed(spaceMemberRow(member))))
     collect.addUser(member.userId)
   }
   account.wantRoster?.("space", spaceId)
@@ -580,12 +611,12 @@ const sidebar = (
   const keys: RowKey[] = []
   const missing: string[] = []
   for (const { dialog, chat } of sortSidebar(entries, mode, spaceId)) {
-    keys.push(collect.add(dialogRow(dialog)))
+    keys.push(collect.add(dialogRowOf(dialog)))
     collect.addUser(dialog.peerUserId ?? chat?.peerUserId)
     const draftKey = draftKeyFor(dialog, chat)
-    collect.deps.refs.add(depRef(DbObjectKind.MessageDraft, draftKey))
+    collect.needs(DbObjectKind.MessageDraft, draftKey)
     const draft = view.get(DbObjectKind.MessageDraft, draftKey)
-    if (draft) collect.add(draftRow(dialog.chatId, draft))
+    if (draft) collect.add(keyed(draftRow(dialog.chatId, draft)))
     if (!chat) continue
     const { last, lastKey } = collect.chatWithLast(account, chat)
     if (last) collect.addMessage(account, last)
@@ -612,9 +643,9 @@ const draftKeyFor = (dialog: Dialog, chat: Chat | undefined) => {
 }
 
 const addSpace = (collect: Collector, view: ReplicaView, id: string) => {
-  collect.deps.refs.add(depRef(DbObjectKind.Space, id))
+  collect.needs(DbObjectKind.Space, id)
   const space = view.get(DbObjectKind.Space, id)
-  if (space) collect.add(spaceRow(space))
+  if (space) collect.add(spaceRowOf(space))
 }
 
 /**
@@ -642,7 +673,7 @@ const newMessages = (
     keys.push(collect.addMessage(account, message))
     const chat = collect.chat(message.chatId)
     const dialog = dialogs.get(message.chatId)
-    if (dialog) collect.add(dialogRow(dialog))
+    if (dialog) collect.add(dialogRowOf(dialog))
     if (message.replyToMsgId) {
       const replied = collect.message(messageKey(message.chatId, message.replyToMsgId))
       if (replied) collect.addMessage(account, replied)
@@ -697,7 +728,7 @@ const chatWindow = (
   // The edges compare the window with the chat's last message and its
   // certified history (invariant 5).
   const chat = collect.chat(chatId)
-  collect.deps.refs.add(depRef(DbObjectKind.HistoryCoverage, chatId))
+  collect.needs(DbObjectKind.HistoryCoverage, chatId)
   const coverage = account.view.get(DbObjectKind.HistoryCoverage, chatId)
   const messages: Message[] = []
   for (const key of account.windowKeys(chatId)) {
@@ -708,7 +739,7 @@ const chatWindow = (
   messages.sort(compareWindowRows)
   const keys: RowKey[] = []
   for (const message of messages) {
-    keys.push(collect.add(cachedMessageRow(message, account.clientKeyFor(message), account.userId, account)))
+    keys.push(collect.add(messageRowOf(message, account)))
     collect.addUser(message.fromId)
   }
   const state = account.windowState(chatId)

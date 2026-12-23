@@ -66,11 +66,15 @@ export const userRow = (user: User): UserRow => ({
   ...(user.timeZone ? { timeZone: user.timeZone } : {}),
 })
 
+/** A space's row, the same in every query: rows are shared by key. */
 export const spaceRow = (space: Space): SpaceRow => ({
   kind: "space",
   id: space.id,
   name: space.name,
   ...(space.isPublic ? { isPublic: true } : {}),
+  ...(space.handle ? { handle: space.handle } : {}),
+  ...(space.creator ? { creator: true } : {}),
+  ...(space.photoUrl ? { photoUrl: space.photoUrl } : {}),
 })
 
 /**

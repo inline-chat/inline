@@ -11,7 +11,7 @@ import { chatId, dialogId, messageId, spaceId, userId, type ChatID } from "@inli
 import { describe, expect, it } from "vitest"
 import { Db } from "../database"
 import { DbObjectKind, messageKey, MessageSendingStatus, type Dialog, type Message } from "../database/models"
-import type { QueryAccount, QueryEnv } from "./compute"
+import { computeQuery, type QueryAccount, type QueryEnv } from "./compute"
 import { QueryContext } from "./context"
 import { diffList, plainEqual } from "./diff"
 import { entitiesFromProtocol, entitiesToProtocol, messageRow } from "./rows"
@@ -248,6 +248,57 @@ describe("QueryContext", () => {
     const release = (messages[2] as { patch: Patch }).patch
     expect(release.base).toBe(2)
     expect(release.rows.map((change) => change.op)).toEqual(["remove", "remove", "remove", "remove"])
+  })
+
+  it("holds one row per space, whichever subscription asked for it", () => {
+    const { db, env, messages, context, changes } = setup()
+    db.insert({ kind: DbObjectKind.Space, id: spaceId(9), name: "Work", creator: true, date: 1, photoUrl: "https://cdn/space" })
+    addDialog(db, chatId(1), "One", 10)
+    db.update({ kind: DbObjectKind.Chat, id: chatId(1), spaceId: spaceId(9) })
+    context.subscribe(1, { kind: "spaces" }, {}, true)
+    context.subscribe(2, { kind: "sidebar", mode: "all" }, {}, true)
+    context.publish(env, [], false)
+    const spaces = (message: CoreMessage | undefined) =>
+      (message?.kind === "snapshot"
+        ? message.snapshot.rows
+        : message?.kind === "patch"
+          ? message.patch.rows.flatMap((change) => (change.op === "upsert" ? [change.row] : []))
+          : []
+      ).filter((row) => row.kind === "space")
+    expect(spaces(messages[0])).toEqual([
+      { kind: "space", id: "9", name: "Work", creator: true, photoUrl: "https://cdn/space" },
+    ])
+
+    // A message in one of its chats recomputes the sidebar only.
+    changes()
+    db.update({ kind: DbObjectKind.Chat, id: chatId(1), title: "One!" })
+    context.publish(env, changes(), false)
+    expect(messages).toHaveLength(2)
+    expect(spaces(messages[1])).toEqual([])
+  })
+
+  it("builds a row again only when its object changed", () => {
+    const { db, env } = setup()
+    db.insert({ kind: DbObjectKind.User, id: userId(3), firstName: "Ana" })
+    addDialog(db, chatId(1), "One", 10)
+    addDialog(db, chatId(2), "Two", 20)
+    db.update({ kind: DbObjectKind.Chat, id: chatId(2), lastMsgId: messageId(5) })
+    db.insert({
+      kind: DbObjectKind.Message,
+      id: messageKey(chatId(2), messageId(5)),
+      chatId: chatId(2),
+      messageId: messageId(5),
+      fromId: userId(3),
+      out: false,
+      message: "hi",
+      date: 20,
+    } as Message)
+    const compute = () => computeQuery({ kind: "sidebar", mode: "all" }, env).rows
+    const before = compute()
+    db.update({ kind: DbObjectKind.Chat, id: chatId(1), title: "One!" })
+    const after = compute()
+    expect([...after.keys()]).toEqual([...before.keys()])
+    expect([...after.keys()].filter((key) => after.get(key) !== before.get(key))).toEqual([rowKey("chat", "1")])
   })
 
   it("leaves a subscription out until it is ready, and settles intents in the next patch", () => {
