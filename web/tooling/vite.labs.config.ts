@@ -48,6 +48,26 @@ const linkAppStylesheet = (): Plugin => ({
 })
 
 /**
+ * Lab pages run under the production content policy as well, so Solid's
+ * templates need the app's Trusted Types policy before their first render
+ * (`src/app/trusted-templates.ts`), as `src/main.tsx` gives it to the app.
+ */
+const templatePolicyFirst = (): Plugin => ({
+  name: "labs-template-policy",
+  apply: "build",
+  enforce: "pre",
+  transform(code, id) {
+    if (!/\/src\/lab\/[a-z-]+\/main\.tsx$/.test(id)) return
+    const policy = [
+      `import { setTrustedTypesPolicy as setLabPolicy } from "@solidjs/web"`,
+      `import { templatePolicy as labPolicy } from "../../app/trusted-templates"`,
+      "setLabPolicy(labPolicy(globalThis.trustedTypes))",
+    ]
+    return { code: `${policy.join("\n")}\n${code}`, map: null }
+  },
+})
+
+/**
  * The production config's chunk groups are for the app's one entry; with
  * twenty lab entries they would only couple pages. Labs use Rolldown's
  * automatic chunking, so no lab page shares a file with the app's boot.
@@ -69,7 +89,7 @@ export default withoutAppChunkGroups(mergeConfig(
     // The labs build may boot the app against the demo core (`/?demo=small`)
     // and exposes `__inlineApp`. The production config defines this false.
     define: { __INLINE_DEMO__: "true" },
-    plugins: [linkAppStylesheet(), measureModulesPlugin()],
+    plugins: [templatePolicyFirst(), linkAppStylesheet(), measureModulesPlugin()],
     build: {
       outDir: "dist/labs",
       rolldownOptions: {

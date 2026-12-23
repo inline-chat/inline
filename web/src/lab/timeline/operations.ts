@@ -23,7 +23,8 @@
 
 import { messageId, type MessageID } from "@inline/ids"
 import type { ItemKey, TimelineMode } from "@inline/timeline"
-import { centeredOffset, TRIM_TO_ROWS } from "@inline/timeline"
+import { effect } from "@inline/reactive"
+import { centeredOffset, TRIM_ABOVE_ROWS, TRIM_TO_ROWS } from "@inline/timeline"
 import { FrameTimeoutError } from "./frames"
 import { createRandom, type Random } from "./generate"
 import type { TimelineLab } from "./lab"
@@ -69,8 +70,11 @@ export const REPETITIONS = {
   midScroll: 30,
 }
 
-/** Rows loaded for the prepend and trim runs: all of them render, so the head of the window is on the page. */
+/** Rows loaded for the prepend runs: few enough for all of them to render (the first range is `viewport / 24 + 30` rows). */
 const HEAD_ROWS = 50
+
+/** One wheel event of a reader's, px: some rows come in with each, ahead of them. */
+const WHEEL_STEP = 200
 
 const STREAM_WORDS = "and then the agent wrote another line about the timeline while streaming tokens".split(" ")
 
@@ -141,17 +145,26 @@ export const createOperations = (lab: TimelineLab) => {
 
   const settled = () => {
     const debug = controller.debug()
-    return !debug.userScrolling && !debug.animating && debug.jump === null && debug.placement === null && !controller.hidden.peek()
+    // A chat opens with a screenful of rows and brings in the others over the next frames.
+    const complete = debug.rest.older === 0 && debug.rest.newer === 0
+    return complete && !debug.userScrolling && !debug.animating && debug.jump === null && debug.placement === null && !controller.hidden.peek()
   }
 
   const settle = (what: string) => waiter.until(settled, what)
 
-  /** A wheel event (the host reports user input), then the scroll the browser would perform for it. */
-  const userScrollBy = async (dy: number) => {
+  /**
+   * A wheel event (the host reports user input), then the scroll the browser
+   * would perform for it. Returns how far that moved the content, before the
+   * controller corrects for the rows it brings in.
+   */
+  const userScrollBy = async (dy: number): Promise<number> => {
     const box = container()
     box.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, bubbles: true, cancelable: true }))
+    const before = box.scrollTop
     box.scrollTop += dy
+    const moved = box.scrollTop - before
     await waiter.frames(2, undefined, "User scroll")
+    return moved
   }
 
   /**
@@ -247,17 +260,25 @@ export const createOperations = (lab: TimelineLab) => {
     if (mode() !== "following") throw new Error(`Expected to follow latest after opening, mode is ${mode()}.`)
   }
 
-  /**
-   * Fresh window, then the user scrolls `viewports` up and lets go. `rows`
-   * loaded rows: few enough for all of them to render (the controller's first
-   * range is `viewport / 24 + 30` rows), so pages prepended to the window
-   * render at once, as they do when a reader reaches the top.
-   */
+  /** Fresh window of `rows` loaded rows, then the user scrolls `viewports` up and lets go. */
   const toReading = async (viewports = 2.5, rows?: number) => {
     await reopen(rows)
-    await userScrollBy(-viewportHeight() * viewports)
+    for (let left = viewportHeight() * viewports; left > 0; left -= WHEEL_STEP) await userScrollBy(-Math.min(left, WHEEL_STEP))
     await settle("Scrolling settles")
     if (mode() !== "reading") throw new Error(`Expected reading after scrolling up, mode is ${mode()}.`)
+  }
+
+  /**
+   * The user scrolls up until the first loaded message is rendered: rows
+   * prepended now come in above them at once. Returns how far that moved the content.
+   */
+  const toHead = async (): Promise<number> => {
+    let moved = 0
+    for (let i = 0; i < 100; i++) {
+      if (rowElement(core.headKey())) return moved
+      moved -= await userScrollBy(-WHEEL_STEP)
+    }
+    throw new Error("The first loaded message was never rendered.")
   }
 
   /** Message rows entirely above the viewport. */
@@ -278,6 +299,25 @@ export const createOperations = (lab: TimelineLab) => {
 
   const streamWords = (random: Random, count: number) =>
     Array.from({ length: count }, () => random.pick(STREAM_WORDS)).join(" ")
+
+  /** Counts the rows that come into the list from now until `stop`, and how many of them had been in it before. */
+  const watchMounts = () => {
+    const ever = new Set<ItemKey>()
+    let present = new Set<ItemKey>(surface.keys.peek())
+    for (const key of present) ever.add(key)
+    const counts = { added: 0, reentered: 0 }
+    const stop = effect(() => {
+      const keys = surface.keys.get()
+      for (const key of keys) {
+        if (present.has(key)) continue
+        counts.added += 1
+        if (ever.has(key)) counts.reentered += 1
+        ever.add(key)
+      }
+      present = new Set(keys)
+    })
+    return { counts, stop }
+  }
 
   const newKeys = (before: readonly ItemKey[]) => {
     const seen = new Set(before)
@@ -571,45 +611,41 @@ export const createOperations = (lab: TimelineLab) => {
     run("prepend a page", () => toReading(1.5, HEAD_ROWS), async () => {
       const random = randomFor("prepend")
       const measures: RepMeasure[] = []
-      let added = 0
       let changed = 0
-      const everRendered = new Set(surface.keys.peek())
-      let reentered = 0
+      let inserted = 0
+      const mounts = watchMounts()
       for (let i = 0; i < reps; i++) {
-        const count = random.int(10, 40)
-        const box = container()
-        // Renders are accounted over the whole repetition: the prepend, the reader scrolling, any trim.
-        const keysBefore = surface.keys.peek()
         const itemsBefore = renderedItems()
-        const { probe } = anchorProbe()
-        let offsetBefore = 0
+        const { key } = anchorProbe()
+        // The reader's own share of the reference row's movement in this repetition.
+        let scrolled = 0
+        const probe = () => {
+          const top = topOf(key)
+          if (top === undefined) throw new Error(`The reference row ${key} left the DOM.`)
+          return top - scrolled
+        }
         measures.push(
-          await measure(probe, () => {
-            offsetBefore = box.scrollTop
-            if (core.prepend(count) === 0) throw new Error("The lab's history has no older rows left.")
+          await measure(probe, async () => {
+            scrolled += await toHead()
+            const before = mounts.counts.added
+            if (core.prepend(random.int(10, 20)) === 0) throw new Error("The lab's history has no older rows left.")
+            await waiter.frames(1, undefined, "The page renders")
+            if (mounts.counts.added > before) inserted += 1
           }),
         )
-        // The reader keeps scrolling up, back to the same distance from the head for the next page: by the
-        // controller's correction for the rows inserted above (not by the content's growth, which a trim of
-        // rows below in the same frames would understate, sending the reader down into a widening of the range).
-        await userScrollBy(-(box.scrollTop - offsetBefore))
         // Let scrolling go idle now and then, so the controller trims as it would for a real reader.
         if (i % 5 === 4) await settle("Scrolling settles between pages")
-        const seen = new Set(keysBefore)
-        for (const key of surface.keys.peek()) {
-          if (seen.has(key)) continue
-          added += 1
-          if (everRendered.has(key)) reentered += 1
-          everRendered.add(key)
-        }
         changed += changedItems(itemsBefore)
       }
+      mounts.stop()
+      const { added, reentered } = mounts.counts
       const r = renders()
       return {
         metric: "anchor",
         reps: measures,
         checks: [
           { ok: mode() === "reading", message: `mode ${mode()} after prepending` },
+          { ok: inserted === reps, message: `rows came in above the reader in ${inserted} of ${reps} repetitions` },
           // A row component runs once, when it mounts; a changed item (group edge, day separator) updates in place.
           {
             ok: r.rows === added,
@@ -622,31 +658,48 @@ export const createOperations = (lab: TimelineLab) => {
       }
     })
 
+  /**
+   * A reader scrolls up until more rows are rendered than are kept, comes back
+   * down some way and rests: rows go above and below, and nothing they see moves.
+   */
   const trim = () =>
-    run("trim", () => toReading(1.5, HEAD_ROWS), async () => {
-      const measures: RepMeasure[] = []
-      let trimmedAt = -1
+    run("trim", toReading, async () => {
+      const rendered = () => controller.rendered.peek().length
+      const release = holdGesture()
+      let measured: RepMeasure
       let before = 0
-      let after = 0
-      for (let i = 0; i < 20 && trimmedAt < 0; i++) {
-        before = controller.rendered.peek().length
+      let above = 0
+      try {
+        for (let i = 0; i < 200 && rendered() <= TRIM_ABOVE_ROWS; i++) {
+          await userScrollBy(-2 * WHEEL_STEP)
+          core.servePending((request) => request === "older")
+        }
+        for (let i = 0; i < 100 && keysAbove().length < TRIM_TO_ROWS * 0.6; i++) await userScrollBy(2 * WHEEL_STEP)
+        before = rendered()
+        above = keysAbove().length
         const { probe } = anchorProbe()
-        measures.push(await measure(probe, () => core.prepend(40)))
-        after = controller.rendered.peek().length
-        if (after < before) trimmedAt = i
+        measured = await measure(probe, async () => {
+          release()
+          await settle("The reader rests")
+        })
+      } finally {
+        release()
       }
+      const after = rendered()
+      const aboveAfter = keysAbove().length
       const visible = messageKeys().filter((key) => {
         const rect = rectOf(key)
         return rect !== undefined && rect.bottom > 0 && rect.top < viewportHeight()
       }).length
       return {
         metric: "anchor",
-        reps: measures,
+        reps: [measured],
         checks: [
-          { ok: trimmedAt >= 0, message: "the controller never trimmed" },
-          { ok: after <= TRIM_TO_ROWS + visible + 2, message: `${after} rows rendered after trimming` },
+          { ok: before > TRIM_ABOVE_ROWS, message: `only ${before} rows rendered before resting` },
+          { ok: after <= TRIM_TO_ROWS + visible + 2, message: `${after} rows rendered after resting` },
+          { ok: aboveAfter < above, message: `no rows went above the reader (${above} there)` },
         ],
-        notes: [`pages of 40 until the trim; rendered ${before} → ${after} rows at page ${trimmedAt + 1}`],
+        notes: [`rendered ${before} → ${after} rows, ${above} → ${aboveAfter} above the reader`],
       }
     })
 
@@ -714,15 +767,13 @@ export const createOperations = (lab: TimelineLab) => {
       const random = randomFor("prepend-mid-scroll")
       const measures: RepMeasure[] = []
       let scrolling = 0
+      let inserted = 0
       for (let i = 0; i < reps; i++) {
-        const box = container()
         const { key } = anchorProbe()
         // The wheel's share of the reference row's movement in this repetition.
         let wheeled = 0
         const step = async (dy: number) => {
-          const before = box.scrollTop
-          await userScrollBy(-dy)
-          wheeled += before - box.scrollTop
+          wheeled -= await userScrollBy(-dy)
         }
         const probe = () => {
           const top = topOf(key)
@@ -733,10 +784,13 @@ export const createOperations = (lab: TimelineLab) => {
         try {
           measures.push(
             await measure(probe, async () => {
+              wheeled += await toHead()
               await step(random.int(20, 60))
               if (controller.debug().userScrolling) scrolling += 1
-              if (core.prepend(random.int(10, 40)) === 0) throw new Error("The lab's history has no older rows left.")
+              const before = surface.keys.peek().length
+              if (core.prepend(random.int(10, 20)) === 0) throw new Error("The lab's history has no older rows left.")
               await waiter.frames(2, undefined, "Rows mount mid-scroll")
+              if (surface.keys.peek().length > before) inserted += 1
               await step(random.int(20, 60))
             }),
           )
@@ -748,7 +802,10 @@ export const createOperations = (lab: TimelineLab) => {
       return {
         metric: "anchor",
         reps: measures,
-        checks: [{ ok: scrolling === reps, message: `the page arrived during a gesture in ${scrolling} of ${reps} repetitions` }],
+        checks: [
+          { ok: scrolling === reps, message: `the page arrived during a gesture in ${scrolling} of ${reps} repetitions` },
+          { ok: inserted === reps, message: `rows came in above the reader in ${inserted} of ${reps} repetitions` },
+        ],
       }
     })
 
