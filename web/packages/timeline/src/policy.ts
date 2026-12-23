@@ -13,6 +13,7 @@ import {
   FAR_JUMP_PHASE2_MS,
   FAR_JUMP_VIEWPORTS,
   FOLLOW_ZONE_PX,
+  GROW_ROWS,
   INITIAL_ROWS_BASE,
   INITIAL_ROWS_FALLBACK,
   INITIAL_ROWS_PX_PER_ROW,
@@ -109,8 +110,10 @@ export type EdgeInput = {
   /** An older or newer request is already in flight. */
   loadingOlder: boolean
   loadingNewer: boolean
-  /** Rows to add per local page. */
+  /** Rows in a page. */
   page: number
+  /** The host's, where rows that come in do not make a gesture longer. */
+  gestureReach?: number
 }
 
 export type EdgePlan = {
@@ -120,23 +123,26 @@ export type EdgePlan = {
 }
 
 /**
- * Called only after user movement. Within one viewport of the top: render
- * more loaded rows, or ask the core for older ones. Same at the bottom.
+ * Called only after user movement. Within one viewport of the top: render a
+ * few more loaded rows (a page of them when there is nothing left to scroll),
+ * and ask the core for older ones while the last page of those is left, so a
+ * reader who keeps going does not run into the end. Same at the bottom.
  */
 export const planEdges = (input: EdgeInput): EdgePlan => {
   const { offset, viewportHeight, contentHeight, range, length, page } = input
-  const reach = viewportHeight * LOAD_MORE_VIEWPORTS
-  const nearTop = offset < reach
-  const nearBottom = contentHeight - viewportHeight - offset < reach
+  const reach = Math.max(viewportHeight * LOAD_MORE_VIEWPORTS, input.gestureReach ?? 0)
+  const above = offset
+  const below = contentHeight - viewportHeight - offset
+  const rows = (left: number) => (left <= EXACT_BOTTOM_PX ? page : GROW_ROWS)
   let { start, end } = range
   const requests: ("older" | "newer")[] = []
-  if (nearTop) {
-    if (start > 0) start = Math.max(0, start - page)
-    else if (input.hasOlder && !input.loadingOlder) requests.push("older")
+  if (above < reach) {
+    start = Math.max(0, start - rows(above))
+    if (start < page && input.hasOlder && !input.loadingOlder) requests.push("older")
   }
-  if (nearBottom) {
-    if (end < length) end = Math.min(length, end + page)
-    else if (input.hasNewer && !input.loadingNewer) requests.push("newer")
+  if (below < reach) {
+    end = Math.min(length, end + rows(below))
+    if (length - end < page && input.hasNewer && !input.loadingNewer) requests.push("newer")
   }
   const changed = start !== range.start || end !== range.end
   return changed ? { range: { start, end }, requests } : { requests }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { FIRST_FRAME_ROWS, FOLLOW_ZONE_PX, REST_DELAY_MS, REST_ROWS_PER_FRAME, UNREAD_WINDOW_SIDE_ROWS } from "./constants"
+import { FIRST_FRAME_ROWS, FOLLOW_ZONE_PX, GROW_ROWS, REST_DELAY_MS, REST_ROWS_PER_FRAME, UNREAD_WINDOW_SIDE_ROWS } from "./constants"
 import { UNREAD_LINE_KEY, messageItemKey, type TimelineItem } from "./items"
 import { centeredOffset, initialWindowSize, landingOffset } from "./policy"
 import { history, mid, msg } from "./testing/fixtures"
@@ -138,9 +138,10 @@ describe("opening a chat in steps", () => {
     h.scroll(-30)
     expect(waiting(h)).toBe(0)
     expect(h.top(reading) - before).toBeCloseTo(30, 0)
-    // Coming within a view of the first row brings a page above it, as at any other time.
+    // Within a view of the first row, scrolling brings the ones above it, as at any other time.
+    const rows = rendered(h)
     h.scroll(-100)
-    expect(rendered(h)).toBeGreaterThanOrEqual(FIRST_FRAME_ROWS + initialWindowSize(VIEW))
+    expect(rendered(h)).toBe(rows + GROW_ROWS)
     h.advance(400)
     expect(h.top(reading) - before).toBeCloseTo(130, 0)
   })
@@ -194,15 +195,22 @@ describe("opening a chat in steps", () => {
     expect(rendered(h)).toBeLessThanOrEqual(rows + initialWindowSize(VIEW) + 2)
   })
 
-  it("gives a reader at the top the whole page above", () => {
+  it("gives a reader at the top the next few rows of the page above, and the others as they scroll", () => {
     const h = createHarness()
     h.open({ kind: "latest" }, history(150, 200), LIVE)
     h.scrollAndSettle(-10_000)
     const reading = h.reading()
     const before = h.top(reading)
+    const rows = rendered(h)
     h.update(history(100, 200), LIVE)
-    expect(rendered(h)).toBe(h.items.length)
+    // A day's separator can go with the messages above it, or come.
+    expect(Math.abs(rendered(h) - rows - GROW_ROWS)).toBeLessThanOrEqual(1)
     expect(Math.abs(h.top(reading) - before)).toBeLessThan(1)
+    for (let i = 0; i < 40 && rendered(h) < h.items.length; i++) {
+      expect(h.fake.offset()).toBeGreaterThan(200)
+      h.scroll(-200)
+    }
+    expect(rendered(h)).toBe(h.items.length)
   })
 
   it("goes on where it was when the list is taken away and attached again", () => {

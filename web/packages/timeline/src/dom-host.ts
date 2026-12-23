@@ -20,13 +20,16 @@
  *   selection auto-scroll) counts as scrollbar input.
  * - `scrollend` is forwarded where supported; elsewhere scrolling ends
  *   `SCROLL_IDLE_MS` after the last scroll event.
+ * - On iPhone and iPad corrections wait for the gesture to end
+ *   (`gesture-offset.ts`); every offset here includes what is held.
  *
  * Layout is only read inside the host's queries and the observer callbacks,
  * and the controller writes the offset after its reads.
  */
 
 import { animateOffset } from "./animate"
-import { SCROLL_IDLE_MS } from "./constants"
+import { GESTURE_REACH_PX, SCROLL_IDLE_MS } from "./constants"
+import { gestureOffset, gesturesOwnOffset, plainOffset } from "./gesture-offset"
 import {
   browserClock,
   browserFrames,
@@ -51,6 +54,8 @@ export type DomHostOptions = {
   insets?: () => Insets
   clock?: Clock
   frames?: FrameSource
+  /** Whether a gesture undoes a position set while it lasts. By default as this browser does; needs `content`. */
+  gestureOwnsOffset?: boolean
 }
 
 export type DomHost = TimelineHost & {
@@ -81,6 +86,8 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
   const insets = options.insets ?? (() => ({ top: 0, bottom: 0 }))
 
   container.style.setProperty("overflow-anchor", "none")
+  const holds = content !== container && (options.gestureOwnsOffset ?? gesturesOwnOffset(view))
+  const offset = holds ? gestureOffset(container, content, clock) : plainOffset(container)
 
   const listeners = new Set<HostListener>()
   const emit = (event: HostEvent) => {
@@ -216,6 +223,7 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
   const onTouchStart = (event: TouchEvent) => {
     touchY = event.touches[0]?.clientY
     touchDirection = undefined
+    offset.touchStart()
     emit({ kind: "input", source: "touch", held: true })
   }
 
@@ -236,6 +244,7 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
     if (event.touches.length > 0) return
     touchY = undefined
     touchDirection = undefined
+    offset.touchEnd()
     emit({ kind: "inputEnd" })
   }
 
@@ -278,6 +287,7 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
   }
 
   const onScroll = () => {
+    offset.scrolled()
     if (pointerDown && !pointerInputSent) {
       pointerInputSent = true
       emit({ kind: "input", source: "scrollbar", held: true })
@@ -292,7 +302,10 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
     }
   }
 
-  const onScrollEnd = () => emit({ kind: "scrollEnd" })
+  const onScrollEnd = () => {
+    offset.rested()
+    emit({ kind: "scrollEnd" })
+  }
   const onActivity = () => emit({ kind: "activity", ...activity() })
 
   const passive = { passive: true } as const
@@ -311,28 +324,19 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
 
   return {
     viewportHeight: () => container.clientHeight,
-    contentHeight: () => container.scrollHeight,
-    scrollOffset: () => container.scrollTop,
+    contentHeight: () => container.scrollHeight + offset.held(),
+    scrollOffset: offset.read,
     insets,
     rowKeys: () => order.map((element) => keyOf(element)!),
     rowRect,
     visibleKeys,
     activity,
-    setScrollOffset: (offset) => {
-      container.scrollTop = offset
+    setScrollOffset: offset.write,
+    animateScroll: (to, animation, done) => {
+      offset.stop()
+      return animateOffset(frames, clock, offset.read, offset.write, to, animation, done)
     },
-    animateScroll: (to, animation, done) =>
-      animateOffset(
-        frames,
-        clock,
-        () => container.scrollTop,
-        (offset) => {
-          container.scrollTop = offset
-        },
-        to,
-        animation,
-        done,
-      ),
+    ...(holds ? { gestureReach: GESTURE_REACH_PX } : {}),
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {
@@ -341,6 +345,7 @@ export const createDomHost = (container: HTMLElement, options: DomHostOptions = 
     },
     notifyInsets: () => emit({ kind: "viewport" }),
     dispose: () => {
+      offset.dispose()
       mutationObserver.disconnect()
       resizeObserver?.disconnect()
       cancelScrollEndFallback?.()

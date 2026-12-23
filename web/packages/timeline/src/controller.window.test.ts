@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { messageItemKey } from "./items"
-import { TRIM_ABOVE_ROWS, TRIM_TO_ROWS } from "./constants"
+import { GROW_ROWS, TRIM_ABOVE_ROWS, TRIM_TO_ROWS } from "./constants"
 import { history, mid, msg } from "./testing/fixtures"
 import { createHarness, LIVE } from "./testing/harness"
 
@@ -34,7 +34,7 @@ describe("window growth", () => {
     const before = h.top(reading)
     h.update(history(100, 200), LATEST_PAGE)
     expect(Math.abs(h.top(reading) - before)).toBeLessThan(1)
-    expect(h.fake.rowTop(key(100))).toBeDefined()
+    expect(h.fake.rowTop(key(149))).toBeDefined()
 
     // The page arrived: the next approach asks again.
     h.scroll(-(h.fake.offset() - 300))
@@ -76,6 +76,59 @@ describe("window growth", () => {
 })
 
 describe("scrolling through pages", () => {
+  /** Scroll and answer requests some frames later, as the core does. The rows that came in with each commit, and where the reader is. */
+  const travel = (h: ReturnType<typeof createHarness>, delta: number, frames: number, answer: () => void) => {
+    let most = 0
+    let ranOut = 0
+    let asked = h.requests.length
+    let due = 0
+    for (let i = 0; i < frames; i++) {
+      const known = new Set(h.fake.keys())
+      const added = () => h.fake.keys().filter((k) => !known.has(k)).length
+      const reading = h.reading()
+      const top = h.top(reading)
+      const room = delta < 0 ? h.fake.offset() : h.distance()
+      h.scroll(delta)
+      most = Math.max(most, added())
+      if (room < Math.abs(delta)) ranOut++
+      else expect(Math.abs(h.top(reading) - top + delta)).toBeLessThan(1)
+      if (due > 0 && --due === 0) {
+        const place = h.top(reading)
+        const before = new Set(h.fake.keys())
+        answer()
+        most = Math.max(most, h.fake.keys().filter((k) => !before.has(k)).length)
+        expect(Math.abs(h.top(reading) - place)).toBeLessThan(1)
+      }
+      if (h.requests.length > asked) {
+        asked = h.requests.length
+        due = 4
+      }
+    }
+    return { most, ranOut }
+  }
+
+  it("brings in a few rows a frame, and never runs out of them", () => {
+    const h = createHarness()
+    let first = 950
+    h.open({ kind: "latest" }, history(first, 1000), LATEST_PAGE)
+    const { most, ranOut } = travel(h, -120, 200, () => h.update(history((first -= 50), 1000), LATEST_PAGE))
+    // A day's separator comes with the first message below it.
+    expect(most).toBeLessThanOrEqual(GROW_ROWS + 1)
+    expect(ranOut).toBe(0)
+    expect(first).toBeLessThanOrEqual(600)
+  })
+
+  it("does the same on the way back down", () => {
+    const h = createHarness()
+    const HISTORY = { hasOlder: true, hasNewer: true, atLatest: false, loading: "none" } as const
+    let last = 80
+    h.open({ kind: "message", messageId: mid(50) }, history(20, last), HISTORY)
+    const { most, ranOut } = travel(h, 120, 200, () => h.update(history(20, (last += 50)), HISTORY))
+    expect(most).toBeLessThanOrEqual(GROW_ROWS + 1)
+    expect(ranOut).toBe(0)
+    expect(last).toBeGreaterThanOrEqual(400)
+  })
+
   it("keeps the place of a reader at the end of the loaded rows when the next page comes", () => {
     const h = createHarness()
     const HISTORY = { hasOlder: true, hasNewer: true, atLatest: false, loading: "none" } as const
@@ -93,6 +146,14 @@ describe("scrolling through pages", () => {
     h.update(history(20, 180), LIVE)
     h.advance(400)
     expect(h.top(reading)).toBeCloseTo(before, 0)
+  })
+
+  it("renders every new message for a reader at the newest one", () => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(1, 200))
+    h.update(history(1, 240))
+    expect(h.fake.keys().at(-1)).toBe(key(240))
+    expect(Math.abs(h.distance())).toBeLessThanOrEqual(1)
   })
 })
 
@@ -145,7 +206,7 @@ describe("trimming", () => {
   const grown = () => {
     const h = createHarness()
     h.open({ kind: "latest" }, history(1, 1000))
-    // Scroll up continuously: the window grows by pages while the user is scrolling.
+    // Scroll up continuously: the window grows while the user is scrolling.
     for (let i = 0; i < 60 && rendered(h) <= TRIM_ABOVE_ROWS; i++) h.scroll(-600)
     expect(rendered(h)).toBeGreaterThan(TRIM_ABOVE_ROWS)
     return h
@@ -165,13 +226,14 @@ describe("trimming", () => {
     h.advance(100)
     const reading = h.reading()
     const before = h.top(reading)
+    const above = h.fake.keys().indexOf(reading)
     h.advance(100)
     expect(h.controller.debug().userScrolling).toBe(false)
     expect(rendered(h)).toBeLessThanOrEqual(TRIM_TO_ROWS + 2)
     expect(rendered(h)).toBeGreaterThanOrEqual(TRIM_TO_ROWS - 2)
     expect(Math.abs(h.top(reading) - before)).toBeLessThan(1)
-    // Rows on both sides of the viewport are kept.
-    expect(h.fake.keys().indexOf(reading)).toBeGreaterThan(50)
+    // Rows on both sides of the viewport are kept: all there were above it, and most below.
+    expect(h.fake.keys().indexOf(reading)).toBe(above)
     expect(h.fake.keys().length - h.fake.keys().indexOf(reading)).toBeGreaterThan(50)
   })
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { messageId } from "@inline/ids"
 import { indexKeys, resizeDelta, structuralDelta } from "./compensation"
+import { GROW_ROWS } from "./constants"
 import { ease } from "./easing"
 import {
   centeredOffset,
@@ -43,9 +44,18 @@ describe("window sizes and edges", () => {
     expect(planEdges(base)).toEqual({ requests: [] })
   })
 
-  it("renders more loaded rows near the top before asking the core", () => {
-    expect(planEdges({ ...base, offset: 599 })).toEqual({ range: { start: 50, end: 300 }, requests: [] })
-    expect(planEdges({ ...base, offset: 599, range: { start: 0, end: 300 } })).toEqual({ requests: ["older"] })
+  it("renders loaded rows near the top a few at a time, and a page of them for a reader who ran out", () => {
+    expect(planEdges({ ...base, offset: 600 })).toEqual({ requests: [] })
+    expect(planEdges({ ...base, offset: 599 })).toEqual({ range: { start: 100 - GROW_ROWS, end: 300 }, requests: [] })
+    expect(planEdges({ ...base, offset: 0 })).toEqual({ range: { start: 50, end: 300 }, requests: [] })
+    expect(planEdges({ ...base, offset: -20 })).toEqual({ range: { start: 50, end: 300 }, requests: [] })
+  })
+
+  it("asks for older rows while the last page of loaded ones is left", () => {
+    const left = (start: number) => planEdges({ ...base, offset: 599, range: { start, end: 300 } })
+    expect(left(50 + GROW_ROWS).requests).toEqual([])
+    expect(left(49 + GROW_ROWS)).toEqual({ range: { start: 49, end: 300 }, requests: ["older"] })
+    expect(left(0)).toEqual({ requests: ["older"] })
     expect(planEdges({ ...base, offset: 600, range: { start: 0, end: 300 } })).toEqual({ requests: [] })
   })
 
@@ -57,7 +67,8 @@ describe("window sizes and edges", () => {
 
   it("does the same at the bottom", () => {
     const bottom = { ...base, offset: 20_000 - 600 - 100 }
-    expect(planEdges(bottom)).toEqual({ range: { start: 100, end: 350 }, requests: [] })
+    expect(planEdges(bottom)).toEqual({ range: { start: 100, end: 300 + GROW_ROWS }, requests: [] })
+    expect(planEdges({ ...bottom, offset: 20_000 - 600 })).toEqual({ range: { start: 100, end: 350 }, requests: [] })
     expect(planEdges({ ...bottom, range: { start: 100, end: 400 } })).toEqual({ requests: ["newer"] })
     expect(planEdges({ ...bottom, range: { start: 100, end: 400 }, hasNewer: false })).toEqual({ requests: [] })
   })

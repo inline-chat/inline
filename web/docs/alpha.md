@@ -14,7 +14,7 @@ Sign-in (email, phone, Google, Apple), the sidebar (inbox, all, archived), chats
 - No chat folders, and the sidebar cannot be reordered by hand.
 - Notifications arrive only while an Inline tab is open (no Web Push yet).
 - No calls.
-- Qualified on Chrome and Edge. Safari's engine went through the main paths on a Mac (sign-in, chats, two windows, photos, voice messages, input methods, offline start), but not Safari itself, an iPhone or an iPad. Firefox was not tried.
+- Qualified on Chrome and Edge. Safari's engine went through the main paths on a Mac (sign-in, chats, two windows, photos, voice messages, input methods, offline start), but not Safari itself. On an iPhone only the simulator's Safari was tried: opening a chat, flinging through its history and jumping back. Firefox was not tried.
 - The first paint loads about 207 kB of compressed JavaScript, over the 200 kB target (CI holds it at 208).
 - Videos other than MP4 are sent as files, and a video the browser cannot play offers a download instead.
 

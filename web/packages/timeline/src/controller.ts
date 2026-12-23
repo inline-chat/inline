@@ -10,6 +10,7 @@ import type { MessageID, UserID } from "@inline/ids"
 import { batch, computed, signal, type ReadSignal } from "@inline/reactive"
 import {
   FIRST_FRAME_ROWS,
+  GROW_ROWS,
   MIN_CORRECTION_PX,
   OFFSET_ROUNDING_TOLERANCE_PX,
   REST_DELAY_MS,
@@ -20,7 +21,7 @@ import {
   UNREAD_WINDOW_SIDE_ROWS,
 } from "./constants"
 import { indexKeys, resizeDelta, structuralDelta, survivingAnchor, type SizeCache } from "./compensation"
-import type { Activity, Clock, FrameSource, HostEvent, ItemKey, RowSize, TimelineHost } from "./host"
+import type { Activity, Clock, FrameSource, HostEvent, ItemKey, OffsetWrite, RowSize, TimelineHost } from "./host"
 import { UNREAD_LINE_KEY, type MessageItem, type TimelineItem } from "./items"
 import {
   atExactBottom,
@@ -376,19 +377,19 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
    * and a run of corrections never adds up to more than that, under any
    * rounding.
    */
-  const writeOffset = (target: number, kind: "absolute" | "correction" = "absolute") => {
+  const writeOffset = (target: number, kind: OffsetWrite = "absolute") => {
     const g = geometry()
     const next = clamp(target, 0, g.max)
     intended = next
     const aim = kind === "correction" ? clamp(next - phase, 0, g.max) : next
     if (Math.abs(aim - g.offset) >= MIN_CORRECTION_PX) {
-      host.setScrollOffset(aim)
+      host.setScrollOffset(aim, kind)
       // An engine that floors or ceils to whole pixels leaves up to a pixel
       // off; the nearest whole pixel is representable under any policy.
       const landed = host.scrollOffset()
       if (Math.abs(landed - aim) > MIN_CORRECTION_PX) {
         const nearest = Math.round(aim)
-        if (Math.abs(nearest - aim) < Math.abs(landed - aim)) host.setScrollOffset(nearest)
+        if (Math.abs(nearest - aim) < Math.abs(landed - aim)) host.setScrollOffset(nearest, kind)
       }
     }
     lastOffset = host.scrollOffset()
@@ -573,15 +574,22 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     const current = range.peek()
     const locate = (from: number, step: 1 | -1): number | undefined => {
       for (let i = from; i >= 0 && i < previous.length; i += step) {
+        // A day's separator moves up when older messages of its day come in; `setRange` includes it.
+        if (previous[i]!.kind !== "message") continue
         const index = indexByKey.get(previous[i]!.key)
         if (index !== undefined) return index
       }
       return undefined
     }
-    const start = followsHead ? 0 : locate(current.start, 1)
-    const endIndex = followsTail ? items.length - 1 : locate(current.end - 1, -1)
-    if (start === undefined || endIndex === undefined || endIndex < start) return null
-    return { start, end: endIndex + 1 }
+    const first = locate(current.start, 1)
+    const last = locate(current.end - 1, -1)
+    // Past an end that was the list's own, the first of the new rows: the others come in as the reader nears them
+    // (`checkEdges`). One who follows the newest messages gets them all.
+    const start = followsHead ? Math.max(0, (first ?? 0) - GROW_ROWS) : first
+    const all = last === undefined || mode.peek() === "following"
+    const end = followsTail ? (all ? items.length : Math.min(items.length, last + 1 + GROW_ROWS)) : last === undefined ? undefined : last + 1
+    if (start === undefined || end === undefined || end <= start) return null
+    return { start, end }
   }
 
   // -------------------------------------------------------------------------
@@ -744,6 +752,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       loadingOlder: inflight.older || win.loading === "older",
       loadingNewer: inflight.newer || win.loading === "newer",
       page: pageSize(),
+      ...(host.gestureReach !== undefined ? { gestureReach: host.gestureReach } : {}),
     })
     if (plan.range) setRange(plan.range)
     for (const request of plan.requests) {
@@ -1215,9 +1224,10 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       if (mode.peek() === "following") setMode("reading")
     }
     captureAnchors()
-    // Rows that do not fill the viewport scroll nowhere, so no scroll event
-    // follows: the input itself asks for more.
-    checkEdges()
+    // With nothing left to scroll that way no scroll event follows: the input itself asks for more.
+    const { offset, distance } = geometry()
+    const ends = { up: offset <= 0, down: atExactBottom(distance) }
+    if (event.direction ? ends[event.direction] : ends.up || ends.down) checkEdges()
   }
 
   const acceptMove = (offset: number, byUser: boolean) => {
@@ -1632,7 +1642,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       const start = includeLeading(indexByKey.get(head) ?? 0)
       if (start <= first) return
       setRange({ start, end })
-      rest = { older: Math.min(start - first, pageSize()), newer: 0 }
+      rest = { older: Math.min(start, pageSize()), newer: 0 }
     }
     placement = { kind: "latest" }
   }
