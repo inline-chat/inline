@@ -120,6 +120,38 @@ describe("the unread count", () => {
     expect(unread()).toBe(2)
     page(deleted(9, 4, 3))
     expect(unread()).toBe(1)
+    // Two people deleted some of the same ones: the later record names those again.
+    page(posted(10, 7), deleted(11, 7, 4))
+    expect(unread()).toBe(1)
+  })
+
+  it("lets a deleted message go that this device never had", () => {
+    // A chat that was not opened here: only its last message is stored, and the server counted three.
+    const { db, page, unread } = setup()
+    upsertDialog(db, dialogWith(3, 3), chatAt(7, 6))
+    page(deleted(8, 5))
+    expect(unread()).toBe(2)
+    // One of those already read changes nothing, and neither does the same one again.
+    page(deleted(9, 2), deleted(10, 5))
+    expect(unread()).toBe(2)
+  })
+
+  it("leaves a message out of a copy that still has it, when it went before it was heard of here", () => {
+    const { db, page, row, unread } = setup(dialogWith(0, 3, false))
+    // Posted and deleted at once: a page has the deletion only, and what the server said at the post comes last.
+    page(deleted(6, 4))
+    expect(unread()).toBe(0)
+    applyUpdates(db, [opened(chatAt(5, 4), dialogWith(1, 3))], "realtime")
+    expect(row()).toMatchObject({ open: true, unreadCount: 0 })
+    page(posted(7, 5), posted(8, 6))
+    expect(unread()).toBe(2)
+    // A copy from before a message was posted never had it.
+    page(deleted(10, 7))
+    upsertDialog(db, dialogWith(2, 3), chatAt(8, 6))
+    expect(unread()).toBe(2)
+    // One from after its deletion has it no more.
+    upsertDialog(db, dialogWith(2, 3), chatAt(10, 6))
+    expect(unread()).toBe(2)
   })
 
   it("keeps what came after the chat was cleared", () => {

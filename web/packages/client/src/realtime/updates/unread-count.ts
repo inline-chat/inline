@@ -31,6 +31,8 @@ type Reach = {
   last: MessageID | undefined
   /** Messages from others that came (1, or 0 for one that does not count) and counted ones that went (-1). */
   changes: { seq: number; id: MessageID; by: 1 | 0 | -1 }[]
+  /** Messages that went, were never here and are not in the last copy: one still to come, from before they went, has them. */
+  gone: { seq: number; id: MessageID }[]
 }
 
 /** A copy is a few seconds old at most when it gets here, unless it is a replay, which changes nothing. */
@@ -56,7 +58,7 @@ const reachOf = (db: Db, id: ChatID): Reach => {
   let reach = chats.get(id)
   if (!reach) {
     const cursor = chatCursor(db, id)
-    chats.set(id, (reach = { through: cursor, from: cursor, last: db.get(db.ref(DbObjectKind.Chat, id))?.lastMsgId, changes: [] }))
+    chats.set(id, (reach = { through: cursor, from: cursor, last: db.get(db.ref(DbObjectKind.Chat, id))?.lastMsgId, changes: [], gone: [] }))
   }
   return reach
 }
@@ -90,7 +92,10 @@ export const countUnread = (db: Db, updates: readonly Update[]) => {
       if (seq <= reach.through) continue
       reach.through = seq
       for (const deleted of update.deleteMessages.messageIds.map(messageId)) {
-        if (counted(db, id, reach, deleted)) change(db, id, reach, { seq, id: deleted, by: -1 })
+        const did = counted(db, id, reach, deleted)
+        // Of one that was never here nothing says whether it counted. Most do, so it counted where a copy has it.
+        if (did ?? copyHas(reach, deleted)) change(db, id, reach, { seq, id: deleted, by: -1 })
+        else if (did === undefined) reach.gone = [...reach.gone, { seq, id: deleted }].slice(-KEPT_CHANGES)
       }
     }
   }
@@ -118,13 +123,16 @@ const change = (db: Db, id: ChatID, reach: Reach, entry: Reach["changes"][number
   db.update({ ...dialog, unreadCount: Math.max(0, (dialog.unreadCount ?? 0) + entry.by) })
 }
 
-/** Whether a message that is going counted. One from before what is known here is judged by its row, if that is in memory. */
-const counted = (db: Db, chat: ChatID, reach: Reach, id: MessageID) => {
-  const known = reach.changes.find((entry) => entry.id === id)
+/** Whether a message that is going counted. One from before what is known here is judged by its row; undefined when it has none. */
+const counted = (db: Db, chat: ChatID, reach: Reach, id: MessageID): boolean | undefined => {
+  const known = reach.changes.filter((entry) => entry.id === id).at(-1)
   if (known) return known.by === 1
   const row = db.get(db.ref(DbObjectKind.Message, messageKey(chat, id)))
-  return row != null && storedMessageCounts(row)
+  return row && storedMessageCounts(row)
 }
+
+/** Whether the last copy was made when the message was there already. */
+const copyHas = (reach: Reach, id: MessageID) => reach.last != null && !after(id, reach.last)
 
 const changesPast = (reach: Reach, read: MessageID | undefined, base: number) =>
   reach.changes.reduce((count, entry) => (after(entry.id, read) ? Math.max(0, count + entry.by) : count), base)
@@ -146,7 +154,12 @@ export const countFromCopy = (
   reach.from = seq
   reach.last = chat.lastMsgId == null ? undefined : messageId(chat.lastMsgId)
   reach.through = Math.max(reach.through, seq)
-  reach.changes = reach.changes.filter((entry) => entry.seq > seq)
+  const gone = reach.gone.filter((entry) => entry.seq > seq)
+  reach.gone = gone.filter((entry) => !copyHas(reach, entry.id))
+  reach.changes = [
+    ...gone.filter((entry) => copyHas(reach, entry.id)).map((entry) => ({ ...entry, by: -1 as const })),
+    ...reach.changes.filter((entry) => entry.seq > seq),
+  ].sort((left, right) => left.seq - right.seq)
   return changesPast(reach, copy.readMaxId, copy.unreadCount)
 }
 
