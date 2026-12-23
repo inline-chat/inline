@@ -527,6 +527,12 @@ impl WorkHandle {
     }
 }
 
+/// An import had Inline record a work's session: the work learns its ID,
+/// unless it has one by then.
+pub(crate) fn learn_session_id(work: &AtomicI64, agent_session_id: i64) {
+    let _ = work.compare_exchange(0, agent_session_id, Ordering::AcqRel, Ordering::Acquire);
+}
+
 /// Where a known work lives, from the server.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Known {
@@ -2375,7 +2381,9 @@ impl Actor {
     /// title and settings up to date.
     async fn adopt(&mut self, session: Arc<dyn Session>, fresh: bool) -> Result<(), OpenFailure> {
         let native = session.key().session.clone();
-        if fresh || self.native_from_v1 || self.native.as_ref() != Some(&native) {
+        // Inline may not have recorded a session that is being opened here.
+        let unrecorded = self.agent_session_id.load(Ordering::Acquire) == 0;
+        if fresh || unrecorded || self.native_from_v1 || self.native.as_ref() != Some(&native) {
             self.connect(&native).await.map_err(OpenFailure::Other)?;
             // A fork or a fresh start replaces the work's session.
             self.unbind_tools();

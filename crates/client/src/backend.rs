@@ -1829,13 +1829,20 @@ impl ClientBackend for InMemoryBackend {
 
     fn sync_agent_session_messages(
         &self,
-        _request: proto::SyncAgentSessionMessagesInput,
+        request: proto::SyncAgentSessionMessagesInput,
     ) -> BoxFuture<'static, BackendResult<proto::SyncAgentSessionMessagesResult>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                ClientErrorCategory::Unsupported,
-                "agent session message sync is unavailable in the in-memory backend",
-            ))
+        let answer = self.invoke_rpc(
+            proto::Method::SyncAgentSessionMessages,
+            proto::rpc_call::Input::SyncAgentSessionMessages(request),
+        );
+        Box::pin(async move {
+            match answer.await? {
+                proto::rpc_result::Result::SyncAgentSessionMessages(result) => Ok(result),
+                _ => Err(BackendError::new(
+                    ClientErrorCategory::ProtocolMismatch,
+                    "the scripted answer is not a session sync result",
+                )),
+            }
         })
     }
 

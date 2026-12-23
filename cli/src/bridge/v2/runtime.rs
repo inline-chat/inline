@@ -3856,13 +3856,19 @@ impl Runtime {
                     group.message_id,
                     group.author.user_id,
                 )? {
-                    self.agent.ledger.set(&key, InputState::Consumed)?;
-                    if let Err(answer) = self
+                    let settled = match self
                         .open_native(&pasted.id, summary, group.message_id)
                         .await
                     {
-                        self.reply_markdown(chat_id, group.message_id, &answer)
-                            .await;
+                        Ok(()) => true,
+                        Err(answer) => {
+                            self.reply_markdown(chat_id, group.message_id, &answer)
+                                .await
+                        }
+                    };
+                    // Until then the next start says it did not run.
+                    if settled {
+                        self.agent.ledger.set(&key, InputState::Consumed)?;
                     }
                 }
                 return Ok(());
@@ -4607,17 +4613,22 @@ impl Runtime {
                 fork_from: None,
                 fork_at: None,
             },
-            // Inline knows no work here: a thread v1 served goes on in its
+            // Inline knows no work here: a session still being opened here is
+            // the one to go on in, and a thread v1 served goes on in its
             // session and folder.
-            _ => match legacy {
-                Some((native, _)) => Known {
+            _ => match (self.agent.ledger.import_of(chat_id)?, legacy) {
+                (Some(import), _) if import.agent_session_id.is_none() => Known {
+                    native: Some(ProviderSessionId::new(import.session_ref)?),
+                    ..Known::default()
+                },
+                (_, Some((native, _))) => Known {
                     agent_session_id: None,
                     native: Some(native),
                     from_v1: true,
                     fork_from: None,
                     fork_at: None,
                 },
-                None => Known::default(),
+                _ => Known::default(),
             },
         };
         let mode = self.effective_mode(participation);
@@ -4949,74 +4960,52 @@ impl Runtime {
         let chat_id = created.chat_id.get();
         self.own_threads.insert(chat_id, true);
         self.set_thread_folder(chat_id, folder.clone());
-        let connected = self
-            .connect_session(proto::ConnectAgentSessionInput {
-                peer_id: Some(chat_peer(chat_id)),
-                bot_user_id: self.config.bot_user_id,
-                provider: self.agent.provider as i32,
-                instance_ref: self.config.installation_id.clone(),
-                session_ref: session.to_string(),
-                workspace_label: Some(workspaces::label(&folder)),
-                ..Default::default()
-            })
-            .await;
-        let agent_session_id = match connected {
-            Ok(result)
-                if result.state == proto::ConnectAgentSessionState::ConnectedElsewhere as i32 =>
-            {
-                return Err(
-                    "Inline gave this session to another thread while this one was being made."
-                        .to_owned(),
-                );
-            }
-            Ok(result) => match result.agent_session.map(|session| session.id) {
-                Some(id) => id,
-                None => return Err("Inline did not record the session.".to_owned()),
-            },
-            Err(error) => return Err(format!("Couldn't record the session: {error}")),
-        };
-        if let Err(error) =
-            self.agent
-                .ledger
-                .begin_import(chat_id, session.as_str(), agent_session_id)
-        {
-            log::warn!(target: "inline::bridge::v2", "import record failed chat={chat_id}: {error}");
-        }
+        // Saved before Inline is asked to record the session here, so a lost
+        // connection or a restart from now on only delays it.
+        self.agent
+            .ledger
+            .begin_import(chat_id, session.as_str())
+            .map_err(|error| format!("Couldn't save it on this machine: {error}"))?;
         let link = format!("[{}](inline://chat?id={chat_id})", link_text(&title));
         // The work resumes the session on the first message here, after the
         // import (one pass at a time per thread).
         self.pin_permissions(chat_id).await;
         let mode = self.effective_mode(None);
-        self.works.insert(
+        let work = super::work::spawn(
+            self.agent.clone(),
             chat_id,
-            super::work::spawn(
-                self.agent.clone(),
-                chat_id,
-                Known {
-                    agent_session_id: Some(agent_session_id),
-                    native: Some(session),
-                    ..Known::default()
-                },
-                mode,
-                self.thread_settings
-                    .get(&chat_id)
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
+            Known {
+                native: Some(session),
+                ..Known::default()
+            },
+            mode,
+            self.thread_settings
+                .get(&chat_id)
+                .cloned()
+                .unwrap_or_default(),
         );
+        let work_id = work.agent_session_id.clone();
+        self.works.insert(chat_id, work);
         // A long conversation takes a moment; the bridge keeps answering.
         let agent = self.agent.clone();
         tokio::spawn(async move {
             let imported = super::import::pass(&agent, chat_id, Some(&folder)).await;
+            if let Ok(Some(pass)) = &imported {
+                super::work::learn_session_id(&work_id, pass.agent_session_id);
+            }
             let answer = match imported {
                 Ok(_) => {
                     format!("Opened {link} with its conversation. Continue it there.{moved}")
                 }
                 Err(error) => {
                     log::warn!(target: "inline::bridge::v2", "import failed chat={chat_id}: {error}");
-                    format!(
-                        "Opened {link}, but its conversation is still coming in ({error}). It finishes when the thread picks up."
-                    )
+                    match agent.ledger.import_of(chat_id) {
+                        Ok(None) => format!("Couldn't open {link}: {error}."),
+                        _ => format!(
+                            "Opened {link}, but its conversation is still coming in ({error}). {} keeps trying.",
+                            agent.agent_name
+                        ),
+                    }
                 }
             };
             if let Err(error) = api::send_doc(
@@ -5104,7 +5093,7 @@ impl Runtime {
                     .works
                     .get(&record.chat_id)
                     .filter(|work| !work.task.is_finished())
-                    .map(|work| work.tx.clone());
+                    .map(|work| (work.tx.clone(), work.agent_session_id.clone()));
                 (
                     record.clone(),
                     self.thread_settings
@@ -5141,13 +5130,16 @@ impl Runtime {
                 due.lock()
                     .expect("catch-up")
                     .insert(record.chat_id, Instant::now() + wait);
+                if let (Ok(Ok(Some(pass))), Some((_, work_id))) = (&pass, &work) {
+                    super::work::learn_session_id(work_id, pass.agent_session_id);
+                }
                 match pass {
                     // Turns came in from another client: a session this
                     // bridge still holds open would answer without them, so
                     // it lets go quietly and the next message resumes it
                     // from what is on disk.
                     Ok(Ok(Some(pass))) if pass.created > 0 => {
-                        if let Some(work) = work {
+                        if let Some((work, _)) = work {
                             let (reply, _) = oneshot::channel();
                             let _ = work
                                 .send(Command::Control {
@@ -5170,8 +5162,9 @@ impl Runtime {
         }));
     }
 
-    async fn reply_markdown(&self, chat_id: i64, message_id: i64, text: &str) {
-        if let Err(error) = api::send_doc(
+    /// Whether the reply is settled: posted, or refused for good.
+    async fn reply_markdown(&self, chat_id: i64, message_id: i64, text: &str) -> bool {
+        match api::send_doc(
             &self.agent.bot,
             chat_id,
             Some(message_id),
@@ -5181,7 +5174,11 @@ impl Runtime {
         )
         .await
         {
-            log::warn!(target: "inline::bridge::v2", "reply failed: {error}")
+            Ok(_) => true,
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "reply failed: {error}");
+                !matches!(error.failure(), api::Failure::Retry(_))
+            }
         }
     }
 
