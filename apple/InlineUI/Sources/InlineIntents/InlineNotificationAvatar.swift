@@ -9,32 +9,18 @@ public enum InlineNotificationAvatar {
     hasProfilePhoto == false && !hasPhotoURL ? .noPhotoConfigured : .configuredPhotoUnavailable
   }
 
-  /// A person's photo as the app exported it for the share sheet and suggestions.
-  public struct Exported: Equatable, Sendable {
-    public var url: URL
-    /// It is the very photo the notification names, so there is nothing to download.
-    public var isCurrent: Bool
-  }
-
-  /// Finds a person's exported photo. The app names the file after the photo's unique ID, and that
-  /// ID is part of every URL the photo is served from. Drawn initials don't count as a photo.
-  public static func exported(userID: String, photoURL: URL, in directory: URL) -> Exported? {
+  /// The very photo the notification names, if the app already exported it for the share sheet and
+  /// suggestions. The app names the file after the photo's unique ID, and that ID is part of every
+  /// URL the photo is served from. An older photo or drawn initials don't count.
+  public static func exported(userID: String, photoURL: URL, in directory: URL) -> URL? {
     let prefix = "user-\(userID)-v2-"
-    let files = (try? FileManager.default.contentsOfDirectory(
-      at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
-    )) ?? []
-    let photos = files.filter { $0.lastPathComponent.hasPrefix(prefix) }
+    let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
     let named = String(photoURL.absoluteString.unicodeScalars.map { isPlain($0) ? Character($0) : "-" })
-    if let current = photos.first(where: { file in
+    return files.first { file in
+      guard file.lastPathComponent.hasPrefix(prefix) else { return false }
       let identity = file.deletingPathExtension().lastPathComponent.dropFirst(prefix.count)
       return identity.count >= minimumIdentityLength && named.contains(identity)
-    }) {
-      return Exported(url: current, isCurrent: true)
     }
-    let modified = { (file: URL) in
-      (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-    }
-    return photos.max { modified($0) < modified($1) }.map { Exported(url: $0, isCurrent: false) }
   }
 
   /// Unique IDs have 24 characters; anything much shorter could be in a URL by chance.

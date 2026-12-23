@@ -8,7 +8,7 @@ public struct ShareExtensionData: SharedSnapshotPayload, Equatable {
   public var chats: [SharedChat]
   public var users: [SharedUser]
   /// The app's setting to upload attachments while writing, so shares follow it. Nil in snapshots
-  /// from before it was written: on, as in the app.
+  /// from before it was written: nobody can tell if it was turned off, so files wait for Send.
   public var uploadsBeforeSend: Bool?
 
   public init(chats: [SharedChat], users: [SharedUser], uploadsBeforeSend: Bool? = nil) {
