@@ -438,7 +438,6 @@ pub fn rpc_method_is_read_only(method: proto::Method) -> bool {
             | proto::Method::GetContacts
             | proto::Method::GetUnreadActivity
             | proto::Method::GetSpaces
-            | proto::Method::SearchMessagesGlobal
     )
 }
 
