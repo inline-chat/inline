@@ -16,8 +16,12 @@ import UIKit
 ///
 /// Only iOS does this by itself. On macOS "not found" can also mean a locked keychain.
 ///
-/// The old folder is renamed, never deleted on the spot, and it is put back if the keychain turns out
-/// to hold a key after all.
+/// The folder is renamed first and a new key is added. The keychain refuses to add one that already exists,
+/// even when reading it just failed, so a key that was there after all puts the folder back.
+///
+/// Unlike Telegram the renamed folder is not deleted at once: Apple does not say when a restore brings the
+/// keychain back, so the old key could still arrive. It is deleted once a database opens while signed in,
+/// which means the person has moved on. The same step removes a folder left by a crash after the rename.
 enum LostDatabaseKeyRecovery {
   /// What has to be true before the old database may be moved.
   struct Evidence {
@@ -57,13 +61,10 @@ enum LostDatabaseKeyRecovery {
     case keychainLocked = "keychain_locked"
     case keychainFailed = "keychain_failed"
     case moveFailed = "move_failed"
-    /// The old database is safe in its new folder, but could not be put back.
+    /// The old database could not be put back. It stays in its renamed folder, kept while the key opens it.
     case restoreFailed = "restore_failed"
-    /// As `restoreFailed`, and the copy could not be marked to be kept, so it expires like any other.
-    case restoreFailedUnmarked = "restore_failed_unmarked"
   }
 
-  static let retention: TimeInterval = 14 * 24 * 60 * 60
   private static let log = Log.scoped("LostDatabaseKeyRecovery")
 
   // MARK: - Decision
@@ -114,7 +115,7 @@ enum LostDatabaseKeyRecovery {
     let refusal: Outcome
     switch createKey() {
       case .created:
-        // No other device can open it either.
+        // Only its old key opens it, and that key never travels with a backup of this phone.
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? copy.setResourceValues(values)
@@ -128,42 +129,54 @@ enum LostDatabaseKeyRecovery {
       try fileManager.moveItem(at: copy, to: directory)
       return refusal
     } catch {
+      // A key may exist that still opens it, so it is left where it is.
       log.error("Could not put the database back", error: error)
-      // A key may exist that still opens it, so it is never removed as expired. A rename needs no free space;
-      // the marker file is the fallback.
-      if (try? fileManager.moveItem(at: copy, to: keptURL(for: copy))) != nil {
-        return .restoreFailed
-      }
-      if fileManager.createFile(atPath: copy.appendingPathComponent(keepMarker).path, contents: nil) {
-        return .restoreFailed
-      }
-      return .restoreFailedUnmarked
+      return .restoreFailed
     }
   }
 
-  static func removeExpiredCopies(of directory: URL, now: Date = Date()) {
+  /// Deletes every renamed folder the current key cannot open, and returns the ones it kept. Call only once a
+  /// database has opened while signed in.
+  @discardableResult
+  static func removeCopies(of directory: URL, currentKey: String?) -> [URL] {
     let fileManager = FileManager.default
     let parent = directory.deletingLastPathComponent()
     let prefix = copyPrefix(for: directory)
     let names = (try? fileManager.contentsOfDirectory(atPath: parent.path)) ?? []
-    for name in names where name.hasPrefix(prefix) {
-      guard let movedAt = TimeInterval(name.dropFirst(prefix.count)),
-            now.timeIntervalSince1970 - movedAt > retention,
-            !fileManager.fileExists(atPath: parent.appendingPathComponent(name).appendingPathComponent(keepMarker).path)
-      else { continue }
+    var kept: [URL] = []
+    for name in names where name.hasPrefix(prefix) && TimeInterval(name.dropFirst(prefix.count)) != nil {
+      let copy = parent.appendingPathComponent(name)
+      // A folder that could not be put back may still open with the key we have.
+      guard isUnreadable(copy, with: currentKey) else {
+        kept.append(copy)
+        continue
+      }
       do {
-        try fileManager.removeItem(at: parent.appendingPathComponent(name))
+        try fileManager.removeItem(at: copy)
       } catch {
-        log.error("Could not remove an expired unreadable database", error: error)
+        log.error("Could not delete an unreadable database", error: error)
       }
     }
+    return kept
   }
 
-  static let keepMarker = "keep-not-expired"
-
-  /// A name the expiry never matches, because it does not end in a time.
-  static func keptURL(for copy: URL) -> URL {
-    copy.deletingLastPathComponent().appendingPathComponent("\(copy.lastPathComponent)-kept", isDirectory: true)
+  /// True only when there is no database file, or SQLite read it and rejected the key. Anything else keeps it.
+  static func isUnreadable(_ copy: URL, with key: String?) -> Bool {
+    let file = copy.appendingPathComponent("db.sqlite")
+    guard FileManager.default.fileExists(atPath: file.path) else { return true }
+    guard let key else { return false }
+    var configuration = AppDatabase.makeConfiguration(passphrase: key)
+    configuration.readonly = true
+    do {
+      let queue = try DatabaseQueue(path: file.path, configuration: configuration)
+      defer { try? queue.close() }
+      _ = try queue.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM sqlite_master") }
+      return false
+    } catch let error as DatabaseError where error.resultCode == .SQLITE_NOTADB {
+      return true
+    } catch {
+      return false
+    }
   }
 
   private static func copyPrefix(for directory: URL) -> String {
@@ -220,7 +233,13 @@ extension LostDatabaseKeyRecovery {
 
   static func databaseDidOpen(directory: URL) {
     DatabaseDeviceModel.save()
-    Task.detached(priority: .background) { removeExpiredCopies(of: directory) }
+    // Signed in, and the current key opens the current database: the person has moved on from the old one.
+    guard Auth.shared.getToken() != nil else { return }
+    Task.detached(priority: .background) {
+      var key: String?
+      if case let .available(value) = DatabaseKeyStore.load() { key = value }
+      if !removeCopies(of: directory, currentKey: key).isEmpty { report("copy_kept_readable", level: .error) }
+    }
   }
 
   /// Once per launch and outcome.

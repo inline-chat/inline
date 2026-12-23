@@ -203,6 +203,45 @@ struct LostDatabaseKeyRecoveryTests {
     try fresh.closePersistentStorage()
   }
 
+  /// Runs once a database opens while signed in. It also finishes a recovery that stopped after the rename.
+  @Test("removes every renamed folder and nothing else")
+  func removesRenamedFolders() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let recovered = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    // A crash between the rename and the new key leaves the same kind of folder.
+    let interrupted = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60)
+    let unrelated = ["Database-unreadable-notes", "Database_work", "Photos"]
+    for url in [recovered, interrupted] + unrelated.map({ fixture.root.appendingPathComponent($0) }) {
+      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    #expect(LostDatabaseKeyRecovery.removeCopies(of: fixture.directory, currentKey: "new-key") == [])
+
+    #expect(try fixture.names() == (["Database"] + unrelated).sorted())
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+  }
+
+  @Test("a renamed folder is deleted only when the current key is rejected")
+  func keepsAFolderTheCurrentKeyOpens() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let copy = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    // As if the keychain refused because the key exists, and the rename back then failed.
+    try FileManager.default.moveItem(at: fixture.directory, to: copy)
+
+    // No key to try, or the key that opens it: kept.
+    #expect(LostDatabaseKeyRecovery.removeCopies(of: fixture.directory, currentKey: nil).map(\.lastPathComponent) == [copy.lastPathComponent])
+    #expect(LostDatabaseKeyRecovery.removeCopies(of: fixture.directory, currentKey: "old-key").map(\.lastPathComponent) == [copy.lastPathComponent])
+    #expect(try fixture.note(in: copy) == "kept")
+
+    // A key it rejects: deleted.
+    #expect(LostDatabaseKeyRecovery.removeCopies(of: fixture.directory, currentKey: "new-key") == [])
+    #expect(try fixture.names() == [])
+  }
+
   @Test("a refused key puts the old database back", arguments: [
     (DatabaseKeyCreation.alreadyExists, LostDatabaseKeyRecovery.Outcome.keyAlreadyExists),
     (.locked, .keychainLocked),
@@ -217,6 +256,7 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(LostDatabaseKeyRecovery.replaceDatabase(directory: fixture.directory) { creation } == expected)
     #expect(try fixture.names() == ["Database"])
     #expect(try fixture.note(in: fixture.directory) == "kept")
+    #expect(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("db.sqlite-sidecar").path))
   }
 
   @Test("no key is created when the old database cannot be moved")
@@ -235,55 +275,70 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(try fixture.note(in: fixture.directory) == "kept")
   }
 
-  @Test("a copy that could not be put back is never removed as expired")
-  func unrestoredCopyIsKept() throws {
+  @Test("a database that could not be put back is left in its renamed folder")
+  func unrestoredDatabaseIsLeftAlone() throws {
     let fixture = try Fixture()
     defer { fixture.remove() }
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     let copy = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
 
     let outcome = LostDatabaseKeyRecovery.replaceDatabase(directory: fixture.directory, now: now) {
-      // Something takes the original place, so the copy cannot move back.
+      // Something takes the original place, so the old database cannot move back.
       try? FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
       return .alreadyExists
     }
     #expect(outcome == .restoreFailed)
-    let kept = LostDatabaseKeyRecovery.keptURL(for: copy)
-    #expect(try fixture.names() == ["Database", kept.lastPathComponent])
-
-    LostDatabaseKeyRecovery.removeExpiredCopies(of: fixture.directory, now: now + 30 * 24 * 60 * 60)
-    #expect(try fixture.note(in: kept) == "kept")
+    #expect(try fixture.names() == ["Database", copy.lastPathComponent])
+    #expect(try fixture.note(in: copy) == "kept")
   }
 
-  @Test("a copy marked to be kept from inside is never removed as expired")
-  func markedCopyIsKept() throws {
-    let fixture = try Fixture()
-    defer { fixture.remove() }
-    let now = Date(timeIntervalSince1970: 1_800_000_000)
-    let copy = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
-    try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
-    FileManager.default.createFile(atPath: copy.appendingPathComponent(LostDatabaseKeyRecovery.keepMarker).path, contents: nil)
+  // MARK: - Cases that must never delete
 
-    LostDatabaseKeyRecovery.removeExpiredCopies(of: fixture.directory, now: now + 30 * 24 * 60 * 60)
-    #expect(FileManager.default.fileExists(atPath: copy.path))
-  }
+  /// Every case where the key may still exist.
+  enum KeyMayExist: String, CaseIterable, Sendable {
+    case keyReadFailed = "a key that cannot be read for a moment"
+    case keychainLockedAfterRestart = "a phone locked since restart"
+    case protectedDataUnavailable = "protected data not available yet"
+    case sameIPhoneEmptyKeychain = "the same iPhone with an empty keychain"
 
-  @Test("only expired copies are removed")
-  func removesOnlyExpiredCopies() throws {
-    let fixture = try Fixture()
-    defer { fixture.remove() }
-    let now = Date(timeIntervalSince1970: 1_800_000_000)
-    let day: TimeInterval = 24 * 60 * 60
-    let expired = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now - 15 * day)
-    let recent = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now - 13 * day)
-    let unrelated = ["Database-unreadable-notes", "Database_work", "Photos"]
-    for url in [expired, recent] + unrelated.map({ fixture.root.appendingPathComponent($0) }) {
-      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    func apply(to evidence: inout LostDatabaseKeyRecovery.Evidence) {
+      switch self {
+        case .keyReadFailed: evidence.keyAvailability = .error(status: -25308)
+        case .keychainLockedAfterRestart:
+          evidence.keyAvailability = .locked
+          evidence.isProtectedDataAvailable = false
+        case .protectedDataUnavailable: evidence.isProtectedDataAvailable = false
+        case .sameIPhoneEmptyKeychain: evidence.isSameDeviceModel = true
+      }
     }
 
-    LostDatabaseKeyRecovery.removeExpiredCopies(of: fixture.directory, now: now)
+    var blocker: LostDatabaseKeyRecovery.Blocker {
+      switch self {
+        case .keyReadFailed, .keychainLockedAfterRestart: .keyNotProvenAbsent
+        case .protectedDataUnavailable: .protectedDataUnavailable
+        case .sameIPhoneEmptyKeychain: .sameDeviceModel
+      }
+    }
 
-    #expect(try fixture.names() == (["Database", recent.lastPathComponent] + unrelated).sorted())
+    /// What the keychain says if the gates were ever wrong and a new key were added anyway.
+    var keychainAnswer: DatabaseKeyCreation {
+      switch self {
+        case .keyReadFailed: .error(status: -25308)
+        case .keychainLockedAfterRestart, .protectedDataUnavailable: .locked
+        case .sameIPhoneEmptyKeychain: .alreadyExists
+      }
+    }
+  }
+
+  @Test("never deletes while the key may still exist", arguments: KeyMayExist.allCases)
+  func keyThatMayExistNeverDeletes(_ situation: KeyMayExist) throws {
+    #expect(LostDatabaseKeyRecovery.blocker(Self.evidence { situation.apply(to: &$0) }) == situation.blocker)
+
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let outcome = LostDatabaseKeyRecovery.replaceDatabase(directory: fixture.directory) { situation.keychainAnswer }
+    #expect(outcome != .recovered)
+    #expect(try fixture.names() == ["Database"])
     #expect(try fixture.note(in: fixture.directory) == "kept")
   }
 }
