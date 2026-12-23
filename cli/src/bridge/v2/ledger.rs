@@ -356,21 +356,41 @@ impl Ledger {
         rows.collect()
     }
 
-    /// Records a thread that imports a native session's history. It stays
-    /// `importing` until every row is in Inline, so a restart finishes it.
-    pub(crate) fn begin_import(
+    /// Records a thread that imports a native session's history, before Inline
+    /// is asked to record the session there. It stays `importing` until every
+    /// row is in Inline, so a lost connection or a restart finishes it.
+    pub(crate) fn begin_import(&self, chat_id: i64, session_ref: &str) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "INSERT INTO v2_imports (chat_id, session_ref, agent_session_id, state, seen_at, updated_at)
+             VALUES (?1, ?2, 0, 'importing', NULL, ?3)
+             ON CONFLICT (chat_id) DO UPDATE SET session_ref = ?2, agent_session_id = 0,
+                 state = 'importing', updated_at = ?3",
+            params![chat_id, session_ref, now_seconds()],
+        )?;
+        Ok(())
+    }
+
+    /// Inline recorded the imported session as this thread's work.
+    pub(crate) fn import_connected(
         &self,
         chat_id: i64,
-        session_ref: &str,
         agent_session_id: i64,
     ) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute(
-            "INSERT INTO v2_imports (chat_id, session_ref, agent_session_id, state, seen_at, updated_at)
-             VALUES (?1, ?2, ?3, 'importing', NULL, ?4)
-             ON CONFLICT (chat_id) DO UPDATE SET session_ref = ?2, agent_session_id = ?3,
-                 state = 'importing', updated_at = ?4",
-            params![chat_id, session_ref, agent_session_id, now_seconds()],
+            "UPDATE v2_imports SET agent_session_id = ?2, updated_at = ?3 WHERE chat_id = ?1",
+            params![chat_id, agent_session_id, now_seconds()],
+        )?;
+        Ok(())
+    }
+
+    /// The session turned out to belong to another thread.
+    pub(crate) fn forget_import(&self, chat_id: i64) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "DELETE FROM v2_imports WHERE chat_id = ?1",
+            params![chat_id],
         )?;
         Ok(())
     }
@@ -909,7 +929,8 @@ fn row_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<InputRecord>> 
 pub(crate) struct ImportRecord {
     pub chat_id: i64,
     pub session_ref: String,
-    pub agent_session_id: i64,
+    /// Inline's ID for the session, once it recorded it here.
+    pub agent_session_id: Option<i64>,
     /// Every row of the first import is in Inline.
     pub ready: bool,
     /// The native session's last update the thread caught up with.
@@ -920,7 +941,7 @@ fn import_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportRecord> {
     Ok(ImportRecord {
         chat_id: row.get(0)?,
         session_ref: row.get(1)?,
-        agent_session_id: row.get(2)?,
+        agent_session_id: Some(row.get::<_, i64>(2)?).filter(|id| *id > 0),
         ready: row.get::<_, String>(3)? == "ready",
         seen_at: row.get(4)?,
     })
@@ -962,12 +983,17 @@ mod tests {
     #[test]
     fn an_import_finishes_after_a_restart_and_follows_a_move() {
         let ledger = Ledger::in_memory().unwrap();
-        ledger.begin_import(10, "s-1", 7).unwrap();
+        ledger.begin_import(10, "s-1").unwrap();
         let record = ledger.import_of(10).unwrap().unwrap();
         assert!(
             !record.ready,
             "a started import is finished after a restart"
         );
+        assert_eq!(record.agent_session_id, None, "Inline has not been asked");
+        ledger.import_connected(10, 7).unwrap();
+        let record = ledger.import_of(10).unwrap().unwrap();
+        assert_eq!(record.agent_session_id, Some(7));
+        assert!(!record.ready);
         ledger.imported(10, Some(500)).unwrap();
         let record = ledger.import_by_session("s-1").unwrap().unwrap();
         assert!(record.ready);

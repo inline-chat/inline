@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use inline_agent_bridge::harness::{
     Availability, AvailabilityMatrix, Catalog, CatalogFolder, CatalogScope, DeliveryKind, Event,
-    EventHub, EventStream, ExecutableInfo, ExecutableSource, HarnessFuture, InputDisposition,
-    InputFact, InputReceipt, LiveWork, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
-    Origin, Released, RuntimeInfo, SendError, Session, SessionKey, SessionPage, SessionQuery,
+    EventHub, EventStream, ExecutableInfo, ExecutableSource, HarnessFuture, HistoryEntry,
+    HistoryRole, HistoryTurn, InputDisposition, InputFact, InputReceipt, LiveWork, Op, OpError,
+    OpOutcome, OpenError, OpenMode, OpenSpec, Origin, Released, RuntimeInfo, SendError, Session,
+    SessionKey, SessionPage, SessionQuery,
 };
 use inline_agent_bridge::{DriverFuture, DriverSettingOption, ProviderId, TurnId};
 
@@ -342,6 +343,8 @@ struct Posted {
     edits: Vec<String>,
     /// Nothing gets through while set.
     offline: bool,
+    /// Rows of an opened session's conversation, in the order they came.
+    history: Vec<String>,
 }
 
 impl Posted {
@@ -393,6 +396,26 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
                 }
                 Ok(proto::rpc_result::Result::DeleteMessages(Default::default()))
             }
+            proto::rpc_call::Input::SyncAgentSessionMessages(sync) => {
+                let mut messages = Vec::new();
+                for (index, row) in sync.messages.into_iter().enumerate() {
+                    posted.history.push(match row.operation {
+                        Some(proto::agent_session_message_sync::Operation::Upsert(upsert)) => {
+                            upsert.text
+                        }
+                        other => format!("{other:?}"),
+                    });
+                    messages.push(proto::AgentSessionMessageSyncResult {
+                        index: index as i32,
+                        state: proto::AgentSessionMessageSyncState::Created as i32,
+                        message_id: Some(9_000 + posted.history.len() as i64),
+                        current_revision_ref: None,
+                    });
+                }
+                Ok(proto::rpc_result::Result::SyncAgentSessionMessages(
+                    proto::SyncAgentSessionMessagesResult { messages },
+                ))
+            }
             _ => Err(inline_client::BackendError::new(
                 inline_client::ClientErrorCategory::Network,
                 "offline",
@@ -418,6 +441,9 @@ struct FakeHarness {
     catalog_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Listings fail while set.
     catalog_fails: std::sync::atomic::AtomicBool,
+    /// What the session's own app shows of it. `None` when this harness
+    /// cannot read sessions.
+    history: Mutex<Option<Vec<HistoryTurn>>>,
 }
 
 impl HarnessDriver for FakeHarness {
@@ -476,6 +502,24 @@ impl HarnessDriver for FakeHarness {
 
     fn sessions<'a>(&'a self, _: SessionQuery) -> DriverFuture<'a, SessionPage> {
         Box::pin(async { Ok(Default::default()) })
+    }
+
+    fn session_updated_at<'a>(&'a self, _: &'a ProviderSessionId) -> DriverFuture<'a, Option<i64>> {
+        let readable = self.history.lock().unwrap().is_some();
+        Box::pin(async move { Ok(readable.then_some(1_700_000_000)) })
+    }
+
+    fn history<'a>(
+        &'a self,
+        _: &'a ProviderSessionId,
+        _: Option<&'a Path>,
+    ) -> DriverFuture<'a, Vec<HistoryTurn>> {
+        let turns = self.history.lock().unwrap().clone();
+        Box::pin(async move {
+            turns.ok_or(inline_agent_bridge::DriverError::Unsupported(
+                "session history",
+            ))
+        })
     }
 
     fn open<'a>(&'a self, spec: OpenSpec) -> HarnessFuture<'a, Arc<dyn Session>, OpenError> {
@@ -589,6 +633,7 @@ fn session_fixture_on(
         commands: Mutex::new(HashMap::new()),
         catalog_gate: Mutex::new(None),
         catalog_fails: std::sync::atomic::AtomicBool::new(false),
+        history: Mutex::new(None),
     });
     (
         runtime_on(&mut cleanup, harness.clone(), backend),
@@ -5258,4 +5303,309 @@ async fn stop_drops_input_still_downloading() {
     // Later input goes straight to the work again.
     hand_over_input(&mut runtime, 23, None).await;
     until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
+}
+
+/// Inline's record of which thread has an opened session, over an owner
+/// connection that drops.
+#[derive(Default)]
+struct OpeningOwner {
+    /// Connects left to fail.
+    failing: AtomicUsize,
+    /// A failing connect reaches Inline; only its answer is lost.
+    answer_lost: bool,
+    /// Another thread gets the session first.
+    taken: bool,
+    /// The thread Inline has the session in.
+    thread: Mutex<Option<i64>>,
+}
+
+impl OwnerCalls for OpeningOwner {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        use proto::ConnectAgentSessionState as State;
+        let in_thread = |chat_id, state: State| proto::ConnectAgentSessionResult {
+            agent_session: Some(proto::AgentSession {
+                id: 7,
+                peer_id: Some(blocks::chat_peer(chat_id)),
+                ..Default::default()
+            }),
+            state: state as i32,
+        };
+        let mut thread = self.thread.lock().unwrap();
+        let result = match input.peer_id.and_then(|peer| peer.r#type) {
+            // Only asks which thread has it.
+            None => Ok(match *thread {
+                Some(chat_id) => in_thread(chat_id, State::AlreadyConnected),
+                None => proto::ConnectAgentSessionResult::default(),
+            }),
+            Some(proto::input_peer::Type::Chat(chat)) => {
+                let fails = self
+                    .failing
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok();
+                if self.taken {
+                    Ok(in_thread(77, State::ConnectedElsewhere))
+                } else {
+                    if !fails || self.answer_lost {
+                        *thread = Some(chat.chat_id);
+                    }
+                    match fails {
+                        true => Err("connection closed".to_owned()),
+                        false => Ok(in_thread(chat.chat_id, State::Created)),
+                    }
+                }
+            }
+            Some(other) => panic!("a session opens in a thread, not {other:?}"),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn lookup(
+        &self,
+        input: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        let here = self
+            .thread
+            .lock()
+            .unwrap()
+            .is_some_and(|chat_id| input.peer_id == Some(api::chat_peer(chat_id)));
+        Box::pin(async move {
+            Ok(proto::GetAgentSessionResult {
+                connection: here.then(|| proto::AgentSessionConnection {
+                    agent_session: Some(proto::AgentSession {
+                        id: 7,
+                        ..Default::default()
+                    }),
+                    session_ref: "fault-session".to_owned(),
+                    ..Default::default()
+                }),
+            })
+        })
+    }
+}
+
+/// A runtime on this ledger and backend, signed in.
+async fn opening_runtime(
+    cleanup: &mut Cleanup,
+    harness: Arc<FakeHarness>,
+    backend: inline_client::InMemoryBackend,
+    owner: Arc<OpeningOwner>,
+) -> Runtime {
+    let mut runtime = runtime_on(cleanup, harness, backend);
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = owner;
+    let bot = runtime.agent.bot.clone();
+    let events = bot.take_lossless_events().unwrap();
+    cleanup.tasks.push(tokio::spawn(async move {
+        let _events = events;
+        std::future::pending::<()>().await;
+    }));
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    runtime
+}
+
+/// A session with a question and its answer, ready to open: (runtime,
+/// harness, backend, owner, what the bot posted, cleanup).
+async fn opening_fixture(
+    owner: OpeningOwner,
+) -> (
+    Runtime,
+    Arc<FakeHarness>,
+    inline_client::InMemoryBackend,
+    Arc<OpeningOwner>,
+    Arc<Mutex<Posted>>,
+    Cleanup,
+) {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (_, harness, mut cleanup) = session_fixture_on(false, false, true, backend.clone());
+    // Passes remember what they sent per chat for the whole process, and
+    // every test's first thread has the same ID.
+    let turn = uuid::Uuid::new_v4();
+    let entry = |role, name: &str, text: &str| HistoryEntry {
+        role,
+        item_ref: format!("{turn}:{name}"),
+        text: text.to_owned(),
+        at: Some(1_700_000_000),
+    };
+    *harness.history.lock().unwrap() = Some(vec![HistoryTurn {
+        id: turn.to_string(),
+        entries: vec![
+            entry(HistoryRole::User, "ask", "why does login fail?"),
+            entry(HistoryRole::Assistant, "answer", "The token expired."),
+        ],
+        complete: true,
+        ..Default::default()
+    }]);
+    let owner = Arc::new(owner);
+    let runtime = opening_runtime(
+        &mut cleanup,
+        harness.clone(),
+        backend.clone(),
+        owner.clone(),
+    )
+    .await;
+    (runtime, harness, backend, owner, posted, cleanup)
+}
+
+fn saved_session() -> SessionSummary {
+    SessionSummary {
+        key: SessionKey {
+            provider: ProviderId::new("claude").unwrap(),
+            session: ProviderSessionId::new("fault-session").unwrap(),
+        },
+        title: Some("Fix the login".into()),
+        preview: None,
+        folder: None,
+        updated_at: None,
+        held_by: None,
+        archived: false,
+    }
+}
+
+/// What was asked outlives the connection: the thread stays, and its
+/// conversation comes in, once, when Inline answers again.
+#[tokio::test]
+async fn a_session_opened_as_the_connection_drops_still_comes_in() {
+    for answer_lost in [false, true] {
+        let (mut runtime, _harness, _backend, owner, posted, _cleanup) =
+            opening_fixture(OpeningOwner {
+                failing: AtomicUsize::new(1),
+                answer_lost,
+                ..Default::default()
+            })
+            .await;
+        runtime
+            .open_native("fault-session", Some(saved_session()), 40)
+            .await
+            .unwrap();
+        until(|| posted.lock().unwrap().containing("still coming in") == 1).await;
+        let kept = runtime
+            .agent
+            .ledger
+            .import_by_session("fault-session")
+            .unwrap()
+            .expect("what was asked is kept");
+        assert!(!kept.ready);
+        assert!(posted.lock().unwrap().history.is_empty());
+        // Asking again leads to the same thread.
+        let again = runtime
+            .open_native("fault-session", Some(saved_session()), 41)
+            .await
+            .unwrap_err();
+        assert!(
+            again.contains(&format!("chat?id={}) already has", kept.chat_id)),
+            "{again}"
+        );
+
+        runtime.catch_up_idle_imports();
+        until(|| {
+            let import = runtime.agent.ledger.import_of(kept.chat_id).unwrap();
+            import.is_some_and(|import| import.ready)
+        })
+        .await;
+        assert_eq!(*owner.thread.lock().unwrap(), Some(kept.chat_id));
+        // Its files and controls find the thread by this.
+        until(|| runtime.works[&kept.chat_id].agent_session_id() == Some(7)).await;
+        let posted = posted.lock().unwrap();
+        let came_in = |text: &str| {
+            let rows = posted.history.iter();
+            rows.filter(|row| row.contains(text)).count()
+        };
+        assert_eq!(came_in("why does login fail?"), 1, "{:?}", posted.history);
+        assert_eq!(came_in("The token expired."), 1, "{:?}", posted.history);
+    }
+}
+
+/// A bridge that stopped before Inline recorded the session goes on in that
+/// session, not in a new one, and its conversation still comes in.
+#[tokio::test]
+async fn a_restart_before_an_opened_session_is_recorded_keeps_its_session() {
+    let (mut runtime, harness, backend, owner, posted, mut cleanup) =
+        opening_fixture(OpeningOwner {
+            failing: AtomicUsize::new(usize::MAX),
+            ..Default::default()
+        })
+        .await;
+    runtime
+        .open_native("fault-session", Some(saved_session()), 40)
+        .await
+        .unwrap();
+    until(|| posted.lock().unwrap().containing("still coming in") == 1).await;
+    let import = runtime
+        .agent
+        .ledger
+        .import_by_session("fault-session")
+        .unwrap()
+        .unwrap();
+    let chat_id = import.chat_id;
+    let task = runtime.works.remove(&chat_id).unwrap().task;
+    task.abort();
+    let _ = task.await;
+    drop(runtime);
+
+    owner.failing.store(0, Ordering::SeqCst);
+    let mut restarted =
+        opening_runtime(&mut cleanup, harness.clone(), backend, owner.clone()).await;
+    restarted.own_threads.insert(chat_id, true);
+    restarted.ensure_work(chat_id, None).await.unwrap();
+    let (id, command) = input(&restarted, 93);
+    restarted.works[&chat_id].tx.send(command).await.unwrap();
+    until(|| state(&restarted, &id) == Some(InputState::Accepted)).await;
+    assert_eq!(opened_modes(&harness), ["resume fault-session"]);
+    assert_eq!(*owner.thread.lock().unwrap(), Some(chat_id));
+    assert_eq!(restarted.works[&chat_id].agent_session_id(), Some(7));
+    let import = restarted.agent.ledger.import_of(chat_id).unwrap().unwrap();
+    assert!(import.ready, "its conversation came in first");
+    cleanup
+        .tasks
+        .push(restarted.works.remove(&chat_id).unwrap().task);
+}
+
+#[tokio::test]
+async fn a_session_another_thread_got_first_is_not_kept() {
+    let (mut runtime, _harness, _backend, _owner, posted, _cleanup) =
+        opening_fixture(OpeningOwner {
+            taken: true,
+            ..Default::default()
+        })
+        .await;
+    runtime
+        .open_native("fault-session", Some(saved_session()), 40)
+        .await
+        .unwrap();
+    until(|| posted.lock().unwrap().containing("Couldn't open") == 1).await;
+    let import = runtime.agent.ledger.import_by_session("fault-session");
+    assert!(import.unwrap().is_none());
+}
+
+/// A pasted session that could neither open nor say so is not silently
+/// dropped: the next start tells its sender.
+#[tokio::test]
+async fn a_pasted_session_nobody_was_told_about_is_told_on_the_next_start() {
+    // Not signed in: no thread can be made and no reply sent.
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.loop_roots.insert(9, 9);
+    let pasted = "claude --resume 0b6f6f0e-6d3c-4c57-9d0f-1f6a1f0c2b11";
+    let ClientEvent::MessageStored { message } = typed(9, 41, pasted) else {
+        unreachable!()
+    };
+    runtime.on_message(&message).await.unwrap();
+    until(|| runtime.agent.ledger.unresolved().unwrap().len() == 1).await;
+    let posted = record_posts(&backend);
+    runtime.recover().await;
+    assert_eq!(posted.lock().unwrap().containing("before this ran"), 1);
+    assert!(runtime.agent.ledger.unresolved().unwrap().is_empty());
 }

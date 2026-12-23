@@ -8,13 +8,16 @@
 //! times, without unread counts or pushes. A pinned one-line notice opens
 //! the thread. Tool calls are summarized in a line per turn, never copied.
 //!
-//! Sync is idempotent per native item, so an import a restart interrupted
-//! finishes on the next pass, and turns taken later in the native app (not
-//! Inline's own deliveries, which the thread already shows) are caught up
-//! before the thread's work resumes and within seconds while it is idle.
+//! What was asked is saved on this machine before Inline hears of the
+//! session, and sync is idempotent per native item, so an import a restart or
+//! a lost connection interrupted finishes on the next pass. Turns taken later
+//! in the native app (not Inline's own deliveries, which the thread already
+//! shows) are caught up before the thread's work resumes and within seconds
+//! while it is idle.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use inline_agent_bridge::ProviderSessionId;
 use inline_agent_bridge::harness::{
@@ -24,7 +27,9 @@ use inline_client::{InlineClient, InlineId, PinMessageRequest};
 use inline_protocol::proto;
 use uuid::Uuid;
 
+use super::api;
 use super::doc::Doc;
+use super::ledger::ImportRecord;
 use super::limits;
 use super::render::Vocabulary;
 use super::work::{ActionData, Agent};
@@ -35,6 +40,8 @@ pub(crate) const NOTICE_REF: &str = "inline-import:notice";
 const SYNC_BATCH: usize = 100;
 /// Text per call, well inside one 16 MB realtime frame.
 const SYNC_BATCH_BYTES: usize = 4 * 1024 * 1024;
+/// How long Inline gets to record a session as a thread's work.
+const CONNECT_PATIENCE: Duration = Duration::from_secs(10);
 /// Rows of buttons one Inline message takes.
 const MESSAGE_ROWS: u32 = 8;
 /// Sessions per picker page: a row each, and one for "More sessions".
@@ -460,14 +467,58 @@ fn operation(row: &Row, base: Option<String>) -> proto::AgentSessionMessageSync 
 /// Where an import or catch-up stands after a pass.
 #[derive(Debug)]
 pub(crate) struct Pass {
+    /// Inline's ID for the session.
+    pub agent_session_id: i64,
     pub created: usize,
     /// When the native session last changed, Unix seconds.
     pub updated_at: Option<i64>,
 }
 
+/// Inline's ID for the session a thread imports, which the first pass has it
+/// record as the thread's work. Asking again gives the same one, so a pass
+/// whose answer was lost just asks again.
+async fn connected(
+    agent: &Agent,
+    record: &ImportRecord,
+    folder: Option<&Path>,
+) -> Result<i64, String> {
+    if let Some(id) = record.agent_session_id {
+        return Ok(id);
+    }
+    let connect = agent.owner.connect(proto::ConnectAgentSessionInput {
+        peer_id: Some(api::chat_peer(record.chat_id)),
+        bot_user_id: agent.bot_user_id,
+        provider: agent.provider as i32,
+        instance_ref: agent.installation_id.clone(),
+        session_ref: record.session_ref.clone(),
+        workspace_label: folder.map(super::workspaces::label),
+        ..Default::default()
+    });
+    let result = tokio::time::timeout(CONNECT_PATIENCE, connect)
+        .await
+        .map_err(|_| "Inline did not answer in time".to_owned())??;
+    if result.state == proto::ConnectAgentSessionState::ConnectedElsewhere as i32 {
+        agent
+            .ledger
+            .forget_import(record.chat_id)
+            .map_err(|error| error.to_string())?;
+        return Err("another thread already has this session".to_owned());
+    }
+    let id = result
+        .agent_session
+        .map(|session| session.id)
+        .ok_or("Inline did not record the session")?;
+    agent
+        .ledger
+        .import_connected(record.chat_id, id)
+        .map_err(|error| error.to_string())?;
+    Ok(id)
+}
+
 /// One pass over a thread's import, one at a time per thread: the first
-/// import (or the rest of one a restart cut short), else a catch-up with what
-/// the native app added since. `None` when the thread imports nothing.
+/// import (or the rest of one a restart or a lost connection cut short), else
+/// a catch-up with what the native app added since. `None` when the thread
+/// imports nothing.
 pub(crate) async fn pass(
     agent: &Agent,
     chat_id: i64,
@@ -484,8 +535,8 @@ pub(crate) async fn pass(
     };
     let session =
         ProviderSessionId::new(record.session_ref.clone()).map_err(|error| error.to_string())?;
-    let (first, seen_at, agent_session_id) =
-        (!record.ready, record.seen_at, record.agent_session_id);
+    let agent_session_id = connected(agent, &record, folder).await?;
+    let (first, seen_at) = (!record.ready, record.seen_at);
     let updated_at = agent
         .harness
         .session_updated_at(&session)
@@ -493,6 +544,7 @@ pub(crate) async fn pass(
         .map_err(|error| error.to_string())?;
     if !first && updated_at.is_some() && updated_at == seen_at {
         return Ok(Some(Pass {
+            agent_session_id,
             created: 0,
             updated_at,
         }));
@@ -563,6 +615,7 @@ pub(crate) async fn pass(
         );
     }
     Ok(Some(Pass {
+        agent_session_id,
         created: synced.created,
         updated_at,
     }))

@@ -176,6 +176,9 @@ Mid-turn direct input steers the running turn when the provider supports it.
   original times and already read; tool calls become one summary line per turn.
   Import is idempotent per item. When the session's folder is gone, it goes on
   in its repository, else the default folder, and the reply says so.
+- An opened session is saved in the ledger (`v2_imports`) before Inline is asked
+  to record it, so a dropped connection or a restart only delays it: the pass
+  that brings in the conversation connects it first and is retried until done.
 - Turns taken later in the native app reach an idle thread within seconds: it
   is checked every 5 s, or every 30 s once the session was untouched for an
   hour (`IMPORT_QUIET_CATCH_UP`), and before work resumes.
