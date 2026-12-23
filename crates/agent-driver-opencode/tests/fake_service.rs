@@ -17,7 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use inline_agent_bridge::harness::*;
 use inline_agent_bridge::{
     HostToolCall, HostToolConfiguration, HostToolFuture, HostToolHandler, HostToolResult,
-    HostToolSpec, ProviderSessionId, TurnOutcome,
+    HostToolSpec, ProviderSessionId, StdioMcpServer, StdioMcpTool, TurnOutcome,
 };
 use inline_agent_driver_opencode::api::Api;
 use inline_agent_driver_opencode::link::Link;
@@ -542,6 +542,15 @@ async fn a_turn_runs_end_to_end_with_approval_tools_and_catalog() {
         }],
         handler: Arc::new(Echo),
     });
+    config.stdio_mcp_servers = vec![StdioMcpServer {
+        name: "computer".into(),
+        command: "/opt/inline/computer-use".into(),
+        args: Vec::new(),
+        tools: vec![
+            StdioMcpTool::new("snapshot", true),
+            StdioMcpTool::new("click", false),
+        ],
+    }];
     let harness = OpenCodeHarness::with_link(config, link).await.unwrap();
     assert_eq!(harness.describe().health, RuntimeHealth::Ready);
 
@@ -592,6 +601,10 @@ async fn a_turn_runs_end_to_end_with_approval_tools_and_catalog() {
             json!({"providerID": "anthropic", "id": "sonnet", "variant": "high"})
         );
         assert_eq!(create["permissions"][0]["effect"], "ask");
+        assert_eq!(
+            create["permissions"].as_array().unwrap().last().unwrap(),
+            &json!({"action": "computer_click", "resource": "*", "effect": "ask"})
+        );
         assert_eq!(
             create["location"]["directory"],
             json!(folder.path().display().to_string())

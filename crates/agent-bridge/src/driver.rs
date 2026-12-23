@@ -150,6 +150,28 @@ pub struct StdioMcpServer {
     pub command: std::path::PathBuf,
     /// Its arguments.
     pub args: Vec<String>,
+    /// Its tools. A permission mode that asks also asks before the ones that
+    /// act; the ones that only look run freely.
+    pub tools: Vec<StdioMcpTool>,
+}
+
+/// One tool of a [`StdioMcpServer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StdioMcpTool {
+    /// Its name on the server, without the server's own.
+    pub name: String,
+    /// It only looks, and changes nothing.
+    pub read_only: bool,
+}
+
+impl StdioMcpTool {
+    /// A tool by name, and whether it only looks.
+    pub fn new(name: impl Into<String>, read_only: bool) -> Self {
+        Self {
+            name: name.into(),
+            read_only,
+        }
+    }
 }
 
 impl HostToolConfiguration {

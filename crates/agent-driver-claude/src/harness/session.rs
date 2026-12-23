@@ -84,7 +84,8 @@ pub struct ClaudeHarnessConfig {
     /// Extra launch flags (labs: `--bare`).
     pub bare: bool,
     /// Stdio MCP servers every session gets, such as Inline's computer use.
-    /// Their tools run without prompts, as Inline's own tools do.
+    /// Their tools that only look run without prompts; the permission mode
+    /// decides about the rest.
     pub stdio_mcp_servers: Vec<StdioMcpServer>,
     /// Claude in Chrome (`--chrome`), on as in Claude's desktop app.
     pub chrome: bool,
@@ -133,11 +134,15 @@ impl ClaudeHarnessConfig {
             // Codex dynamic tools are never prompted.
             allowed.push(format!("mcp__{HOST_TOOLS_SERVER}"));
         }
-        allowed.extend(
-            self.stdio_mcp_servers
-                .iter()
-                .map(|server| format!("mcp__{}", server.name)),
-        );
+        for server in &self.stdio_mcp_servers {
+            allowed.extend(
+                server
+                    .tools
+                    .iter()
+                    .filter(|tool| tool.read_only)
+                    .map(|tool| format!("mcp__{}__{}", server.name, tool.name)),
+            );
+        }
         if !allowed.is_empty() {
             options
                 .extra_args
@@ -2044,6 +2049,8 @@ fn open_error(error: ConnectError, folder: &Path) -> OpenError {
 
 #[cfg(test)]
 mod launch_tests {
+    use inline_agent_bridge::StdioMcpTool;
+
     use super::*;
 
     #[test]
@@ -2054,12 +2061,20 @@ mod launch_tests {
             name: "computer".into(),
             command: "/usr/local/bin/inline".into(),
             args: vec!["computer-use".into(), "mcp".into()],
+            tools: vec![
+                StdioMcpTool::new("snapshot", true),
+                StdioMcpTool::new("click", false),
+                StdioMcpTool::new("screenshot", true),
+            ],
         }];
         let args = config
             .launch(PathBuf::from("/tmp"), SessionStart::Fresh)
             .cli_arguments();
         assert!(args.contains(&"--chrome".to_owned()));
-        assert!(args.contains(&"--allowedTools=mcp__computer".to_owned()));
+        // Only the tools that look skip the permission mode.
+        assert!(args.contains(
+            &"--allowedTools=mcp__computer__snapshot,mcp__computer__screenshot".to_owned()
+        ));
         let mcp = args
             .iter()
             .find_map(|arg| arg.strip_prefix("--mcp-config="))

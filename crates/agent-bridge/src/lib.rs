@@ -31,7 +31,8 @@ pub use driver::{
     HostToolCall, HostToolConfiguration, HostToolFuture, HostToolHandler, HostToolResult,
     HostToolSpec, HostToolTransport, PlanStep, PlanStepStatus, Question, QuestionAnswer,
     QuestionOption, QuestionRequest, ResumeSessionSpec, SessionReplay, SessionSpec, StartedTurn,
-    StdioMcpServer, SteeringSupport, TurnContext, TurnInput, TurnOptions, TurnOutcome, TurnTiming,
+    StdioMcpServer, StdioMcpTool, SteeringSupport, TurnContext, TurnInput, TurnOptions,
+    TurnOutcome, TurnTiming,
 };
 pub use model::{
     BindingKey, Direction, DirectionId, InputAttachment, InputAttachmentKind, InstallationId,
