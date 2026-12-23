@@ -186,9 +186,12 @@ Mid-turn direct input steers the running turn when the provider supports it.
   a `UserPromptSubmit` hook (`crates/agent-driver-claude/src/harness/prompt_notes.rs`).
   As a message of its own it would carry Claude Code's non-user mark, which
   small models read onto the owner's words and refuse them.
-- A session held by another client is probed every minute while input waits;
-  `/release` or `/terminal` lets Inline's hold go. Do not drive one session
-  from two clients at once.
+- A session open in another client is said to be, with "Fork here"; the next
+  message tries again and runs what waited first (`hold.rs`, `Actor::held`).
+- `/release` or `/terminal` stops the turn and its background work, drops the
+  messages that still wait, and posts the command to continue once the session
+  has closed (Codex `thread/closed`, Claude's process exit): continuing it
+  before that fails. Do not drive one session from two clients at once.
 - OpenCode 2.2+ shares the live session with the owner's terminal: `/terminal`
   gives the `opencode --session <id>` command.
 

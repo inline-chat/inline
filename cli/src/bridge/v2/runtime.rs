@@ -3777,10 +3777,8 @@ impl Runtime {
             Some("pause") => Some(Control::Pause),
             Some("resume") => Some(Control::Resume),
             // `/close` is the v1 name, kept so habits and old menus still work.
-            Some("release" | "close") => Some(Control::Release(ReleaseCause::Command)),
-            Some("terminal") if !self.config.acp => {
-                Some(Control::Release(ReleaseCause::ContinueInTerminal))
-            }
+            Some("release" | "close") => Some(Control::Release(ReleaseCause::Asked)),
+            Some("terminal") if !self.config.acp => Some(Control::Release(ReleaseCause::Asked)),
             _ => None,
         };
         // Advertised commands go to the harness as typed. ACP may advertise
@@ -6662,7 +6660,7 @@ fn downloads_stopped(count: usize) -> String {
     }
 }
 
-fn held_dropped(count: usize) -> String {
+pub(super) fn held_dropped(count: usize) -> String {
     if count == 1 {
         "Dropped the message that was still waiting.".to_owned()
     } else {

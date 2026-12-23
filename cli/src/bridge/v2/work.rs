@@ -17,8 +17,7 @@ use inline_agent_bridge::group::{
     GateAdmission, GateAvailability, Grants, GuideFacts, HandoffInstruction, HandoffProvider,
     HandoffTarget, HoldEffect, HoldEvent, HoldMachine, HoldState, IdleRelease, Operation,
     ParticipationMode, PassiveBatch, PendingInput, Publication, PublicationEffect,
-    PublicationEvent, ReleaseCause, ReleaseReceipt, ReleaseRequest, ReleaseStep,
-    ReleaseStepOutcome, SpeakGateError, SpeakVerdict, WorkPhase, gate_admission,
+    PublicationEvent, ReleaseCause, SpeakGateError, SpeakVerdict, WorkPhase, gate_admission,
     handoff_instruction, release_event, run_state_event, trusted_guide,
 };
 use inline_agent_bridge::harness::ChatId;
@@ -50,6 +49,8 @@ const TICK: Duration = Duration::from_secs(15);
 /// The apps drop a compose action after 6 s without a repeat.
 const WORKING_HEARTBEAT: Duration = Duration::from_secs(3);
 const WORKING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a session's turn or background work has to end when it is told to.
+const END_WORK_WITHIN: Duration = Duration::from_secs(15);
 /// A session start this long is logged, by provider.
 const SLOW_OPEN: Duration = Duration::from_secs(2);
 /// Waits before each attempt to post an answer or card; after the last one
@@ -264,20 +265,11 @@ pub(crate) enum ActionData {
     /// An approval decision.
     #[serde(rename = "d")]
     Decision { i: String, d: String },
-    #[serde(rename = "rc")]
-    ReleaseConfirm,
-    #[serde(rename = "rx")]
-    ReleaseCancel,
-    #[serde(rename = "rr")]
-    ReleaseRetry,
     #[serde(rename = "f")]
     ForkHere,
     /// Continue here: take the session over from Claude's desktop app.
     #[serde(rename = "to")]
     TakeOver,
-    /// Run or discard an input kept pending.
-    #[serde(rename = "p")]
-    Pending { i: String, run: bool },
     /// "Full output" on progress messages sent before it was removed.
     #[serde(rename = "o")]
     FullOutput,
@@ -597,9 +589,7 @@ pub(crate) fn spawn(
         fork_at: known.fork_at.clone(),
         session: None,
         events: None,
-        probe: None,
         inputs: HashMap::new(),
-        retained: Vec::new(),
         held: VecDeque::new(),
         removing: HashSet::new(),
         paused: false,
@@ -610,11 +600,9 @@ pub(crate) fn spawn(
         live: Default::default(),
         cards: HashMap::new(),
         card_by_interaction: HashMap::new(),
-        release_card: None,
         release_notice: None,
         held_by: None,
         take_over_refusal: None,
-        offers: HashMap::new(),
         slots: HashMap::new(),
         edits: HashMap::new(),
         resend: HashSet::new(),
@@ -774,15 +762,11 @@ struct Actor {
     session: Option<Arc<dyn Session>>,
     /// Behind a mutex only so the actor is `Sync`; polled through `get_mut`.
     events: Option<std::sync::Mutex<EventStream>>,
-    /// A session opened by a held-elsewhere probe, used by the next Acquire.
-    probe: Option<Arc<dyn Session>>,
-    /// Inputs waiting for delivery or kept pending, by ID.
+    /// Inputs not known to have run, by ID.
     inputs: HashMap<InputId, (Input, PendingInput, i64)>,
-    /// Inputs kept pending after a release, offered at the next acquisition.
-    retained: Vec<PendingInput>,
-    /// Input a harness without mid-turn input (ACP) cannot take while a turn
-    /// runs, oldest first. Each goes out as its own turn when the one before
-    /// ends, however it ended.
+    /// Input that waits, oldest first: for the session to open, or for the
+    /// running turn of a harness without mid-turn input (ACP). There each goes
+    /// out as its own turn when the one before ends, however it ended.
     held: VecDeque<InputId>,
     /// Inputs this bridge is taking out of the native queue.
     removing: HashSet<InputId>,
@@ -795,7 +779,6 @@ struct Actor {
     renderer: Renderer,
     cards: HashMap<i64, Card>,
     card_by_interaction: HashMap<InteractionId, i64>,
-    release_card: Option<i64>,
     /// The "Releasing…" reply an explicit release posts at once; the
     /// confirmation and how to continue replace it.
     release_notice: Option<i64>,
@@ -803,7 +786,6 @@ struct Actor {
     held_by: Option<HeldBy>,
     /// Why "Continue here" did not work; the next held notice says it.
     take_over_refusal: Option<TakeOverRefusal>,
-    offers: HashMap<InputId, i64>,
     slots: HashMap<u32, i64>,
     edits: HashMap<u32, PendingEdit>,
     /// Slots whose message refused an edit. Their next progress goes out as a
@@ -993,10 +975,7 @@ impl Actor {
                     .insert(input.id.clone(), (*input, pending.clone(), message_id));
                 // A session that just closed opens again for this.
                 self.read_ready().await;
-                self.event(HoldEvent::AcquireRequested {
-                    input: Some(pending),
-                })
-                .await;
+                self.run_input(pending).await;
             }
             Command::Passive { message } => self.passive.push(message),
             Command::Control {
@@ -1070,8 +1049,7 @@ impl Actor {
                 if self.session.is_some() {
                     self.settle_uncertain(false).await;
                 } else {
-                    self.event(HoldEvent::AcquireRequested { input: None })
-                        .await;
+                    self.event(HoldEvent::AcquireRequested).await;
                 }
             }
             Command::Finish(done) => {
@@ -1282,14 +1260,81 @@ impl Actor {
             },
             Control::Pause => self.stop(true).await,
             Control::Resume => self.resume().await,
+            Control::Release(ReleaseCause::Asked) => self.hand_back(actor).await,
             Control::Release(cause) => {
-                self.event(HoldEvent::ReleaseRequested {
-                    request: ReleaseRequest::new(cause, Some(UserId(actor))),
-                })
-                .await;
+                self.event(HoldEvent::ReleaseRequested { cause }).await;
                 None
             }
         }
+    }
+
+    /// `/release` and `/terminal`: what runs ends, what waits is dropped, and
+    /// the session closes. How to continue follows once the harness has closed
+    /// it: before that, opening it elsewhere fails.
+    async fn hand_back(&mut self, actor: i64) -> Option<String> {
+        let agent = &self.agent.agent_name;
+        let again = self.release_notice.is_some().then(|| {
+            // Asked twice: the first notice already says what follows.
+            format!("Still releasing {agent}; this takes a few seconds.")
+        });
+        if again.is_none() && self.session.is_some() {
+            let text = format!("Releasing {agent}. How to continue follows once it lets go.");
+            self.release_notice = self.notice(&text).await;
+        }
+        if let Some(session) = self.held_session() {
+            let queued = self.take_queued(&session).await;
+            let ended =
+                tokio::time::timeout(END_WORK_WITHIN, end_work(&session, UserId(actor))).await;
+            log::debug!(target: "inline::bridge::v2", "chat={} handing back queued={queued:?} ended={ended:?}", self.chat_id);
+        }
+        // Left pending, it would take the session back after a restart.
+        let dropped = self.drop_waiting();
+        self.event(HoldEvent::ReleaseRequested {
+            cause: ReleaseCause::Asked,
+        })
+        .await;
+        again.or_else(|| (dropped > 0).then(|| super::runtime::held_dropped(dropped)))
+    }
+
+    /// Takes this bridge's input out of the native queue, so nothing starts
+    /// when the turn ends: it waits here instead.
+    async fn take_queued(&mut self, session: &Arc<dyn Session>) -> Result<(), OpError> {
+        for queued in session.live_work().queued {
+            // Someone else's queued input (a terminal) stays.
+            let Some(input) = queued.input.filter(|input| self.inputs.contains_key(input)) else {
+                continue;
+            };
+            self.removing.insert(input.clone());
+            let remove = Op::Queue {
+                action: QueueOp::Remove {
+                    entry: queued.entry,
+                },
+            };
+            match session.control(remove).await {
+                Ok(_) => {
+                    self.wait(&input, false);
+                }
+                // It ran before it could be taken out.
+                Err(OpError::NotQueued) => {
+                    self.removing.remove(&input);
+                }
+                Err(error) => {
+                    self.removing.remove(&input);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops what waits here, returning how much that was.
+    fn drop_waiting(&mut self) -> usize {
+        let waiting = std::mem::take(&mut self.held);
+        for id in &waiting {
+            self.inputs.remove(id);
+            self.mark(id, InputState::Discarded);
+        }
+        waiting.len()
     }
 
     /// Cancels the requests behind open cards that wait on no turn: a turn's
@@ -1330,53 +1375,23 @@ impl Actor {
                 self.report().await;
                 return None;
             }
-            return Some(NOTHING_RUNNING.to_owned());
+            return Some(match self.drop_waiting() {
+                0 => NOTHING_RUNNING.to_owned(),
+                dropped => super::runtime::held_dropped(dropped),
+            });
         };
         if pause {
             self.paused = true;
-            let mut held_any = false;
-            let live = session.live_work();
-            for queued in &live.queued {
-                let Some(input) = queued.input.clone() else {
-                    continue;
-                };
-                if !self.inputs.contains_key(&input) {
-                    // Someone else's queued input (a terminal); leave it.
-                    continue;
-                }
-                self.removing.insert(input.clone());
-                match session
-                    .control(Op::Queue {
-                        action: QueueOp::Remove {
-                            entry: queued.entry.clone(),
-                        },
-                    })
-                    .await
-                {
-                    Ok(_) => {
-                        self.mark(&input, InputState::Pending);
-                        held_any = true;
-                    }
-                    // It ran before it could be held; nothing to keep.
-                    Err(OpError::NotQueued) => {
-                        self.removing.remove(&input);
-                    }
-                    Err(error) => {
-                        self.removing.remove(&input);
-                        // Not paused after all: input already held runs
-                        // again, and the chat no longer reports Paused.
-                        if held_any {
-                            self.resume().await;
-                        } else {
-                            self.paused = false;
-                            self.report().await;
-                        }
-                        return Some(format!(
-                            "Could not hold queued input, so the agent was not paused: {}",
-                            error.reason()
-                        ));
-                    }
-                }
+            if let Err(error) = self.take_queued(&session).await {
+                // Not paused after all: what waits here runs again, and the
+                // chat no longer reports Paused.
+                self.paused = false;
+                self.release_held().await;
+                self.report().await;
+                return Some(format!(
+                    "Could not hold queued input, so the agent was not paused: {}",
+                    error.reason()
+                ));
             }
         }
         let live = session.live_work();
@@ -1409,48 +1424,41 @@ impl Actor {
         None
     }
 
-    /// Resume paused work: input kept pending runs again, in order.
+    /// Resume paused work: what waits runs, in order.
     async fn resume(&mut self) -> Option<String> {
         self.paused = false;
-        let mut kept: Vec<(i64, PendingInput)> = self
-            .inputs
-            .iter()
-            .filter(|(id, _)| {
-                self.agent
-                    .ledger
-                    .get(id.as_str())
-                    .ok()
-                    .flatten()
-                    .is_some_and(|record| record.state == InputState::Pending)
-            })
-            .map(|(_, (_, pending, message_id))| (*message_id, pending.clone()))
-            .collect();
-        kept.sort_by_key(|(message_id, _)| *message_id);
-        if kept.is_empty() {
-            // Native input queued from elsewhere starts again too.
-            if let Some(session) = self.held_session()
-                && !session.live_work().queued.is_empty()
-                && session.availability().op(OpKind::QueueStart).is_supported()
-                && let Err(error) = session
-                    .control(Op::Queue {
-                        action: QueueOp::Start,
-                    })
-                    .await
-                // Taken already: it runs.
-                && !matches!(error, OpError::NotQueued)
-            {
-                return Some(format!("Could not resume the queue: {}", error.reason()));
-            }
-            self.report().await;
+        let first = self.held.front().and_then(|id| self.inputs.get(id));
+        if let Some((_, first, _)) = first.cloned() {
+            self.run_input(first).await;
+            self.release_held().await;
             return None;
         }
-        for (_, pending) in kept {
-            self.event(HoldEvent::AcquireRequested {
-                input: Some(pending),
-            })
-            .await;
+        // Native input queued from elsewhere starts again too.
+        if let Some(session) = self.held_session()
+            && !session.live_work().queued.is_empty()
+            && session.availability().op(OpKind::QueueStart).is_supported()
+            && let Err(error) = session
+                .control(Op::Queue {
+                    action: QueueOp::Start,
+                })
+                .await
+            // Taken already: it runs.
+            && !matches!(error, OpError::NotQueued)
+        {
+            return Some(format!("Could not resume the queue: {}", error.reason()));
         }
+        self.report().await;
         None
+    }
+
+    /// Runs `pending` once the session is there, after what already waits.
+    async fn run_input(&mut self, pending: PendingInput) {
+        if self.held_session().is_some() {
+            self.deliver(pending).await;
+        } else {
+            self.wait(&pending.id, false);
+            self.event(HoldEvent::AcquireRequested).await;
+        }
     }
 
     async fn action(&mut self, message_id: i64, actor: i64, data: ActionData) -> Option<String> {
@@ -1523,22 +1531,6 @@ impl Actor {
                 )
                 .await
             }
-            ActionData::ReleaseConfirm | ActionData::ReleaseCancel | ActionData::ReleaseRetry => {
-                if !grants.permits(Operation::Stop) {
-                    return Some(NO_ACCESS.to_owned());
-                }
-                if self.release_card != Some(message_id) {
-                    return Some(NOT_PENDING.to_owned());
-                }
-                let event = match data {
-                    ActionData::ReleaseConfirm => HoldEvent::ReleaseConfirmed,
-                    ActionData::ReleaseCancel => HoldEvent::ReleaseCancelled,
-                    _ => HoldEvent::ReleaseRetry,
-                };
-                self.close_release_card().await;
-                self.event(event).await;
-                None
-            }
             // Older progress messages still carry this button.
             ActionData::FullOutput => Some("That output is in the session history.".to_owned()),
             ActionData::ForkHere => {
@@ -1554,39 +1546,6 @@ impl Actor {
                     return Some(NO_ACCESS.to_owned());
                 }
                 self.event(HoldEvent::TakeOver).await;
-                None
-            }
-            ActionData::Pending { i, run } => {
-                let Ok(id) = InputId::new(i) else {
-                    return Some(NOT_PENDING.to_owned());
-                };
-                let Some((_, pending, _)) = self.inputs.get(&id).cloned() else {
-                    return Some(NOT_PENDING.to_owned());
-                };
-                // Only the sender decides about their own message.
-                if pending.sender.0 != actor && actor != self.agent.owner_user_id {
-                    return Some(NO_ACCESS.to_owned());
-                }
-                if let Some(card) = self.offers.remove(&id) {
-                    let text = if run { "Running it now." } else { "Discarded." };
-                    let _ = api::edit_doc(
-                        &self.agent.bot,
-                        self.chat_id,
-                        card,
-                        &paragraph(text),
-                        Some(proto::MessageActions::default()),
-                    )
-                    .await;
-                }
-                if run {
-                    self.event(HoldEvent::AcquireRequested {
-                        input: Some(pending),
-                    })
-                    .await;
-                } else {
-                    self.inputs.remove(&id);
-                    self.mark(&id, InputState::Discarded);
-                }
                 None
             }
         }
@@ -1793,17 +1752,8 @@ impl Actor {
     async fn effect(&mut self, effect: HoldEffect) -> Option<HoldEvent> {
         match effect {
             HoldEffect::Acquire => self.acquire().await,
-            HoldEffect::Deliver { inputs } => {
-                for pending in inputs {
-                    self.deliver(pending).await;
-                }
-                let retained = std::mem::take(&mut self.retained);
-                self.offer(retained).await;
-                self.clear_starting().await;
-                None
-            }
-            HoldEffect::OfferPending { inputs } => {
-                self.offer(inputs).await;
+            HoldEffect::Ready => {
+                self.release_held().await;
                 self.clear_starting().await;
                 None
             }
@@ -1814,7 +1764,7 @@ impl Actor {
                     self.renderer.vocabulary().product(),
                     &by,
                     refusal.as_ref(),
-                );
+                ) + &self.waiting_note();
                 let actions = if by.surface == HeldSurface::DesktopApp {
                     button_rows(&[
                         ("Continue here", ActionData::TakeOver, ActionStyle::Primary),
@@ -1828,96 +1778,7 @@ impl Actor {
                 None
             }
             HoldEffect::TakeOver => self.take_over().await,
-            HoldEffect::ProbeHolder => self.probe().await,
-            HoldEffect::ReleaseStarted { .. } => {
-                let agent = &self.agent.agent_name;
-                if self.release_notice.is_some() {
-                    self.notice(&format!(
-                        "Still releasing {agent}; this takes a few seconds."
-                    ))
-                    .await;
-                } else {
-                    self.release_notice = self
-                        .notice(&format!(
-                            "Releasing {agent}. How to continue follows once it lets go."
-                        ))
-                        .await;
-                }
-                None
-            }
-            HoldEffect::ReleaseAbandoned => {
-                self.close_release_card().await;
-                if let Some(notice) = self.release_notice.take() {
-                    self.edit(notice, &paragraph("Release cancelled."), None)
-                        .await;
-                }
-                None
-            }
-            HoldEffect::ConfirmRelease { live, .. } => {
-                let mut parts = Vec::new();
-                if live.turn.is_some() {
-                    parts.push("stop the running turn".to_owned());
-                }
-                if !live.queued.is_empty() {
-                    parts.push(format!(
-                        "keep {} queued message(s) pending in Inline",
-                        live.queued.len()
-                    ));
-                }
-                if !live.interactions.is_empty() {
-                    parts.push(format!(
-                        "cancel {} open request(s)",
-                        live.interactions.len()
-                    ));
-                }
-                if !live.children.is_empty() {
-                    parts.push(format!("stop {} background task(s)", live.children.len()));
-                }
-                if !live.wakeups.is_empty() {
-                    parts.push(format!("drop {} scheduled run(s)", live.wakeups.len()));
-                }
-                let text = format!(
-                    "Releasing {} will {}.",
-                    self.agent.agent_name,
-                    parts.join(", ")
-                );
-                let actions = button_rows(&[
-                    (
-                        "Release",
-                        ActionData::ReleaseConfirm,
-                        ActionStyle::Destructive,
-                    ),
-                    ("Cancel", ActionData::ReleaseCancel, ActionStyle::Default),
-                ]);
-                self.release_card = self.notice_with(&text, actions).await;
-                None
-            }
-            HoldEffect::Step(step) => {
-                let outcome = self.step(&step).await;
-                Some(HoldEvent::StepFinished { step, outcome })
-            }
-            HoldEffect::ReleaseFenced { failed, .. } => {
-                let reason = match &failed.outcome {
-                    ReleaseStepOutcome::Failed { reason }
-                    | ReleaseStepOutcome::Unknown { reason } => reason.clone(),
-                    ReleaseStepOutcome::Done => String::new(),
-                };
-                let text = format!(
-                    "The release stopped: {} did not finish ({reason}). Nothing more is sent until you retry or cancel.",
-                    step_label(&failed.step)
-                );
-                let actions = button_rows(&[
-                    ("Retry", ActionData::ReleaseRetry, ActionStyle::Primary),
-                    (
-                        "Cancel release",
-                        ActionData::ReleaseCancel,
-                        ActionStyle::Default,
-                    ),
-                ]);
-                self.release_card = self.notice_with(&text, actions).await;
-                None
-            }
-            HoldEffect::Unsubscribe | HoldEffect::CloseStdin { .. } => {
+            HoldEffect::Close => {
                 let Some(session) = self.session.clone() else {
                     return Some(HoldEvent::Detached);
                 };
@@ -1934,35 +1795,14 @@ impl Actor {
                 self.finish_output().await;
                 // Dropping the last handle stops the process (its supervisor
                 // closes stdin, then kills and reaps it).
-                self.session = None;
-                *self
-                    .catalog_session
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = None;
-                self.events = None;
-                self.unbind_tools();
+                self.drop_session();
                 Some(HoldEvent::Detached)
             }
-            HoldEffect::Released { cause, receipts } => {
-                self.released(cause, &receipts).await;
+            HoldEffect::Released { cause } => {
+                self.released(cause).await;
                 None
             }
-            HoldEffect::PendingNotDelivered { inputs } => {
-                for pending in &inputs {
-                    self.mark(&pending.id, InputState::Pending);
-                    self.held.retain(|held| held != &pending.id);
-                }
-                // Held input the release already kept is counted once.
-                let kept = self.keep_pending(inputs);
-                if kept > 0 {
-                    self.notice(&format!(
-                        "{kept} message(s) stay pending in Inline; you'll be offered to run them next time."
-                    ))
-                    .await;
-                }
-                None
-            }
-            HoldEffect::Fork { .. } => match self.fork_here().await {
+            HoldEffect::Fork => match self.fork_here().await {
                 Ok(()) => Some(HoldEvent::Acquired),
                 Err(error) => {
                     self.notice(&format!("Could not fork the session: {error}"))
@@ -1971,22 +1811,36 @@ impl Actor {
                 }
             },
             HoldEffect::Lost => {
-                self.keep_held_pending().await;
-                self.session = None;
-                *self
-                    .catalog_session
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = None;
-                self.events = None;
-                self.turn = None;
-                self.unbind_tools();
+                self.drop_session();
                 self.notice(&format!(
-                    "{} stopped unexpectedly. Your next message starts it again.",
-                    self.agent.agent_name
+                    "{} stopped unexpectedly. Your next message starts it again.{}",
+                    self.agent.agent_name,
+                    self.waiting_note()
                 ))
                 .await;
                 None
             }
+        }
+    }
+
+    /// The session is over here: it no longer acts for this thread.
+    fn drop_session(&mut self) {
+        self.session = None;
+        *self
+            .catalog_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        self.events = None;
+        self.turn = None;
+        self.unbind_tools();
+    }
+
+    /// Said where the agent can't run now: what happens to what waits.
+    fn waiting_note(&self) -> String {
+        match self.held.len() {
+            0 => String::new(),
+            1 => " The message that waits runs with your next one.".to_owned(),
+            count => format!(" The {count} messages that wait run with your next one."),
         }
     }
 
@@ -2092,22 +1946,6 @@ impl Actor {
 
     async fn acquire(&mut self) -> Option<HoldEvent> {
         self.catch_up_import().await;
-        // A session the holder probe already resumed is adopted like any
-        // other, with its tools, title and settings.
-        if let Some(session) = self.probe.take() {
-            return match self.adopt(session, false).await {
-                Ok(()) => Some(HoldEvent::Acquired),
-                Err(OpenFailure::HeldElsewhere(by)) => Some(HoldEvent::AcquireConflict { by }),
-                Err(OpenFailure::Other(message)) => {
-                    self.notice(&format!(
-                        "{} could not start: {message}",
-                        self.agent.agent_name
-                    ))
-                    .await;
-                    Some(HoldEvent::Detached)
-                }
-            };
-        }
         let mode = match (self.native.clone(), self.fork_from.take()) {
             (Some(session), _) => OpenMode::Resume { session },
             (None, Some(session)) => OpenMode::Fork {
@@ -2137,8 +1975,10 @@ impl Actor {
             Err(OpenFailure::HeldElsewhere(by)) => Some(HoldEvent::AcquireConflict { by }),
             Err(OpenFailure::Other(message)) => {
                 self.notice(&format!(
-                    "{} could not start: {message}",
-                    self.agent.agent_name
+                    "{} could not start: {}.{}",
+                    self.agent.agent_name,
+                    message.trim_end_matches('.'),
+                    self.waiting_note()
                 ))
                 .await;
                 Some(HoldEvent::Detached)
@@ -2175,15 +2015,12 @@ impl Actor {
         }
     }
 
-    /// A message from a person waits on this acquire to run as a turn
-    /// (passive context and offers start none).
+    /// A message from a person waits for the session to run as a turn
+    /// (passive context starts none).
     fn waits_for_turn(&self) -> bool {
-        let HoldState::Acquiring { pending, .. } = self.hold.state() else {
-            return false;
-        };
-        pending.iter().any(|pending| {
+        self.held.iter().any(|id| {
             self.inputs
-                .get(&pending.id)
+                .get(id)
                 .is_some_and(|(input, _, _)| !matches!(input.delivery, Delivery::Passive))
         })
     }
@@ -2214,20 +2051,6 @@ impl Actor {
         let ops = self.renderer.not_started();
         self.render(ops).await;
         self.sync_working().await;
-    }
-
-    async fn probe(&mut self) -> Option<HoldEvent> {
-        let native = self.native.clone()?;
-        match self
-            .open_session(OpenMode::Resume { session: native })
-            .await
-        {
-            Ok(session) => {
-                self.probe = Some(session);
-                Some(HoldEvent::ElsewhereFreed)
-            }
-            Err(_) => None,
-        }
     }
 
     async fn open(&mut self, mode: OpenMode) -> Result<(), OpenFailure> {
@@ -2639,26 +2462,18 @@ impl Actor {
             return;
         }
         let Some(session) = self.session.clone() else {
-            self.held.retain(|held| held != &pending.id);
-            self.keep_pending(vec![pending]);
+            self.wait(&pending.id, false);
             return;
         };
-        // Input for a running turn the harness cannot join goes out once that
-        // turn ends, behind anything already waiting, so input runs in order.
-        let waits = if self.held.contains(&pending.id) {
-            self.held.front() != Some(&pending.id) || waits_for_turn(&session, &input.delivery)
-        } else {
-            let newly = !self.held.is_empty() || waits_for_turn(&session, &input.delivery);
-            if newly {
-                self.hold_input(&pending.id, message_id, false, true).await;
-                // Held only behind others: the oldest may be free to go.
+        // What waits goes first, so input runs in order. A turn the harness
+        // cannot join ends first.
+        let behind = self.held.front().is_some_and(|first| first != &pending.id);
+        let waits = waits_for_turn(&session, &input.delivery);
+        if behind || waits {
+            self.hold_input(&pending.id, message_id, false, waits).await;
+            if behind {
                 Box::pin(self.release_held()).await;
-                return;
             }
-            false
-        };
-        if waits {
-            self.hold_input(&pending.id, message_id, false, true).await;
             return;
         }
         // A model or level the agent didn't take yet gets one more try.
@@ -2853,11 +2668,6 @@ impl Actor {
                 )
                 .await;
             }
-            Err(SendError::HeldElsewhere(by)) => {
-                self.mark(&pending.id, InputState::Pending);
-                self.keep_pending(vec![pending]);
-                Box::pin(self.event(HoldEvent::AcquireConflict { by })).await;
-            }
             Err(error) => {
                 self.inputs.remove(&pending.id);
                 self.mark(&pending.id, InputState::Failed);
@@ -2874,18 +2684,27 @@ impl Actor {
         }
     }
 
-    /// Keeps input for after the running turn, in arrival order (`front` for
-    /// one that was next when a turn beat it). The sender hears once: `note`
-    /// is false for input already told.
-    async fn hold_input(&mut self, id: &InputId, message_id: i64, front: bool, note: bool) {
+    /// Puts input with what waits (`front` for one that was next), unless it
+    /// already is. Whether it was put there.
+    fn wait(&mut self, id: &InputId, front: bool) -> bool {
         self.mark(id, InputState::Pending);
         if self.held.contains(id) {
-            return;
+            return false;
         }
         if front {
             self.held.push_front(id.clone());
         } else {
             self.held.push_back(id.clone());
+        }
+        true
+    }
+
+    /// Keeps input for after the running turn, in arrival order (`front` for
+    /// one that was next when a turn beat it). The sender hears once: `note`
+    /// is false for input already told.
+    async fn hold_input(&mut self, id: &InputId, message_id: i64, front: bool, note: bool) {
+        if !self.wait(id, front) {
+            return;
         }
         if !note {
             self.report().await;
@@ -2914,29 +2733,25 @@ impl Actor {
             .any(|card| open.contains(&card.interaction))
     }
 
-    /// Sends the oldest held input once no turn is in its way. Without mid-turn
-    /// input each starts its own turn, so the rest wait for that one to
-    /// end. Pause keeps them all.
+    /// Runs what waits, oldest first, while the session is open and no turn is
+    /// in the way. Without mid-turn input each starts its own turn, so the
+    /// rest wait for that one to end. Pause keeps them all.
     async fn release_held(&mut self) {
         // An agent that exits ends its turn first, then says it is gone.
         self.read_ready().await;
         while !self.paused {
-            let Some(id) = self.held.front().cloned() else {
+            let (Some(session), Some(id)) = (self.held_session(), self.held.front().cloned())
+            else {
                 return;
             };
             let Some((input, pending, _)) = self.inputs.get(&id).cloned() else {
                 self.held.pop_front();
                 continue;
             };
-            if let Some(session) = &self.session
-                && waits_for_turn(session, &input.delivery)
-            {
+            if waits_for_turn(&session, &input.delivery) {
                 return;
             }
-            self.event(HoldEvent::AcquireRequested {
-                input: Some(pending),
-            })
-            .await;
+            Box::pin(self.run_input(pending)).await;
             if self.held.front() == Some(&id) {
                 // Waiting on the session, or held again.
                 if self.inputs.contains_key(&id) {
@@ -2947,181 +2762,10 @@ impl Actor {
         }
     }
 
-    /// The session went away with input still held: it stays pending in
-    /// Inline and is offered at the next acquisition, like input a release
-    /// kept.
-    async fn keep_held_pending(&mut self) {
-        let held: Vec<PendingInput> = self
-            .held
-            .drain(..)
-            .filter_map(|id| self.inputs.get(&id).map(|(_, pending, _)| pending.clone()))
-            .collect();
-        if held.is_empty() {
-            return;
-        }
-        for pending in &held {
-            self.mark(&pending.id, InputState::Pending);
-        }
-        let kept = self.keep_pending(held);
-        if kept > 0 {
-            self.notice(&format!(
-                "{kept} held message(s) stay pending in Inline; you'll be offered to run them next time."
-            ))
-            .await;
-        }
-    }
-
-    /// Keeps input to offer at the next acquisition, each once. Returns how
-    /// many were not kept already.
-    fn keep_pending(&mut self, inputs: Vec<PendingInput>) -> usize {
-        let mut kept = 0;
-        for pending in inputs {
-            if !self
-                .retained
-                .iter()
-                .any(|retained| retained.id == pending.id)
-            {
-                self.retained.push(pending);
-                kept += 1;
-            }
-        }
-        kept
-    }
-
-    async fn offer(&mut self, inputs: Vec<PendingInput>) {
-        for pending in inputs {
-            let Some((_, _, message_id)) = self.inputs.get(&pending.id).cloned() else {
-                continue;
-            };
-            if !self
-                .agent
-                .access
-                .grants(pending.sender.0)
-                .await
-                .permits(pending.required)
-            {
-                continue;
-            }
-            self.mark(&pending.id, InputState::Pending);
-            let actions = button_rows(&[
-                (
-                    "Run it",
-                    ActionData::Pending {
-                        i: pending.id.to_string(),
-                        run: true,
-                    },
-                    ActionStyle::Primary,
-                ),
-                (
-                    "Discard",
-                    ActionData::Pending {
-                        i: pending.id.to_string(),
-                        run: false,
-                    },
-                    ActionStyle::Default,
-                ),
-            ]);
-            let doc = paragraph(&format!(
-                "This message is still pending for {}. Run it now?",
-                self.agent.agent_name
-            ));
-            if let Ok(card) = api::send_doc(
-                &self.agent.bot,
-                self.chat_id,
-                Some(message_id),
-                &doc,
-                actions,
-                Notify::Normal,
-            )
-            .await
-            {
-                self.remember(card);
-                self.offers.insert(pending.id.clone(), card);
-            }
-        }
-    }
-
-    async fn step(&mut self, step: &ReleaseStep) -> ReleaseStepOutcome {
-        let Some(session) = self.session.clone() else {
-            return ReleaseStepOutcome::Failed {
-                reason: "the session is not open".to_owned(),
-            };
-        };
-        let op = match step {
-            ReleaseStep::KeepQueuedPending { queued } => {
-                if let Some(input) = &queued.input {
-                    self.removing.insert(input.clone());
-                }
-                Op::Queue {
-                    action: QueueOp::Remove {
-                        entry: queued.entry.clone(),
-                    },
-                }
-            }
-            ReleaseStep::CancelInteraction { interaction } => Op::Answer {
-                interaction: interaction.clone(),
-                response: InteractionResponse::Cancel,
-                by: UserId(self.agent.owner_user_id),
-            },
-            ReleaseStep::InterruptTurn { .. } => Op::Interrupt {
-                cancel_queued: false,
-            },
-            ReleaseStep::StopChild { child } => Op::StopChild {
-                child: child.clone(),
-            },
-            // No native call cancels a wakeup; leaving one is a no-op.
-            ReleaseStep::CancelWakeup { .. } | ReleaseStep::LeaveWakeup { .. } => {
-                return ReleaseStepOutcome::Done;
-            }
-        };
-        let outcome = match tokio::time::timeout(
-            inline_agent_bridge::group::RELEASE_STEP_TIMEOUT,
-            session.control(op),
-        )
-        .await
-        {
-            Ok(Ok(_)) => ReleaseStepOutcome::Done,
-            // It ran before it could be held: nothing is left to keep.
-            Ok(Err(OpError::NotQueued)) => {
-                if let ReleaseStep::KeepQueuedPending { queued } = step
-                    && let Some(input) = &queued.input
-                {
-                    self.removing.remove(input);
-                }
-                return ReleaseStepOutcome::Done;
-            }
-            Ok(Err(OpError::Unknown(reason))) => ReleaseStepOutcome::Unknown { reason },
-            Ok(Err(OpError::InteractionNotPending)) => ReleaseStepOutcome::Done,
-            Ok(Err(error)) => ReleaseStepOutcome::Failed {
-                reason: error.to_string(),
-            },
-            Err(_) => ReleaseStepOutcome::Unknown {
-                reason: "the harness did not answer in time".to_owned(),
-            },
-        };
-        if let (ReleaseStep::KeepQueuedPending { queued }, ReleaseStepOutcome::Done) =
-            (step, &outcome)
-            && let Some(input) = &queued.input
-        {
-            self.mark(input, InputState::Pending);
-        }
-        outcome
-    }
-
-    async fn released(&mut self, cause: ReleaseCause, receipts: &[ReleaseReceipt]) {
-        self.keep_held_pending().await;
+    async fn released(&mut self, cause: ReleaseCause) {
         self.finish_output().await;
-        self.session = None;
-        *self
-            .catalog_session
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = None;
-        self.events = None;
-        self.turn = None;
-        // The harness confirmed the release: the session no longer acts here.
-        self.unbind_tools();
-        self.close_release_card().await;
-        if !cause.is_explicit() {
+        self.drop_session();
+        if cause != ReleaseCause::Asked {
             return;
         }
         let mut builder = DocBuilder::new();
@@ -3129,25 +2773,6 @@ impl Actor {
             "{} is released. Nothing from Inline runs until it is mentioned again.",
             self.agent.agent_name
         ));
-        let done: Vec<String> = receipts
-            .iter()
-            .filter(|receipt| receipt.outcome == ReleaseStepOutcome::Done)
-            .map(|receipt| step_label(&receipt.step))
-            .collect();
-        if !done.is_empty() {
-            builder.paragraph(&format!("Done: {}.", done.join(", ")));
-        }
-        let missed: Vec<String> = receipts
-            .iter()
-            .filter(|receipt| receipt.outcome != ReleaseStepOutcome::Done)
-            .map(|receipt| step_label(&receipt.step))
-            .collect();
-        if !missed.is_empty() {
-            builder.paragraph(&format!(
-                "Could not confirm: {}. Check it where you continue.",
-                missed.join(", ")
-            ));
-        }
         if let (Some(native), Some(provider)) = (&self.native, self.agent.handoff_provider()) {
             match handoff_instruction(
                 provider,
@@ -3676,11 +3301,8 @@ impl Actor {
                     self.inputs.remove(id);
                     self.settled(id).await;
                 }
-                // Taken out of the queue by this bridge (pause or release):
-                // kept pending in Inline.
-                InputFact::Cancelled if self.removing.remove(id) => {
-                    self.mark(id, InputState::Pending);
-                }
+                // Taken out of the queue by this bridge (`take_queued`).
+                InputFact::Cancelled if self.removing.remove(id) => {}
                 InputFact::Cancelled => {
                     self.mark(id, InputState::Failed);
                     if let Some((_, _, message_id)) = self.inputs.remove(id) {
@@ -3709,10 +3331,6 @@ impl Actor {
                 if let Some(event) = run_state_event(state) {
                     self.event(event).await;
                 }
-            }
-            Event::Held { by: Some(by) } => {
-                self.event(HoldEvent::AcquireConflict { by: by.clone() })
-                    .await;
             }
             Event::PromptSuggestion { turn, text } => {
                 self.suggest(turn.as_ref(), text).await;
@@ -4707,17 +4325,6 @@ impl Actor {
         }
     }
 
-    async fn close_release_card(&mut self) {
-        if let Some(card) = self.release_card.take() {
-            self.edit(
-                card,
-                &paragraph("Release request closed."),
-                Some(proto::MessageActions::default()),
-            )
-            .await;
-        }
-    }
-
     /// Records where an input stands; true once it is saved. A failed save
     /// is kept and written again with the next one, and until then the
     /// ledger still holds the earlier state, which a restart reconciles.
@@ -4883,18 +4490,13 @@ impl Actor {
             revision: revision(self.started_ms),
             ..Default::default()
         };
-        // The idle rule detaches silently (Codex right after each turn, then
-        // up to its unload delay): only an explicit release shows releasing.
-        let releasing = match self.hold.state() {
-            HoldState::Detaching { request, .. } => request.cause.is_explicit(),
-            HoldState::ConfirmingRelease { .. }
-            | HoldState::Releasing { .. }
-            | HoldState::ReleaseFenced { .. } => true,
-            _ => false,
-        };
         let run_state = match self.hold.state() {
             HoldState::HeldElsewhere { .. } => proto::AgentRunState::HeldElsewhere,
-            _ if releasing => proto::AgentRunState::Releasing,
+            // The idle rule closes silently: only one asked for shows.
+            HoldState::Closing {
+                cause: ReleaseCause::Asked,
+                ..
+            } => proto::AgentRunState::Releasing,
             _ if self.stopping => proto::AgentRunState::Stopping,
             _ if self.waiting.is_some() => {
                 let (reason, card) = self.waiting.expect("waiting");
@@ -4923,7 +4525,7 @@ impl Actor {
             _ => proto::AgentRunState::Idle,
         };
         state.run_state = run_state as i32;
-        // Input held for a harness without mid-turn input waits as a queue.
+        // What waits here counts as a queue too.
         state.queued_count = (self.live.queued.len() + self.held.len()) as u32;
         let key = proto::AgentSessionState {
             revision: 0,
@@ -5019,6 +4621,32 @@ fn live_turn(session: &Arc<dyn Session>) -> Option<TurnId> {
     session.live_work().turn
 }
 
+/// Ends the open requests, the turn and the background work of a session that
+/// is handed back.
+async fn end_work(session: &Arc<dyn Session>, by: UserId) {
+    let live = session.live_work();
+    for interaction in live.interactions {
+        let response = InteractionResponse::Cancel;
+        let _ = session
+            .control(Op::Answer {
+                interaction,
+                response,
+                by,
+            })
+            .await;
+    }
+    if live.turn.is_some() {
+        let _ = session
+            .control(Op::Interrupt {
+                cancel_queued: true,
+            })
+            .await;
+    }
+    if !live.children.is_empty() {
+        let _ = stop_background(session, &live.children).await;
+    }
+}
+
 /// Ends background work that outlived its turn. OpenCode's own stop ends
 /// its jobs, shells and sub-agents in order; elsewhere each child is
 /// stopped by itself, as an interrupt there needs a running turn.
@@ -5048,7 +4676,7 @@ async fn stop_background(
             child: child.clone(),
         })
     }));
-    match tokio::time::timeout(inline_agent_bridge::group::RELEASE_STEP_TIMEOUT, stops).await {
+    match tokio::time::timeout(END_WORK_WITHIN, stops).await {
         Ok(stopped) => stopped
             .into_iter()
             .find_map(Result::err)
@@ -5338,17 +4966,6 @@ fn held_label(by: &HeldBy) -> String {
     match &by.detail {
         Some(detail) if !detail.is_empty() => format!("{surface} ({detail})"),
         _ => surface.to_owned(),
-    }
-}
-
-fn step_label(step: &ReleaseStep) -> String {
-    match step {
-        ReleaseStep::KeepQueuedPending { .. } => "keep queued input pending".to_owned(),
-        ReleaseStep::CancelInteraction { .. } => "cancel an open request".to_owned(),
-        ReleaseStep::InterruptTurn { .. } => "stop the running turn".to_owned(),
-        ReleaseStep::StopChild { .. } => "stop a background task".to_owned(),
-        ReleaseStep::CancelWakeup { wakeup } => format!("cancel the wakeup {wakeup}"),
-        ReleaseStep::LeaveWakeup { wakeup } => format!("leave the wakeup {wakeup}"),
     }
 }
 
@@ -5690,7 +5307,7 @@ mod tests {
             Vocabulary::Grok,
         ] {
             let mut hold = HoldMachine::new(idle_release_for(vocabulary));
-            hold.handle(HoldEvent::AcquireRequested { input: None }, 0);
+            hold.handle(HoldEvent::AcquireRequested, 0);
             hold.handle(HoldEvent::Acquired, 0);
             // Six turns over several minutes, with the real 15-second idle ticks.
             for turn in 0..6 {
@@ -5712,7 +5329,7 @@ mod tests {
                 );
                 for tick in [15_000, 30_000, 45_000] {
                     assert!(hold.handle(HoldEvent::Tick, started + tick).is_empty());
-                    assert!(hold.admits());
+                    assert!(matches!(hold.state(), HoldState::Held { .. }));
                 }
             }
             let last_activity = 301_000;
@@ -5720,13 +5337,10 @@ mod tests {
                 hold.handle(HoldEvent::Tick, last_activity + 1_799_999)
                     .is_empty()
             );
-            let effects = hold.handle(HoldEvent::Tick, last_activity + 1_800_000);
-            assert!(
-                effects
-                    .iter()
-                    .any(|effect| matches!(effect, HoldEffect::CloseStdin { .. }))
+            assert_eq!(
+                hold.handle(HoldEvent::Tick, last_activity + 1_800_000),
+                [HoldEffect::Close]
             );
-            assert!(!hold.admits());
             // A failed close has a bounded fallback rather than an endless detach.
             assert_eq!(
                 hold.handle(HoldEvent::Tick, last_activity + 1_810_000),
@@ -6080,9 +5694,7 @@ pub(crate) mod recovery_tests {
             fork_at: known.fork_at.clone(),
             session: None,
             events: None,
-            probe: None,
             inputs: HashMap::new(),
-            retained: Vec::new(),
             held: VecDeque::new(),
             removing: HashSet::new(),
             paused: false,
@@ -6093,11 +5705,9 @@ pub(crate) mod recovery_tests {
             live: Default::default(),
             cards: HashMap::new(),
             card_by_interaction: HashMap::new(),
-            release_card: None,
             release_notice: None,
             held_by: None,
             take_over_refusal: None,
-            offers: HashMap::new(),
             slots: HashMap::new(),
             edits: HashMap::new(),
             resend: HashSet::new(),
@@ -6430,8 +6040,7 @@ pub(crate) mod recovery_tests {
             }
         };
         let mut work = actor(agent);
-        work.hold
-            .handle(HoldEvent::AcquireRequested { input: None }, 0);
+        work.hold.handle(HoldEvent::AcquireRequested, 0);
         work.hold.handle(HoldEvent::Acquired, 0);
         work.session = Some(session);
 
@@ -6548,8 +6157,7 @@ pub(crate) mod recovery_tests {
 
         let key = session.key().clone();
         let mut work = actor(agent);
-        work.hold
-            .handle(HoldEvent::AcquireRequested { input: None }, 0);
+        work.hold.handle(HoldEvent::AcquireRequested, 0);
         work.hold.handle(HoldEvent::Acquired, 0);
         work.session = Some(session);
 
