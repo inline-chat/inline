@@ -2,7 +2,9 @@ import Auth
 import InlineIOSUI
 import InlineKit
 import InlineProtocol
+import InlineUI
 import Logger
+import SwiftUI
 import UIKit
 
 /// The composer's sticker button, the picker it puts in the keyboard's place, and the stickers offered
@@ -17,7 +19,7 @@ extension ComposeView {
   }
 
   func installStickerButton(in content: UIView) {
-    guard ExperimentalFeatureFlags.stickersEnabled else { return }
+    guard !StickerKeyboardView.Tab.enabled.isEmpty else { return }
     content.addSubview(stickerButton)
     NSLayoutConstraint.activate([
       stickerButton.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -2),
@@ -41,13 +43,14 @@ extension ComposeView {
   /// The button has the text's place while there is no text.
   func updateStickerButton() {
     guard stickerButton.superview != nil else { return }
-    let isShown = ExperimentalFeatureFlags.stickersEnabled && trailingControlState == .voice && !isAgentLayout && !showsAgentStop && textView.suggestionText == nil
+    let tabs = StickerKeyboardView.Tab.enabled
+    let isShown = !tabs.isEmpty && trailingControlState == .voice && !isAgentLayout && !showsAgentStop && textView.suggestionText == nil
     stickerButton.isHidden = !isShown
     let symbol = showsStickerKeyboard ? "keyboard" : "face.smiling"
     stickerButton.setImage(
       UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal
     )
-    stickerButton.accessibilityLabel = showsStickerKeyboard ? String(localized: "Keyboard") : String(localized: "Stickers")
+    stickerButton.accessibilityLabel = showsStickerKeyboard ? String(localized: "Keyboard") : tabs.map(\.title).formatted(.list(type: .and))
     updateStickerSuggestions()
   }
 
@@ -56,10 +59,16 @@ extension ComposeView {
   }
 
   private func showStickerKeyboard() {
-    textView.inputView = StickerKeyboardView(height: stickerKeyboardHeight, actions: StickerPickerActions(
+    // Both may have been turned off since the button was last updated.
+    guard !StickerKeyboardView.Tab.enabled.isEmpty else { return updateStickerButton() }
+    textView.inputView = StickerKeyboardView(height: stickerKeyboardHeight, stickers: StickerPickerActions(
       send: { [weak self] sticker, silently in self?.sendSticker(sticker, sendMode: silently ? .modeSilent : nil) },
       open: { [weak self] in self?.openStickers($0) },
       search: { [weak self] in self?.searchStickers() }
+    ), gifs: GifPickerActions(
+      send: { [weak self] gif, silently in self?.sendGif(gif, sendMode: silently ? .modeSilent : nil) },
+      notice: { $0.show() },
+      search: { [weak self] in self?.searchGifs() }
     ))
     textView.reloadInputViews()
     textView.becomeFirstResponder()
@@ -107,18 +116,48 @@ extension ComposeView {
     activeTopViewController()?.present(controller, animated: true)
   }
 
+  private func searchGifs() {
+    var close: (() -> Void)?
+    let controller = GifSearchController(actions: GifPickerActions(
+      send: { [weak self] gif, silently in
+        close?()
+        self?.sendGif(gif, sendMode: silently ? .modeSilent : nil)
+      },
+      notice: { $0.show() },
+      search: nil
+    ))
+    // A sheet covers the app's toasts, so it shows its own.
+    let sheet = UIHostingController(rootView: GifSearchSheet(controller: controller).ignoresSafeArea().toastView())
+    close = { [weak sheet] in sheet?.dismiss(animated: true) }
+    sheet.sheetPresentationController?.prefersGrabberVisible = true
+    activeTopViewController()?.present(sheet, animated: true)
+  }
+
   /// Sends a sticker from a pack. It answers the message being replied to, and leaves the draft alone.
   func sendSticker(_ sticker: InlineProtocol.Sticker, sendMode: MessageSendMode? = nil) {
+    sendPicked { SendMessageTransaction(text: nil, peerId: $0, chatId: $1, replyToMsgId: $2, sticker: sticker, sendMode: sendMode) }
+  }
+
+  /// Sends a GIF, in the same way.
+  func sendGif(_ gif: PickableGif, sendMode: MessageSendMode? = nil) {
+    sendPicked {
+      SendMessageTransaction(
+        text: nil, peerId: $0, chatId: $1, replyToMsgId: $2, gif: gif.stored, remoteVideo: gif.remoteVideo, sendMode: sendMode
+      )
+    }
+  }
+
+  private func sendPicked(_ make: (InlineKit.Peer, Int64, Int64?) -> SendMessageTransaction) {
     guard let peerId, let chatId else { return }
     let replyToMsgId = ChatState.shared.getState(peer: peerId).replyingMessageId
-    let transaction = SendMessageTransaction(
-      text: nil, peerId: peerId, chatId: chatId, replyToMsgId: replyToMsgId, sticker: sticker, sendMode: sendMode
-    )
+    let transaction = make(peerId, chatId, replyToMsgId)
     // With no reply to clear, this would bring up the keyboard for an edit or a forward that waits.
     if replyToMsgId != nil { ChatState.shared.clearReplyingMessageId(peer: peerId) }
     IntentDonationCoordinator.donateOutgoing(peerId: peerId, chatId: chatId)
     Task {
-      do { try await Api.realtime.send(transaction) } catch { Log.shared.error("Failed to send sticker", error: error) }
+      do { try await Api.realtime.send(transaction) } catch {
+        Log.shared.error("Failed to send a sticker or GIF", error: error)
+      }
     }
   }
 
@@ -209,4 +248,21 @@ final class ComposeStickerSuggestionsView: UIView {
   required init?(coder _: NSCoder) { fatalError() }
 
   func show(_ stickers: [InlineProtocol.Sticker]) { strip.show(stickers) }
+}
+
+/// The GIF search in a SwiftUI view, which can show toasts.
+private struct GifSearchSheet: UIViewControllerRepresentable {
+  let controller: GifSearchController
+
+  func makeUIViewController(context _: Context) -> GifSearchController { controller }
+  func updateUIViewController(_: GifSearchController, context _: Context) {}
+}
+
+extension GifNotice {
+  @MainActor
+  func show() {
+    ToastManager.shared.showToast(
+      text, type: isError ? .error : .success, systemImage: isError ? "exclamationmark.triangle" : "checkmark"
+    )
+  }
 }
