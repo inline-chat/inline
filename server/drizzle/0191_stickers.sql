@@ -77,5 +77,8 @@ CREATE INDEX "stickers_pack_id_position_idx" ON "stickers" USING btree ("pack_id
 CREATE UNIQUE INDEX "stickers_pack_id_telegram_unique_id_unique" ON "stickers" USING btree ("pack_id","telegram_unique_id");--> statement-breakpoint
 CREATE INDEX "stickers_due_at_idx" ON "stickers" USING btree ("due_at") WHERE "stickers"."state" = 'pending';--> statement-breakpoint
 CREATE INDEX "user_sticker_packs_pack_id_idx" ON "user_sticker_packs" USING btree ("pack_id");--> statement-breakpoint
+-- The GIF migration needs this lock too, and may run in the same transaction. Taken here, it isn't waited for
+-- while messages is locked.
+LOCK TABLE "videos" IN SHARE ROW EXCLUSIVE MODE;--> statement-breakpoint
 -- Last, because it locks every message until the migration ends.
 ALTER TABLE "messages" ADD COLUMN "sticker_id" bigint;
