@@ -307,6 +307,10 @@ export class ModelHost {
       case "deleteMessages": {
         const chatId = inputPeerChatId(input.deleteMessages.peerId)
         if (chatId == null) return undefined
+        const stored = new Set(this.model.chatState(chatId).messages.map(({ id }) => id))
+        if (!input.deleteMessages.messageIds.some((id) => stored.has(id))) {
+          return { error: { code: RpcError_Code.MESSAGE_ID_INVALID, message: "message" } }
+        }
         const updates = this.capture(() =>
           this.model.deleteMessages(chatId, input.deleteMessages.messageIds),
         )

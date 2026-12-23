@@ -22,10 +22,11 @@
  *   changes on this device until the server answers. Edits of one message
  *   are sent one at a time, in order (invariant 4).
  */
-import type {
-  MessageActionResponseUi,
-  MessageFormValue,
-  RpcResult,
+import {
+  RpcError_Code,
+  type MessageActionResponseUi,
+  type MessageFormValue,
+  type RpcResult,
 } from "@inline-chat/protocol/core"
 import {
   ACTION_ANSWER_TIMEOUT_MS,
@@ -826,10 +827,10 @@ const runDelete = async (
   report(result(tx, "accepted", { rows }))
 
   let uncertain = false
+  const toDelete = targets.flatMap((target) =>
+    target.kind === "server" ? [target.messageId] : [],
+  )
   try {
-    const toDelete = targets.flatMap((target) =>
-      target.kind === "server" ? [target.messageId] : [],
-    )
     for (const target of targets) {
       if (target.kind === "media") {
         const landed = await target.outcome
@@ -843,13 +844,16 @@ const runDelete = async (
       else if (landed !== "cancelled") toDelete.push(landed)
     }
     if (toDelete.length > 0) {
-      await account.realtime.execute(
-        deleteMessages({
-          chatId,
-          messageIds: toDelete,
-          peerId: inputPeerForChat(account.db, chatId),
-        }),
-      )
+      const call = deleteMessages({
+        chatId,
+        messageIds: toDelete,
+        peerId: inputPeerForChat(account.db, chatId),
+      })
+      await account.realtime.execute(call).catch((error: unknown) => {
+        // Refused so when it has none of them: somebody else was first.
+        if (!(error instanceof TransactionFailure) || error.errorCode !== RpcError_Code.MESSAGE_ID_INVALID) throw error
+        return account.realtime.dropMessages(chatId, toDelete)
+      })
     }
     report(result(tx, uncertain ? "uncertain" : "confirmed", { rows }))
   } catch (error) {

@@ -1318,13 +1318,17 @@ export class RealtimeClient {
 
   /** These went out from here. Sync may have had them before the answer came, and seen them go again. */
   private async confirmSent(chatId: ChatID, messageIds: MessageID[]) {
-    const peerId = peerOfChat(this.db, chatId)
-    const result = await this.query(getMessages({ peerId, messageIds, again: true }))
+    const result = await this.query(getMessages({ peerId: peerOfChat(this.db, chatId), messageIds, again: true }))
     if (result?.oneofKind !== "getMessages") return
     const found = new Set(result.getMessages.messages.map(({ id }) => messageId(id)))
-    const gone = messageIds.filter((id) => !found.has(id)).map(protocolId)
-    if (gone.length === 0) return
-    const deleted = Update.create({ update: { oneofKind: "deleteMessages", deleteMessages: { peerId, messageIds: gone } } })
+    const gone = messageIds.filter((id) => !found.has(id))
+    if (gone.length > 0) await this.dropMessages(chatId, gone)
+  }
+
+  /** The server has none of these any more, and said so ahead of the update that tells. */
+  async dropMessages(chatId: ChatID, messageIds: readonly MessageID[]) {
+    const deleteMessages = { peerId: peerOfChat(this.db, chatId), messageIds: messageIds.map(protocolId) }
+    const deleted = Update.create({ update: { oneofKind: "deleteMessages", deleteMessages } })
     await hydrateDeletedMessages(this.db, [deleted])
     await this.db.commit(() => void applyUpdates(this.db, [deleted]))
   }
