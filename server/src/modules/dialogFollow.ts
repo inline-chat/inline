@@ -2,11 +2,13 @@ import { DialogFollowMode, type Update } from "@inline-chat/protocol/core"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { db } from "@in/server/db"
 import { UsersModel } from "@in/server/db/models/users"
+import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { dialogs, type DbChat, type DbDialog, type DbNewDialog } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { and, eq, inArray } from "drizzle-orm"
 
@@ -179,9 +181,9 @@ export async function setDialogFollowModeForUsers(input: {
       missingUserIds.forEach((userId) => followModeChangedUserIds.add(userId))
     }
 
-    if (followModeChangedUserIds.size > 0) {
-      await enqueueFollowModeUpdates(tx, input.chat, Array.from(followModeChangedUserIds), input.followMode)
-    }
+    const stored = followModeChangedUserIds.size > 0
+      ? await enqueueFollowModeUpdates(tx, input.chat, Array.from(followModeChangedUserIds), input.followMode)
+      : new Map<number, UpdateSeqAndDate>()
 
     const finalDialogs = await tx
       .select()
@@ -195,12 +197,13 @@ export async function setDialogFollowModeForUsers(input: {
       changedDialogs: finalDialogs.filter((dialog) => changedUserIds.has(dialog.userId)),
       unhiddenDialogs: finalDialogs.filter((dialog) => unhiddenUserIds.has(dialog.userId)),
       followModeChangedDialogs: finalDialogs.filter((dialog) => followModeChangedUserIds.has(dialog.userId)),
+      stored,
     }
   })
 
   const updates = result.followModeChangedDialogs.map((dialog) => ({
     userId: dialog.userId,
-    update: buildFollowModeUpdate(input.chat, dialog.userId, input.followMode),
+    update: buildFollowModeUpdate(input.chat, dialog.userId, input.followMode, result.stored.get(dialog.userId)),
   }))
 
   if (input.pushRealtime !== false) {
@@ -222,8 +225,8 @@ async function enqueueFollowModeUpdates(
   chat: ChatForFollow,
   userIds: number[],
   followMode: DbDialogFollowMode | null,
-): Promise<void> {
-  await UserBucketUpdates.enqueueMany(
+): Promise<Map<number, UpdateSeqAndDate>> {
+  const stored = await UserBucketUpdates.enqueueMany(
     userIds.map((userId) => ({
       userId,
       update: {
@@ -236,10 +239,17 @@ async function enqueueFollowModeUpdates(
     })),
     { tx },
   )
+  return new Map(userIds.map((userId, index) => [userId, stored[index]!]))
 }
 
-function buildFollowModeUpdate(chat: ChatForFollow, userId: number, followMode: DbDialogFollowMode | null): Update {
+function buildFollowModeUpdate(
+  chat: ChatForFollow,
+  userId: number,
+  followMode: DbDialogFollowMode | null,
+  stored: UpdateSeqAndDate | undefined,
+): Update {
   return {
+    ...(stored ? { seq: stored.seq, date: encodeDateStrict(stored.date) } : {}),
     update: {
       oneofKind: "dialogFollowMode",
       dialogFollowMode: {

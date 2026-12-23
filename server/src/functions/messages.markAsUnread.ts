@@ -6,12 +6,11 @@ import { dialogs, users } from "@in/server/db/schema"
 import { and, eq } from "drizzle-orm"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import {
-  emitMessageSubthreadUpdateIfNeeded,
   isLinkedSubthread,
-  isReplyThread,
   queueSubthreadParentUpdate,
 } from "@in/server/modules/subthreads"
 import { ModelError } from "@in/server/db/models/_errors"
@@ -70,7 +69,7 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
       throw RealtimeRpcError.ChatIdInvalid()
     }
 
-    await UserBucketUpdates.enqueue(
+    return UserBucketUpdates.enqueue(
       {
         userId: context.currentUserId,
         update: {
@@ -83,8 +82,6 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
       },
       { tx },
     )
-
-    return updated
   })
 
   // The transaction serialized this no-op against a concurrent read or mark.
@@ -94,6 +91,8 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
 
   // Create an update for the dialog change
   const update: Update = {
+    seq: result.seq,
+    date: encodeDateStrict(result.date),
     update: {
       oneofKind: "markAsUnread",
       markAsUnread: {
@@ -108,12 +107,8 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
   // Mark-as-unread is per-user; push to all sessions for this user (skip the initiating session).
   RealtimeUpdates.pushToUser(context.currentUserId, updates, { skipSessionId: context.currentSessionId })
 
-  if (isReplyThread(chat)) {
-    await emitMessageSubthreadUpdateIfNeeded({
-      chatId,
-      currentUserId: context.currentUserId,
-    })
-  } else if (isLinkedSubthread(chat)) {
+  if (isLinkedSubthread(chat)) {
+    // The mark is stored and sent. Refreshing the card in the parent can't fail it any more.
     queueSubthreadParentUpdate({
       chatId,
       currentUserId: context.currentUserId,

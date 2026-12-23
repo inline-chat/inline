@@ -25,7 +25,8 @@ export const expectedHosts = [
   { host: "mcp.inline.chat", keyExchange: "hybrid", p256Ca: true },
   { host: "admin.inline.chat", keyExchange: "hybrid", p256Ca: true },
   { host: "cdn.inline.chat", keyExchange: "hybrid", p256Ca: true },
-  { host: "public-assets.inline.chat", keyExchange: "hybrid", p256Ca: true },
+  // Its chain lost the P-256 CA between probes on 22 and 23 Dec 2026.
+  { host: "public-assets.inline.chat", keyExchange: "hybrid", p256Ca: false },
   { host: "livekit.inline.chat", keyExchange: "hybrid", p256Ca: false },
   // Fly's edge started negotiating X25519MLKEM768 on 7 Dec 2026.
   { host: "inline-api.fly.dev", keyExchange: "hybrid", p256Ca: false },

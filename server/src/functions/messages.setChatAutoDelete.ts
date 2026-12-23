@@ -3,7 +3,7 @@ import type { ServerUpdate } from "@in/server/protocol/server"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { db } from "@in/server/db"
 import { ChatModel } from "@in/server/db/models/chats"
-import { UpdatesModel } from "@in/server/db/models/updates"
+import { UpdatesModel, type UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { chats, type DbChat } from "@in/server/db/schema"
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import { clearExpiredChatHistory, ensureCanClearHistory } from "@in/server/modules/historyClear"
@@ -12,6 +12,7 @@ import { publishCacheInvalidation } from "@in/server/modules/cache/cluster"
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
 import { insertAutoDeleteSystemMessage } from "@in/server/modules/systemMessages"
 import { getUpdateGroupFromInputPeer } from "@in/server/modules/updates"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { Log } from "@in/server/utils/log"
@@ -30,7 +31,7 @@ type SetChatAutoDeleteInput = {
 
 type Committed =
   | { changed: false }
-  | { changed: true; chat: DbChat; previous: number | null; next: number | null }
+  | { changed: true; chat: DbChat; update: UpdateSeqAndDate; previous: number | null; next: number | null }
 
 /** Whole days from 1 to 365, or 0 for off (returned as null). */
 export function normalizeAutoDeletePeriod(period: number): number | null {
@@ -83,7 +84,7 @@ export async function setChatAutoDelete(
       .returning()
     if (!updated) throw RealtimeRpcError.InternalError()
 
-    return { changed: true, chat: updated, previous, next }
+    return { changed: true, chat: updated, update, previous, next }
   })
 
   if (!committed.changed) return { updates: [] }
@@ -98,6 +99,11 @@ export async function setChatAutoDelete(
   })
 
   const chatInfoUpdate: Update = {
+    // Chat info names a chat, not a peer, so apps can't match a DM's sequence to the DM. They apply it
+    // without one and catch up later.
+    ...(updatedChat.type === "thread"
+      ? { seq: committed.update.seq, date: encodeDateStrict(committed.update.date) }
+      : {}),
     update: {
       oneofKind: "chatInfo",
       chatInfo: { chatId: BigInt(updatedChat.id), autoDeletePeriod: committed.next ?? 0 },

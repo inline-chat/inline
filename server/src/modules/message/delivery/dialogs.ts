@@ -9,7 +9,7 @@ import {
   setDialogFollowModeForUsers,
 } from "@in/server/modules/dialogFollow"
 import { setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
-import { announceUnarchived, unarchiveIfNeeded } from "@in/server/modules/message/unarchiveIfNeeded"
+import { announceUnarchived, unarchiveIfNeeded, type Unarchived } from "@in/server/modules/message/unarchiveIfNeeded"
 import {
   emitChatListOpenUpdates,
   isLinkedSubthread,
@@ -88,12 +88,12 @@ async function announceOpenChats(chat: DbChat, dialogs: DbDialog[], steps: Deliv
   await steps.retry("announce the open chat", () => emitChatListOpenUpdates({ chat, dialogs }))
 }
 
-async function announceUnarchivedChats(chat: DbChat, userIds: number[], steps: DeliverySteps): Promise<void> {
-  if (userIds.length === 0) return
-  steps.start("announce the unarchived chat", () => announceUnarchived(chat, userIds))
+async function announceUnarchivedChats(chat: DbChat, unarchived: Unarchived[], steps: DeliverySteps): Promise<void> {
+  if (unarchived.length === 0) return
+  steps.start("announce the unarchived chat", () => announceUnarchived(chat, unarchived))
   if (!isLinkedSubthread(chat)) return
   const shown = await steps.retry("show the thread in the chat list", () =>
-    promoteLinkedSubthreadDialogsToChatList({ chat, userIds }),
+    promoteLinkedSubthreadDialogsToChatList({ chat, userIds: unarchived.map(({ userId }) => userId) }),
   )
   await announceOpenChats(chat, shown?.activatedDialogs ?? [], steps)
 }

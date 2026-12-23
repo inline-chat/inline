@@ -742,7 +742,11 @@ function decryptStoredEntities(message: StoredMessageContent): MessageEntities |
 
 function processMessage(message: DbInputFullMessage): DbFullMessage {
   const text = decryptStoredText(message)
-  const entities = decryptStoredEntities(message)
+  const { blockContent, entities } = decodeBlockContentProjection(
+    message.blockContent,
+    text,
+    decryptStoredEntities(message),
+  )
 
   return {
     ...message,
@@ -769,7 +773,7 @@ function processMessage(message: DbInputFullMessage): DbFullMessage {
             authTag: message.systemMessageTag,
           })
         : null,
-    blockContent: decodeBlockContentProjection(message.blockContent, text, entities),
+    blockContent,
     photo: message.photo ? FileModel.processFullPhoto(message.photo) : null,
     video: message.video ? FileModel.processFullVideo(message.video) : null,
     document: message.document ? FileModel.processFullDocument(message.document) : null,
@@ -778,12 +782,18 @@ function processMessage(message: DbInputFullMessage): DbFullMessage {
   }
 }
 
+/**
+ * Reads a message's blocks and the entities that go with them. Blocks are ranges over the text, so
+ * a copy of different text drops them. Entities alone can differ on messages edited before
+ * db8e7deeb: an edit that removed the last entity rewrote the block copy but left the old entities
+ * on the message. The block copy is the newer of the two there, so its entities win.
+ */
 function decodeBlockContentProjection(
   row: DbBlockContent | null | undefined,
   text: string | null,
   entities: MessageEntities | null,
-): BlockContent | null {
-  if (!row || text === null) return null
+): { blockContent: BlockContent | null; entities: MessageEntities | null } {
+  if (!row || text === null) return { blockContent: null, entities }
 
   try {
     const stored = decryptStoredBlockContent({
@@ -792,27 +802,34 @@ function decodeBlockContentProjection(
       authTag: row.payloadTag,
     })
 
-    const textMatches = stored.text === text
     const entitiesMatch = equalMessageEntities(stored.entities, entities)
-    if (!textMatches || !entitiesMatch) {
-      const mismatchKind = !textMatches && !entitiesMatch ? "text_and_entities" : textMatches ? "entities" : "text"
+    if (stored.text !== text) {
       log.error("block content mirror mismatch", {
-        mismatchKind,
+        mismatchKind: entitiesMatch ? "text" : "text_and_entities",
         contentSchemaVersion: row.schemaVersion,
         contentRevision: row.revision,
       })
-      return null
+      return { blockContent: null, entities }
     }
 
     validateBlockContent(text, stored.blockContent, "persisted")
-    return stored.blockContent
+    if (!entitiesMatch) {
+      log.warn("block content entities differ from the message; using the block copy", {
+        contentSchemaVersion: row.schemaVersion,
+        contentRevision: row.revision,
+      })
+    }
+    return {
+      blockContent: stored.blockContent,
+      entities: entitiesMatch ? entities : stored.entities ?? null,
+    }
   } catch (error) {
     log.error("invalid block content projection", {
       contentSchemaVersion: row.schemaVersion,
       contentRevision: row.revision,
       errorType: error instanceof Error ? error.name : "UnknownError",
     })
-    return null
+    return { blockContent: null, entities }
   }
 }
 

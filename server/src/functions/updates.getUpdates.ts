@@ -11,6 +11,7 @@ import type { UpdateBoxInput } from "@in/server/db/models/updates"
 import type { DbChat } from "@in/server/db/schema"
 import { UpdateBucket as DbUpdateBucket } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
+import { skipRepeatedEdits } from "@in/server/modules/updates/repeatedEdits"
 import { Sync, type ReplayAccessCache } from "@in/server/modules/updates/sync"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
@@ -238,7 +239,8 @@ export const getUpdates = async (input: GetUpdatesInput, context: FunctionContex
     context.signal?.throwIfAborted()
     const candidateDatabaseUpdates = dbUpdates.slice(0, databaseUpdateCount)
     const includedSequences = new Set(candidateDatabaseUpdates.map((update) => update.seq))
-    const updates = inflatedUpdates.filter((update) => includedSequences.has(Number(update.seq ?? 0)))
+    const included = inflatedUpdates.filter((update) => includedSequences.has(Number(update.seq ?? 0)))
+    const updates = descriptor.scope === "chat" ? skipRepeatedEdits(included, descriptor.chatId) : included
     const candidateSkippedSequences = skippedSequences.filter((skipped) =>
       includedSequences.has(Number(skipped.seq))
     )

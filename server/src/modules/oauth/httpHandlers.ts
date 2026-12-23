@@ -74,6 +74,7 @@ import {
   supportedAppCallbackScheme,
   supportedWebReturnUrl,
   appProviderCallbackUrl,
+  ProviderAttemptInactiveError,
   ProviderCallbackCompletionError,
   type ProviderCallbackFailureContext,
   type ProviderLoginResult,
@@ -1901,6 +1902,15 @@ export async function handleProviderCallback(
   <button type="submit">Send verification code</button>
 </form>`), { "cache-control": "no-store" })
   } catch (cause) {
+    if (cause instanceof ProviderAttemptInactiveError) {
+      Log.shared.warn("Provider callback for an inactive sign-in attempt", { provider })
+      return providerBrowserError({
+        state,
+        code: "failed",
+        title: "This sign-in link is no longer active",
+        description: "It expired or was already used. If you are not signed in, return to Inline and try again.",
+      })
+    }
     if (cause instanceof ProviderCallbackCompletionError) context = cause.context
     Log.shared.error("Provider callback failed", {
       provider,
