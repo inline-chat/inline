@@ -98,6 +98,13 @@ public enum NotificationButtonRunner {
     return true
   }
 
+  /// Whether `userInfo` belongs to a `FailureNotice`. The app shows those whatever it has open.
+  public static func isFailureNotice(_ userInfo: [AnyHashable: Any]) -> Bool {
+    userInfo[failureNoticeKey] != nil
+  }
+
+  private static let failureNoticeKey = "unsentFromNotification"
+
   static func replyTransaction(
     text: String,
     entities: MessageEntities?,
@@ -116,7 +123,8 @@ public enum NotificationButtonRunner {
     let body: String
     let threadIdentifier: String
     let requestIdentifier: String
-    /// Only the routing keys, as strings: enough to open the chat when tapped.
+    /// Only the routing keys, as strings: enough to open the chat when tapped, plus the mark
+    /// `isFailureNotice` reads.
     let userInfo: [String: String]
 
     public init(buttonID: String, original: UNNotificationContent, requestIdentifier: String) {
@@ -132,7 +140,7 @@ public enum NotificationButtonRunner {
         ?? String(localized: "Couldn’t send your answer. Open the chat to try again.")
       threadIdentifier = original.threadIdentifier
       self.requestIdentifier = requestIdentifier + ".failed"
-      var routing: [String: String] = [:]
+      var routing = [failureNoticeKey: "true"]
       for key in ["kind", "threadId", "chatId", "userId", "messageId", "isThread", "isReplyThread", "recipientUserId"] {
         guard let value = original.userInfo[key] else { continue }
         if let number = value as? NSNumber {

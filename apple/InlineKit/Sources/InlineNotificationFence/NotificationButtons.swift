@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @preconcurrency import UserNotifications
 
 /// A bot's callback button carried on a message notification. The server picks which ones a
@@ -148,10 +149,17 @@ public enum NotificationButtons {
   }
 
   private static let registrations = SerialQueue()
+  /// Button categories registered last: their notifications may not be delivered yet.
+  private static let recentlyRegistered = Mutex<[String]>([])
 
   private static func registerNow(_ buttons: [NotificationButton], center: UNUserNotificationCenter) async {
     let needed = category(for: buttons)
     let message = category(for: [])
+    let recent = recentlyRegistered.withLock { recent in
+      recent.removeAll { $0 == needed.identifier }
+      recent = (recent + [needed.identifier]).suffix(maximumIdleButtonCategories)
+      return Set(recent)
+    }
     let existing = await center.notificationCategories()
     // Compared whole, not by name: categories outlive the app, so an update or a language change
     // has to replace the ones an earlier launch registered.
@@ -162,7 +170,7 @@ public enum NotificationButtons {
     if buttonCategories.count < maximumIdleButtonCategories {
       categories.formUnion(buttonCategories)
     } else {
-      let inUse = Set(await center.deliveredNotifications().map(\.request.content.categoryIdentifier))
+      let inUse = recent.union(await center.deliveredNotifications().map(\.request.content.categoryIdentifier))
       categories.formUnion(buttonCategories.filter { inUse.contains($0.identifier) })
     }
     categories = categories.filter { $0.identifier != needed.identifier && $0.identifier != messageCategoryIdentifier }

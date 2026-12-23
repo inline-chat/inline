@@ -62,10 +62,20 @@ struct NotificationReplyTests {
     #expect(notice.subtitle == "Noor")
     #expect(notice.body.contains("see you at 7"))
     #expect(notice.requestIdentifier == "chat_19_message_456.failed")
+    #expect(NotificationButtonRunner.isFailureNotice(notice.userInfo))
+    #expect(!NotificationButtonRunner.isFailureNotice(original.userInfo))
     let target = try #require(MessageNotificationTarget(
       userInfo: notice.userInfo, threadIdentifier: notice.threadIdentifier
     ))
     #expect(target.peer == .thread(id: 19))
     #expect(target.chatID == 19)
+  }
+
+  @Test("a failed send shows while the app is in front, except in the chat it failed in")
+  func failedSendIsNotSilent() {
+    let failed = UNMutableNotificationContent()
+    failed.userInfo = ["type": "messageFailed", "chatId": Int64(19), "threadId": Int64(19), "isThread": true]
+    #expect(MessageNotificationPresentation.foregroundOptions(for: failed, isViewingConversation: false) == [.banner, .list])
+    #expect(MessageNotificationPresentation.foregroundOptions(for: failed, isViewingConversation: true).isEmpty)
   }
 }
