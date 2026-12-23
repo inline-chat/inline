@@ -218,6 +218,8 @@ xcodebuild_args=(
   -scheme "${SCHEME}"
   -configuration "${configuration}"
   -derivedDataPath "${DERIVED_DATA}"
+  # Only the package versions in the checked-in Package.resolved.
+  -disableAutomaticPackageResolution
   "SWIFT_ACTIVE_COMPILATION_CONDITIONS=${swift_conditions}"
   "FRAMEWORK_SEARCH_PATHS=${SPARKLE_FRAMEWORK_PATH}"
   "OTHER_LDFLAGS=-framework Sparkle"

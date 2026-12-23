@@ -20,7 +20,7 @@ This page is a reference index for HTTP integration authors, not a second copy o
 
 For example, `GetFileParams` is `{ file_id: string }` and `GetFileResult` contains a `file`. `UploadFileParams` carries a `Blob`, media `type`, and optional metadata. The [Files guide](/docs/technical/files) explains the access boundary; consult the method reference for exact limits and status codes.
 
-Run this local example with Bun `1.4.0` and `@inline-chat/bot-api-types` `0.1.3-alpha.0` from the [example baseline](/docs/technical#versions-and-examples).
+Run this local example with Bun `1.4.0` and `@inline-chat/bot-api-types`.
 
 ```ts
 import type { BotMethodParams, BotMethodResult } from "@inline-chat/bot-api-types"

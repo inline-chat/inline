@@ -21,6 +21,12 @@ public struct AgentThreadChoices: Codable, Equatable, Sendable {
     reasoningID = configuration.hasReasoningEffortID ? configuration.reasoningEffortID : nil
   }
 
+  /// A saved model as a choice. Claude's bridge used to list its default as a
+  /// model called "default"; picking that was no choice of a model.
+  static func pickedModelID(_ id: String?) -> String? {
+    id == "default" ? nil : id
+  }
+
   public var isEmpty: Bool {
     projectID == nil && modelID == nil && reasoningID == nil
   }
@@ -52,12 +58,16 @@ public struct AgentThreadChoiceMemory {
 
   public func choices(botUserID: Int64, agentID: Int64?) -> AgentThreadChoices {
     let key = key(botUserID: botUserID, agentID: agentID)
+    var choices: AgentThreadChoices
     if let data = defaults.data(forKey: key),
        let saved = try? JSONDecoder().decode(AgentThreadChoices.self, from: data)
     {
-      return saved
+      choices = saved
+    } else {
+      choices = legacyChoices(botUserID: botUserID, agentID: agentID) ?? AgentThreadChoices()
     }
-    return legacyChoices(botUserID: botUserID, agentID: agentID) ?? AgentThreadChoices()
+    choices.modelID = AgentThreadChoices.pickedModelID(choices.modelID)
+    return choices
   }
 
   public func save(_ choices: AgentThreadChoices, botUserID: Int64, agentID: Int64?) {

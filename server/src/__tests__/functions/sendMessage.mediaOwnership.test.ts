@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { eq } from "drizzle-orm"
-import { RpcError_Code, type InputPeer } from "@inline-chat/protocol/core"
+import { InputMedia, RpcError_Code, type InputPeer } from "@inline-chat/protocol/core"
 import { setupTestLifecycle, testUtils } from "../setup"
 import { db } from "@in/server/db"
 import { MessageModel } from "@in/server/db/models/messages"
@@ -181,6 +181,55 @@ describe("sendMessage media ownership", () => {
         viewer.id,
       ])
     }
+  })
+
+  test("sends and forwards every kind of media clients have", async () => {
+    const owner = await createUser("every-kind")
+    const peerId = await selfChatPeer(owner)
+    const photo = { photoId: BigInt((await createPhoto(owner.id)).id) }
+    const video = { videoId: BigInt((await createVideo(owner.id)).id) }
+    const document = { documentId: BigInt((await createDocument(owner.id)).id) }
+    const voice = { voiceId: BigInt((await createVoice(owner.id)).id) }
+    const kinds: InputMedia["media"][] = [
+      { oneofKind: "photo", photo },
+      { oneofKind: "video", video },
+      { oneofKind: "document", document },
+      { oneofKind: "voice", voice },
+      { oneofKind: "nudge", nudge: {} },
+    ]
+    for (const [index, media] of kinds.entries()) {
+      await realtimeSendMessage(
+        // As it arrives: decoded from the bytes a client sends.
+        { peerId, media: InputMedia.fromBinary(InputMedia.toBinary({ media })), randomId: BigInt(index + 1) },
+        { userId: owner.id, sessionId: 1, connectionId: "every-kind-test", sendRaw: () => {}, sendRpcReply: () => {} },
+      )
+    }
+    const { messageIds } = await forwardMessages(
+      { fromPeerId: peerId, toPeerId: peerId, messageIds: kinds.map((_, index) => BigInt(index + 1)) },
+      contextFor(owner),
+    )
+    expect(messageIds).toHaveLength(kinds.length)
+
+    const stored = await db.select().from(messages).where(eq(messages.fromId, owner.id)).orderBy(messages.messageId)
+    expect(stored.slice(0, kinds.length).map((message) => message.mediaType as string)).toEqual(
+      kinds.map((media) => media.oneofKind!),
+    )
+  })
+
+  test("refuses media only a later server knows, with and without text", async () => {
+    const user = await createUser("later-media")
+    const peerId = await selfChatPeer(user)
+    // Field 99, length-delimited, empty.
+    const media = InputMedia.fromBinary(new Uint8Array([0x9a, 0x06, 0x00]))
+    for (const message of [undefined, "caption"]) {
+      await expect(
+        realtimeSendMessage(
+          { peerId, message, media, randomId: BigInt(Math.floor(Math.random() * 1_000_000_000)) },
+          { userId: user.id, sessionId: 1, connectionId: "later-media-test", sendRaw: () => {}, sendRpcReply: () => {} },
+        ),
+      ).rejects.toMatchObject({ code: RpcError_Code.BAD_REQUEST })
+    }
+    expect(await db.select().from(messages).where(eq(messages.fromId, user.id))).toHaveLength(0)
   })
 
   test("reports MEDIA_NOT_OWNED as a realtime RPC error", async () => {

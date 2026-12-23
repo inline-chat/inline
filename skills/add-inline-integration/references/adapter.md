@@ -12,7 +12,7 @@ Implement the jobs the host's channel interface asks for.
 | Edit / delete | `editMessageText`, `deleteMessage` with `chat_id` and `message_id`. |
 | Show activity | `sendChatAction` with `typing`; `cancel` to clear. |
 | Stream | Send once, then `editMessageText` with the growing text. |
-| Buttons | `actions` rows on send or edit; `message_action` update; `answerMessageAction`. |
+| Buttons | `actions` rows on send or edit; `message_action` update; `answerMessageAction`. `open_url` for links. |
 | History / context | `getChatHistory`, `getMessages`, `searchMessages`, `getChat`. |
 | Threads | `createReplyThread` on a message; the result is a chat like any other. |
 | Files | In: `message.media` and `getFile`. Out: `uploadFile`, then `sendMessage` with `media`. |
@@ -131,7 +131,7 @@ A press arrives as a `message_action` update with `actor`, `chat`, `message_id`,
 
 To remove buttons, pass an empty list: `editMessageText({ chat_id, message_id, text, actions: [] })` or `editMessageActions({ chat_id, message_id, actions: [] })`. An edit that omits `actions` keeps them, and they stay pressable.
 
-Only buttons exist. Selects, text inputs, and modals have no equivalent. A link button is a Markdown link in the text.
+Only buttons exist. Selects, text inputs, and modals have no equivalent. A link button is an action with `type: "open_url"` and a `url`; it opens on the person's device and sends no update.
 
 ## Threads and sessions
 
@@ -143,13 +143,14 @@ A reply thread inherits its parent's audience. Listing fewer participants does n
 
 ## Files
 
-Incoming `message.media` has a `file` with `file_id` and usually a signed `download_url` that expires. Store the `file_id` and call `getFile` for a fresh URL later. Treat the URL as a secret.
+Incoming `message.media` has a `file` with `file_id`, type and size, and `file_name` for documents, but no download URL. Call `getFile({ file_id, chat_id, message_id })` with the message that carries the file; the result has a signed `download_url` that expires. Store the IDs, ask for a fresh URL for each download, and treat the URL as a secret.
 
 Outgoing: `uploadFile` (multipart) returns a `file_id`; attach it with `sendMessage({ chat_id, text, media: { type: "document", file_id } })`. One uploaded file per message.
 
 ## Chats, access, and identity
 
-There is no method to list the bot's chats or search for people. Record what the host needs as updates arrive:
+There is no method to list the bot's chats, so record what the host needs as updates arrive. `getContacts` finds people and bots by name or username (`query`) among the bot's and its owner's contacts: shared chats, shared spaces, and bots it may use. It does not search all of Inline.
+
 
 - Every message update carries the full `chat` (title, `space_id`, type) and `from` (ID, username, names). DMs may have no `space_id`.
 - `bot_participation` arrives when the bot is explicitly added to or removed from a chat. Treat it as a hint. Access can also come from space membership, a public thread, or a parent chat, none of which produce an event, so a `removed` event does not prove access is gone and access can end without one.
@@ -159,4 +160,4 @@ For proactive sends use stored `chat_id`s, or `user_id` to DM someone. A DM can 
 
 To connect an Inline sender to a host account, use the host's existing linking flow from another platform, started from the sender's Inline user ID. Inline provides no email and no sign-in for bots. When the request came from a shared chat, send the link by DM.
 
-For a bring-your-own bot, `getMe` returns the bot's profile and nothing about its creator. Bind the owner's Inline user ID to the connection before running turns with the owner's credentials, using whatever the host does elsewhere (a pairing code sent to the bot, an allowlist of user IDs, or the linking flow). Other senders stay unlinked unless the owner shares access explicitly.
+For a bring-your-own bot, `getMe` returns `user.owner_id`, the Inline user the bot acts for. When a user connects a token, show them that owner (`getContacts` lists the account with the relation `owner`) and have them confirm it is theirs. Then bind `owner_id` to the connection, and run turns with the owner's credentials only when `from.id` equals it. This replaces a pairing code. If `owner_id` is missing, use the host's own linking flow or an allowlist of user IDs. Other senders are not the owner, and stay unlinked unless the owner shares access explicitly.

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use semver::Version;
 
-use crate::{CodexLaunchConfig, CodexVersionProbe, probe_codex_version};
+use crate::process::{
+    CodexLaunchConfig, CodexVersionProbe, is_compatible_codex_version, probe_codex_version,
+};
 
-const FIRST_STABLE_CATALOG_VERSION: (u64, u64, u64) = (0, 146, 0);
 #[cfg(target_os = "macos")]
 const OPENAI_TEAM_IDENTIFIER: &str = "2DC432GLL2";
 // Leave headroom inside the 30-second provider probe while tolerating transient
@@ -33,22 +34,11 @@ pub enum CodexRuntimeSource {
     ChatGptApplication,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CodexRuntimeCapabilities {
-    /// Version is eligible for the catalog. The owned app-server must still
-    /// pass its read-only method/response check after launch.
-    pub stable_session_catalog: bool,
-    /// Version is eligible for the turn driver. Discovery does not execute
-    /// mutations; each real operation validates its response and fails closed.
-    pub existing_turn_driver: bool,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodexRuntime {
     executable: PathBuf,
     version: Version,
     source: CodexRuntimeSource,
-    capabilities: CodexRuntimeCapabilities,
 }
 
 impl CodexRuntime {
@@ -63,10 +53,6 @@ impl CodexRuntime {
     pub fn source(&self) -> CodexRuntimeSource {
         self.source
     }
-
-    pub fn capabilities(&self) -> CodexRuntimeCapabilities {
-        self.capabilities
-    }
 }
 
 impl std::fmt::Debug for CodexRuntime {
@@ -76,7 +62,6 @@ impl std::fmt::Debug for CodexRuntime {
             .field("executable", &"<codex executable>")
             .field("version", &self.version)
             .field("source", &self.source)
-            .field("capabilities", &self.capabilities)
             .finish()
     }
 }
@@ -172,15 +157,6 @@ pub async fn discover_codex_turn_runtime_in_paths(
     discover_candidates(runtime_candidates_in_paths(config, paths)).await
 }
 
-/// Finds an already-authenticated local Codex runtime without owning login or
-/// token persistence. Callers still use `account/read` to distinguish missing
-/// authentication from an executable/setup failure.
-pub async fn discover_codex_runtime(
-    config: &CodexRuntimeDiscoveryConfig,
-) -> Result<CodexRuntime, CodexRuntimeDiscoveryError> {
-    discover_candidates(runtime_candidates(config)).await
-}
-
 /// Finds a runtime that satisfies Inline's additive app-server contract.
 pub async fn discover_codex_turn_runtime(
     config: &CodexRuntimeDiscoveryConfig,
@@ -238,14 +214,14 @@ async fn discover_candidates(
                 continue;
             }
         };
-        let capabilities = runtime_capabilities(&probe.version);
+        let compatible = is_compatible_codex_version(&probe.version);
         log::debug!(
             "Codex runtime probe source={:?} version={} version_compatible={}",
             candidate.source,
             probe.version,
-            capabilities.existing_turn_driver
+            compatible
         );
-        if !capabilities.stable_session_catalog {
+        if !compatible {
             attempts.push(CodexRuntimeAttempt {
                 source: candidate.source,
                 failure: CodexRuntimeFailure::UnsupportedCatalogVersion,
@@ -257,15 +233,13 @@ async fn discover_candidates(
             continue;
         }
         // Discovery verifies executable identity, provenance, and the minimum
-        // protocol generation only. The selected long-lived app-server performs
-        // the read-only shape probe on its own connection during launch. This
-        // avoids starting a throwaway app-server that scans or contends with the
-        // user's active Codex state before the real bridge process starts.
+        // version only; the harness checks the generated schema for the methods
+        // it needs when it connects. Starting a throwaway app-server here would
+        // scan or contend with the user's active Codex state.
         return Ok(CodexRuntime {
             executable: probe.executable,
             version: probe.version,
             source: candidate.source,
-            capabilities,
         });
     }
     Err(CodexRuntimeDiscoveryError { attempts })
@@ -414,25 +388,12 @@ fn chatgpt_runtime_candidates() -> Vec<RuntimeCandidate> {
 async fn probe_candidate(executable: &Path) -> Result<CodexVersionProbe, String> {
     let config = CodexLaunchConfig {
         executable: executable.to_owned(),
-        transport: crate::CodexAppServerTransport::PrivateStdio,
         version_policy: crate::CodexVersionPolicy::Any,
         ..CodexLaunchConfig::default()
     };
     probe_codex_version(&config)
         .await
         .map_err(|error| error.to_string())
-}
-
-fn runtime_capabilities(version: &Version) -> CodexRuntimeCapabilities {
-    let minimum = Version::new(
-        FIRST_STABLE_CATALOG_VERSION.0,
-        FIRST_STABLE_CATALOG_VERSION.1,
-        FIRST_STABLE_CATALOG_VERSION.2,
-    );
-    CodexRuntimeCapabilities {
-        stable_session_catalog: version >= &minimum,
-        existing_turn_driver: version >= &minimum,
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -512,38 +473,20 @@ mod tests {
 
     #[test]
     fn runtime_compatibility_accepts_the_minimum_and_all_future_versions() {
-        assert_eq!(
-            runtime_capabilities(&Version::new(0, 145, 0)),
-            CodexRuntimeCapabilities::default()
-        );
-        assert_eq!(
-            runtime_capabilities(&Version::new(0, 146, 0)),
-            CodexRuntimeCapabilities {
-                stable_session_catalog: true,
-                existing_turn_driver: true,
-            }
-        );
-        assert_eq!(
-            runtime_capabilities(&Version::parse("0.149.0-alpha.4.3").expect("version")),
-            CodexRuntimeCapabilities {
-                stable_session_catalog: true,
-                existing_turn_driver: true,
-            }
-        );
-        assert_eq!(
-            runtime_capabilities(&Version::parse("0.151.0-alpha.7.2").expect("future prerelease")),
-            CodexRuntimeCapabilities {
-                stable_session_catalog: true,
-                existing_turn_driver: true,
-            }
-        );
-        assert_eq!(
-            runtime_capabilities(&Version::new(1, 0, 0)),
-            CodexRuntimeCapabilities {
-                stable_session_catalog: true,
-                existing_turn_driver: true,
-            }
-        );
+        for (version, compatible) in [
+            ("0.145.0", false),
+            ("0.146.0", true),
+            ("0.149.0-alpha.4.3", true),
+            ("0.151.0-alpha.7.2", true),
+            ("1.0.0", true),
+        ] {
+            let parsed = Version::parse(version).expect("version");
+            assert_eq!(
+                is_compatible_codex_version(&parsed),
+                compatible,
+                "{version}"
+            );
+        }
     }
 
     #[test]
@@ -660,7 +603,7 @@ mod tests {
 
     #[cfg(unix)]
     async fn discovery_failure(config: CodexRuntimeDiscoveryConfig) -> CodexRuntimeFailure {
-        discover_codex_runtime(&config)
+        discover_codex_turn_runtime(&config)
             .await
             .expect_err("fake runtime must not be selected")
             .attempts[0]
@@ -748,7 +691,6 @@ mod tests {
             executable: PathBuf::from("/private/path/to/codex"),
             version: Version::new(0, 146, 0),
             source: CodexRuntimeSource::Configured,
-            capabilities: runtime_capabilities(&Version::new(0, 146, 0)),
         };
         assert!(!format!("{runtime:?}").contains("/private/path"));
     }
@@ -861,26 +803,24 @@ mod tests {
         let (_compatible_directory, compatible) = fake_codex_runtime(
             "{\"id\":2,\"result\":{\"data\":[],\"nextCursor\":null,\"backwardsCursor\":null}}",
         );
-        let runtime = discover_codex_runtime(&CodexRuntimeDiscoveryConfig {
+        let runtime = discover_codex_turn_runtime(&CodexRuntimeDiscoveryConfig {
             configured_executable: Some(compatible),
             search_path: false,
             search_chatgpt_app: false,
         })
         .await
         .expect("compatible catalog");
-        assert!(runtime.capabilities().stable_session_catalog);
         assert!(runtime.executable().is_absolute());
 
         let (_different_shape_directory, different_shape) =
             fake_codex_runtime("{\"id\":2,\"result\":{}}");
-        let runtime = discover_codex_runtime(&CodexRuntimeDiscoveryConfig {
+        discover_codex_turn_runtime(&CodexRuntimeDiscoveryConfig {
             configured_executable: Some(different_shape),
             search_path: false,
             search_chatgpt_app: false,
         })
         .await
         .expect("discovery does not launch a throwaway app-server");
-        assert!(runtime.capabilities().stable_session_catalog);
     }
 
     #[cfg(unix)]
@@ -903,15 +843,13 @@ mod tests {
         .expect("future capability-compatible runtime");
 
         assert_eq!(runtime.version(), &Version::new(1, 7, 3));
-        assert!(runtime.capabilities().stable_session_catalog);
-        assert!(runtime.capabilities().existing_turn_driver);
     }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "requires an installed, signed ChatGPT application"]
     async fn installed_chatgpt_codex_is_discoverable_for_the_stable_catalog() {
-        let runtime = discover_codex_runtime(&CodexRuntimeDiscoveryConfig {
+        let runtime = discover_codex_turn_runtime(&CodexRuntimeDiscoveryConfig {
             configured_executable: None,
             search_path: false,
             search_chatgpt_app: true,
@@ -919,16 +857,14 @@ mod tests {
         .await
         .expect("signed ChatGPT Codex runtime");
         assert_eq!(runtime.source(), CodexRuntimeSource::ChatGptApplication);
-        assert!(runtime.capabilities().stable_session_catalog);
     }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "requires an installed compatible Codex or signed ChatGPT application"]
     async fn installed_turn_runtime_accepts_a_capability_compatible_candidate() {
-        let runtime = discover_codex_turn_runtime(&CodexRuntimeDiscoveryConfig::default())
+        discover_codex_turn_runtime(&CodexRuntimeDiscoveryConfig::default())
             .await
-            .expect("capability-compatible Codex turn runtime");
-        assert!(runtime.capabilities().existing_turn_driver);
+            .expect("compatible Codex turn runtime");
     }
 }

@@ -206,6 +206,9 @@ impl OwnerControl {
                         "Owner control event acknowledgement failed: {}",
                         safe_diagnostic(&error.to_string())
                     );
+                    // Nothing reads this client's events from here on, so it
+                    // would stop syncing in silence: have it rebuilt.
+                    let _ = connection_end_tx.send(end.unwrap_or(OwnerConnectionEnd::Lost));
                     break;
                 }
                 if let Some(end) = end {

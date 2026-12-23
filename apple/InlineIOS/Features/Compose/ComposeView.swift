@@ -195,6 +195,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   }
 
   var onHeightChange: ((CGFloat, ComposeHeightChangeAnimation) -> Void)?
+  /// Something needs the composer: whatever took its place gives it back.
+  var onNeedsPlace: (() -> Void)?
   var executeInlineCommand: ((InlineCommandAction) async throws -> InlineCommandExecution?)?
   private let submitAttachmentSend: (TransactionSendMessage) -> Void
   private var inlineCommandTask: Task<Void, Never>?
@@ -1878,6 +1880,20 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     updateEmbedState(animated: true)
   }
 
+  /// Gets the composer back on screen when search or selection has its place; false when it can't be, as in a
+  /// chat that takes no messages.
+  func takePlace() -> Bool {
+    if window != nil { onNeedsPlace?() }
+    return !isHidden
+  }
+
+  /// Reply, edit and forward continue in the composer.
+  private func focusForEmbed() {
+    guard takePlace() else { return }
+    becomeFirstResponder()
+    textView.becomeFirstResponder()
+  }
+
   private func updateEmbedState(animated: Bool) {
     guard let peerId else {
       hideEmbedView(animated: animated)
@@ -1897,8 +1913,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         mode: .edit,
         animated: animated
       )
-      becomeFirstResponder()
-      textView.becomeFirstResponder()
+      focusForEmbed()
       return
     }
 
@@ -1910,10 +1925,10 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         messageId: previewMessageId,
         messageChatId: forwardContext.sourceChatId,
         mode: .forward,
+        forwardCount: forwardContext.messageIds.count,
         animated: animated
       )
-      becomeFirstResponder()
-      textView.becomeFirstResponder()
+      focusForEmbed()
       updateSendButtonVisibility()
       return
     }
@@ -1926,8 +1941,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         mode: .reply,
         animated: animated
       )
-      becomeFirstResponder()
-      textView.becomeFirstResponder()
+      focusForEmbed()
       return
     }
 
@@ -1964,9 +1978,11 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     messageId: Int64,
     messageChatId: Int64,
     mode: ComposeEmbedViewContent.Mode,
+    forwardCount: Int = 1,
     animated: Bool
   ) {
     let needsNewView = embedView == nil ||
+      embedView?.forwardCount != forwardCount ||
       currentEmbedMessageId != messageId ||
       currentEmbedMode != mode ||
       currentEmbedMessageChatId != messageChatId
@@ -1976,7 +1992,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
         peerId: peerId,
         messageChatId: messageChatId,
         messageId: messageId,
-        mode: mode
+        mode: mode,
+        forwardCount: forwardCount
       )
       newEmbedView.translatesAutoresizingMaskIntoConstraints = false
       UIView.performWithoutAnimation {
@@ -2019,7 +2036,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     embedContainerHeightConstraint?.constant = 0
 
     let finish: () -> Void = { [weak self] in
-      guard let self else { return }
+      // A forward or an edit that replaced a reply is showing by now.
+      guard let self, embedContainerHeightConstraint?.constant == 0 else { return }
       self.embedView?.removeFromSuperview()
       self.embedView = nil
       self.currentEmbedMessageId = nil

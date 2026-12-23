@@ -290,6 +290,52 @@ async fn guide_is_sent_once_and_not_prepended_to_native_commands_or_resume() {
     f.driver.shutdown().await.unwrap();
 }
 
+/// A turn says what it runs on, and which saved values the agent had none of.
+#[tokio::test]
+async fn a_turn_without_its_saved_model_or_level_runs_and_says_what_it_used() {
+    let f = fixture().await;
+    for (model, effort, used, not_offered) in [
+        (
+            "provider/gone",
+            "max",
+            ("provider/a", "low"),
+            (Some("provider/gone"), Some("max")),
+        ),
+        ("provider/b", "high", ("provider/b", "high"), (None, None)),
+    ] {
+        let mut start = spec(OpenMode::Start);
+        start.settings.model = Some(model.into());
+        start.settings.effort = Some(effort.into());
+        let session = f.harness.open(start).await.unwrap();
+        let mut events = session.events();
+        session.send(input(model, "hello")).await.unwrap();
+        let effective = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Event::Settings { effective } = events.next().await.unwrap().event {
+                    break effective;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            effective.model.map(|model| model.value).as_deref(),
+            Some(used.0)
+        );
+        assert_eq!(effective.effort.as_deref(), Some(used.1));
+        assert_eq!(
+            (
+                effective.not_offered.model.as_deref(),
+                effective.not_offered.effort.as_deref()
+            ),
+            not_offered
+        );
+        assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
+        session.release().await.unwrap();
+    }
+    f.driver.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn unknown_slash_text_keeps_guide_and_conversation_context() {
     let f = fixture().await;

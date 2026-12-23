@@ -34,6 +34,8 @@ struct Fake {
     seq: Arc<Mutex<u64>>,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
     empty_model_responses: Arc<Mutex<usize>>,
+    /// Requests of a folder's listings still answered 503.
+    loading_responses: Arc<Mutex<usize>>,
     empty_default: Arc<Mutex<bool>>,
     tool_results: mpsc::UnboundedSender<Value>,
     folder: String,
@@ -150,6 +152,24 @@ async fn empty_data() -> axum::Json<Value> {
 
 async fn empty_object() -> axum::Json<Value> {
     axum::Json(json!({"data": {}}))
+}
+
+async fn listed_models(State(fake): State<Fake>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    {
+        let mut loading = fake.loading_responses.lock().unwrap();
+        if *loading > 0 {
+            *loading -= 1;
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    models(State(fake)).await.into_response()
+}
+
+/// The provider's usage never answers in time.
+async fn slow_usage() -> axum::Json<Value> {
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    axum::Json(Value::Null)
 }
 
 async fn models(State(fake): State<Fake>) -> axum::Json<Value> {
@@ -433,6 +453,7 @@ async fn serve(folder: &std::path::Path) -> (Fake, url::Url, mpsc::UnboundedRece
         seq: Arc::new(Mutex::new(0)),
         requests: Arc::new(Mutex::new(Vec::new())),
         empty_model_responses: Arc::default(),
+        loading_responses: Arc::default(),
         empty_default: Arc::default(),
         tool_results,
         folder: folder.display().to_string(),
@@ -461,7 +482,8 @@ async fn serve(folder: &std::path::Path) -> (Fake, url::Url, mpsc::UnboundedRece
             put(put_entry),
         )
         .route("/api/experimental/client-mcp", get(client_mcp))
-        .route("/api/model", get(models))
+        .route("/api/model", get(listed_models))
+        .route("/api/experimental/usage/limits", get(slow_usage))
         .route("/api/model/default", get(default_model))
         .route("/api/agent", get(agents))
         .route("/api/command", get(commands))
@@ -897,6 +919,62 @@ async fn a_folder_still_loading_after_retries_keeps_its_commands_and_is_not_cach
     let cached = harness.catalog(scope).await.unwrap();
     assert_eq!(cached.models, ready.models);
     assert_eq!(model_requests(), 5);
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_folder_that_answers_503_while_it_loads_is_read_once_it_is_ready() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url, _tools) = serve(folder.path()).await;
+    let harness = test_harness(url).await;
+    // More than the retries an empty listing gets.
+    *fake.loading_responses.lock().unwrap() = 6;
+    let started = std::time::Instant::now();
+    let catalog = harness
+        .catalog(CatalogScope {
+            folder: Some(folder.path().to_path_buf()),
+            session: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(catalog.models[0].value, "anthropic/sonnet");
+    assert!(!catalog.commands.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "a slow usage reading does not hold the pickers"
+    );
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_changed_catalog_keeps_the_last_models_while_the_folder_loads() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url, _tools) = serve(folder.path()).await;
+    let harness = test_harness(url).await;
+    let scope = CatalogScope {
+        folder: Some(folder.path().to_path_buf()),
+        session: None,
+    };
+    let read = harness.catalog(scope.clone()).await.unwrap();
+    let requests = || fake.requests.lock().unwrap().len();
+    let before = requests();
+    *fake.empty_model_responses.lock().unwrap() = 4;
+    let _ = fake
+        .events
+        .send(json!({"id": "evt_models", "type": "model.updated", "data": {}}));
+    // Until the event arrives the last listing is served without a request.
+    let loading = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let read = harness.catalog(scope.clone()).await.unwrap();
+            if requests() > before {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a changed listing is read again");
+    assert_eq!(loading.models, read.models);
     harness.shutdown().await;
 }
 

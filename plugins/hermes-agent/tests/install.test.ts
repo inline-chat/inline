@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, lstat, writeFile } from "node:fs/promises"
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, lstat, writeFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
 import os from "node:os"
 import path from "node:path"
@@ -121,6 +121,46 @@ describe("inline-hermes installer", () => {
     const payload = JSON.parse(String(log.mock.calls.at(-1)?.[0]))
     expect(payload.activation.installOwnershipAligned).toBe(true)
     expect(payload.warnings.join("\n")).not.toContain("manual updates may fail")
+  })
+
+  it("keeps the installed plugin when a forced reinstall fails", async () => {
+    const home = await tempDir()
+    vi.spyOn(console, "log").mockImplementation(() => {})
+    expect(await main(["install", "--hermes-home", home, "--force"])).toBe(0)
+    const plugins = path.join(home, "plugins")
+    const manifest = path.join(plugins, "inline", "plugin.yaml")
+    expect(await readdir(plugins)).toEqual(["inline"])
+    // Root ignores folder permissions, so the copy would not fail there.
+    if (process.getuid?.() === 0) return
+    await chmod(plugins, 0o555)
+    try {
+      await expect(main(["install", "--hermes-home", home, "--force"])).rejects.toThrow()
+      await expect(readFile(manifest, "utf8")).resolves.toContain("name: inline-platform")
+    } finally {
+      await chmod(plugins, 0o755)
+    }
+  })
+
+  it("leaves no second plugin for Hermes to load when an install is interrupted", async () => {
+    const home = await tempDir()
+    vi.spyOn(console, "log").mockImplementation(() => {})
+    expect(await main(["install", "--hermes-home", home, "--force"])).toBe(0)
+    // Stop the process right before the new copy takes its place, as Ctrl+C would.
+    const interrupt = `import fs from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
+const rename = fs.rename
+fs.rename = (from, to) => from.endsWith("new") ? process.exit(130) : rename(from, to)
+syncBuiltinESMExports()`
+    const result = spawnSync(nodeBin, [
+      "--import", `data:text/javascript,${encodeURIComponent(interrupt)}`,
+      path.join(packageRoot, "dist", "install.js"), "install", "--hermes-home", home, "--force",
+    ], { encoding: "utf8" })
+    expect(result.status, result.stderr || result.stdout).toBe(130)
+    // Hermes looks in each plugins folder and one level below it.
+    const plugins = path.join(home, "plugins")
+    const manifests = (await readdir(plugins, { recursive: true })).filter((file) => path.basename(file) === "plugin.yaml")
+    expect(manifests).toHaveLength(2)
+    expect(manifests.filter((file) => file.split(path.sep).length <= 3)).toEqual([])
   })
 
   it("routes new installs into the guided Hermes setup", async () => {

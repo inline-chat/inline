@@ -442,7 +442,7 @@ impl Mapper {
     }
 
     /// Ends a background shell Inline stopped through a route that sends no
-    /// notice (a cancelled job).
+    /// notice (a quietly cancelled job).
     pub fn shell_stopped(&mut self, shell: &str) -> Vec<Event> {
         if !self.shells.get(shell).is_some_and(|state| state.running) {
             return Vec::new();

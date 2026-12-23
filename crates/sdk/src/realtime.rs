@@ -394,6 +394,7 @@ pub fn rpc_method_is_read_only(method: proto::Method) -> bool {
             | proto::Method::GetChat
             | proto::Method::GetUpdates
             | proto::Method::SearchMessages
+            | proto::Method::SearchMessagesGlobal
             | proto::Method::ListBots
             | proto::Method::RevealBotToken
             | proto::Method::GetMessages
@@ -417,6 +418,7 @@ pub fn rpc_method_is_read_only(method: proto::Method) -> bool {
             | proto::Method::SearchExternalResources
             | proto::Method::ListConnectors
             | proto::Method::SearchUsers
+            | proto::Method::GetUsers
             | proto::Method::ResolveUrlPreview
             | proto::Method::GetBotAgent
             | proto::Method::ListBotAgents
@@ -1555,6 +1557,13 @@ rpc_requests!(
         UpdateMemberAccess
     ),
     (
+        SearchMessagesGlobalInput,
+        SearchMessagesGlobal,
+        SearchMessagesGlobal,
+        SearchMessagesGlobalResult,
+        SearchMessagesGlobal
+    ),
+    (
         SearchMessagesInput,
         SearchMessages,
         SearchMessages,
@@ -2484,13 +2493,15 @@ mod tests {
     use tokio_tungstenite::{accept_async, accept_hdr_async};
 
     #[test]
-    fn agent_session_lookups_are_read_only() {
+    fn searches_and_lookups_are_read_only() {
         // A bridge looks its thread's session up before taking a message; a
         // dropped socket must leave that retryable, not "outcome unknown".
         for method in [
             proto::Method::GetAgentSession,
             proto::Method::GetAgentSessionStates,
             proto::Method::GetAgentRuntime,
+            proto::Method::SearchMessagesGlobal,
+            proto::Method::GetUsers,
         ] {
             assert!(rpc_method_is_read_only(method), "{method:?}");
         }

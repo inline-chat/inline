@@ -57,7 +57,7 @@ describe("plugin entry", () => {
     vi.resetModules()
     const { default: entry } = await import("./index.ts")
 
-    const runtime = { version: "test" } as unknown as PluginRuntime
+    const runtime = { version: "test", config: { current: () => ({}) } } as unknown as PluginRuntime
     let registered = false
     const registeredToolNames: string[] = []
     const registeredCommandNames: string[] = []

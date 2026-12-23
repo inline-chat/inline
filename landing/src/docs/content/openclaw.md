@@ -97,9 +97,10 @@ Open a DM with the bot, complete pairing, and verify it works.
 
 On OpenClaw `2026.11.1` and newer, check the tracked selection with
 `openclaw plugins update inline --dry-run`. An exact install keeps its version
-pin. To switch that install to the latest stable release, use
-`openclaw plugins update @inline-openclaw/inline@latest --accept-capabilities`
-as the update command below. Keep the compatible pin on older hosts.
+pin. To move a `1.0` install to the newest `1.0` build, use
+`openclaw plugins update @inline-openclaw/inline@alpha --accept-capabilities`
+as the update command below. `@latest` is the older `0.0.x` line, so it would
+downgrade a `1.0` install. Keep the compatible pin on older hosts.
 
 After active turns finish, update the same gateway profile from the host:
 

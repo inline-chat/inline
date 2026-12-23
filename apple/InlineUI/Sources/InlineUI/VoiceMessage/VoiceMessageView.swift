@@ -24,16 +24,18 @@ public typealias VoiceMessagePlatformColor = UIColor
 public final class VoiceMessageView: VoiceMessagePlatformView {
   private enum Look {
     static let spacing: CGFloat = 10
+    /// The button gets a little more room than the time.
+    static let buttonSpacing: CGFloat = 12
     static let maximumWaveformWidth: CGFloat = 288
     #if os(macOS)
     static let glyphSize: CGFloat = 18
-    static let ringDiameter: CGFloat = 20
+    static let ringDiameter: CGFloat = 22
     static let waveformHeight: CGFloat = 20
     static let fontSize: CGFloat = 11
     static let bars = VoiceWaveformLayer.Metrics(barWidth: 2, barSpacing: 2, minimumBarHeight: 2, alignment: .center)
     #else
     static let glyphSize: CGFloat = 20
-    static let ringDiameter: CGFloat = 22
+    static let ringDiameter: CGFloat = 24
     static let waveformHeight: CGFloat = 22
     static let fontSize: CGFloat = 13
     static let bars = VoiceWaveformLayer.Metrics(barWidth: 2.5, barSpacing: 2, minimumBarHeight: 2.5, alignment: .center)
@@ -185,7 +187,7 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
     buttonFrame = CGRect(x: 0, y: centered(Look.ringDiameter), width: Look.ringDiameter, height: Look.ringDiameter)
     // As wide as the longest time it will count to, so playing never moves the waveform.
     let longest = max(timeWidth(timeText), timeWidth(Self.format(model.state.duration)))
-    let x = buttonFrame.maxX + Look.spacing
+    let x = buttonFrame.maxX + Look.buttonSpacing
     waveformFrame = CGRect(
       x: x, y: centered(Look.waveformHeight),
       width: max(0, min(bounds.width - x - Look.spacing - longest, Look.maximumWaveformWidth)),
@@ -217,7 +219,7 @@ public final class VoiceMessageView: VoiceMessagePlatformView {
 
   /// Easier to hit than it looks: the button's column, up to the waveform.
   private func isOnButton(_ point: CGPoint) -> Bool {
-    point.x < waveformFrame.minX - Look.spacing / 2
+    point.x < waveformFrame.minX - Look.buttonSpacing / 2
   }
 
   private func updateButtonAppearance() {

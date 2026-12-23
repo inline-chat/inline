@@ -3,6 +3,9 @@
 
 pub const ANTIGRAVITY_MINIMUM_VERSION: semver::Version = semver::Version::new(1, 5, 0);
 
+/// From here on client MCP servers load lazily unless the session names them.
+pub(crate) const EAGER_MCP_SERVERS_VERSION: semver::Version = semver::Version::new(1, 5, 26);
+
 /// Accepts the bare number `agy --version` prints, with an optional `agy `
 /// or `v` prefix. Anything else is not a version.
 pub fn parse_antigravity_version(output: &str) -> Option<semver::Version> {

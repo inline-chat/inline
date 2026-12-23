@@ -1745,6 +1745,23 @@ impl DriverError {
     pub const fn ends_epoch(&self) -> bool {
         matches!(self, Self::ProcessExited(_) | Self::EpochEnded(_))
     }
+
+    /// What went wrong, for the person in the chat. `Display` adds the kind
+    /// of failure, which only helps in a log.
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Unsupported(what) => what,
+            Self::AuthenticationRequired(required) => &required.message,
+            Self::Unavailable(reason)
+            | Self::Protocol(reason)
+            | Self::ProcessExited(reason)
+            | Self::EpochEnded(reason)
+            | Self::Rejected(reason)
+            | Self::SessionBusy(reason)
+            | Self::InvalidSession(reason)
+            | Self::Transient(reason) => reason,
+        }
+    }
 }
 
 #[cfg(test)]

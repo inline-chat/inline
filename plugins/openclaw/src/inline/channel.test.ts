@@ -1,7 +1,7 @@
 import os from "node:os"
 import path from "node:path"
 import { access, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk"
 
 function mockRealtimeSdk(overrides: Record<string, unknown>): void {
@@ -3515,6 +3515,92 @@ describe("inline/channel", () => {
     await expect(send()).rejects.toMatchObject({ name: "PlatformMessageNotDispatchedError" })
     expect(onDeliveryResult).toHaveBeenCalledTimes(1)
     expect(onDeliveryResult).toHaveBeenCalledWith(expect.objectContaining({ messageId: "55" }))
+  })
+
+  it("outbound sends an ask_user question with answer buttons and closes it when it settles", async () => {
+    vi.resetModules()
+    const registerChannelDelivery = vi.fn((_params: { questionId: string }) => {})
+    vi.doMock("openclaw/plugin-sdk/question-gateway-runtime", () => ({
+      questionGatewayRuntime: {
+        registerChannelDelivery,
+        readAskUserQuestionId: (payload: any) => payload.channelData?.askUser?.questionId,
+      },
+    }))
+    onTestFinished(() => { vi.doUnmock("openclaw/plugin-sdk/question-gateway-runtime") })
+    const sendMessage = vi.fn(async (_params: any) => ({ messageId: 56n }))
+    mockRealtimeSdk({
+      InlineSdkClient: class {
+        connect = async () => {}
+        sendMessage = sendMessage
+        close = async () => {}
+      },
+    })
+    await setInlineTestRuntime()
+    const { inlineChannelPlugin } = await import("./channel")
+
+    const questionId = `ask_${"a1".repeat(16)}`
+    const payload = { text: "Which one?", channelData: { askUser: { questionId, optionValues: ["Red", "Blue"] } } }
+    const presentation = { blocks: [{ type: "buttons", buttons: ["Red", "Blue"].map((label) => ({
+      label, action: { type: "question", questionId, optionValue: label },
+    })) }] }
+    const rendered = await inlineChannelPlugin.outbound.renderPresentation?.({ payload, presentation, ctx: {} } as any)
+    await inlineChannelPlugin.outbound.sendPayload?.({
+      cfg: { channels: { inline: { token: "token", baseUrl: "https://api.inline.chat" } } },
+      to: "chat:7", text: "Which one?", payload: rendered, accountId: "default",
+    } as any)
+
+    const [row] = sendMessage.mock.calls[0]![0].actions.rows
+    expect(row.actions.map((button: any) => [button.text, button.actionId.split(":")[0], new TextDecoder().decode(button.action.callback.data)])).toEqual([
+      ["Red", "system", `inlq1:${questionId}:0`],
+      ["Blue", "system", `inlq1:${questionId}:1`],
+    ])
+    expect(registerChannelDelivery).toHaveBeenCalledWith(expect.objectContaining({ questionId }))
+    expect(inlineChannelPlugin.agentPrompt).toMatchObject({ questionInputMode: "buttons" })
+    expect(inlineChannelPlugin.capabilities.tts?.voice?.synthesisTarget).toBe("voice-note")
+  })
+
+  it("outbound lets the turn in that chat take a typed answer until its question settles", async () => {
+    vi.resetModules()
+    const registerChannelDelivery = vi.fn((_params: { finalize: (status: string) => Promise<void> }) => {})
+    vi.doMock("openclaw/plugin-sdk/question-gateway-runtime", () => ({
+      questionGatewayRuntime: {
+        registerChannelDelivery,
+        readAskUserQuestionId: (payload: any) => payload.channelData?.askUser?.questionId,
+      },
+    }))
+    onTestFinished(() => { vi.doUnmock("openclaw/plugin-sdk/question-gateway-runtime") })
+    const waiting = new Set<bigint>()
+    const sendMessage = vi.fn(async (_params: any) => {
+      expect([...waiting]).toEqual([7n])
+      return { messageId: 56n }
+    })
+    mockRealtimeSdk({
+      InlineSdkClient: class {
+        connect = async () => {}
+        sendMessage = sendMessage
+        close = async () => {}
+      },
+    })
+    await setInlineTestRuntime()
+    const { inlineChannelPlugin } = await import("./channel")
+    const { beginInlineActiveThreadRoute } = await import("./active-thread-route")
+    const turn = (sourceChatId: bigint) => beginInlineActiveThreadRoute({
+      accountId: "default", sessionKey: `s${sourceChatId}`, sourceChatId, sourceMessageId: 1n,
+      parentPeer: { kind: "direct", id: "42" }, onThreadAdopted: async () => {},
+      onQuestionAsked: () => { waiting.add(sourceChatId); return () => { waiting.delete(sourceChatId) } },
+    })
+    const ends = [turn(7n), turn(8n)]
+    try {
+      // No buttons: only a typed answer can settle this one.
+      await inlineChannelPlugin.outbound.sendPayload?.({
+        cfg: { channels: { inline: { token: "token", baseUrl: "https://api.inline.chat" } } },
+        to: "inline:7", text: "Which name?", accountId: "default",
+        payload: { text: "Which name?", channelData: { askUser: { questionId: `ask_${"a1".repeat(16)}` } } },
+      } as any)
+      expect(sendMessage).toHaveBeenCalledTimes(1)
+      await registerChannelDelivery.mock.calls[0]![0].finalize("Answered")
+      expect([...waiting]).toEqual([])
+    } finally { for (const end of ends) end() }
   })
 
   it("outbound sendPayload maps presentation buttons to Inline actions", async () => {

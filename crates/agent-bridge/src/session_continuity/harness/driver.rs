@@ -113,6 +113,11 @@ pub trait Session: Send + Sync {
     /// tasks, pending interactions, queued input, wakeups.
     fn live_work(&self) -> LiveWork;
 
+    /// The person's MCP servers the agent has to work without, by name.
+    fn unavailable_mcp_servers(&self) -> Vec<UnavailableMcpServer> {
+        Vec::new()
+    }
+
     /// Lets the session go so another client can take it (Codex unsubscribe,
     /// Claude close stdin then wait). The caller confirms live work first.
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError>;
@@ -506,6 +511,26 @@ pub enum SendError {
     /// Transport or process failure before the harness saw the input.
     #[error(transparent)]
     Driver(#[from] DriverError),
+}
+
+impl SendError {
+    /// What went wrong, for the person in the chat.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Unavailable(availability) => availability.to_string(),
+            Self::Rejected(reason) | Self::Unknown(reason) => reason.clone(),
+            Self::Driver(error) => error.reason().to_owned(),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// An MCP server the harness knows about but can't use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnavailableMcpServer {
+    pub name: String,
+    /// Signing in again would bring it back; otherwise it failed to start.
+    pub needs_sign_in: bool,
 }
 
 /// Live work a release would affect.

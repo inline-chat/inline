@@ -6,21 +6,19 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc, Weekday};
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Matches: "2h ago", "30m ago", "1d ago", "2w ago", "1mo ago"
+/// Matches: "2h", "2h ago", "30m ago", "1d ago", "2w ago", "1mo ago"
 static RELATIVE_AGO_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(\d+)(mo|w|d|h|m)\s*ago$").expect("valid ago regex"));
-
-/// Matches: "30m", "2h", "1d" (future, for reminders)
-static RELATIVE_FUTURE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(\d+)(mo|w|d|h|m)$").expect("valid future regex"));
+    LazyLock::new(|| Regex::new(r"^(\d+)(mo|w|d|h|m)(\s*ago)?$").expect("valid ago regex"));
 
 /// Parse human-friendly time expressions into Unix timestamps.
 ///
+/// These filter messages that already exist, so an expression that could point
+/// either way means the past: "2h" is two hours ago and "monday" the latest one.
+///
 /// # Supported formats
-/// - Relative past: "2h ago", "1d ago", "2w ago", "1mo ago"
-/// - Relative future: "30m", "2h", "1d"
+/// - Relative: "2h", "2h ago", "1d ago", "2w ago", "1mo ago"
 /// - Named: "yesterday", "today", "tomorrow"
-/// - Weekdays: "monday", "next friday", "this tuesday"
+/// - Weekdays: "monday", "last monday", "next friday", "this tuesday"
 /// - Date: "2024-01-15" (YYYY-MM-DD)
 /// - RFC3339: "2024-01-15T10:00:00Z"
 ///
@@ -51,7 +49,7 @@ pub fn parse_relative_time(input: &str, now: DateTime<Utc>) -> Result<i64, Strin
         return Ok(ts);
     }
 
-    // Relative past: "2h ago", "1d ago"
+    // Relative: "2h", "2h ago"
     if let Some(caps) = RELATIVE_AGO_RE.captures(&lower) {
         let value: i64 = caps[1]
             .parse()
@@ -59,18 +57,7 @@ pub fn parse_relative_time(input: &str, now: DateTime<Utc>) -> Result<i64, Strin
         if value < 1 {
             return Err(format!("invalid relative time {raw:?}"));
         }
-        return apply_relative(now, value, &caps[2], -1);
-    }
-
-    // Relative future: "30m", "2h"
-    if let Some(caps) = RELATIVE_FUTURE_RE.captures(&lower) {
-        let value: i64 = caps[1]
-            .parse()
-            .map_err(|_| format!("invalid number in {raw:?}"))?;
-        if value < 1 {
-            return Err(format!("invalid relative time {raw:?}"));
-        }
-        return apply_relative(now, value, &caps[2], 1);
+        return time_ago(now, value, &caps[2]).ok_or_else(|| format!("{raw:?} is out of range"));
     }
 
     // Date: YYYY-MM-DD
@@ -102,14 +89,25 @@ fn parse_weekday(input: &str, now: DateTime<Utc>) -> Option<i64> {
         return None;
     }
 
-    let next = if let Some(rest) = s.strip_prefix("next ") {
+    #[derive(PartialEq)]
+    enum Which {
+        /// The latest one, today included.
+        Latest,
+        Last,
+        This,
+        Next,
+    }
+    let which = if let Some(rest) = s.strip_prefix("next ") {
         s = rest.trim();
-        true
+        Which::Next
     } else if let Some(rest) = s.strip_prefix("this ") {
         s = rest.trim();
-        false
+        Which::This
+    } else if let Some(rest) = s.strip_prefix("last ") {
+        s = rest.trim();
+        Which::Last
     } else {
-        false
+        Which::Latest
     };
 
     let target_weekday = match s {
@@ -128,34 +126,28 @@ fn parse_weekday(input: &str, now: DateTime<Utc>) -> Option<i64> {
 
     let mut delta = (target_weekday.num_days_from_sunday() as i64)
         - (current_weekday.num_days_from_sunday() as i64);
-    if delta < 0 {
-        delta += 7;
-    }
-    if next && delta == 0 {
-        delta = 7;
+    match which {
+        Which::Latest if delta > 0 => delta -= 7,
+        Which::Last if delta >= 0 => delta -= 7,
+        Which::This if delta < 0 => delta += 7,
+        Which::Next if delta <= 0 => delta += 7,
+        _ => {}
     }
 
     Some((base + Duration::days(delta)).timestamp())
 }
 
-fn apply_relative(
-    now: DateTime<Utc>,
-    value: i64,
-    unit: &str,
-    direction: i64,
-) -> Result<i64, String> {
+/// `value` units before `now`, or nothing when that is out of range.
+fn time_ago(now: DateTime<Utc>, value: i64, unit: &str) -> Option<i64> {
     let duration = match unit {
-        "mo" => {
-            // Approximate months as 30 days
-            Duration::days(30 * value * direction)
-        }
-        "w" => Duration::weeks(value * direction),
-        "d" => Duration::days(value * direction),
-        "h" => Duration::hours(value * direction),
-        "m" => Duration::minutes(value * direction),
-        _ => return Err(format!("invalid time unit {unit:?}")),
-    };
-    Ok((now + duration).timestamp())
+        // Approximate months as 30 days
+        "mo" => Duration::try_days(value.checked_mul(30)?),
+        "w" => Duration::try_weeks(value),
+        "d" => Duration::try_days(value),
+        "h" => Duration::try_hours(value),
+        _ => Duration::try_minutes(value),
+    }?;
+    Some(now.checked_sub_signed(duration)?.timestamp())
 }
 
 #[cfg(test)]
@@ -209,27 +201,41 @@ mod tests {
     }
 
     #[test]
-    fn test_relative_future() {
+    fn a_bare_duration_is_in_the_past() {
         let now = test_now();
-
-        let thirty_mins = parse_relative_time("30m", now).expect("30m");
-        assert_eq!(thirty_mins, (now + Duration::minutes(30)).timestamp());
-
-        let two_hours = parse_relative_time("2h", now).expect("2h");
-        assert_eq!(two_hours, (now + Duration::hours(2)).timestamp());
+        for (bare, ago) in [("30m", "30m ago"), ("2h", "2h ago"), ("1mo", "1mo ago")] {
+            assert_eq!(
+                parse_relative_time(bare, now).unwrap(),
+                parse_relative_time(ago, now).unwrap()
+            );
+        }
+        assert_eq!(
+            parse_relative_time("2h", now).unwrap(),
+            (now - Duration::hours(2)).timestamp()
+        );
+        assert!(parse_relative_time("9000000000000000000w", now).is_err());
     }
 
     #[test]
     fn test_weekday() {
         let now = test_now(); // Wednesday
 
-        // Monday (next occurrence, since today is Wednesday)
-        let monday = parse_relative_time("monday", now).expect("monday");
-        assert_eq!(monday, utc_ts(2026, 2, 2, 0, 0, 0));
-
-        // next friday
-        let friday = parse_relative_time("next friday", now).expect("next friday");
-        assert_eq!(friday, utc_ts(2026, 1, 30, 0, 0, 0));
+        for (input, year, month, day) in [
+            ("monday", 2026, 1, 26),
+            ("friday", 2026, 1, 23),
+            ("wednesday", 2026, 1, 28),
+            ("last wednesday", 2026, 1, 21),
+            ("last monday", 2026, 1, 26),
+            ("this wednesday", 2026, 1, 28),
+            ("next wednesday", 2026, 2, 4),
+            ("next friday", 2026, 1, 30),
+        ] {
+            assert_eq!(
+                parse_relative_time(input, now).expect(input),
+                utc_ts(year, month, day, 0, 0, 0),
+                "{input}"
+            );
+        }
     }
 
     #[test]

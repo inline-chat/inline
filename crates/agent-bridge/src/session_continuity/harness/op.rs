@@ -448,6 +448,20 @@ pub enum OpError {
     Driver(#[from] DriverError),
 }
 
+impl OpError {
+    /// What went wrong, for the person in the chat.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Unavailable(availability) => availability.to_string(),
+            Self::InvalidResponse(reason) | Self::Rejected(reason) | Self::Unknown(reason) => {
+                reason.clone()
+            }
+            Self::Driver(error) => error.reason().to_owned(),
+            other => other.to_string(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,8 @@ export const sendMessage = async (
   }
 
   let media = input.media?.media
+  // Media only a later server knows: the message would be stored without it, often with nothing in it.
+  if (input.media && !media?.oneofKind) throw RealtimeRpcError.BadRequest()
 
   const result = await Functions.messages.sendMessage(
     {

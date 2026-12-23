@@ -143,6 +143,22 @@ describe("sidecar contract helpers", () => {
     expect(normalizeError(new Error("network closed")).outcomeUnknown).toBeUndefined()
   })
 
+  it("reads the SDK error that sendMessage wraps", () => {
+    const wrapped = (text: string, details: Record<string, unknown>) =>
+      new Error(`sendMessage: request failed (${text})`, { cause: Object.assign(new Error(text), details) })
+    expect(normalizeError(wrapped("transport failed: socket closed", { code: "commit-outcome-unknown" }))).toEqual({
+      status: 504,
+      errorKind: "unknown",
+      message: "sendMessage: request failed (transport failed: socket closed)",
+      outcomeUnknown: true,
+    })
+    expect(normalizeError(wrapped("Too many requests", { code: "rpc-error", rpcCode: 3, retryAfterSeconds: 7 })))
+      .toMatchObject({ errorKind: "rate_limited", retryAfterSeconds: 7 })
+    expect(normalizeError(wrapped("Widget is missing its closing </iframe>", { code: "rpc-error", rpcCode: 400 })).errorKind)
+      .toBe("bad_format")
+    expect(normalizeError(wrapped("timeout", { code: "timeout" })).errorKind).toBe("transient")
+  })
+
   it("redacts configured secrets without treating empty secrets as matches", () => {
     expect(redactText("token before inline-secret after", [
       { value: "", label: "[EMPTY]" },

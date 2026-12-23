@@ -14,6 +14,10 @@ import {
 } from "openclaw/plugin-sdk/interactive-runtime"
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
 import {
+  resolveAskUserQuestionOptionIndex,
+  resolveAskUserQuestionOptionIndices,
+} from "openclaw/plugin-sdk/reply-payload"
+import {
   InlineSdkClient,
   Method,
   type Chat,
@@ -54,6 +58,7 @@ import {
   buildInlineMessageActionId,
   type InlineMessageActionOwner,
 } from "./message-actions.js"
+import { encodeInlineQuestionAction } from "./question-actions.js"
 import {
   createActionGate,
   jsonResult,
@@ -860,12 +865,15 @@ const inlineInviteToSpaceSchemaProperties = {
   },
 } as unknown as ChannelMessageToolSchemaContribution["properties"]
 
+/** Buttons the host answers itself; every other callback belongs to the agent. */
+type InlineSystemCallbackKind = "command" | "question"
+
 type InlineReplyMarkupButton =
   | {
       text: string
       kind: "callback"
       callbackData: string
-      callbackDataKind?: "command"
+      callbackDataKind?: InlineSystemCallbackKind
       style?: number
     }
   | {
@@ -1006,7 +1014,9 @@ function normalizeReplyMarkupButtons(
           text,
           kind: "callback",
           callbackData,
-          ...(candidateButton.callback_data_kind === "command" ? { callbackDataKind: "command" as const } : {}),
+          ...(candidateButton.callback_data_kind === "command" || candidateButton.callback_data_kind === "question"
+            ? { callbackDataKind: candidateButton.callback_data_kind }
+            : {}),
           ...(candidateButton.style === 1 || candidateButton.style === 2 ? { style: candidateButton.style } : {}),
         })
       } else if (copyText) {
@@ -1021,6 +1031,8 @@ function normalizeReplyMarkupButtons(
   return rows
 }
 
+type InlineQuestionOptionIndices = ReturnType<typeof resolveAskUserQuestionOptionIndices>
+
 type InlinePresentationControl = {
   label: string
   action: MessagePresentationAction | undefined
@@ -1033,15 +1045,30 @@ type InlinePresentationControl = {
  * by the host; an opaque callback (even one containing /approve) belongs to the
  * agent. Unsupported actions stay in the presentation fallback text.
  */
-function resolveInlinePresentationCallbackData(action: MessagePresentationAction | undefined) {
+function resolveInlinePresentationCallbackData(
+  action: MessagePresentationAction | undefined,
+  questionOptionIndices: InlineQuestionOptionIndices | undefined,
+) {
   if (action?.type === "callback") return action.value
   if (action?.type === "command") return action.command
+  // Typing an own answer needs no button: the question text says how to reply.
+  if (action?.type === "question" && "optionValue" in action && questionOptionIndices) {
+    const optionIndex = resolveAskUserQuestionOptionIndex({
+      questionOptionIndices,
+      questionId: action.questionId,
+      optionValue: action.optionValue,
+    })
+    return optionIndex === undefined
+      ? undefined
+      : encodeInlineQuestionAction({ questionId: action.questionId, optionIndex })
+  }
   return undefined
 }
 
 function chunkPresentationControls(
   controls: readonly InlinePresentationControl[],
   rows: InlineReplyMarkupButton[][],
+  questionOptionIndices: InlineQuestionOptionIndices | undefined,
 ) {
   for (let i = 0; i < controls.length; i += INLINE_ACTION_MAX_PER_ROW) {
     const row: InlineReplyMarkupButton[] = []
@@ -1049,14 +1076,16 @@ function chunkPresentationControls(
       if (control.disabled) continue
       const text = sanitizeInlineActionLabel(control.label)
       const callbackData = sanitizeInlineActionCallbackData(
-        resolveInlinePresentationCallbackData(control.action),
+        resolveInlinePresentationCallbackData(control.action, questionOptionIndices),
       )
       if (!text || !callbackData) continue
       row.push({
         text,
         kind: "callback",
         callbackData,
-        ...(control.action?.type === "command" ? { callbackDataKind: "command" as const } : {}),
+        ...(control.action?.type === "command" || control.action?.type === "question"
+          ? { callbackDataKind: control.action.type }
+          : {}),
         ...(control.style === "primary" ? { style: 1 } : control.style === "danger" ? { style: 2 } : {}),
       })
     }
@@ -1067,7 +1096,10 @@ function chunkPresentationControls(
   }
 }
 
-function buildInlinePresentationRows(presentation: MessagePresentation): InlineReplyMarkupButton[][] {
+function buildInlinePresentationRows(
+  presentation: MessagePresentation,
+  questionOptionIndices?: InlineQuestionOptionIndices,
+): InlineReplyMarkupButton[][] {
   const rows: InlineReplyMarkupButton[][] = []
   for (const block of presentation.blocks) {
     if (rows.length >= INLINE_ACTION_MAX_ROWS) break
@@ -1084,19 +1116,22 @@ function buildInlinePresentationRows(presentation: MessagePresentation): InlineR
             label: option.label,
             action: resolveMessagePresentationOptionAction(option),
           }))
-    chunkPresentationControls(controls, rows)
+    chunkPresentationControls(controls, rows, questionOptionIndices)
   }
   return rows
 }
 
 /**
  * Render presentation buttons/selects as Inline `channelData.inline.buttons`
- * rows, the same shape agent-authored `buttons` use.
+ * rows, the same shape agent-authored `buttons` use. The payload's channel data
+ * orders the choices of an `ask_user` question.
  */
 export function buildInlinePresentationButtons(
   presentation: MessagePresentation,
-): Array<Array<{ text: string; callback_data: string; callback_data_kind?: "command"; style?: number }>> {
-  return buildInlinePresentationRows(presentation).map((row) =>
+  channelData?: Record<string, unknown>,
+): Array<Array<{ text: string; callback_data: string; callback_data_kind?: InlineSystemCallbackKind; style?: number }>> {
+  const questionOptionIndices = channelData ? resolveAskUserQuestionOptionIndices({ channelData }) : undefined
+  return buildInlinePresentationRows(presentation, questionOptionIndices).map((row) =>
     row.flatMap((button) =>
       button.kind === "callback" ? [{
         text: button.text,
@@ -1145,7 +1180,7 @@ function toInlineMessageActions(
     rows: rows.map((row, rowIndex) => ({
       actions: row.map((button, buttonIndex) => ({
         actionId: buildInlineMessageActionId(
-          button.kind === "callback" && button.callbackDataKind === "command" ? "system" : owner,
+          button.kind === "callback" && button.callbackDataKind ? "system" : owner,
           rowIndex,
           buttonIndex,
         ),
@@ -4019,6 +4054,7 @@ export const inlineMessageActions = {
               ...(mediaAccess ? { mediaAccess } : {}),
               ...(mediaLocalRoots ? { mediaLocalRoots } : {}),
               ...(mediaReadFile ? { mediaReadFile } : {}),
+              ...(params.asVoice === true ? { asVoice: true } : {}),
             })
             lastSent = await sendVisibleReply(client, {
               ...sendTarget,

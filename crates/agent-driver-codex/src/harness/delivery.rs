@@ -42,19 +42,41 @@ fn insert_permissions(params: &mut Map<String, Value>, mode: &str) {
     }
 }
 
+/// Stops a thread's running turn.
+pub(crate) fn interrupt(thread: &str, turn: &TurnId) -> Request {
+    Request {
+        method: "turn/interrupt",
+        params: json!({"threadId": thread, "turnId": turn.as_str()}),
+    }
+}
+
+/// The settings Codex would use in a folder, the project's included.
+pub(crate) fn config_request(folder: &std::path::Path) -> Request {
+    Request {
+        method: "config/read",
+        params: json!({"includeLayers": false, "cwd": folder}),
+    }
+}
+
 /// The request that starts, resumes or forks a thread. `dynamic_tools` are
 /// Inline's tools, offered to a new thread.
-/// Codex's per-thread config key for how long an unsubscribed, idle thread
-/// stays loaded.
-const THREAD_UNLOAD_DELAY_SECS: &str = "thread_unload_delay_secs";
-
 pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Request {
-    let mut config = crate::driver::inline_thread_config();
-    // Inline keeps the thread warm itself while idle (`IdleRelease::codex`),
-    // so the app-server unloads it as soon as Inline unsubscribes. A release
-    // then frees Codex's writer lock in seconds instead of after Codex's own
-    // unload delay. Codex resolves this per thread when it loads.
-    config.insert(THREAD_UNLOAD_DELAY_SECS.to_owned(), json!(0));
+    let mut config = Map::from_iter([
+        // Lets Codex ask the person questions outside plan mode.
+        (
+            "features.default_mode_request_user_input".to_owned(),
+            json!(true),
+        ),
+        // The feature above is marked under development; its warning would
+        // otherwise open every session.
+        ("suppress_unstable_features_warning".to_owned(), json!(true)),
+        // Inline keeps the thread warm itself while idle
+        // (`IdleRelease::codex`), so the app-server unloads it as soon as
+        // Inline unsubscribes. A release then frees Codex's writer lock in
+        // seconds instead of after Codex's own unload delay. Codex resolves
+        // this per thread when it loads.
+        ("thread_unload_delay_secs".to_owned(), json!(0)),
+    ]);
     // `thread/start` and `thread/resume` take no effort of their own.
     if let Some(effort) = &spec.settings.effort {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));
@@ -97,6 +119,14 @@ pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Req
         }
     };
     Request { method, params }
+}
+
+/// A resume that reports only the thread's latest turns.
+pub(crate) fn with_latest_turns_only(mut resume: Request) -> Request {
+    resume.params["excludeTurns"] = json!(true);
+    resume.params["initialTurnsPage"] =
+        json!({"limit": 20, "sortDirection": "desc", "itemsView": "full"});
+    resume
 }
 
 /// The requests that deliver an input: Inline's hidden note for a queued
@@ -210,17 +240,20 @@ fn add_context(params: &mut Value, input: &Input) {
         "inline.message".to_owned(),
         json!({"value": input.sender_note(), "kind": "application"}),
     );
+    // Codex 0.146 leaves out a value it was already given, even once compaction
+    // has taken it out of the thread. Naming the input makes each one new.
+    let sent_with = |value: &str| format!("Sent with input {}.\n\n{value}", input.id);
     if let Some(turn_context) = &input.content.context {
         if !turn_context.instructions.trim().is_empty() {
             context.insert(
                 "inline.instructions".to_owned(),
-                json!({"value": turn_context.instructions, "kind": "application"}),
+                json!({"value": sent_with(&turn_context.instructions), "kind": "application"}),
             );
         }
         if !turn_context.conversation.trim().is_empty() {
             context.insert(
                 "inline.conversation".to_owned(),
-                json!({"value": turn_context.conversation, "kind": "untrusted"}),
+                json!({"value": sent_with(&turn_context.conversation), "kind": "untrusted"}),
             );
         }
     }
@@ -273,6 +306,8 @@ pub(crate) struct TurnFacts<'a> {
     pub active: Option<&'a TurnId>,
     /// The latest completed, failed or interrupted turn.
     pub last_finished: Option<&'a TurnId>,
+    /// The turn running in the sub-agent an operation names.
+    pub child: Option<&'a TurnId>,
 }
 
 /// Why Codex offers no file undo.
@@ -298,10 +333,7 @@ pub(crate) fn op_request(
         Op::Interrupt { .. } => {
             let turn =
                 active_turn.ok_or_else(|| OpError::Rejected("no turn is running".to_owned()))?;
-            Request {
-                method: "turn/interrupt",
-                params: json!({"threadId": thread, "turnId": turn.as_str()}),
-            }
+            interrupt(thread, turn)
         }
         Op::Queue { action } => match action {
             QueueOp::Start => thread_only("thread/queue/start"),
@@ -425,16 +457,23 @@ pub(crate) fn op_request(
             },
         },
         // Background terminals stop by process ID through the parent thread.
-        // Sub-agents are threads of their own with no qualified stop yet.
+        // A sub-agent is a thread of its own and can outlive the turn that
+        // started it, so its own turn is interrupted.
         Op::StopChild { child } => match child.kind {
             ChildKind::BackgroundTask => Request {
                 method: "thread/backgroundTerminals/terminate",
                 params: json!({"threadId": thread, "processId": child.id.as_str()}),
             },
-            ChildKind::Subagent | ChildKind::Unknown => {
+            ChildKind::Subagent => {
+                let turn = turns
+                    .child
+                    .ok_or_else(|| OpError::Rejected("the sub-agent is not running".to_owned()))?;
+                interrupt(child.id.as_str(), turn)
+            }
+            ChildKind::Unknown => {
                 return Err(OpError::Unavailable(
                     inline_agent_bridge::harness::Availability::unavailable(
-                        "Codex sub-agents stop with their parent's turn",
+                        "Codex has no way to stop this background work",
                     ),
                 ));
             }
@@ -607,6 +646,20 @@ mod tests {
             request.params["input"],
             json!([{"type": "text", "text": "fix it"}])
         );
+
+        // The same words with another input are not the same value, or Codex
+        // would leave them out.
+        let mut next = agent.clone();
+        next.id = InputId::new("another-input").unwrap();
+        let (_, request) = input_request("t1", &next);
+        for (name, words) in [
+            ("inline.instructions", "You are Mo's Codex in Inline."),
+            ("inline.conversation", "[alice] ship it"),
+        ] {
+            let again = &request.params["additionalContext"][name]["value"];
+            assert_ne!(again, &context[name]["value"]);
+            assert!(again.as_str().unwrap().ends_with(words));
+        }
     }
 
     #[test]
@@ -638,6 +691,7 @@ mod tests {
             TurnFacts {
                 active: Some(&turn),
                 last_finished: None,
+                child: None,
             },
             None,
             None,
@@ -653,7 +707,8 @@ mod tests {
                 "t1",
                 TurnFacts {
                     active: None,
-                    last_finished: None
+                    last_finished: None,
+                    child: None,
                 },
                 None,
                 None,
@@ -668,7 +723,8 @@ mod tests {
                 "t1",
                 TurnFacts {
                     active: None,
-                    last_finished: None
+                    last_finished: None,
+                    child: None,
                 },
                 None,
                 None,
@@ -685,7 +741,8 @@ mod tests {
                 "t1",
                 TurnFacts {
                     active: None,
-                    last_finished: None
+                    last_finished: None,
+                    child: None,
                 },
                 None,
                 None,
@@ -698,6 +755,7 @@ mod tests {
             TurnFacts {
                 active: None,
                 last_finished: None,
+                child: None,
             },
             None,
             None,
@@ -752,6 +810,7 @@ mod tests {
             TurnFacts {
                 active: None,
                 last_finished: Some(&finished),
+                child: None,
             },
             None,
             None,
@@ -769,6 +828,7 @@ mod tests {
                 TurnFacts {
                     active: Some(&finished),
                     last_finished: Some(&finished),
+                    child: None,
                 },
                 None,
                 None,
@@ -811,8 +871,42 @@ mod tests {
                 None,
                 &child(ChildKind::Subagent)
             ),
-            Err(OpError::Unavailable(_))
+            Err(OpError::Rejected(_))
         ));
+        // A running sub-agent stops on its own thread, by its own turn.
+        let working = TurnId::new("child-turn").expect("turn");
+        let request = op_request(
+            "t1",
+            TurnFacts {
+                child: Some(&working),
+                ..TurnFacts::default()
+            },
+            None,
+            None,
+            &child(ChildKind::Subagent),
+        )
+        .expect("sub-agent");
+        assert_eq!(request.method, "turn/interrupt");
+        assert_eq!(
+            request.params,
+            json!({"threadId": "c1", "turnId": "child-turn"})
+        );
+    }
+
+    #[test]
+    fn a_thread_too_long_to_load_whole_resumes_with_its_latest_turns() {
+        let resume = with_latest_turns_only(Request {
+            method: "thread/resume",
+            params: json!({"threadId": "t1"}),
+        });
+        assert_eq!(
+            resume.params,
+            json!({
+                "threadId": "t1",
+                "excludeTurns": true,
+                "initialTurnsPage": {"limit": 20, "sortDirection": "desc", "itemsView": "full"},
+            })
+        );
     }
 
     /// Every parameter the driver sends must exist in the installed Codex's
@@ -882,6 +976,7 @@ mod tests {
         let session = ProviderSessionId::new("thread-1").expect("id");
         let turn = TurnId::new("turn-1").expect("id");
         let mut requests = vec![
+            config_request(std::path::Path::new("/tmp/project")),
             open_request(&spec(OpenMode::Start), Some(json!([]))),
             open_request(
                 &spec(OpenMode::Resume {
@@ -920,10 +1015,12 @@ mod tests {
         let running = TurnFacts {
             active: Some(&turn),
             last_finished: Some(&turn),
+            child: None,
         };
         let idle = TurnFacts {
             active: None,
             last_finished: Some(&turn),
+            child: None,
         };
         let ops = [
             (

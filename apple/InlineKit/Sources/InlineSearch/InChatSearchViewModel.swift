@@ -216,10 +216,13 @@ public final class InChatSearchViewModel {
     select(matches[index - 1], byUser: true)
   }
 
-  public func select(messageId: Int64) {
-    guard !showsStaleMatches, let hit = matches.first(where: { $0.messageId == messageId }) else { return }
+  /// False for a match of the previous query, still listed while the new one loads.
+  @discardableResult
+  public func select(messageId: Int64) -> Bool {
+    guard !showsStaleMatches, let hit = matches.first(where: { $0.messageId == messageId }) else { return false }
     pendingStep = nil
     select(hit, byUser: true)
+    return true
   }
 
   /// Loads the next page when a list shows one of its last rows, like Telegram's results list.

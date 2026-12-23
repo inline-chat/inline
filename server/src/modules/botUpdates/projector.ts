@@ -238,7 +238,11 @@ export const encodeBotMedia = (message: DbFullMessage): BotMedia | undefined => 
     is_animated: message.video.isAnimated,
     has_audio: message.video.hasAudio ?? undefined,
   }
-  if (message.document) return { type: "document", file: toFile(message.document.file), thumbnail: photoFile(message.document.photo) }
+  if (message.document) return {
+    type: "document",
+    file: { ...toFile(message.document.file), file_name: message.document.fileName ?? undefined },
+    thumbnail: photoFile(message.document.photo),
+  }
   if (message.voice) return {
     type: "voice",
     file: { ...toFile(message.voice.file), duration: message.voice.duration ?? undefined },

@@ -135,10 +135,8 @@ async def exercise():
             return httpx.Response(200, content=b"offline-image", headers={"content-type": "image/png"})
         def media_client(*args, **kwargs):
             return real_client(*args, **kwargs, transport=httpx.MockTransport(media_response))
-        adapter_module = sys.modules[type(adapter).__module__]
         public_dns = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
-        cache = Path(tempfile.mkdtemp(prefix="inline-hermes-media-"))
-        with patch("socket.getaddrinfo", return_value=public_dns), patch("httpx.AsyncClient", side_effect=media_client), patch.object(adapter_module, "_MEDIA_CACHE_DIR", cache):
+        with patch("socket.getaddrinfo", return_value=public_dns), patch("httpx.AsyncClient", side_effect=media_client):
             result = await adapter._download_inline_media_url("https://example.org/image.png", mime="image/png", file_name="test.png")
         assert Path(result).read_bytes() == b"offline-image"
         assert downloads == ["https://example.org/image.png"]

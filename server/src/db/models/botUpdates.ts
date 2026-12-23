@@ -8,7 +8,7 @@ import type {
   WebhookInfo,
 } from "@inline-chat/bot-api-types"
 import { randomInt, randomUUID } from "crypto"
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql } from "drizzle-orm"
 import { db } from "@in/server/db"
 import {
   botMessageRoutes,
@@ -24,7 +24,10 @@ import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { InlineError } from "@in/server/types/errors"
 import { Log } from "@in/server/utils/log"
 import { isServerShuttingDown } from "@in/server/lifecycle/shutdownState"
-import { botUpdateWaiters } from "./botUpdateWaiters"
+import { botUpdateWaiters, createBotUpdateWaiters } from "./botUpdateWaiters"
+
+/** Woken only for bots with a webhook, so long-polling bots cost the delivery worker nothing. */
+export const botWebhookWork = createBotUpdateWaiters()
 
 export const BOT_UPDATE_QUEUE_LIMITS = {
   ttlMs: 24 * 60 * 60 * 1_000,
@@ -97,6 +100,7 @@ async function queue(input: {
   payload: BotUpdatePayload
   sourceEventId?: string
 }): Promise<BotUpdate | undefined> {
+  let hasWebhook = false
   const outcome = await db.transaction(async (tx) => {
     const [stream] = await tx
       .select()
@@ -105,6 +109,7 @@ async function queue(input: {
       .for("update")
       .limit(1)
     if (!stream || !uniqueUpdates(undefined, stream.allowedUpdates).includes(input.updateType)) return undefined
+    hasWebhook = stream.webhookUrl !== null
 
     if (input.sourceEventId) {
       const [existing] = await tx
@@ -209,7 +214,10 @@ async function queue(input: {
     })
     return undefined
   }
-  if (outcome) botUpdateWaiters.wake(input.botUserId)
+  if (outcome) {
+    botUpdateWaiters.wake(input.botUserId)
+    if (hasWebhook) botWebhookWork.wake(input.botUserId)
+  }
   return outcome
 }
 
@@ -485,7 +493,11 @@ async function readPending(botUserId: number, limit: number, claim: PollClaim): 
   return takeUpdatesWithinResponseLimit(accessible.slice(0, limit).map(({ update }) => update))
 }
 
-async function claimWebhookDeliveries(limit: number): Promise<WebhookDeliveryClaim[]> {
+/** `busyBotUserIds` still have deliveries running; their later updates wait for those to finish. */
+async function claimWebhookDeliveries(
+  limit: number,
+  busyBotUserIds: number[] = [],
+): Promise<WebhookDeliveryClaim[]> {
   const now = new Date()
   return db.transaction(async (tx) => {
     const candidates = await tx
@@ -494,6 +506,7 @@ async function claimWebhookDeliveries(limit: number): Promise<WebhookDeliveryCla
       .innerJoin(botUpdateStreams, eq(botUpdateStreams.botUserId, botUpdates.botUserId))
       .where(and(
         isNotNull(botUpdateStreams.webhookUrl),
+        busyBotUserIds.length > 0 ? notInArray(botUpdates.botUserId, busyBotUserIds) : undefined,
         gt(botUpdates.updateId, botUpdateStreams.acknowledgedUpdateId),
         gt(botUpdates.expiresAt, now),
         lte(botUpdates.nextAttemptAt, now),
@@ -761,6 +774,7 @@ async function setWebhook(botUserId: number, input: SetWebhookParams): Promise<t
       .where(eq(botUpdateStreams.botUserId, botUserId))
   })
   botUpdateWaiters.wake(botUserId)
+  botWebhookWork.wake(botUserId)
   return true
 }
 

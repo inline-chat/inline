@@ -2109,13 +2109,10 @@ dependencies = [
 name = "inline-agent-driver-codex"
 version = "0.7.26"
 dependencies = [
- "base64 0.22.1",
  "futures-util",
  "inline-agent-bridge",
  "libc",
  "log",
- "reqwest 0.12.28",
- "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -2123,7 +2120,6 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
- "tokio-tungstenite",
  "uuid",
 ]
 
@@ -2387,6 +2383,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hostname",
+ "image",
  "inline-protocol",
  "inline-session",
  "log",

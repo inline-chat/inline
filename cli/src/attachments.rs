@@ -5,6 +5,7 @@ use std::{fs, io};
 
 use crate::errors::CliError;
 use crate::output::format_bytes;
+use crate::validation::file_label;
 use inline_protocol::proto;
 use inline_sdk::NativeUploadInput;
 use inline_sdk::api::{UploadFileInput, UploadFileResult, UploadFileType, UploadVideoMetadata};
@@ -91,7 +92,7 @@ pub(crate) fn prepare_attachments(
     let mut prepared = Vec::with_capacity(paths.len());
     for path in paths {
         let metadata = fs::metadata(path).map_err(|_| {
-            CliError::invalid_args(format!("Attachment not found: {}", path.display()))
+            CliError::invalid_args(format!("Attachment not found: {}", file_label(path)))
         })?;
         if metadata.is_dir() {
             prepared.push(prepare_directory_attachment(path, data_dir, quiet)?);
@@ -105,7 +106,7 @@ pub(crate) fn prepare_attachments(
         } else {
             return Err(CliError::invalid_args(format!(
                 "Attachment is not a file or folder: {}",
-                path.display()
+                file_label(path)
             ))
             .into());
         }
@@ -282,15 +283,15 @@ pub(crate) fn prepare_photo_upload(
     path: &Path,
 ) -> Result<PreparedAttachment, Box<dyn std::error::Error>> {
     let metadata = fs::metadata(path)
-        .map_err(|_| CliError::invalid_args(format!("File not found: {}", path.display())))?;
+        .map_err(|_| CliError::invalid_args(format!("File not found: {}", file_label(path))))?;
     if !metadata.is_file() {
-        return Err(CliError::invalid_args(format!("Not a file: {}", path.display())).into());
+        return Err(CliError::invalid_args(format!("Not a file: {}", file_label(path))).into());
     }
     let attachment = prepare_file_attachment(path, metadata.len(), false, true)?;
     if !matches!(attachment.file_type, UploadFileType::Photo) {
         return Err(CliError::invalid_args(format!(
             "Not an image file: {} (use a .jpg, .png, .webp or .gif file)",
-            path.display()
+            file_label(path)
         ))
         .into());
     }
@@ -309,14 +310,21 @@ struct ConvertedPhoto {
 fn convert_webp_photo(path: &Path) -> Option<ConvertedPhoto> {
     use image::codecs::jpeg::JpegEncoder;
     use image::codecs::webp::WebPDecoder;
-    use image::{DynamicImage, ImageFormat};
+    use image::metadata::Orientation;
+    use image::{DynamicImage, ImageDecoder as _, ImageFormat};
 
     let reader = io::BufReader::new(fs::File::open(path).ok()?);
-    let decoder = WebPDecoder::new(reader).ok()?;
+    let mut decoder = WebPDecoder::new(reader).ok()?;
     if decoder.has_animation() {
         return None;
     }
-    let image = DynamicImage::from_decoder(decoder).ok()?;
+    // The new file says nothing about how the photo was held, so turn it here.
+    let exif = decoder.exif_metadata().ok().flatten().unwrap_or_default();
+    let orientation = Orientation::from_exif_chunk(exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif));
+    let mut image = DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
     let transparent = match &image {
         DynamicImage::ImageRgba8(pixels) => pixels.pixels().any(|pixel| pixel.0[3] < u8::MAX),
         other => other.color().has_alpha(),
@@ -361,7 +369,9 @@ fn ensure_attachment_size(
         if !quiet {
             eprintln!("Attachment {} is {} (limit 500MB).", label, size_label);
         }
-        return Err(CliError::invalid_args("Attachment exceeds 500MB limit").into());
+        return Err(
+            CliError::invalid_args(format!("Attachment is over the 500MB limit: {label}")).into(),
+        );
     }
     Ok(())
 }
@@ -693,6 +703,36 @@ mod tests {
     }
 
     #[test]
+    fn a_webp_photo_taken_sideways_is_sent_upright() {
+        use image::ImageEncoder as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sideways.webp");
+        // Turned a quarter: orientation 6 and nothing else. Some writers put
+        // the JPEG prefix in front.
+        let exif = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        for exif in [exif.to_vec(), [&b"Exif\0\0"[..], exif].concat()] {
+            let mut encoder =
+                image::codecs::webp::WebPEncoder::new_lossless(fs::File::create(&path).unwrap());
+            encoder.set_exif_metadata(exif).unwrap();
+            encoder
+                .write_image(&[90; 4 * 3 * 3], 4, 3, image::ExtendedColorType::Rgb8)
+                .unwrap();
+
+            let photo = prepare_file_attachment(&path, 1, false, true).unwrap();
+
+            let sent = image::open(&photo.upload_path).unwrap();
+            assert_eq!((sent.width(), sent.height()), (3, 4));
+        }
+
+        // One cut short inside that note is still a photo.
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() - 9]).unwrap();
+        let photo = prepare_file_attachment(&path, 1, false, true).unwrap();
+        assert!(matches!(photo.file_type, UploadFileType::Photo));
+    }
+
+    #[test]
     fn unreadable_webp_goes_as_a_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("broken.webp");
@@ -710,6 +750,9 @@ mod tests {
         let cli_err = err.downcast_ref::<CliError>().unwrap();
 
         assert_eq!(cli_err.code, "invalid_args");
-        assert!(cli_err.message.contains("Attachment exceeds"));
+        assert_eq!(
+            cli_err.message,
+            "Attachment is over the 500MB limit: big.bin"
+        );
     }
 }

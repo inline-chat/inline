@@ -112,7 +112,9 @@ struct HarnessState {
     health: RuntimeHealth,
     version: Option<String>,
     manifest: Option<CapabilityManifest>,
-    catalogs: HashMap<PathBuf, (Instant, Catalog)>,
+    /// Each folder's last listing and when it was read; `None` once
+    /// OpenCode said it changed.
+    catalogs: HashMap<PathBuf, (Option<Instant>, Catalog)>,
     models: HashMap<PathBuf, (Instant, Value)>,
     sessions: HashMap<String, Weak<SessionInner>>,
     /// Folders that already have the stdio MCP servers.
@@ -345,7 +347,11 @@ impl Shared {
                 match signal {
                     ServiceSignal::CatalogChanged => {
                         let mut state = shared.state();
-                        state.catalogs.clear();
+                        // Kept as the fallback while a folder loads, which
+                        // is when OpenCode sends most of these.
+                        for (at, _) in state.catalogs.values_mut() {
+                            *at = None;
+                        }
                         state.models.clear();
                     }
                     ServiceSignal::Shutdown { folder } => {
@@ -402,7 +408,7 @@ impl Shared {
             .state()
             .catalogs
             .get(folder)
-            .filter(|(at, _)| at.elapsed() < CATALOG_TTL)
+            .filter(|(at, _)| at.is_some_and(|at| at.elapsed() < CATALOG_TTL))
             .map(|(_, catalog)| catalog.commands.iter().any(|command| command.name == name));
         if let Some(found) = cached {
             return found;
@@ -528,7 +534,7 @@ impl HarnessDriver for OpenCodeHarness {
                 .clone()
                 .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("/"));
-            if let Some((at, catalog)) = shared.state().catalogs.get(&folder)
+            if let Some((Some(at), catalog)) = shared.state().catalogs.get(&folder)
                 && at.elapsed() < CATALOG_TTL
             {
                 return Ok(catalog.clone());
@@ -557,7 +563,7 @@ impl HarnessDriver for OpenCodeHarness {
                 shared
                     .state()
                     .catalogs
-                    .insert(folder, (Instant::now(), cached));
+                    .insert(folder, (Some(Instant::now()), cached));
             }
             Ok(catalog)
         })
@@ -841,6 +847,7 @@ async fn restore(
             permission_mode: spec.settings.permission_mode.clone(),
             mode: info.get("agent").and_then(Value::as_str).map(str::to_owned),
             folder: Some(folder.to_path_buf()),
+            ..Default::default()
         };
         if settings.effort.is_none() {
             settings.effort = spec.settings.effort.clone();

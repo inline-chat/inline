@@ -53,6 +53,15 @@ struct AgentThreadChoiceMemoryTests {
     #expect(!memory.context(botUserID: 7).hasConfiguration)
   }
 
+  @Test("Claude's old \"default\" entry reads as no model choice")
+  func oldDefaultEntry() {
+    let memory = AgentThreadChoiceMemory(userID: 1, defaults: defaults())
+    memory.save(AgentThreadChoices(modelID: "default", reasoningID: "high"), botUserID: 7, agentID: nil)
+
+    #expect(memory.choices(botUserID: 7, agentID: nil) == AgentThreadChoices(reasoningID: "high"))
+    #expect(!memory.context(botUserID: 7).configuration.hasModelID)
+  }
+
   @Test("an update changes one choice and keeps the others")
   func update() {
     let memory = AgentThreadChoiceMemory(userID: 1, defaults: defaults())

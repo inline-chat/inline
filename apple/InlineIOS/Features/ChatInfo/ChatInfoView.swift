@@ -50,6 +50,8 @@ struct ChatInfoView: View {
   /// Set by the chat this sheet covers: shows one of its messages in place and returns true,
   /// or returns false to route to it instead.
   let showMessageInPresentingChat: ((Peer, Int64) -> Bool)?
+  /// Set by the chat this sheet covers: opens its search once the sheet is gone.
+  let searchPresentingChat: (() -> Void)?
   @AppStorage(DeveloperMode.key) private var developerMode = false
   @ObservedObject var globalNotifications = INUserSettings.current.notification
   @ObservedObject private var agentGrants = AgentGrantStore.shared
@@ -217,12 +219,14 @@ struct ChatInfoView: View {
     isPresentedModally: Bool = false,
     initiallyEditingInfo: Bool = false,
     isOverOwnChat: Bool = true,
-    showMessageInPresentingChat: ((Peer, Int64) -> Bool)? = nil
+    showMessageInPresentingChat: ((Peer, Int64) -> Bool)? = nil,
+    searchPresentingChat: (() -> Void)? = nil
   ) {
     self.chatItem = chatItem
     self.isPresentedModally = isPresentedModally
     self.isOverOwnChat = isOverOwnChat
     self.showMessageInPresentingChat = showMessageInPresentingChat
+    self.searchPresentingChat = searchPresentingChat
     _currentDialog = State(initialValue: chatItem.dialog)
     _isEditingInfo = State(initialValue: initiallyEditingInfo)
     _draftTitle = State(initialValue: initiallyEditingInfo ? (chatItem.chat?.title ?? "") : "")
@@ -620,7 +624,11 @@ struct ChatInfoView: View {
         openChat(chatItem.peerId)
       }
     case .search:
-      EmptyView()
+      tile(String(localized: "Search"), systemImage: "magnifyingglass") {
+        searchPresentingChat?()
+        dismiss()
+      }
+      .accessibilityHint("Searches the messages in this chat")
     case .notifications:
       notificationsButton
     case .follow:
@@ -1413,7 +1421,7 @@ extension ChatInfoView {
       for: subject,
       context: PeerInfoActionContext(
         isOverOwnChat: isOverOwnChat,
-        supportsInChatSearch: false,
+        supportsInChatSearch: searchPresentingChat != nil,
         canAddMembers: canAddParticipants && !isDM,
         canShareBot: managesBot,
         offersOutputMode: botUserID.map { AgentWorkStateStore.shared.offersOutputMode(botUserID: $0) } ?? false

@@ -47,30 +47,43 @@ pub(crate) fn validate_table_only_list_flags(
     }
 }
 
+/// Names a file in an error. Errors leave out folders, so a full path would
+/// not say which of several files is meant.
+pub(crate) fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 pub(crate) fn validate_attachment_inputs(
     paths: &[PathBuf],
     max_bytes: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for path in paths {
         let metadata = fs::metadata(path).map_err(|_| {
-            CliError::invalid_args(format!("Attachment not found: {}", path.display()))
+            CliError::invalid_args(format!("Attachment not found: {}", file_label(path)))
         })?;
         if metadata.is_file() {
             if metadata.len() > max_bytes {
-                return Err(CliError::invalid_args("Attachment exceeds 500MB limit").into());
+                return Err(CliError::invalid_args(format!(
+                    "Attachment is over the 500MB limit: {}",
+                    file_label(path)
+                ))
+                .into());
             }
         } else if metadata.is_dir() {
             if !directory_has_uploadable_file(path) {
                 return Err(CliError::invalid_args(format!(
                     "Folder has no files to upload: {}",
-                    path.display()
+                    file_label(path)
                 ))
                 .into());
             }
         } else {
             return Err(CliError::invalid_args(format!(
                 "Attachment is not a file or folder: {}",
-                path.display()
+                file_label(path)
             ))
             .into());
         }
@@ -95,7 +108,7 @@ pub(crate) fn validate_output_file_path_arg(
     if fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(CliError::invalid_args(format!(
             "{name} must be a file path, got directory: {}",
-            path.display()
+            file_label(path)
         ))
         .into());
     }
@@ -111,7 +124,7 @@ pub(crate) fn validate_output_dir_path_arg(
         if !metadata.is_dir() {
             return Err(CliError::invalid_args(format!(
                 "{name} must be a directory path: {}",
-                path.display()
+                file_label(path)
             ))
             .into());
         }
@@ -132,7 +145,7 @@ fn validate_parent_directory(name: &str, path: &Path) -> Result<(), Box<dyn std:
     if fs::metadata(parent).is_ok_and(|metadata| !metadata.is_dir()) {
         return Err(CliError::invalid_args(format!(
             "Parent for {name} must be a directory: {}",
-            parent.display()
+            file_label(parent)
         ))
         .into());
     }
@@ -190,6 +203,34 @@ pub(crate) fn validate_message_ids_arg(
     values: &[i64],
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_positive_ids_arg(name, values)
+}
+
+/// A chat id, or a link to a chat as the apps and transcripts write it.
+pub(crate) fn chat_id_arg(value: &str) -> Result<i64, String> {
+    let value = value.trim();
+    if let Ok(id) = value.parse() {
+        return Ok(id);
+    }
+    let lower = value.to_ascii_lowercase();
+    let rest = [
+        "https://inline.chat/c/",
+        "http://inline.chat/c/",
+        "https://www.inline.chat/c/",
+        "inline.chat/c/",
+        "inline://chat/",
+        "inline://chat?id=",
+    ]
+    .iter()
+    .find_map(|prefix| lower.strip_prefix(prefix));
+    rest.map(|rest| {
+        let digits = rest.find(|c: char| !c.is_ascii_digit());
+        rest.split_at(digits.unwrap_or(rest.len()))
+    })
+    .filter(|(_, after)| after.is_empty() || after.starts_with(['/', '?', '#', '&']))
+    .and_then(|(id, _)| id.parse().ok())
+    .ok_or_else(|| {
+        "expected a chat id or a chat link such as https://inline.chat/c/123".to_string()
+    })
 }
 
 pub(crate) fn parse_time_filters(
@@ -274,6 +315,34 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_id_can_be_a_chat_link() {
+        for value in [
+            "123",
+            " 123 ",
+            "https://inline.chat/c/123",
+            "https://inline.chat/c/123/",
+            "https://www.inline.chat/c/123?m=9",
+            "inline.chat/c/123#m9",
+            "inline://chat/123",
+            "inline://chat?id=123",
+            "HTTPS://Inline.Chat/c/123",
+        ] {
+            assert_eq!(chat_id_arg(value), Ok(123), "{value}");
+        }
+        for value in [
+            "",
+            "design",
+            "123abc",
+            "https://inline.chat/c/",
+            "https://inline.chat/c/123abc",
+            "https://example.com/c/123",
+            "inline://user/123",
+        ] {
+            assert!(chat_id_arg(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
     fn missing_query_errors_are_structured() {
         let err = normalize_search_queries(&[]).unwrap_err();
         let cli_err = err.downcast_ref::<CliError>().unwrap();
@@ -315,7 +384,7 @@ mod tests {
         validate_attachment_inputs(&[file.clone(), dir.clone()], u64::MAX).unwrap();
 
         let err = validate_attachment_inputs(&[file], 1).unwrap_err();
-        assert_invalid_args(err, "Attachment exceeds");
+        assert_invalid_args(err, "Attachment is over the 500MB limit");
 
         let missing = dir.join("missing-inline-cli-attachment-test-file");
         let err = validate_attachment_inputs(&[missing], u64::MAX).unwrap_err();

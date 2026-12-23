@@ -217,7 +217,7 @@ const testServer = async (options: {
   )
   const keys = new MemoryAuthorizationKeys()
   let interruptNextBootstrap = false
-  const server = new WebSocketServer({ port: 0 })
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 })
   const active: Array<{
     socket: WebSocket
     session: InlineProtocolServerSession

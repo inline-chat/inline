@@ -157,6 +157,26 @@ base.SendResult = SendResult
 base.safe_url_for_log = lambda url: "[redacted URL]"
 platform_registry.PlatformEntry = PlatformEntry
 helpers.strip_markdown = lambda text: text
+class MessageDeduplicator:
+    """Hermes' cache, reduced to what the adapter calls."""
+    def __init__(self, max_size=2000, ttl_seconds=300):
+        self._seen, self._max_size = {}, max_size
+
+    def is_duplicate(self, msg_id):
+        if msg_id in self._seen:
+            return True
+        self._seen[msg_id] = True
+        while len(self._seen) > self._max_size:
+            del self._seen[next(iter(self._seen))]
+        return False
+
+    def contains(self, msg_id):
+        return msg_id in self._seen
+
+    def discard(self, msg_id):
+        self._seen.pop(msg_id, None)
+
+helpers.MessageDeduplicator = MessageDeduplicator
 
 def _cached_file(name, ext):
     path = Path(tempfile.gettempdir()) / f"inline-hermes-{name}{ext}"
@@ -171,6 +191,19 @@ async def cache_audio_from_url(url, ext=".ogg", retries=2):
 
 base.cache_image_from_url = cache_image_from_url
 base.cache_audio_from_url = cache_audio_from_url
+cached_media = []
+
+async def cache_media_bytes_async(data, *, filename="", mime_type="", default_kind=None):
+    cached_media.append((data, filename, mime_type))
+    if mime_type == "image/svg+xml":
+        return None
+    return types.SimpleNamespace(path=f"/hermes/cache/{filename}", media_type=mime_type, kind="document", display_name=filename)
+
+async def cache_document_from_bytes_async(data, filename):
+    return f"/hermes/documents/{filename}"
+
+base.cache_media_bytes_async = cache_media_bytes_async
+base.cache_document_from_bytes_async = cache_document_from_bytes_async
 base.resolve_channel_prompt = lambda extra, channel_id, parent_id=None: (
     ((extra or {}).get("channel_prompts") or {}).get(channel_id)
     or ((extra or {}).get("channel_prompts") or {}).get(parent_id)
@@ -607,6 +640,19 @@ assert inline_display["cleanup_progress"] is True
 assert inline_display["streaming"] is False
 assert inline_display["interim_assistant_messages"] is True
 assert "display_overrides" not in ctx.platform
+optional_fields = {"opus_voice", "allow_bots_env", "dashboard_label", "dashboard_description"}
+assert not optional_fields & set(ctx.platform)
+
+original_platform_fields = PlatformEntry.__dataclass_fields__
+PlatformEntry.__dataclass_fields__ = {**original_platform_fields, **{name: object() for name in optional_fields}}
+try:
+    current_ctx = RegistryContext()
+    register(current_ctx)
+    assert current_ctx.platform["opus_voice"] is True
+    assert current_ctx.platform["allow_bots_env"] == "INLINE_ALLOW_BOTS"
+    assert current_ctx.platform["dashboard_label"] == "Inline" and current_ctx.platform["dashboard_description"]
+finally:
+    PlatformEntry.__dataclass_fields__ = original_platform_fields
 
 saved_platform_fields = PlatformEntry.__dataclass_fields__
 PlatformEntry.__dataclass_fields__ = {**saved_platform_fields, "display_tier": object(), "display_overrides": object()}
@@ -3869,7 +3915,7 @@ async def assert_typed_service_exclusion():
     adapter._get_chat_info = forbidden
     adapter._normalize_media = forbidden
     adapter.handle_message = forbidden
-    adapter._allowed = lambda *args: (_ for _ in ()).throw(AssertionError("service reached authorization"))
+    adapter._allowed = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("service reached authorization"))
     number = 0
     for kind in ("message.new", "message.edit"):
         for marker in ("serviceMessage", "raw"):
@@ -3891,8 +3937,8 @@ async def assert_typed_service_exclusion():
                 await asyncio.wait_for(adapter._inbound_deliveries[receipt], 1)
                 assert acknowledgements[-1] == receipt
     assert len(acknowledgements) == number
-    assert adapter._seen_messages == {}
-    assert adapter._seen_message_instances == {}
+    assert adapter._seen_messages._seen == {}
+    assert adapter._seen_message_instances._seen == {}
 
     human = InlineAdapter(PlatformConfig(extra={**trusted_extra, "require_mention": False,
         "reply_threads": "off", "context_backfill": "off"}))
@@ -4204,9 +4250,10 @@ async def assert_action_thread_targets():
         expected_ids = [*[f"system:cl:{clarify_id}:{index}" for index in range(kept)], f"system:cl:{clarify_id}:other"]
         assert [action["id"] for action in actions] == expected_ids
         assert [action["callback"] for action in actions] == expected_ids
-        assert adapter._clarify_choices[clarify_id] == choices[:10]
+        assert adapter._clarify_choices[clarify_id] == choices
         assert adapter._clarify_sessions[clarify_id] == "session-choices"
-        assert body["text"] == "\n".join(["Clarify: Choose", "", *[f"{index + 1}. {label}" for index, label in enumerate(choices[:10])]])
+        assert body["text"] == "\n".join(["Clarify: Choose", "", *[f"{index + 1}. {label}" for index, label in enumerate(choices)],
+            *(["", "Tap a number, or reply with one."] if count > 10 else [])])
 
     calls.clear()
     await adapter._send_exec_approval_prompt(approval_prompt(
@@ -4369,16 +4416,82 @@ async def assert_failed_continuation_is_partial_not_resent():
     assert result.message_id == "1", result.__dict__
     assert result.raw_response["partial_overflow"] is True
     assert result.raw_response["delivered_chunks"] == 1 and result.raw_response["total_chunks"] >= 2, result.raw_response
-    # Hosts before Hermes' own partial-delivery check fall back to plain text: refuse that resend.
-    fallback = await adapter._send_plain_fallback("chat:10", content, reply_to=None, metadata=None)
-    assert not fallback.success and len(sends) == 2
+    # Hermes 0.21.3 has no partial-delivery check and would resend it all: the failure is final there.
+    assert adapter._send_retry_is_final(result)
+    BasePlatformAdapter._is_partial_delivery = staticmethod(lambda result: True)
+    try:
+        assert not adapter._send_retry_is_final(result)
+    finally:
+        del BasePlatformAdapter._is_partial_delivery
 
     # A first chunk that fails delivered nothing: the plain failure (and fallback) stay as before.
     sends.clear()
     sends.append("pre")  # the next send is the second call, which fails
     result = await adapter.send("chat:10", "short reply")
     assert not result.success and not (getattr(result, "raw_response", None) or {}).get("partial_overflow")
-    assert not adapter._partial_sends
+    assert not adapter._send_retry_is_final(result)
+
+    # A failure Inline certainly did not post can be finished: Hermes asks for the rest only.
+    sends = []
+    outcomes = [True, False, True, False, True]
+    content = "a" * 4000 + "b" * 4000 + "c" * 100
+
+    async def flaky_sidecar(path, body):
+        sends.append((path, body))
+        if outcomes.pop(0):
+            return SendResult(success=True, message_id=str(100 + len(sends)), raw_response={})
+        return SendResult(success=False, error="connection refused", retryable=True, raw_response={})
+
+    adapter._send_sidecar = flaky_sidecar
+    result = await adapter.send("chat:10", content, metadata={"notify": False})
+    parts = [body["text"] for _, body in sends]
+    assert not result.success and result.raw_response["undelivered_chunks"][0] == parts[1]
+    result = await adapter._resume_partial_send("chat:10", result, reply_to=None, metadata=None)
+    assert not result.success and result.raw_response["partial_overflow"] is True
+    assert result.raw_response["delivered_chunks"] == 2, result.raw_response
+    result = await adapter._resume_partial_send("chat:10", result, reply_to=None, metadata=None)
+    assert result.success and result.message_id == "105"
+    assert result.continuation_message_ids == ("101", "103"), result.continuation_message_ids
+    texts = [body["text"] for _, body in sends]
+    assert texts[1] == texts[2] and texts[3] == texts[4] and len(set(texts)) == 3
+    assert all(body["target"] == {"chatId": "10"} and body["sendMode"] == "silent" for _, body in sends)
+
+    # A split final edit replies part to part, and so does the resumed rest.
+    sends.clear()
+    outcomes = [True, False, True, True]
+    result = await adapter.edit_message("chat:10", "50", content, finalize=True)
+    assert not result.success
+    result = await adapter._resume_partial_send("chat:10", result, reply_to=None, metadata=None)
+    assert result.success and [body.get("replyToMsgId") for _, body in sends] == [None, "50", "50", "103"], sends
+
+    # A part refused for sending too fast is not in the chat either, and keeps the server's wait.
+    async def rate_limited(path, body):
+        sends.append((path, body))
+        if len(sends) == 1:
+            return SendResult(success=True, message_id="1", raw_response={})
+        return SendResult(success=False, error="rate limited", error_kind="rate_limited", retryable=False,
+            retry_after=7, raw_response={})
+    sends.clear()
+    adapter._send_sidecar = rate_limited
+    SendResult.__dataclass_fields__ = {"error_kind": object(), "retry_after": object()}
+    try:
+        result = await adapter.send("chat:10", content)
+    finally:
+        del SendResult.__dataclass_fields__
+    assert not result.success and result.retry_after == 7
+    assert result.raw_response["undelivered_chunks"] == parts[1:] + ["c" * 100]
+
+    # An unknown outcome may already be in the chat, so nothing is offered for sending again.
+    async def lost_answer(path, body):
+        sends.append((path, body))
+        if len(sends) == 1:
+            return SendResult(success=True, message_id="1", raw_response={})
+        return SendResult(success=False, error="timed out", retryable=True, raw_response={"outcomeUnknown": True})
+    sends.clear()
+    adapter._send_sidecar = lost_answer
+    result = await adapter.send("chat:10", content)
+    assert not result.success and "undelivered_chunks" not in result.raw_response
+    assert await adapter._resume_partial_send("chat:10", result, reply_to=None, metadata=None) is None
 
 asyncio.run(assert_failed_continuation_is_partial_not_resent())
 
@@ -5517,7 +5630,7 @@ async def assert_inbound_receipt_recovery():
         assert [e.source.chat_id for e in delivered] == ["20"]
         assert normalized == ["200"]
         assert "held" not in acknowledgements
-        assert not any("10:" in key for key in adapter._seen_messages)
+        assert not any("10:" in key for key in adapter._seen_messages._seen)
         available.set()
         await asyncio.wait_for(first, 1)
         assert [e.source.chat_id for e in delivered] == ["20", "10"]
@@ -6222,6 +6335,40 @@ async def assert_callback_state_lifecycle():
     assert await adapter._handle_clarify_action(action_event("cl:clarify-4:other", "interaction-15"))
     assert edits[-1][1:] == ("Type your answer:", {"rows": []})
 
+    # A card this process posted keeps its question, whatever ends it.
+    async def edit_card(path, body):
+        edits.append((path, body["text"], body["actions"]))
+        assert body["target"] == {"chatId": "10"} and body["messageId"] == "700"
+        return SendResult(success=True, message_id="700")
+    async def post_card(path, body):
+        return SendResult(success=True, message_id="700", raw_response=body)
+    send_sidecar = adapter._send_sidecar
+    card_text = "Clarify: Which one?\n\n1. Red\n2. Blue"
+    clarify_state["resolve"] = True
+    for tap, outcome in (("0", "Answer: Red"), ("other", "Type your answer:")):
+        adapter._send_sidecar = post_card
+        await adapter.send_clarify("chat:10", "Which one?", ["Red", "Blue"], "clarify-5", "session-8")
+        adapter._send_sidecar = edit_card
+        assert await adapter._handle_clarify_action(action_event(f"cl:clarify-5:{tap}", "interaction-17"))
+        assert edits[-1][1:] == (f"{card_text}\n\n{outcome}", {"rows": []}), edits[-1]
+    # After "Other" the card is still open; the typed answer finishes it, once.
+    await adapter.retire_clarify_card("clarify-5", "Answered: Green")
+    assert edits[-1] == ("/edit", f"{card_text}\n\nAnswered: Green", {"rows": []})
+    assert "clarify-5" not in adapter._clarify_sessions
+    finished = len(edits)
+    await adapter.retire_clarify_card("clarify-5", "Expired")
+    assert len(edits) == finished
+
+    # Several answers can only be typed, so the card says so.
+    clarify_gateway.get_pending = lambda clarify_id: types.SimpleNamespace(multi_select=True)
+    try:
+        adapter._send_sidecar = post_card
+        several = await adapter.send_clarify("chat:10", "Which?", ["Red", "Blue"], "clarify-6", "session-8")
+        assert several.raw_response["text"].endswith("2. Blue\n\nTap one, or reply with several numbers, like 1, 2.")
+    finally:
+        del clarify_gateway.get_pending
+    adapter._send_sidecar = send_sidecar
+
     # Unknown to this process (e.g. after a restart) and the card can't be read: heading only.
     calls_before = list(approval_state["calls"])
     assert await adapter._handle_approval_action(action_event("appr:already-resolved:once", "interaction-16"))
@@ -6681,6 +6828,69 @@ async def assert_join_mention_recovery():
 
 asyncio.run(assert_join_mention_recovery())
 
+def document_message(url, **extra):
+    return {"message": {"media": {"media": {"oneofKind": "document", "document": {"document": {
+        "id": "9", "fileName": "big.pdf", "mimeType": "application/pdf", "cdnUrl": url,
+    }}}}, **extra}}
+
+async def assert_media_goes_to_hermes_cache():
+    adapter = InlineAdapter(PlatformConfig(extra={**base_extra, "media_max_mb": 1}))
+    safety = types.ModuleType("tools.url_safety")
+    safety.is_safe_url = lambda url: True
+    sys.modules["tools.url_safety"] = safety
+    body = {"chunks": [b"small ", b"file"], "headers": {}}
+
+    class Response:
+        headers = body["headers"]
+        def raise_for_status(self):
+            pass
+        async def aiter_bytes(self):
+            for chunk in body["chunks"]:
+                yield chunk
+
+    class Client:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        def stream(self, method, url, headers=None):
+            @contextlib.asynccontextmanager
+            async def opened():
+                yield Response()
+            return opened()
+
+    original_client = httpx.AsyncClient
+    httpx.AsyncClient = Client
+    try:
+        cached_media.clear()
+        message = document_message("https://cdn.inline.chat/big.pdf")["message"]
+        text, urls, types_, _ = await adapter._normalize_media(message)
+        assert urls == ["/hermes/cache/big.pdf"] and types_ == ["application/pdf"]
+        assert cached_media == [(b"small file", "big.pdf", "application/pdf")]
+        assert text == "[Inline document attachment: big.pdf, application/pdf, id=9]"
+        assert await adapter._download_inline_media_url(
+            "https://cdn.inline.chat/x/logo.svg", mime="image/svg+xml", file_name="logo.svg") == "/hermes/documents/logo.svg"
+        cached_media.pop()
+        # Hermes puts "doc_<12 hex>_" in front of the name, and disks refuse names over 255 bytes.
+        for long_name in ("\u8cc7" * 250 + ".pdf", "a" * 250 + ".pdf"):
+            await adapter._download_inline_media_url(
+                "https://cdn.inline.chat/x", mime="application/pdf", file_name=long_name)
+            kept = cached_media.pop()[1]
+            assert len(kept.encode()) <= 238 and kept.endswith(long_name[0] + ".pdf"), kept
+        # Over the limit, by what arrives or by what the server declares: the agent is told why.
+        for chunks, headers in (([b"x" * 700_000] * 2, {}), ([b""], {"content-length": "2000000"})):
+            body["chunks"], Response.headers = chunks, headers
+            text, urls, _, _ = await adapter._normalize_media(message)
+            assert urls == [] and text.endswith("; not downloaded: larger than the 1.0 MB limit]"), text
+        assert len(cached_media) == 1
+    finally:
+        httpx.AsyncClient = original_client
+        sys.modules.pop("tools.url_safety", None)
+
+asyncio.run(assert_media_goes_to_hermes_cache())
+
 async def assert_media_download_fails_closed():
     adapter = InlineAdapter(PlatformConfig(extra=base_extra))
     safety = types.ModuleType("tools.url_safety")
@@ -6697,7 +6907,8 @@ async def assert_media_download_fails_closed():
                 raise AssertionError("unsafe media accepted")
             except ValueError as exc:
                 assert str(exc) == "blocked unsafe media URL: [redacted URL]"
-            assert await adapter._cache_inline_media_url(url, kind="document", mime="application/pdf", file_name=None) is None
+            text, urls, _, _ = await adapter._normalize_media(document_message(url)["message"])
+            assert urls == [] and text.endswith("; could not be downloaded]"), text
         # The original bug silently continued when importing the safety helper failed.
         sys.modules["tools.url_safety"] = None
         try:
@@ -6705,7 +6916,8 @@ async def assert_media_download_fails_closed():
             raise AssertionError("missing safety helper accepted")
         except ImportError:
             pass
-        assert await adapter._cache_inline_media_url("https://cdn.inline.chat/file", kind="document", mime="application/pdf", file_name=None) is None
+        text, urls, _, _ = await adapter._normalize_media(document_message("https://cdn.inline.chat/file")["message"])
+        assert urls == [] and text.endswith("; could not be downloaded]"), text
     finally:
         httpx.AsyncClient = original_client
         sys.modules.pop("tools.url_safety", None)
@@ -6972,6 +7184,15 @@ async def assert_standalone_sender():
         assert forced["success"] is True
         assert [call[0] for call in calls] == ["connect", "document", "disconnect"]
         assert calls[1][3] == "photo.png"
+
+        async def refused_connect(self, is_reconnect=False):
+            self._fatal_error_message = "failed to start Inline sidecar: token rejected"
+            return False
+        InlineAdapter.connect = refused_connect
+        InlineAdapter.fatal_error_message = property(lambda self: self._fatal_error_message)
+        refused = await _standalone_send(PlatformConfig(token="standalone-token", extra=base_extra), "chat:10", "hello")
+        assert refused == {"error": "failed to start Inline sidecar: token rejected"}
+        del InlineAdapter.fatal_error_message
 
         missing = await _standalone_send(PlatformConfig(extra={}), "chat:10", "hello")
         assert missing["error"] == "Inline token is required in INLINE_TOKEN, INLINE_BOT_TOKEN, or Hermes Inline config"
@@ -7279,6 +7500,16 @@ async def assert_bot_settings_dashboard():
     ui = await adapter._dashboard_response_ui()
     assert ui["kind"]["oneofKind"] == "openUrl"
     assert ui["kind"]["openUrl"]["url"] == "http://127.0.0.1:9119/"
+    # One dashboard serves every profile, so the button names the one this bot belongs to.
+    profiles = types.ModuleType("hermes_cli.profiles")
+    sys.modules["hermes_cli.profiles"] = profiles
+    try:
+        for name, query in (("work", "?profile=work"), ("custom", "")):
+            profiles.get_active_profile_name = lambda name=name: name
+            named = await adapter._dashboard_response_ui()
+            assert named["kind"]["openUrl"]["url"] == f"http://127.0.0.1:9119/{query}"
+    finally:
+        del sys.modules["hermes_cli.profiles"]
     assert ui["kind"]["openUrl"]["sensitive"] is False
     assert ui["kind"]["openUrl"]["hostLabel"] == "Mo's MacBook Pro"
     assert "dashboard.public_url" in ui["kind"]["openUrl"]["unreachableText"]
@@ -7377,7 +7608,7 @@ async def assert_bot_settings_fail_closed_and_serialized():
         return {"id": chat_id, "peer": {"type": {"oneofKind": "chat"}}}
 
     adapter._get_chat_info = allowed_chat_info
-    adapter._allowed = lambda chat_type, actor_id: True
+    adapter._allowed = lambda chat_type, actor_id, **kwargs: True
     adapter._chat_allowed = lambda chat_id, thread_id, parent_chat_id=None: True
     adapter._actor_authorized = lambda *args, **kwargs: False
     context = await adapter._bot_settings_context({"chatId": "42", "actorUserId": "u1"})
@@ -7814,6 +8045,391 @@ async def assert_bot_settings_session_model_reads():
         inline_adapter_module._BOT_SETTINGS_MODEL_READ_TIMEOUT_SECONDS = saved[3]
 
 asyncio.run(assert_bot_settings_session_model_reads())
+
+def inbound_message(message_id, *, seq=None, sender=None, **fields):
+    return {"kind": "message.new", "seq": seq or int(message_id), "chatId": "10", "message": {
+        "id": str(message_id), "chatId": "10", "fromId": "u1", "message": "", "date": "1000",
+        "peerId": {"type": {"oneofKind": "chat"}}, **({"sender": sender} if sender else {}), **fields,
+    }}
+
+def photo(name):
+    return {"media": {"oneofKind": "photo", "photo": {"photo": {
+        "id": name, "sizes": [{"w": 10, "h": 10, "cdnUrl": f"https://cdn.inline.chat/{name}.jpg"}],
+    }}}}
+
+def bot_mention():
+    return {"entities": [{"type": 1, "offset": 0, "length": 7, "entity": {"oneofKind": "mention", "mention": {"userId": "777"}}}]}
+
+def group_adapter(stored, **extra):
+    adapter = InlineAdapter(PlatformConfig(extra={**trusted_extra, "require_mention": True,
+        "reply_threads": "off", "context_backfill": "off", **extra}))
+    adapter._me_id, adapter._me_username = "777", "inlinebot"
+    turns, reads = [], []
+
+    async def capture(event):
+        turns.append(event)
+
+    async def sidecar(path, body):
+        if path == "/messages":
+            reads.append(body["messageIds"])
+            return {"ok": True, "result": {"messages": [stored[item] for item in body["messageIds"] if item in stored]}}
+        return {"ok": True, "result": {}}
+
+    async def cached(url, *, kind, mime, file_name):
+        return "/cache/" + url.rsplit("/", 1)[1]
+
+    async def chat_info(chat_id, **kwargs):
+        return {"chatId": chat_id, "title": "Project Room"}
+
+    adapter.handle_message, adapter._sidecar_call = capture, sidecar
+    adapter._cache_inline_media_url, adapter._get_chat_info = cached, chat_info
+    return adapter, turns, reads
+
+async def assert_album_is_one_turn():
+    settle = inline_adapter_module._ALBUM_SETTLE_SECONDS
+    inline_adapter_module._ALBUM_SETTLE_SECONDS = 0
+    try:
+        events = [
+            inbound_message(1, media=photo("one"), raw={"groupedId": "55"}, message="@hermes compare these",
+                            entities=bot_mention(), mentioned=True),
+            inbound_message(2, media=photo("two"), raw={"groupedId": "55"}),
+            inbound_message(3, media=photo("three"), raw={"groupedId": "55"}, message="the last one"),
+            # The next message, and another person's album, stay out.
+            inbound_message(4, message="unrelated"),
+            inbound_message(5, media=photo("five"), raw={"groupedId": "55"}, fromId="u2"),
+        ]
+        stored = {event["message"]["id"]: event["message"] for event in events}
+        adapter, turns, reads = group_adapter(stored)
+        for event in events[:3]:
+            await adapter._on_inbound(json.dumps(event))
+        assert len(turns) == 1, turns
+        assert turns[0].message_id == "1"
+        assert turns[0].media_urls == ["/cache/one.jpg", "/cache/two.jpg", "/cache/three.jpg"]
+        assert len(turns[0].media_types) == 3 and turns[0].message_type == MessageType.PHOTO
+        assert turns[0].text.startswith("@hermes compare these\nthe last one\n"), turns[0].text
+        assert turns[0].text.count("[Inline photo attachment") == 3
+        assert len(reads) == 1  # the later items are recognised without another read
+
+        # The mention can sit on a later item.
+        stored["1"].update(message="", entities=None, mentioned=False)
+        stored["2"].update(message="@hermes compare these", entities=bot_mention(), mentioned=True)
+        adapter, turns, _ = group_adapter(stored)
+        for event in events[:3]:
+            await adapter._on_inbound(json.dumps(event))
+        assert len(turns) == 1 and len(turns[0].media_urls) == 3
+
+        # Unreadable siblings are not lost: each arrives on its own.
+        adapter, turns, _ = group_adapter({}, require_mention=False)
+        for event in events[:3]:
+            await adapter._on_inbound(json.dumps(event))
+        assert [turn.message_id for turn in turns] == ["1", "2", "3"]
+    finally:
+        inline_adapter_module._ALBUM_SETTLE_SECONDS = settle
+
+asyncio.run(assert_album_is_one_turn())
+
+async def assert_replied_media_reaches_the_agent():
+    stored = {"7": {"id": "7", "fromId": "u2", "message": "look", "media": photo("whiteboard")}}
+    adapter, turns, _ = group_adapter(stored)
+    await adapter._on_inbound(json.dumps(inbound_message(
+        8, message="@hermes what is this?", entities=bot_mention(), mentioned=True, replyToMsgId="7")))
+    assert turns[0].media_urls == ["/cache/whiteboard.jpg"] and turns[0].media_types == ["image/jpeg"]
+    assert turns[0].message_type == MessageType.PHOTO
+    # The person's own words stay as typed; the attachment is described beside them.
+    assert turns[0].text == "@hermes what is this?"
+    assert "[Inline replied-to attachment]\n[Inline photo attachment" in turns[0].channel_context
+    assert "saved at: /cache/whiteboard.jpg" in turns[0].channel_context
+
+asyncio.run(assert_replied_media_reaches_the_agent())
+
+async def assert_allow_bots():
+    listed = {"group_policy": "allowlist", "group_allow_from": ["u1"], "allow_all_users": False, "allow_all": False}
+    bot = {"id": "900", "bot": True, "firstName": "Helper"}
+    asks = inbound_message(20, fromId="900", sender=bot, message="@hermes status?", entities=bot_mention(), mentioned=True)
+    chats = inbound_message(21, fromId="900", sender=bot, message="just talking")
+
+    async def turns_for(**extra):
+        adapter, turns, _ = group_adapter({}, **listed, **extra)
+        checks = []
+        adapter._authorization_check = object()
+        def host_check(*args, **kwargs):
+            checks.append(kwargs["is_bot"])
+            return True
+        adapter._is_sender_authorized = host_check
+        for event in (asks, chats):
+            await adapter._on_inbound(json.dumps(event))
+        assert all(checks)
+        return [turn.message_id for turn in turns]
+
+    fields = PlatformEntry.__dataclass_fields__
+    assert await turns_for(allow_bots="mentions") == []  # this host cannot admit bots
+    PlatformEntry.__dataclass_fields__ = {**fields, "allow_bots_env": object()}
+    try:
+        assert await turns_for() == []
+        assert await turns_for(allow_bots="none") == []
+        assert await turns_for(allow_bots="sometimes") == []
+        assert await turns_for(allow_bots="mentions") == ["20"]
+        assert await turns_for(allow_bots="all") == ["20"]
+        disabled = InlineAdapter(PlatformConfig(extra={**base_extra, "group_policy": "disabled", "allow_bots": "all"}))
+        assert disabled._allowed("group", "900", is_bot=True) is False
+        os.environ["INLINE_ALLOW_BOTS"] = "mentions"
+        try:
+            assert await turns_for() == ["20"]
+        finally:
+            del os.environ["INLINE_ALLOW_BOTS"]
+    finally:
+        PlatformEntry.__dataclass_fields__ = fields
+    assert _apply_yaml_config({}, {"allow_bots": "mentions"})["allow_bots"] == "mentions"
+
+asyncio.run(assert_allow_bots())
+
+async def assert_seen_messages_survive_a_replacement():
+    adapter, turns, _ = group_adapter({}, require_mention=False)
+    event = inbound_message(30, message="hello")
+    await adapter._on_inbound(json.dumps(event))
+    replacement, later_turns, _ = group_adapter({}, require_mention=False)
+    # Hermes hands over every MessageDeduplicator attribute.
+    for name, value in vars(adapter).items():
+        if isinstance(value, MessageDeduplicator):
+            setattr(replacement, name, value)
+    await replacement._on_inbound(json.dumps(event))
+    assert len(turns) == 1 and later_turns == []
+
+asyncio.run(assert_seen_messages_survive_a_replacement())
+
+async def assert_interrupted_message_is_answered_after_a_replacement():
+    settle = inline_adapter_module._ALBUM_SETTLE_SECONDS
+    inline_adapter_module._ALBUM_SETTLE_SECONDS = 0
+    try:
+        events = [inbound_message(number, media=photo(name), raw={"groupedId": "55"})
+                  for number, name in ((1, "one"), (2, "two"))]
+        stored = {event["message"]["id"]: event["message"] for event in events}
+
+        def replace(adapter):
+            replacement, turns, _ = group_adapter(stored, require_mention=False)
+            for name, value in vars(adapter).items():
+                if isinstance(value, MessageDeduplicator):
+                    setattr(replacement, name, value)
+            return replacement, turns
+
+        # Cancelled while downloading: Hermes never saw it, so its redelivery is a new message.
+        adapter, turns, _ = group_adapter(stored, require_mention=False)
+        downloading = asyncio.Event()
+        async def stuck(*args, **kwargs):
+            downloading.set()
+            await asyncio.Event().wait()
+        adapter._cache_inline_media_url = stuck
+        delivery = asyncio.create_task(adapter._on_inbound(json.dumps(events[0])))
+        await asyncio.wait_for(downloading.wait(), 5)
+        delivery.cancel()
+        await asyncio.gather(delivery, return_exceptions=True)
+        adapter, later_turns = replace(adapter)
+        for event in events:
+            await adapter._on_inbound(json.dumps(event))
+        assert turns == [] and [turn.media_urls for turn in later_turns] == [["/cache/one.jpg", "/cache/two.jpg"]]
+
+        # Failed once Hermes had it: it may be answered already, so it is not handed over again.
+        adapter, _, _ = group_adapter(stored, require_mention=False)
+        async def broken(event):
+            raise RuntimeError("failed inside Hermes")
+        adapter.handle_message = broken
+        try:
+            await adapter._on_inbound(json.dumps(events[0]))
+            raise AssertionError("the failure was swallowed")
+        except RuntimeError:
+            pass
+        adapter, later_turns = replace(adapter)
+        await adapter._on_inbound(json.dumps(events[0]))
+        assert later_turns == []
+    finally:
+        inline_adapter_module._ALBUM_SETTLE_SECONDS = settle
+
+asyncio.run(assert_interrupted_message_is_answered_after_a_replacement())
+
+async def assert_send_only_adapter():
+    with tempfile.TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / "gateway-state.json"
+        state_path.write_text("gateway cursor")
+        config = PlatformConfig(token="one-shot-token", extra={
+            **base_extra, "base_url": "http://127.0.0.1/mock-inline", "state_path": str(state_path), "sync_commands": True})
+        touched = []
+        originals = (inline_adapter_module._configure_tool_sidecar, inline_tools.configure_settings)
+        inline_adapter_module._configure_tool_sidecar = lambda **kwargs: touched.append("tool sidecar")
+        inline_tools.configure_settings = lambda adapter: touched.append("tool settings")
+        for name in ("_acquire_platform_lock", "_release_platform_lock", "_write_runtime_status_safe"):
+            setattr(BasePlatformAdapter, name, lambda self, *args, name=name, **kwargs: touched.append(name) or False)
+        try:
+            adapter = InlineAdapter(config, send_only=True)
+            assert await adapter.connect()
+            state_dir = adapter._state_path.parent
+            assert state_dir != state_path.parent and state_dir.is_dir()
+            assert adapter._inbound_task is None and adapter._command_sync_task is None
+            adapter._write_runtime_status_safe("connected")
+            sent = await adapter.send("chat:123", "hello")
+            assert sent.success, sent.__dict__
+            await adapter.disconnect()
+            assert touched == [], touched
+            assert not state_dir.exists() and state_path.read_text() == "gateway cursor"
+            # The gateway's own adapter still takes the lock.
+            assert await InlineAdapter(config).connect() is False
+            assert "_acquire_platform_lock" in touched
+        finally:
+            inline_adapter_module._configure_tool_sidecar, inline_tools.configure_settings = originals
+            for name in ("_acquire_platform_lock", "_release_platform_lock", "_write_runtime_status_safe"):
+                delattr(BasePlatformAdapter, name)
+
+asyncio.run(assert_send_only_adapter())
+
+async def assert_attachments_are_measured():
+    adapter = InlineAdapter(PlatformConfig(extra=base_extra))
+    bodies = []
+
+    async def fake_send_sidecar(path, body):
+        bodies.append(body)
+        return SendResult(success=True, message_id="1", raw_response={})
+
+    adapter._send_sidecar = fake_send_sidecar
+    saved = (inline_adapter_module._run_media_tool, inline_adapter_module._VOICE_MAX_BYTES)
+    commands = []
+    # One second of full-scale sound, then one of silence.
+    pcm = b"\xff\x7f" * 8000 + b"\x00\x00" * 8000
+    video = {"streams": [{"width": 1920, "height": 1080, "side_data_list": [{"rotation": -90}]}], "format": {"duration": "12.3"}}
+    answers = {"ffmpeg": pcm, "ffprobe": json.dumps(video).encode()}
+
+    def fake_tool(name, args, *, timeout):
+        commands.append(name)
+        return answers[name]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {name: Path(tmp) / name for name in ("a.ogg", "a.m4a", "a.mp3", "a.mp4")}
+        for path in files.values():
+            path.write_bytes(b"media")
+        inline_adapter_module._run_media_tool = fake_tool
+        try:
+            for name, mime in (("a.ogg", "audio/ogg"), ("a.m4a", "audio/mp4")):
+                await adapter.send_voice("chat:10", str(files[name]))
+                assert (bodies[-1]["kind"], bodies[-1]["mimeType"], bodies[-1]["duration"]) == ("voice", mime, 2)
+                waveform = base64.b64decode(bodies[-1]["waveform"])
+                assert 1 <= len(waveform) <= 96 and waveform[0] == 255 and waveform[-1] == 0
+
+            # Not a voice format, too big for one, or unmeasurable: it arrives as a file.
+            commands.clear()
+            await adapter.send_voice("chat:10", str(files["a.mp3"]), caption="song")
+            assert commands == []
+            assert (bodies[-1]["kind"], bodies[-1]["fileName"], bodies[-1]["caption"]) == ("document", "a.mp3", "song")
+            inline_adapter_module._VOICE_MAX_BYTES = 1
+            await adapter.send_voice("chat:10", str(files["a.ogg"]))
+            assert commands == [] and bodies[-1]["kind"] == "document"
+            inline_adapter_module._VOICE_MAX_BYTES = saved[1]
+            answers["ffmpeg"] = None
+            await adapter.send_voice("chat:10", str(files["a.ogg"]))
+            assert (bodies[-1]["kind"], bodies[-1]["fileName"]) == ("document", "a.ogg")
+            assert "waveform" not in bodies[-1]
+
+            await adapter.send_video("chat:10", str(files["a.mp4"]))
+            assert {key: bodies[-1][key] for key in ("kind", "width", "height", "duration")} == {
+                "kind": "video", "width": 1080, "height": 1920, "duration": 13}
+            for unreadable in (None, b"not json", b'{"streams": []}'):
+                answers["ffprobe"] = unreadable
+                await adapter.send_video("chat:10", str(files["a.mp4"]))
+                assert bodies[-1]["kind"] == "video" and "width" not in bodies[-1]
+        finally:
+            inline_adapter_module._run_media_tool = saved[0]
+            inline_adapter_module._VOICE_MAX_BYTES = saved[1]
+
+        # The real tools, where this machine has them.
+        made = inline_adapter_module._run_media_tool("ffmpeg", [
+            "-f", "lavfi", "-i", "sine=duration=3", "-y", str(files["a.m4a"])], timeout=20)
+        if made is not None:
+            measured = inline_adapter_module._measure_voice(str(files["a.m4a"]))
+            assert measured["duration"] == 3 and max(base64.b64decode(measured["waveform"])) > 0
+            made = inline_adapter_module._run_media_tool("ffmpeg", [
+                "-f", "lavfi", "-i", "color=size=90x160:duration=2", "-c:v", "mpeg4", "-y", str(files["a.mp4"])], timeout=20)
+            assert made is not None
+            assert inline_adapter_module._measure_video(str(files["a.mp4"])) == {"width": 90, "height": 160, "duration": 2}
+
+asyncio.run(assert_attachments_are_measured())
+
+async def assert_model_change_is_judged_by_the_model():
+    adapter = InlineAdapter(PlatformConfig(extra=base_extra))
+    models = {"p\ta": ("p", "a"), "p\tb": ("p", "b")}
+    state = {"model": "p\ta", "default": "p\tb"}
+    switches = {"works": True}
+    answers = []
+
+    class Runner:
+        async def _handle_model_command(self, event):
+            if switches["works"]:
+                state["default" if "--global" in event.text else "model"] = "p\tb" if " b " in event.text else "p\ta"
+                return "Confirmed: no error"  # words that used to read as a failure
+            return "Das Modell konnte nicht gewechselt werden"
+
+    async def context(event, *, model_catalog=None):
+        return {"access": "full", "scope_id": "42", "chat_id": "42", "chat_type": "dm", "runner": Runner(),
+                "source": object(), "current_model": state["model"], "default_model": state["default"],
+                "can_set_default_model": True, "model_map": models, "model_options": [], "reasoning_options": []}
+
+    async def answer(request_id, response):
+        answers.append(response["result"]["oneofKind"])
+        return True
+
+    adapter._bot_settings_context = context
+    adapter._bot_settings_document = lambda context: {"revision": "1", "sections": []}
+    adapter._answer_bot_settings = answer
+    pick = {"requestId": "1", "chatId": "42", "documentRevision": "1", "itemId": "model",
+            "value": {"value": {"oneofKind": "stringValue", "stringValue": "p\tb"}}}
+    make_default = {**pick, "itemId": "model-default", "value": {"value": {"oneofKind": "boolValue", "boolValue": True}}}
+    switches["works"] = False
+    for event in (pick, make_default):
+        await adapter._handle_bot_settings_item_serialized(event)
+        assert answers[-1] != "document", event["itemId"]
+    switches["works"] = True
+    for event in (make_default, pick):
+        await adapter._handle_bot_settings_item_serialized(event)
+        assert answers[-1] == "document", event["itemId"]
+    assert state == {"model": "p\tb", "default": "p\ta"}
+
+asyncio.run(assert_model_change_is_judged_by_the_model())
+
+def assert_small_adapter_fixes():
+    # Entity offsets count UTF-16 units: the emoji before the link takes two.
+    assert InlineAdapter._entity_slice("🎉 see the spec now", {"offset": 7, "length": 8}) == "the spec"
+
+    # A token reference resolves in the profile's own scope, not the process environment.
+    saved_env = inline_adapter_module.inline_env
+    inline_adapter_module.inline_env = lambda name, default=None: {"WORK_TOKEN": "profile-token"}.get(name, default)
+    try:
+        assert inline_adapter_module._token_value("$" + "{WORK_TOKEN}") == "profile-token"
+    finally:
+        inline_adapter_module.inline_env = saved_env
+
+    # Node is asked for its version once per executable, and again when a check failed.
+    with tempfile.TemporaryDirectory() as tmp:
+        node, asked = Path(tmp) / "node", Path(tmp) / "asked"
+        def write_node(version):
+            node.write_text(f"#!/bin/sh\necho x >> '{asked}'\necho {version}\n")
+            node.chmod(0o755)
+        write_node("v18.0.0")
+        for _ in range(2):
+            assert "is required" in inline_adapter_module._node_version_error(str(node))
+        assert len(asked.read_text().split()) == 2
+        write_node("v22.0.0")
+        os.utime(node, (1, 1))
+        for _ in range(3):
+            assert inline_adapter_module._node_version_error(str(node)) is None
+        assert len(asked.read_text().split()) == 3
+
+    # A stopped dashboard is collected, not left as a zombie.
+    adapter = InlineAdapter(PlatformConfig(extra=base_extra))
+    child = inline_adapter_module.subprocess.Popen(["sleep", "30"])
+    adapter._dashboard_process = child
+    adapter._stop_dashboard()
+    deadline = time.monotonic() + 5
+    while child.returncode is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert child.returncode is not None
+
+assert_small_adapter_fixes()
 
 print("adapter python smoke ok")
 `

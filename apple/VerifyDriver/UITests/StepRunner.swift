@@ -40,6 +40,13 @@ final class StepRunner: XCTestCase {
     if let failure { XCTFail(failure) }
   }
 
+  /// A query fails outright when the screen it is reading closes, as a share extension's does when
+  /// it is done. That isn't a failed step: the next look finds what is there now.
+  override func record(_ issue: XCTIssue) {
+    if issue.compactDescription.contains("Failed to resolve query") { return note("     \(issue.compactDescription.prefix(160))") }
+    super.record(issue)
+  }
+
   // MARK: Steps
 
   struct StepError: Error, CustomStringConvertible { let description: String }

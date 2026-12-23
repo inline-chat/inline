@@ -6,7 +6,7 @@ use inline_agent_bridge::{
     HostToolSpec, TurnOutcome,
 };
 use inline_agent_driver_acp::{AcpLaunchDescriptor, IsolatedAcpHarness};
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 struct Tools;
 impl HostToolHandler for Tools {
@@ -101,7 +101,7 @@ for line in sys.stdin:
                 input_schema: serde_json::json!({"type":"object"}),
                 read_only: true,
             }],
-            handler: std::sync::Arc::new(Tools),
+            handler: Arc::new(Tools),
         }),
     )
     .await
@@ -230,13 +230,13 @@ fn new_sessions(root: &std::path::Path) -> usize {
         .count()
 }
 
-async fn released(events: &mut EventStream) {
+async fn exited(events: &mut EventStream) {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             if matches!(
                 events.next().await.unwrap().event,
                 Event::State {
-                    state: RunState::Released
+                    state: RunState::Offline
                 }
             ) {
                 return;
@@ -244,7 +244,7 @@ async fn released(events: &mut EventStream) {
         }
     })
     .await
-    .expect("process exit must release the session");
+    .expect("process exit must take the session offline");
 }
 
 #[tokio::test]
@@ -359,7 +359,7 @@ async fn alternating_catalog_folders_resume_only_their_probe_sessions() {
 }
 
 #[tokio::test]
-async fn crashed_idle_process_reports_release_and_remains_releasable() {
+async fn crashed_idle_process_reports_offline_and_remains_releasable() {
     let temp = tempfile::tempdir().unwrap();
     let harness = IsolatedAcpHarness::connect(lifecycle_fixture(temp.path()), "test", None)
         .await
@@ -370,7 +370,7 @@ async fn crashed_idle_process_reports_release_and_remains_releasable() {
         .unwrap();
     let mut events = session.events();
     assert_eq!(reply(session.as_ref(), "exit-after-turn").await, "ready");
-    released(&mut events).await;
+    exited(&mut events).await;
     assert_eq!(
         session.release().await.unwrap().outcome,
         ReleaseOutcome::NativeReleased
@@ -393,16 +393,8 @@ async fn crashed_idle_process_reports_release_and_remains_releasable() {
     harness.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn release_still_reaps_process_when_cancel_is_not_acknowledged() {
-    let temp = tempfile::tempdir().unwrap();
-    let harness = IsolatedAcpHarness::connect(lifecycle_fixture(temp.path()), "test", None)
-        .await
-        .unwrap();
-    let session = harness
-        .open(spec(OpenMode::Start, temp.path().to_path_buf()))
-        .await
-        .unwrap();
+/// Starts a turn whose cancel the agent ignores, and waits until it replies.
+async fn ignoring_cancel(session: &dyn Session) -> EventStream {
     let mut events = session.events();
     session
         .send(Input {
@@ -418,11 +410,80 @@ async fn release_still_reaps_process_when_cancel_is_not_acknowledged() {
     })
     .await
     .unwrap();
+    events
+}
+
+/// The turn reads as stopped and the session as let go, never as a crash.
+async fn stopped_on_purpose(session: Arc<dyn Session>, mut events: EventStream) {
+    // The events end with the session, once its exit has been handled.
+    drop(session);
+    let (mut outcomes, mut states) = (Vec::new(), Vec::new());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(envelope) = events.next().await {
+            match envelope.event {
+                Event::Turn {
+                    phase: TurnPhase::Completed { outcome, error, .. },
+                    ..
+                } => outcomes.push((outcome, error)),
+                Event::State { state } => states.push(state),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the events must end with the session");
+    assert_eq!(outcomes, [(TurnOutcome::Interrupted, None)]);
+    assert_eq!(states.last(), Some(&RunState::Released), "{states:?}");
+    assert!(!states.contains(&RunState::Offline), "{states:?}");
+}
+
+#[tokio::test]
+async fn stop_closes_an_agent_that_ignores_the_cancel_and_lets_the_session_go() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = IsolatedAcpHarness::connect(lifecycle_fixture(temp.path()), "test", None)
+        .await
+        .unwrap();
+    let session = harness
+        .open(spec(OpenMode::Start, temp.path().to_path_buf()))
+        .await
+        .unwrap();
+    let events = ignoring_cancel(session.as_ref()).await;
+    session
+        .control(Op::Interrupt {
+            cancel_queued: false,
+        })
+        .await
+        .expect("the turn was stopped");
+    let resumed = harness
+        .open(spec(
+            OpenMode::Resume {
+                session: session.key().session.clone(),
+            },
+            temp.path().to_path_buf(),
+        ))
+        .await
+        .expect("the next message opens the session again");
+    assert_eq!(reply(resumed.as_ref(), "resumed").await, "ready");
+    stopped_on_purpose(session, events).await;
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn release_still_reaps_process_when_cancel_is_not_acknowledged() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = IsolatedAcpHarness::connect(lifecycle_fixture(temp.path()), "test", None)
+        .await
+        .unwrap();
+    let session = harness
+        .open(spec(OpenMode::Start, temp.path().to_path_buf()))
+        .await
+        .unwrap();
+    let events = ignoring_cancel(session.as_ref()).await;
     let result = tokio::time::timeout(Duration::from_secs(20), session.release())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(result.outcome, ReleaseOutcome::NativeReleased);
-    released(&mut events).await;
+    stopped_on_purpose(session, events).await;
     harness.shutdown().await.unwrap();
 }

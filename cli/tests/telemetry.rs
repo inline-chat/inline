@@ -6,7 +6,14 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PRIVATE_SENTINEL: &str = "private-telemetry-fixture";
-const FAILURE_ARGS: &[&str] = &["--json", "--compact", "search", "--query", PRIVATE_SENTINEL];
+const FAILURE_ARGS: &[&str] = &[
+    "--json",
+    "--compact",
+    "messages",
+    "send",
+    "--text",
+    PRIVATE_SENTINEL,
+];
 
 fn command(args: &[&str], dsn: &str, telemetry: &str) -> (Command, PathBuf) {
     let nonce = SystemTime::now()
@@ -172,7 +179,7 @@ fn sentry_http_envelope_contains_allowlisted_scrubbed_failure_text() {
     );
     assert_eq!(
         event["fingerprint"],
-        serde_json::json!(["inline-cli", "search", "missing_peer", "", ""])
+        serde_json::json!(["inline-cli", "messages", "missing_peer", "", ""])
     );
     let mut tags = event["tags"].clone();
     let service_manager = tags
@@ -187,7 +194,7 @@ fn sentry_http_envelope_contains_allowlisted_scrubbed_failure_text() {
     assert_eq!(
         tags,
         serde_json::json!({
-            "command": "search", "error_code": "missing_peer", "os": std::env::consts::OS, "arch": std::env::consts::ARCH
+            "command": "messages", "error_code": "missing_peer", "os": std::env::consts::OS, "arch": std::env::consts::ARCH
         })
     );
     assert_eq!(

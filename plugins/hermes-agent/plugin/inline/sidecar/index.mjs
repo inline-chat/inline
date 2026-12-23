@@ -5798,15 +5798,16 @@ function normalizeError(error, redact = defaultErrorText) {
     };
   }
   const message = redact(error);
-  if (errorCode(error) === "commit-outcome-unknown") {
+  const sdk = sdkError(error);
+  if (sdk?.code === "commit-outcome-unknown") {
     return { status: 504, errorKind: "unknown", message, outcomeUnknown: true };
   }
-  if (isBadRequestCode(error)) {
+  if (isBadRequest(sdk)) {
     return { status: 400, errorKind: "bad_format", message };
   }
   const lower = message.toLowerCase();
-  if (isRateLimitCode(error) || lower.includes("rate") && lower.includes("limit")) {
-    const retryAfterSeconds = error?.retryAfterSeconds;
+  if (isRateLimit(sdk) || lower.includes("rate") && lower.includes("limit")) {
+    const retryAfterSeconds = sdk?.retryAfterSeconds;
     return typeof retryAfterSeconds === "number" && retryAfterSeconds > 0 ? { status: 429, errorKind: "rate_limited", message, retryAfterSeconds } : { status: 429, errorKind: "rate_limited", message };
   }
   if (lower.includes("forbidden") || lower.includes("unauthorized")) {
@@ -5820,20 +5821,18 @@ function normalizeError(error, redact = defaultErrorText) {
   }
   return { status: 500, errorKind: "unknown", message };
 }
-function errorCode(error) {
-  return typeof error === "object" && error !== null ? error.code : undefined;
+function sdkError(error) {
+  for (let current = error;current instanceof Error; current = current.cause) {
+    if ("code" in current)
+      return current;
+  }
+  return;
 }
-function isBadRequestCode(error) {
-  if (errorCode(error) !== "rpc-error")
-    return false;
-  const rpcCode = error.rpcCode;
-  return rpcCode === 1 || rpcCode === 400;
+function isBadRequest(error) {
+  return error?.code === "rpc-error" && (error.rpcCode === 1 || error.rpcCode === 400);
 }
-function isRateLimitCode(error) {
-  if (errorCode(error) !== "rpc-error")
-    return false;
-  const rpcCode = error.rpcCode;
-  return rpcCode === 3 || rpcCode === 429;
+function isRateLimit(error) {
+  return error?.code === "rpc-error" && (error.rpcCode === 3 || error.rpcCode === 429);
 }
 function statusForErrorKind(errorKind) {
   switch (errorKind) {
@@ -58625,6 +58624,34 @@ var portableCoreV1Vector = {
   aesIvHex: "a32285aa1fc31b5b3a6c5e75843de0d48393f2350d23d7ccbbc3cb7b34ce7e6c",
   recordHex: "32d1586ea457dfc80b016bab73824ee1e75f00f0fa824908302fa5dab375c8029b169848525548f61add2955845b9810fe817fcc7581efd11aaac110560a2cc78ae6a20cc6216a0b86fa0d061a57f84bacbf84af84ec31b4"
 };
+// src/sidecar/send-retry.ts
+var RETRY_WINDOW_MS = 60000;
+
+class SendRetryIds {
+  newId;
+  timedOut = new Map;
+  constructor(newId) {
+    this.newId = newId;
+  }
+  async send(key, send) {
+    const now = Date.now();
+    for (const [old, { expiresAt }] of this.timedOut) {
+      if (expiresAt <= now)
+        this.timedOut.delete(old);
+    }
+    const randomId = this.timedOut.get(key)?.randomId ?? this.newId();
+    this.timedOut.delete(key);
+    try {
+      return await send(randomId);
+    } catch (error) {
+      if (sdkError(error)?.code === "timeout") {
+        this.timedOut.set(key, { randomId, expiresAt: Date.now() + RETRY_WINDOW_MS });
+      }
+      throw error;
+    }
+  }
+}
+
 // src/sidecar/user-directory.ts
 var DEFAULT_PROFILE_TTL_MS = 10 * 60000;
 var DEFAULT_MAX_PROFILES = 5000;
@@ -60194,9 +60221,11 @@ var port = normalizeSidecarPort(process.env.INLINE_SIDECAR_PORT);
 var bind = normalizeSidecarBind(process.env.INLINE_SIDECAR_BIND);
 var statePath = process.env.INLINE_STATE_PATH || path.join(process.cwd(), "inline-sdk-state.json");
 var rpcTimeoutMs = parseOptionalInt(process.env.INLINE_RPC_TIMEOUT_MS);
+var sendOnly = process.env.INLINE_SIDECAR_SEND_ONLY === "1";
 var uploadMaxBytes = Math.floor(normalizePositiveMb(process.env.INLINE_UPLOAD_MAX_MB, 300, "INLINE_UPLOAD_MAX_MB") * 1024 * 1024);
 var connectRetryInitialMs = clampRetryMs(parseOptionalInt(process.env.INLINE_CONNECT_RETRY_INITIAL_MS), 1000);
 var connectRetryMaxMs = Math.max(connectRetryInitialMs, clampRetryMs(parseOptionalInt(process.env.INLINE_CONNECT_RETRY_MAX_MS), 15000));
+var BOT_API_TIMEOUT_MS = 30000;
 if (!token || !sidecarToken) {
   console.error("inline-sidecar: INLINE_TOKEN/INLINE_BOT_TOKEN and INLINE_SIDECAR_TOKEN are required.");
   process.exit(2);
@@ -60250,19 +60279,20 @@ async function connectClientLoop() {
         throw new Error("getMe: missing user");
       meId = String(me.id);
       meUsername = normalizeOwnUsername(me.username);
-      registerBotCapabilitiesWithRetry({
-        register: () => client.setMyBotCapabilities({
-          capabilities: [
-            { kind: BotCapability_Kind.CHAT_SETTINGS, version: 1 },
-            { kind: BotCapability_Kind.OUTPUT_MODE, version: 1 }
-          ]
-        }),
-        isCancelled: () => stopping,
-        onFailure: (error, willRetry) => {
-          reportHermesPluginError("sdk.capability_registration", error);
-          console.error(`inline-sidecar: capability registration failed: ${redactError(error)}${willRetry ? "; retrying" : ""}`);
-        }
-      });
+      if (!sendOnly)
+        registerBotCapabilitiesWithRetry({
+          register: () => client.setMyBotCapabilities({
+            capabilities: [
+              { kind: BotCapability_Kind.CHAT_SETTINGS, version: 1 },
+              { kind: BotCapability_Kind.OUTPUT_MODE, version: 1 }
+            ]
+          }),
+          isCancelled: () => stopping,
+          onFailure: (error, willRetry) => {
+            reportHermesPluginError("sdk.capability_registration", error);
+            console.error(`inline-sidecar: capability registration failed: ${redactError(error)}${willRetry ? "; retrying" : ""}`);
+          }
+        });
       connected = true;
       connecting = false;
       connectError = null;
@@ -60461,6 +60491,7 @@ async function handleRequest(req, res) {
       writeJson(res, 404, { ok: false, error: "not found", errorKind: "not_found" });
   }
 }
+var sendRetryIds = new SendRetryIds(randomMessageId2);
 async function endpointSend(res, body) {
   const record = asRecord(body);
   const target = parseTarget(record);
@@ -60480,7 +60511,7 @@ async function endpointSend(res, body) {
     ...actions ? { actions } : {},
     ...sendMode === "silent" ? { sendMode: "silent" } : {}
   };
-  const result = "chatId" in target ? await client.sendMessage({ chatId: target.chatId, ...params }) : await client.sendMessage({ userId: target.userId, ...params });
+  const result = await sendRetryIds.send(JSON.stringify(safeJson({ target, params })), (randomId) => ("chatId" in target) ? client.sendMessage({ chatId: target.chatId, ...params, randomId }) : client.sendMessage({ userId: target.userId, ...params, randomId }));
   writeJson(res, 200, { ok: true, result: { messageId: result.messageId?.toString() ?? null } });
 }
 async function endpointActivity(res, body) {
@@ -60645,6 +60676,10 @@ async function endpointSendAttachment(res, body) {
   const replyToMsgId = readOptionalInlineId(record, "replyToMsgId");
   const fileName = readOptionalString(record, "fileName") || path.basename(filePath);
   const contentType = readOptionalString(record, "mimeType");
+  const width = readOptionalNumber(record, "width");
+  const height = readOptionalNumber(record, "height");
+  const duration = readOptionalNumber(record, "duration");
+  const waveform = readOptionalString(record, "waveform");
   const info = await statAttachment(filePath);
   if (info.size > uploadMaxBytes) {
     throw new SidecarError(`attachment exceeds Inline upload cap (${info.size} > ${uploadMaxBytes} bytes)`, "too_long");
@@ -60653,7 +60688,11 @@ async function endpointSendAttachment(res, body) {
     type: kind,
     file: await readFile3(filePath),
     fileName,
-    ...contentType ? { contentType } : {}
+    ...contentType ? { contentType } : {},
+    ...width ? { width } : {},
+    ...height ? { height } : {},
+    ...duration ? { duration } : {},
+    ...waveform ? { waveform: new Uint8Array(Buffer.from(waveform, "base64")) } : {}
   });
   const media = kind === "photo" && upload.photoId != null ? { kind: "photo", photoId: upload.photoId } : kind === "video" && upload.videoId != null ? { kind: "video", videoId: upload.videoId } : kind === "voice" && upload.voiceId != null ? { kind: "voice", voiceId: upload.voiceId } : upload.documentId != null ? { kind: "document", documentId: upload.documentId } : null;
   if (!media)
@@ -60999,15 +61038,30 @@ async function callBotApi(methodName, method, body, query) {
   const url = new URL(`/bot/${methodName}`, baseUrl);
   for (const [key, value] of Object.entries(query ?? {}))
     url.searchParams.set(key, value);
-  const response = await fetch(url, {
-    method,
-    headers: {
-      authorization: `Bearer ${token}`,
-      ...body ? { "content-type": "application/json" } : {}
-    },
-    ...body ? { body: JSON.stringify(body) } : {}
-  });
-  const payload = asOptionalRecord(await response.json().catch(() => null));
+  const signal = AbortSignal.timeout(BOT_API_TIMEOUT_MS);
+  let response;
+  let payload;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...body ? { "content-type": "application/json" } : {}
+      },
+      ...body ? { body: JSON.stringify(body) } : {},
+      signal
+    });
+    payload = asOptionalRecord(await response.json().catch((error) => {
+      if (signal.aborted)
+        throw error;
+      return null;
+    }));
+  } catch (error) {
+    if (method === "POST" && signal.aborted) {
+      throw new SidecarError("Inline didn't answer in time; the action may still have gone through. Check before retrying.", "unknown");
+    }
+    throw error;
+  }
   if (!response.ok || payload?.ok !== true) {
     throw new SidecarError(String(payload?.description ?? `Bot API HTTP ${response.status}`), "unknown");
   }
@@ -61305,6 +61359,7 @@ class MockInlineClient {
     };
   }
   async consumeEvents(handler) {
+    this.record("consumeEvents");
     for await (const event of this.events())
       await handler(event);
   }
@@ -61367,7 +61422,11 @@ class MockInlineClient {
       type: params.type,
       fileName: params.fileName,
       contentType: params.contentType,
-      size: binarySize(params.file)
+      size: binarySize(params.file),
+      width: params.width,
+      height: params.height,
+      duration: params.duration,
+      waveform: params.waveform ? [...params.waveform] : undefined
     });
     this.uploadId += 1n;
     const fileUniqueId = `mock-file-${this.uploadId.toString()}`;
@@ -61628,7 +61687,8 @@ var userDirectory = new InlineUserDirectory(client, {
   }
 });
 connectClientLoop();
-consumeEvents();
+if (!sendOnly)
+  consumeEvents();
 var server = http.createServer((req, res) => {
   handleRequest(req, res).catch((error) => {
     const err = normalizeError(error, redactError);

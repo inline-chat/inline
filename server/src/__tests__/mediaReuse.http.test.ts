@@ -91,6 +91,37 @@ describe("Media reuse over HTTP", () => {
     }
   })
 
+  it("returns media and buttons when a bot reads messages back", async () => {
+    const { token, chat, documentFile } = await setup()
+    const sent = await post(token, "/bot/sendMessage", {
+      chat_id: chat.id,
+      text: "Approve?",
+      actions: [[{ type: "callback", action_id: "approve", text: "Approve", callback_data: "yes" }]],
+    })
+    expect(sent.status).toBe(200)
+    const media = { type: "document", file: expect.objectContaining({ file_id: documentFile.fileUniqueId }) }
+
+    const read = await app.handle(
+      new Request(`http://localhost/bot/getChatHistory?chat_id=${chat.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    )
+    const history = (await read.json()).result.messages
+    expect(history.map((message: any) => message.message_id)).toEqual([2, 1])
+    expect(history[0].actions).toEqual([
+      [{ type: "callback", action_id: "approve", text: "Approve", callback_data: "yes" }],
+    ])
+    expect(history[0].media).toBeUndefined()
+    expect(history[1].media).toEqual(media)
+
+    const exact = await post(token, "/bot/getMessages", { chat_id: chat.id, message_ids: [1] })
+    expect((await exact.json()).result.messages[0].media).toEqual(media)
+    const search = await post(token, "/bot/searchMessages", { chat_id: chat.id, query: "Approve" })
+    expect((await search.json()).result.messages).toEqual([
+      expect.objectContaining({ message_id: 2, actions: history[0].actions }),
+    ])
+  })
+
   it("lets a bot copy a user's media with forwardMessage and then reuse its own copy", async () => {
     const { bot, token, chat } = await setup()
 

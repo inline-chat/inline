@@ -13,11 +13,8 @@ public extension DebugChatFixture {
   func seedComposeAgent(working: Bool) throws {
     let botUserID = Self.composeAgentBotUserID
     let context = InlineProtocol.AgentThreadContext.with {
+      // No model or reasoning picked, so Compose names the harness's own.
       $0.botUserID = botUserID
-      $0.configuration = .with {
-        $0.modelID = "opus"
-        $0.reasoningEffortID = "high"
-      }
     }
     let catalog = InlineProtocol.AgentConfigurationCatalog.with {
       $0.projects = .with {
@@ -38,26 +35,24 @@ public extension DebugChatFixture {
       $0.models = .with {
         $0.options = [
           .with {
-            // The bridge labels its "default" model with the description.
-            $0.id = "default"; $0.label = "Opus 5.5 · 1M context"
-            $0.description_p = "Opus 5.5 · 1M context"
+            // As the bridge lists Claude's: the default is a real model, and
+            // only its own effort is known.
+            $0.id = "opus"; $0.label = "Opus 5.6"; $0.description_p = "For complex work and everyday tasks"
             $0.defaultReasoningEffortID = "medium"
           },
           .with {
-            $0.id = "opus"; $0.label = "Opus 5.5"; $0.description_p = "Most capable"
-            $0.defaultReasoningEffortID = "high"
+            $0.id = "claude-opus-5-5"; $0.label = "Opus 5.5"
+            $0.description_p = "For complex work and everyday tasks"
           },
           .with {
-            $0.id = "sonnet"; $0.label = "Sonnet 5.5"; $0.description_p = "Fast for everyday tasks"
-            $0.defaultReasoningEffortID = "medium"
+            $0.id = "sonnet"; $0.label = "Sonnet 5.6"; $0.description_p = "Most efficient for simpler tasks"
           },
           .with {
             $0.id = "haiku"; $0.label = "Haiku 5.5"; $0.description_p = "Fastest for quick answers"
             $0.reasoningEffortIds = ["low", "medium"]
-            $0.defaultReasoningEffortID = "low"
           },
         ]
-        $0.defaultModelID = "default"
+        $0.defaultModelID = "opus"
       }
     }
     let payload = try catalog.serializedData()

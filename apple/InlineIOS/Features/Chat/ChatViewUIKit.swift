@@ -1,6 +1,8 @@
 import InlineIOSUI
 import InlineKit
 import InlineProtocol
+import InlineSearch
+import InlineUI
 import SwiftUI
 import UIKit
 
@@ -115,6 +117,8 @@ public class ChatContainerView: UIView {
     timeline.onContextMenuDidEnd = { [weak self] in
       self?.restoreComposeFocusAfterContextMenu()
     }
+    timeline.canBeginPicking = { [weak self] in self?.composerCanGiveUpItsPlace() == true }
+    timeline.onPickedChange = { [weak self] in self?.pickedMessagesChanged($0) }
     timeline.onScrollAffordanceChanged = { [weak self] state in
       self?.setScrollButtonShown(state.isVisible)
       self?.scrollButton.setCount(state.unreadCount)
@@ -171,7 +175,8 @@ public class ChatContainerView: UIView {
       return max(0, bounds.maxY - (keyboardCoordinator?.height ?? 0) - composeContainerView.frame.minY)
     }
     coordinator.allowsInteractiveDismissal = { [weak self] point in
-      guard let self else { return false }
+      // The matches put the keyboard away themselves as they scroll.
+      guard let self, search?.results.isHidden != false else { return false }
       return messageList.bounds.contains(messageList.convert(point, from: nil))
     }
     coordinator.sharesDrag = { [weak self] other in
@@ -279,6 +284,7 @@ public class ChatContainerView: UIView {
     view.onHeightChange = { [weak self] newHeight, animation in
       self?.handleComposeViewHeightChange(newHeight, animation: animation)
     }
+    view.onNeedsPlace = { [weak self] in self?.giveComposerItsPlace() }
     view.executeInlineCommand = { [weak self] action in
       guard let self else { return nil }
       switch action {
@@ -423,6 +429,7 @@ public class ChatContainerView: UIView {
     // A new size (a rotation) can follow the keyboard's last notification: the keyboard is measured again.
     keyboardCoordinator?.viewDidLayout()
     reportComposeBottomOffsetIfNeeded()
+    updateSearchInset()
     if usesTimeline, !isApplyingKeyboard {
       // The composer grew or the size changed: the list follows inside whatever animation this
       // layout pass belongs to, on the composer's own curve (`UIView.animate`, ease-in-out).
@@ -454,9 +461,7 @@ public class ChatContainerView: UIView {
     guard let notice else {
       guard isBlockedByBotAccess else { return }
       isBlockedByBotAccess = false
-      noAccessBar?.isHidden = true
-      composeView.isHidden = false
-      composeView.isUserInteractionEnabled = true
+      updateBottomBar()
       return
     }
     let bar = noAccessBar ?? makeNoAccessBar()
@@ -465,9 +470,15 @@ public class ChatContainerView: UIView {
     isBlockedByBotAccess = true
     // Typing must not land in a composer nobody can see.
     composeView.textView.resignFirstResponder()
-    composeView.isHidden = true
-    composeView.isUserInteractionEnabled = false
-    bar.isHidden = false
+    updateBottomBar()
+  }
+
+  /// One of three stands at the bottom: search while it is open, else the notice, else the composer.
+  private func updateBottomBar() {
+    let isReplaced = search != nil || selectionBar != nil
+    noAccessBar?.isHidden = isReplaced || !isBlockedByBotAccess
+    composeView.isHidden = isReplaced || isBlockedByBotAccess
+    composeView.isUserInteractionEnabled = !composeView.isHidden
   }
 
   private func makeNoAccessBar() -> BotNoAccessBarView {
@@ -483,6 +494,158 @@ public class ChatContainerView: UIView {
       bar.topAnchor.constraint(greaterThanOrEqualTo: composeView.topAnchor),
     ])
     noAccessBar = bar
+    return bar
+  }
+
+  // MARK: - Search in this chat
+
+  private var search: ChatSearchSession?
+  /// The last request handled; a rebuilt chat does not reopen its search.
+  private var searchRequest = 0
+
+  /// Opens search when `revision` moves on from the one the chat was built with.
+  func requestSearch(revision: Int, isInitial: Bool = false) {
+    guard searchRequest != revision else { return }
+    searchRequest = revision
+    if !isInitial { beginSearch() }
+  }
+
+  /// Puts the search field in the composer's place, or goes back to it when search is already open.
+  func beginSearch() {
+    guard !isPreview else { return }
+    if let search {
+      search.bar.focus()
+      return
+    }
+    guard composerCanGiveUpItsPlace() else { return }
+    (messageList as? TimelineMessagesView)?.endPicking()
+
+    let session = ChatSearchSession(
+      model: InChatSearchViewModel(db: .shared, peer: peerId, collapsedMaxId: collapsedMaxId),
+      background: theme.chatCanvas.uiColor,
+      jump: { [weak self] messageId in self?.messageList.scrollToMessageWhenAvailable(messageId) },
+      onClose: { [weak self] in self?.endSearch() }
+    )
+    session.onShowsResultsChange = { [weak self] in self?.showSearchResults($0) }
+    let results = session.results
+    let bar = session.bar
+    // Under the composer's edge fade, so matches fade out before the field as messages do.
+    insertSubview(results, belowSubview: composeEdgeView)
+    insertSubview(bar, aboveSubview: composeView)
+    // The composer keeps its place in the layout, as under the bot notice.
+    NSLayoutConstraint.activate([
+      results.topAnchor.constraint(equalTo: topAnchor),
+      results.bottomAnchor.constraint(equalTo: bottomAnchor),
+      results.leadingAnchor.constraint(equalTo: leadingAnchor),
+      results.trailingAnchor.constraint(equalTo: trailingAnchor),
+      bar.leadingAnchor.constraint(equalTo: composeView.leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: composeView.trailingAnchor),
+      bar.bottomAnchor.constraint(equalTo: composeView.bottomAnchor),
+    ])
+    search = session
+    updateBottomBar()
+    UIView.performWithoutAnimation { layoutIfNeeded() }
+    // Taking the keyboard from the composer keeps it up, with no drop and rise.
+    bar.focus()
+  }
+
+  /// A voice message being recorded has its controls in the composer.
+  private func composerCanGiveUpItsPlace() -> Bool {
+    guard composeView.isVoiceActive else { return true }
+    ToastManager.shared.showToast(
+      String(localized: "Finish your voice message first"), type: .info, systemImage: "waveform"
+    )
+    return false
+  }
+
+  private func endSearch() {
+    guard let session = search else { return }
+    search = nil
+    session.end()
+    session.bar.removeFromSuperview()
+    session.results.removeFromSuperview()
+    showMessages(true)
+    updateBottomBar()
+  }
+
+  /// A reply, an edit, a forward or text put in the draft continues in the composer.
+  private func giveComposerItsPlace() {
+    guard !isBlockedByBotAccess else { return }
+    endSearch()
+    (messageList as? TimelineMessagesView)?.endPicking()
+  }
+
+  private func showSearchResults(_ shows: Bool) {
+    guard let results = search?.results else { return }
+    showMessages(!shows)
+    updateSearchInset()
+    guard window != nil else {
+      results.isHidden = !shows
+      return
+    }
+    UIView.transition(with: results, duration: 0.15, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+      results.isHidden = !shows
+    }
+  }
+
+  /// The matches cover the messages: none are read, the buttons that move through them go, and VoiceOver
+  /// passes them by.
+  private func showMessages(_ shows: Bool) {
+    messageList.isCovered = !shows
+    for button in [scrollButton, mentionButton, reactionButton] { button.isHidden = !shows }
+    messageList.accessibilityElementsHidden = !shows
+    pinnedHeaderView.accessibilityElementsHidden = !shows
+  }
+
+  private func updateSearchInset() {
+    guard let search else { return }
+    search.results.setBottomInset(max(0, bounds.maxY - search.bar.frame.minY))
+  }
+
+  // MARK: - Picking messages
+
+  private var selectionBar: ChatSelectionBarView?
+
+  /// The list picks the messages; the bar with what to do with them takes the composer's place.
+  private func pickedMessagesChanged(_ picked: PickedMessages?) {
+    guard let picked, let timeline = messageList as? TimelineMessagesView else {
+      guard let bar = selectionBar else { return }
+      selectionBar = nil
+      updateBottomBar()
+      UIView.animate(withDuration: 0.18, animations: { bar.alpha = 0 }) { _ in bar.removeFromSuperview() }
+      return
+    }
+    let bar = selectionBar ?? makeSelectionBar(for: timeline)
+    bar.update(
+      count: picked.count, canCopy: picked.messages.contains { $0.message.hasText },
+      canDelete: timeline.canDeletePicked
+    )
+  }
+
+  private func makeSelectionBar(for timeline: TimelineMessagesView) -> ChatSelectionBarView {
+    endSearch()
+    // The menu that started this gives the composer nothing back.
+    restoresComposeFocusAfterContextMenu = false
+    messageList.cancelContextMenuKeyboardRestoration()
+    composeView.textView.resignFirstResponder()
+    let bar = ChatSelectionBarView()
+    bar.onClose = { [weak timeline] in timeline?.endPicking() }
+    bar.onCopy = { [weak timeline] in timeline?.copyPicked() }
+    bar.onForward = { [weak timeline] in timeline?.forwardPicked() }
+    bar.onDelete = { [weak timeline] in timeline?.deletePicked() }
+    insertSubview(bar, aboveSubview: composeView)
+    NSLayoutConstraint.activate([
+      bar.leadingAnchor.constraint(equalTo: composeView.leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: composeView.trailingAnchor),
+      bar.bottomAnchor.constraint(equalTo: composeView.bottomAnchor),
+    ])
+    selectionBar = bar
+    updateBottomBar()
+    UIView.performWithoutAnimation {
+      bar.alpha = 0
+      layoutIfNeeded()
+    }
+    UIView.animate(withDuration: 0.18) { bar.alpha = 1 }
     return bar
   }
 
@@ -515,6 +678,17 @@ public class ChatContainerView: UIView {
   }
 
   #if DEBUG
+  /// The harness's stand-in for picking the newest messages.
+  func debugPick(_ count: Int) {
+    (messageList as? TimelineMessagesView)?.debugPick(count)
+  }
+
+  /// The harness's stand-in for typing in the search field.
+  func debugSearch(_ text: String) {
+    beginSearch()
+    search?.bar.debugType(text)
+  }
+
   /// The harness's stand-in for a DM peer's focus status: the line under the newest message.
   func debugSetStatusNotice(_ text: String?) {
     (messageList as? TimelineMessagesView)?.viewModel.rowFeed.setStatusNotice(text)
@@ -540,6 +714,7 @@ public class ChatContainerView: UIView {
     guard self.collapsedMaxId != collapsedMaxId else { return }
     self.collapsedMaxId = collapsedMaxId
     messageList.setCollapsedMaxId(collapsedMaxId)
+    search?.collapsedMaxId = collapsedMaxId
   }
 
   func applyTheme(_ theme: IOSThemeSnapshot) {
@@ -549,6 +724,7 @@ public class ChatContainerView: UIView {
     tintColor = theme.primary.uiColor
     composeView.tintColor = theme.primary.uiColor
     composeEdgeView.canvas = theme.chatCanvas.uiColor
+    search?.results.backgroundColor = theme.chatCanvas.uiColor
     pinnedHeaderView.tintColor = theme.primary.uiColor
     scrollButton.tintColor = theme.primary.uiColor
     messageList.applyTheme(theme)
@@ -814,7 +990,7 @@ public class ChatContainerView: UIView {
 
     let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
 
-    guard composeView.textView.isFirstResponder else {
+    guard isBottomFieldFocused else {
       animateComposeSafeAreaReset(duration: duration, options: .curveEaseIn)
       return
     }
@@ -861,7 +1037,7 @@ public class ChatContainerView: UIView {
       return
     }
 
-    let isComposeFocused = composeView.textView.isFirstResponder
+    let isComposeFocused = isBottomFieldFocused
 
     if isComposeFocused {
       keyboardTrackingAccessoryView.resumeTracking()
@@ -992,7 +1168,7 @@ public class ChatContainerView: UIView {
 
   private func resetComposeToSafeAreaIfKeyboardClosed() {
     guard window != nil, !usesTimeline else { return }
-    guard !composeView.textView.isFirstResponder || !isComposeKeyboardVisible else { return }
+    guard !isBottomFieldFocused || !isComposeKeyboardVisible else { return }
     UIView.performWithoutAnimation {
       guard self.setComposeSafeAreaBottom() else { return }
       self.layoutIfNeeded()
@@ -1184,6 +1360,7 @@ public class ChatContainerView: UIView {
     switch gesture.state {
     case .began:
       messageList.cancelContextMenuKeyboardRestoration()
+      search?.bar.unfocus()
       composeView.textView.isEditable = false
       composeView.textView.resignFirstResponder()
 
@@ -1201,10 +1378,15 @@ public class ChatContainerView: UIView {
   }
 
   @objc private func handleTapOutsideCompose() {
-    guard !messageList.isContextMenuInteractionActive,
-          composeView.textView.isFirstResponder else { return }
+    guard !messageList.isContextMenuInteractionActive, isBottomFieldFocused else { return }
     messageList.cancelContextMenuKeyboardRestoration()
+    search?.bar.unfocus()
     composeView.textView.resignFirstResponder()
+  }
+
+  /// The field at the bottom of the chat, the composer's or search's, has the keyboard.
+  private var isBottomFieldFocused: Bool {
+    composeView.textView.isFirstResponder || search?.bar.isFieldFocused == true
   }
 
   private func restoreComposeFocusAfterContextMenu() {
@@ -1395,6 +1577,8 @@ struct ChatViewUIKit: UIViewRepresentable {
   /// Set for a chat with a bot the viewer can't message.
   var noAccessNotice: BotNoAccessNotice? = nil
   var onMessageBotOwner: (Int64) -> Void = { _ in }
+  /// Moves on each time the user asks to search this chat.
+  var searchRequestRevision = 0
   /// The new message list, read when the chat is built.
   var usesTimeline = TimelineFeature.isEnabled(allowsOverride: SettingsBuildAudience.showsDebugTools)
 
@@ -1412,6 +1596,7 @@ struct ChatViewUIKit: UIViewRepresentable {
     view.onRenameThread = isPreview ? nil : onRenameThread
     configureVoicePlaybackNavigation(view)
     if !isPreview {
+      view.requestSearch(revision: searchRequestRevision, isInitial: true)
       // Before the draft: a chat that takes no messages restores none.
       view.setNoAccessNotice(noAccessNotice, onMessageOwner: onMessageBotOwner)
       view.loadDraftIfNeeded(draftMessage)
@@ -1429,6 +1614,7 @@ struct ChatViewUIKit: UIViewRepresentable {
     view.applyTheme(theme)
     view.setCollapsedMaxId(collapsedMaxId)
     if !isPreview {
+      view.requestSearch(revision: searchRequestRevision)
       view.setNoAccessNotice(noAccessNotice, onMessageOwner: onMessageBotOwner)
       view.loadDraftIfNeeded(draftMessage)
       view.focusMessage(

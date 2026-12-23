@@ -12,7 +12,7 @@ use serde_json::{Number, Value};
 
 use super::{
     ChildRef, DecisionId, FieldId, InputId, InteractionId, ItemId, QueueEntryId, RunState,
-    SessionKey, UserId,
+    SessionKey, SettingsChange, UserId,
 };
 use crate::{
     AgentMessagePhase, DriverSettingOption, DriverUsageWindow, PlanStep, SessionCheckpoint, TurnId,
@@ -869,6 +869,10 @@ pub struct EffectiveSettings {
     /// Working folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
+    /// What the turn asked for and the harness does not offer now: it runs
+    /// on `model` and `effort` instead.
+    #[serde(default, skip_serializing_if = "SettingsChange::is_empty")]
+    pub not_offered: SettingsChange,
 }
 
 /// Token, context and account usage.
@@ -990,6 +994,10 @@ pub struct Notice {
 /// "Compacting context"), shown as the progress header until the next item;
 /// one without a message clears it.
 pub const LIVE_STATUS_NOTICE: &str = "inline/live_status";
+
+/// A notice with this code says why the harness itself is ending the turn, so
+/// the chat doesn't read it as someone pressing Stop. Always shown.
+pub const TURN_STOPPED_NOTICE: &str = "inline/turn_stopped";
 
 /// Notice severity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -156,6 +156,9 @@ final class MessagesCollectionView: UICollectionView {
     get { coordinator.onVisibleMessagesChanged }
     set { coordinator.onVisibleMessagesChanged = newValue }
   }
+  var isCovered = false {
+    didSet { if isCovered != oldValue { coordinator.updateUnreadIfNeeded() } }
+  }
 
   init(
     peerId: Peer,
@@ -4656,6 +4659,7 @@ private extension MessagesCollectionView {
             window.windowScene?.activationState == .foregroundActive,
             UIApplication.shared.applicationState == .active,
             let list = collectionView as? MessagesCollectionView,
+            !list.isCovered,
             list.didPlaceInitialUnread, !list.isPlacingInitialUnread,
             list.pendingScrollMessageID == nil
       else { return nil }
@@ -5186,7 +5190,7 @@ private extension MessagesCollectionView {
     }
 
     func presentForwardSheet(_ fullMessage: FullMessage) {
-      menuActions.presentForwardSheet(fullMessage)
+      menuActions.presentForwardSheet([fullMessage])
     }
 
 

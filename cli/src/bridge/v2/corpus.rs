@@ -204,7 +204,7 @@ fn real_turns_render_within_inlines_limits() {
                     at_ms: seq as u64 * 1000,
                     event,
                 };
-                for op in renderer.apply(&envelope) {
+                for op in renderer.apply_built(&envelope) {
                     let doc = match &op {
                         RenderOp::Progress { doc, .. } | RenderOp::EndProgress { doc, .. } => doc,
                         _ => continue,

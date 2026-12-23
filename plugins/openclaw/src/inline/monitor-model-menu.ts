@@ -8,11 +8,10 @@ import {
 import { resolveStoredModelOverrideAsync } from "openclaw/plugin-sdk/command-auth-native"
 import {
   buildConfiguredModelCatalog,
-  DEFAULT_PROVIDER,
-  resolveAgentConfig,
   resolveDefaultModelForAgent,
   resolveThinkingDefault,
 } from "openclaw/plugin-sdk/agent-runtime"
+import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime"
 import {
   getSessionEntryAsync,
   type SessionEntry,
@@ -174,16 +173,17 @@ export async function resolveInlineCommandMenuModelContext(params: {
       ...(parentSessionKey ? { parentSessionKey } : {}),
       ...(parentSessionKey && parentEntry ? { sessionStore: { [parentSessionKey]: parentEntry } } : {}),
       sessionKey: params.sessionKey,
-      defaultProvider: defaultModel?.provider ?? DEFAULT_PROVIDER,
+      defaultProvider: defaultModel?.provider ?? "",
     })
+    const overrideProvider = override?.provider || defaultModel?.provider
     const modelContext = resolveInlineFallbackModelContext({
       ...(entry ? { entry } : {}),
       ...(parentEntry ? { parentEntry } : {}),
       ...(defaultModel ? { defaultModel } : {}),
-      ...(override?.model
+      ...(override?.model && overrideProvider
         ? {
             storedOverride: {
-              provider: override.provider || defaultModel?.provider || DEFAULT_PROVIDER,
+              provider: overrideProvider,
               model: override.model,
             },
           }

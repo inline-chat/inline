@@ -234,8 +234,9 @@ pub fn bucket_of(update: &proto::Update) -> Option<BucketKey> {
         | Update::UpdateReadMaxId(_)
         | Update::UnreadActivity(_)
         | Update::ChatOpen(_)
-        // Each control is one command. Applied outside the bucket, the cursor
-        // stays behind it and the next catch-up runs it a second time.
+        // Each control and button press is one command. Applied outside the
+        // bucket, the cursor stays behind it and the next catch-up runs it a
+        // second time.
         | Update::AgentSessionControl(_)
         | Update::DialogFolder(_)
         | Update::DialogTranslation(_)

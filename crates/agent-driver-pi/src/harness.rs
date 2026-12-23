@@ -645,13 +645,8 @@ pub(crate) fn catalog(
                     let is_default = current.as_deref() == Some(option.value.as_str());
                     let levels: Vec<String> = if is_default && !current_levels.is_empty() {
                         current_levels.clone()
-                    } else if model.get("reasoning").and_then(Value::as_bool) == Some(true) {
-                        THINKING_LEVELS[..5]
-                            .iter()
-                            .map(|level| level.to_string())
-                            .collect()
                     } else {
-                        Vec::new()
+                        thinking_levels(model)
                     };
                     Some(DriverModelOption {
                         value: option.value,
@@ -721,6 +716,28 @@ pub(crate) fn catalog(
     catalog
 }
 
+/// The levels a listed model takes, by Pi's own rule
+/// (`getSupportedThinkingLevels`): `null` in its map means unsupported, and
+/// the two highest exist only when mapped.
+fn thinking_levels(model: &Value) -> Vec<String> {
+    if model.get("reasoning").and_then(Value::as_bool) != Some(true) {
+        return Vec::new();
+    }
+    THINKING_LEVELS
+        .iter()
+        .filter(|level| {
+            match model
+                .get("thinkingLevelMap")
+                .and_then(|map| map.get(**level))
+            {
+                Some(mapped) => !mapped.is_null(),
+                None => !matches!(**level, "xhigh" | "max"),
+            }
+        })
+        .map(|level| level.to_string())
+        .collect()
+}
+
 fn thinking_label(level: &str) -> String {
     match level {
         "xhigh" => "Extra high".to_string(),
@@ -738,6 +755,28 @@ fn thinking_label(level: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_listed_model_offers_the_levels_pi_supports() {
+        let state = json!({"model": {"provider": "a", "id": "current", "reasoning": true}});
+        let models = json!({"models": [
+            {"provider": "a", "id": "current", "reasoning": true},
+            {"provider": "a", "id": "deep", "reasoning": true,
+             "thinkingLevelMap": {"off": null, "minimal": null, "xhigh": "xhigh", "max": "max"}},
+            {"provider": "a", "id": "capped", "reasoning": true, "thinkingLevelMap": {"max": null}},
+        ]});
+        let catalog = catalog(&state, &models, &json!({}), &json!({"levels": ["low"]}));
+        let levels = |index: usize| {
+            catalog.models[index]
+                .reasoning
+                .iter()
+                .map(|level| level.value.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(levels(0), ["low"]);
+        assert_eq!(levels(1), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(levels(2), ["off", "minimal", "low", "medium", "high"]);
+    }
 
     #[test]
     fn catalog_maps_models_levels_commands_and_skills() {

@@ -6,9 +6,9 @@
 //! the same entries the SDKs write, so the CLI, the desktop app and the
 //! terminal picker all see them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -257,6 +257,76 @@ impl SessionStore {
             Some(limit) if limit > 0 => messages.take(limit).collect(),
             _ => messages.collect(),
         })
+    }
+
+    /// The uuids of what was sent to Claude, oldest first, the latest `limit`
+    /// of them. Meta entries count: messages Inline relays are stored as such.
+    /// Reads line by line and parses only those lines: a long session's file
+    /// is hundreds of megabytes, nearly all of it tool output.
+    pub fn sent_inputs(
+        &self,
+        session_id: &str,
+        cwd: Option<&Path>,
+        limit: usize,
+    ) -> io::Result<Vec<String>> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Line {
+            #[serde(rename = "type")]
+            kind: String,
+            uuid: Option<String>,
+            #[serde(default)]
+            is_sidechain: bool,
+            team_name: Option<serde::de::IgnoredAny>,
+            tool_use_result: Option<serde::de::IgnoredAny>,
+            attachment: Option<Attachment>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Attachment {
+            #[serde(rename = "commandMode")]
+            command_mode: Option<String>,
+            source_uuid: Option<String>,
+        }
+        let Some(path) = self.find(session_id, cwd) else {
+            return Ok(Vec::new());
+        };
+        let mut reader = io::BufReader::new(fs::File::open(path)?);
+        let mut inputs = VecDeque::new();
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            if !std::str::from_utf8(&line).is_ok_and(|line| {
+                line.contains(r#""type":"user""#) || line.contains(r#""type":"queued_command""#)
+            }) {
+                continue;
+            }
+            // A line still being written, or damaged, says nothing.
+            let Ok(entry) = serde_json::from_slice::<Line>(&line) else {
+                continue;
+            };
+            if entry.is_sidechain || entry.team_name.is_some() || entry.tool_use_result.is_some() {
+                continue;
+            }
+            let sent = match (entry.kind.as_str(), entry.attachment) {
+                ("user", _) => entry.uuid,
+                // A message the running turn took. Other modes are Claude
+                // Code's own notifications.
+                ("attachment", Some(taken)) if taken.command_mode.as_deref() == Some("prompt") => {
+                    taken.source_uuid
+                }
+                _ => None,
+            };
+            if let Some(uuid) = sent {
+                if inputs.len() == limit {
+                    inputs.pop_front();
+                }
+                inputs.push_back(uuid);
+            }
+        }
+        Ok(inputs.into())
     }
 
     /// The conversation chain with Claude Code's own bookkeeping kept: meta
@@ -1268,6 +1338,58 @@ mod tests {
                 "message": {"id": "msg_2", "role": "assistant", "content": [{"type": "text", "text": "done"}]}}),
             json!({"type": "ai-title", "aiTitle": "Fix the build", "sessionId": S1}),
         ]
+    }
+
+    #[test]
+    fn sent_inputs_are_what_claude_was_sent_and_the_latest_ones() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path());
+        let user = |uuid: &str, extra: Value| {
+            let mut line = json!({"type": "user", "uuid": uuid, "sessionId": S1,
+                "message": {"role": "user", "content": "hi"}});
+            line.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            line
+        };
+        let queued = |uuid: &str, mode: &str| {
+            json!({"type": "attachment", "uuid": format!("entry-{uuid}"), "sessionId": S1,
+                "attachment": {"type": "queued_command", "commandMode": mode,
+                    "source_uuid": uuid, "prompt": "and the docs"}})
+        };
+        let path = write_session(
+            &store,
+            cwd.path(),
+            S1,
+            &[
+                user("u1", json!({})),
+                json!({"type": "assistant", "uuid": "a1", "message": {"content": [
+                    {"type": "text", "text": "a \"type\":\"user\" line"}]}}),
+                user("r1", json!({"toolUseResult": {"stdout": "ok"}})),
+                user("n1", json!({"isMeta": true})),
+                user("s1", json!({"isSidechain": true})),
+                user("u2", json!({})),
+                queued("q1", "prompt"),
+                queued("t1", "task-notification"),
+                user("u3", json!({})),
+            ],
+        );
+        // A line still being written is skipped, not an error.
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(br#"{"type":"user","uuid":"u4","mess"#)
+            .unwrap();
+
+        let inputs = |limit| store.sent_inputs(S1, Some(cwd.path()), limit).unwrap();
+        assert_eq!(inputs(10), ["u1", "n1", "u2", "q1", "u3"]);
+        assert_eq!(inputs(2), ["q1", "u3"]);
+        let missing = "22222222-2222-4222-8222-222222222222";
+        assert!(
+            store
+                .sent_inputs(missing, Some(cwd.path()), 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

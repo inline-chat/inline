@@ -121,7 +121,7 @@ export function resolveInlineReplyActions(
     // Host replies can carry buttons only as a MessagePresentation.
     const presentation = normalizeMessagePresentation(payload.presentation)
     if (!presentation) return undefined
-    rawButtons = buildInlinePresentationButtons(presentation).filter((row) => row.length > 0)
+    rawButtons = buildInlinePresentationButtons(presentation, channelData).filter((row) => row.length > 0)
     if ((rawButtons as unknown[]).length === 0) return undefined
   }
 

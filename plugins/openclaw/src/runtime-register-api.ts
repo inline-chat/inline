@@ -1,4 +1,5 @@
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/channel-entry-contract"
+import type { OpenClawConfig } from "openclaw/plugin-sdk/core"
 import { createInlineMessageTools } from "./inline/message-tools.js"
 import { createInlineMembersTool } from "./inline/members-tool.js"
 import { createInlineParentContextTool } from "./inline/parent-context-tool.js"
@@ -73,16 +74,18 @@ export function registerInlinePluginFull(api: OpenClawPluginApi): void {
     if (content === event.content) return
     return { content }
   })
-  api.on("gateway_start", async () => {
+  api.on("gateway_start", async (_event, ctx) => {
     await syncInlineCatalogs({
-      cfg: api.config,
+      cfg: ctx.config ?? api.config,
       logger: api.logger,
       reason: "gateway_start",
     })
   })
   api.on("skill_changed", async () => {
     await syncInlineCatalogs({
-      cfg: api.config,
+      // Changing channels.inline doesn't register the plugin again, so
+      // api.config can name old accounts and tokens here.
+      cfg: api.runtime.config.current() as OpenClawConfig,
       logger: api.logger,
       reason: "skill_changed",
     })

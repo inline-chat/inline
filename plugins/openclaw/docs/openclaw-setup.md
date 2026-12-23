@@ -39,8 +39,9 @@ openclaw channels status --channel inline --probe --json
 
 On OpenClaw 2026.11.1 and newer, an exact install keeps its version pin.
 Use `openclaw plugins update inline --dry-run` to inspect the selection. To
-switch to stable updates, use `openclaw plugins update @inline-openclaw/inline@latest --accept-capabilities`
-for the update step. Keep older hosts on their compatible pin. Run each command
+move a `1.0` install to the newest `1.0` build, use `openclaw plugins update @inline-openclaw/inline@alpha --accept-capabilities`
+for the update step. `@latest` is the older `0.0.x` line and would downgrade it.
+Keep older hosts on their compatible pin. Run each command
 with the same `--profile <name>` if using a named profile. For a foreground
 gateway, stop and relaunch that process.
 

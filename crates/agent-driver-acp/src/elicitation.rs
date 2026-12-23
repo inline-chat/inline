@@ -5,7 +5,7 @@ use inline_agent_bridge::{
     DriverError, DriverResult, Question, QuestionAnswer, QuestionOption, QuestionRequest, TurnId,
 };
 
-const MAX_QUESTIONS: usize = 4;
+const MAX_QUESTIONS: usize = 16;
 const MAX_QUESTION_ID_BYTES: usize = 128;
 const MAX_OPTIONS: usize = 16;
 const MAX_HEADER_CHARS: usize = 80;
@@ -14,7 +14,6 @@ const MAX_OPTION_LABEL_CHARS: usize = 160;
 const MAX_OPTION_VALUE_BYTES: usize = 512;
 const MAX_OPTION_DESCRIPTION_CHARS: usize = 400;
 const MAX_ANSWER_CHARS: usize = 2_000;
-const CUSTOM_ANSWER_META_KEY: &str = "_askUserQuestionCustomAnswer";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldKind {
@@ -71,7 +70,11 @@ pub(crate) fn normalize_form(
     let mut fields = Vec::new();
     let mut questions = Vec::new();
 
-    for (question_id, property) in schema.properties {
+    // The map sorts by text, which puts q10 before q2.
+    let mut properties = schema.properties.into_iter().collect::<Vec<_>>();
+    properties.sort_by_key(|(question_id, _)| question_number(question_id));
+
+    for (question_id, property) in properties {
         validate_id(&question_id)?;
         if custom_fields.values().any(|custom| custom == &question_id) {
             if required.contains(&question_id) {
@@ -90,8 +93,15 @@ pub(crate) fn normalize_form(
             options,
         } = normalize_property(property)?;
         let allows_multiple = kind == FieldKind::StringArray;
+        let description = description.filter(|value| !value.trim().is_empty());
+        // Antigravity describes nothing: its title is the whole question, and
+        // the message only counts them ("The agent has 3 questions.").
+        let (header, question) = match description {
+            None if custom_field.is_some() => (None, title),
+            description => (title, description),
+        };
         let prompt = bounded_text(
-            description
+            question
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or(message),
@@ -136,7 +146,7 @@ pub(crate) fn normalize_form(
         });
         questions.push(Question {
             question_id,
-            header: bounded_text(title.as_deref().unwrap_or_default(), MAX_HEADER_CHARS),
+            header: bounded_text(header.as_deref().unwrap_or_default(), MAX_HEADER_CHARS),
             prompt,
             options,
             allows_multiple,
@@ -147,7 +157,7 @@ pub(crate) fn normalize_form(
 
     if questions.is_empty() || questions.len() > MAX_QUESTIONS {
         return Err(protocol_error(
-            "ACP elicitation must contain between one and four supported questions",
+            "ACP elicitation contains an unsupported number of questions",
         ));
     }
     if schema_property_count(&fields) != property_count {
@@ -176,6 +186,15 @@ fn schema_property_count(fields: &[ElicitationField]) -> usize {
         .sum()
 }
 
+/// The number of a `qN` question; other names keep their order.
+fn question_number(question_id: &str) -> u64 {
+    question_id
+        .strip_prefix('q')
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Each question's optional free-text companion, for an answer of one's own.
 fn custom_field_pairs(
     properties: &BTreeMap<String, acp::ElicitationPropertySchema>,
 ) -> HashMap<String, String> {
@@ -185,20 +204,16 @@ fn custom_field_pairs(
             let acp::ElicitationPropertySchema::String(custom) = property else {
                 return None;
             };
-            let marker = custom
-                .meta
-                .as_ref()?
-                .get(CUSTOM_ANSWER_META_KEY)?
-                .as_object()?;
-            let base = marker.get("questionId")?.as_str()?;
-            if marker
-                .get("isCustomAnswer")
-                .and_then(serde_json::Value::as_bool)
-                != Some(true)
-                || key != &format!("{base}_custom")
-            {
+            let title = custom.title.as_deref()?;
+            let base = if title == "Other" {
+                // Antigravity
+                key.strip_suffix("_other")?
+            } else if title.ends_with(" (other)") {
+                // OpenCode
+                key.strip_suffix("_custom")?
+            } else {
                 return None;
-            }
+            };
             let base_property = properties.get(base)?;
             let base_has_choices = match base_property {
                 acp::ElicitationPropertySchema::String(base) => {
@@ -386,22 +401,13 @@ pub(crate) fn answer_response(
                     "ACP elicitation answer is empty".to_string(),
                 ));
             }
-            if field.custom_field.is_some()
-                && !field.required
-                && custom.is_none()
-                && selected.is_empty()
-            {
+            if field.custom_field.is_some() && !field.required && custom.is_none() {
                 custom = Some(free_form.to_string());
             } else {
                 return Err(DriverError::Rejected(
                     "ACP elicitation answer was not one of the offered choices".to_string(),
                 ));
             }
-        }
-        if custom.is_some() && !selected.is_empty() {
-            return Err(DriverError::Rejected(
-                "ACP elicitation cannot mix choices and a custom answer".to_string(),
-            ));
         }
         if let Some(custom) = custom {
             let custom_field = field
@@ -412,7 +418,9 @@ pub(crate) fn answer_response(
                 custom_field.clone(),
                 acp::ElicitationContentValue::String(custom),
             );
-            continue;
+            if selected.is_empty() {
+                continue;
+            }
         }
         match field.kind {
             FieldKind::String if selected.len() == 1 => {
@@ -473,21 +481,12 @@ fn protocol_error(message: &str) -> DriverError {
 mod tests {
     use super::*;
 
-    fn claude_form() -> acp::ElicitationSchema {
-        let custom_meta = serde_json::json!({
-            CUSTOM_ANSWER_META_KEY: {
-                "questionId": "question_0",
-                "isCustomAnswer": true,
-            }
-        })
-        .as_object()
-        .expect("custom answer metadata")
-        .clone();
+    fn choice_form() -> acp::ElicitationSchema {
         acp::ElicitationSchema::new()
             .property(
                 "question_0",
                 acp::StringPropertySchema::new()
-                    .title("Target")
+                    .title("Which target?")
                     .one_of(vec![
                         acp::EnumOption::new("core", "Core").description("Inspect core"),
                         acp::EnumOption::new("cli", "CLI"),
@@ -495,25 +494,23 @@ mod tests {
                 false,
             )
             .property(
-                "question_0_custom",
-                acp::StringPropertySchema::new()
-                    .title("Other")
-                    .meta(custom_meta),
+                "question_0_other",
+                acp::StringPropertySchema::new().title("Other"),
                 false,
             )
     }
 
     #[test]
-    fn maps_claude_question_and_preserves_provider_values() {
+    fn asks_the_titled_question_and_preserves_provider_values() {
         let normalized = normalize_form(
             "request-1".to_string(),
             TurnId::new("turn-1").expect("turn"),
-            "Which target?",
-            claude_form(),
+            "The agent has 1 question.",
+            choice_form(),
         )
-        .expect("normalize Claude form");
+        .expect("normalize form");
         assert_eq!(normalized.request.questions.len(), 1);
-        assert_eq!(normalized.request.questions[0].header, "Target");
+        assert_eq!(normalized.request.questions[0].header, "");
         assert_eq!(normalized.request.questions[0].prompt, "Which target?");
         assert!(!normalized.request.questions[0].allows_multiple);
         assert!(normalized.request.questions[0].allows_other);
@@ -525,7 +522,7 @@ mod tests {
                 answers: vec!["Core".to_string()],
             }],
         )
-        .expect("answer Claude form");
+        .expect("answer form");
         let acp::ElicitationAction::Accept(accepted) = response.action else {
             panic!("expected accepted response")
         };
@@ -539,14 +536,14 @@ mod tests {
     }
 
     #[test]
-    fn routes_free_form_to_claude_custom_field_and_empty_answers_decline() {
+    fn routes_free_form_to_the_other_field_and_empty_answers_decline() {
         let normalized = normalize_form(
             "request-1".to_string(),
             TurnId::new("turn-1").expect("turn"),
-            "Which target?",
-            claude_form(),
+            "The agent has 1 question.",
+            choice_form(),
         )
-        .expect("normalize Claude form");
+        .expect("normalize form");
         let response = answer_response(
             &normalized.fields,
             vec![QuestionAnswer {
@@ -562,7 +559,7 @@ mod tests {
             accepted
                 .content
                 .expect("accepted content")
-                .get("question_0_custom"),
+                .get("question_0_other"),
             Some(&acp::ElicitationContentValue::String("Landing".to_string()))
         );
 
@@ -578,8 +575,8 @@ mod tests {
     }
 
     #[test]
-    fn maps_claude_multi_select_and_preserves_every_provider_value() {
-        let mut schema = claude_form();
+    fn maps_multi_select_and_preserves_every_provider_value() {
+        let mut schema = choice_form();
         schema.properties.insert(
             "question_0".to_string(),
             acp::MultiSelectPropertySchema::titled(vec![
@@ -619,6 +616,155 @@ mod tests {
                 "cli".to_string(),
             ]))
         );
+    }
+
+    /// The form agy's `ask_question` sends: the question in the title, a count
+    /// in the message, option indices as values.
+    #[test]
+    fn asks_antigravity_questions_in_order_with_typed_answers() {
+        let mut schema = acp::ElicitationSchema::new();
+        for number in [1, 2, 3, 4, 10] {
+            schema = schema
+                .property(
+                    format!("q{number}"),
+                    acp::StringPropertySchema::new()
+                        .title(format!("Question {number}?"))
+                        .one_of(vec![
+                            acp::EnumOption::new("1", "staging"),
+                            acp::EnumOption::new("2", "production"),
+                        ]),
+                    false,
+                )
+                .property(
+                    format!("q{number}_other"),
+                    acp::StringPropertySchema::new()
+                        .title("Other")
+                        .description("Optional free-form answer"),
+                    false,
+                );
+        }
+        let normalized = normalize_form(
+            "request-1".to_string(),
+            TurnId::new("turn-1").expect("turn"),
+            "The agent has 5 questions.",
+            schema,
+        )
+        .expect("normalize Antigravity form");
+        assert_eq!(
+            normalized
+                .request
+                .questions
+                .iter()
+                .map(|question| question.prompt.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Question 1?",
+                "Question 2?",
+                "Question 3?",
+                "Question 4?",
+                "Question 10?"
+            ]
+        );
+        assert!(
+            normalized
+                .request
+                .questions
+                .iter()
+                .all(|question| question.allows_other)
+        );
+
+        let answer = |id: &str, answer: &[&str]| QuestionAnswer {
+            question_id: id.to_string(),
+            answers: answer.iter().map(|value| value.to_string()).collect(),
+        };
+        let response = answer_response(
+            &normalized.fields,
+            vec![
+                answer("q1", &["production"]),
+                answer("q2", &["Use canary"]),
+                answer("q3", &[]),
+                answer("q4", &[]),
+                answer("q10", &["staging"]),
+            ],
+        )
+        .expect("answer Antigravity form");
+        let acp::ElicitationAction::Accept(accepted) = response.action else {
+            panic!("expected accepted response")
+        };
+        let text = |value: &str| acp::ElicitationContentValue::String(value.to_string());
+        assert_eq!(
+            accepted.content.expect("accepted content"),
+            BTreeMap::from([
+                ("q1".to_string(), text("2")),
+                ("q2_other".to_string(), text("Use canary")),
+                ("q10".to_string(), text("1")),
+            ])
+        );
+    }
+
+    /// The form OpenCode's question tool sends: a short header in the title and
+    /// the question in the description. Ticked options and a typed answer go
+    /// back together, each in its own field.
+    #[test]
+    fn asks_opencode_questions_and_returns_ticked_and_typed_answers_together() {
+        let schema = acp::ElicitationSchema::new()
+            .property(
+                "q0",
+                acp::MultiSelectPropertySchema::titled(vec![
+                    acp::EnumOption::new("staging", "staging"),
+                    acp::EnumOption::new("production", "production"),
+                ])
+                .title("Targets")
+                .description("Where should this go?"),
+                false,
+            )
+            .property(
+                "q0_custom",
+                acp::StringPropertySchema::new()
+                    .title("Targets (other)")
+                    .description("Add your own answer"),
+                false,
+            );
+        let normalized = normalize_form(
+            "request-1".to_string(),
+            TurnId::new("turn-1").expect("turn"),
+            "Questions",
+            schema,
+        )
+        .expect("normalize OpenCode form");
+        let question = &normalized.request.questions[0];
+        assert_eq!(question.header, "Targets");
+        assert_eq!(question.prompt, "Where should this go?");
+        assert!(question.allows_multiple && question.allows_other);
+
+        let picked = acp::ElicitationContentValue::StringArray(vec!["staging".to_string()]);
+        let typed = acp::ElicitationContentValue::String("canary".to_string());
+        for (answers, expected) in [
+            (
+                vec!["staging", "canary"],
+                BTreeMap::from([
+                    ("q0".to_string(), picked),
+                    ("q0_custom".to_string(), typed.clone()),
+                ]),
+            ),
+            (
+                vec!["canary"],
+                BTreeMap::from([("q0_custom".to_string(), typed)]),
+            ),
+        ] {
+            let response = answer_response(
+                &normalized.fields,
+                vec![QuestionAnswer {
+                    question_id: "q0".to_string(),
+                    answers: answers.into_iter().map(str::to_string).collect(),
+                }],
+            )
+            .expect("answer OpenCode form");
+            let acp::ElicitationAction::Accept(accepted) = response.action else {
+                panic!("expected accepted response")
+            };
+            assert_eq!(accepted.content.expect("accepted content"), expected);
+        }
     }
 
     #[test]
@@ -681,7 +827,7 @@ mod tests {
 
     #[test]
     fn required_choices_cannot_be_replaced_by_optional_custom_fields() {
-        let mut schema = claude_form();
+        let mut schema = choice_form();
         schema.required = Some(vec!["question_0".to_string()]);
         let normalized = normalize_form(
             "request-1".to_string(),

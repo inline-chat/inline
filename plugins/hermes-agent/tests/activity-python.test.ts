@@ -86,7 +86,26 @@ async def cache_file(url, ext=".bin", retries=2):
     return str(home / f"cached{ext}")
 base.cache_image_from_url = cache_file
 base.cache_audio_from_url = cache_file
+base.cache_media_bytes_async = cache_file
+base.cache_document_from_bytes_async = cache_file
 helpers.strip_markdown = lambda text: text
+class MessageDeduplicator:
+    """Hermes' cache, reduced to what the adapter calls."""
+    def __init__(self, max_size=2000, ttl_seconds=300):
+        self._seen, self._max_size = {}, max_size
+
+    def is_duplicate(self, msg_id):
+        if msg_id in self._seen:
+            return True
+        self._seen[msg_id] = True
+        while len(self._seen) > self._max_size:
+            del self._seen[next(iter(self._seen))]
+        return False
+
+    def contains(self, msg_id):
+        return msg_id in self._seen
+
+helpers.MessageDeduplicator = MessageDeduplicator
 
 # Hermes binds the turn's chat to context variables; hooks read them on their own threads.
 session_vars = contextvars.ContextVar("session_vars", default={})

@@ -862,13 +862,14 @@ impl SessionInner {
                 .send(
                     Method::POST,
                     &format!("api/experimental/job/{job}/cancel"),
-                    Query::new(),
+                    // Without it the cancel's notice wakes the agent again.
+                    Query::new().with("quiet", true),
                     None,
                 )
                 .await
             {
                 Ok(_) => {
-                    // A cancelled job sends no notice: its child ends here.
+                    // A quiet cancel sends no notice: its child ends here.
                     if let Some(shell) = shell {
                         self.shell_ended(&shell);
                     }
@@ -953,8 +954,8 @@ impl SessionInner {
                     }
                 }
                 // Background work goes first, as in OpenCode's own full stop:
-                // a job cancelled before the interrupt sends no notice to
-                // wake the session again.
+                // a job that ends by itself in between would wake the session
+                // again.
                 let mut stopped = StoppedWork::default();
                 self.stop_background(&api, &mut stopped, false).await;
                 // `resume`, like the TUI's Esc Esc: a person's steers already

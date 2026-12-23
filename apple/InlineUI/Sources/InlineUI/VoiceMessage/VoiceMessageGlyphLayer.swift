@@ -216,10 +216,11 @@ final class VoiceMessageGlyphLayer {
       path.addLine(to: CGPoint(x: 12, y: 20))
       path.addLine(to: CGPoint(x: 18.5, y: 13.5))
     case .cancel:
-      path.move(to: CGPoint(x: 7, y: 7))
-      path.addLine(to: CGPoint(x: 17, y: 17))
-      path.move(to: CGPoint(x: 17, y: 7))
-      path.addLine(to: CGPoint(x: 7, y: 17))
+      // Smaller than the other symbols: the download ring is around it.
+      path.move(to: CGPoint(x: 8, y: 8))
+      path.addLine(to: CGPoint(x: 16, y: 16))
+      path.move(to: CGPoint(x: 16, y: 8))
+      path.addLine(to: CGPoint(x: 8, y: 16))
     case .retry:
       // Three quarters of a circle, clockwise on screen, with its arrow at the top right.
       let start = CGFloat.pi * 0.06

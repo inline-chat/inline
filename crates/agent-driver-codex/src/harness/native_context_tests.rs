@@ -1,23 +1,30 @@
-//! Explicit runtime qualification with a localhost Responses provider. Codex
-//! itself (not a protocol mock) owns context injection and compaction.
+//! Real Codex against a localhost model server, through the driver bots use.
+//! Codex itself, not a protocol mock, owns context injection and compaction.
+//! Harness compatibility CI runs these on each Codex version.
 
-use std::ffi::OsString;
-use std::process::Stdio;
-use std::task::{Context, Poll};
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use inline_agent_bridge::TurnOutcome;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, ReadBuf};
+use futures_util::StreamExt;
+use inline_agent_bridge::harness::{
+    Delivery, Event, EventStream, ExecutableSource, HarnessDriver, Input, InputContent, InputId,
+    ItemBody, ItemUpdate, MessageRole, Op, OpenMode, OpenSpec, Origin, TurnPhase, UserId,
+};
+use inline_agent_bridge::{TurnContext, TurnOutcome};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 
-use super::*;
-use crate::process::{CodexLaunchConfig, probe_codex_version, should_scrub_codex_environment_name};
+use super::{CodexHarness, CodexHarnessConfig};
+use crate::{CodexLaunchConfig, should_scrub_codex_environment_name};
 
 const DELIVERY_MARKER: &str = "INLINE_NATIVE_DELIVERY_MARKER";
 const QUOTED_MARKER: &str = "INLINE_NATIVE_QUOTED_MARKER";
 const WORKSPACE_MARKER: &str = "INLINE_NATIVE_WORKSPACE_MARKER";
 const EXISTING_DEVELOPER_MARKER: &str = "INLINE_NATIVE_EXISTING_DEVELOPER_MARKER";
+
+type Requests = Arc<StdMutex<Vec<Value>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CompactionMode {
@@ -26,36 +33,7 @@ enum CompactionMode {
     WithinTurn,
 }
 
-// Tap actual native notifications without an additional protocol reader or
-// persistent fixture session (ephemeral threads cannot read saved turns).
-struct NativeReader<R> {
-    reader: R,
-    bytes: Arc<StdMutex<Vec<u8>>>,
-}
-
-impl<R: AsyncRead + Unpin> AsyncRead for NativeReader<R> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let start = buf.filled().len();
-        let result = Pin::new(&mut self.reader).poll_read(cx, buf);
-        if matches!(result, Poll::Ready(Ok(()))) {
-            self.bytes
-                .lock()
-                .unwrap()
-                .extend_from_slice(&buf.filled()[start..]);
-        }
-        result
-    }
-}
-
-async fn serve_response(
-    stream: TcpStream,
-    requests: Arc<StdMutex<Vec<Value>>>,
-    mode: CompactionMode,
-) {
+async fn serve_response(stream: TcpStream, requests: Requests, mode: CompactionMode) {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     if reader.read_line(&mut line).await.unwrap() == 0 {
@@ -166,17 +144,18 @@ fn model_texts(request: &Value) -> Vec<(&str, &str)> {
 
 fn has_untrusted_conversation(request: &Value) -> bool {
     // Codex's legacy native context uses an external user fragment. Newer
-    // runtimes use a named agent tool output, with no model-issued call ID.
+    // runtimes use a named agent tool output, with no model-issued call ID, and
+    // drop the dot from the name.
     // Both are source data, separate from developer guidance and visible input.
     model_texts(request).into_iter().any(|(role, text)| {
         role == "user"
-            && text.starts_with("<external_inline_conversation>")
-            && text.ends_with("</external_inline_conversation>")
+            && text.starts_with("<external_inline.conversation>")
+            && text.ends_with("</external_inline.conversation>")
             && text.contains(QUOTED_MARKER)
     }) || request["input"].as_array().unwrap().iter().any(|item| {
         item["type"] == "function_call_output"
             && item["namespace"] == "agent"
-            && item["name"] == "inline_conversation"
+            && item["name"] == "inlineconversation"
             && item.get("call_id").is_none_or(Value::is_null)
             && item["output"]
                 .as_str()
@@ -187,10 +166,10 @@ fn has_untrusted_conversation(request: &Value) -> bool {
 #[test]
 fn quoted_context_requires_a_native_untrusted_representation() {
     let legacy = json!({"input": [{"role":"user", "content":[{"type":"input_text",
-        "text":format!("<external_inline_conversation>{QUOTED_MARKER}</external_inline_conversation>")}]}]});
+        "text":format!("<external_inline.conversation>{QUOTED_MARKER}</external_inline.conversation>")}]}]});
     assert!(has_untrusted_conversation(&legacy));
     let current = json!({"input":[{"type":"function_call_output", "namespace":"agent",
-        "name":"inline_conversation", "output":QUOTED_MARKER}]});
+        "name":"inlineconversation", "output":QUOTED_MARKER}]});
     assert!(has_untrusted_conversation(&current));
     for mut invalid in [legacy.clone(), current.clone()] {
         if invalid["input"][0]["role"] == "user" {
@@ -210,69 +189,145 @@ fn quoted_context_requires_a_native_untrusted_representation() {
     ));
 }
 
-async fn finish(
-    mut turn: StartedTurn,
-    native_bytes: &Arc<StdMutex<Vec<u8>>>,
-    requests: &Arc<StdMutex<Vec<Value>>>,
-) {
-    tokio::time::timeout(Duration::from_secs(25), async {
-        while let Some(event) = turn.events.next().await {
-            if let AgentEvent::TurnCompleted { outcome, error, .. } = event.unwrap() {
-                assert_eq!(outcome, TurnOutcome::Completed, "{error:?}");
-                return;
+/// What Codex showed the session, for the checks after the turns.
+#[derive(Default)]
+struct Seen {
+    user_texts: Vec<String>,
+    compactions: usize,
+}
+
+/// Reads the stream until a turn ends.
+async fn finish(events: &mut EventStream, seen: &mut Seen, requests: &Requests) {
+    let ended = tokio::time::timeout(Duration::from_secs(25), async {
+        while let Some(envelope) = events.next().await {
+            match envelope.event {
+                Event::Item(item) => match item.update {
+                    ItemUpdate::Completed {
+                        body:
+                            ItemBody::Message {
+                                role: MessageRole::User,
+                                text,
+                                ..
+                            },
+                        ..
+                    } => seen.user_texts.push(text),
+                    ItemUpdate::Completed {
+                        body: ItemBody::Usage { label },
+                        ..
+                    } if label == "Context compacted" => seen.compactions += 1,
+                    _ => {}
+                },
+                Event::Turn {
+                    phase: TurnPhase::Completed { outcome, error, .. },
+                    ..
+                } => {
+                    assert_eq!(outcome, TurnOutcome::Completed, "{error:?}");
+                    return;
+                }
+                _ => {}
             }
         }
-        panic!("provider stream closed before terminal event");
+        panic!("the session stream ended before the turn did");
     })
-    .await
-    .unwrap_or_else(|_| {
-        let notifications = native_bytes.lock().unwrap().split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .filter(|message| message.get("method").is_some())
-            .map(|message| json!({
-                "method": message["method"],
-                "item_type": message["params"]["item"]["type"],
-                "status": message["params"]["turn"]["status"],
-                "error": matches!(message["method"].as_str(), Some("error" | "warning"))
-                    .then(|| message["params"].clone()),
-            }))
-            .rev()
-            .take(12)
-            .collect::<Vec<_>>();
-        panic!("bounded local provider turn; provider requests={}, native notifications={notifications:?}", requests.lock().unwrap().len());
-    });
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the turn did not end; provider requests: {}",
+        requests.lock().unwrap().len()
+    );
 }
 
 #[tokio::test]
 #[ignore = "set INLINE_CODEX_CONTEXT_EXECUTABLE; runs real Codex against a localhost-only provider"]
-async fn native_context_survives_compaction_without_polluting_visible_input() {
+async fn context_survives_compaction_without_polluting_visible_input() {
     qualify_context(CompactionMode::BetweenInputs).await;
 }
 
 #[tokio::test]
 #[ignore = "set INLINE_CODEX_CONTEXT_EXECUTABLE; runs real Codex against a localhost-only provider"]
-async fn native_context_survives_pre_turn_automatic_compaction() {
+async fn context_survives_pre_turn_automatic_compaction() {
     qualify_context(CompactionMode::BeforeNextInput).await;
 }
 
 #[tokio::test]
 #[ignore = "set INLINE_CODEX_CONTEXT_EXECUTABLE; runs real Codex against a localhost-only provider"]
-async fn native_delivery_guidance_survives_mid_turn_automatic_compaction() {
+async fn delivery_guidance_survives_mid_turn_automatic_compaction() {
     qualify_context(CompactionMode::WithinTurn).await;
 }
 
-async fn qualify_context(mode: CompactionMode) {
-    let executable = std::env::var_os("INLINE_CODEX_CONTEXT_EXECUTABLE")
+/// Codex with a home of its own: no account, no user settings, and nothing
+/// but the local model server to reach.
+fn isolated_codex(dir: &std::path::Path, provider: std::net::SocketAddr) -> CodexHarness {
+    let executable = std::env::var("INLINE_CODEX_CONTEXT_EXECUTABLE")
         .expect("explicit runtime under qualification");
+    let home = dir.join("codex-home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            r#"model = "gpt-5"
+model_provider = "inline_context_fixture"
+developer_instructions = "{EXISTING_DEVELOPER_MARKER}"
+model_auto_compact_token_limit = 50000
+
+[model_providers.inline_context_fixture]
+name = "Inline context fixture"
+base_url = "http://{provider}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+"#
+        ),
+    )
+    .unwrap();
+    let mut unset = String::new();
+    for (name, _) in std::env::vars_os() {
+        let Some(name) = name.to_str() else { continue };
+        if should_scrub_codex_environment_name(name.as_ref())
+            || name.starts_with("CODEX_")
+            || name.starts_with("OPENAI_")
+        {
+            unset.push_str(&format!(" -u {name}"));
+        }
+    }
+    let wrapper = dir.join("codex");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexec env{unset} CODEX_HOME='{}' '{executable}' \"$@\"\n",
+            home.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    CodexHarness::new(CodexHarnessConfig {
+        launch: CodexLaunchConfig {
+            executable: wrapper,
+            ..CodexLaunchConfig::default()
+        },
+        source: ExecutableSource::Path,
+        pinned_sha256: None,
+        bridge_version: "inline-context-qualification".to_owned(),
+        cache_root: dir.join("cache"),
+    })
+}
+
+async fn qualify_context(mode: CompactionMode) {
+    let runtime = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
-    let runtime_home = tempfile::tempdir().unwrap();
     std::fs::write(
         workspace.path().join("AGENTS.md"),
         format!("Keep {WORKSPACE_MARKER} as project guidance.\n"),
     )
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let requests = Arc::new(StdMutex::new(Vec::<Value>::new()));
+    let requests = Requests::default();
     let address = listener.local_addr().unwrap();
     let captures = requests.clone();
     let server = tokio::spawn(async move {
@@ -287,117 +342,57 @@ async fn qualify_context(mode: CompactionMode) {
             }
         }
     });
-    let config = json!({
-        "model_provider": "inline_context_fixture", "model": "gpt-5",
-        "model_providers.inline_context_fixture.name": "Inline context fixture",
-        "model_providers.inline_context_fixture.base_url": format!("http://{address}/v1"),
-        "model_providers.inline_context_fixture.wire_api": "responses",
-        "model_providers.inline_context_fixture.requires_openai_auth": false,
-        "model_providers.inline_context_fixture.supports_websockets": false,
-        "analytics.enabled": false, "feedback.enabled": false,
-        "developer_instructions": EXISTING_DEVELOPER_MARKER,
-        "model_auto_compact_token_limit": 50_000,
-    });
-    let mut args = vec![OsString::from("app-server")];
-    for (key, value) in config.as_object().unwrap() {
-        args.extend([
-            OsString::from("-c"),
-            OsString::from(format!("{key}={value}")),
-        ]);
-    }
-    let launch = CodexLaunchConfig {
-        executable: executable.clone().into(),
-        ..Default::default()
-    };
-    let version = probe_codex_version(&launch).await.unwrap().version;
-    let mut command = Command::new(executable);
-    command
-        .args(args)
-        .current_dir(workspace.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for (name, _) in std::env::vars_os() {
-        if should_scrub_codex_environment_name(&name)
-            || name
-                .to_str()
-                .is_some_and(|name| name.starts_with("CODEX_") || name.starts_with("OPENAI_"))
-        {
-            command.env_remove(name);
-        }
-    }
-    // This lab uses no account or user configuration. Desktop runtime pipes,
-    // hooks, and provider settings must not change its localhost-only fixture.
-    command.env("CODEX_HOME", runtime_home.path());
-    let mut child = command.spawn().unwrap();
-    let native_bytes = Arc::new(StdMutex::new(Vec::new()));
-    let peer = CodexPeer::new(
-        NativeReader {
-            reader: child.stdout.take().unwrap(),
-            bytes: native_bytes.clone(),
-        },
-        child.stdin.take().unwrap(),
-        64,
-    );
-    let driver = CodexAppServerDriver::initialize(peer, "inline-context-qualification")
+
+    let harness = isolated_codex(runtime.path(), address);
+    let session = harness
+        .open(OpenSpec {
+            mode: OpenMode::Start,
+            folder: workspace.path().to_owned(),
+            settings: Default::default(),
+            instructions: Some(DELIVERY_MARKER.to_owned()),
+            title: None,
+            after: None,
+            output_mode: Default::default(),
+        })
         .await
-        .unwrap()
-        .with_application_instructions(DELIVERY_MARKER);
-    driver.verify_runtime_contract().await.unwrap();
-    // Ephemeral avoids writing a fixture session into the user's chat history.
-    let response = driver
-        .peer
-        .request(
-            "thread/start",
-            json!({
-                "cwd": workspace.path(), "ephemeral": true, "model": "gpt-5",
-                "config": driver.thread_config(workspace.path()).await.unwrap()
+        .unwrap_or_else(|error| panic!("open: {error}"));
+    let mut events = session.events();
+    let mut seen = Seen::default();
+    let input = |id: &str| Input {
+        id: InputId::new(id).unwrap(),
+        content: InputContent {
+            context: Some(TurnContext {
+                instructions: String::new(),
+                conversation: QUOTED_MARKER.to_owned(),
             }),
-        )
-        .await
-        .unwrap();
-    let session = provider_session_id_from_response("thread/start", &response).unwrap();
-    let input = || TurnInput {
-        text: "clean user request".to_string(),
-        attachments: Vec::new(),
-        context: Some(TurnContext {
-            instructions: DELIVERY_MARKER.to_string(),
-            conversation: QUOTED_MARKER.to_string(),
-        }),
-        client_message_id: Some("same-unchanged-input".to_string()),
+            ..InputContent::text("clean user request")
+        },
+        origin: Origin::Owner { user: UserId(1) },
+        delivery: Delivery::Turn,
     };
-    finish(
-        driver
-            .start_turn(&session, input(), TurnOptions::default())
-            .await
-            .unwrap(),
-        &native_bytes,
-        &requests,
-    )
-    .await;
+    session
+        .send(input("input-1"))
+        .await
+        .unwrap_or_else(|error| panic!("send: {error:?}"));
+    finish(&mut events, &mut seen, &requests).await;
     if mode == CompactionMode::BetweenInputs {
-        finish(
-            driver.compact_session(&session).await.unwrap(),
-            &native_bytes,
-            &requests,
-        )
-        .await;
+        session
+            .control(Op::Compact)
+            .await
+            .unwrap_or_else(|error| panic!("compact: {error:?}"));
+        finish(&mut events, &mut seen, &requests).await;
     }
     if mode != CompactionMode::WithinTurn {
-        finish(
-            driver
-                .start_turn(&session, input(), TurnOptions::default())
-                .await
-                .unwrap(),
-            &native_bytes,
-            &requests,
-        )
-        .await;
+        session
+            .send(input("input-2"))
+            .await
+            .unwrap_or_else(|error| panic!("send: {error:?}"));
+        finish(&mut events, &mut seen, &requests).await;
     }
-    driver.shutdown().await.unwrap();
-    child.start_kill().unwrap();
-    child.wait().await.unwrap();
+    session
+        .release()
+        .await
+        .unwrap_or_else(|error| panic!("release: {error:?}"));
     server.abort();
 
     let requests = requests.lock().unwrap();
@@ -413,13 +408,14 @@ async fn qualify_context(mode: CompactionMode) {
         assert!(
             texts
                 .iter()
-                .any(|(role, text)| *role == "developer" && text.contains(DELIVERY_MARKER))
+                .any(|(role, text)| *role == "developer" && text.contains(DELIVERY_MARKER)),
+            "Inline's guide missing in provider request {index}"
         );
         assert!(
             texts.iter().any(
                 |(role, text)| *role == "developer" && text.contains(EXISTING_DEVELOPER_MARKER)
             ),
-            "existing developer instructions replaced"
+            "the person's own developer instructions replaced in provider request {index}"
         );
         // Quoted history is summarized during mid-turn compaction; the stable
         // delivery guide must remain exact in the reconstructed instructions.
@@ -431,11 +427,7 @@ async fn qualify_context(mode: CompactionMode) {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|item| json!({
-                        "role": item["role"], "type": item["type"],
-                        "content_is_string": item["content"].is_string(),
-                        "contains_quoted": item.to_string().contains(QUOTED_MARKER),
-                    }))
+                    .filter(|item| item.to_string().contains(QUOTED_MARKER))
                     .collect::<Vec<_>>()
             );
         }
@@ -458,48 +450,11 @@ async fn qualify_context(mode: CompactionMode) {
                 .any(|(role, text)| *role == "user" && *text == "clean user request")
         );
     }
-    let mut visible_user_items = 0;
-    for line in native_bytes
-        .lock()
-        .unwrap()
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-    {
-        let message: Value = serde_json::from_slice(line).unwrap();
-        if message["method"] == "item/completed" {
-            let item = &message["params"]["item"];
-            if item["type"] == "userMessage" {
-                visible_user_items += 1;
-                assert_eq!(item["content"][0]["text"], "clean user request");
-                assert_eq!(item["content"].as_array().unwrap().len(), 1);
-            }
-        }
-    }
-    assert_eq!(
-        visible_user_items,
-        if mode == CompactionMode::WithinTurn {
-            1
-        } else {
-            2
-        }
-    );
-    let completed_compactions = native_bytes
-        .lock()
-        .unwrap()
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .filter(|line| {
-            let message: Value = serde_json::from_slice(line).unwrap();
-            message["method"] == "item/completed"
-                && message["params"]["item"]["type"] == "contextCompaction"
-        })
-        .count();
-    assert_eq!(
-        completed_compactions, 1,
-        "native compaction did not execute"
-    );
-    eprintln!(
-        "qualified native context + compaction + visible input on {}",
-        version
-    );
+    let inputs = if mode == CompactionMode::WithinTurn {
+        1
+    } else {
+        2
+    };
+    assert_eq!(seen.user_texts, vec!["clean user request"; inputs]);
+    assert_eq!(seen.compactions, 1, "native compaction did not execute");
 }

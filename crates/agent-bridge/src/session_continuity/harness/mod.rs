@@ -23,6 +23,7 @@ mod driver;
 mod event;
 mod ids;
 mod input;
+mod mcp;
 mod op;
 mod state;
 mod stream;
@@ -33,14 +34,15 @@ pub use driver::{
     ExecutableSource, ForkPoint, HarnessDriver, HarnessFuture, HistoryEntry, HistoryRole,
     HistorySteps, HistoryTurn, LiveWork, OpenError, OpenMode, OpenSpec, OutputMode, ReleaseOutcome,
     Released, RuntimeHealth, RuntimeInfo, SendError, Session, SessionPage, SessionQuery,
-    SessionSummary, TakeOverError,
+    SessionSummary, TakeOverError, UnavailableMcpServer,
 };
 pub use event::{
     ApprovalSubject, ChildStatus, ChildUpdate, ClosedBy, CommandAction, Decision, DecisionKind,
     DeltaStream, EffectiveSettings, Envelope, Event, FieldInput, FieldOption, FileChangeKind,
     FileDiff, FormField, HeldBy, HeldSurface, InputFact, Interaction, InteractionKind, Item,
     ItemBody, ItemDelta, ItemKind, ItemStatus, ItemUpdate, LIVE_STATUS_NOTICE, MessageRole, Notice,
-    NoticeLevel, QuestionForm, QueuedInput, TokenUsage, TurnPhase, UsageUpdate,
+    NoticeLevel, QuestionForm, QueuedInput, TURN_STOPPED_NOTICE, TokenUsage, TurnPhase,
+    UsageUpdate,
 };
 pub use ids::{
     ChatId, ChildId, ChildKind, ChildRef, DecisionId, FieldId, InputId, InteractionId,
@@ -50,6 +52,9 @@ pub use ids::{
 pub use input::{
     Acceptance, Delivery, DeliveryKind, ENVELOPE_TAG, Input, InputContent, InputDisposition,
     InputReceipt, MessageEnvelope, Origin, Place, SenderRole, SteerPriority,
+};
+pub use mcp::{
+    elicitation_answer, elicitation_decisions, elicitation_form, elicitation_is_message_only,
 };
 pub use op::{
     FieldAnswer, GoalOp, InteractionResponse, Op, OpError, OpKind, OpOutcome, QueueOp,

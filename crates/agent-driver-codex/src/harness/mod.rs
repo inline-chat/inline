@@ -16,3 +16,5 @@ pub use connection::{CodexHarness, CodexHarnessConfig, CodexSession};
 
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(all(test, unix))]
+mod native_context_tests;

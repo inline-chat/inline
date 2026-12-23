@@ -22,6 +22,8 @@ const HERMES_PLUGIN_PACKAGE_SPEC: &str = "@inline-chat/hermes-agent-adapter";
 
 struct HermesProfile {
     home: Option<PathBuf>,
+    /// Goes before every Hermes command.
+    prefix: Vec<OsString>,
     environment: Vec<(OsString, OsString)>,
 }
 
@@ -50,10 +52,13 @@ pub(super) async fn preflight(
     .await?;
     let profile = resolve_profile(installed, args.profile.as_deref()).await?;
     let installer = find_executable("inline-hermes");
-    if let Some(machine) = machine_plugin_status(installed, &profile.environment, false).await? {
-        require_gateway_capability(&machine, args.no_restart)?;
+    if let Some(machine) = machine_plugin_status(installed, &profile, false).await? {
+        // Setup updates a plugin too old to report the gateway, then checks again.
+        if machine.gateway_supported.is_some() || args.no_install {
+            require_gateway_capability(&machine, args.no_restart)?;
+        }
         let configured_bot_id = if machine.configured {
-            let status = run_machine_status(installed, &profile.environment, true).await?;
+            let status = run_machine_status(installed, &profile, true).await?;
             let bot_id = status_bot_id(&status.stdout).filter(|_| status.success);
             if bot_id.is_none() && !args.replace {
                 return Err(cli_error(
@@ -78,7 +83,7 @@ pub(super) async fn preflight(
     let legacy_configured = inspected_credential == Some(true)
         || legacy_identity_may_exist(
             inspected_credential,
-            legacy_plugin_configured(installed, &profile.environment).await?,
+            legacy_plugin_configured(installed, &profile).await?,
         );
     if legacy_configured && !args.replace {
         return Err(cli_error(
@@ -114,6 +119,7 @@ pub(super) async fn setup(
 ) -> Result<GatewaySetupOutcome, Box<dyn std::error::Error>> {
     progress.started("integration");
     let profile = resolve_profile(installed, args.profile.as_deref()).await?;
+    let prefix = &profile.prefix;
     let environment = &profile.environment;
     let _host_version = require_success(
         &installed.executable,
@@ -124,7 +130,7 @@ pub(super) async fn setup(
     )
     .await?;
     let installer = find_executable("inline-hermes");
-    let current_machine = machine_plugin_status(installed, environment, false).await?;
+    let current_machine = machine_plugin_status(installed, &profile, false).await?;
     let mut integration = ensure_plugin(
         current_machine,
         installer.as_deref(),
@@ -135,7 +141,7 @@ pub(super) async fn setup(
     .await?;
     require_success_with_environment(
         &installed.executable,
-        &[],
+        prefix,
         &[
             "plugins",
             "enable",
@@ -147,7 +153,7 @@ pub(super) async fn setup(
         environment,
     )
     .await?;
-    let machine = machine_plugin_status(installed, environment, false)
+    let machine = machine_plugin_status(installed, &profile, false)
         .await?
         .ok_or_else(|| {
             io::Error::new(
@@ -186,7 +192,7 @@ pub(super) async fn setup(
     token_input.push(b'\n');
     require_success_with_environment(
         &installed.executable,
-        &[],
+        prefix,
         &setup_refs,
         Some(&token_input),
         COMMAND_TIMEOUT,
@@ -196,7 +202,7 @@ pub(super) async fn setup(
 
     let credential_status = require_success_with_environment(
         &installed.executable,
-        &[],
+        prefix,
         &["inline", "status", "--json", "--probe"],
         None,
         COMMAND_TIMEOUT,
@@ -210,7 +216,7 @@ pub(super) async fn setup(
     let (service_action, ready) = if args.no_restart {
         ("skipped", false)
     } else {
-        let before_restart = run_machine_status(installed, environment, false).await?;
+        let before_restart = run_machine_status(installed, &profile, false).await?;
         let before_restart: serde_json::Value = serde_json::from_str(&before_restart.stdout)
             .map_err(|_| {
                 cli_error(
@@ -225,7 +231,7 @@ pub(super) async fn setup(
         // Install converges without --force; restart reloads saved credentials.
         require_success_with_environment(
             &installed.executable,
-            &[],
+            prefix,
             &["gateway", "install", "--no-start-now"],
             None,
             INSTALL_TIMEOUT,
@@ -234,7 +240,7 @@ pub(super) async fn setup(
         .await?;
         require_success_with_environment(
             &installed.executable,
-            &[],
+            prefix,
             &["gateway", "restart"],
             None,
             INSTALL_TIMEOUT,
@@ -243,8 +249,8 @@ pub(super) async fn setup(
         .await?;
         progress.completed("service", "restarted");
         progress.started("verification");
-        wait_for_gateway(installed, environment, previous_generation).await?;
-        let status = run_machine_status(installed, environment, true).await?;
+        wait_for_gateway(installed, &profile, previous_generation).await?;
+        let status = run_machine_status(installed, &profile, true).await?;
         if !status.success {
             return Err(cli_error(
                 "gateway_probe_failed",
@@ -274,13 +280,13 @@ pub(super) async fn setup(
 
 async fn wait_for_gateway(
     installed: &InstalledTarget,
-    environment: &[(OsString, OsString)],
+    profile: &HermesProfile,
     previous_generation: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_reason = "no runtime status".to_string();
     let result = tokio::time::timeout(COMMAND_TIMEOUT, async {
         loop {
-            let status = run_machine_status(installed, environment, false).await?;
+            let status = run_machine_status(installed, profile, false).await?;
             let value: serde_json::Value = serde_json::from_str(&status.stdout)
                 .map_err(|_| cli_error("gateway_probe_failed", format!("Hermes returned unreadable runtime status: {}", status.stderr)))?;
             let gateway = value.get("gateway").filter(|gateway| gateway.get("supported").and_then(serde_json::Value::as_bool) == Some(true))
@@ -339,20 +345,36 @@ async fn ensure_plugin(
     hermes_home: Option<&Path>,
     channel: Option<UpdateChannel>,
 ) -> Result<PluginSetup, Box<dyn std::error::Error>> {
-    if let Some(machine) = current_machine {
+    let healthy_version = match (current_machine, installer) {
+        (Some(machine), _) => Some(machine.version),
+        (None, Some(installer)) => {
+            let (healthy, version) = plugin_status(installer, hermes_home).await?;
+            healthy.then_some(version)
+        }
+        (None, None) => None,
+    };
+    if let Some(version) = healthy_version {
+        let published = if no_install || catalog_plugin_installed(hermes_home) {
+            None
+        } else {
+            super::published_plugin_version(HERMES_PLUGIN_PACKAGE_SPEC, channel).await
+        };
+        if is_outdated(&version, published.as_ref()) {
+            match install_plugin(hermes_home, channel).await {
+                Ok(version) => {
+                    return Ok(PluginSetup {
+                        action: "updated",
+                        version,
+                    });
+                }
+                // The installed plugin still works.
+                Err(error) => log::warn!("could not update the Inline Hermes plugin: {error}"),
+            }
+        }
         return Ok(PluginSetup {
             action: "kept",
-            version: machine.version,
+            version,
         });
-    }
-    if let Some(installer) = installer {
-        let (healthy, version) = plugin_status(installer, hermes_home).await?;
-        if healthy {
-            return Ok(PluginSetup {
-                action: "kept",
-                version,
-            });
-        }
     }
     if no_install {
         return Err(io::Error::new(
@@ -370,6 +392,25 @@ async fn ensure_plugin(
         },
         version,
     })
+}
+
+/// Hermes's own catalog installed the plugin, so Hermes updates it. The npm
+/// installer uses another folder, and Hermes would keep loading the catalog's.
+fn catalog_plugin_installed(hermes_home: Option<&Path>) -> bool {
+    hermes_home
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("HERMES_HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".hermes")))
+        .is_some_and(|home| home.join("plugins/inline-platform").exists())
+}
+
+fn is_outdated(installed: &str, published: Option<&semver::Version>) -> bool {
+    semver::Version::parse(installed)
+        .is_ok_and(|installed| published.is_some_and(|published| installed < *published))
 }
 
 async fn install_plugin(
@@ -486,10 +527,10 @@ fn plugin_status_has_configured_credential(_success: bool, output: &str) -> bool
 
 async fn machine_plugin_status(
     installed: &InstalledTarget,
-    environment: &[(OsString, OsString)],
+    profile: &HermesProfile,
     probe: bool,
 ) -> Result<Option<MachinePluginStatus>, Box<dyn std::error::Error>> {
-    let status = run_machine_status(installed, environment, probe).await?;
+    let status = run_machine_status(installed, profile, probe).await?;
     let recognized_contract = serde_json::from_str::<serde_json::Value>(&status.stdout)
         .ok()
         .is_some_and(|value| value.get("setupProtocolVersion").is_some());
@@ -510,7 +551,7 @@ fn machine_setup_unsupported(stderr: &str) -> bool {
 
 async fn run_machine_status(
     installed: &InstalledTarget,
-    environment: &[(OsString, OsString)],
+    profile: &HermesProfile,
     probe: bool,
 ) -> Result<super::process::CommandOutput, Box<dyn std::error::Error>> {
     let args = if probe {
@@ -520,11 +561,11 @@ async fn run_machine_status(
     };
     run_with_environment(
         &installed.executable,
-        &[],
+        &profile.prefix,
         args,
         None,
         COMMAND_TIMEOUT,
-        environment,
+        &profile.environment,
     )
     .await
 }
@@ -589,15 +630,15 @@ fn require_gateway_capability(
 
 async fn legacy_plugin_configured(
     installed: &InstalledTarget,
-    environment: &[(OsString, OsString)],
+    profile: &HermesProfile,
 ) -> Result<Option<bool>, Box<dyn std::error::Error>> {
     let status = run_with_environment(
         &installed.executable,
-        &[],
+        &profile.prefix,
         &["inline", "status"],
         None,
         COMMAND_TIMEOUT,
-        environment,
+        &profile.environment,
     )
     .await?;
     if status
@@ -638,9 +679,10 @@ async fn resolve_profile(
     installed: &InstalledTarget,
     profile: Option<&str>,
 ) -> Result<HermesProfile, Box<dyn std::error::Error>> {
-    let Some(profile) = profile.filter(|profile| *profile != "default") else {
+    let Some(profile) = profile else {
         return Ok(HermesProfile {
             home: None,
+            prefix: Vec::new(),
             environment: cli_environment(),
         });
     };
@@ -658,10 +700,47 @@ async fn resolve_profile(
         OsString::from("HERMES_HOME"),
         home.as_os_str().to_os_string(),
     ));
+    // Hermes trusts a named profile's home but follows its saved active profile
+    // when the home is the root one, so the default profile has to be named.
+    let prefix = if profile == "default" {
+        vec![OsString::from("--profile"), OsString::from(profile)]
+    } else {
+        Vec::new()
+    };
     Ok(HermesProfile {
-        environment,
         home: Some(home),
+        prefix,
+        environment,
     })
+}
+
+/// The named profile Hermes runs in when none is given; `None` for the default
+/// one, or when Hermes doesn't say.
+pub(super) async fn active_profile(installed: &InstalledTarget) -> Option<String> {
+    let output = super::process::run(
+        &installed.executable,
+        &[],
+        &["profile"],
+        None,
+        COMMAND_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    parse_active_profile(&output.stdout).filter(|_| output.success)
+}
+
+fn parse_active_profile(output: &str) -> Option<String> {
+    let label = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Active profile:"))?
+        .trim();
+    // A profile with a display name reads "Display name (id)".
+    let name = label
+        .strip_suffix(')')
+        .and_then(|label| label.rsplit_once('('))
+        .map_or(label, |(_, id)| id);
+    // "custom" is a home outside the profiles folder, already in HERMES_HOME.
+    (super::valid_profile(name) && !matches!(name, "default" | "custom")).then(|| name.to_string())
 }
 
 fn cli_environment() -> Vec<(OsString, OsString)> {
@@ -763,6 +842,15 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_from_the_hermes_catalog_is_left_to_hermes() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("plugins/inline")).unwrap();
+        assert!(!catalog_plugin_installed(Some(home.path())));
+        std::fs::create_dir_all(home.path().join("plugins/inline-platform")).unwrap();
+        assert!(catalog_plugin_installed(Some(home.path())));
+    }
+
+    #[test]
     fn asynchronous_restart_cannot_accept_the_old_connected_process() {
         let previous = "a".repeat(64);
         let next = "b".repeat(64);
@@ -828,6 +916,31 @@ mod tests {
             PathBuf::from("/Users/example/.hermes/profiles/work")
         );
         assert!(parse_profile_home("Profile: work\nPath: relative/path\n").is_err());
+    }
+
+    #[test]
+    fn setup_follows_the_active_hermes_profile() {
+        let active = |label: &str| {
+            parse_active_profile(&format!(
+                "\nActive profile: {label}\nPath:           ~/.hermes\n"
+            ))
+        };
+        assert_eq!(active("work").as_deref(), Some("work"));
+        assert_eq!(active("Work laptop (work)").as_deref(), Some("work"));
+        assert_eq!(active("default"), None);
+        assert_eq!(active("Main (default)"), None);
+        assert_eq!(active("custom"), None);
+        assert_eq!(parse_active_profile("usage: hermes [-h]"), None);
+    }
+
+    #[test]
+    fn setup_updates_an_older_plugin_and_never_downgrades() {
+        let published = semver::Version::parse("1.2.9").unwrap();
+        assert!(is_outdated("1.0.0", Some(&published)));
+        assert!(!is_outdated("1.2.9", Some(&published)));
+        assert!(!is_outdated("1.3.0-alpha.1", Some(&published)));
+        assert!(!is_outdated("1.0.0", None));
+        assert!(!is_outdated("unknown", Some(&published)));
     }
 
     #[test]

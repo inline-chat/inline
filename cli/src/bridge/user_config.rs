@@ -145,27 +145,6 @@ impl LegacyInlineUserConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OperatorMutation {
-    Add,
-    Remove,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OperatorPolicyOutput {
-    config_path: String,
-    scope: String,
-    provider: Option<String>,
-    source: String,
-    owner_user_id: i64,
-    allowed_user_ids: Vec<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    changed: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    service_restarted: Option<bool>,
-}
-
 fn agent_bridge_config_version() -> u32 {
     AGENT_BRIDGE_CONFIG_VERSION
 }
@@ -543,200 +522,80 @@ pub(super) fn operator_policy_for_provider(
     )?)
 }
 
-pub fn operators_list(
-    config: &Config,
-    provider_id: Option<&str>,
-    json: bool,
-    json_format: JsonFormat,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let loaded = load_installation(config)?;
-    let path = inline_user_config_path()?;
-    let user_config = load_user_config(&path)?;
-    let selected = provider_id
-        .map(|provider_id| configured_provider(&loaded.account, provider_id))
-        .transpose()?;
-    let effective_provider_id = selected
-        .map(|provider| provider.provider_id.as_str())
-        .or_else(|| {
-            loaded
-                .account
-                .providers
-                .first()
-                .map(|provider| provider.provider_id.as_str())
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no providers are configured"))?;
-    let (allowed, source) = if provider_id.is_some() {
-        effective_operator_ids(&loaded.account, effective_provider_id, user_config.as_ref())
-    } else if let Some(agent_bridge) = user_config
-        .as_ref()
-        .and_then(|config| config.agent_bridge.as_ref())
-    {
-        (agent_bridge.allowed_user_ids.as_slice(), "global_default")
-    } else {
-        (
-            loaded.account.operator_user_ids.as_slice(),
-            "legacy_manifest",
-        )
-    };
-    let output = operator_output(
-        &path,
-        &loaded.account,
-        provider_id,
-        source,
-        allowed,
-        None,
-        None,
-    );
-    print_operator_output(&output, json, json_format)
-}
-
-pub async fn operators_mutate(
+/// Takes a person off the allowed list an agent without any grants yet starts
+/// from, so someone removed from the agents here is not on the next one. For
+/// one agent, the others keep the list they had.
+pub(crate) fn forget_operator(
     config: &Config,
     provider_id: Option<&str>,
     user_id: i64,
-    mutation: OperatorMutation,
-    json: bool,
-    json_format: JsonFormat,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if user_id <= 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "operator user ID must be positive",
-        )
-        .into());
-    }
-    let loaded = load_installation(config)?;
-    if mutation == OperatorMutation::Remove && user_id == loaded.account.owner_user_id {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the bridge owner cannot be removed from the operator allowlist",
-        )
-        .into());
-    }
-    if let Some(provider_id) = provider_id {
-        configured_provider(&loaded.account, provider_id)?;
-    }
-
-    let path = inline_user_config_path()?;
-    let config_lock = acquire_user_config_lock(&path)?;
-    let mut user_config =
-        load_user_config_for_write(&path, loaded.account.owner_user_id)?.unwrap_or_default();
-    user_config
-        .agent_bridge
-        .get_or_insert_with(|| initial_agent_bridge_config(&loaded.account));
-    let agent_bridge = user_config
-        .agent_bridge
-        .as_mut()
-        .expect("agent bridge config initialized");
-    let global_allowed_user_ids = agent_bridge.allowed_user_ids.clone();
-    let allowed_user_ids = match provider_id {
-        Some(provider_id) => {
-            &mut agent_bridge
-                .providers
-                .entry(provider_id.to_string())
-                .or_insert_with(|| ProviderPolicyConfig {
-                    allowed_user_ids: global_allowed_user_ids,
-                    reply_threads: None,
-                })
-                .allowed_user_ids
-        }
-        None => &mut agent_bridge.allowed_user_ids,
-    };
-    let changed = match mutation {
-        OperatorMutation::Add if user_id == loaded.account.owner_user_id => false,
-        OperatorMutation::Add => {
-            if allowed_user_ids.contains(&user_id) {
-                false
-            } else {
-                allowed_user_ids.push(user_id);
-                true
-            }
-        }
-        OperatorMutation::Remove => {
-            let previous_len = allowed_user_ids.len();
-            allowed_user_ids.retain(|candidate| *candidate != user_id);
-            allowed_user_ids.len() != previous_len
-        }
-    };
-    allowed_user_ids.sort_unstable();
-    allowed_user_ids.dedup();
-    let updated_allowed_user_ids = allowed_user_ids.clone();
-    validate_agent_bridge_config(agent_bridge)?;
-    write_private_toml(&path, &user_config)?;
-    drop(config_lock);
-
-    service::restart_service(&loaded.paths, &loaded.account, &loaded.secrets).await?;
-    let output = operator_output(
-        &path,
-        &loaded.account,
-        provider_id,
-        if provider_id.is_some() {
-            "provider_override"
-        } else {
-            "global_default"
-        },
-        &updated_allowed_user_ids,
-        Some(changed),
-        Some(true),
-    );
-    print_operator_output(&output, json, json_format)
+    let account = load_installation(config)?.account;
+    forget_operator_at(&inline_user_config_path()?, &account, provider_id, user_id)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn operator_output(
+fn forget_operator_at(
     path: &Path,
     account: &AccountBridgeConfig,
     provider_id: Option<&str>,
-    source: &str,
-    allowed_user_ids: &[i64],
-    changed: Option<bool>,
-    service_restarted: Option<bool>,
-) -> OperatorPolicyOutput {
-    let mut allowed_user_ids = allowed_user_ids.to_vec();
-    allowed_user_ids.push(account.owner_user_id);
-    allowed_user_ids.sort_unstable();
-    allowed_user_ids.dedup();
-    OperatorPolicyOutput {
-        config_path: path.display().to_string(),
-        scope: provider_id
-            .map_or("all_providers", |_| "provider")
-            .to_string(),
-        provider: provider_id.map(str::to_string),
-        source: source.to_string(),
-        owner_user_id: account.owner_user_id,
-        allowed_user_ids,
-        changed,
-        service_restarted,
-    }
-}
-
-fn print_operator_output(
-    output: &OperatorPolicyOutput,
-    json: bool,
-    json_format: JsonFormat,
+    user_id: i64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if json {
-        output::print_json(output, json_format)?;
-    } else {
-        println!("Operator scope: {}", output.scope);
-        if let Some(provider) = output.provider.as_deref() {
-            println!("Provider: {provider}");
+    let _config_lock = acquire_user_config_lock(path)?;
+    let mut config = load_user_config_for_write(path, account.owner_user_id)?.unwrap_or_default();
+    let agent_bridge = config
+        .agent_bridge
+        .get_or_insert_with(|| initial_agent_bridge_config(account));
+    if let Some(provider_id) = provider_id
+        && agent_bridge.allowed_user_ids.contains(&user_id)
+    {
+        // The agent follows the shared list until it has its own.
+        agent_bridge
+            .providers
+            .entry(provider_id.to_string())
+            .or_insert_with(|| ProviderPolicyConfig {
+                allowed_user_ids: agent_bridge.allowed_user_ids.clone(),
+                reply_threads: agent_bridge.reply_threads,
+            });
+    }
+    let mut changed = false;
+    let mut forget = |allowed_user_ids: &mut Vec<i64>| {
+        let before = allowed_user_ids.len();
+        allowed_user_ids.retain(|allowed| *allowed != user_id);
+        changed |= allowed_user_ids.len() != before;
+    };
+    if provider_id.is_none() {
+        forget(&mut agent_bridge.allowed_user_ids);
+    }
+    for (id, provider) in &mut agent_bridge.providers {
+        if provider_id.is_none_or(|only| only == id) {
+            forget(&mut provider.allowed_user_ids);
         }
-        println!(
-            "Allowed user IDs: {}",
-            output
-                .allowed_user_ids
-                .iter()
-                .map(i64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        println!("Config: {}", output.config_path);
-        if output.service_restarted == Some(true) {
-            println!("Background bridge restarted with the updated policy.");
-        }
+    }
+    if changed {
+        write_private_toml(path, &config)?;
     }
     Ok(())
+}
+
+/// The bots behind the agents set up on this machine, or behind one of them.
+pub(crate) fn agent_bot_user_ids(
+    config: &Config,
+    provider_id: Option<&str>,
+) -> Result<Vec<i64>, Box<dyn std::error::Error + Send + Sync>> {
+    let account = load_installation(config)?.account;
+    if let Some(provider_id) = provider_id {
+        return Ok(vec![
+            configured_provider(&account, provider_id)?.bot_user_id,
+        ]);
+    }
+    if account.providers.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no agents are set up here").into());
+    }
+    Ok(account
+        .providers
+        .iter()
+        .map(|provider| provider.bot_user_id)
+        .collect())
 }
 
 #[cfg(test)]
@@ -775,6 +634,83 @@ mod tests {
         assert_eq!(codex_source, "global_default");
         assert_eq!(claude, [60]);
         assert_eq!(claude_source, "provider_override");
+    }
+
+    /// The people an agent set up now would start with.
+    fn starting_people(path: &Path, account: &AccountBridgeConfig, provider_id: &str) -> Vec<i64> {
+        ensure_operator_user_config_at(path, account).expect("set up an agent");
+        let config = load_user_config(path).expect("load config");
+        effective_operator_ids(account, provider_id, config.as_ref())
+            .0
+            .to_vec()
+    }
+
+    #[test]
+    fn someone_removed_is_not_on_an_agent_added_later() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let account = account();
+        fs::write(
+            &path,
+            "theme = \"system\"\n\n[agent_bridge]\nallowed_user_ids = [50, 60]\n\n\
+             [agent_bridge.providers.claude]\nallowed_user_ids = [50, 70]\n",
+        )
+        .expect("seed config");
+
+        forget_operator_at(&path, &account, None, 50).expect("remove from every agent");
+
+        assert_eq!(starting_people(&path, &account, "opencode"), [60]);
+        assert_eq!(starting_people(&path, &account, "claude"), [70]);
+        let config = load_user_config(&path).expect("load").expect("config");
+        assert_eq!(config.other["theme"].as_str(), Some("system"));
+    }
+
+    #[test]
+    fn someone_removed_from_one_agent_stays_on_the_others() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let account = account();
+        fs::write(
+            &path,
+            "[agent_bridge]\nallowed_user_ids = [50, 60]\n\n\
+             [agent_bridge.providers.claude]\nallowed_user_ids = [50, 70]\n",
+        )
+        .expect("seed config");
+
+        forget_operator_at(&path, &account, Some("codex"), 50).expect("remove from Codex");
+        assert_eq!(starting_people(&path, &account, "codex"), [60]);
+        assert_eq!(starting_people(&path, &account, "claude"), [50, 70]);
+        assert_eq!(starting_people(&path, &account, "opencode"), [50, 60]);
+
+        forget_operator_at(&path, &account, Some("claude"), 50).expect("remove from Claude");
+        assert_eq!(starting_people(&path, &account, "claude"), [70]);
+        assert_eq!(starting_people(&path, &account, "opencode"), [50, 60]);
+    }
+
+    #[test]
+    fn removing_someone_known_only_to_the_older_account_file_lasts() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let mut account = account();
+        account.operator_user_ids = vec![account.owner_user_id, 50, 60];
+
+        forget_operator_at(&path, &account, None, 50).expect("remove");
+
+        assert_eq!(starting_people(&path, &account, "opencode"), [60]);
+    }
+
+    #[test]
+    fn removing_someone_the_list_does_not_name_leaves_the_file_alone() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        let account = account();
+        let written = "# mine\n[agent_bridge]\nallowed_user_ids = [60]\n";
+        fs::write(&path, written).expect("seed config");
+
+        forget_operator_at(&path, &account, None, 50).expect("remove");
+        forget_operator_at(&path, &account, Some("codex"), 50).expect("remove from Codex");
+
+        assert_eq!(fs::read_to_string(&path).expect("read config"), written);
     }
 
     #[test]

@@ -204,33 +204,6 @@ pub(crate) fn permissions_decisions() -> Vec<Decision> {
     ]
 }
 
-/// Decisions for a URL-mode MCP elicitation, as the Codex TUI offers them.
-pub(crate) fn elicitation_decisions() -> Vec<Decision> {
-    vec![
-        decision(
-            "accept",
-            "Yes, provide the requested info",
-            DecisionKind::Accept,
-            false,
-            &json!("accept"),
-        ),
-        decision(
-            "decline",
-            "No, but continue without it",
-            DecisionKind::Decline,
-            false,
-            &json!("decline"),
-        ),
-        decision(
-            "cancel",
-            "Cancel this request",
-            DecisionKind::Cancel,
-            false,
-            &json!("cancel"),
-        ),
-    ]
-}
-
 /// Decisions for a message-only form elicitation (an empty `requestedSchema`),
 /// as the Codex TUI offers them (`tui/src/bottom_pane/mcp_server_elicitation.rs`).
 /// Codex asks to run an MCP tool this way, with `_meta.codex_approval_kind`

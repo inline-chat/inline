@@ -25,6 +25,7 @@ export const bot = new Chat({
   adapters: { inline },
   state: createRedisState(), // reads REDIS_URL
   dedupeTtlMs: 7 * 24 * 60 * 60 * 1000, // Inline retries failed deliveries
+  fallbackStreamingPlaceholderText: null, // start streams with real text instead of "..."
 })
 
 bot.onNewMention(async (thread) => {
@@ -80,10 +81,10 @@ The package reads no environment variables. The example uses `INLINE_BOT_TOKEN`,
 | Slash commands | `onSlashCommand`; `/cmd@your_bot` supported, commands for other bots ignored. Register the menu with `inline.client.setMyCommands`. |
 | Send, reply (quote), edit, delete, typing | Yes |
 | Streaming | Chat SDK post/edit fallback |
-| History, thread/channel info | Backward pages only |
+| History, thread/channel info | Both directions, including `thread.allMessages` and `getParticipants()`; long threads take several requests |
 | Reactions | Send/remove and added/removed events (opt in via `allowed_updates`) |
-| Cards | Markdown text, tables, images, fields, sections, dividers, callback buttons (`onAction`); link buttons become Markdown links |
-| Files | One outbound document per message; inbound photo/video/document/voice with `fetchData()` |
+| Cards | Markdown text, tables, images, fields, sections, dividers, callback buttons (`onAction`), link buttons, `primary` and `danger` styles. Unsupported controls show their label as text; link buttons that do not fit become Markdown links |
+| Files | Outbound `files`, and `attachments` that carry `data`: JPEG and PNG as photos, the rest as documents; inbound photo/video/document/voice with `fetchData()` |
 | Markdown | Strings, `{ markdown }` and `{ ast }` use Inline Markdown; `{ raw }` sends literal text. `messageToMarkdown(message.raw)` reconstructs Inline Markdown from an incoming message. |
 | Errors | Bot API failures throw `InlineApiError` (`code`, `description`); 429 throws Chat SDK `RateLimitError` with `retryAfterMs` |
 
@@ -95,10 +96,9 @@ The package reads no environment variables. The example uses `INLINE_BOT_TOKEN`,
 ## Limitations
 
 - No modals, advanced card controls, scheduled messages or native ephemeral messages.
-- One file per message; editing cannot replace attachments.
-- History pages backward only.
+- One file per message: further files follow as separate messages. If one of those fails, the rest are not sent and the failure is logged, not thrown. Editing cannot replace attachments.
 - No chat discovery: the adapter works with known IDs and conversations delivered in updates, subject to bot access rules.
-- The adapter does not register webhooks, set commands, poll or retry sends.
+- The adapter does not register webhooks, set commands, poll or retry sends. It does retry failed edits.
 
 ## Development
 

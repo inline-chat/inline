@@ -91,6 +91,11 @@ vi.mock("ws", () => {
   return { WebSocket: FakeWebSocket }
 })
 
+const authenticate = (socket: any) => {
+  const open = ServerProtocolMessage.create({ id: 1n, body: { oneofKind: "connectionOpen", connectionOpen: {} } })
+  socket.__message(Buffer.from(ServerProtocolMessage.toBinary(open)))
+}
+
 describe("WebSocketTransport", () => {
   it("connects, sends binary frames, and decodes messages", async () => {
     const { WebSocketTransport } = await import("./ws-transport")
@@ -172,6 +177,32 @@ describe("WebSocketTransport", () => {
     randomSpy.mockRestore()
   })
 
+  it("backs off when sockets open and close again, until a connection authenticates", async () => {
+    vi.useFakeTimers()
+    const { WebSocketTransport } = await import("./ws-transport")
+    const { WebSocket } = await import("ws")
+
+    const transport = new WebSocketTransport({ url: "ws://example.test" })
+    await transport.start()
+    const delays: (number | null)[] = []
+    const openAndClose = async (authenticated = false) => {
+      const socket = (WebSocket as any).__getLast()
+      socket.__open()
+      if (authenticated) authenticate(socket)
+      socket.__close()
+      await vi.runOnlyPendingTimersAsync()
+      delays.push(transport.getDiagnostics().lastReconnectDelayMs)
+    }
+    await openAndClose()
+    await openAndClose()
+    await openAndClose()
+    await openAndClose(true)
+    expect(delays).toEqual([600, 1331, 2278, 600])
+
+    await transport.stop()
+    vi.useRealTimers()
+  })
+
   it("does not reconnect after stop, and reconnects on socket close/error while running", async () => {
     vi.useFakeTimers()
     const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0)
@@ -190,6 +221,7 @@ describe("WebSocketTransport", () => {
     vi.runOnlyPendingTimers()
     const sockRunning = (WebSocket as any).__getLast()
     sockRunning.__open()
+    authenticate(sockRunning)
 
     const before = (WebSocket as any).__count()
     sockRunning.__error(new Error("boom"))

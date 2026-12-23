@@ -5,17 +5,22 @@
 //! an agent acting for them, changes them all in one command. Those paths box
 //! their futures so `handle_bot_management`'s state machine stays small.
 
+use std::collections::{BTreeSet, HashMap};
+
+use futures_util::{StreamExt, stream};
 use inline_protocol::proto;
+use inline_sdk::RpcRequest;
 use serde::Serialize;
 
 use crate::attachments::prepare_photo_upload;
 use crate::auth::AuthStore;
+use crate::bridge;
 use crate::config::Config;
 use crate::errors::{CliError, ReportedExit};
 use crate::output::{self, JsonFormat, terminal_text, user_display_name};
 use crate::validation::validate_positive_id_arg;
 use crate::{
-    AuthenticatedRealtime, BotsAccessCommand, BotsCommand, confirm_action,
+    AuthenticatedRealtime, BotsAccessCommand, BotsCommand, RealtimeRpc, confirm_action,
     connect_authenticated_realtime,
 };
 
@@ -247,7 +252,7 @@ struct BotOverviewOutput {
     bots: Vec<BotOverviewRow>,
 }
 
-async fn bot_overview_row(realtime: &mut AuthenticatedRealtime, bot: &TargetBot) -> BotOverviewRow {
+async fn bot_overview_row<R: RealtimeRpc>(realtime: &mut R, bot: &TargetBot) -> BotOverviewRow {
     let (name, username) = match bot.user.as_ref() {
         Some(user) => (
             user_display_name(user),
@@ -277,7 +282,7 @@ async fn bot_overview_row(realtime: &mut AuthenticatedRealtime, bot: &TargetBot)
     row.output_mode = Some(output_mode_label(settings.default_output_mode));
     row.open_to_everyone = Some(settings.open_to_everyone);
     match realtime
-        .call(proto::ListAgentGrantsInput {
+        .rpc(proto::ListAgentGrantsInput {
             bot_user_id: bot.id,
             include_all_subjects: Some(true),
         })
@@ -295,23 +300,40 @@ async fn bot_overview_row(realtime: &mut AuthenticatedRealtime, bot: &TargetBot)
     row
 }
 
+/// Bots read at once; one at a time, a few dozen took half a minute.
+const OVERVIEW_READS: usize = 8;
+
+/// One of several calls in flight on one session.
+struct SharedSession<'a>(&'a inline_sdk::RealtimeSession);
+
+impl RealtimeRpc for SharedSession<'_> {
+    async fn rpc<R: RpcRequest>(&mut self, request: R) -> CliResult<R::Response> {
+        Ok(self.0.call(request).await?)
+    }
+}
+
 /// Output mode and who can message each selected bot (every bot you own when
 /// none is named).
 async fn print_bot_overview(
-    realtime: &mut AuthenticatedRealtime,
+    mut realtime: AuthenticatedRealtime,
     selection: &BotSelectionArgs,
     json: bool,
     json_format: JsonFormat,
 ) -> CliResult {
-    let bots = resolve_bots(realtime, selection).await?;
+    let bots = resolve_bots(&mut realtime, selection).await?;
     if bots.is_empty() && !selection.is_empty() {
         return Err(no_bots_matched(selection));
     }
     announce_bots(bots.len(), json);
-    let mut rows = Vec::with_capacity(bots.len());
-    for bot in &bots {
-        rows.push(bot_overview_row(realtime, bot).await);
-    }
+    let (session, _) = realtime.into_session();
+    let rows: Vec<BotOverviewRow> = stream::iter(&bots)
+        .map(|bot| {
+            let mut session = SharedSession(&session);
+            async move { bot_overview_row(&mut session, bot).await }
+        })
+        .buffered(OVERVIEW_READS)
+        .collect()
+        .await;
     if json {
         return Ok(output::print_json(
             &BotOverviewOutput { bots: rows },
@@ -623,13 +645,59 @@ fn sorted_operations(operations: &[i32]) -> Vec<i32> {
     operations
 }
 
-/// Grants (operations given) or revokes (None) one subject's access on every
-/// selected bot, skipping bots where it is already so.
+/// What granting (operations given) or revoking (None) does to one subject's
+/// access: how it reads before and after, and the operations to save.
+/// `keep_existing` leaves alone a subject that has any access, so an admin
+/// stays an admin.
+fn grant_change(
+    current: &proto::ListAgentGrantsResult,
+    subject: &proto::AccessSubject,
+    operations: Option<&[i32]>,
+    keep_existing: bool,
+) -> (String, String, Option<Vec<i32>>) {
+    use proto::access_subject::Subject;
+    let is_person = matches!(subject.subject, Some(Subject::UserId(_)));
+    if subject.subject == Some(Subject::UserId(current.owner_user_id)) {
+        // The server takes no grant for the owner, whose access never changes.
+        let owner = "the owner".to_string();
+        return (owner.clone(), owner, None);
+    }
+    let existing = current
+        .grants
+        .iter()
+        .find(|grant| grant_matches(grant, subject))
+        .map(|grant| grant.operations.clone());
+    let target = existing
+        .clone()
+        .filter(|_| keep_existing)
+        .or_else(|| operations.map(<[i32]>::to_vec));
+    let shared_more_widely = current.grants.iter().any(|grant| {
+        matches!(
+            grant
+                .subject
+                .as_ref()
+                .and_then(|subject| subject.subject.as_ref()),
+            Some(Subject::SpaceId(_) | Subject::GroupId(_))
+        )
+    });
+    let label = |operations: &Option<Vec<i32>>| match operations {
+        Some(operations) => operations_label(&sorted_operations(operations)),
+        None if is_person && shared_more_widely => {
+            "no access of their own, but a space or group may give it".to_string()
+        }
+        None => "no access".to_string(),
+    };
+    (label(&existing), label(&target), target)
+}
+
+/// Grants or revokes one subject's access on every selected bot, skipping bots
+/// where it is already so. See `grant_change` for the options.
 async fn bulk_grant(
     realtime: &mut AuthenticatedRealtime,
     bots: &[TargetBot],
     subject: &proto::AccessSubject,
     operations: Option<&[i32]>,
+    keep_existing: bool,
     dry_run: bool,
 ) -> Vec<BulkResult> {
     let user_id = match subject.subject {
@@ -638,29 +706,20 @@ async fn bulk_grant(
     };
     let mut results = Vec::with_capacity(bots.len());
     for bot in bots {
-        let existing = match realtime
+        let current = match realtime
             .call(proto::ListAgentGrantsInput {
                 bot_user_id: bot.id,
                 include_all_subjects: Some(true),
             })
             .await
         {
-            Ok(payload) => payload
-                .grants
-                .into_iter()
-                .find(|grant| grant_matches(grant, subject)),
+            Ok(payload) => payload,
             Err(error) => {
                 results.push(BulkResult::failed(bot, error));
                 continue;
             }
         };
-        let from = existing
-            .as_ref()
-            .map(|grant| operations_label(&sorted_operations(&grant.operations)))
-            .unwrap_or_else(|| "no access".to_string());
-        let to = operations
-            .map(|operations| operations_label(&sorted_operations(operations)))
-            .unwrap_or_else(|| "no access".to_string());
+        let (from, to, operations) = grant_change(&current, subject, operations, keep_existing);
         let result = BulkResult::compared(bot, from, to, dry_run);
         if result.status != BulkStatus::Changed {
             results.push(result);
@@ -671,7 +730,7 @@ async fn bulk_grant(
                 .call(proto::SetAgentGrantInput {
                     bot_user_id: bot.id,
                     user_id,
-                    operations: operations.to_vec(),
+                    operations,
                     subject: Some(subject.clone()),
                 })
                 .await
@@ -811,18 +870,18 @@ fn bot_label(bot: &proto::User) -> String {
 
 /// The bot's agent settings. Servers without the settings read mirror the
 /// default output mode on the bot's runtime; absent both, it is the default.
-async fn read_agent_settings(
-    realtime: &mut AuthenticatedRealtime,
+async fn read_agent_settings<R: RealtimeRpc>(
+    realtime: &mut R,
     bot_user_id: i64,
 ) -> CliResult<Option<proto::AgentSettings>> {
     match realtime
-        .call(proto::GetAgentSettingsInput { bot_user_id })
+        .rpc(proto::GetAgentSettingsInput { bot_user_id })
         .await
     {
         Ok(payload) => Ok(payload.settings),
         Err(_) => {
             let runtime = realtime
-                .call(proto::GetAgentRuntimeInput { bot_user_id })
+                .rpc(proto::GetAgentRuntimeInput { bot_user_id })
                 .await?
                 .runtime;
             Ok(Some(proto::AgentSettings {
@@ -927,11 +986,30 @@ fn print_grants(grants: &[proto::AgentGrant], open_to_everyone: bool) {
     }
     println!("Access:");
     for grant in grants {
-        println!(
-            "  {}: {}",
-            subject_label(grant.subject.as_ref(), grant.user_id),
-            operations_label(&grant.operations)
-        );
+        println!("  {}", grant_label(grant, None));
+    }
+}
+
+/// "Dana Lee (user 5): invoke, steer", or "user 5: …" without a name.
+fn grant_label(grant: &proto::AgentGrant, name: Option<&str>) -> String {
+    let subject = subject_label(grant.subject.as_ref(), grant.user_id);
+    let operations = operations_label(&grant.operations);
+    match name {
+        Some(name) => format!("{} ({subject}): {operations}", terminal_text(name)),
+        None => format!("{subject}: {operations}"),
+    }
+}
+
+fn granted_person(grant: &proto::AgentGrant) -> Option<i64> {
+    use proto::access_subject::Subject;
+    match grant
+        .subject
+        .as_ref()
+        .and_then(|subject| subject.subject.as_ref())
+    {
+        Some(Subject::UserId(id)) => Some(*id),
+        Some(_) => None,
+        None => Some(grant.user_id),
     }
 }
 
@@ -1050,6 +1128,183 @@ fn grant_args_operations(args: &crate::BotsAccessGrantArgs) -> Vec<i32> {
     } else {
         grant_operations(&args.operations)
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OperatorsOutput {
+    bots: Vec<BotOperators>,
+}
+
+/// Who can use one of this machine's agents, besides its owner.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BotOperators {
+    bot_user_id: i64,
+    name: Option<String>,
+    username: Option<String>,
+    #[serde(skip)]
+    label: String,
+    grants: Vec<NamedGrant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NamedGrant {
+    #[serde(flatten)]
+    grant: proto::AgentGrant,
+    /// Only for a person whose name could be read.
+    name: Option<String>,
+}
+
+async fn print_bridge_operators(
+    mut realtime: AuthenticatedRealtime,
+    selection: &BotSelectionArgs,
+    json: bool,
+    json_format: JsonFormat,
+) -> CliResult {
+    let mut bots = Vec::new();
+    for bot in resolve_bots(&mut realtime, selection).await? {
+        let (grants, error) = match realtime
+            .call(proto::ListAgentGrantsInput {
+                bot_user_id: bot.id,
+                include_all_subjects: Some(true),
+            })
+            .await
+        {
+            Ok(payload) => (payload.grants, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        bots.push(BotOperators {
+            bot_user_id: bot.id,
+            label: bot.label(),
+            name: bot.user.as_ref().map(user_display_name),
+            username: bot.user.and_then(|user| user.username),
+            grants: grants
+                .into_iter()
+                .map(|grant| NamedGrant { grant, name: None })
+                .collect(),
+            error,
+        });
+    }
+    name_people(&mut realtime, &mut bots).await;
+    if json {
+        return Ok(output::print_json(&OperatorsOutput { bots }, json_format)?);
+    }
+    for line in bots.iter().flat_map(operator_lines) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Best effort: people whose names can't be read keep their ids.
+async fn name_people(realtime: &mut AuthenticatedRealtime, bots: &mut [BotOperators]) {
+    let mut grants: Vec<&mut NamedGrant> =
+        bots.iter_mut().flat_map(|bot| &mut bot.grants).collect();
+    let people: BTreeSet<i64> = grants
+        .iter()
+        .filter_map(|grant| granted_person(&grant.grant))
+        .collect();
+    let mut names = HashMap::new();
+    // The server looks up at most 50 people at once.
+    for user_ids in people.into_iter().collect::<Vec<_>>().chunks(50) {
+        let user_ids = user_ids.to_vec();
+        if let Ok(found) = realtime.call(proto::GetUsersInput { user_ids }).await {
+            names.extend(
+                found
+                    .users
+                    .iter()
+                    .map(|user| (user.id, user_display_name(user))),
+            );
+        }
+    }
+    for grant in &mut grants {
+        grant.name = granted_person(&grant.grant).and_then(|id| names.get(&id).cloned());
+    }
+}
+
+fn operator_lines(bot: &BotOperators) -> Vec<String> {
+    let mut lines = vec![bot.label.clone()];
+    if let Some(error) = &bot.error {
+        lines.push(format!(
+            "  couldn't read its access: {}",
+            terminal_text(error)
+        ));
+    } else if bot.grants.is_empty() {
+        lines.push("  only its owner".to_string());
+    }
+    lines.extend(
+        bot.grants
+            .iter()
+            .map(|grant| format!("  {}", grant_label(&grant.grant, grant.name.as_deref()))),
+    );
+    lines
+}
+
+/// `inline bridge operators`: who can use the agents this machine runs. Access
+/// belongs to the bots, so this reads and changes the grants the apps show.
+pub(crate) async fn handle_bridge_operators(
+    provider: Option<&str>,
+    change: Option<(i64, bool)>,
+    config: &Config,
+    auth_store: &AuthStore,
+    json: bool,
+    json_format: JsonFormat,
+) -> CliResult {
+    let selection = BotSelectionArgs {
+        bot_user_ids: bridge::agent_bot_user_ids(config, provider).map_err(crate::errors::widen)?,
+        ..Default::default()
+    };
+    let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
+    let Some((user_id, add)) = change else {
+        return Box::pin(print_bridge_operators(
+            realtime,
+            &selection,
+            json,
+            json_format,
+        ))
+        .await;
+    };
+    let subject = proto::AccessSubject {
+        subject: Some(proto::access_subject::Subject::UserId(user_id)),
+    };
+    let operations = grant_operations(&[]);
+    let bots = Box::pin(resolve_bulk_targets(&mut realtime, &selection, json)).await?;
+    // A config file that can't be read must not keep anyone's access in place.
+    let forgotten = if add {
+        Ok(())
+    } else {
+        bridge::forget_operator(config, provider, user_id)
+    };
+    let results = Box::pin(bulk_grant(
+        &mut realtime,
+        &bots,
+        &subject,
+        add.then_some(operations.as_slice()),
+        add,
+        false,
+    ))
+    .await;
+    let finished = finish_bulk(
+        if add { "grant" } else { "revoke" },
+        format!(
+            "{} {} access",
+            if add { "Grant" } else { "Revoke" },
+            subject_label(Some(&subject), 0)
+        ),
+        false,
+        results,
+        json,
+        json_format,
+    );
+    forgotten.map_err(|error| {
+        format!(
+            "Could not take them off the list in ~/.inline/config.toml, so an agent set up later \
+             may start with them: {error}"
+        )
+    })?;
+    finished
 }
 
 /// Handles every bots subcommand except list, create, and reveal-token.
@@ -1266,7 +1521,7 @@ pub(crate) async fn handle_bot_management(
                         .into());
                     }
                     return Box::pin(print_bot_overview(
-                        &mut realtime,
+                        realtime,
                         &args.selection,
                         json,
                         json_format,
@@ -1389,9 +1644,9 @@ pub(crate) async fn handle_bot_management(
         BotsCommand::Access { command } => match command {
             BotsAccessCommand::List(args) => {
                 let Some(bot_user_id) = args.selection.single() else {
-                    let mut realtime = connect_authenticated_realtime(config, auth_store).await?;
+                    let realtime = connect_authenticated_realtime(config, auth_store).await?;
                     return Box::pin(print_bot_overview(
-                        &mut realtime,
+                        realtime,
                         &args.selection,
                         json,
                         json_format,
@@ -1454,6 +1709,7 @@ pub(crate) async fn handle_bot_management(
                     &bots,
                     &subject,
                     Some(&operations),
+                    false,
                     args.dry_run,
                 ))
                 .await;
@@ -1478,6 +1734,7 @@ pub(crate) async fn handle_bot_management(
                     &bots,
                     &subject,
                     None,
+                    false,
                     args.dry_run,
                 ))
                 .await;
@@ -1621,6 +1878,120 @@ mod tests {
             &person
         ));
         assert!(grant_matches(&grant(Some(Subject::SpaceId(7)), 0), &space));
+    }
+
+    fn person(id: i64) -> proto::AccessSubject {
+        proto::AccessSubject {
+            subject: Some(proto::access_subject::Subject::UserId(id)),
+        }
+    }
+
+    fn access(grants: Vec<proto::AgentGrant>) -> proto::ListAgentGrantsResult {
+        proto::ListAgentGrantsResult {
+            grants,
+            owner_user_id: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn adding_someone_keeps_the_access_they_have() {
+        use proto::access_subject::Subject;
+        let basic = grant_operations(&[]);
+        let admin = grant_operations(&[
+            BotGrantOperation::Invoke,
+            BotGrantOperation::Steer,
+            BotGrantOperation::Configure,
+        ]);
+        let shared = access(vec![proto::AgentGrant {
+            operations: admin.clone(),
+            ..grant(Some(Subject::UserId(7)), 7)
+        }]);
+
+        let (from, to, saved) = grant_change(&access(vec![]), &person(7), Some(&basic), true);
+        assert_eq!((from.as_str(), to.as_str()), ("no access", "invoke, steer"));
+        assert_eq!(saved, Some(basic.clone()));
+
+        let (from, to, _) = grant_change(&shared, &person(7), Some(&basic), true);
+        assert_eq!(from, to, "an admin stays an admin");
+
+        let (_, to, saved) = grant_change(&shared, &person(7), Some(&basic), false);
+        assert_eq!(to, "invoke, steer");
+        assert_eq!(saved, Some(basic));
+
+        let (from, to, saved) = grant_change(&shared, &person(7), None, false);
+        assert_eq!(from, "admin (invoke, steer, configure)");
+        assert_eq!((to.as_str(), saved), ("no access", None));
+    }
+
+    #[test]
+    fn removing_someone_says_when_a_space_or_group_may_still_let_them_in() {
+        use proto::access_subject::Subject;
+        for wider in [Subject::SpaceId(3), Subject::GroupId(4)] {
+            let mut current = access(vec![grant(Some(wider), 0)]);
+            let (from, to, _) = grant_change(&current, &person(7), None, false);
+            assert_eq!(from, to);
+            assert!(to.contains("a space or group may give it"), "{to}");
+
+            current.grants.push(grant(Some(Subject::UserId(7)), 7));
+            let (from, to, _) = grant_change(&current, &person(7), None, false);
+            assert_ne!(from, to);
+            assert!(to.contains("a space or group may give it"), "{to}");
+        }
+    }
+
+    #[test]
+    fn the_owner_is_left_as_they_are() {
+        let basic = grant_operations(&[]);
+        for operations in [Some(basic.as_slice()), None] {
+            let (from, to, _) = grant_change(
+                &access(vec![]),
+                &person(1),
+                operations,
+                operations.is_some(),
+            );
+            assert_eq!((from.as_str(), to.as_str()), ("the owner", "the owner"));
+        }
+    }
+
+    #[test]
+    fn operators_are_listed_by_name_and_id() {
+        use proto::access_subject::Subject;
+        let named = |subject, user_id, name: Option<&str>| NamedGrant {
+            grant: proto::AgentGrant {
+                operations: grant_operations(&[]),
+                ..grant(Some(subject), user_id)
+            },
+            name: name.map(str::to_string),
+        };
+        let mut bot = BotOperators {
+            bot_user_id: 9,
+            name: Some("Codex".to_string()),
+            username: None,
+            label: "Codex (id 9)".to_string(),
+            grants: vec![
+                named(Subject::UserId(5), 5, Some("Dana Lee")),
+                named(Subject::UserId(6), 6, None),
+                named(Subject::SpaceId(3), 0, None),
+            ],
+            error: None,
+        };
+        assert_eq!(
+            operator_lines(&bot),
+            [
+                "Codex (id 9)",
+                "  Dana Lee (user 5): invoke, steer",
+                "  user 6: invoke, steer",
+                "  space 3: invoke, steer",
+            ]
+        );
+        let json = serde_json::to_value(&bot).unwrap();
+        assert_eq!(json["botUserId"], 9);
+        assert_eq!(json["grants"][0]["user_id"], 5);
+        assert_eq!(json["grants"][0]["name"], "Dana Lee");
+
+        bot.grants.clear();
+        assert_eq!(operator_lines(&bot)[1..], ["  only its owner"]);
     }
 
     #[test]

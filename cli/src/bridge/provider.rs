@@ -21,9 +21,9 @@ use inline_agent_driver_acp::{
 #[cfg(test)]
 use inline_agent_driver_codex::CodexVersionPolicy;
 use inline_agent_driver_codex::{
-    CodexAppServerTransport, CodexLaunchConfig, CodexRuntimeDiscoveryConfig,
-    discover_codex_turn_runtime, discover_codex_turn_runtime_in_paths, is_compatible_codex_version,
-    parse_codex_version, should_scrub_codex_environment_name,
+    CodexLaunchConfig, CodexRuntimeDiscoveryConfig, discover_codex_turn_runtime,
+    discover_codex_turn_runtime_in_paths, is_compatible_codex_version, parse_codex_version,
+    should_scrub_codex_environment_name,
 };
 use sha2::{Digest, Sha256};
 
@@ -69,7 +69,16 @@ pub(crate) fn bridge_provider_setup_descriptors() -> Vec<BridgeProviderSetupDesc
             runtime_executable: support.login_program,
         }
     }));
-    // Pi has no ACP route; its native driver is listed after them.
+    // Claude and Pi have no ACP route, only their native drivers. The order
+    // is the one setup lists agents in.
+    descriptors.insert(
+        2,
+        BridgeProviderSetupDescriptor {
+            provider_id: "claude",
+            display_name: "Claude",
+            runtime_executable: "claude",
+        },
+    );
     descriptors.push(BridgeProviderSetupDescriptor {
         provider_id: "pi",
         display_name: "Pi",
@@ -180,6 +189,7 @@ pub(super) fn provider_profile_asset_digest(asset: ProviderProfileAsset) -> Stri
 pub(super) fn provider_display_name(provider_id: &str) -> Option<&'static str> {
     match provider_id {
         "codex" => Some("Codex"),
+        "claude" => Some("Claude"),
         "pi" => Some("Pi"),
         super::dots::DOTS_PROVIDER_ID => Some(super::dots::DOTS_DISPLAY_NAME),
         super::muse::MUSE_PROVIDER_ID => Some(super::muse::MUSE_DISPLAY_NAME),
@@ -273,7 +283,6 @@ pub(super) async fn prepare_setup_provider(
         .map_err(|error| {
             format!("{error}; install or update Codex/ChatGPT or Inline, sign in there, then retry")
         })?;
-        debug_assert!(runtime.capabilities().existing_turn_driver);
         return probe_configured_provider_async(provider_id, runtime.executable()).await;
     }
     if provider_id == super::grok_bot::GROKBOT_PROVIDER_ID {
@@ -484,21 +493,6 @@ fn probe_configured_provider_with_runtime(
                 );
             }
         }
-    } else if let Some(auth_probe) = support.auth_probe {
-        let auth_executable = super::resolve_executable(std::path::Path::new(auth_probe.program))
-            .map_err(|_| {
-            format!(
-                "{} requires the {} CLI; install it and run its login flow first",
-                support.display_name, auth_probe.program
-            )
-        })?;
-        let auth_label = format!("{} authentication", support.display_name);
-        probe_command(
-            provider_id,
-            &auth_executable,
-            auth_probe.arguments,
-            &auth_label,
-        )?;
     } else if provider_id == "amp" {
         let amp = if let Some(runtime) = configured_runtime {
             if !super::is_executable_file(runtime) {
@@ -797,14 +791,6 @@ fn verified_acp_support(
 ) -> Result<&'static inline_agent_driver_acp::AcpProviderSupport, String> {
     let support = provider_support(provider_id)
         .ok_or_else(|| format!("unsupported agent provider: {provider_id}"))?;
-    if let AcpDistribution::NpmAdapter(adapter) = support.distribution
-        && !adapter.is_verified_install_pin()
-    {
-        return Err(format!(
-            "{} setup is unavailable because adapter {}@{} has no verified integrity pin; Inline will not install or trust it unattended",
-            support.display_name, adapter.package, adapter.registry_version
-        ));
-    }
     if let AcpDistribution::EmbeddedAdapter(adapter) = support.distribution
         && (!adapter.checksum.starts_with("sha256-") || adapter.source_revision.len() != 40)
     {
@@ -918,6 +904,8 @@ fn probe_command_output_with_timeout(
     for (name, _) in std::env::vars_os() {
         let should_scrub = if provider_id == "codex" {
             should_scrub_codex_environment_name(&name)
+        } else if provider_id == "claude" {
+            inline_agent_driver_claude::options::should_scrub_environment_name(&name, &[])
         } else {
             should_scrub_acp_environment_name(&name, provider_id)
         };
@@ -1140,6 +1128,8 @@ fn strip_ansi(value: &str) -> String {
 pub(super) enum ProviderLaunch {
     Codex(CodexLaunchConfig),
     Acp(AcpLaunchDescriptor),
+    /// Claude and Pi: their drivers launch the saved executable themselves.
+    Native,
 }
 
 impl ProviderLaunch {
@@ -1155,15 +1145,7 @@ impl ProviderLaunch {
         };
         match installation.provider_id.as_str() {
             "codex" => {
-                // Codex continuity deliberately uses one private provider
-                // epoch as the exclusive session writer. Its ambiguous-send
-                // safety and `/close` handoff both depend on shutdown ending
-                // that epoch. SharedLocal remains dark until simultaneous
-                // observation/control can reconcile all external traffic.
-                let mut config = CodexLaunchConfig {
-                    transport: CodexAppServerTransport::PrivateStdio,
-                    ..CodexLaunchConfig::default()
-                };
+                let mut config = CodexLaunchConfig::default();
                 if installation.executable.as_os_str().is_empty() {
                     config.executable = super::resolve_executable(&config.executable)
                         .map_err(|error| error.to_string())?;
@@ -1173,6 +1155,7 @@ impl ProviderLaunch {
                 config.process_host = Some(process_host);
                 Ok(Self::Codex(config))
             }
+            "claude" | "pi" => Ok(Self::Native),
             provider_id => {
                 let support = provider_support(provider_id)
                     .ok_or_else(|| format!("unsupported agent provider: {provider_id}"))?;
@@ -1644,7 +1627,6 @@ mod tests {
             panic!("expected Codex launch");
         };
         assert_eq!(config.executable, PathBuf::from("/opt/codex"));
-        assert_eq!(config.transport, CodexAppServerTransport::PrivateStdio);
         assert_eq!(config.version_policy, CodexVersionPolicy::Compatible);
         assert_eq!(
             config.process_host.expect("process host").lock_file,
@@ -1729,6 +1711,19 @@ mod tests {
     }
 
     #[test]
+    fn a_parked_native_agent_recovers_once_its_executable_is_back() {
+        let executable = std::env::current_exe().expect("test executable");
+        for provider_id in ["claude", "pi"] {
+            assert!(super::super::backoff::provider_runtime_recovered(
+                &installation(provider_id, executable.to_str().unwrap())
+            ));
+            assert!(!super::super::backoff::provider_runtime_recovered(
+                &installation(provider_id, "/nonexistent/agent")
+            ));
+        }
+    }
+
+    #[test]
     fn unknown_provider_fails_closed() {
         let error = ProviderLaunch::from_installation(&installation("unknown", "/opt/unknown"))
             .expect_err("unknown provider must fail");
@@ -1737,12 +1732,6 @@ mod tests {
 
     #[test]
     fn curated_adapters_have_verified_install_pins() {
-        let claude = verified_acp_support("claude").expect("verified Claude support");
-        let AcpDistribution::NpmAdapter(adapter) = claude.distribution else {
-            panic!("expected npm adapter provider");
-        };
-        assert!(adapter.is_verified_install_pin());
-
         let amp = verified_acp_support("amp").expect("verified Amp support");
         let AcpDistribution::EmbeddedAdapter(adapter) = amp.distribution else {
             panic!("expected embedded adapter provider");
