@@ -258,10 +258,18 @@ export default defineConfig({
     ],
     dedupe: ["solid-js", "@solidjs/web", "@solidjs/signals"],
   },
-  // sqlite-wasm locates its .wasm file relative to its own module; pre-bundling
-  // moves the module and breaks that.
   optimizeDeps: {
+    // sqlite-wasm locates its .wasm file relative to its own module; pre-bundling
+    // moves the module and breaks that.
     exclude: ["@sqlite.org/sqlite-wasm"],
+    // The scan at the start does not follow a page into its workers. What only
+    // they import would be found when one runs, and Vite then reloads the page.
+    entries: ["**/*.html", "src/**/*worker.ts"],
+    // By default Vite holds the bundled dependencies back until every module
+    // asked for is done. StyleX's plugin is done with a file only after loading
+    // its imports, `@stylexjs/stylex` too, so the two wait for each other: a page
+    // asked for in the first 50 ms of a first start would never load.
+    holdUntilCrawlEnd: false,
   },
   build: {
     // Every supported browser (`browserslist`) preloads modules itself; the polyfill would only check that and stop.
