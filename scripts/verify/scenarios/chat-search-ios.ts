@@ -55,6 +55,8 @@ export const scenario: Scenario = {
       { sleep: 2 }, { wait: `The first ${word}`, timeout: 5 }, { shot: "older-match" }, { tree: "older-match" },
       { tap: "Newer Match", timeout: 5 }, { sleep: 2 },
       { wait: `The second ${word}`, timeout: 5 }, { shot: "newer-match" },
+      // Nothing is touched while the host checks what landing here read.
+      { sleep: 8 },
       { tap: "Close Search", timeout: 5 },
       { waitGone: "Close Search", timeout: 5 }, { sleep: 1 }, { shot: "closed" }, { tree: "closed" },
       // The composer is back, and sends.
@@ -76,7 +78,12 @@ export const scenario: Scenario = {
       return id
     })
 
-    await proof.step("the app jumps to the older match, back to the newer one, then closes the search", async () => {
+    await proof.step("it is read when a jump lands where it shows, before anything else is touched", async () => {
+      await driver.reached(steps.findIndex((step) => "shot" in step && step.shot === "newer-match"))
+      await waitFor("the message the jump landed on to be read", () => readThrough() >= covered, 6_000)
+    })
+
+    await proof.step("the app closes the search and sends", async () => {
       const r = await driver.done
       for (const name of ["chat", "newest", "menu", "results", "still-results", "older-match", "newer-match", "closed"]) {
         const file = readdirSync(device).find((f) => f.endsWith(`-${name}.png`))
@@ -84,8 +91,5 @@ export const scenario: Scenario = {
       }
       proof.expect(r.ok, `driver: ${r.failure}`)
     })
-
-    await proof.step("it is read once the messages show again", () =>
-      waitFor("the message to be read", () => readThrough() >= covered))
   },
 }
