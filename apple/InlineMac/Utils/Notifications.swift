@@ -52,6 +52,11 @@ extension NotificationsManager: UNUserNotificationCenterDelegate {
       return
     }
 
+    if NotificationButtonRunner.isFailureNotice(notification.request.content.userInfo) {
+      completionHandler([.banner, .list])
+      return
+    }
+
     guard let account = MessageNotificationAccount.capture(userInfo: notification.request.content.userInfo) else {
       completionHandler([])
       return

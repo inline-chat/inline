@@ -1239,15 +1239,21 @@ extension AppDelegate {
       original: content,
       requestIdentifier: notification.request.identifier
     )
-    guard let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
+    // App commands like `/clear` run in the chat and are never sent as text.
+    guard InlineCommandRegistry.invocation(forStandaloneText: typed) == nil,
+          let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
           let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
     else {
       Task { await NotificationButtonRunner.notifyFailure(failure) }
       return
     }
-    // Links and Markdown become entities, as when the composer sends the same text.
-    let (text, entities) = ProcessEntities.fromAttributedString(NSAttributedString(string: typed))
     Task {
+      // Links and Markdown become entities, as when the composer sends the same text.
+      let chat: Chat? = if let chatID = target.chatID { await ObjectCache.shared.loadChat(id: chatID) } else { nil }
+      let (text, entities) = ProcessEntities.fromAttributedString(
+        NSAttributedString(string: typed),
+        threadLinkSpaceId: chat?.spaceId
+      )
       let sent = await NotificationButtonRunner.sendReply(text: text, entities: entities, target: target, account: account)
       if sent {
         if let peer = target.peer { SidebarState.shared.keepInSidebar(peer) }
