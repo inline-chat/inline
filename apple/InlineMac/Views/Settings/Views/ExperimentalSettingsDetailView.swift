@@ -85,25 +85,29 @@ struct ExperimentalSettingsDetailView: View {
         )
       }
       .settingsSearchAnchor(.timelineMessageList)
-      Toggle(isOn: $stickersEnabled) {
-        SettingsRowLabel(
-          .stickers,
-          description: "Work in progress. Send stickers, make packs, and add packs from Telegram, once they are turned on for Inline."
-        )
+      if SettingsSearchItem.stickers.isAvailable {
+        Toggle(isOn: $stickersEnabled) {
+          SettingsRowLabel(
+            .stickers,
+            description: "Work in progress. Send stickers, make packs, and add packs from Telegram, once they are turned on for Inline."
+          )
+        }
+        .settingsSearchAnchor(.stickers)
+        .onChange(of: stickersEnabled) { _, enabled in
+          if enabled { StickerLibraryStore.shared.start() }
+        }
       }
-      .settingsSearchAnchor(.stickers)
-      .onChange(of: stickersEnabled) { _, enabled in
-        if enabled { StickerLibraryStore.shared.start() }
-      }
-      Toggle(isOn: $gifsEnabled) {
-        SettingsRowLabel(
-          .gifs,
-          description: "Work in progress. Send GIFs from the emoji button, and keep the ones you like in My GIFs."
-        )
-      }
-      .settingsSearchAnchor(.gifs)
-      .onChange(of: gifsEnabled) { _, enabled in
-        if enabled { GifStore.shared.start() }
+      if SettingsSearchItem.gifs.isAvailable {
+        Toggle(isOn: $gifsEnabled) {
+          SettingsRowLabel(
+            .gifs,
+            description: "Work in progress. Send GIFs from the emoji button, and keep the ones you like in My GIFs."
+          )
+        }
+        .settingsSearchAnchor(.gifs)
+        .onChange(of: gifsEnabled) { _, enabled in
+          if enabled { GifStore.shared.start() }
+        }
       }
     } header: {
       SettingsSectionHeader("Messages")

@@ -454,7 +454,8 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
         return true
       }
       return false
-    case .onboarding, .playground, .themeWorkshop, .localDatabase:
+    // Testers get stickers and GIFs once the server has them.
+    case .onboarding, .playground, .themeWorkshop, .localDatabase, .stickers, .gifs:
 #if DEBUG || DEBUG_BUILD
       return true
 #else
