@@ -355,9 +355,31 @@ struct Posted {
     offline: bool,
     /// Rows of an opened session's conversation, in the order they came.
     history: Vec<String>,
+    /// Each message's buttons as last sent; none once they were cleared.
+    buttons: std::collections::BTreeMap<i64, Vec<(String, Vec<u8>)>>,
 }
 
 impl Posted {
+    fn set_buttons(&mut self, message: i64, actions: Option<proto::MessageActions>) {
+        let Some(actions) = actions else { return };
+        let buttons = actions
+            .rows
+            .into_iter()
+            .flat_map(|row| row.actions)
+            .map(|action| match action.action {
+                Some(proto::message_action::Action::Callback(callback)) => {
+                    (action.text, callback.data)
+                }
+                other => panic!("not a button of ours: {other:?}"),
+            })
+            .collect();
+        self.buttons.insert(message, buttons);
+    }
+
+    fn has_buttons(&self) -> bool {
+        self.buttons.values().any(|buttons| !buttons.is_empty())
+    }
+
     fn containing(&self, text: &str) -> usize {
         self.messages
             .values()
@@ -380,6 +402,7 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
             proto::rpc_call::Input::SendMessage(send) => {
                 let id = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
                 posted.messages.insert(id, send.message.unwrap_or_default());
+                posted.set_buttons(id, send.actions);
                 Ok(proto::rpc_result::Result::SendMessage(
                     proto::SendMessageResult {
                         updates: vec![proto::Update {
@@ -398,6 +421,7 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
             proto::rpc_call::Input::EditMessage(edit) => {
                 posted.edits.push(edit.text.clone());
                 posted.messages.insert(edit.message_id, edit.text);
+                posted.set_buttons(edit.message_id, edit.actions);
                 Ok(proto::rpc_result::Result::EditMessage(Default::default()))
             }
             proto::rpc_call::Input::DeleteMessages(delete) => {
@@ -443,6 +467,8 @@ struct FakeHarness {
     folders: Mutex<Vec<CatalogFolder>>,
     /// Sessions a resume does not find.
     missing: Mutex<Vec<String>>,
+    /// Another client has the session open.
+    elsewhere: std::sync::atomic::AtomicBool,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
     together: std::sync::atomic::AtomicBool,
     models: Mutex<Vec<inline_agent_bridge::DriverModelOption>>,
@@ -539,6 +565,14 @@ impl HarnessDriver for FakeHarness {
         Box::pin(async move {
             if missing {
                 return Err(OpenError::NotFound);
+            }
+            if self.elsewhere.load(Ordering::SeqCst) {
+                return Err(OpenError::HeldElsewhere(
+                    inline_agent_bridge::harness::HeldBy {
+                        surface: inline_agent_bridge::harness::HeldSurface::Terminal,
+                        detail: None,
+                    },
+                ));
             }
             Ok(self.session.clone() as Arc<dyn Session>)
         })
@@ -638,6 +672,7 @@ fn session_fixture_on(
         opened: Mutex::new(vec![]),
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
+        elsewhere: Default::default(),
         catalog_scopes: Mutex::new(vec![]),
         together: false.into(),
         models: Mutex::new(vec![]),
@@ -3460,7 +3495,8 @@ async fn a_session_closed_by_stop_opens_again_for_the_next_message() {
 }
 
 /// An agent that exits ends its turn and then says it is gone. A message
-/// that waited for the turn is not sent to it: it waits for the next start.
+/// that waited for the turn is not sent to it: it runs first when the next
+/// message starts the agent again.
 #[tokio::test]
 async fn a_message_held_as_its_agent_exits_is_kept() {
     let backend = inline_client::InMemoryBackend::new();
@@ -3477,25 +3513,15 @@ async fn a_message_held_as_its_agent_exits_is_kept() {
     harness.session.hub.emit(Event::State {
         state: inline_agent_bridge::harness::RunState::Offline,
     });
-    until(|| {
-        posted
-            .lock()
-            .unwrap()
-            .containing("Fault stopped unexpectedly.")
-            == 1
-    })
-    .await;
-    assert_eq!(
-        posted
-            .lock()
-            .unwrap()
-            .containing("1 held message(s) stay pending in Inline"),
-        1
-    );
+    let gone = "Fault stopped unexpectedly. Your next message starts it again. The message that waits runs with your next one.";
+    until(|| posted.lock().unwrap().containing(gone) == 1).await;
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 1);
     assert_eq!(state(&runtime, &held), Some(InputState::Pending));
     let (next, command) = input(&runtime, 707);
     tx.send(command).await.unwrap();
+    until(|| state(&runtime, &held) == Some(InputState::Accepted)).await;
+    assert_eq!(state(&runtime, &next), Some(InputState::Pending));
+    finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
     until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
     assert_eq!(harness.opened.lock().unwrap().len(), 2);
 }
@@ -3520,31 +3546,104 @@ async fn working_turn(
     until(|| posted.lock().unwrap().containing("Working") == 1).await;
 }
 
-/// `/release` in the middle of a turn: what the agent wrote last is posted
-/// and its progress ends.
-#[tokio::test]
-async fn a_release_during_a_turn_ends_what_it_shows() {
-    let backend = inline_client::InMemoryBackend::new();
-    let posted = record_posts(&backend);
-    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
-    let tx = spawn_work(&runtime, &mut cleanup);
-    working_turn(&runtime, &harness, &tx, &posted).await;
-    *harness.session.last_words.lock().unwrap() = Some("Half an answer".to_owned());
+async fn release(tx: &work::CommandSender) -> Option<String> {
     let (reply, answer) = oneshot::channel();
     tx.send(Command::Control {
-        control: Control::Release(ReleaseCause::Command),
+        control: Control::Release(ReleaseCause::Asked),
         actor: 1,
         reply,
     })
     .await
     .unwrap();
-    answer.await.unwrap();
-    let posted = posted.lock().unwrap();
-    let shown = &posted.messages;
-    assert_eq!(posted.containing("Working"), 0, "{shown:?}");
-    assert_eq!(posted.containing("Stopped after"), 1, "{shown:?}");
-    assert_eq!(posted.containing("Half an answer"), 1, "{shown:?}");
-    assert_eq!(posted.containing("Fault is released."), 1, "{shown:?}");
+    answer.await.unwrap()
+}
+
+/// `/release` in the middle of a turn stops it, posts what the agent wrote
+/// last, and shows the command to continue once the session has closed:
+/// Codex says so a moment later.
+#[tokio::test]
+async fn a_release_during_a_turn_stops_it_and_shows_how_to_continue() {
+    for later in [false, true] {
+        let backend = inline_client::InMemoryBackend::new();
+        let posted = record_posts(&backend);
+        let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+        let tx = spawn_work(&runtime, &mut cleanup);
+        working_turn(&runtime, &harness, &tx, &posted).await;
+        *harness.session.last_words.lock().unwrap() = Some("Half an answer".to_owned());
+        harness.session.lets_go_later.store(later, Ordering::SeqCst);
+        assert_eq!(release(&tx).await, None);
+        until(|| posted.lock().unwrap().containing("Fault is released.") == 1).await;
+        assert_eq!(*harness.session.stops.lock().unwrap(), ["interrupt"]);
+        let posted = posted.lock().unwrap();
+        let shown = &posted.messages;
+        assert_eq!(posted.containing("Working"), 0, "{shown:?}");
+        assert_eq!(posted.containing("Stopped after"), 1, "{shown:?}");
+        assert_eq!(posted.containing("Half an answer"), 1, "{shown:?}");
+        assert_eq!(posted.containing("--resume fault-session"), 1, "{shown:?}");
+        assert_eq!(posted.containing("Releasing Fault."), 0, "{shown:?}");
+        assert!(!posted.has_buttons(), "{shown:?}");
+    }
+}
+
+/// Left waiting, a message would take the session back from the terminal
+/// after a restart.
+#[tokio::test]
+async fn a_release_drops_the_messages_that_wait() {
+    let (runtime, harness, mut cleanup) = session_fixture(false, true, false);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (_, command) = input(&runtime, 711);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    let (waits, command) = input(&runtime, 712);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &waits) == Some(InputState::Pending)).await;
+    *harness.session.last_words.lock().unwrap() = Some("Closing".to_owned());
+    assert_eq!(
+        release(&tx).await.as_deref(),
+        Some("Dropped the message that was still waiting.")
+    );
+    assert_eq!(state(&runtime, &waits), Some(InputState::Discarded));
+    // The next message takes the session back.
+    let (next, command) = input(&runtime, 713);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &next) == Some(InputState::Accepted)).await;
+    assert_eq!(harness.session.sends.load(Ordering::SeqCst), 2);
+}
+
+/// A session open in a terminal: the chat says so for each message, and the
+/// one that finds it free runs what waited too, in order.
+#[tokio::test]
+async fn a_session_open_elsewhere_is_tried_again_by_the_next_message() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    harness.elsewhere.store(true, Ordering::SeqCst);
+    for (message, waits) in [
+        (714, "The message that waits runs with your next one."),
+        (715, "The 2 messages that wait run with your next one."),
+    ] {
+        let (id, command) = input(&runtime, message);
+        tx.send(command).await.unwrap();
+        until(|| posted.lock().unwrap().containing(waits) == 1).await;
+        assert_eq!(state(&runtime, &id), Some(InputState::Pending));
+    }
+    assert_eq!(
+        posted
+            .lock()
+            .unwrap()
+            .containing("Fault is open in a terminal."),
+        2
+    );
+    harness.elsewhere.store(false, Ordering::SeqCst);
+    let (last, command) = input(&runtime, 716);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &last) == Some(InputState::Accepted)).await;
+    let received = harness.session.received.lock().unwrap();
+    let ran: Vec<&str> = received.iter().map(|input| input.id.as_str()).collect();
+    let sent = [714, 715, 716].map(|message| input_id(2, 9, message, "direct"));
+    assert_eq!(ran, sent);
+    assert_eq!(harness.opened.lock().unwrap().len(), 3);
 }
 
 /// A bridge that stops in the middle of a turn ends the turn's progress
@@ -4440,7 +4539,7 @@ async fn a_permission_mode_picked_between_sessions_reaches_the_next_one() {
     *harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
     let (reply, released) = oneshot::channel();
     let release = Command::Control {
-        control: Control::Release(ReleaseCause::Command),
+        control: Control::Release(ReleaseCause::Asked),
         actor: 1,
         reply,
     };
