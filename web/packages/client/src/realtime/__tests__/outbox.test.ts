@@ -473,7 +473,7 @@ describe("durable transaction outbox", () => {
     await secondClient.stop()
   })
 
-  it("fails startup instead of stranding an outbox row when restore persistence fails", async () => {
+  it("starts and sends what waits also when a write of the restore fails", async () => {
     const pendingRows = new Map<string, PendingTransaction>()
     const messageRows = new Map<string, Message>()
     let failNextMessagePut = false
@@ -538,15 +538,10 @@ describe("durable transaction outbox", () => {
       sync: false,
     })
     failNextMessagePut = true
-    await expect(
-      secondClient.startSession({
-        token: "token",
-        userId: userId(7),
-      }),
-    ).rejects.toThrow("message replica unavailable")
+    await secondClient.startSession({ token: "token", userId: userId(7) })
+    expect(failNextMessagePut).toBe(false)
     expect(pendingRows.size).toBe(1)
 
-    await secondClient.start()
     await connectAndOpen(secondTransport)
     await waitFor(() => secondTransport.sent.some(rpcCall))
     expect(pendingRows.size).toBe(1)

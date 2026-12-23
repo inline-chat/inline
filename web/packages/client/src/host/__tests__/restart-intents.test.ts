@@ -9,7 +9,8 @@ import { ModelHost } from "./model-host"
  * is in the durable outbox; the next core restores it. A context that
  * re-posts the same `tx` (a worker handoff, a reload of the leader) is
  * answered `accepted` and then the send's real outcome, read from the
- * replica, instead of `accepted` forever.
+ * replica, instead of `accepted` forever. A disk that is full by then stops
+ * neither the start nor what waits to go out.
  */
 
 const running: ModelHost[] = []
@@ -82,5 +83,41 @@ describe("intent results across a restart", () => {
     expect(
       mh.model.chatState(10n).messages.filter((message) => message.text === "landed"),
     ).toHaveLength(1)
+  })
+})
+
+describe("a start on a full disk", () => {
+  it.each<[string, Intent, (mh: ModelHost) => unknown, unknown]>([
+    [
+      "a message",
+      { kind: "sendText", chatId: design, clientKey: newClientKey(), text: "still goes" },
+      (mh) => mh.model.chatState(10n).messages.map(({ text }) => text),
+      ["hello", "still goes"],
+    ],
+    ["a chat read", { kind: "readAll", chatId: design }, (mh) => mh.model.unreadCount(10n), 0],
+    ["a chat archived", { kind: "setDialogArchived", chatId: design, archived: true }, (mh) => mh.model.dialogs.get(10n)?.archived, true],
+    [
+      "a setting",
+      { kind: "updateUserSettings", patch: { notifications: { silent: true } } },
+      (mh) => mh.extraRpcs.filter(({ input }) => input.oneofKind === "updateUserSettings").length,
+      1,
+    ],
+  ])("the app starts with %s still to send, and sends it", async (_what, intent, onServer, expected) => {
+    const mh = await boot()
+    mh.respond = (_method, input) =>
+      input.oneofKind === "updateUserSettings"
+        ? { result: { oneofKind: "updateUserSettings", updateUserSettings: { updates: [] } } }
+        : undefined
+    await acceptedThenStopped(mh, intent)
+    mh.disk.full = true
+    await mh.start({ online: false })
+    expect(mh.ui.core(1)?.phase).toBe("ready")
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    await mh.until(() => JSON.stringify(onServer(mh)) === JSON.stringify(expected), "on the server")
+    // Room again: what the full disk could not take is taken now.
+    mh.disk.full = false
+    await mh.time.advance(60_000)
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
   })
 })

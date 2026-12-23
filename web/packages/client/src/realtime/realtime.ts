@@ -1474,14 +1474,14 @@ export class RealtimeClient {
         this.log.warn("outbox.restore.unsupported", {
           type: record.type,
         })
-        await this.db.commit(() => {
+        await this.commitAtStart(() => {
           this.db.replace({ ...record, status: "failed" })
         })
       }
       restored.push(...(this.pendingWork?.() ?? []))
       restored.sort((left, right) => left.acceptedAt - right.acceptedAt)
       for (const { transaction } of restored) {
-        await this.db.commit(() => {
+        await this.commitAtStart(() => {
           transaction.optimistic?.(this.db, this.auth)
         })
       }
@@ -1503,6 +1503,15 @@ export class RealtimeClient {
       this.restoredTransactions = false
       this.log.error("outbox.restore.failed", { error })
       throw error
+    }
+  }
+
+  /** A write that a full disk may refuse: the app starts without it, and what waits goes out all the same. */
+  private async commitAtStart(write: () => void) {
+    try {
+      await this.db.commit(write)
+    } catch (error) {
+      this.log.warn("outbox.restore.write_failed", { error })
     }
   }
 

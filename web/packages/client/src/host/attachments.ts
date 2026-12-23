@@ -196,13 +196,24 @@ export class AttachmentCoordinator implements MediaSendIntents {
   /**
    * The messages of the sends an earlier session left, so each can say how
    * its send ends: the start reads only a chat's last one. A send without one
-   * lost its chat and goes too.
+   * lost its chat and goes too, with the place it took in that chat's line.
    */
   private async readRows() {
+    const { db, realtime, log } = this.options
     const sends = Array.from(this.sends.values())
     if (sends.length === 0) return
-    await this.options.db.hydrateObjects(DbObjectKind.Message, sends.map(rowOf))
-    for (const send of sends) if (!this.hasRow(send)) await this.discard(send)
+    await db.hydrateObjects(DbObjectKind.Message, sends.map(rowOf))
+    for (const send of sends) {
+      if (this.hasRow(send)) continue
+      realtime.settleSend(send.context)
+      try {
+        await this.discard(send)
+      } catch (error) {
+        // A full disk: its record waits for the next start, and nothing goes out for it in this one.
+        log.warn("media.send.discard_failed", { error })
+        this.sends.delete(send.id)
+      }
+    }
   }
 
   stop() {

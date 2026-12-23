@@ -444,6 +444,52 @@ describe("sendMedia", () => {
     expect(await jobsLeft(mh)).toBe(0)
   })
 
+  /** An app closed with a file still uploading to a chat the account was removed from. */
+  const closedAfterLosingTheChat = async () => {
+    const mh = await boot()
+    mh.transfers.fault({ method: Method.FINISH_UPLOAD, kind: "hold-before" })
+    const id = attachmentId()
+    await attach(mh, id, PART_SIZE * 2)
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey: newClientKey() }] })[0]!)
+    await mh.until(() => mh.transfers.held().length === 1, "finish held")
+    mh.model.removeSelf(10n)
+    await mh.until(() => rows(mh).length === 0, "chat gone")
+    await mh.stop()
+    return mh
+  }
+
+  it("removed while it uploads, and the app closed: it holds up nothing sent after the account is back", async () => {
+    const mh = await closedAfterLosingTheChat()
+    await mh.start()
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    mh.model.addSelf(10n)
+    await mh.synced()
+    mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: chat, anchor: "latest" })
+    await mh.until(() => rows(mh).length > 0, "chat back")
+    const clientKey = newClientKey()
+    mh.intent("text", { kind: "sendText", chatId: chat, clientKey, text: "back" })
+    expect((await mh.final("text")).status).toBe("confirmed")
+    expect(mh.model.messagesWithRandomId(BigInt(clientKey))).toHaveLength(1)
+  })
+
+  it("removed while it uploads, and the disk full at the next start: the app starts and sends nothing", async () => {
+    const mh = await closedAfterLosingTheChat()
+    mh.disk.full = true
+    await mh.start({ online: false })
+    expect(mh.ui.core(1)).toMatchObject({ phase: "ready", storage: "full" })
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    await mh.time.advance(60_000)
+    expect(sends(mh)).toHaveLength(0)
+    // The next start with room cleans up.
+    mh.disk.full = false
+    await mh.stop()
+    await mh.start()
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    expect(await uploadsLeft(mh)).toBe(0)
+  })
+
   it("rejects a send that names no staged attachment, and malformed attachments, as data", async () => {
     const mh = await boot()
     mh.intent("s", { kind: "sendMedia", chatId: chat, clientKey: newClientKey(), attachmentId: attachmentId() })
