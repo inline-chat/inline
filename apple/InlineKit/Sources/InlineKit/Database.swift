@@ -1661,6 +1661,19 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("stickers") { db in
+      // The user's sticker library as the server last sent it (`StickerLibrary`), in one row, and the
+      // stickers of each pack in it (`GetStickerPackResult`).
+      try db.create(table: "stickerLibrary") { table in
+        table.primaryKey("id", .integer)
+        table.column("payload", .blob).notNull()
+      }
+      try db.create(table: "stickerPack") { table in
+        table.primaryKey("id", .integer)
+        table.column("payload", .blob).notNull()
+      }
+    }
+
     return migrator
   }
 }

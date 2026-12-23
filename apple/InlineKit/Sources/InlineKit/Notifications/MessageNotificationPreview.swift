@@ -42,7 +42,7 @@ public enum MessageNotificationPreview {
     if !text.isEmpty {
       return preview((message.isSticker ? "🖼️ " : prefix) + text)
     }
-    if message.isSticker { return "🖼️ Sticker" }
+    if message.isSticker { return preview(MessagePreviewText.sticker(message.hasSticker ? message.sticker : nil)) }
     // An album's first item stands for all of it (the rest don't notify), as the server words it.
     if message.groupedID != 0 {
       switch message.media.media {

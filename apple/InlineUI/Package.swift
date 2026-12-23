@@ -30,6 +30,7 @@ let package = Package(
     .library(name: "TextProcessing", targets: ["TextProcessing"]),
     .library(name: "Translation", targets: ["Translation"]),
     .library(name: "Invite", targets: ["Invite"]),
+    .library(name: "InlineStickers", targets: ["InlineStickers"]),
     .library(name: "ContextMenuAccessoryStructs", targets: ["ContextMenuAccessoryStructs"]),
   ],
 
@@ -114,9 +115,23 @@ let package = Package(
       swiftSettings: swiftSettings
     ),
 
+    // The sticker picker's contents and the sheets that show, import, make and arrange packs.
+    .target(
+      name: "InlineStickers",
+      dependencies: baseDependencies + [
+        "TextProcessing",
+        .product(name: "InlineProtocol", package: "InlineKit"),
+        .product(name: "StickerMedia", package: "InlineKit"),
+      ],
+      swiftSettings: swiftSettings
+    ),
+
     .testTarget(
       name: "InlineUITests",
-      dependencies: ["InlineUI", "EmojiAutocomplete", "TextProcessing", "Translation", "Invite"],
+      dependencies: [
+        "InlineUI", "EmojiAutocomplete", "TextProcessing", "Translation", "Invite", "InlineStickers",
+        .product(name: "StickerMedia", package: "InlineKit"),
+      ],
       swiftSettings: swiftSettings
     ),
 

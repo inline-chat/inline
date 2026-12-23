@@ -114,7 +114,7 @@ public struct FullMessage: FetchableRecord, Identifiable, Codable, Hashable, Per
   }
 
   public var hasMedia: Bool {
-    photoInfo != nil || videoInfo != nil || documentInfo != nil || file != nil
+    photoInfo != nil || videoInfo != nil || documentInfo != nil || file != nil || message.sticker != nil
   }
 
   //  public static let preview = FullMessage(user: User, message: Message)

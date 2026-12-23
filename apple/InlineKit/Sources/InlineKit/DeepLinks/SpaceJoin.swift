@@ -11,7 +11,7 @@ public enum SpaceJoinReference: Equatable, Sendable {
       self = .publicHandle(handle)
     case let .spaceInvite(token):
       self = .inviteToken(token)
-    case .user, .chat, .message:
+    case .user, .chat, .message, .stickerPack:
       return nil
     }
   }

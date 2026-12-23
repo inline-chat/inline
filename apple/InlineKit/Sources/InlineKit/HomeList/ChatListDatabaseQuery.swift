@@ -476,7 +476,9 @@ public enum ChatListDatabaseQuery {
     if let text = singleLineText(input.text) {
       return text
     }
-    if input.isSticker == true { return "Sticker" }
+    if input.isSticker == true {
+      return MessagePreviewText.sticker(payload?.hasSticker == true ? payload?.sticker : nil, fallbackEmoji: nil)
+    }
     if input.fileID != nil { return "File" }
     if input.photoID != nil { return "Photo" }
     if input.videoID != nil { return "Video" }

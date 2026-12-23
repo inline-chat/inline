@@ -60,6 +60,14 @@ public extension InputMedia {
     }
   }
 
+  static func fromStickerId(_ stickerId: Int64) -> InputMedia {
+    InputMedia.with {
+      $0.media = .sticker(.with {
+        $0.stickerID = stickerId
+      })
+    }
+  }
+
   static func fromNudge() -> InputMedia {
     InputMedia.with {
       $0.media = .nudge(.init())

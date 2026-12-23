@@ -220,6 +220,9 @@ public enum PerfHarnessFixture {
     if PlaybackDebugFixture.isRequested {
       try PlaybackDebugFixture.seedChat(db, me: me, other: 2, spaceId: spaceId, now: now)
     }
+    if StickerDebugFixture.isRequested {
+      try StickerDebugFixture.seedChat(db, me: me, other: 2, spaceId: spaceId, now: now)
+    }
   }
 
   // MARK: - Media, cards and service rows (timeline journey `media` only)

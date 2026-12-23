@@ -31,4 +31,12 @@ public enum ExperimentalFeatureFlags {
   public static var fileBrowserEnabled: Bool {
     UserDefaults.standard.bool(forKey: fileBrowserKey)
   }
+
+  public static let stickersKey = "experimental.stickers"
+
+  /// Sending stickers, and making and adding packs. Off until servers and older apps are ready for them.
+  /// Stickers from others show either way.
+  public static var stickersEnabled: Bool {
+    UserDefaults.standard.bool(forKey: stickersKey)
+  }
 }

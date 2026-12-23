@@ -109,6 +109,17 @@ void cwebm_picture_copy_nv12(
   size_t chroma_stride
 );
 
+// Writes a picture as premultiplied BGRA at 1/`shrink` of its size, averaging the pixels behind each
+// one. The other picture's brightness is its transparency, as in WebM's alpha streams; null for none.
+// `bgra` must hold `width / shrink` x `height / shrink` pixels. False when the two differ in size.
+bool cwebm_picture_copy_bgra(
+  const CWebMPicture *picture,
+  const CWebMPicture *alpha,
+  int32_t shrink,
+  uint8_t *bgra,
+  size_t stride
+);
+
 #ifdef __cplusplus
 }
 #endif
