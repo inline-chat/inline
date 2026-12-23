@@ -200,6 +200,28 @@ describe("jump to latest", () => {
     expect(h.controller.latestButton.peek().visible).toBe(false)
   })
 
+  it.each([
+    ["near", 185],
+    ["far", 50],
+  ])("from %s, it ends at the newest message however many come meanwhile", (_from, id) => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(1, 200))
+    h.act(() => h.controller.jumpToMessage(mid(id)))
+    h.advance(1_000)
+    h.act(() => h.controller.jumpToLatest())
+    h.update(history(1, 220), { ...LIVE })
+    h.advance(100)
+    h.update(history(1, 240), { ...LIVE })
+    h.advance(1_500)
+    expect(h.fake.keys().at(-1)).toBe(key(240))
+    expect(h.controller.mode.peek()).toBe("following")
+    atBottom(h)
+    h.update(history(1, 241), { ...LIVE })
+    h.advance(500)
+    expect(h.fake.keys().at(-1)).toBe(key(241))
+    atBottom(h)
+  })
+
   it("loads latest when the window is in history, then lands at the bottom", () => {
     const h = createHarness()
     h.open({ kind: "message", messageId: mid(50) }, history(20, 80), AROUND)

@@ -588,9 +588,10 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     const first = locate(current.start, 1)
     const last = locate(current.end - 1, -1)
     // Past an end that was the list's own, the first of the new rows: the others come in as the reader nears them
-    // (`checkEdges`). One who follows the newest messages gets them all.
+    // (`checkEdges`). One who follows the newest messages, or is on the way to them, gets them all.
     const start = followsHead ? Math.max(0, (first ?? 0) - GROW_ROWS) : first
-    const all = last === undefined || mode.peek() === "following"
+    const goal = animation?.goal ?? (jump?.stage === "land" ? jump.goal : undefined)
+    const all = last === undefined || mode.peek() === "following" || goal?.kind === "latest"
     const end = followsTail ? (all ? items.length : Math.min(items.length, last + 1 + GROW_ROWS)) : last === undefined ? undefined : last + 1
     if (start === undefined || end === undefined || end <= start) return null
     return { start, end }
