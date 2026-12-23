@@ -83,6 +83,9 @@ const TYPING_REFRESH: Duration = Duration::from_secs(4);
 const TYPING_MAX: Duration = Duration::from_secs(15 * 60);
 /// Turns of a network that reports them (see `Turns`).
 const TURNS_KEY: &str = "guest.turns";
+/// The agent starts on a picked choice within a moment. Work that starts
+/// later is for something else.
+const CHOICE_SECONDS: i64 = 10;
 /// Answered turns remembered, for the agent's later messages in them.
 const MAX_ANSWERED_TURNS: usize = 64;
 
@@ -104,6 +107,10 @@ struct Turns {
     /// or `None` for the owner. Kept across restarts, which can come mid-work.
     #[serde(default)]
     work_for: Vec<Option<i64>>,
+    /// When the owner last answered a question of the agent's with one of its
+    /// choices. That starts work but leaves no message of the owner's.
+    #[serde(default)]
+    choice_at: i64,
 }
 
 impl Turns {
@@ -2595,6 +2602,7 @@ impl Relay {
                     None => None,
                 };
                 let chat = turn.as_ref().and_then(Option::as_ref);
+                self.note_choice(message)?;
                 self.note_message_for(message, chat.map(|guest| guest.chat_id))?;
                 self.route_to_guest(message, turn).await
             }
@@ -2750,14 +2758,17 @@ impl Relay {
         Ok(request)
     }
 
-    /// Work that starts after the agent was idle is for nobody yet.
+    /// Work that starts after the agent was idle is for nobody yet, unless the
+    /// owner just picked a choice: then it is theirs.
     fn note_work(&self, going: bool) -> RelayResult<()> {
         let next = if going { Work::Going } else { Work::Idle };
         let before = std::mem::replace(&mut *self.work.lock().expect("work lock"), next);
         if going && before == Work::Idle {
             let mut turns = self.turns()?;
-            if !turns.work_for.is_empty() {
-                turns.work_for.clear();
+            let picked = now() - turns.choice_at <= CHOICE_SECONDS;
+            let work_for = if picked { vec![None] } else { Vec::new() };
+            if turns.work_for != work_for {
+                turns.work_for = work_for;
                 self.save_turns(&turns)?;
             }
         }
@@ -2779,6 +2790,30 @@ impl Relay {
         let mut turns = self.turns()?;
         turns.note_work_for(chat);
         self.save_turns(&turns)
+    }
+
+    /// Notes a question of the agent's, and the owner's pick once it is no
+    /// longer open. The pick can come before the work it starts or after.
+    fn note_choice(&self, message: &RemoteMessage) -> RelayResult<()> {
+        if !self.connector.capabilities().turns {
+            return Ok(());
+        }
+        let key = format!("guest.question:{}", message.id);
+        if !message.options.is_empty() {
+            self.store.kv_set(&key, "1")?;
+            return Ok(());
+        }
+        if self.store.kv_get(&key)?.is_none() {
+            return Ok(());
+        }
+        if !message.deleted {
+            let mut turns = self.turns()?;
+            turns.note_work_for(None);
+            turns.choice_at = now();
+            self.save_turns(&turns)?;
+        }
+        self.store.kv_delete(&key)?;
+        Ok(())
     }
 
     fn turns(&self) -> RelayResult<Turns> {

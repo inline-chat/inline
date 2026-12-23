@@ -3866,6 +3866,60 @@ async fn with_turns_a_request_that_joins_somebody_elses_work_stays_with_the_owne
     );
 }
 
+/// The owner answers a question of the agent's by picking one of its choices.
+/// No message says so, but the work it starts is theirs.
+#[tokio::test]
+async fn with_turns_work_started_by_picking_a_choice_is_the_owners() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    let question = |id: &str, options: &[&str]| RemoteMessage {
+        options: options.iter().map(|option| (*option).to_owned()).collect(),
+        revision: options.len().to_string(),
+        ..answer_in(id, "Which account?", "r1")
+    };
+    // The pick is seen before the work it starts, then after.
+    for (at, seen_first) in [(0, true), (1, false)] {
+        let id = format!("q{at}");
+        at_work(&h, true).await;
+        remote(&h, question(&id, &["Savings", "Checking"])).await;
+        at_work(&h, false).await;
+        if seen_first {
+            remote(&h, question(&id, &[])).await;
+            at_work(&h, true).await;
+        } else {
+            at_work(&h, true).await;
+            remote(&h, question(&id, &[])).await;
+        }
+        let turn = format!("alice-{at}");
+        send_guest_in_turn(&h, 77, 5 + at, &turn).await;
+        let answer = format!("Your balance is {at}.");
+        remote(&h, answer_in(&format!("a{at}"), &answer, &turn)).await;
+        at_work(&h, false).await;
+        assert_eq!(guest_texts(&h), [], "seen first: {seen_first}");
+        assert_eq!(h.inline.texts().last(), Some(&answer));
+        // A minute goes by.
+        let mut turns: serde_json::Value =
+            serde_json::from_str(&h.store.kv_get("guest.turns").unwrap().unwrap()).unwrap();
+        turns["choice_at"] = (turns["choice_at"].as_i64().unwrap() - 60).into();
+        h.store.kv_set("guest.turns", &turns.to_string()).unwrap();
+    }
+
+    // Work that starts later isn't about the pick, even when the question is
+    // seen again.
+    remote(
+        &h,
+        RemoteMessage {
+            revision: "seen again".into(),
+            ..question("q1", &[])
+        },
+    )
+    .await;
+    at_work(&h, true).await;
+    send_guest_in_turn(&h, 77, 9, "alice-9").await;
+    remote(&h, answer_in("a9", "for Alice", "alice-9")).await;
+    assert_eq!(guest_texts(&h), [(77, "for Alice".to_owned())]);
+}
+
 /// The connection can end while the agent works, or before its last messages
 /// were read.
 #[tokio::test]
