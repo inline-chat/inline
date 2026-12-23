@@ -29,6 +29,8 @@ export class GetChatsTransaction implements Transaction<GetChatsContext> {
   readonly method = Method.GET_CHATS
   readonly kind = Query()
   readonly context: GetChatsContext
+  /** Of a dialog something stayed that the list has otherwise: it changed here while the list was on its way. */
+  stale = false
 
   constructor(context: GetChatsContext = {}) {
     this.context = context
@@ -59,8 +61,9 @@ export class GetChatsTransaction implements Transaction<GetChatsContext> {
       }
 
       const chats = new Map(payload.chats.map((chat) => [chat.id, chat]))
+      this.stale = false
       for (const dialog of payload.dialogs) {
-        upsertDialog(db, dialog, chats.get(dialog.chatId ?? 0n), { asked })
+        if (upsertDialog(db, dialog, chats.get(dialog.chatId ?? 0n), { asked, repair: true })) this.stale = true
       }
 
       for (const space of payload.spaces) {

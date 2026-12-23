@@ -957,6 +957,10 @@ export class SyncEngine {
    * here before and is not in it was lost during the gap (InlineKit's
    * `rebuildActiveCatalog` takes it off the lists).
    *
+   * What changed here while the list was on its way stays, and which of the
+   * two is newer the list does not say. No record may: both can be from before
+   * the checkpoint. A list asked for now does, so it is read again.
+   *
    * Not repaired yet: user settings (no model on the web).
    */
   private async repairUserBucket(
@@ -993,13 +997,7 @@ export class SyncEngine {
     const catalog = getChats()
     const asked = changeRevision(this.db)
     const [chatsResult, meResult] = await Promise.all([
-      this.limiter.run(() =>
-        this.client.callRpc(
-          Method.GET_CHATS,
-          { oneofKind: "getChats", getChats: GetChatsInput.create() },
-          { timeoutMs: rpcTimeoutMs },
-        ),
-      ),
+      this.readChatList(),
       this.limiter.run(() =>
         this.client.callRpc(
           Method.GET_ME,
@@ -1008,17 +1006,11 @@ export class SyncEngine {
         ),
       ),
     ])
-    if (!chatsResult || chatsResult.oneofKind !== "getChats") {
-      throw new SnapshotRepairRequired("getChats repair failed")
-    }
     if (!meResult || meResult.oneofKind !== "getMe") {
       throw new SnapshotRepairRequired("getMe repair failed")
     }
 
     const next = { seq: checkpoint.seq, date: checkpointDate }
-    await this.db.hydrateDeferredUpdatesForMessageKeys(
-      chatsResult.getChats.messages.map(protocolMessageKey),
-    )
     await this.commitRepair(key, next, changeRevision(this.db), () => {
       catalog.apply(chatsResult, this.db, asked)
       getMe().apply(meResult, this.db)
@@ -1033,12 +1025,32 @@ export class SyncEngine {
       for (const id of listed.spaces) purgeSpace(this.db, id)
       for (const id of listed.chats) purgeChat(this.db, id)
     })
+    for (let reads = 1; catalog.stale && reads < READS; reads += 1) {
+      const since = changeRevision(this.db)
+      const result = await this.readChatList()
+      await this.commitRepair(key, next, changeRevision(this.db), () => catalog.apply(result, this.db, since))
+    }
     this.log.debug("sync.bucket.repaired", {
       bucketKind: key.kind,
       chatCount: chatsResult.getChats.chats.length,
       nextSeq: next.seq,
     })
     return next
+  }
+
+  private async readChatList() {
+    const result = await this.limiter.run(() =>
+      this.client.callRpc(
+        Method.GET_CHATS,
+        { oneofKind: "getChats", getChats: GetChatsInput.create() },
+        { timeoutMs: rpcTimeoutMs },
+      ),
+    )
+    if (!result || result.oneofKind !== "getChats") {
+      throw new SnapshotRepairRequired("getChats repair failed")
+    }
+    await this.db.hydrateDeferredUpdatesForMessageKeys(result.getChats.messages.map(protocolMessageKey))
+    return result
   }
 
   /**

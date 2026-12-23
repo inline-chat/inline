@@ -322,13 +322,16 @@ export class ServerModel {
     return message
   }
 
-  /** The account closes or opens a chat in the sidebar of another device; false when it is so already. Opening takes it out of the archive. */
+  /**
+   * The account closes or opens a chat in the sidebar of another device; false when it is so already. Opening takes
+   * it out of the archive. One that was never opened is as good as closed: closing it is told to nobody.
+   */
   setOpen(chatId: bigint, open: boolean, exceptSession?: number) {
-    const dialog = this.requireDialog(chatId)
-    if (dialog.open === undefined || (dialog.open === open && !(open && dialog.archived))) return false
+    const dialog = this.madeDialog(chatId)
+    const changes = open ? dialog.open !== true || dialog.archived === true : dialog.open === true
     dialog.open = open
+    if (!changes) return false
     if (open) dialog.archived = false
-    this.madeDialog(chatId)
     const chat = this.encodeChat(this.requireChat(chatId))
     const snapshot = encodeDialog(this.requireChat(chatId), dialog, this.unreadCount(chatId))
     const live = this.journalAccess(chatId, (seq, date) =>

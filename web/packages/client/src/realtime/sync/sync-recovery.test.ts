@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Db } from "../../database"
 import { HISTORY_TOP } from "../../database/history-coverage"
 import { DbObjectKind, messageKey, spaceMemberKey } from "../../database/models"
+import { getDialogId } from "../transactions/mappers"
+import { changeDialog } from "../updates/dialog-state"
 import { MemorySyncStorage } from "./sync-storage"
 import {
   SyncEngine,
@@ -208,6 +210,94 @@ describe("SyncEngine bounded recovery", () => {
         ?.firstName,
     ).toBe("Mo")
     expect(context.engine.stalledBuckets()).toEqual([])
+    await context.engine.stop()
+  })
+
+  it("reads the chat list again when a chat in it changed here while it was on its way", async () => {
+    const context = createEngine()
+    const { client, db } = context
+    client.handlers.set(Method.GET_UPDATES, () => tooLong(20_000))
+    client.handlers.set(Method.GET_UPDATES_STATE, () => ({
+      oneofKind: "getUpdatesState",
+      getUpdatesState: { date: 3_000n, updatesFound: true, seq: 20_004 },
+    }))
+    client.handlers.set(Method.GET_ME, () => ({ oneofKind: "getMe", getMe: { user: { id: 7n, firstName: "Mo" } } as never }))
+    const dialog = db.ref(DbObjectKind.Dialog, getDialogId({ peerThreadId: chatId(10) }))
+    db.insert({ kind: DbObjectKind.Chat, id: chatId(10) })
+    db.insert({ kind: DbObjectKind.Dialog, id: dialog.id, chatId: chatId(10), peerThreadId: chatId(10) })
+    client.handlers.set(Method.GET_CHATS, () => {
+      // A notice from before the list, taken in after the list was asked for. The records of both are gone.
+      if (client.count(Method.GET_CHATS) === 1) changeDialog(db, db.get(dialog)!, { archived: false })
+      const peer = { type: { oneofKind: "chat", chat: { chatId: 10n } } }
+      return {
+        oneofKind: "getChats",
+        getChats: {
+          dialogs: [{ peer, chatId: 10n, archived: true }],
+          chats: [{ id: 10n, title: "Plan", date: 2_900n, peerId: peer }],
+          spaces: [],
+          users: [],
+          messages: [],
+          folders: [],
+        } as never,
+      }
+    })
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+    expect(client.count(Method.GET_CHATS)).toBe(2)
+    expect(db.get(dialog)?.archived).toBe(true)
+    await context.engine.stop()
+  })
+
+  it("keeps what the chat list says against the copy of a chat that was asked for before it", async () => {
+    const context = createEngine()
+    const { client, db } = context
+    const peer = { type: { oneofKind: "chat" as const, chat: { chatId: 10n } } }
+    const chat = { id: 10n, title: "Plan", date: 2_900n, lastMsgId: 3n, peerId: peer }
+    const copy = { peer, chatId: 10n, readMaxId: 3n, unreadCount: 0 }
+    const dialog = db.ref(DbObjectKind.Dialog, getDialogId({ peerThreadId: chatId(10) }))
+    db.insert({ kind: DbObjectKind.Chat, id: chatId(10), lastMsgId: messageId(3) })
+    db.insert({ kind: DbObjectKind.Dialog, id: dialog.id, chatId: chatId(10), peerThreadId: chatId(10), readMaxId: messageId(3), unreadCount: 0 })
+    // The histories of the account and of the chat are too long to read, so both are read as they are now. The chat
+    // comes first, is archived and marked as unread elsewhere then, and is stored last.
+    client.handlers.set(Method.GET_UPDATES, () => tooLong(400))
+    client.handlers.set(Method.GET_UPDATES_STATE, () => ({
+      oneofKind: "getUpdatesState",
+      getUpdatesState: { date: 3_000n, updatesFound: true, seq: 400 },
+    }))
+    client.handlers.set(Method.GET_ME, () => ({ oneofKind: "getMe", getMe: { user: { id: 7n, firstName: "Mo" } } as never }))
+    client.handlers.set(Method.GET_CHATS, () => ({
+      oneofKind: "getChats",
+      getChats: {
+        dialogs: [{ ...copy, archived: true, unreadMark: true }],
+        chats: [chat],
+        spaces: [],
+        users: [],
+        messages: [],
+        folders: [],
+      } as never,
+    }))
+    client.handlers.set(Method.GET_CHAT, () => ({
+      oneofKind: "getChat",
+      getChat: { chat, dialog: { ...copy, archived: false, unreadMark: false }, pinnedMessageIds: [], messages: [] } as never,
+    }))
+    let answerHistory = () => {}
+    client.handlers.set(
+      Method.GET_CHAT_HISTORY,
+      () =>
+        new Promise((resolve) => {
+          answerHistory = () => resolve({ oneofKind: "getChatHistory", getChatHistory: { messages: [] } as never })
+        }),
+    )
+    await context.engine.connectionOpened()
+    await context.engine.processPush([
+      { update: { oneofKind: "chatHasNewUpdates", chatHasNewUpdates: { chatId: 10n, peerId: peer, updateSeq: 400 } } } as never,
+    ])
+    await vi.waitFor(() => expect(db.get(dialog)).toMatchObject({ archived: true, unreadMark: true }))
+    expect(client.count(Method.GET_CHAT_HISTORY)).toBe(1)
+    answerHistory()
+    await context.engine.idle()
+    expect(await context.storage.getBucketState({ kind: "chat", peer })).toMatchObject({ seq: 400 })
+    expect(db.get(dialog)).toMatchObject({ archived: true, unreadMark: true })
     await context.engine.stop()
   })
 

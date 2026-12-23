@@ -29,7 +29,7 @@ import {
   settleUpdatedMessage,
 } from "../updates/deferred-message-updates"
 import { unansweredDialogState } from "./dialog-intent"
-import { dialogSnapshotState, dialogStateSince, markIsNewer } from "../updates/dialog-state"
+import { dialogSnapshotState, dialogStateSince, markIsNewer, type DialogState } from "../updates/dialog-state"
 import { changedSince, noteChange } from "../updates/account-context"
 import { applyEarlyRead, chatCursor, countFromCopy, countOfNewChat, startCount } from "../updates/unread-count"
 
@@ -289,22 +289,30 @@ const countAfterCopy = (
  * - `asked`: the copy is an answer, as old as the question at most. What
  *   changed of the dialog since stays, and all but the read state when a
  *   record of the whole dialog came.
+ * - `repair`: the answer stands for the account's records up to it, which are
+ *   gone. Unless something stayed, it counts as one of them: an answer that is
+ *   as old and comes later must not undo it, for nothing would do it again.
  *
  * What this device changed and is still to be answered stays. A record of the
  * account's sets all but the mark: the answer is left out then, and the record
  * of the change is still to come.
+ *
+ * True when something stayed that is, or may be, otherwise in the copy.
  */
 export const upsertDialog = (
   db: Db,
   dialog: Dialog,
   chat: Chat | undefined,
-  { inOrder = false, asked }: { inOrder?: boolean; asked?: number | undefined } = {},
-) => {
+  { inOrder = false, asked, repair = false }: { inOrder?: boolean; asked?: number | undefined; repair?: boolean } = {},
+): boolean => {
   const identity = dialogIdentity(dialog)
-  if (!identity) return
+  if (!identity) return false
   const { chatId: exactChatId, id, peerUserId, peerThreadId } = identity
   const existing = db.get(db.ref(DbObjectKind.Dialog, id))
-  if (existing && changedSince(db, `dialog:${id}`, asked)) return applySidecarDialog(db, dialog, chat, asked)
+  if (existing && changedSince(db, `dialog:${id}`, asked)) {
+    applySidecarDialog(db, dialog, chat, asked)
+    return true
+  }
   if (inOrder) noteChange(db, `dialog:${id}`)
   // The read frontier never moves back: an older snapshot keeps the stored
   // frontier together with the count that belongs to it.
@@ -358,14 +366,23 @@ export const upsertDialog = (
         : toId(dialog.collapsedMaxId, messageId),
     ...dialogSnapshotState(dialog, existing),
   }
+  const kept: DialogState =
+    !existing || inOrder ? {} : { ...dialogStateSince(db, existing, asked), ...unansweredDialogState(db, existing) }
   if (existing) {
-    db.replace(
-      inOrder ? model : { ...model, ...dialogStateSince(db, existing, asked), ...unansweredDialogState(db, existing) },
-    )
+    db.replace({ ...model, ...kept })
   } else {
     db.insert(model)
     applyEarlyRead(db, id)
   }
+  const stayed =
+    existing !== undefined &&
+    ((Object.keys(kept) as (keyof DialogState)[]).some((field) => kept[field] !== model[field]) ||
+      (markIsNewer(db, id, asked) && (existing.unreadMark ?? false) !== (dialog.unreadMark ?? false)))
+  if (repair && !stayed) {
+    noteChange(db, `dialog:${id}`)
+    noteChange(db, `replay:${id}`)
+  }
+  return stayed
 }
 
 /**
