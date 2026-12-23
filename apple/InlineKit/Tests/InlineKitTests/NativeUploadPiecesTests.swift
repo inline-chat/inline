@@ -28,6 +28,8 @@ private actor PieceServerMock: NativeUploadRPCTransport {
   /// Delays the first save of part 0 after an upload has finished (a slow first part on the
   /// second upload).
   private let firstPartDelay: Duration
+  /// Answers this many finishes with a failure the client may retry.
+  private var failingFinishes: Int
   private var createdIDs: Set<Data> = []
   private var delayedFirstPart = false
   private var finishedUploads = 0
@@ -48,7 +50,8 @@ private actor PieceServerMock: NativeUploadRPCTransport {
     takesProposedIDs: Bool = false,
     createDelay: Duration = .zero,
     rejectsEarlyParts: Bool = false,
-    firstPartDelay: Duration = .zero
+    firstPartDelay: Duration = .zero,
+    failingFinishes: Int = 0
   ) {
     self.body = body
     self.granularity = granularity
@@ -57,6 +60,7 @@ private actor PieceServerMock: NativeUploadRPCTransport {
     self.createDelay = createDelay
     self.rejectsEarlyParts = rejectsEarlyParts
     self.firstPartDelay = firstPartDelay
+    self.failingFinishes = failingFinishes
   }
 
   private var partCount: UInt32 { UInt32((body.count + 524_287) / 524_288) }
@@ -128,6 +132,11 @@ private actor PieceServerMock: NativeUploadRPCTransport {
     case let (.finishUpload, .finishUpload(input)):
       finishThumbnails.append(input.hasThumbnailFileUniqueID ? input.thumbnailFileUniqueID : nil)
       var finish = FinishUploadResult()
+      if failingFinishes > 0 {
+        failingFinishes -= 1
+        finish.failed = .with { $0.retryable = true }
+        return .finishUpload(finish)
+      }
       let accepted = acceptedParts(input.uploadID)
       let missing = (0 ..< partCount).filter { !accepted.contains($0) }
       if !missing.isEmpty {
@@ -326,6 +335,27 @@ struct NativeUploadPiecesTests {
     await #expect(throws: CancellationError.self) { try await upload.value }
     #expect(await server.methods.contains(.cancelUpload))
     #expect(await server.methods.contains(.finishUpload) == false)
+  }
+
+  @Test("a failed upload stays for another attempt until it is dropped")
+  func dropsFailedUpload() async throws {
+    let body = pattern(700_000)
+    let source = try sourceFile(body)
+    defer { try? FileManager.default.removeItem(at: source) }
+    let server = PieceServerMock(body: body, failingFinishes: 1)
+    let coordinator = DurableUploadCoordinator(transport: server, staging: PieceStaging(), ownerScope: { "owner" })
+    let request = NativeMediaUploadRequest(
+      logicalID: "photo:dropped", fileURL: source, fileName: "a.jpg", mimeType: "image/jpeg", kind: .photo
+    )
+    await #expect(throws: NativeMediaUploadError.self) { try await coordinator.upload(request, progress: { _, _ in }) }
+    #expect(await server.methods.contains(.cancelUpload) == false)
+    await coordinator.discard(logicalID: "photo:dropped")
+    await coordinator.discard(logicalID: "photo:dropped")
+    #expect(await server.methods.count { $0 == .cancelUpload } == 1)
+
+    _ = try await coordinator.upload(request, progress: { _, _ in })
+    await coordinator.discard(logicalID: "photo:dropped")
+    #expect(await server.methods.count { $0 == .cancelUpload } == 1, "a finished upload has nothing to drop")
   }
 
   @Test("after a server takes the proposed upload ID, the next upload's first part goes ahead of the create reply")

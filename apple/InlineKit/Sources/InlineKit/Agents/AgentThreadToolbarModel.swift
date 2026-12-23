@@ -122,7 +122,9 @@ public final class AgentThreadToolbarModel: ObservableObject {
   }
 
   public var explicitModelID: String? {
-    context?.configuration.hasModelID == true ? context?.configuration.modelID : nil
+    AgentThreadChoices.pickedModelID(
+      context?.configuration.hasModelID == true ? context?.configuration.modelID : nil
+    )
   }
 
   public var explicitReasoningID: String? {
@@ -155,12 +157,18 @@ public final class AgentThreadToolbarModel: ObservableObject {
     catalog?.modelTitle(forModelID: effectiveModelID) ?? explicitModelID
   }
 
-  public var reasoningTitle: String? {
+  /// The level this thread runs at; nil while the harness picks one it hasn't
+  /// named. Compose shows only this, never a word for "not known".
+  public var reasoningLevelTitle: String? {
     resolvedTitle(
       explicitID: explicitReasoningID,
       effectiveID: effectiveReasoningID,
       in: availableReasoningOptions
-    ) ?? (automaticReasoningTitle != nil ? String(localized: "Automatic") : nil)
+    )
+  }
+
+  public var reasoningTitle: String? {
+    reasoningLevelTitle ?? (automaticReasoningTitle != nil ? String(localized: "Automatic") : nil)
   }
 
   public var automaticProjectTitle: String? {

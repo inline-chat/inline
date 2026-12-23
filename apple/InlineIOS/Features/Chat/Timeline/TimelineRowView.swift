@@ -52,6 +52,7 @@ final class TimelineRowView: UIView {
   private var swipeDirection = INUserSettings.current.messageGestures.swipeToReplyDirection
   private var swipeStart: CGFloat = 0
   private var swipeArmed = false
+  private var isSwiping = false
   private lazy var replyIndicator: ReplyIndicatorView = {
     let view = ReplyIndicatorView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
     view.isHidden = true
@@ -166,6 +167,75 @@ final class TimelineRowView: UIView {
     )
     actionsButton.isHidden = width < 1
     bringSubviewToFront(actionsButton)
+  }
+
+  // MARK: - Picking messages
+
+  /// How the row looks and acts while messages are being picked.
+  struct Pick {
+    /// Whether the row's message is picked; nil when it can't be (a service message, one still sending).
+    var isOn: Bool?
+    var tint: UIColor
+    /// What VoiceOver reads for the row, which is one button then.
+    var label: String
+    var toggle: () -> Void
+  }
+
+  /// Set while messages are being picked: the row shows a checkmark, incoming messages make room for
+  /// it, and a tap anywhere picks instead of opening a link, a photo or a profile.
+  private(set) var pick: Pick?
+  private var pickView: TimelineRowPickView?
+
+  func setPick(_ pick: Pick?, animated: Bool) {
+    guard pick != nil || self.pick != nil else { return }
+    let isEntering = self.pick == nil
+    self.pick = pick
+    messageView?.accessibilityElementsHidden = pick != nil
+    legacyView?.accessibilityElementsHidden = pick != nil
+    if let pick {
+      let view = pickView ?? {
+        let view = TimelineRowPickView(frame: bounds)
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(view)
+        pickView = view
+        return view
+      }()
+      bringSubviewToFront(view)
+      view.isHidden = false
+      if isEntering { UIView.performWithoutAnimation { view.alpha = animated ? 0 : 1 } }
+      view.show(pick, animated: animated && !isEntering)
+    }
+    let changes = { [self] in
+      layoutPickShift()
+      pickView?.alpha = pick == nil ? 0 : 1
+    }
+    let finish = { [weak self] in
+      guard let self, self.pick == nil else { return }
+      pickView?.isHidden = true
+      pickView?.clear()
+    }
+    guard animated, !UIAccessibility.isReduceMotionEnabled else {
+      UIView.performWithoutAnimation(changes)
+      finish()
+      return
+    }
+    UIView.animate(
+      withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+      animations: changes
+    ) { _ in finish() }
+  }
+
+  /// Incoming messages sit at the checkmark's edge and move over; outgoing ones leave it free.
+  private func layoutPickShift() {
+    let message = shownMessageView?.content?.message ?? legacyView?.fullMessage
+    let moves = pick != nil && message.map { $0.message.out != true && !$0.message.isServiceMessage } == true
+    let direction: CGFloat = effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
+    let shift = moves ? TimelineRowPickView.lane * direction : 0
+    messageView?.frame = bounds.offsetBy(dx: shift, dy: 0)
+    // These are placed by constraints. The list lifts the avatar on its own axis.
+    for view in [legacyView, legacyName, legacyAvatar].compactMap(\.self) {
+      view.layer.setValue(shift, forKeyPath: "transform.translation.x")
+    }
   }
 
   /// The sender's avatar beside the message, where the row shows one: the view, and its bottom and
@@ -528,6 +598,7 @@ final class TimelineRowView: UIView {
 
   func prepareForReuse() {
     accessibilityElementsHidden = false
+    setPick(nil, animated: false)
     isMenuSourceHidden = false
     messageView?.timeView.statusView.prepareForReuse()
     isSendTargetHidden = false
@@ -597,6 +668,7 @@ final class TimelineRowView: UIView {
     let translation = pan.translation(in: self)
     switch pan.state {
       case .began:
+        isSwiping = true
         swipeDirection = INUserSettings.current.messageGestures.swipeToReplyDirection
         swipeStart = translation.x
         replyIndicator.center = CGPoint(
@@ -649,7 +721,9 @@ final class TimelineRowView: UIView {
   }
 
   private func resetSwipe() {
-    guard swipe != nil else { return }
+    // The list's lift of the avatar is in the same transform: only a swipe's is reset.
+    guard isSwiping else { return }
+    isSwiping = false
     for view in swipedViews { view.transform = .identity }
     replyIndicator.isHidden = true
     replyIndicator.alpha = 1
@@ -685,6 +759,77 @@ extension TimelineRowView: UIGestureRecognizerDelegate {
     _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
   ) -> Bool {
     gesture === swipe && other is UIScreenEdgePanGestureRecognizer
+  }
+}
+
+/// The checkmark of a row while messages are being picked, over the whole row: it takes every touch, so
+/// a tap picks the message instead of opening what is under the finger, and a drag still scrolls.
+private final class TimelineRowPickView: UIView {
+  /// What incoming messages move over by: the mark and its margins.
+  static let lane: CGFloat = 34
+  private static let markSize: CGFloat = 22
+  private static let markInset: CGFloat = 10
+
+  private let mark = UIImageView()
+  private var pick: TimelineRowView.Pick?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    mark.contentMode = .scaleAspectFit
+    addSubview(mark)
+    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+  }
+
+  @available(*, unavailable)
+  required init?(coder _: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let isRightToLeft = effectiveUserInterfaceLayoutDirection == .rightToLeft
+    mark.frame = CGRect(
+      x: isRightToLeft ? bounds.width - Self.markInset - Self.markSize : Self.markInset,
+      // On the last line of the bubble, beside the avatar's own level.
+      y: bounds.height - Self.markSize - 6,
+      width: Self.markSize, height: Self.markSize
+    )
+  }
+
+  func show(_ pick: TimelineRowView.Pick, animated: Bool) {
+    let changed = self.pick?.isOn != pick.isOn
+    self.pick = pick
+    mark.isHidden = pick.isOn == nil
+    let isOn = pick.isOn == true
+    let configuration = UIImage.SymbolConfiguration(pointSize: Self.markSize - 2, weight: .regular)
+    mark.image = UIImage(
+      systemName: isOn ? "checkmark.circle.fill" : "circle",
+      withConfiguration: isOn
+        ? configuration.applying(UIImage.SymbolConfiguration(paletteColors: [.white, pick.tint])) : configuration
+    )
+    mark.tintColor = .secondaryLabel
+    isAccessibilityElement = pick.isOn != nil
+    accessibilityLabel = pick.label
+    accessibilityTraits = isOn ? [.button, .selected] : .button
+    guard changed, animated, !UIAccessibility.isReduceMotionEnabled else { return }
+    mark.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+    UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.6, initialSpringVelocity: 0) {
+      self.mark.transform = .identity
+    }
+  }
+
+  func clear() {
+    pick = nil
+    isAccessibilityElement = false
+  }
+
+  @objc private func tapped() {
+    guard let pick, pick.isOn != nil else { return }
+    pick.toggle()
+  }
+
+  override func accessibilityActivate() -> Bool {
+    guard let pick, pick.isOn != nil else { return false }
+    pick.toggle()
+    return true
   }
 }
 

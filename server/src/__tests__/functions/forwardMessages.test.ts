@@ -7,7 +7,7 @@ import { MessageModel } from "@in/server/db/models/messages"
 import { editMessage } from "@in/server/functions/messages.editMessage"
 import { forwardMessages } from "@in/server/functions/messages.forwardMessages"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { setupTestLifecycle, testUtils } from "../setup"
 
 const runId = Date.now()
@@ -156,6 +156,29 @@ describe("forwardMessages DM -> private thread", () => {
     expect(forwarded.fwdFromPeerUserId).toBe(scenario.dmPeerUser.id)
     expect(forwarded.fwdFromSenderId).toBe(scenario.dmPeerUser.id)
     expect(forwarded.fwdFromMessageId).toBe(Number(scenario.sourceMessageId))
+  })
+
+  test("refuses media only a later server knows, before forwarding anything", async () => {
+    const scenario = await createScenario({ sourceFromCurrentUser: false })
+    const later = await testUtils.createTestMessage({
+      messageId: 2,
+      chatId: scenario.sourceChatId,
+      fromId: scenario.dmPeerUser.id,
+      text: "shown by later servers",
+    })
+    await db.execute(sql`update messages set media_type = 'later_kind' where global_id = ${later.globalId}`)
+
+    await expect(
+      forwardMessages(
+        {
+          fromPeerId: scenario.fromPeerId,
+          toPeerId: scenario.toPeerId,
+          messageIds: [scenario.sourceMessageId, BigInt(later.messageId)],
+        },
+        testUtils.functionContext({ userId: scenario.currentUser.id, sessionId: 1 }),
+      ),
+    ).rejects.toMatchObject({ codeNumber: 400 })
+    expect(await db.select().from(messages).where(eq(messages.chatId, scenario.destinationThreadId))).toHaveLength(0)
   })
 
   test("forwards outgoing DM message to a private thread", async () => {

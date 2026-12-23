@@ -110,6 +110,17 @@ public struct SharedSnapshotStore: Sendable {
     return trimmed.isEmpty || trimmed.hasPrefix("$(") ? nil : trimmed
   }
 
+  /// The app group directory with the photos the app exports for its extensions, one
+  /// "user-<id>-<identity>" file per person.
+  public static func avatarDirectoryName(userProfile: String? = infoPlistUserProfile) -> String {
+    if let userProfile { return "IntentAvatars_\(userProfile)" }
+    #if DEBUG
+    return "IntentAvatars_dev"
+    #else
+    return "IntentAvatars"
+    #endif
+  }
+
   static func scope(namespace: String, userProfile: String?) -> String {
     [namespace, userProfile ?? ""]
       .filter { !$0.isEmpty }

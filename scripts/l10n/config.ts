@@ -65,7 +65,7 @@ export const CATALOGS: CatalogConfig[] = [
     ],
   },
   { name: "mac-infoplist", path: "InlineMac/InfoPlist.xcstrings", packages: [] },
-  { name: "share", path: "InlineShareExtension/Localizable.xcstrings", packages: [...KIT, "InlineUI/Sources/InlineUI"] },
+  { name: "share", path: "InlineShareExtension/Localizable.xcstrings", packages: [...KIT, "InlineKit/Sources/InlineShare", "InlineUI/Sources/InlineUI"] },
   { name: "widget", path: "InlineWidgetExtension/Localizable.xcstrings", packages: ["InlineKit/Sources/InlineWidgetUI"] },
 ]
 

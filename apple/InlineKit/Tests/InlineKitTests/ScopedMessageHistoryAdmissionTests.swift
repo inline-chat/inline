@@ -587,6 +587,35 @@ struct ScopedMessageHistoryAdmissionTests {
     }
   }
 
+  @Test("a media or attachment kind this app doesn't know keeps the message's text and the rest of the page")
+  func unknownKindsKeepThePage() throws {
+    let queue = try makeDatabase()
+    var unknownMedia = message(20)
+    // Field 99, length-delimited, empty.
+    unknownMedia.media = try InlineProtocol.MessageMedia(serializedBytes: [0x9A, 0x06, 0x00])
+    var unknownAttachment = message(10)
+    // id = 9, then field 99.
+    unknownAttachment.attachments.attachments = [
+      try InlineProtocol.MessageAttachment(serializedBytes: [0x20, 0x09, 0x9A, 0x06, 0x00]),
+    ]
+    #expect(unknownMedia.hasMedia && unknownMedia.media.media == nil)
+    #expect(unknownAttachment.attachments.attachments[0].attachment == nil)
+
+    var page = InlineProtocol.GetChatHistoryResult()
+    page.messages = [message(30), unknownMedia, unknownAttachment]
+    page.seq = 0
+    var query = GetChatHistoryTransaction(peer: .thread(id: 7))
+    query.context.admissionToken = try queue.read { try HistoryPageAdmissionToken.capture($0, chatId: 7) }
+    try queue.write { db in try GetChatHistoryTransaction.apply(page, context: query.context, db: db) }
+    try queue.read { (db: Database) throws in
+      #expect(try Message.fetchCount(db) == 3)
+      let saved = try #require(try Message.fetchOne(db, key: ["chatId": 7, "messageId": 20]))
+      #expect(saved.text == "Message")
+      #expect(saved.resourceFlags == 0)
+      #expect(try MessageHistoryCoverageStore.holes(db, chatId: 7).isEmpty)
+    }
+  }
+
   @Test("optimistic text edits update only link membership and fence old pages", arguments: [false, true])
   func optimisticEditMembership(suppressedMedia: Bool) throws {
     let queue = try makeDatabase()

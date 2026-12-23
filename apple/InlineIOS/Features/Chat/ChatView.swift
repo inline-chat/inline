@@ -65,6 +65,9 @@ struct ChatView: View {
   @State private var presentedChatInfo: SpaceChatItem?
   @State private var renameRequested = false
   @State private var shownMessageRequest: ShownMessageRequest?
+  @State private var searchRequestRevision = 0
+  /// Search asked for from chat info; it opens once the sheet is gone and the chat can take the keyboard.
+  @State private var searchesAfterChatInfo = false
   @State private var initialMessages: InitialMessages
   @Namespace private var chatInfoTransition
 
@@ -253,6 +256,7 @@ struct ChatView: View {
             notificationSettings: notificationSettings,
             database: appDatabase,
             currentUserId: Auth.shared.getCurrentUserId(),
+            searchChat: { searchRequestRevision &+= 1 },
           ) {
             guard let chatItem = fullChatViewModel.chatItem else { return }
             presentedChatInfo = chatItem
@@ -335,7 +339,7 @@ struct ChatView: View {
         .toastView()
         .onAppear { Self.presentBotSettingsAnswers(from: botChatSettingsCoordinator) }
     }
-    .sheet(item: $presentedChatInfo, onDismiss: { renameRequested = false }) { chatItem in
+    .sheet(item: $presentedChatInfo, onDismiss: chatInfoDismissed) { chatItem in
       chatInfoSheet(chatItem)
     }
     .onAppear {
@@ -508,7 +512,9 @@ struct ChatView: View {
         initiallyEditingInfo: renameRequested,
         showMessageInPresentingChat: { peer, messageID in
           showMessageFromOwnInfo(peer: peer, messageID: messageID)
-        }
+        },
+        // This sheet also shows other chats' info, such as a bot's from its avatar.
+        searchPresentingChat: chatItem.peerId == peerId ? { searchesAfterChatInfo = true } : nil
       )
     }
     // The root's toasts sit under this sheet; chat info's own (auto-delete's undo countdown) show here.
@@ -516,6 +522,13 @@ struct ChatView: View {
     .navigationTransition(.zoom(sourceID: TransitionID.chatInfo, in: chatInfoTransition))
     .presentationDetents([.large])
     .presentationDragIndicator(.hidden)
+  }
+
+  private func chatInfoDismissed() {
+    renameRequested = false
+    guard searchesAfterChatInfo else { return }
+    searchesAfterChatInfo = false
+    searchRequestRevision &+= 1
   }
 
   /// A message this chat's own info asked to show. The revision is the router's at the request,
@@ -768,7 +781,8 @@ struct ChatView: View {
         noAccessNotice: botNoAccessNotice,
         onMessageBotOwner: { ownerUserID in
           router.openPrimaryDestination(.chat(peer: .user(id: ownerUserID)))
-        }
+        },
+        searchRequestRevision: searchRequestRevision
       )
       .task(id: fullChatViewModel.peerUser?.bot == true ? fullChatViewModel.peerUser?.id : nil) {
         // Opening a bot's chat asks again who can reach it; the stored answer shows meanwhile.
@@ -912,6 +926,7 @@ private struct ChatToolbarMoreMenuHost: View {
   let notificationSettings: NotificationSettingsManager
   let database: AppDatabase
   let currentUserId: Int64?
+  let searchChat: () -> Void
   let openChatInfo: () -> Void
 
   @ViewBuilder
@@ -927,6 +942,7 @@ private struct ChatToolbarMoreMenuHost: View {
         notificationSettings: notificationSettings,
         database: database,
         currentUserId: currentUserId,
+        searchChat: searchChat,
         openChatInfo: openChatInfo,
         spaceID: spaceID
       )
@@ -942,6 +958,7 @@ private struct ChatToolbarMoreMenuHost: View {
         notificationSettings: notificationSettings,
         database: database,
         currentUserId: currentUserId,
+        searchChat: searchChat,
         openChatInfo: openChatInfo,
         visibilityMembership: nil
       )
@@ -959,6 +976,7 @@ private struct ChatToolbarObservedVisibilityMenu: View {
   let notificationSettings: NotificationSettingsManager
   let database: AppDatabase
   let currentUserId: Int64?
+  let searchChat: () -> Void
   let openChatInfo: () -> Void
 
   @StateObject private var membershipStatus: SpaceMembershipStatusViewModel
@@ -973,6 +991,7 @@ private struct ChatToolbarObservedVisibilityMenu: View {
     notificationSettings: NotificationSettingsManager,
     database: AppDatabase,
     currentUserId: Int64?,
+    searchChat: @escaping () -> Void,
     openChatInfo: @escaping () -> Void,
     spaceID: Int64
   ) {
@@ -985,6 +1004,7 @@ private struct ChatToolbarObservedVisibilityMenu: View {
     self.notificationSettings = notificationSettings
     self.database = database
     self.currentUserId = currentUserId
+    self.searchChat = searchChat
     self.openChatInfo = openChatInfo
     _membershipStatus = StateObject(wrappedValue: SpaceMembershipStatusViewModel(
       db: database,
@@ -1003,6 +1023,7 @@ private struct ChatToolbarObservedVisibilityMenu: View {
       notificationSettings: notificationSettings,
       database: database,
       currentUserId: currentUserId,
+      searchChat: searchChat,
       openChatInfo: openChatInfo,
       visibilityMembership: membershipStatus.membership
     )
@@ -1025,6 +1046,7 @@ private struct ChatToolbarMoreMenu: View {
   @ObservedObject var notificationSettings: NotificationSettingsManager
   let database: AppDatabase
   let currentUserId: Int64?
+  let searchChat: () -> Void
   let openChatInfo: () -> Void
   let visibilityMembership: Member?
 
@@ -1048,6 +1070,9 @@ private struct ChatToolbarMoreMenu: View {
       if includesTranslationAction {
         Divider()
       }
+
+      Button("Search", systemImage: "magnifyingglass", action: searchChat)
+        .disabled(chat == nil)
 
       Button("Chat Info", systemImage: "info.circle", action: openChatInfo)
 

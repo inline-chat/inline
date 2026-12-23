@@ -80,6 +80,9 @@ final class TimelineMessageMenu: NSObject {
   /// A reaction picked from the custom menu: it closes once the row shows it, or after 0.25 s.
   private var pendingCustomReaction: ChatRowID?
 
+  /// Off while messages are being picked: a hold does nothing then.
+  var isEnabled = true
+
   /// The menu is about to show; the container notes whether the composer has focus.
   var onWillDisplay: (() -> Void)?
   /// The menu is gone; the container gives the composer its focus back.
@@ -105,7 +108,7 @@ final class TimelineMessageMenu: NSObject {
     super.init()
     gesture.addTarget(self, action: #selector(handleHold(_:)))
     gesture.acceptsTouch = { [weak self] point in
-      guard let self, let list = self.list, controller == nil, !systemPresented, !usesSystemMenu,
+      guard let self, isEnabled, let list = self.list, controller == nil, !systemPresented, !usesSystemMenu,
             !list.isDecelerating, !list.isTracking, CACurrentMediaTime() - list.lastFlightCatch > 0.15
       else { return false }
       return target(at: point) != nil
@@ -588,7 +591,7 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
   }
 
   /// The row's rich body as copy blocks, while the row still shows `message`.
-  private static func richCopy(in rowView: TimelineRowView?, for message: FullMessage) -> MessageClipboardDocument? {
+  static func richCopy(in rowView: TimelineRowView?, for message: FullMessage) -> MessageClipboardDocument? {
     guard let messageView = rowView?.shownMessageView, messageView.content?.message.id == message.id else { return nil }
     return messageView.wholeMessageClipboardDocument()
   }
@@ -611,7 +614,7 @@ extension TimelineMessageMenu: UIContextMenuInteractionDelegate {
       system = nil
       releaseLiveSource()
     }
-    guard usesSystemMenu, controller == nil, system == nil, let list, !list.isTracking, !list.isDecelerating,
+    guard isEnabled, usesSystemMenu, controller == nil, system == nil, let list, !list.isTracking, !list.isDecelerating,
           let target = target(at: location)
     else { return nil }
     if let action = customHoldAction(for: target.message) {
