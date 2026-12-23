@@ -104,8 +104,11 @@ export type DisclosureBlock = NodeBase & {
   readonly open: boolean
   readonly activity: DisclosureActivity | undefined
   readonly status: BlockStatus | undefined
-  /** A glyph is drawn only for these; running shows as shimmer, done as plain text. */
-  readonly statusBadge: "waiting" | "failed" | "cancelled" | undefined
+  /**
+   * A glyph is drawn only for these; running shows as shimmer, done as plain text. A failed command is the
+   * agent's own working detail, so it gets none: it doesn't need the reader's worry.
+   */
+  readonly statusBadge: "waiting" | "cancelled" | undefined
   readonly shimmer: boolean
   /** Hidden while `timer` shows. */
   readonly meta: RichText | undefined

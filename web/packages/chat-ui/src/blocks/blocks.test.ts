@@ -1,4 +1,4 @@
-import type { ContentBlock, Entity, MessageActionRows, MessageRow, PhotoInfo, TextRange } from "@inline/core-protocol"
+import type { BlockStatus, ContentBlock, Entity, MessageActionRows, MessageRow, PhotoInfo, TextRange } from "@inline/core-protocol"
 import type { PhotoID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { buildBlockTree, formatElapsed } from "./build"
@@ -222,6 +222,16 @@ describe("block tree: every kind", () => {
     expect(only(built, "promptSuggestions").prompts[0]?.composeText).toBe("Ship it")
     // Only buttons a card draws are claimed; the decided approval claims none.
     expect(built.claimedActionIds).toEqual(["approve", "deny"])
+  })
+
+  it("marks an activity row only while it waits for somebody or was stopped", () => {
+    const badge = (status: BlockStatus) => {
+      const row: ContentBlock = { kind: "disclosure", summary: at("Ran tests", "Ran tests"), style: "default", activity: "command", status, children: [] }
+      return only(tree("Ran tests", [row]), "disclosure").statusBadge
+    }
+    expect([badge("waiting"), badge("cancelled")]).toEqual(["waiting", "cancelled"])
+    // A command that failed is the agent's own working detail, nothing to worry the reader with.
+    expect([badge("failed"), badge("running"), badge("done"), badge("pending")]).toEqual([undefined, undefined, undefined, undefined])
   })
 
   it("keys blocks by kind and path", () => {
