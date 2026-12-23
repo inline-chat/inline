@@ -2737,15 +2737,14 @@ impl Actor {
             self.keep_pending(vec![pending]);
             return;
         };
-        // Input the harness cannot act on yet (a card waits on an answer, or
-        // a turn runs that it cannot join) goes out once that clears, behind
-        // anything already waiting, so input runs in order.
+        // Input for a running turn the harness cannot join goes out once that
+        // turn ends, behind anything already waiting, so input runs in order.
         let waits = if self.held.contains(&pending.id) {
             !allowed
                 || self.held.front() != Some(&pending.id)
-                || self.blocked(&session, &input.delivery)
+                || waits_for_turn(&session, &input.delivery)
         } else {
-            let blocked = self.blocked(&session, &input.delivery);
+            let blocked = waits_for_turn(&session, &input.delivery);
             if blocked || !self.held.is_empty() {
                 self.hold_input(&pending.id, message_id, false, blocked)
                     .await;
@@ -3006,25 +3005,16 @@ impl Actor {
             self.report().await;
             return;
         }
-        let text = if self.card_waiting() {
-            format!(
-                "Held: {} is waiting on your answer to the request above. This goes to it once you answer.",
-                self.agent.agent_name
-            )
-        } else {
-            format!(
-                "Queued: {} can't take messages mid-turn, so this runs after the current turn.",
-                self.agent.agent_name
-            )
-        };
+        let text = format!(
+            "Queued: {} can't take messages mid-turn, so this runs after the current turn.",
+            self.agent.agent_name
+        );
         self.reply(message_id, &text).await;
         self.report().await;
     }
 
-    /// An approval, plan or question card waits on an answer: the harness
-    /// acts on nothing else until it has one. Any open card counts, and only
-    /// while the session holding it still waits on it, so a card left by an
-    /// ended session never holds input.
+    /// An approval, plan or question card waits on an answer. A card left by
+    /// a session that ended does not.
     fn card_waiting(&self) -> bool {
         let Some(session) = &self.session else {
             return false;
@@ -3038,14 +3028,7 @@ impl Actor {
             .any(|card| open.contains(&card.interaction))
     }
 
-    /// Whether this input has to wait: for a card's answer, or for the
-    /// running turn when the harness cannot take it mid-turn.
-    fn blocked(&self, session: &Arc<dyn Session>, delivery: &Delivery) -> bool {
-        (self.card_waiting() && matches!(delivery, Delivery::Turn | Delivery::Steer { .. }))
-            || waits_for_turn(session, delivery)
-    }
-
-    /// Sends the oldest held input once nothing blocks it. Without mid-turn
+    /// Sends the oldest held input once no turn is in its way. Without mid-turn
     /// input each starts its own turn, so the rest wait for that one to
     /// end. Pause keeps them all.
     async fn release_held(&mut self) {
@@ -3060,7 +3043,7 @@ impl Actor {
                 continue;
             };
             if let Some(session) = &self.session
-                && self.blocked(session, &input.delivery)
+                && waits_for_turn(session, &input.delivery)
             {
                 return;
             }
@@ -3782,12 +3765,12 @@ impl Actor {
     // ---------------------------------------------------------------
 
     async fn envelope(&mut self, envelope: Envelope) {
-        let unblocks = matches!(
+        let turn_ended = matches!(
             &envelope.event,
             Event::Turn {
                 phase: TurnPhase::Completed { .. },
                 ..
-            } | Event::InteractionClosed { .. }
+            }
         );
         log::debug!(
             target: "inline::bridge::v2",
@@ -3933,9 +3916,8 @@ impl Actor {
         } else {
             self.report().await;
         }
-        // A card was answered, or the turn completed, failed or stopped:
-        // held input goes out once nothing blocks it, after the turn's answer.
-        if unblocks && !self.held.is_empty() {
+        // Held input goes out after the turn's answer.
+        if turn_ended && !self.held.is_empty() {
             self.release_held().await;
         }
     }
@@ -6428,137 +6410,25 @@ pub(crate) mod recovery_tests {
         interaction
     }
 
-    /// The session answers a card: it stops waiting on it, then reports it
-    /// closed.
-    async fn close_card(
-        work: &mut Actor,
-        harness: &CardHarness,
-        interaction: InteractionId,
-        seq: u64,
-    ) {
-        use inline_agent_bridge::harness::{ClosedBy, DecisionId};
-        let open = work
-            .session
-            .as_ref()
-            .unwrap()
-            .live_work()
-            .interactions
-            .into_iter()
-            .filter(|open| open != &interaction)
-            .collect();
-        (harness.open)(open);
-        let closed = envelope(
-            work,
-            seq,
-            Event::InteractionClosed {
-                id: interaction,
-                by: ClosedBy::Inline {
-                    user: UserId(1),
-                    decision: Some(DecisionId::new("deny").unwrap()),
-                },
-            },
-        );
-        work.envelope(closed).await;
-    }
-
-    /// A message typed while an approval card waits is held with a note
-    /// pointing at the card, and steers the turn once the card is answered:
-    /// after a "No", it is what to do differently.
-    pub(crate) async fn input_waits_for_an_open_card(agent: Arc<Agent>, harness: CardHarness) {
+    /// A message typed while an approval card waits steers the running turn
+    /// at once, and the card stays open for its answer.
+    pub(crate) async fn input_goes_past_an_open_card(agent: Arc<Agent>, harness: CardHarness) {
         let mut work = actor(agent.clone());
         work.command(card_input(&agent, 60)).await;
-        assert_eq!(sent_ids(&harness), ["card-input-60"]);
         let card = open_card(&mut work, &harness, "approval-1", 70);
 
         work.command(card_input(&agent, 61)).await;
-        assert_eq!(
-            sent_ids(&harness),
-            ["card-input-60"],
-            "held while the card waits"
-        );
-        assert_eq!(
-            input_state(&agent, "card-input-61"),
-            Some(InputState::Pending)
-        );
-
-        // Something else happening in the session leaves it held.
-        let usage = envelope(
-            &work,
-            100,
-            Event::Usage {
-                usage: Default::default(),
-            },
-        );
-        work.envelope(usage).await;
-        assert_eq!(sent_ids(&harness), ["card-input-60"]);
-
-        close_card(&mut work, &harness, card, 101).await;
-        let delivered = (harness.sent)();
         assert_eq!(sent_ids(&harness), ["card-input-60", "card-input-61"]);
         assert!(
-            matches!(delivered[1].delivery, Delivery::Steer { .. }),
+            matches!((harness.sent)()[1].delivery, Delivery::Steer { .. }),
             "into the running turn"
         );
-        assert!(work.held.is_empty());
         assert_eq!(
             input_state(&agent, "card-input-61"),
             Some(InputState::Accepted)
         );
-    }
-
-    /// Two cards up (parallel permission requests): answering the newer one
-    /// leaves input held until the older one is answered too.
-    pub(crate) async fn input_waits_for_every_open_card(agent: Arc<Agent>, harness: CardHarness) {
-        let mut work = actor(agent.clone());
-        work.command(card_input(&agent, 60)).await;
-        let older = open_card(&mut work, &harness, "approval-a", 70);
-        let newer = open_card(&mut work, &harness, "approval-b", 71);
-        work.command(card_input(&agent, 61)).await;
-        assert_eq!(sent_ids(&harness), ["card-input-60"]);
-
-        close_card(&mut work, &harness, newer, 100).await;
-        assert_eq!(
-            sent_ids(&harness),
-            ["card-input-60"],
-            "the older card still waits"
-        );
-
-        close_card(&mut work, &harness, older, 101).await;
-        assert_eq!(sent_ids(&harness), ["card-input-60", "card-input-61"]);
-    }
-
-    /// A session that ends with a card up (a crash, or a release) leaves the
-    /// card behind; the next session does not wait on it, so new input runs.
-    /// Input it was holding is kept pending, and offered once.
-    pub(crate) async fn stale_card_holds_nothing(agent: Arc<Agent>, harness: CardHarness) {
-        let mut work = actor(agent.clone());
-        work.command(card_input(&agent, 60)).await;
-        open_card(&mut work, &harness, "approval-1", 70);
-        work.command(card_input(&agent, 61)).await;
-        assert_eq!(work.held.len(), 1);
-
-        // The process dies: no close event, no turn end.
-        (harness.open)(Vec::new());
-        (harness.end_turn)();
-        work.event(HoldEvent::Detached).await;
-        assert!(work.session.is_none());
-        assert!(work.held.is_empty());
-        assert_eq!(work.retained.len(), 1);
-        // The hold machine reporting it too keeps one offer.
-        let held = work.retained[0].clone();
-        work.effect(HoldEffect::PendingNotDelivered { inputs: vec![held] })
-            .await;
-        assert_eq!(work.retained.len(), 1, "offered once");
-
-        // The next message opens a fresh session and runs: the old card
-        // waits on nothing there.
-        work.command(card_input(&agent, 62)).await;
-        assert_eq!(sent_ids(&harness), ["card-input-60", "card-input-62"]);
-        assert_eq!(
-            (harness.sent)()[1].delivery,
-            Delivery::Turn,
-            "a turn of its own"
-        );
+        assert!(work.card_waiting(), "the card still waits");
+        assert_eq!(work.cards[&70].interaction, card);
     }
 
     /// A session that ends with a card up (its process exits or the

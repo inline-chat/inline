@@ -204,8 +204,9 @@ Mid-turn direct input steers the running turn when the provider supports it.
 - Output mode (`AgentOutputMode`, `bridge/v2/render.rs`): **Detailed**
   (default) shows prose plus grouped, collapsible tool rows and a separate final
   answer; **Friendly** shows only short prose updates and the answer.
-  Approvals, questions and errors are cards in both. A consumed steer ends the
-  current progress message.
+  Approvals, questions and errors are cards in both. A message typed while a
+  card is open goes to the agent, which reads it once the card is answered. A
+  consumed steer ends the current progress message.
 - Approvals, plans, questions, reviews and suggestions render as native blocks
   (`bridge/v2/blocks/`). Approving needs the approve grant; any grant may answer
   a question.
