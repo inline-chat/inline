@@ -4,8 +4,8 @@
 //! So under it, a bridge that loses Inline has to retry in its own process.
 //!
 //! This runs the released 0.7.26 supervisor on a throwaway account, against a
-//! real Inline server, and cuts the network three times at the one point where
-//! an outage ends a bridge run: the owner's connection is up, and the bridge
+//! real Inline server, and cuts the network three times at the point where an
+//! outage ends a bridge run: the owner's connection is up, and the bridge
 //! waits for its first answer, the owner's DM with the bot. (An ordinary
 //! dropped connection, or a server that is down, is retried further in.)
 //!
@@ -35,7 +35,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_tungstenite::tungstenite::Message;
 
-/// Failed exits the supervisor allows, less one: the third rolls back.
+/// The supervisor rolls back on the third failed exit within ten minutes.
 const OUTAGES: usize = 3;
 /// The supervisor looks at its bridge every three seconds.
 const SUPERVISOR_POLLS: Duration = Duration::from_secs(8);
