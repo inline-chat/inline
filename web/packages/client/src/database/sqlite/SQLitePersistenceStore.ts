@@ -189,39 +189,43 @@ const firstRow = (
   bind?: BindingSpec,
 ): PayloadRow | undefined => rows(db, sql, bind)[0]
 
+/** The read of one row by its ID; `undefined` when the ID cannot name one. */
+const selectById = (
+  kind: DbObjectKind,
+  id: DbModel["id"],
+): { sql: string; bind: BindableValue[] } | undefined => {
+  if (kind === DbObjectKind.Message) {
+    const [targetChatId, targetMessageId] = String(id).split(":")
+    if (!targetChatId || !targetMessageId) return undefined
+    return {
+      sql: "SELECT payload FROM message WHERE chat_id = ? AND message_id = ?",
+      bind: [exactId(targetChatId), exactId(targetMessageId)],
+    }
+  }
+  let key: ReturnType<typeof compositeKey>
+  try {
+    key = compositeKey(kind, id)
+  } catch {
+    return undefined
+  }
+  return key
+    ? {
+        sql: `SELECT payload FROM ${tableByKind[kind]} WHERE ${key.sql}`,
+        bind: key.bind,
+      }
+    : {
+        sql: `SELECT payload FROM ${tableByKind[kind]} WHERE ${idColumn(kind)} = ?`,
+        bind: [idValue(kind, id)],
+      }
+}
+
 const getModel = <K extends DbObjectKind>(
   db: Database,
   kind: K,
   id: DbModels[K]["id"],
 ): DbModels[K] | undefined => {
-  let row: PayloadRow | undefined
-  if (kind === DbObjectKind.Message) {
-    const [targetChatId, targetMessageId] = String(id).split(":")
-    if (!targetChatId || !targetMessageId) return undefined
-    row = firstRow(
-      db,
-      "SELECT payload FROM message WHERE chat_id = ? AND message_id = ?",
-      [exactId(targetChatId), exactId(targetMessageId)],
-    )
-  } else {
-    let key: ReturnType<typeof compositeKey>
-    try {
-      key = compositeKey(kind, id)
-    } catch {
-      return undefined
-    }
-    row = key
-      ? firstRow(
-          db,
-          `SELECT payload FROM ${tableByKind[kind]} WHERE ${key.sql}`,
-          key.bind,
-        )
-      : firstRow(
-          db,
-          `SELECT payload FROM ${tableByKind[kind]} WHERE ${idColumn(kind)} = ?`,
-          [idValue(kind, id)],
-        )
-  }
+  const select = selectById(kind, id)
+  const row = select && firstRow(db, select.sql, select.bind)
   return row ? decodeRow(kind, row, id) : undefined
 }
 
@@ -644,19 +648,38 @@ const deleteWrite = (
   }
 }
 
+/** The statements of one transaction or one read, each compiled once. */
 class StatementCache {
   private readonly statements = new Map<string, PreparedStatement>()
 
   constructor(private readonly db: Database) {}
 
-  run(write: SqliteWrite) {
-    let statement = this.statements.get(write.sql)
+  private prepared(sql: string): PreparedStatement {
+    let statement = this.statements.get(sql)
     if (!statement) {
-      statement = this.db.prepare(write.sql)
-      this.statements.set(write.sql, statement)
+      statement = this.db.prepare(sql)
+      this.statements.set(sql, statement)
     }
+    return statement
+  }
+
+  run(write: SqliteWrite) {
+    const statement = this.prepared(write.sql)
     statement.bind(write.bind).stepReset()
     statement.clearBindings()
+  }
+
+  /** The rows of a `SELECT payload …`. */
+  payloads(sql: string, bind: BindableValue[]): PayloadRow[] {
+    const statement = this.prepared(sql)
+    const found: PayloadRow[] = []
+    statement.bind(bind)
+    try {
+      while (statement.step()) found.push({ payload: statement.get(0) })
+    } finally {
+      statement.reset()
+    }
+    return found
   }
 
   close() {
@@ -691,11 +714,23 @@ class SQLiteCollection<K extends DbObjectKind>
   }
 
   async getMany(ids: DbModels[K]["id"][]) {
-    const db = await this.store.database()
-    return ids.flatMap((id) => {
-      const model = getModel(db, this.kind, id)
-      return model ? [model] : []
-    })
+    return this.read((statements) =>
+      ids.flatMap((id) => {
+        const select = selectById(this.kind, id)
+        const row = select && statements.payloads(select.sql, select.bind)[0]
+        return row ? [decodeRow(this.kind, row, id)] : []
+      }),
+    )
+  }
+
+  /** A read of many rows: a thousand by ID compile their SQL once, not a thousand times. */
+  private async read<T>(body: (statements: StatementCache) => T): Promise<T> {
+    const statements = new StatementCache(await this.store.database())
+    try {
+      return body(statements)
+    } finally {
+      statements.close()
+    }
   }
 
   async getAll() {
@@ -709,20 +744,18 @@ class SQLiteCollection<K extends DbObjectKind>
     ) {
       return []
     }
-    const db = await this.store.database()
-    const result: DbModels[K][] = []
-    for (const targetKey of new Set(targetKeys)) {
-      result.push(
-        ...rows(
-          db,
-          `SELECT payload FROM deferred_update
-           WHERE target_key = ?
-           ORDER BY seq, date, id`,
-          [targetKey],
-        ).map((row) => decodeRow(this.kind, row)),
-      )
-    }
-    return result
+    return this.read((statements) =>
+      Array.from(new Set(targetKeys)).flatMap((targetKey) =>
+        statements
+          .payloads(
+            `SELECT payload FROM deferred_update
+             WHERE target_key = ?
+             ORDER BY seq, date, id`,
+            [targetKey],
+          )
+          .map((row) => decodeRow(this.kind, row)),
+      ),
+    )
   }
 
   async getDeferredUpdatesByUpdateTypes(updateTypes: string[]) {
