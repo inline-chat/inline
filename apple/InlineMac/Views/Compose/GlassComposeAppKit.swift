@@ -876,9 +876,9 @@ class GlassComposeAppKit: NSView {
       textEditor.showPlaceholder(true)
     }
     initializedDraft = true
-    if case .chat = usage, state.lostSavedEdit {
+    if case .chat = usage, let ended = state.endedEdit {
       draftBeforeEdit.resume()
-      restoreDraftAfterEdit(keepsTextWithoutDraft: true)
+      restoreDraftAfterEdit(keepsTextWithoutDraft: ended == .messageGone)
     }
   }
 
@@ -4526,6 +4526,7 @@ extension GlassComposeAppKit {
 
   /// The edit was sent or cancelled: the draft it interrupted comes back.
   private func restoreDraftAfterEdit(keepsTextWithoutDraft: Bool = false) {
+    state.draftReturned()
     let draft = draftBeforeEdit.end { toAttributedString(text: $0.text, entities: $0.entities) }
     if draft == nil, keepsTextWithoutDraft { return }
     textEditor.replaceAttributedString(draft ?? textEditor.createAttributedString(""))

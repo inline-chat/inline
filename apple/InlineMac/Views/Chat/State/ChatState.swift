@@ -38,6 +38,7 @@ class ChatState {
     var editingMsgId: Int64?
     /// The reply an edit interrupted. It comes back with the draft when the edit is over.
     var replyBeforeEdit: Int64?
+    var endedEdit: EndedEdit?
     var forwardContext: ForwardContext?
     var sendSilently: Bool
 
@@ -45,6 +46,7 @@ class ChatState {
       case replyingToMsgId
       case editingMsgId
       case replyBeforeEdit
+      case endedEdit
       case forwardContext
       case sendSilently
     }
@@ -66,6 +68,7 @@ class ChatState {
       replyingToMsgId = try container.decodeIfPresent(Int64.self, forKey: .replyingToMsgId)
       editingMsgId = try container.decodeIfPresent(Int64.self, forKey: .editingMsgId)
       replyBeforeEdit = try container.decodeIfPresent(Int64.self, forKey: .replyBeforeEdit)
+      endedEdit = try container.decodeIfPresent(EndedEdit.self, forKey: .endedEdit)
       forwardContext = try container.decodeIfPresent(ForwardContext.self, forKey: .forwardContext)
       sendSilently = try container.decodeIfPresent(Bool.self, forKey: .sendSilently) ?? false
     }
@@ -75,6 +78,7 @@ class ChatState {
       try container.encodeIfPresent(replyingToMsgId, forKey: .replyingToMsgId)
       try container.encodeIfPresent(editingMsgId, forKey: .editingMsgId)
       try container.encodeIfPresent(replyBeforeEdit, forKey: .replyBeforeEdit)
+      try container.encodeIfPresent(endedEdit, forKey: .endedEdit)
       try container.encodeIfPresent(forwardContext, forKey: .forwardContext)
       try container.encode(sendSilently, forKey: .sendSilently)
     }
@@ -110,8 +114,22 @@ class ChatState {
     data.replyingToMsgId != nil || data.editingMsgId != nil || data.forwardContext != nil
   }
 
-  /// The saved edit's message was deleted before this launch, so the edit is over.
-  private(set) var lostSavedEdit = false
+  enum EndedEdit: String, Codable {
+    /// Something else took its place, such as a forward into this chat.
+    case replaced
+    /// Its message was deleted before this launch.
+    case messageGone
+  }
+
+  /// An edit is over and no composer has put the draft back yet, as when the chat is closed: until then
+  /// the saved draft holds the edited text.
+  var endedEdit: EndedEdit? { data.endedEdit }
+
+  func draftReturned() {
+    guard data.endedEdit != nil else { return }
+    data.endedEdit = nil
+    save()
+  }
 
   public let replyingToMsgIdPublisher = PassthroughSubject<Int64?, Never>()
   public let editingMsgIdPublisher = PassthroughSubject<Int64?, Never>()
@@ -145,7 +163,7 @@ class ChatState {
     guard let editingMsgId = data.editingMsgId else { return }
     let message = try? FullMessage.get(messageId: editingMsgId, chatId: chatId)
     guard message == nil else { return }
-    lostSavedEdit = true
+    data.endedEdit = .messageGone
     data.editingMsgId = nil
     data.replyingToMsgId = data.replyBeforeEdit
     data.replyBeforeEdit = nil
@@ -221,6 +239,7 @@ class ChatState {
     data.editingMsgId = nil
     data.replyBeforeEdit = nil
     data.replyingToMsgId = reply
+    data.endedEdit = .replaced
     editingMsgIdPublisher.send(nil)
     if let reply { replyingToMsgIdPublisher.send(reply) }
     save()
