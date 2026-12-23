@@ -6,7 +6,7 @@ import SwiftUI
 struct SharePreview: View {
   let model: ShareModel
 
-  static let tileSize: CGFloat = 56
+  static let tileSize: CGFloat = 48
 
   var body: some View {
     if model.files.count > 1 {

@@ -22,7 +22,8 @@ struct ShareView: View {
 
   @State private var searchText = ""
   @State private var isSearching = false
-  @State private var selected: Set<Int64>
+  /// In the order they were picked.
+  @State private var selected: [Int64]
   @State private var caption = ""
 
   init(
@@ -62,7 +63,7 @@ struct ShareView: View {
               Text("Send to")
                 .font(.headline)
                 .foregroundStyle(.primary)
-              Text(subtitle)
+              Text(model.content?.summary ?? String(localized: "Share to Inline"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -139,22 +140,14 @@ struct ShareView: View {
     }
   }
 
-  private var subtitle: String {
-    if let chats, !selected.isEmpty {
-      let chosen = chats.all.filter { selected.contains($0.id) }
-      return chosen.count == 1 ? chats.title(of: chosen[0]) : String(localized: "\(chosen.count) selected")
-    }
-    return model.content?.summary ?? String(localized: "Share to Inline")
-  }
-
   private func send(withoutFailedFile: Bool = false) {
     guard let chats else { return }
     onSend(SendRequest(
       caption: caption,
-      chats: chats.all.filter { selected.contains($0.id) },
+      chats: chats.chats(selected),
       withoutFailedFile: withoutFailedFile,
       // After a partial failure, what stays chosen is what is still missing.
-      onDelivered: { delivered in if model.phase != .sent { selected.subtract(delivered) } }
+      onDelivered: { delivered in if model.phase != .sent { selected.removeAll { delivered.contains($0) } } }
     ))
   }
 }
@@ -164,7 +157,7 @@ private struct ShareChatPicker: View {
   let chats: ShareChats
   @Binding var searchText: String
   @Binding var isSearching: Bool
-  @Binding var selected: Set<Int64>
+  @Binding var selected: [Int64]
   @Binding var caption: String
   let onSend: () -> Void
 
@@ -175,12 +168,13 @@ private struct ShareChatPicker: View {
 
   var body: some View {
     // A plain background is part of the bar, so it moves with it. The system's scroll edge effect
-    // jumps to where the keyboard will end and blurs the chats in between.
+    // jumps to where the keyboard will end and blurs the chats in between. It reaches down behind
+    // the keyboard, which would otherwise show the chats through it.
     ScrollViewReader { scroll in
       list
         .safeAreaInset(edge: .bottom, spacing: 0) {
           bar
-            .background(Color(uiColor: .systemBackground))
+            .background { Color(uiColor: .systemBackground).padding(.bottom, -600) }
             .overlay(alignment: .top) { Divider() }
         }
         .onChange(of: found) { scroll.scrollTo(Self.top, anchor: .top) }
@@ -197,9 +191,12 @@ private struct ShareChatPicker: View {
       .transition(.opacity)
     } else if !selected.isEmpty {
       ShareComposerBar(
+        chats: chats,
+        picked: chats.chats(selected),
         notices: model.notices,
         canSend: model.canSend,
         caption: $caption,
+        onRemove: { toggle($0) },
         onSend: onSend
       )
       .transition(.opacity)
@@ -207,13 +204,14 @@ private struct ShareChatPicker: View {
   }
 
   private var list: some View {
-    let visible = chats.matching(searchText, selected: selected, found: found)
+    let picked = Set(selected)
+    let visible = chats.matching(searchText, selected: picked, found: found)
     return List {
       if !isSearching {
         SharePreview(model: model)
           .id(Self.top)
           .listRowSeparator(.hidden)
-          .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+          .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
       }
 
       if visible.isEmpty {
@@ -230,14 +228,17 @@ private struct ShareChatPicker: View {
             chat: chat,
             title: chats.title(of: chat),
             user: chats.user(of: chat),
-            isSelected: selected.contains(chat.id)
+            isSelected: picked.contains(chat.id)
           )
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
       }
     }
     .listStyle(.plain)
+    // The rows set their own height; the system's minimum is taller.
+    .environment(\.defaultMinListRowHeight, 0)
     .scrollDismissesKeyboard(.interactively)
   }
 
@@ -253,9 +254,13 @@ private struct ShareChatPicker: View {
   private func toggle(_ chat: SharedChat) {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     withAnimation(.snappy(duration: 0.16, extraBounce: 0)) {
-      selected.formSymmetricDifference([chat.id])
+      if let index = selected.firstIndex(of: chat.id) {
+        selected.remove(at: index)
+        return
+      }
+      selected.append(chat.id)
       // A chat found by searching is ready to send to, and Send is where the search field was.
-      if isSearching, selected.contains(chat.id) {
+      if isSearching {
         found = found.filter { $0 != chat.id } + [chat.id]
         searchText = ""
         isSearching = false

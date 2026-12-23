@@ -9,13 +9,13 @@ struct ShareDestinationRow: View, Equatable {
   let user: SharedUser?
   let isSelected: Bool
 
-  private static let avatarSize: CGFloat = 34
-  private static let minimumRowHeight: CGFloat = 46
+  private static let avatarSize: CGFloat = 28
+  /// The smallest height that is still easy to tap. Larger text makes the row taller.
+  private static let minimumRowHeight: CGFloat = 44
 
   nonisolated static func == (lhs: ShareDestinationRow, rhs: ShareDestinationRow) -> Bool {
     lhs.chat.id == rhs.chat.id
       && lhs.title == rhs.title
-      && lhs.chat.pinned == rhs.chat.pinned
       && lhs.chat.emoji == rhs.chat.emoji
       && lhs.chat.isReplyThread == rhs.chat.isReplyThread
       && lhs.user == rhs.user
@@ -26,24 +26,16 @@ struct ShareDestinationRow: View, Equatable {
     HStack(spacing: 10) {
       ShareAvatarView(chat: chat, title: title, user: user, size: Self.avatarSize)
 
-      HStack(spacing: 6) {
-        Text(title)
-          .font(.body)
-          .foregroundStyle(.primary)
-          .lineLimit(1)
-          .frame(maxWidth: .infinity, alignment: .leading)
-
-        if chat.pinned == true {
-          Image(systemName: "pin.fill")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("Pinned")
-        }
-      }
+      Text(title)
+        .font(.body)
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
 
       ShareSelectionIndicator(isSelected: isSelected)
         .accessibilityHidden(true)
     }
+    .padding(.vertical, 6)
     .frame(minHeight: Self.minimumRowHeight)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
@@ -58,7 +50,7 @@ private struct ShareSelectionIndicator: View, Equatable {
   var body: some View {
     ZStack {
       Circle()
-        .strokeBorder(Color.secondary.opacity(isSelected ? 0 : 0.36), lineWidth: 1.6)
+        .strokeBorder(Color.secondary.opacity(isSelected ? 0 : 0.3), lineWidth: 1.2)
 
       Circle()
         .fill(Color.accentColor)
@@ -66,17 +58,17 @@ private struct ShareSelectionIndicator: View, Equatable {
         .opacity(isSelected ? 1 : 0)
 
       Image(systemName: "checkmark")
-        .font(.system(size: 11, weight: .bold))
+        .font(.system(size: 10, weight: .bold))
         .foregroundStyle(.white)
         .scaleEffect(isSelected ? 1 : 0.55)
         .opacity(isSelected ? 1 : 0)
     }
-    .frame(width: 22, height: 22)
+    .frame(width: 20, height: 20)
     .animation(.snappy(duration: 0.14, extraBounce: 0), value: isSelected)
   }
 }
 
-private struct ShareAvatarView: View, Equatable {
+struct ShareAvatarView: View, Equatable {
   let chat: SharedChat
   let title: String
   let user: SharedUser?
