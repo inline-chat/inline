@@ -38,7 +38,7 @@ dialog row ──► controller.setReadState({ unreadCount, readMaxId })
 
 ## Model
 
-**Modes.** `following` (at the bottom; new rows keep it there), `reading` (somewhere in history; nothing moves what the reader sees), `target` (a jump in progress), `restoring` (opened at a saved place or the unread line; that row is held until the user moves).
+**Modes.** `following` (at the newest message; new rows keep it there; the end of a loaded part of history is not that), `reading` (somewhere in history; nothing moves what the reader sees), `target` (a jump in progress), `restoring` (opened at a saved place or the unread line; that row is held until the user moves).
 
 **Anchors.** Captured on user input, user scroll, placement and landing: every visible message row with its offset from the viewport top, in reading order, rows that start on screen before a row cut by the top edge (so a tall row cut at the top grows out of sight instead of pushing the text being read). Separators are never anchors: a day separator moves above older rows of its own day when they load. The first anchor still rendered is the reference row; deleting it falls back to the next.
 

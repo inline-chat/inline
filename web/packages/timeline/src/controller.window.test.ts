@@ -75,6 +75,27 @@ describe("window growth", () => {
   })
 })
 
+describe("scrolling through pages", () => {
+  it("keeps the place of a reader at the end of the loaded rows when the next page comes", () => {
+    const h = createHarness()
+    const HISTORY = { hasOlder: true, hasNewer: true, atLatest: false, loading: "none" } as const
+    h.open({ kind: "message", messageId: mid(50) }, history(20, 80), HISTORY)
+    for (let i = 0; i < 40; i++) h.scroll(200)
+    expect(Math.abs(h.distance())).toBeLessThanOrEqual(1)
+    expect(h.controller.mode.peek()).toBe("reading")
+    h.advance(400)
+    const reading = h.reading()
+    const before = h.top(reading)
+    h.update(history(20, 130), HISTORY)
+    h.advance(400)
+    expect(h.top(reading)).toBeCloseTo(before, 0)
+    // The last page of them, up to the newest message.
+    h.update(history(20, 180), LIVE)
+    h.advance(400)
+    expect(h.top(reading)).toBeCloseTo(before, 0)
+  })
+})
+
 describe("load more edge cases", () => {
   it("asks again after an older request that brought nothing", () => {
     const h = createHarness()

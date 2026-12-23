@@ -621,7 +621,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (previous !== "following" && next === "following" && !userScrolling) evaluateRead()
   }
 
-  const settledMode = (): TimelineMode => (inZone() ? "following" : "reading")
+  /** The end of a loaded part of history is not the newest message: whoever rests there reads on from it. */
+  const settledMode = (): TimelineMode => (inZone() && renderedAtLatest() ? "following" : "reading")
 
   const flash = (key: ItemKey) => highlight.set({ key, seq: ++highlightSeq })
 
