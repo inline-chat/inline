@@ -654,6 +654,42 @@ async fn a_late_cleanup_keeps_a_sign_out() {
     assert_eq!(backend.queued_realtime_events.lock().await.len(), 1);
 }
 
+/// The cleanup after a failed call may run before the next connection opens,
+/// before that one is caught up, or after.
+#[tokio::test]
+async fn late_cleanup_leaves_the_next_connection_alone() {
+    for cleanup_at in 0..3 {
+        let server = Server::default();
+        let backend = synced_backend(&server).await;
+        assert!(next(&backend).await.unwrap().is_empty());
+        let old = backend.realtime.lock().await.clone().unwrap();
+        cut(&server, &backend).await;
+
+        if cleanup_at == 0 {
+            backend.clear_realtime_if_current(&old).await;
+        }
+        let session = backend.require_session().await.unwrap();
+        backend.ensure_realtime(&session).await.unwrap();
+        if cleanup_at == 1 {
+            backend.clear_realtime_if_current(&old).await;
+        }
+        // Not listened on before it is caught up.
+        assert!(next(&backend).await.is_err(), "cleanup at {cleanup_at}");
+        assert!(next(&backend).await.unwrap().is_empty());
+        let event = RealtimeEvent::Updates(vec![server.write(40, now())]);
+        backend.queued_realtime_events.lock().await.push_back(event);
+        if cleanup_at == 2 {
+            backend.clear_realtime_if_current(&old).await;
+        }
+
+        // Kept, and still listening on the same connection.
+        assert_eq!(next(&backend).await.unwrap(), [(40, 1)]);
+        server.send(41);
+        assert_eq!(next(&backend).await.unwrap(), [(41, 1)]);
+        assert_eq!(server.calls().len(), 2, "cleanup at {cleanup_at}");
+    }
+}
+
 #[tokio::test]
 async fn a_drop_during_a_catch_up_is_caught_up_too() {
     for lost_call in ["state", "user", "chat"] {
