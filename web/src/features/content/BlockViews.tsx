@@ -22,6 +22,7 @@ import type {
   TableBlock,
   WidgetBlock,
 } from "@inline/chat-ui"
+import { CodeText } from "@inline/chat-ui/solid"
 import type { BlockStatus } from "@inline/core-protocol"
 import { createDerivedModel, createModel } from "@inline/reactive/solid"
 import { IconButton, sx } from "@inline/ui/solid"
@@ -33,6 +34,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { Dynamic } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
+import { findMarkClass } from "../message/find-mark"
 import { AgentCard } from "./AgentCards"
 import { FormView } from "./FormView"
 import { CheckIcon, ChevronIcon, CircleIcon, ClockIcon, CopyIcon, StopIcon, WarningIcon } from "./icons"
@@ -157,7 +159,9 @@ function CodeView(props: { block: CodeBlock; ctx: RowContent }) {
         )}
       </figcaption>
       <pre dir="ltr" tabindex={0} {...stylex.attrs(styles.codeBody)}>
-        <code>{props.block.code}</code>
+        <code>
+          <CodeText text={props.block.code} find={props.block.find} findClass={findMarkClass} />
+        </code>
       </pre>
     </figure>
   )

@@ -28,6 +28,7 @@ import { createMemo, For, Show } from "solid-js"
 import type { MessageActionsController } from "./actions"
 import type { ContentRenderOptions, MessageRowContentSource } from "./content-slots"
 import type { FindRanges, HighlightText } from "./find"
+import { findMarkClass } from "./find-mark"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
 import type { MessageTimes, ReplyPresentation, SenderPresentation } from "./presentation"
@@ -895,19 +896,6 @@ const text = stylex.create({
     borderRadius: "2px",
     backgroundColor: `color-mix(in srgb, ${color.yellow} 45%, transparent)`,
   },
-  // Find in chat: solid orange with dark text, so it reads the same on every
-  // bubble, theme and appearance, and differs from the translucent yellow of
-  // the `highlight` entity. Forced colors use the system's Mark colors.
-  find: {
-    color: { default: "#1d1d1f", "@media (forced-colors: active)": "MarkText" },
-    backgroundColor: { default: color.orange, "@media (forced-colors: active)": "Mark" },
-    borderRadius: "3px",
-    boxShadow: `0 0 0 1px ${color.orange}`,
-    outline: { default: null, "@media (forced-colors: active)": "1px solid MarkText" },
-    forcedColorAdjust: "none",
-    boxDecorationBreak: "clone",
-    WebkitBoxDecorationBreak: "clone",
-  },
 })
 
 const outgoingText = stylex.create({
@@ -936,7 +924,7 @@ const textClasses: MessageTextClassNames = {
   math: className(text.math),
   code: className(text.code),
   highlight: className(text.highlight),
-  find: className(text.find),
+  find: findMarkClass,
 }
 
 const outgoingTextClasses: MessageTextClassNames = {

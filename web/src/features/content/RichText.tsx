@@ -13,6 +13,7 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { themeColor } from "@inline/ui/tokens/theme-color.stylex"
+import { findMarkClass } from "../message/find-mark"
 import type { RowContent } from "./row-content"
 
 export function RichTextView(props: { text: RichText; ctx: RowContent }) {
@@ -141,6 +142,7 @@ const incomingClasses: MessageTextClassNames = {
   math: className(text.math),
   code: className(text.code),
   highlight: className(text.highlight),
+  find: findMarkClass,
 }
 
 const outgoingClasses: MessageTextClassNames = {

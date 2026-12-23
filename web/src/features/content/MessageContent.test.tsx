@@ -93,6 +93,33 @@ describe("MessageContent", () => {
     expect(mounted.mutations()).toBeLessThanOrEqual(2)
   })
 
+  it("marks what find in chat matched in an agent's message, in its text and in its code", () => {
+    const text = "Deploy build 3327\ninline deploy --build 3327"
+    const blocks: MessageRow["blocks"] = [
+      { kind: "heading", level: 2, text: { offset: 0, length: 17 } },
+      { kind: "code", language: "sh", text: { offset: 18, length: 26 } },
+    ]
+    const message = row({ text, blocks, media: undefined, forward: undefined, via: undefined })
+    mounted = mount(() => (
+      <MessageContent
+        message={message}
+        env={env}
+        highlightRanges={[
+          [7, 12],
+          [34, 39],
+        ]}
+      />
+    ))
+    const marks = [...mounted.container.querySelectorAll("mark[data-kind='find']")]
+    expect(marks.map((mark) => [mark.closest("[data-block]")?.getAttribute("data-block"), mark.textContent])).toEqual([
+      ["heading", "build"],
+      ["code", "build"],
+    ])
+    // Drawn by the app, not in the browser's own yellow.
+    expect(marks.map((mark) => mark.className)).toEqual(["find", "find"])
+    expect(mounted.container.querySelector("pre")?.textContent).toBe("inline deploy --build 3327")
+  })
+
   it("draws nothing for a row without content, and appears when content arrives", () => {
     const source = signal(row({ media: undefined, forward: undefined, via: undefined }))
     mounted = mount(() => <View source={source} />)

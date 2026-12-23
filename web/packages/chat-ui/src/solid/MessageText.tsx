@@ -31,7 +31,7 @@ import type { AppLink, MailLink, PhoneLink, WebLink } from "../links"
 import type {
   BlockNode,
   BotCommandNode,
-  CodeBlockNode,
+  FindSpan,
   InlineNode,
   LinkNode,
   Mark,
@@ -184,22 +184,31 @@ function Runs(props: { runs: readonly TextRun[]; ctx: Context }) {
 }
 
 /** Code text with its find matches as `<mark data-kind="find">`; plain text without any. */
-const codeText = (node: CodeBlockNode, ctx: Context, render: (text: string) => JSX.Element): JSX.Element => {
-  const find = node.find
-  if (!find || find.length === 0) return render(node.text)
+const codeText = (
+  text: string,
+  find: readonly FindSpan[] | undefined,
+  findClass: string | undefined,
+  render: (text: string) => JSX.Element,
+): JSX.Element => {
+  if (!find || find.length === 0) return render(text)
   const parts: JSX.Element[] = []
   let cursor = 0
   for (const span of find) {
-    if (span.start > cursor) parts.push(render(node.text.slice(cursor, span.start)))
+    if (span.start > cursor) parts.push(render(text.slice(cursor, span.start)))
     parts.push(
-      <mark class={ctx.classNames.find} data-kind="find">
-        {render(node.text.slice(span.start, span.end))}
+      <mark class={findClass} data-kind="find">
+        {render(text.slice(span.start, span.end))}
       </mark>,
     )
     cursor = span.end
   }
-  if (cursor < node.text.length) parts.push(render(node.text.slice(cursor)))
+  if (cursor < text.length) parts.push(render(text.slice(cursor)))
   return parts
+}
+
+/** A code block's text with its find matches marked, for a view that draws the block itself (`CodeBlock`). */
+export function CodeText(props: { text: string; find?: readonly FindSpan[] | undefined; findClass?: string | undefined }) {
+  return <>{codeText(props.text, props.find, props.findClass, plainText)}</>
 }
 
 /** Mentions, thread references and bot commands: a span, made a keyboard-reachable link when it has a handler. */
@@ -367,7 +376,7 @@ function InlineBlock(props: { node: BlockNode; ctx: Context }) {
       <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
         {(node) => (
           <code class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
-            {codeText(node(), props.ctx, withBreaks)}
+            {codeText(node().text, node().find, props.ctx.classNames.find, withBreaks)}
           </code>
         )}
       </Match>
@@ -408,7 +417,7 @@ function Block(props: { node: BlockNode; ctx: Context }) {
       <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
         {(node) => (
           <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
-            <code>{codeText(node(), props.ctx, plainText)}</code>
+            <code>{codeText(node().text, node().find, props.ctx.classNames.find, plainText)}</code>
           </pre>
         )}
       </Match>

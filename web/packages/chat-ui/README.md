@@ -86,7 +86,7 @@ The view renders web links with `target="_blank" rel="noopener noreferrer"`, mai
 
 ## Find highlights (`text/highlight.ts`)
 
-`highlightTextDocument(doc, ranges)` (and `applyHighlights`, `BlockTreeOptions.highlightRanges`) mark find-in-chat matches; `MessageText` draws the result. Ranges are UTF-16 `[start, end)` into the message's original text, as `{ start, end }` or `[start, end]`.
+`highlightTextDocument(doc, ranges)` (and `applyHighlights`, `BlockTreeOptions.highlightRanges`) mark find-in-chat matches; `MessageText` draws the result, and `CodeText` a `code` block's (`find` on the block). Ranges are UTF-16 `[start, end)` into the message's original text, as `{ start, end }` or `[start, end]`.
 
 - Normalized like entities: dropped unless two safe integers with `0 <= start < end <= text.length` and no edge splitting a surrogate pair; edges inside a grapheme cluster widen to it; overlaps merge; at most 1000.
 - Applied to the built document's leaves: text runs, at the top level and inside links, mentions, thread references and bot commands, split at range edges together with entity runs. The pieces inside a range get the `find` mark, which renders outermost as `<mark data-kind="find">` (class key `find`), distinct from the `highlight` entity (`<mark data-mark="highlight">`). Ranges may cross entity edges, line breaks and paragraphs.
