@@ -1,12 +1,14 @@
 import AppKit
 import InlineKit
 import InlineMacUI
+import struct InlineProtocol.Sticker
 import InlineUI
 import Logger
 import Nuke
 import NukeUI
 import Quartz
 
+/// A message's photo, or its sticker.
 final class NewPhotoView: NSView {
   private static let imageFadeDuration: TimeInterval = 0.22
 
@@ -47,6 +49,11 @@ final class NewPhotoView: NSView {
 
   private var fullMessage: FullMessage
   private let roundsAllCorners: Bool
+
+  /// Plays a sticker from a pack. The message's photo is then only what older apps show.
+  private var stickerView: StickerView?
+  private var sticker: InlineProtocol.Sticker? { fullMessage.message.sticker }
+  private var opensStickerPack: Bool { ExperimentalFeatureFlags.stickersEnabled && (sticker?.packID ?? 0) != 0 }
 
   init(_ fullMessage: FullMessage, scrollState: MessageListScrollState, roundsAllCorners: Bool = false) {
     self.fullMessage = fullMessage
@@ -100,6 +107,7 @@ final class NewPhotoView: NSView {
     }
 
     updateTinyThumbnailBackground()
+    updateSticker()
     // Waits for the message view to give it a frame (`setFrameSize`), which says which size to load.
     updateImage()
     setupMasks()
@@ -125,7 +133,7 @@ final class NewPhotoView: NSView {
     didSet {
       guard bubbleBleed != oldValue else { return }
       // A rasterized layer would cut the image off at the view's bounds.
-      layer?.shouldRasterize = bubbleBleed == nil
+      layer?.shouldRasterize = bubbleBleed == nil && sticker == nil
       layoutParts()
       updateMasks()
     }
@@ -161,6 +169,34 @@ final class NewPhotoView: NSView {
       view.frame = frame
     }
     if imageView.frame != imageFrame { imageView.frame = imageFrame }
+    stickerView?.frame = bounds
+  }
+
+  /// Shows the message's sticker in place of a photo, or goes back to a photo when it no longer has one.
+  private func updateSticker() {
+    guard let sticker else {
+      guard let stickerView else { return }
+      stickerView.removeFromSuperview()
+      self.stickerView = nil
+      imageView.isHidden = false
+      layer?.mask = maskLayer
+      layer?.shouldRasterize = bubbleBleed == nil
+      setAccessibilityElement(false)
+      return
+    }
+    let view = stickerView ?? StickerView(frame: bounds)
+    if stickerView == nil {
+      stickerView = view
+      addSubview(view)
+      imageView.isHidden = true
+      // It moves, and draws its own edges.
+      layer?.mask = nil
+      layer?.shouldRasterize = false
+      setAccessibilityElement(true)
+    }
+    view.show(StickerAsset(sticker))
+    setAccessibilityRole(opensStickerPack ? .button : .image)
+    setAccessibilityLabel(sticker.spokenName)
   }
 
   /// The image's rect when it is fitted inside a wider frame, else nil (it fills the frame and its bleed).
@@ -177,6 +213,7 @@ final class NewPhotoView: NSView {
     updateCornerRadii()
     updateMasks()
     updateTinyThumbnailBackground()
+    updateSticker()
 
     // Same photo, and the frame still calls for the size (and file) last loaded. Compared with what was loaded, not
     // with the previous message: a view sized before it joined a window loaded at the main screen's scale, and the
@@ -245,6 +282,10 @@ final class NewPhotoView: NSView {
   private func updateImage(fadesIn: Bool = false) {
     imageLoadGeneration += 1
     let generation = imageLoadGeneration
+    guard sticker == nil else {
+      shownSize = nil
+      return
+    }
     // Before the message view places it, the view would guess a size, load it, and load again at its real one.
     guard bounds.width > 0, bounds.height > 0 else {
       shownSize = nil
@@ -389,9 +430,20 @@ final class NewPhotoView: NSView {
     layer?.rasterizationScale = scaleFactor
   }
 
+  override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+    if sticker != nil, !opensStickerPack, selector == #selector(accessibilityPerformPress) { return false }
+    return super.isAccessibilitySelectorAllowed(selector)
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    guard opensStickerPack else { return super.accessibilityPerformPress() }
+    handleClickAction()
+    return true
+  }
+
   private func showLoadingView() {
     wasLoadedWithPlaceholder = true
-    backgroundView.isHidden = !shouldShowFlatPlaceholder()
+    backgroundView.isHidden = sticker != nil || !shouldShowFlatPlaceholder()
   }
 
   private func hideLoadingView() {
@@ -436,6 +488,7 @@ final class NewPhotoView: NSView {
   /// Whether the frame now calls for another size, or another file of it, than `updateImage` last loaded. A new
   /// link matters only while the file is still to download, so a failed download retries with it.
   private func displayedSizeChanged() -> Bool {
+    guard sticker == nil else { return false }
     let wanted = displayedPhotoInfo(fullMessage)?.displayPhotoSize()
     guard wanted?.photoId == shownSize?.photoId, wanted?.type == shownSize?.type,
           wanted?.localPath == shownSize?.localPath
@@ -458,7 +511,7 @@ final class NewPhotoView: NSView {
   private func setupMasks() {
     wantsLayer = true
     maskLayer.fillColor = NSColor.black.cgColor
-    layer?.mask = maskLayer
+    layer?.mask = sticker == nil ? maskLayer : nil
 
     // Initial update of mask paths
     updateMasks()
@@ -595,7 +648,7 @@ final class NewPhotoView: NSView {
 
   @objc private func handleDragGesture(_ gesture: NSPanGestureRecognizer) {
     // Only the full photo leaves the app; a drag waits until it is downloaded.
-    guard let url = imageLocalUrl() else {
+    guard sticker == nil, let url = imageLocalUrl() else {
       MessageGestureTrace.debug("NewPhotoView.handleDragGesture state=\(gesture.state.rawValue) result=noLocalURL")
       return
     }
@@ -669,6 +722,10 @@ final class NewPhotoView: NSView {
   }
 
   private func handleClickAction() {
+    if let sticker {
+      if opensStickerPack { StickerSheetPresenter.present(.packID(sticker.packID), from: fullMessage, over: window) }
+      return
+    }
     guard let panel = QLPreviewPanel.shared() else { return }
 
     // A click on the photo Quick Look shows closes it; from anything else, Quick Look moves here.
@@ -812,8 +869,15 @@ extension NewPhotoView: NSDraggingSource {
 
 extension NewPhotoView {
   @objc func copyImage() {
+    guard sticker != nil else { return copyToPasteboard(currentImage) }
+    Task { @MainActor in
+      copyToPasteboard(await FileCache.shared.stickerStill(of: fullMessage).flatMap { NSImage(contentsOf: $0) })
+    }
+  }
+
+  private func copyToPasteboard(_ image: NSImage?) {
     guard
-      let image = currentImage,
+      let image,
       let tiff = image.tiffRepresentation,
       let bitmap = NSBitmapImageRep(data: tiff),
       let png = bitmap.representation(using: .png, properties: [:])
@@ -860,7 +924,7 @@ extension NewPhotoView {
   }
 
   @objc func saveImage() {
-    guard currentImage != nil else {
+    guard currentImage != nil || sticker != nil else {
       Task { @MainActor in
         ToastCenter.shared.showError(String(localized: "Failed to save image"))
       }
@@ -885,8 +949,8 @@ extension NewPhotoView {
 
       Task { @MainActor in
         // The bubble may hold only a smaller size: save the full photo, fetching it first.
-        var localUrl = self.imageLocalUrl()
-        if localUrl == nil, let photoInfo = self.fullMessage.photoInfo {
+        var localUrl = self.sticker == nil ? self.imageLocalUrl() : await FileCache.shared.stickerStill(of: self.fullMessage)
+        if localUrl == nil, self.sticker == nil, let photoInfo = self.fullMessage.photoInfo {
           localUrl = await FileCache.shared.downloadAndWait(photo: photoInfo, reloadMessageOnFinish: self.fullMessage.message)
         }
         guard let localUrl else {

@@ -698,7 +698,7 @@ class EmbeddedMessageView: NSView, NSGestureRecognizerDelegate {
     documentMimeType: String?
   ) -> String {
     if message.isSticker == true {
-      String(localized: "Sticker")
+      [message.sticker?.emojis.first, String(localized: "Sticker")].compactMap(\.self).joined(separator: " ")
     } else if let _ = message.photoId {
       String(localized: "Photo")
     } else if let _ = message.videoId {

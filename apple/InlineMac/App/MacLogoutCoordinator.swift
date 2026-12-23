@@ -280,6 +280,7 @@ extension AppDelegate {
     await MainActor.run {
       AgentWorkStateStore.shared.removeAll()
       AgentGrantStore.shared.removeAll()
+      StickerLibraryStore.shared.reset()
       MessageFormDraftStore.shared.reset()
       MediaPlaybackPositionStore.shared.reset()
       MessageWidgetHost.shared.reset()

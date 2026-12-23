@@ -8,7 +8,7 @@ import Logger
 import SwiftUI
 import TextProcessing
 
-class LegacyComposeAppKit: NSView {
+class LegacyComposeAppKit: NSView, StickerComposer {
   private static let attachmentMarker = "\u{FFFC}"
 
   // MARK: - Internals
@@ -144,6 +144,8 @@ class LegacyComposeAppKit: NSView {
       )
     }
   )
+  private var stickerSuggestions: ComposeStickerSuggestions?
+  private var stickerSuggestionsEscape: (() -> Void)?
   private var autocompleteMenu: ComposeAutocompleteMenu?
   private var autocompleteMenuConstraints: [NSLayoutConstraint] = []
   private var autocompleteKeyMonitorEscUnsubscribe: (() -> Void)?
@@ -281,6 +283,7 @@ class LegacyComposeAppKit: NSView {
   private lazy var emojiButton: ComposeEmojiButton = {
     let view = ComposeEmojiButton()
     view.delegate = self
+    view.offersStickers = true
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
   }()
@@ -622,6 +625,8 @@ class LegacyComposeAppKit: NSView {
       .sink { [weak self] text in
         self?.insertPrompt(text)
       }.store(in: &cancellables)
+
+    StickerComposers.add(self)
 
     // Compose actions and prompt suggestions in this chat's messages, or in the anchor of
     // this thread. Only the composer in the window the viewer clicked takes them.
@@ -2094,6 +2099,69 @@ class LegacyComposeAppKit: NSView {
     SidebarState.shared.keepInSidebar(peerId)
   }
 
+  var stickerPeer: InlineKit.Peer { peerId }
+
+  /// Sends a sticker from a pack. It answers the message being replied to, and leaves the draft alone.
+  func sendSticker(_ sticker: InlineProtocol.Sticker) {
+    let replyToMsgId = state.replyingToMsgId
+    keepCurrentChatInSidebar()
+    state.clearReplyingToMsgId()
+    let transaction = SendMessageTransaction(
+      text: nil, peerId: peerId, chatId: chatId ?? 0, replyToMsgId: replyToMsgId, sticker: sticker,
+      sendMode: state.sendSilently ? .modeSilent : nil
+    )
+    Task { [log] in
+      do { try await Api.realtime.send(transaction) } catch { log.error("Failed to send sticker", error: error) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+      self.state.scrollToBottom()
+    }
+  }
+
+  /// Offers stickers while the draft is one emoji.
+  private func updateStickerSuggestions() {
+    let text = textEditor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isWriting = window?.firstResponder === textEditor.textView && attachmentItems.isEmpty
+      && state.editingMsgId == nil && state.forwardContext == nil
+    let stickers = isWriting ? ComposeStickerSuggestions.stickers(for: text) : []
+    guard !stickers.isEmpty || stickerSuggestions != nil else { return }
+    let menu = stickerSuggestions ?? ComposeStickerSuggestions(style: .material) { [weak self] sticker in
+      guard let self else { return }
+      // The emoji only looked for this sticker.
+      let replyToMsgId = state.replyingToMsgId
+      clear()
+      if let replyToMsgId { state.setReplyingToMsgId(replyToMsgId) }
+      sendSticker(sticker)
+      focus()
+    }
+    stickerSuggestions = menu
+    if menu.superview == nil, let host = parentChatView?.view {
+      host.addSubview(menu)
+      NSLayoutConstraint.activate([
+        menu.leadingAnchor.constraint(equalTo: leadingAnchor),
+        menu.trailingAnchor.constraint(equalTo: trailingAnchor),
+        menu.bottomAnchor.constraint(equalTo: topAnchor, constant: -12),
+      ])
+    }
+    menu.show(stickers, for: text)
+    stickerSuggestionsEscape?()
+    stickerSuggestionsEscape = !menu.isPresented ? nil : dependencies.keyMonitor?.addHandler(
+      for: .escape, key: "compose_stickers_\(peerId)"
+    ) { [weak self] _ in self?.closeStickerSuggestions() }
+  }
+
+  /// The user closed them, so they stay away until the text changes.
+  private func closeStickerSuggestions() {
+    stickerSuggestions?.close()
+    hideStickerSuggestions()
+  }
+
+  private func hideStickerSuggestions() {
+    stickerSuggestions?.dismiss()
+    stickerSuggestionsEscape?()
+    stickerSuggestionsEscape = nil
+  }
+
   func sendSticker(_ image: NSImage) {
     let replyToMsgId = state.replyingToMsgId
     let sendMode: MessageSendMode? = state.sendSilently ? .modeSilent : nil
@@ -2283,6 +2351,8 @@ class LegacyComposeAppKit: NSView {
     cancellables.removeAll()
 
     // Clean up
+    stickerSuggestionsEscape?()
+    stickerSuggestionsEscape = nil
     keyMonitorUnsubscribe?()
     keyMonitorUnsubscribe = nil
     keyMonitorPasteUnsubscribe?()
@@ -2569,6 +2639,7 @@ extension LegacyComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
   func updateSendButtonIfNeeded() {
     sendButton.updateCanSend(canSend)
     updateVoiceAvailability()
+    updateStickerSuggestions()
   }
 
   func calculateContentHeight(for textView: NSTextView) -> CGFloat {
@@ -2842,6 +2913,7 @@ extension LegacyComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
       }
 
       // Hide mention menu when text view loses focus
+      hideStickerSuggestions()
       hideMentionCompletion()
       hideCommandCompletion()
       hideAutocomplete()
@@ -2870,6 +2942,13 @@ extension LegacyComposeAppKit: ComposeEmojiButtonDelegate {
 
   func composeEmojiButton(_ button: ComposeEmojiButton, didReceiveSticker image: NSImage) {
     sendSticker(image)
+    focus()
+  }
+}
+
+extension LegacyComposeAppKit {
+  func composeEmojiButton(_ button: ComposeEmojiButton, didPick sticker: InlineProtocol.Sticker) {
+    sendSticker(sticker)
     focus()
   }
 }

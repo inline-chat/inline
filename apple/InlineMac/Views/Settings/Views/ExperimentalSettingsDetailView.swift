@@ -15,6 +15,8 @@ struct ExperimentalSettingsDetailView: View {
 
   @AppStorage(ExperimentalFeatureFlags.quickForwardKey)
   private var quickForwardEnabled = false
+  @AppStorage(ExperimentalFeatureFlags.stickersKey)
+  private var stickersEnabled = false
   @AppStorage(EarlyUploadSettings.enabledKey)
   private var earlyUploadsEnabled = true
 
@@ -81,6 +83,16 @@ struct ExperimentalSettingsDetailView: View {
         )
       }
       .settingsSearchAnchor(.timelineMessageList)
+      Toggle(isOn: $stickersEnabled) {
+        SettingsRowLabel(
+          .stickers,
+          description: "Work in progress. Send stickers, make packs, and add packs from Telegram, once they are turned on for Inline."
+        )
+      }
+      .settingsSearchAnchor(.stickers)
+      .onChange(of: stickersEnabled) { _, enabled in
+        if enabled { StickerLibraryStore.shared.start() }
+      }
     } header: {
       SettingsSectionHeader("Messages")
     }

@@ -108,6 +108,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case quickForward
   case coreTextMessageText
   case timelineMessageList
+  case stickers
   case fileBrowser
   case uploadWhileWriting
 
@@ -173,7 +174,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .updates
 #endif
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments,
-         .quickForward, .coreTextMessageText, .timelineMessageList,
+         .quickForward, .coreTextMessageText, .timelineMessageList, .stickers,
          .fileBrowser, .uploadWhileWriting:
       .experimental
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground,
@@ -262,6 +263,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .quickForward: "Quick Forward"
     case .coreTextMessageText: "Core Text Message Text"
     case .timelineMessageList: "New Message List"
+    case .stickers: "Stickers"
     case .fileBrowser: "File Browser"
     case .uploadWhileWriting: "Upload While Writing"
     case .syncEngine: "Sync Engine"
@@ -328,7 +330,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
 #endif
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments:
       "Agents"
-    case .quickForward, .coreTextMessageText, .timelineMessageList: "Messages"
+    case .quickForward, .coreTextMessageText, .timelineMessageList, .stickers: "Messages"
     case .fileBrowser, .uploadWhileWriting: "Files"
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground: "Tools"
     case .appCache, .mediaCache, .dismissedPopovers: "Recovery"
@@ -418,6 +420,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .quickForward: ["forward"]
     case .coreTextMessageText: ["performance", "renderer", "text", "scroll", "core text"]
     case .timelineMessageList: ["message list", "timeline", "scroll", "performance", "animation"]
+    case .stickers: ["emoji", "telegram", "packs"]
     case .fileBrowser: ["files window", "browse"]
     case .uploadWhileWriting: ["upload", "attachment", "early", "photo", "video", "send"]
     case .syncEngine: ["realtime", "sync"]
