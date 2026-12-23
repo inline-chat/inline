@@ -179,7 +179,8 @@ const readExif = (bytes: Uint8Array): Exif | undefined => {
   const view = viewOf(tiff)
   const little = tiff[0] === 0x49
   const exif: Exif = { camera: false, screenshot: false, orientation: undefined }
-  const readEntries = (at: number, nested: boolean) => {
+  let nested = false
+  const readEntries = (at: number) => {
     const count = view.getUint16(at, little)
     for (let entry = at + 2; entry < at + 2 + count * 12; entry += 12) {
       const tag = view.getUint16(entry, little)
@@ -190,11 +191,14 @@ const readExif = (bytes: Uint8Array): Exif | undefined => {
       else if (tag === 0x010f || tag === 0x0110 || tag === 0xa434) exif.camera ||= /[!-~]/.test(value())
       else if (tag === 0x829a || tag === 0x829d) exif.camera = true
       else if (tag === 0x9286) exif.screenshot = /screenshot/i.test(value())
-      else if (tag === 0x8769 && !nested) readEntries(view.getUint32(entry + 8, little), true)
+      else if (tag === 0x8769 && !nested) {
+        nested = true
+        readEntries(view.getUint32(entry + 8, little))
+      }
     }
   }
   try {
-    readEntries(view.getUint32(4, little), false)
+    readEntries(view.getUint32(4, little))
   } catch {
     // Cut short or broken: what was read before that stands.
   }
@@ -372,9 +376,11 @@ const samplesOf = (index: Uint8Array, track: Box): Patch[] => {
     const oneSize = u32(sizes.body + 4)
     let sample = sizes.body + 12
     let run = runs.body + 8
-    const chunks = u32(offsets.body + 4)
+    const width = short ? 4 : 8
+    // What the table has room for, when it claims more.
+    const chunks = Math.min(u32(offsets.body + 4), (offsets.end - offsets.body - 8) / width)
     for (let chunk = 1; chunk <= chunks; chunk += 1) {
-      const place = offsets.body + 8 + (chunk - 1) * (short ? 4 : 8)
+      const place = offsets.body + 8 + (chunk - 1) * width
       // The next run of chunks with another number of samples.
       if (run + 24 <= runs.end && u32(run + 12) <= chunk) run += 12
       let left = u32(run + 4)

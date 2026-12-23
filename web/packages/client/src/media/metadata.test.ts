@@ -274,6 +274,14 @@ describe("an MP4 or MOV", () => {
     expect(cleaned.slice(16, 22)).toEqual([0, 7, 0, 7, 0, 7])
   })
 
+  it("is read no further than its tables go, whatever length they claim", async () => {
+    const claims = (chunks: number) =>
+      box("moov", box("trak", box("mdia", full("hdlr", 0, be32(0), ascii("text")), box("minf", box("stbl", table("stsc", 1, 1, 0, 1), table("stsz", 0, 0), full("stco", 0, be32(chunks)))))))
+    const from = performance.now()
+    await clean([...box("ftyp"), ...claims(0xffff_ffff), ...box("mdat", ascii("pictures"))])
+    expect(performance.now() - from).toBeLessThan(500)
+  })
+
   it("has 64-bit dates and sizes", async () => {
     const long = (date: number) => full("mvhd", 1, be32(0), be32(date), be32(0), be32(date), be32(7))
     const sized = (index: Bytes) => [...be32(1), ...ascii("moov"), ...be32(0), ...be32(index.length + 16), ...index]
@@ -338,6 +346,15 @@ describe("what took a picture", () => {
       expect(await namesCamera(file(png(chunk("eXIf", exif({ make: "Apple", order }).slice(10)))))).toBe(true)
     }
     expect(await namesCamera(file([...ascii("RIFF....WEBPEXIF"), 9, 9, 9, 9, ...exif({ make: "Samsung" }).slice(10)]))).toBe(true)
+  })
+
+  it("is found out at once, also when a file names one list of entries over and over", async () => {
+    const [entries, inner] = [30_000, 8 + 2 + 30_000 * 12]
+    const outer = Array.from({ length: entries }, () => [...be16(0x8769), ...be16(4), ...be32(1), ...be32(inner)]).flat()
+    const tiff = [...ascii("MM\0*"), ...be32(8), ...be16(entries), ...outer, ...be16(entries), ...Array<number>(entries * 12).fill(1)]
+    const from = performance.now()
+    expect(await namesCamera(file(png(chunk("eXIf", tiff))))).toBe(false)
+    expect(performance.now() - from).toBeLessThan(500)
   })
 
   it("is none for a screenshot, an export, a download or a broken file", async () => {
