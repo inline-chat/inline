@@ -331,6 +331,10 @@ impl Connector for FakeConnector {
             }))
         })
     }
+
+    fn is_side_chat(&self, root: &str) -> bool {
+        self.side_lanes.lock().unwrap().is_some() && root.starts_with("side:")
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             reactions: true,
@@ -525,6 +529,23 @@ fn harness_with_store(store: RelayStore) -> Harness {
         connector,
         store,
     }
+}
+
+/// The bridge started again: the same store, nothing else remembered.
+fn restarted(h: Harness) -> Harness {
+    let relay = Relay::new(
+        h.connector.clone(),
+        h.inline.clone(),
+        h.store.clone(),
+        RelayConfig {
+            owner_user_id: OWNER,
+            agent_name: "Dot".into(),
+            network_name: "ChatGPT".into(),
+            request_salt: "bot-1".into(),
+            mirror_owner_default: true,
+        },
+    );
+    Harness { relay, ..h }
 }
 
 fn agent(id: &str, text: &str, revision: &str) -> RemoteMessage {
@@ -2960,24 +2981,12 @@ async fn an_owner_subthread_is_one_remote_thread_and_answers_go_back_to_it() {
         .handle_remote(ConnectorEvent::Message(answer))
         .await
         .unwrap();
-    // A reply further down the remote thread, to the agent's own answer.
-    let more = RemoteMessage {
-        reply_to: Some("a1".into()),
-        ..agent("a2", "Also the notes.", "r1")
-    };
-    h.relay
-        .handle_remote(ConnectorEvent::Message(more))
-        .await
-        .unwrap();
     let posts = h.inline.guest_posts.lock().unwrap().clone();
     let posted: Vec<_> = posts
         .iter()
         .map(|(chat, _, post)| (*chat, post.reply_to, post.text.as_str()))
         .collect();
-    assert_eq!(
-        posted,
-        vec![(90, None, "Next Tuesday."), (90, None, "Also the notes.")]
-    );
+    assert_eq!(posted, vec![(90, None, "Next Tuesday.")]);
     assert!(h.inline.posts().is_empty());
 
     // Another subthread starts its own remote thread.
@@ -3009,7 +3018,7 @@ async fn send_guest(h: &Harness, chat_id: i64, message_id: i64, text: &str) -> S
 #[tokio::test]
 async fn guest_request_is_labelled_and_the_answer_goes_back_to_them() {
     let h = harness();
-    send_guest(&h, 77, 5, "signup numbers?").await;
+    let request = send_guest(&h, 77, 5, "signup numbers?").await;
     let sent = h.connector.sends.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert!(
@@ -3028,7 +3037,10 @@ async fn guest_request_is_labelled_and_the_answer_goes_back_to_them() {
     assert_eq!(h.connector.sends.lock().unwrap().len(), 1);
     assert!(h.inline.posts().is_empty());
 
-    let answer = agent("a1", "About 420.", "r1");
+    let answer = RemoteMessage {
+        reply_to: Some(request),
+        ..agent("a1", "About 420.", "r1")
+    };
     h.relay
         .handle_remote(ConnectorEvent::Message(answer.clone()))
         .await
@@ -3055,7 +3067,7 @@ async fn guest_request_is_labelled_and_the_answer_goes_back_to_them() {
 }
 
 #[tokio::test]
-async fn owner_takes_answers_back_but_replies_still_reach_the_guest() {
+async fn an_answer_that_replies_to_nothing_is_the_owners_and_replies_still_reach_the_guest() {
     let h = harness();
     let request = send_guest(&h, 77, 5, "hi").await;
     h.relay
@@ -3219,6 +3231,12 @@ async fn send_guest_in_turn(h: &Harness, chat_id: i64, message_id: i64, turn: &s
     .await;
 }
 
+/// The agent starts or stops working.
+async fn at_work(h: &Harness, active: bool) {
+    let event = ConnectorEvent::Typing(active);
+    h.relay.handle_remote(event).await.unwrap();
+}
+
 fn answer_in(id: &str, text: &str, turn: &str) -> RemoteMessage {
     RemoteMessage {
         turn: Some(turn.into()),
@@ -3240,13 +3258,16 @@ fn guest_texts(h: &Harness) -> Vec<(i64, String)> {
 async fn answers_go_to_the_guest_whose_turn_they_answer() {
     let h = harness();
     *h.connector.turns.lock().unwrap() = true;
+    at_work(&h, true).await;
     send_guest_in_turn(&h, 77, 5, "r1").await;
-    send_guest_in_turn(&h, 88, 6, "r2").await;
-    // Bob (88) wrote last, but the first answer is in Alice's turn.
     remote(&h, answer_in("a1", "for Alice", "r1")).await;
+    at_work(&h, false).await;
+    at_work(&h, true).await;
+    send_guest_in_turn(&h, 88, 6, "r2").await;
     remote(&h, answer_in("a2", "for Bob", "r2")).await;
     // A later message in Alice's turn still reaches her.
     remote(&h, answer_in("a3", "more for Alice", "r1")).await;
+    at_work(&h, false).await;
     assert_eq!(
         guest_texts(&h),
         [
@@ -3495,7 +3516,7 @@ fn guest_posts(h: &Harness) -> Vec<(i64, Option<i64>, String)> {
 async fn with_lanes_a_main_chat_message_stays_with_the_owner_while_a_guest_waits() {
     let h = harness();
     *h.connector.reply_threads.lock().unwrap() = true;
-    // Alice's request is waiting in her thread; the owner's flag is clear.
+    // Alice's request is the only one waiting.
     let _ = guest_with_echoes(&h, guest(77, 5, "what's our refund policy?")).await;
     // The agent says something in the owner's main chat (a reminder, a
     // follow-up): no parent, no turn.
@@ -3588,11 +3609,11 @@ async fn lanes_give_each_chat_one_thread_and_answers_route_exactly() {
         },
     )
     .await;
-    // A further answer replying to the Dot's own message in thread B.
+    // A second message to the same request, as the Dot sends them.
     remote(
         &h,
         RemoteMessage {
-            reply_to: Some("d4".into()),
+            reply_to: Some(b1[1].0.clone()),
             ..agent("d5", "also noted", "r")
         },
     )
@@ -3610,10 +3631,77 @@ async fn lanes_give_each_chat_one_thread_and_answers_route_exactly() {
     );
     assert!(h.inline.posts().is_empty());
 
-    // Nothing is waiting any more: an unthreaded agent message is the owner's.
+    // An unthreaded agent message is the owner's.
     remote(&h, agent("d6", "Reminder: standup", "r")).await;
     assert_eq!(h.inline.texts(), vec!["Reminder: standup"]);
     assert_eq!(guest_posts(&h).len(), 5);
+}
+
+/// The owner opens a chat's thread in the agent's app and writes there. What
+/// the agent says then is not an answer to anyone's request.
+#[tokio::test]
+async fn in_a_thread_only_a_reply_to_the_request_is_posted() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+    let a1 = guest_with_echoes(&h, guest(77, 5, "how much?")).await;
+    let (root, request) = (a1[0].0.clone(), a1[1].0.clone());
+    let under = |id: &str, parent: &str, text: &str| RemoteMessage {
+        reply_to: Some(parent.into()),
+        ..agent(id, text, "r")
+    };
+    remote(
+        &h,
+        RemoteMessage {
+            speaker: Speaker::Owner,
+            ..under("o1", &root, "what is her contract?")
+        },
+    )
+    .await;
+    // To the owner's message, to the header, and to its own last message.
+    remote(&h, under("d1", "o1", "It ends in May.")).await;
+    remote(&h, under("d2", &root, "She pays 40.")).await;
+    remote(&h, under("d3", &request, "It's 20 a month.")).await;
+    remote(&h, under("d4", "d3", "Her discount ends soon.")).await;
+    assert_eq!(
+        guest_posts(&h),
+        vec![(77, Some(5), "It's 20 a month.".to_owned())]
+    );
+    assert_eq!(
+        h.inline.texts(),
+        vec![
+            "what is her contract?",
+            "It ends in May.",
+            "She pays 40.",
+            "Her discount ends soon."
+        ]
+    );
+}
+
+/// Older versions noted answers the way requests are noted.
+#[tokio::test]
+async fn a_reply_to_an_answer_posted_by_an_older_version_is_the_owners() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+    let a1 = guest_with_echoes(&h, guest(77, 5, "how much?")).await;
+    let request = a1[1].0.clone();
+    let answer = RemoteMessage {
+        reply_to: Some(request.clone()),
+        ..agent("d1", "It's 20 a month.", "r")
+    };
+    remote(&h, answer).await;
+    let target = h
+        .store
+        .kv_get(&format!("guest.remote:{request}"))
+        .unwrap()
+        .unwrap();
+    h.store.kv_set("guest.remote:d1", &target).unwrap();
+    let more = RemoteMessage {
+        reply_to: Some("d1".into()),
+        ..agent("d2", "Her discount ends soon.", "r")
+    };
+    remote(&h, more).await;
+    assert_eq!(guest_posts(&h).len(), 1);
+    assert_eq!(h.inline.texts(), vec!["Her discount ends soon."]);
 }
 
 #[tokio::test]
@@ -3651,24 +3739,189 @@ async fn without_threads_an_unthreaded_answer_with_two_waiting_goes_to_the_owner
 }
 
 #[tokio::test]
-async fn without_threads_one_waiting_request_takes_one_answer_then_the_owner_gets_the_rest() {
+async fn without_threads_an_answer_to_nothing_is_the_owners_even_with_one_waiting() {
     let h = harness();
-    send_guest(&h, 77, 5, "numbers?").await;
-    remote(&h, agent("g1", "About 420.", "r")).await;
-    // A reminder minutes later used to land in the guest chat too.
-    remote(&h, agent("g2", "Reminder: invoice due", "r")).await;
+    let request = send_guest(&h, 77, 5, "numbers?").await;
+    remote(&h, agent("g1", "Reminder: invoice due", "r")).await;
+    assert!(guest_posts(&h).is_empty());
+    assert_eq!(h.inline.texts(), vec!["Reminder: invoice due"]);
+    let answer = RemoteMessage {
+        reply_to: Some(request),
+        ..agent("g2", "About 420.", "r")
+    };
+    remote(&h, answer).await;
     assert_eq!(
         guest_posts(&h),
         vec![(77, Some(5), "About 420.".to_owned())]
     );
-    assert_eq!(h.inline.texts(), vec!["Reminder: invoice due"]);
+}
+
+/// As Grok Bot was seen to do: an answer sits under the first message of an
+/// old thread, whoever wrote it, and its turn names the message it answers.
+#[tokio::test]
+async fn with_turns_what_an_answer_sits_under_does_not_matter() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    send_guest_in_turn(&h, 77, 5, "r1").await;
+    remote(&h, answer_in("a1", "for Alice", "r1")).await;
+    // The owner replies in Alice's thread, in the remote app.
+    let owner = |id: &str, parent: Option<&str>, turn: &str| RemoteMessage {
+        speaker: Speaker::Owner,
+        reply_to: parent.map(str::to_owned),
+        ..answer_in(id, "from the owner", turn)
+    };
+    remote(&h, owner("o1", Some("remote-sent-1"), "r2")).await;
+    let under = |id: &str, text: &str, parent: &str, turn: Option<&str>| RemoteMessage {
+        reply_to: Some(parent.into()),
+        turn: turn.map(str::to_owned),
+        ..agent(id, text, "r")
+    };
+    remote(
+        &h,
+        under("a2", "for the owner", "remote-sent-1", Some("r2")),
+    )
+    .await;
+    // Something it says by itself, under Alice's message.
+    remote(&h, under("a3", "a reminder", "remote-sent-1", None)).await;
+    assert_eq!(guest_texts(&h), [(77, "for Alice".to_owned())]);
+    assert_eq!(
+        h.inline.texts(),
+        ["from the owner", "for the owner", "a reminder"]
+    );
+    // And the other way around: Alice's answer, under the owner's message.
+    at_work(&h, false).await;
+    at_work(&h, true).await;
+    send_guest_in_turn(&h, 77, 6, "r3").await;
+    remote(&h, under("a4", "for Alice again", "o1", Some("r3"))).await;
+    assert_eq!(guest_texts(&h).len(), 2);
+}
+
+/// As Grok Bot was seen to work: what comes in while it is busy joins that
+/// work, and all it says from then on is in the newest message's turn. It
+/// often says a first line before its answer.
+#[tokio::test]
+async fn with_turns_a_request_that_joins_somebody_elses_work_stays_with_the_owner() {
+    let h = harness();
+    *h.connector.turns.lock().unwrap() = true;
+    let said = |id: &str, speaker: Speaker, turn: Option<&str>| RemoteMessage {
+        speaker,
+        turn: turn.map(str::to_owned),
+        ..agent(id, id, "r")
+    };
+    // What the agent was doing when the request came in: answering the owner,
+    // still thinking about what the owner asked, running a routine of the
+    // owner's, saying something by itself, answering another chat.
+    let work = [
+        vec![
+            said("o1", Speaker::Owner, Some("r1")),
+            said("Checking.", Speaker::Agent, Some("r1")),
+        ],
+        vec![said("o2", Speaker::Owner, Some("r2"))],
+        vec![said("s1", Speaker::System, Some("r3"))],
+        vec![said("Good morning.", Speaker::Agent, None)],
+        vec![],
+    ];
+    for (at, messages) in work.into_iter().enumerate() {
+        let at = at as i64;
+        at_work(&h, true).await;
+        if messages.is_empty() {
+            send_guest_in_turn(&h, 88, 5, "bob").await;
+        }
+        for message in messages {
+            remote(&h, message).await;
+        }
+        // Long work: what was asked at its start is no longer recent.
+        let mut turns: serde_json::Value =
+            serde_json::from_str(&h.store.kv_get("guest.turns").unwrap().unwrap()).unwrap();
+        for open in turns["open"].as_array_mut().unwrap() {
+            open["at"] = (open["at"].as_i64().unwrap() - 3600).into();
+        }
+        h.store.kv_set("guest.turns", &turns.to_string()).unwrap();
+        let (turn, answer) = (format!("alice-{at}"), format!("a{at}"));
+        send_guest_in_turn(&h, 77, 10 + at, &turn).await;
+        remote(&h, answer_in(&answer, "the rest", &turn)).await;
+        at_work(&h, false).await;
+        assert_eq!(guest_texts(&h), [], "work {at}");
+    }
+
+    // A request with the agent to itself, and another that joins its own.
+    at_work(&h, true).await;
+    send_guest_in_turn(&h, 77, 20, "r7").await;
+    remote(&h, answer_in("b1", "Looking.", "r7")).await;
+    // Something old seen again, for a reaction, is not part of the work.
+    remote(
+        &h,
+        RemoteMessage {
+            revision: "r2".into(),
+            ..answer_in("Checking.", "Checking.", "r1")
+        },
+    )
+    .await;
+    send_guest_in_turn(&h, 77, 21, "r8").await;
+    remote(&h, answer_in("b2", "for Alice", "r8")).await;
+    at_work(&h, false).await;
+    assert_eq!(
+        guest_texts(&h),
+        [(77, "Looking.".to_owned()), (77, "for Alice".to_owned())]
+    );
+}
+
+/// The connection can end while the agent works, or before its last messages
+/// were read.
+#[tokio::test]
+async fn with_turns_work_done_for_somebody_else_is_remembered_across_connections() {
+    let store = RelayStore::open_in_memory().unwrap();
+    let mut h = harness_with_store(store);
+    let ready = ConnectorEvent::Health(ConnectorHealth::Ready);
+    let owner = |id: &str, turn: &str| RemoteMessage {
+        speaker: Speaker::Owner,
+        ..answer_in(id, "a question", turn)
+    };
+    *h.connector.turns.lock().unwrap() = true;
+    // The connector says typing is over whenever its run ends.
+    at_work(&h, true).await;
+    remote(&h, owner("o1", "r1")).await;
+    remote(&h, answer_in("a1", "Checking.", "r1")).await;
+    at_work(&h, false).await;
+    h.relay.forget_typing();
+    at_work(&h, true).await;
+    h.relay.handle_remote(ready.clone()).await.unwrap();
+    send_guest_in_turn(&h, 77, 5, "r2").await;
+    remote(&h, answer_in("a2", "Your balance is 40.", "r2")).await;
+    at_work(&h, false).await;
+
+    // The same when the bridge itself starts again.
+    at_work(&h, true).await;
+    remote(&h, owner("o2", "r3")).await;
+    remote(&h, answer_in("a3", "Checking.", "r3")).await;
+    h = restarted(h);
+    at_work(&h, true).await;
+    h.relay.handle_remote(ready.clone()).await.unwrap();
+    send_guest_in_turn(&h, 77, 6, "r4").await;
+    remote(&h, answer_in("a4", "Your balance is 30.", "r4")).await;
+    at_work(&h, false).await;
+    assert_eq!(guest_texts(&h), []);
+
+    // A request and the rest of the answer both read after the work ended.
+    at_work(&h, true).await;
+    remote(&h, owner("o3", "r5")).await;
+    remote(&h, answer_in("a5", "Checking.", "r5")).await;
+    at_work(&h, false).await;
+    send_guest_in_turn(&h, 77, 7, "r6").await;
+    remote(&h, answer_in("a6", "Your balance is 20.", "r6")).await;
+    assert_eq!(guest_texts(&h), []);
+
+    // Idle when the connection ended and when it came back.
+    h = restarted(h);
+    h.relay.handle_remote(ready).await.unwrap();
+    at_work(&h, true).await;
+    send_guest_in_turn(&h, 77, 8, "r7").await;
+    remote(&h, answer_in("a7", "for Alice", "r7")).await;
+    assert_eq!(guest_texts(&h), [(77, "for Alice".to_owned())]);
 }
 
 #[tokio::test]
-async fn a_turn_tagged_answer_routes_exactly_without_threads() {
-    // Grok-shaped with turn ids: the connector names the request a turn
-    // answers as `reply_to` (one request per turn), so routing is exact
-    // even with several waiting.
+async fn without_threads_replies_to_a_request_route_exactly() {
     let h = harness();
     let first = send_guest(&h, 77, 5, "alpha?").await;
     let second = send_guest(&h, 88, 9, "bravo?").await;
@@ -3699,7 +3952,7 @@ async fn a_turn_tagged_answer_routes_exactly_without_threads() {
 }
 
 #[tokio::test]
-async fn parallel_requests_route_exactly_and_header_answers_stay_in_their_chat() {
+async fn parallel_requests_route_exactly_and_header_answers_stay_with_the_owner() {
     let h = harness();
     *h.connector.reply_threads.lock().unwrap() = true;
 
@@ -3728,7 +3981,7 @@ async fn parallel_requests_route_exactly_and_header_answers_stay_in_their_chat()
         },
     )
     .await;
-    // An answer to chat 88's header: one request waits there, so it quotes it.
+    // An answer to chat 88's header names no request, though one waits there.
     remote(
         &h,
         RemoteMessage {
@@ -3737,10 +3990,6 @@ async fn parallel_requests_route_exactly_and_header_answers_stay_in_their_chat()
         },
     )
     .await;
-    // Two more mentions in 77, then an answer to 77's header: the chat is
-    // certain, the request isn't, so it is posted unquoted in 77.
-    guest_with_echoes(&h, guest(77, 7, "one more")).await;
-    guest_with_echoes(&h, guest(77, 8, "and another")).await;
     remote(
         &h,
         RemoteMessage {
@@ -3755,11 +4004,9 @@ async fn parallel_requests_route_exactly_and_header_answers_stay_in_their_chat()
         vec![
             (77, Some(6), "date fixed".to_owned()),
             (77, Some(5), "chart fixed".to_owned()),
-            (88, Some(9), "on track".to_owned()),
-            (77, None, "on both".to_owned()),
         ]
     );
-    assert!(h.inline.posts().is_empty());
+    assert_eq!(h.inline.texts(), vec!["on track", "on both"]);
 }
 
 #[tokio::test]
@@ -3786,7 +4033,7 @@ async fn an_answer_the_agent_already_posted_with_tools_stays_in_its_app() {
     remote(
         &h,
         RemoteMessage {
-            reply_to: Some("d1".into()),
+            reply_to: Some(a1[1].0.clone()),
             ..agent("d2", "(the chart query)", "r")
         },
     )
@@ -3956,6 +4203,81 @@ async fn side_chat_lanes_need_no_header_and_type_in_their_chat() {
             (88, Some(9), "launch answered".to_owned()),
         ]
     );
+}
+
+/// The owner opens Alice's side chat in the agent's app and writes there. It
+/// is theirs from then on, and her next request opens a new one.
+#[tokio::test]
+async fn a_side_chat_the_owner_writes_in_is_left_to_them() {
+    let h = harness();
+    *h.connector.reply_threads.lock().unwrap() = true;
+    *h.connector.side_lanes.lock().unwrap() = Some(Vec::new());
+    let said = |id: &str, root: &str, text: &str, revision: &str| RemoteMessage {
+        reply_to: Some(root.into()),
+        ..agent(id, text, revision)
+    };
+    let typed = |id: &str, root: &str| RemoteMessage {
+        speaker: Speaker::Owner,
+        ..said(id, root, "what is her contract?", "e1")
+    };
+
+    guest_with_echoes(&h, guest(77, 5, "how much?")).await;
+    guest_with_echoes(&h, owner_mention(88, 9, "Launch", "status?")).await;
+    // Its answer to Alice is still being written when the owner writes.
+    h.relay
+        .handle_remote(ConnectorEvent::LaneTyping {
+            lane: "side:1".into(),
+            active: true,
+        })
+        .await
+        .unwrap();
+    remote(&h, said("m1", "side:1", "It's 20…", "r1")).await;
+    guest_with_echoes(&h, guest(77, 6, "and yearly?")).await;
+    remote(&h, typed("o1", "side:1")).await;
+    assert_eq!(
+        h.inline.typing_in.lock().unwrap().clone(),
+        vec![(77, true), (77, false)]
+    );
+    remote(&h, said("m1", "side:1", "It's 20 a month.", "r2")).await;
+    remote(&h, said("m2", "side:1", "It ends in May.", "r1")).await;
+    // A file, which otherwise shows in the owner's DM.
+    let file = RemoteFile {
+        key: "f1".into(),
+        locator: "f1".into(),
+        name: Some("contract.pdf".into()),
+    };
+    let with_file = RemoteMessage {
+        files: vec![file],
+        ..said("m3", "side:1", "", "r1")
+    };
+    remote(&h, with_file).await;
+    let first = vec![(77, Some(5), "It's 20…".to_owned())];
+    assert_eq!(guest_posts(&h), first);
+    assert_eq!(
+        h.inline.guest_edits.lock().unwrap()[0].2,
+        "It's 20 a month."
+    );
+    // Like any side chat the owner starts, it isn't shown in Inline.
+    assert!(h.inline.posts().is_empty());
+
+    // Alice's next request opens a new one. More from the old changes nothing.
+    let next = guest_with_echoes(&h, guest(77, 7, "ok, monthly")).await;
+    assert_eq!(next[0].1.reply_to.as_deref(), Some("side:3"));
+    remote(&h, typed("o2", "side:1")).await;
+    remote(&h, said("m4", "side:1", "It was signed in 2024.", "r1")).await;
+    remote(&h, said("m5", "side:3", "Monthly it is.", "r1")).await;
+    // The other chat's side chat goes on as before.
+    remote(&h, said("m6", "side:2", "On track.", "r1")).await;
+    let later = guest_with_echoes(&h, guest(77, 8, "thanks")).await;
+    assert_eq!(later[0].1.reply_to.as_deref(), Some("side:3"));
+    assert_eq!(
+        guest_posts(&h)[1..],
+        [
+            (77, Some(7), "Monthly it is.".to_owned()),
+            (88, Some(9), "On track.".to_owned()),
+        ]
+    );
+    assert!(h.inline.posts().is_empty());
 }
 
 #[test]

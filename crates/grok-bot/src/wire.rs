@@ -102,8 +102,8 @@ pub struct Entry {
     #[serde(default, alias = "replyToId")]
     pub reply_to: Option<String>,
     /// The turn: an owner message and the bot's messages answering it share
-    /// it. Messages the owner sent while the bot was busy keep their own and
-    /// are answered in the next turn.
+    /// it. Messages sent while the bot is busy keep their own and join its
+    /// work: all it says from then on is in the newest one's.
     #[serde(default)]
     pub request_id: Option<String>,
     /// For a widget: the answer chosen.

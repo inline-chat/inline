@@ -365,6 +365,13 @@ pub trait Connector: Send + Sync + 'static {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether `root` is a side chat from [`Connector::open_lane`]. It isn't
+    /// a message: everything in the side chat carries it as `reply_to`, what
+    /// the owner writes there too.
+    fn is_side_chat(&self, _root: &str) -> bool {
+        false
+    }
+
     /// Tells the remote the owner is typing. Default: unsupported, no-op.
     fn owner_typing(&self) -> BoxFuture<'_, ConnectorResult<()>> {
         Box::pin(async { Ok(()) })

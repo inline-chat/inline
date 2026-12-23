@@ -8,8 +8,9 @@
 //! Each Inline chat that talks to the agent gets its own Muse side chat (a
 //! lane, see [`Connector::open_lane`]): its messages go there as cards with
 //! the background in a hidden `context_attachment`, and Muse's answers there
-//! come back with the lane as their parent. Side chats Muse or the owner
-//! started are not relayed.
+//! come back with the lane as their parent. What the owner writes there is
+//! reported too, so the relay can leave them that side chat. Side chats Muse
+//! or the owner started are not relayed.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -531,10 +532,8 @@ impl MuseConnector {
             state.lane_of.insert(id.to_owned(), session.to_owned());
         }
         match event.name.as_str() {
-            // The relay's own cards, already known by their send acks.
-            "message.user" if lane.is_some() => {
-                self.advance(state, event, lane, events).await;
-            }
+            // In a side chat, the relay knows its own cards by their send
+            // acks; anything else the owner wrote there.
             "message.user" => {
                 let Some(id) = event.message_id() else { return };
                 let text = event
@@ -1789,6 +1788,10 @@ impl Connector for MuseConnector {
         })
     }
 
+    fn is_side_chat(&self, root: &str) -> bool {
+        lane_session(root).is_some()
+    }
+
     fn open_lane<'a>(
         &'a self,
         chat_title: Option<&'a str>,
@@ -2307,18 +2310,12 @@ mod tests {
             payload["session_id"] = json!("s1");
             event(name, payload)
         };
-        // Our own card echoed back: not relayed, but it moves the lane on.
-        c.apply(
-            &mut state,
-            &side(
-                "message.user",
-                json!({"message_id": "u1", "display_text": "**Mo** asked", "chat_event_seq": 4}),
-            ),
-            lane,
-            &tx,
-            false,
-        )
-        .await;
+        // Our own card echoed back, and something the owner typed there.
+        for (id, text, seq) in [("u1", "**Mo** asked", 4), ("u2", "and Oslo?", 5)] {
+            let said = json!({"message_id": id, "display_text": text, "chat_event_seq": seq});
+            c.apply(&mut state, &side("message.user", said), lane, &tx, false)
+                .await;
+        }
         c.apply(
             &mut state,
             &side("agent.status", json!({"activity_code": "working"})),
@@ -2389,7 +2386,22 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .all(|m| m.id == "a1" && m.reply_to.as_deref() == Some("side:s1"))
+                .all(|m| m.reply_to.as_deref() == Some("side:s1"))
+        );
+        assert!(c.is_side_chat("side:s1") && !c.is_side_chat("u1"));
+        // The relay tells its own card from the owner's words by the id.
+        let mut said: Vec<_> = messages
+            .iter()
+            .map(|m| (m.speaker, m.id.as_str()))
+            .collect();
+        said.dedup();
+        assert_eq!(
+            said,
+            [
+                (Speaker::Owner, "u1"),
+                (Speaker::Owner, "u2"),
+                (Speaker::Agent, "a1")
+            ]
         );
         assert_eq!(messages.last().unwrap().text, "Tokyo");
         let typing: Vec<(String, bool)> = out

@@ -259,7 +259,11 @@ impl GrokAgentConnector {
                                 self.update_typing(events).await;
                             }
                             "hub:turn_finished" => {
-                                self.state.lock().await.running = false;
+                                {
+                                    let mut state = self.state.lock().await;
+                                    state.running = false;
+                                    state.active = false;
+                                }
                                 self.update_typing(events).await;
                                 settle = Some(Instant::now() + self.settings.settle_delay);
                                 retry_later(self.sync(&hub, events).await, &mut settle)?;
@@ -289,9 +293,12 @@ impl GrokAgentConnector {
         events: &mpsc::Sender<ConnectorEvent>,
         avatar_refresh: &mut Option<oneshot::Receiver<bool>>,
     ) -> bool {
-        self.state.lock().await.running = agent.is_running_turn;
-        if agent.is_composing_message {
-            self.state.lock().await.active = true;
+        {
+            let mut state = self.state.lock().await;
+            state.running = agent.is_running_turn;
+            // Not every hub sends the `agent-activity` that would end it, so
+            // it ends with the turn as well.
+            state.active = agent.is_composing_message || (state.active && state.running);
         }
         self.update_typing(events).await;
         let avatar = self.avatars.locator(agent);
@@ -1110,6 +1117,45 @@ mod tests {
         let (messages, _) = changed_messages(&list, 0);
         assert_eq!(messages[0].owner_reaction.as_deref(), Some("👍"));
         assert_eq!(messages[0].agent_reaction.as_deref(), Some("🔥"));
+    }
+
+    /// The snapshots of one recorded turn. The last ones come after its
+    /// messages, and nothing else ever said that it stopped composing.
+    #[tokio::test]
+    async fn work_ends_when_the_turn_does() {
+        let connector = GrokAgentConnector::new(
+            Arc::new(SharedHub::new("no-session".into())),
+            "agent".into(),
+            GrokSettings::default(),
+            Arc::new(Avatars::new("no-kit".into(), None)),
+        );
+        let (events, mut seen) = mpsc::channel(64);
+        for (running, composing) in [
+            (false, false),
+            (true, false),
+            (true, true),
+            (true, false),
+            (true, true),
+            (false, false),
+            (false, false),
+        ] {
+            let agent: Agent = serde_json::from_value(json!({
+                "id": "agent",
+                "name": "Grok",
+                "isRunningTurn": running,
+                "isComposingMessage": composing,
+            }))
+            .unwrap();
+            connector.apply_agent(&agent, &events, &mut None).await;
+        }
+        drop(events);
+        let mut typing = Vec::new();
+        while let Some(event) = seen.recv().await {
+            if let ConnectorEvent::Typing(active) = event {
+                typing.push(active);
+            }
+        }
+        assert_eq!(typing, [true, false]);
     }
 
     #[test]
