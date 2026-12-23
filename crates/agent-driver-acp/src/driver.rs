@@ -2052,7 +2052,6 @@ fn map_capabilities(capabilities: &acp::AgentCapabilities) -> DriverCapabilities
         cancel_turn: true,
         settings_catalog: true,
         usage_limits: false,
-        settings_catalog_starts_session: true,
         session_commands: true,
         steering: SteeringSupport::Unsupported,
         settings_apply_timing: ApplyTiming::NextTurn,
@@ -3309,7 +3308,6 @@ mod tests {
         let none = map_capabilities(&acp::AgentCapabilities::new());
         assert!(!none.resume_session);
         assert!(none.cancel_turn);
-        assert!(none.settings_catalog_starts_session);
         assert!(none.session_commands);
         assert_eq!(none.steering, SteeringSupport::Unsupported);
 

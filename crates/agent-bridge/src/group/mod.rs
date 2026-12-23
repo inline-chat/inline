@@ -23,7 +23,6 @@ mod permissions;
 mod scenarios;
 mod speak_gate;
 mod subthread;
-mod sync;
 mod tools;
 
 pub use caps::{
@@ -62,10 +61,6 @@ pub use speak_gate::{
     SpeakVerdict, UnavailableSpeakGate, effective_mode, gate_admission,
 };
 pub use subthread::{Publication, PublicationEffect, PublicationEvent, PublicationState};
-pub use sync::{
-    ArchiveEffect, NativeArchive, NativeTitleSource, TitleEffect, TitleEvent, TitleSync,
-    TitleSyncPolicy, WorkOrigin, archive_effect,
-};
 pub use tools::{
     TOOL_CATALOG, ToolBinding, ToolBindings, ToolDescriptor, ToolRejection, ToolTarget, tool,
 };

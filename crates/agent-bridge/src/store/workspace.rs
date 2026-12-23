@@ -1112,7 +1112,6 @@ fn normalize_display_component(value: &str, kind: &'static str) -> StoreResult<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ProviderInstanceRef, ProviderSessionRef};
 
     fn installation() -> InstallationId {
         InstallationId::new("host-codex").expect("installation")
@@ -1211,18 +1210,16 @@ mod tests {
         store
             .select_workspace(&installation(), &second, &second_path, 2)
             .expect("select second");
-        let provider =
-            ProviderInstanceRef::new(installation(), ProviderId::new("codex").expect("provider"))
-                .expect("provider instance");
-        let session = ProviderSessionRef::new(
-            provider,
-            ProviderSessionId::new("session-1").expect("session"),
-        )
-        .expect("session ref");
-        let binding = SessionThreadBinding::new(session, first.clone(), 10, 42).expect("binding");
         store
-            .bind_session_thread(&binding, None, 3)
-            .expect("bind session thread");
+            .bind_chat_workspace(&installation(), 42, &first, 3)
+            .expect("bind chat");
+        let key = BindingKey {
+            installation_id: installation(),
+            chat_id: 42,
+            workspace_id: first.clone(),
+        };
+        let session = ProviderSessionId::new("session-1").expect("session");
+        session_thread::bind(&store, &key, &session);
 
         assert!(matches!(
             store.bind_chat_workspace(&installation(), 42, &second, 4),
