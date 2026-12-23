@@ -77,8 +77,13 @@ pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Req
         // this per thread when it loads.
         ("thread_unload_delay_secs".to_owned(), json!(0)),
     ]);
-    // `thread/start` and `thread/resume` take no effort of their own.
-    if let Some(effort) = &spec.settings.effort {
+    // `thread/start` and `thread/resume` take no effort of their own. Resumed
+    // with one and no model, a thread would lose its own model; the bridge
+    // sends its settings again once it is open.
+    let starts = matches!(spec.mode, OpenMode::Start);
+    if let Some(effort) = &spec.settings.effort
+        && (starts || spec.settings.model.is_some())
+    {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));
     }
     let mut params = json!({
@@ -614,6 +619,37 @@ mod tests {
                 request.method
             );
         }
+    }
+
+    /// Codex resumes a thread on its default model when it is given a level
+    /// and no model.
+    #[test]
+    fn a_level_alone_does_not_cost_a_resumed_thread_its_model() {
+        use inline_agent_bridge::ProviderSessionId;
+        use inline_agent_bridge::harness::{OutputMode, SettingsChange};
+
+        let level = |mode, model: Option<&str>| {
+            let spec = OpenSpec {
+                mode,
+                folder: "/tmp/project".into(),
+                settings: SettingsChange {
+                    model: model.map(str::to_owned),
+                    effort: Some("high".to_owned()),
+                    ..SettingsChange::default()
+                },
+                instructions: None,
+                title: None,
+                after: None,
+                output_mode: OutputMode::Detailed,
+            };
+            open_request(&spec, None).params["config"]["model_reasoning_effort"].clone()
+        };
+        let resume = || OpenMode::Resume {
+            session: ProviderSessionId::new("thread-1").expect("id"),
+        };
+        assert_eq!(level(resume(), None), Value::Null);
+        assert_eq!(level(resume(), Some("gpt-6-sol")), "high");
+        assert_eq!(level(OpenMode::Start, None), "high");
     }
 
     #[test]

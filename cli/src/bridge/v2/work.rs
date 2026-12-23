@@ -23,12 +23,11 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
-    Acceptance, Delivery, DeliveryKind, EffectiveSettings, Envelope, Event, EventStream,
-    FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition,
-    InputFact, InputId, InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError,
-    OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth,
-    SendError, Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase,
-    UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    Acceptance, Delivery, DeliveryKind, Envelope, Event, EventStream, FieldAnswer, FieldId,
+    FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact, InputId,
+    InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin,
+    OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth, SendError, Session, SettingsChange,
+    SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -469,8 +468,6 @@ pub(crate) struct WorkHandle {
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     /// The session's last completed turn, where a task forks it.
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
-    /// What the last turn ran with, for `/status`.
-    in_use: Arc<std::sync::Mutex<EffectiveSettings>>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -494,16 +491,8 @@ impl WorkHandle {
             agent_session_id: Arc::new(AtomicI64::new(0)),
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
-            in_use: Arc::default(),
             task,
         }
-    }
-
-    /// What the last turn ran with, as its harness reported it.
-    pub(crate) fn in_use(&self) -> EffectiveSettings {
-        self.in_use
-            .lock()
-            .map_or_else(|_| EffectiveSettings::default(), |in_use| in_use.clone())
     }
 
     pub(crate) fn catalog_session(&self) -> Option<ProviderSessionId> {
@@ -559,7 +548,6 @@ pub(crate) fn spawn(
     let agent_session_id = Arc::new(AtomicI64::new(known.agent_session_id.unwrap_or(0)));
     let catalog_session = Arc::new(std::sync::Mutex::new(None));
     let last_turn = Arc::new(std::sync::Mutex::new(None));
-    let in_use = Arc::<std::sync::Mutex<EffectiveSettings>>::default();
     let outbox = agent
         .ledger
         .outputs(chat_id)
@@ -589,7 +577,6 @@ pub(crate) fn spawn(
         native: known.native,
         catalog_session: catalog_session.clone(),
         last_turn: last_turn.clone(),
-        in_use: in_use.clone(),
         native_from_v1: known.from_v1,
         fork_from: known.fork_from.clone(),
         fork_at: known.fork_at.clone(),
@@ -656,7 +643,6 @@ pub(crate) fn spawn(
         agent_session_id,
         catalog_session,
         last_turn,
-        in_use,
         task,
     }
 }
@@ -763,7 +749,6 @@ struct Actor {
     native: Option<ProviderSessionId>,
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
-    in_use: Arc<std::sync::Mutex<EffectiveSettings>>,
     /// `native` came from v1 and Inline does not know it yet.
     native_from_v1: bool,
     /// The session the first open forks, for a task forked from its lead.
@@ -3671,7 +3656,6 @@ impl Actor {
                 self.event(HoldEvent::AcquireConflict { by: by.clone() })
                     .await;
             }
-            Event::Settings { effective } => self.settings_in_use(effective).await,
             Event::PromptSuggestion { turn, text } => {
                 self.suggest(turn.as_ref(), text).await;
             }
@@ -3733,21 +3717,6 @@ impl Actor {
         .await
         {
             log::warn!(target: "inline::bridge::v2", "speak gate budget notice failed: {error}");
-        }
-    }
-
-    /// A saved model or level the agent no longer offers: the turn runs
-    /// without it, and the thread hears once what it runs on instead.
-    async fn settings_in_use(&self, effective: &EffectiveSettings) {
-        let Ok(before) = self
-            .in_use
-            .lock()
-            .map(|mut in_use| std::mem::replace(&mut *in_use, effective.clone()))
-        else {
-            return;
-        };
-        for text in settings::not_offered(&self.settings, &before, effective) {
-            self.send(&paragraph(&text), None, Notify::Silent).await;
         }
     }
 
@@ -6040,7 +6009,6 @@ pub(crate) mod recovery_tests {
             native: known.native,
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
-            in_use: Arc::default(),
             native_from_v1: known.from_v1,
             fork_from: known.fork_from.clone(),
             fork_at: known.fork_at.clone(),

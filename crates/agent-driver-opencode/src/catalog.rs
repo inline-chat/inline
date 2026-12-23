@@ -93,20 +93,18 @@ fn option(value: &str, label: &str, description: Option<&str>) -> DriverSettingO
 }
 
 /// Parses `providerID/id` (optionally `#variant`) into an OpenCode model ref.
-pub fn model_ref(value: &str, effort: Option<&str>) -> Option<Value> {
-    let (provider, rest) = value.split_once('/')?;
+/// OpenCode refuses a name without a provider itself.
+pub fn model_ref(value: &str, effort: Option<&str>) -> Value {
+    let (provider, rest) = value.split_once('/').unwrap_or(("", value));
     let (id, variant) = match rest.split_once('#') {
         Some((id, variant)) => (id, Some(variant)),
         None => (rest, None),
     };
-    if provider.is_empty() || id.is_empty() {
-        return None;
-    }
     let mut reference = json!({"providerID": provider, "id": id});
     if let Some(variant) = effort.or(variant).filter(|variant| !variant.is_empty()) {
         reference["variant"] = json!(variant);
     }
-    Some(reference)
+    reference
 }
 
 /// `providerID/id` for an OpenCode model ref.
@@ -513,14 +511,17 @@ mod tests {
     #[test]
     fn model_refs_round_trip_opencode_reference_form() {
         assert_eq!(
-            model_ref("anthropic/claude-sonnet-5", Some("high")).unwrap(),
+            model_ref("anthropic/claude-sonnet-5", Some("high")),
             json!({"providerID": "anthropic", "id": "claude-sonnet-5", "variant": "high"})
         );
         assert_eq!(
-            model_ref("openai/gpt-6#low", None).unwrap(),
+            model_ref("openai/gpt-6#low", None),
             json!({"providerID": "openai", "id": "gpt-6", "variant": "low"})
         );
-        assert!(model_ref("nonsense", None).is_none());
+        assert_eq!(
+            model_ref("nonsense", None),
+            json!({"providerID": "", "id": "nonsense"})
+        );
         assert_eq!(
             model_value(&json!({"providerID": "a", "id": "b", "variant": "x"})).as_deref(),
             Some("a/b")

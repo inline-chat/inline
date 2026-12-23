@@ -280,8 +280,11 @@ fn settings_requests(change: &SettingsChange) -> OpPlan {
     if let Some(mode) = &change.permission_mode {
         requests.push(request::set_permission_mode(mode));
     }
-    if let Some(effort) = &change.effort {
-        requests.push(request::apply_flag_settings(json!({"effortLevel": effort})));
+    // Without a level, null puts a new model on its usual one.
+    if change.model.is_some() || change.effort.is_some() {
+        requests.push(request::apply_flag_settings(
+            json!({"effortLevel": change.effort}),
+        ));
     }
     OpPlan::Control(requests)
 }
@@ -327,6 +330,28 @@ mod tests {
             .filter_map(|block| block["text"].as_str())
             .collect::<Vec<_>>()
             .join("|")
+    }
+
+    /// A session would keep the level picked for the last model.
+    #[test]
+    fn a_model_without_a_level_goes_to_its_usual_one() {
+        let requests = |model: Option<&str>, effort: Option<&str>| {
+            let change = SettingsChange {
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+                ..SettingsChange::default()
+            };
+            settings_requests(&change)
+        };
+        let level = |level: Value| request::apply_flag_settings(json!({ "effortLevel": level }));
+        assert_eq!(
+            requests(Some("sonnet"), None),
+            OpPlan::Control(vec![request::set_model(Some("sonnet")), level(Value::Null)])
+        );
+        assert_eq!(
+            requests(None, Some("high")),
+            OpPlan::Control(vec![level(json!("high"))])
+        );
     }
 
     #[test]

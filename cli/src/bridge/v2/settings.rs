@@ -5,7 +5,7 @@
 //! session works there. Item IDs match what the apps already read
 //! (`ComposeAgentSettingsItem`).
 
-use inline_agent_bridge::harness::{Catalog, EffectiveSettings, SettingsChange};
+use inline_agent_bridge::harness::{Catalog, SettingsChange};
 use inline_agent_bridge::{DriverSettingOption, DriverUsageWindow};
 use inline_client::{
     AgentConfigurationCatalog, AgentModelCatalog, AgentModelOption, AgentProjectCatalog,
@@ -316,10 +316,9 @@ pub(crate) fn chain_permission_modes(catalog: &Catalog) -> Vec<&DriverSettingOpt
     }
 }
 
-/// Permissions as a select. With a mode to show there is no "Default":
-/// the thread runs in the mode shown.
+/// Permissions as a select.
 fn permissions_item(catalog: &Catalog, shown: Option<&str>) -> BotChatSettingsItem {
-    let mut item = select(
+    select(
         ITEM_PERMISSIONS,
         "Permissions",
         shown,
@@ -330,13 +329,7 @@ fn permissions_item(catalog: &Catalog, shown: Option<&str>) -> BotChatSettingsIt
                 mode.description.clone(),
             )
         }),
-    );
-    if shown.is_some()
-        && let BotChatSettingsControl::Select { options, .. } = &mut item.control
-    {
-        options.retain(|option| option.value != DEFAULT_VALUE);
-    }
-    item
+    )
 }
 
 /// A pick to keep as the agent's default for new threads: a mode, never a
@@ -543,18 +536,24 @@ fn revision(facts: &DocumentFacts<'_>) -> String {
         .collect()
 }
 
+/// "Default" is what a thread shows until something is picked, and not a
+/// choice from then on.
 fn select(
     id: &str,
     label: &str,
     current: Option<&str>,
     options: impl Iterator<Item = (String, String, Option<String>)>,
 ) -> BotChatSettingsItem {
-    let mut choices = vec![BotChatSettingsSelectOption {
-        value: DEFAULT_VALUE.to_owned(),
-        label: "Default".to_owned(),
-        description: Some("What the harness uses on its own.".to_owned()),
-        disabled: false,
-    }];
+    let current = current.filter(|value| !value.trim().is_empty());
+    let mut choices = Vec::new();
+    if current.is_none() {
+        choices.push(BotChatSettingsSelectOption {
+            value: DEFAULT_VALUE.to_owned(),
+            label: "Default".to_owned(),
+            description: Some("What the harness uses on its own.".to_owned()),
+            disabled: false,
+        });
+    }
     // Inline refuses a select with a blank label or value, a repeated value
     // or more than 100 options; one stays free for the current value below.
     for (value, label, description) in options {
@@ -577,9 +576,7 @@ fn select(
             disabled: false,
         });
     }
-    let value = current
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(DEFAULT_VALUE);
+    let value = current.unwrap_or(DEFAULT_VALUE);
     // A choice this list does not offer: an effort picked for another model,
     // or a model the harness no longer lists. Inline refuses a select whose
     // value is not among its options, so it shows as itself, unavailable.
@@ -604,8 +601,8 @@ fn select(
     }
 }
 
-/// Reads one invocation against the catalog. A value outside the catalog is
-/// refused, never passed through.
+/// Reads one invocation against the catalog. A model or level is the agent's
+/// to judge, listed or not; any other value outside the catalog is refused.
 pub(crate) fn invocation(
     item_id: &str,
     value: Option<&BotSettingsValue>,
@@ -627,25 +624,8 @@ pub(crate) fn invocation(
     let chosen = (value != DEFAULT_VALUE).then(|| value.to_owned());
     let mut change = SettingsChange::default();
     match item_id {
-        ITEM_MODEL => {
-            if let Some(model) = &chosen
-                && !catalog.models.iter().any(|known| &known.value == model)
-            {
-                return Err("That model is not available on this machine.");
-            }
-            change.model = Some(chosen.unwrap_or_default());
-        }
-        ITEM_REASONING => {
-            if let Some(effort) = &chosen
-                && !catalog
-                    .models
-                    .iter()
-                    .any(|model| model.reasoning.iter().any(|known| &known.value == effort))
-            {
-                return Err("That reasoning level is not available.");
-            }
-            change.effort = Some(chosen.unwrap_or_default());
-        }
+        ITEM_MODEL => change = pick(chosen, None, catalog),
+        ITEM_REASONING => change.effort = chosen,
         ITEM_PERMISSIONS => {
             if let Some(mode) = &chosen
                 && !catalog
@@ -667,31 +647,28 @@ pub(crate) fn invocation(
     Ok(Invocation::Change(change))
 }
 
-/// A bound thread's composer chain as a change: a model or reasoning this
-/// machine no longer offers falls back to the default instead of failing
-/// the turn.
-pub(crate) fn bound(
+/// A picked model and level as a change. A model picked alone comes with the
+/// level its agent lists as its usual one: Codex would keep the last one.
+pub(crate) fn pick(
     model: Option<String>,
     effort: Option<String>,
     catalog: &Catalog,
 ) -> SettingsChange {
-    let model = model.filter(|model| catalog.models.iter().any(|known| &known.value == model));
-    let effort = effort.filter(|effort| {
-        catalog
-            .models
-            .iter()
-            .any(|model| model.reasoning.iter().any(|known| &known.value == effort))
-    });
+    let listed = |id: &String| catalog.models.iter().find(|listed| listed.value == *id);
+    let usual = model.as_ref().and_then(listed);
     SettingsChange {
-        model: Some(model.unwrap_or_default()),
-        effort: Some(effort.unwrap_or_default()),
+        effort: effort.or_else(|| usual?.default_reasoning.clone()),
+        model,
         ..SettingsChange::default()
     }
 }
 
 /// Folds a change into a thread's choices. An empty string clears a field
-/// back to the harness's default.
+/// back to the harness's default, and a model leaves the last one's level.
 pub(crate) fn merge(into: &mut SettingsChange, change: &SettingsChange) {
+    if change.model.is_some() {
+        into.effort = None;
+    }
     let apply = |field: &mut Option<String>, value: &Option<String>| {
         if let Some(value) = value {
             *field = (!value.is_empty()).then(|| value.clone());
@@ -704,64 +681,6 @@ pub(crate) fn merge(into: &mut SettingsChange, change: &SettingsChange) {
     if change.folder.is_some() {
         into.folder = change.folder.clone();
     }
-}
-
-/// What to tell the thread about saved values the last turn could not use:
-/// a line for each that is still saved and was not told `before`.
-pub(crate) fn not_offered(
-    saved: &SettingsChange,
-    before: &EffectiveSettings,
-    now: &EffectiveSettings,
-) -> Vec<String> {
-    let told = &before.not_offered;
-    let line = |what: &str, command: &str, value: &Option<String>, used: Option<&str>| {
-        let value = value.as_deref()?;
-        let instead = used.map_or_else(
-            || "the agent uses its own".to_owned(),
-            |used| format!("{used} is used"),
-        );
-        Some(format!(
-            "The saved {what} {value} isn't offered now, so {instead}. Change it with {command}."
-        ))
-    };
-    let mut lines = Vec::new();
-    let model = &now.not_offered.model;
-    if *model == saved.model && *model != told.model {
-        lines.extend(line("model", "/model", model, model_in_use(now)));
-    }
-    let effort = &now.not_offered.effort;
-    if *effort == saved.effort && *effort != told.effort {
-        lines.extend(line(
-            "reasoning level",
-            "/reasoning",
-            effort,
-            now.effort.as_deref(),
-        ));
-    }
-    lines
-}
-
-/// A setting as `/status` shows it: the saved value, or what the last turn
-/// ran on where the agent did not offer that one.
-pub(crate) fn in_use(
-    saved: &Option<String>,
-    not_offered: &Option<String>,
-    used: Option<&str>,
-) -> String {
-    match (saved, used) {
-        (Some(saved), Some(used)) if not_offered.as_ref() == Some(saved) => {
-            format!("{used} ({saved} was not offered)")
-        }
-        (Some(saved), None) if not_offered.as_ref() == Some(saved) => {
-            format!("{saved} (not offered, so the agent uses its own)")
-        }
-        (Some(saved), _) => saved.clone(),
-        (None, _) => "default".to_owned(),
-    }
-}
-
-pub(crate) fn model_in_use(settings: &EffectiveSettings) -> Option<&str> {
-    settings.model.as_ref().map(|model| model.value.as_str())
 }
 
 /// The change as the harness takes it: cleared fields are left out, since
@@ -778,9 +697,10 @@ pub(crate) fn effective(change: &SettingsChange) -> SettingsChange {
     }
 }
 
-/// A command's argument as a select value: "default" clears.
-pub(crate) fn command_value(argument: &str) -> &str {
-    if argument.eq_ignore_ascii_case("default") {
+/// A command's argument as a select value: "default" clears a permission
+/// mode. As a model or level it is a name like any other.
+pub(crate) fn command_value<'a>(item: &str, argument: &'a str) -> &'a str {
+    if item == ITEM_PERMISSIONS && argument.eq_ignore_ascii_case("default") {
         DEFAULT_VALUE
     } else {
         argument
@@ -824,17 +744,17 @@ pub(crate) fn describe(item: &str, catalog: &Catalog, settings: &SettingsChange)
                 .collect(),
         ),
     };
-    let command = match item {
-        ITEM_MODEL => "/model",
-        ITEM_REASONING => "/reasoning",
-        _ => "/permissions",
+    let (command, clear) = match item {
+        ITEM_MODEL => ("/model", ""),
+        ITEM_REASONING => ("/reasoning", ""),
+        _ => ("/permissions", "default, "),
     };
     let current = current.as_deref().unwrap_or("default");
     if choices.is_empty() {
         return format!("{label}: {current}. This harness offers no choices here.");
     }
     format!(
-        "{label}: {current}. Choose with {command} <value>: default, {}.",
+        "{label}: {current}. Choose with {command} <value>: {clear}{}.",
         choices.join(", ")
     )
 }
@@ -1095,6 +1015,17 @@ mod tests {
             item(&document, ITEM_FOLDER).control,
             BotChatSettingsControl::Info { .. }
         ));
+        // Once a model is picked, the choices are models by name.
+        let picked = pick(Some("luna".to_owned()), None, &catalog);
+        let document = super::document(&facts(&catalog, &picked));
+        let BotChatSettingsControl::Select { value, options } =
+            &item(&document, ITEM_MODEL).control
+        else {
+            panic!("model select");
+        };
+        assert_eq!(value, "luna");
+        let values: Vec<&str> = options.iter().map(|option| option.value.as_str()).collect();
+        assert_eq!(values, ["sol", "luna"]);
     }
 
     /// Inline refuses the whole document when a select's value is not among
@@ -1368,7 +1299,7 @@ mod tests {
     }
 
     #[test]
-    fn invocations_stay_inside_the_catalog_and_default_clears() {
+    fn a_model_or_level_is_taken_as_picked_and_default_clears_a_mode() {
         let catalog = catalog();
         let value = |text: &str| BotSettingsValue::String(text.to_owned());
         assert_eq!(
@@ -1378,16 +1309,37 @@ mod tests {
                 ..SettingsChange::default()
             }))
         );
-        assert!(invocation(ITEM_MODEL, Some(&value("gpt-9")), &catalog).is_err());
-        assert!(invocation(ITEM_REASONING, Some(&value("ultra")), &catalog).is_err());
+        for name in ["gpt-9", "default"] {
+            assert_eq!(
+                invocation(
+                    ITEM_MODEL,
+                    Some(&value(command_value(ITEM_MODEL, name))),
+                    &catalog
+                ),
+                Ok(Invocation::Change(SettingsChange {
+                    model: Some(name.to_owned()),
+                    ..SettingsChange::default()
+                }))
+            );
+        }
+        assert_eq!(
+            invocation(ITEM_REASONING, Some(&value("ultra")), &catalog),
+            Ok(Invocation::Change(SettingsChange {
+                effort: Some("ultra".to_owned()),
+                ..SettingsChange::default()
+            }))
+        );
+        assert!(invocation(ITEM_PERMISSIONS, Some(&value("ask")), &catalog).is_err());
         assert!(invocation("agent.secret", Some(&value("x")), &catalog).is_err());
         assert_eq!(
             invocation(ITEM_COMPACT, None, &catalog),
             Ok(Invocation::Compact)
         );
-        let Ok(Invocation::Change(clear)) =
-            invocation(ITEM_PERMISSIONS, Some(&value(DEFAULT_VALUE)), &catalog)
-        else {
+        let Ok(Invocation::Change(clear)) = invocation(
+            ITEM_PERMISSIONS,
+            Some(&value(command_value(ITEM_PERMISSIONS, "Default"))),
+            &catalog,
+        ) else {
             panic!("clear");
         };
         let mut settings = SettingsChange {
@@ -1419,82 +1371,21 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_choice_the_machine_lacks_falls_back_to_the_default() {
-        let change = bound(Some("luna".to_owned()), Some("high".to_owned()), &catalog());
-        assert_eq!(change.model.as_deref(), Some("luna"));
-        assert_eq!(change.effort.as_deref(), Some("high"));
-        let change = bound(Some("gone".to_owned()), Some("max".to_owned()), &catalog());
-        assert_eq!(change.model.as_deref(), Some(""));
-        assert_eq!(change.effort.as_deref(), Some(""));
-        assert_eq!(bound(None, None, &catalog()).model.as_deref(), Some(""));
-    }
-
-    fn ran_on(model: &str, effort: &str, not_offered: SettingsChange) -> EffectiveSettings {
-        EffectiveSettings {
-            model: Some(DriverSettingOption {
-                value: model.into(),
-                label: model.into(),
-                description: None,
-                disabled: false,
-            }),
-            effort: Some(effort.into()),
-            not_offered,
-            ..EffectiveSettings::default()
-        }
-    }
-
-    #[test]
-    fn a_saved_value_the_agent_no_longer_offers_is_told_once() {
-        let change = |model: Option<&str>, effort: Option<&str>| SettingsChange {
-            model: model.map(str::to_owned),
-            effort: effort.map(str::to_owned),
-            ..SettingsChange::default()
-        };
-        let saved = change(Some("terra"), Some("max"));
-        let none = EffectiveSettings::default();
-        let both = ran_on("sol", "high", saved.clone());
-        assert_eq!(
-            not_offered(&saved, &none, &both),
-            [
-                "The saved model terra isn't offered now, so sol is used. Change it with /model.",
-                "The saved reasoning level max isn't offered now, so high is used. Change it with /reasoning.",
-            ]
-        );
-        assert!(not_offered(&saved, &both, &both).is_empty());
-        // Fixing one says nothing more about the other.
-        let fixed = change(Some("terra"), Some("low"));
-        let model_only = ran_on("sol", "low", change(Some("terra"), None));
-        assert!(not_offered(&fixed, &both, &model_only).is_empty());
-        // Cleared or changed since the session took it: nothing to tell.
-        assert!(not_offered(&change(None, None), &none, &both).is_empty());
-        assert!(not_offered(&change(Some("sol"), None), &none, &both).is_empty());
-        // An agent that reports no model of its own.
-        let unknown = EffectiveSettings {
-            not_offered: change(Some("terra"), None),
-            ..EffectiveSettings::default()
-        };
-        assert_eq!(
-            not_offered(&saved, &none, &unknown),
-            [
-                "The saved model terra isn't offered now, so the agent uses its own. Change it with /model."
-            ]
-        );
-    }
-
-    #[test]
-    fn status_names_what_the_last_turn_ran_on() {
+    fn a_new_model_starts_at_its_usual_level_unless_one_is_picked_with_it() {
         let some = |value: &str| Some(value.to_owned());
-        assert_eq!(
-            in_use(&some("terra"), &some("terra"), Some("sol")),
-            "sol (terra was not offered)"
-        );
-        assert_eq!(
-            in_use(&some("terra"), &some("terra"), None),
-            "terra (not offered, so the agent uses its own)"
-        );
-        // Changed since that turn: the next message takes it.
-        assert_eq!(in_use(&some("luna"), &some("terra"), Some("sol")), "luna");
-        assert_eq!(in_use(&some("terra"), &None, Some("terra")), "terra");
-        assert_eq!(in_use(&None, &some("terra"), Some("sol")), "default");
+        let mut thread = SettingsChange::default();
+        for (model, effort, then) in [
+            (some("sol"), some("high"), ("sol", Some("high"))),
+            // The agent lists "low" as Sol's level, and none for the others.
+            (some("sol"), None, ("sol", Some("low"))),
+            (some("luna"), None, ("luna", None)),
+            (some("gone"), some("max"), ("gone", Some("max"))),
+            // Nothing picked: the thread keeps its model.
+            (None, None, ("gone", Some("max"))),
+        ] {
+            merge(&mut thread, &pick(model, effort, &catalog()));
+            let now = (thread.model.as_deref().unwrap(), thread.effort.as_deref());
+            assert_eq!(now, then);
+        }
     }
 }

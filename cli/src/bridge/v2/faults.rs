@@ -2372,74 +2372,6 @@ async fn a_message_held_as_its_agent_exits_is_kept() {
     assert_eq!(harness.opened.lock().unwrap().len(), 2);
 }
 
-/// A saved model the agent no longer offers: the thread hears once what the
-/// turns run on, and `/status` names it.
-#[tokio::test]
-async fn a_saved_model_that_is_gone_is_told_once_and_shown_in_status() {
-    let backend = inline_client::InMemoryBackend::new();
-    let posted = record_posts(&backend);
-    let (mut runtime, harness, _cleanup) = session_fixture_on(false, true, false, backend);
-    let saved = SettingsChange {
-        model: Some("terra".to_owned()),
-        ..SettingsChange::default()
-    };
-    runtime.thread_settings.insert(9, saved.clone());
-    let handle = work::spawn(
-        runtime.agent.clone(),
-        9,
-        Known {
-            agent_session_id: Some(1),
-            native: Some(ProviderSessionId::new("fault-session").unwrap()),
-            from_v1: false,
-            fork_from: None,
-            fork_at: None,
-        },
-        OutputMode::Detailed,
-        saved.clone(),
-    );
-    let tx = handle.tx.clone();
-    runtime.works.insert(9, handle);
-    for message in [730, 731] {
-        let (id, command) = input(&runtime, message);
-        tx.send(command).await.unwrap();
-        until(|| live(&harness)).await;
-        harness.session.hub.emit(Event::Turn {
-            turn: harness.session.live.lock().unwrap().clone().unwrap(),
-            phase: inline_agent_bridge::harness::TurnPhase::Started {
-                inputs: vec![InputId::new(id).unwrap()],
-            },
-        });
-        harness.session.hub.emit(Event::Settings {
-            effective: inline_agent_bridge::harness::EffectiveSettings {
-                model: Some(DriverSettingOption {
-                    value: "sol".into(),
-                    label: "Sol".into(),
-                    description: None,
-                    disabled: false,
-                }),
-                not_offered: saved.clone(),
-                ..Default::default()
-            },
-        });
-        let answer = format!("answer {message}");
-        harness.session.hub.emit(said(&answer, &answer));
-        finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
-        until(|| posted.lock().unwrap().containing(&answer) == 1).await;
-    }
-    assert_eq!(
-        posted
-            .lock()
-            .unwrap()
-            .containing("The saved model terra isn't offered now, so sol is used."),
-        1
-    );
-    let status = runtime.status(9, 1).await;
-    assert!(
-        status.contains("Model: sol (terra was not offered). Reasoning: default."),
-        "{status}"
-    );
-}
-
 /// Starts a turn that runs a command, and waits for its progress.
 async fn working_turn(
     runtime: &Runtime,
@@ -3052,6 +2984,32 @@ async fn a_bound_thread_runs_in_its_project_and_a_restart_keeps_it() {
     until(|| state(&restarted, &id) == Some(InputState::Accepted)).await;
     assert_eq!(harness.opened.lock().unwrap().last().unwrap().folder, other);
     cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
+}
+
+/// The listing can be old, not there yet, or leave out a model that works.
+#[tokio::test]
+async fn a_model_picked_in_the_composer_reaches_the_agent_listed_or_not() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+    let some = |value: &str| Some(value.to_owned());
+    // A composer without a pick changes nothing.
+    let typed = SettingsChange {
+        model: some("typed"),
+        ..SettingsChange::default()
+    };
+    runtime.thread_settings.insert(9, typed.clone());
+    runtime.bound_settings(9, None, None).await;
+    assert_eq!(runtime.thread_settings[&9], typed);
+    runtime
+        .bound_settings(9, some("unlisted"), some("high"))
+        .await;
+    runtime.ensure_work(9, None).await.unwrap();
+    let (_, command) = input(&runtime, 94);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| !harness.opened.lock().unwrap().is_empty()).await;
+    let settings = harness.opened.lock().unwrap()[0].settings.clone();
+    assert_eq!(settings.model.as_deref(), Some("unlisted"));
+    assert_eq!(settings.effort.as_deref(), Some("high"));
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
 #[tokio::test]

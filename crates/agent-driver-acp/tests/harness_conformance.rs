@@ -84,6 +84,9 @@ async fn fixture() -> Fixture {
             let id = r.config_id.to_string();
             let value = r.value.as_value_id().unwrap().to_string();
             capture.lock().unwrap().push((id.clone(), value.clone()));
+            if value.ends_with("gone") {
+                return responder.respond_with_error(agent_client_protocol::Error::new(-32602, "unknown model provider/gone"));
+            }
             let (model, effort) = if id == "model" { (value.as_str(), "low") } else { ("provider/b", value.as_str()) };
             responder.respond(acp::SetSessionConfigOptionResponse::new(options(model, effort)))
         }, agent_client_protocol::on_receive_request!())
@@ -290,49 +293,38 @@ async fn guide_is_sent_once_and_not_prepended_to_native_commands_or_resume() {
     f.driver.shutdown().await.unwrap();
 }
 
-/// A turn says what it runs on, and which saved values the agent had none of.
+/// The agent judges a model it doesn't list, and lives on after refusing it.
 #[tokio::test]
-async fn a_turn_without_its_saved_model_or_level_runs_and_says_what_it_used() {
+async fn an_unlisted_model_fails_the_message_with_the_agents_own_reason() {
     let f = fixture().await;
-    for (model, effort, used, not_offered) in [
-        (
-            "provider/gone",
-            "max",
-            ("provider/a", "low"),
-            (Some("provider/gone"), Some("max")),
-        ),
-        ("provider/b", "high", ("provider/b", "high"), (None, None)),
-    ] {
-        let mut start = spec(OpenMode::Start);
-        start.settings.model = Some(model.into());
-        start.settings.effort = Some(effort.into());
-        let session = f.harness.open(start).await.unwrap();
-        let mut events = session.events();
-        session.send(input(model, "hello")).await.unwrap();
-        let effective = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Event::Settings { effective } = events.next().await.unwrap().event {
-                    break effective;
-                }
-            }
+    let mut start = spec(OpenMode::Start);
+    start.settings.model = Some("provider/gone".into());
+    start.settings.effort = Some("high".into());
+    let session = f.harness.open(start).await.unwrap();
+    let mut events = session.events();
+    let Err(SendError::Driver(refused)) = session.send(input("one", "hello")).await else {
+        panic!("the agent refused the model");
+    };
+    assert_eq!(refused.reason(), "unknown model provider/gone");
+    // Another model goes without the level that was picked for the last one.
+    let change = SettingsChange {
+        model: Some("provider/b".into()),
+        ..Default::default()
+    };
+    session
+        .control(Op::Settings {
+            change,
+            scope: SettingsScope::Thread,
         })
         .await
         .unwrap();
-        assert_eq!(
-            effective.model.map(|model| model.value).as_deref(),
-            Some(used.0)
-        );
-        assert_eq!(effective.effort.as_deref(), Some(used.1));
-        assert_eq!(
-            (
-                effective.not_offered.model.as_deref(),
-                effective.not_offered.effort.as_deref()
-            ),
-            not_offered
-        );
-        assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
-        session.release().await.unwrap();
-    }
+    session.send(input("two", "hello")).await.unwrap();
+    assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
+    let pair = |id: &str, value: &str| (id.to_owned(), value.to_owned());
+    assert_eq!(
+        *f.selections.lock().unwrap(),
+        [pair("model", "provider/gone"), pair("model", "provider/b")]
+    );
     f.driver.shutdown().await.unwrap();
 }
 

@@ -11,7 +11,6 @@ use agent_client_protocol::schema::{ProtocolVersion, v1 as acp};
 use agent_client_protocol::{Agent, Client, ConnectTo, ConnectionTo, Responder};
 use base64::Engine;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
-use inline_agent_bridge::harness::EffectiveSettings;
 use inline_agent_bridge::{
     AgentDriver, AgentEvent, AgentEventReceiver, AgentEventSender, ApplyTiming, ApprovalDecision,
     ApprovalRequest, AuthenticationRequired, DriverCapabilities, DriverCommand, DriverError,
@@ -27,9 +26,9 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use crate::elicitation::{ElicitationField, answer_response, normalize_form};
 use crate::host_tools::AcpHostToolProxy;
 use crate::mapping::{
-    ToolCallSnapshots, available_commands, effective_settings, permission_command,
-    permission_options, permission_paths, permission_summary, select_config_id, session_modes,
-    session_update_events, settings_catalog, turn_outcome,
+    ToolCallSnapshots, available_commands, permission_command, permission_options,
+    permission_paths, permission_summary, select_config_id, session_modes, session_update_events,
+    settings_catalog, turn_outcome,
 };
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1212,17 +1211,6 @@ impl AcpDriver {
         }
     }
 
-    /// What the session's turn runs with, given what it asked for.
-    pub(crate) fn effective_settings(
-        &self,
-        session_id: &ProviderSessionId,
-        asked: &TurnOptions,
-    ) -> Option<EffectiveSettings> {
-        let sessions = self.sessions.lock().expect("ACP session registry poisoned");
-        let session = sessions.sessions.get(session_id.as_str())?;
-        Some(effective_settings(&session.config_options, asked))
-    }
-
     async fn apply_config_option(
         &self,
         session_id: &str,
@@ -1236,13 +1224,8 @@ impl AcpDriver {
             })?;
             select_config_id(&session.config_options, category, value)
         };
-        // A saved value can outlive what offered it: another model may have no
-        // such reasoning level. The message still runs, on the agent's default.
+        // An agent without this option has nothing to set.
         let Some((config_id, already_selected)) = selection else {
-            log::info!(
-                target: "inline_agent_driver_acp::settings",
-                "phase=setting_not_offered session_id={session_id:?} value={value:?}"
-            );
             return Ok(());
         };
         if already_selected {
@@ -1259,7 +1242,7 @@ impl AcpDriver {
                     acp::SessionConfigOptionValue::value_id(value.to_string()),
                 ))
                 .block_task(),
-            |error| acp_setting_mutation_error("session/set_config_option", error, &self.sign_in),
+            |error| acp_request_error(error, &self.sign_in),
         )
         .await?;
         if let Some(session) = self

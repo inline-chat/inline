@@ -2066,7 +2066,7 @@ impl Runtime {
     }
 
     /// A bound thread's model and reasoning, as its composer chain set them.
-    /// Absent means the harness's default.
+    /// Without either, the thread keeps what it has.
     async fn bound_settings(
         &mut self,
         chat_id: i64,
@@ -2079,7 +2079,7 @@ impl Runtime {
         }
         self.bound_configs.insert(chat_id, seen);
         let catalog = self.catalog_for_chat(chat_id).await;
-        let change = settings::bound(model, effort, &catalog);
+        let change = settings::pick(model, effort, &catalog);
         let current = self
             .thread_settings
             .get(&chat_id)
@@ -2782,7 +2782,8 @@ impl Runtime {
                         .unwrap_or(&SettingsChange::default()),
                 );
             }
-            let value = BotSettingsValue::String(settings::command_value(argument).to_owned());
+            let value =
+                BotSettingsValue::String(settings::command_value(item, argument).to_owned());
             return match settings::invocation(item, Some(&value), &catalog) {
                 Ok(settings::Invocation::Change(change)) => {
                     settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
@@ -3034,35 +3035,14 @@ impl Runtime {
             .cloned()
             .unwrap_or_default();
         let label = |value: &Option<String>| value.clone().unwrap_or_else(|| "default".to_owned());
-        let in_use = self
-            .works
-            .get(&chat_id)
-            .map(WorkHandle::in_use)
-            .unwrap_or_default();
-        let used = super::settings::model_in_use(&in_use);
-        let mut model = super::settings::in_use(&settings.model, &in_use.not_offered.model, used);
-        // No turn has said yet, so the agent's list is all there is to go by.
-        if self.config.acp
-            && used.is_none()
-            && in_use.not_offered.model.is_none()
-            && let Some(saved) = &settings.model
-            && !catalog.models.is_empty()
-            && !catalog.models.iter().any(|offered| offered.value == *saved)
-        {
-            model.push_str(" (not offered now, so the agent uses its own)");
-        }
         let info = self.agent.harness.describe();
         let mcp_servers = self.unavailable_mcp_servers(chat_id).await;
         format!(
             "{} on {}: {state}\nModel: {}. Reasoning: {}. Permissions: {}.\nFolder: {}. {} {}.{}{}",
             self.config.agent_name,
             self.config.machine_label,
-            model,
-            super::settings::in_use(
-                &settings.effort,
-                &in_use.not_offered.effort,
-                in_use.effort.as_deref()
-            ),
+            label(&settings.model),
+            label(&settings.effort),
             label(&settings.permission_mode),
             folder_label(&self.thread_folder(chat_id)),
             match self.config.vocabulary {

@@ -640,11 +640,9 @@ impl HarnessDriver for OpenCodeHarness {
                     if let Some(title) = &spec.title {
                         body["title"] = json!(title);
                     }
-                    if let Some(model) = &spec.settings.model
-                        && let Some(reference) =
-                            crate::catalog::model_ref(model, spec.settings.effort.as_deref())
-                    {
-                        body["model"] = reference;
+                    if let Some(model) = &spec.settings.model {
+                        body["model"] =
+                            crate::catalog::model_ref(model, spec.settings.effort.as_deref());
                     }
                     if let Some(rules) = spec
                         .settings
@@ -759,11 +757,10 @@ impl HarnessDriver for OpenCodeHarness {
 /// Settings for a resumed or forked session.
 async fn apply_settings(shared: &Shared, api: &crate::api::Api, id: &str, spec: &OpenSpec) {
     if let Some(model) = &spec.settings.model
-        && let Some(reference) = crate::catalog::model_ref(model, spec.settings.effort.as_deref())
         && let Err(error) = api
             .post(
                 &format!("api/session/{id}/model"),
-                json!({"model": reference}),
+                json!({"model": crate::catalog::model_ref(model, spec.settings.effort.as_deref())}),
             )
             .await
     {
@@ -853,7 +850,6 @@ async fn restore(
             permission_mode: spec.settings.permission_mode.clone(),
             mode: info.get("agent").and_then(Value::as_str).map(str::to_owned),
             folder: Some(folder.to_path_buf()),
-            ..Default::default()
         };
         if settings.effort.is_none() {
             settings.effort = spec.settings.effort.clone();
