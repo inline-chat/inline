@@ -2799,7 +2799,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     // required constraints when the list laid the new row out.
     let frame = NSRect(x: 0, y: 0, width: width, height: height(of: id, width: width))
     if host.frame != frame { host.frame = frame }
-    configureRow(id, host: host, width: width, content: content, animate: false)
+    configureRow(id, host: host, width: width, content: content, motion: .none)
     return host
   }
 
@@ -2818,13 +2818,13 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard timing.isAnimated, case .message = id, host.shownRow == id,
           let cell = host.content as? MessageTableCell
     else {
-      configureRow(id, host: host, width: width, content: content, animate: timing.isAnimated)
+      configureRow(id, host: host, width: width, content: content, motion: timing.isAnimated ? .standard : .none)
       return
     }
     let before = Self.insideFrames(of: cell)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    configureRow(id, host: host, width: width, content: content, animate: false)
+    configureRow(id, host: host, width: width, content: content, motion: .acknowledgementOnly)
     if host.content === cell {
       cell.layoutSubtreeIfNeeded()
       Self.trackInsides(of: cell, from: before, timing: timing)
@@ -2889,11 +2889,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           // A part that appears with this change (reactions, a reply preview, the name) fades in on its timing
           // instead of popping in while the row grows around it; only the outermost new view, so nested parts don't
           // multiply the fade. A rebuilt message view (depth 1) shows at once, as before.
-          if depth >= 2 { subview.layer?.addTrack(timing, keyPath: "opacity", from: -1) }
+          // An Ack handles its own appearance, including the fade for Reduce Motion.
+          if depth >= 2, !(subview is MessageAcknowledgementView) {
+            subview.layer?.addTrack(timing, keyPath: "opacity", from: -1)
+          }
           continue
         }
         track(subview, depth: depth)
-        visit(subview, depth: depth + 1)
+        if !(subview is MessageAcknowledgementView) { visit(subview, depth: depth + 1) }
       }
     }
     track(root, depth: 0)
@@ -2919,7 +2922,9 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     }
   }
 
-  private func configureRow(_ id: RowID, host: TimelineRowHost, width: CGFloat, content: RowContent?, animate: Bool) {
+  private func configureRow(
+    _ id: RowID, host: TimelineRowHost, width: CGFloat, content: RowContent?, motion: MessageRowMotion
+  ) {
     let column = cellWidth(width)
     let sameRow = host.shownRow == id
     host.shownRow = id
@@ -2998,7 +3003,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           layout: shown.layout
         )
         cell.setScrollState(cellScrollState)
-        cell.configure(with: inputProps.album?.bubbleMessage ?? shown.message, props: props, animate: animate)
+        cell.configure(with: inputProps.album?.bubbleMessage ?? shown.message, props: props, motion: motion)
         host.accessibilityMessage = (
           shown.message.message.out == true
             ? NSLocalizedString("You", comment: "VoiceOver: the sender of your own message")
