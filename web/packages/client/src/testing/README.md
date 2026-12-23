@@ -66,6 +66,7 @@ A fake server end for `Transport`. Every frame crosses a real protobuf encode an
 - a message to a closed chat opens it: a user-bucket `chatOpen`, pushed before the message, with a frozen copy of the chat and its dialog that has the message counted;
 - a chat that is opened is out of the archive too, and a message takes it out of there; neither is pushed as a change of the archive when the chat was opened;
 - a deletion is refused when none of its messages exist, and names all of them, those already gone included, when one does;
+- a page of the account's history asked for again and again is refused for a while (off with `limitsRepeats`);
 - marks as unread, reads, archiving and `chatMoved` are pushed without a sequence, though they are journaled with one;
 - discovery pushes `chatHasNewUpdates` / `spaceHasNewUpdates` for buckets changed at or after the date, before its result;
 - `sendMessage` is idempotent by random ID; a retry answers with `updateMessageId` only;

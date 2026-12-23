@@ -153,6 +153,11 @@ export class SyncRepairUnavailable extends Error {
   }
 }
 
+/** A stretch of a bucket's history. `since`: the changes there were here when it was asked for (`changeRevision`). */
+type FetchedPage = { updates: Update[]; sidecars: GetUpdatesResult["sidecars"]; seq: number; date: number; since: number }
+
+const updatesOf = (pages: readonly FetchedPage[]) => pages.flatMap(({ updates }) => updates)
+
 const maxUpdateDate = (updates: Update[]) =>
   updates.reduce(
     (maximum, update) =>
@@ -631,17 +636,8 @@ export class SyncEngine {
       const lost = state.seq === 0 && wasPurgedSince(this.db, syncBucketId(work.key), 0)
       const contiguous = lost ? [] : this.takeContiguousUpdates(work, state.seq)
       if (contiguous.length > 0) {
-        const page = await this.commitBucketPage(
-          work.key,
-          state,
-          contiguous,
-          undefined,
-          contiguous.at(-1)!.seq!,
-          maxUpdateDate(contiguous),
-          "realtime",
-          since,
-        )
-        state = page.state
+        const heard = { updates: contiguous, sidecars: undefined, seq: contiguous.at(-1)!.seq!, date: 0, since }
+        state = (await this.commitBucketPages(work.key, state, [heard], "realtime")).state
         if (work.targetSeq != null && work.targetSeq <= state.seq) work.targetSeq = undefined
         continue
       }
@@ -686,22 +682,28 @@ export class SyncEngine {
    * heard of. A page with an end is older than the moment it is asked for:
    * it brings back what has changed since (a chat read here meanwhile is
    * marked unread again), and nothing says there is more.
+   *
+   * A page of the account's history can be overtaken by a change made here
+   * (`isOvertaken`). It waits then for the one after it, which has the
+   * change, and both are stored in one step: `READS` pages at most, and the
+   * last one is taken as it is. The same page is not asked for again.
    */
   private async fetchBucket(key: SyncBucketKey) {
     // A stretch the server does not replay in one go (`TOO_LONG`) is read in slices.
     let sliceEnd: number | undefined
-    let reads = 1
+    let waiting: FetchedPage[] = []
 
     while (this.connected && !this.stopped) {
       const since = changeRevision(this.db)
       const state = await this.storage.getBucketState(key)
+      const startSeq = waiting.at(-1)?.seq ?? state.seq
       const input: RpcCall["input"] = {
         oneofKind: "getUpdates",
         getUpdates: {
           bucket: protocolUpdateBucket(key),
-          startSeq: BigInt(state.seq),
+          startSeq: BigInt(startSeq),
           totalLimit:
-            state.seq === 0 && sliceEnd == null
+            startSeq === 0 && sliceEnd == null
               ? coldStartTotalLimit
               : maxTotalUpdates,
           seqEnd: BigInt(sliceEnd ?? 0),
@@ -720,12 +722,12 @@ export class SyncEngine {
       const payload = result.getUpdates
       if (payload.resultType === GetUpdatesResult_ResultType.TOO_LONG) {
         const serverSeq = Number(payload.seq)
-        if (serverSeq <= state.seq) {
+        if (serverSeq <= startSeq) {
           throw new InvalidSyncEnvelope(
-            `TOO_LONG did not advance beyond ${state.seq}`,
+            `TOO_LONG did not advance beyond ${startSeq}`,
           )
         }
-        if (state.seq === 0 && key.kind === "chat") {
+        if (startSeq === 0 && key.kind === "chat") {
           return await this.repairChatBucket(
             key,
             serverSeq,
@@ -734,7 +736,7 @@ export class SyncEngine {
         }
         const nextSliceEnd = Math.min(
           serverSeq,
-          state.seq + maxTotalUpdates,
+          startSeq + maxTotalUpdates,
         )
         if (sliceEnd != null && nextSliceEnd === sliceEnd) {
           // A bounded range is still TOO_LONG: the server's journal cannot
@@ -750,7 +752,7 @@ export class SyncEngine {
         continue
       }
 
-      const requiresRepair = this.validateEnvelope(payload, state.seq)
+      const requiresRepair = this.validateEnvelope(payload, startSeq)
       if (requiresRepair) {
         return await this.repairBucket(
           key,
@@ -760,24 +762,26 @@ export class SyncEngine {
       }
 
       const endSeq = Number(payload.seq)
-      if (endSeq === state.seq && payload.final === false) {
+      if (endSeq === startSeq && payload.final === false) {
         throw new InvalidSyncEnvelope("non-final getUpdates page made no progress")
       }
-      if (key.kind === "user" && reads < READS && isOvertaken(this.db, payload.updates, since)) {
-        reads += 1
+      const pages = [
+        ...waiting,
+        {
+          updates: payload.updates.slice().sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0)),
+          sidecars: payload.sidecars,
+          seq: endSeq,
+          date: Number(payload.date),
+          since,
+        },
+      ]
+      if (key.kind === "user" && pages.length < READS && isOvertaken(this.db, updatesOf(pages), since)) {
+        waiting = pages
+        if (payload.final) sliceEnd = undefined
         continue
       }
-      reads = 1
-      const page = await this.commitBucketPage(
-        key,
-        state,
-        payload.updates.slice().sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0)),
-        payload.sidecars,
-        endSeq,
-        Number(payload.date),
-        "syncCatchup",
-        since,
-      )
+      waiting = []
+      const page = await this.commitBucketPages(key, state, pages, "syncCatchup")
 
       if (payload.final === false) continue
       // What overtook a page taken all the same is recorded after its end.
@@ -857,29 +861,28 @@ export class SyncEngine {
     return requiresRepair
   }
 
-  private async commitBucketPage(
+  /** Store what follows the stored state, in one step. */
+  private async commitBucketPages(
     key: SyncBucketKey,
     previous: SyncBucketCursor,
-    updates: Update[],
-    sidecars: GetUpdatesResult["sidecars"],
-    seq: number,
-    date: number,
+    pages: readonly FetchedPage[],
     source: "realtime" | "syncCatchup",
-    since: number,
   ): Promise<{ state: SyncBucketCursor; overtaken: boolean }> {
+    const { seq, since } = pages.at(-1)!
+    const updates = updatesOf(pages)
     const next = {
       seq,
-      date: Math.max(previous.date, date, maxUpdateDate(updates)),
+      date: Math.max(previous.date, ...pages.map(({ date }) => date), maxUpdateDate(updates)),
     }
     await this.db.hydrateDeferredUpdatesForMessageKeys(
       deferredMessageKeysFromUpdates(updates),
     )
     await hydrateDeletedMessages(this.db, updates)
     let overtaken = false
-    const fence = this.fencedApply(key, since, () => {
+    const fence = this.fencedApply(key, pages[0]!.since, () => {
       overtaken = key.kind === "user" && isOvertaken(this.db, updates, since)
       this.db.batch(() => {
-        applyUpdateSidecars(this.db, sidecars, since)
+        for (const page of pages) applyUpdateSidecars(this.db, page.sidecars, page.since)
         this.certifyNewMessages(key, updates)
         if (key.kind === "chat") countUnread(this.db, key.peer, updates, seq)
         applyUpdates(this.db, updates, source, since)

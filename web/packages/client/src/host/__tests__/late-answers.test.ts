@@ -428,6 +428,22 @@ describe("a page of the account's history that is asked for before a change made
     await settled(page, () => expect(shown().archived).toBe(true))
   })
 
+  it("nor does it use up what the server gives out: what another device does next still comes", async () => {
+    await start()
+    let page = await back(() => mh.model.markUnreadOnOtherDevice(10n))
+    for (const archived of [true, false]) {
+      await change(archive(archived))
+      const next = latePage()
+      await page.arrive()
+      await mh.until(next.held, "asked for more")
+      page = next
+    }
+    // The last one is lost with the connection.
+    await mh.transport.disconnect("dropped")
+    mh.model.setArchived(11n, true)
+    await mh.until(() => !listed().includes(chatId(11)), "archived here too", 5_000)
+  })
+
   it("nor when it was all done in one go, and the page is the one that tells the order", async () => {
     await start()
     const page = latePage()

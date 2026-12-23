@@ -1157,8 +1157,8 @@ const recordedDialogs = ({ update }: Update): (Peer | undefined)[] => {
 /**
  * Whether a page of the account's history sets something in a dialog that
  * changed here after it was asked for. Which of the two is newer it does not
- * say. One asked for now does: it has both, in order. (Settings need no such
- * care: a change of them is answered with its number.)
+ * say; what the server recorded after it does. (Settings need no such care: a
+ * change of them is answered with its number.)
  */
 export const isOvertaken = (db: Db, updates: readonly Update[], asked: number) =>
   changeRevision(db) > asked &&

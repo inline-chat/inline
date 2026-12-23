@@ -248,6 +248,9 @@ export const runSchedule = async (
     ...(plantBug ? { wrapSyncStorage: (storage: SyncStorage) => plantedStorage(plantBug, storage) } : {}),
   })
   const { model } = harness
+  // Its faults lose answer after answer, and a run does not wait as long as the server would then have it wait. That
+  // the client asks for no page twice that it got, `own-changes.test.ts` says.
+  model.limitsRepeats = false
   const self = model.selfUserId
   const others = Array.from({ length: config.otherUsers }, (_, index) => BigInt(index + 2))
   const chatIds = Array.from({ length: config.chats }, (_, index) => BigInt(index + 10))

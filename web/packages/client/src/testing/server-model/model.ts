@@ -61,7 +61,9 @@ import {
  *   sidecars have the current one). An archived chat comes back the same way,
  *   with a `dialogArchived`;
  * - a change of the account's own dialogs is not pushed to the session that
- *   made it, which has the answer. Pins, edits and deletions are.
+ *   made it, which has the answer. Pins, edits and deletions are;
+ * - a page of the account's history asked for again and again is refused for a
+ *   while.
  *
  * The model is the oracle: `chatState()` is the authoritative chat.
  */
@@ -148,6 +150,8 @@ export class ServerModel {
   readonly now: () => number
   pageLimit: number
   replayLimit: number
+  /** Refuse the user bucket to who asks for the same page too often, as the server does. */
+  limitsRepeats = true
 
   /** Every RPC the model answered, for assertions. */
   readonly rpcLog: Array<{ session: number; method: Method; ok: boolean }> = []
@@ -1257,6 +1261,7 @@ export class ServerModel {
         updates.push(built)
       }
     }
+    if (bucketId === "user" && this.limitsRepeats && !this.mayReplay(start, entries.length)) return rpcError(RpcError_Code.RATE_LIMIT, "replay")
     const last = entries[entries.length - 1]
     const pageSeq = last?.seq ?? start
     const result: GetUpdatesResult = {
@@ -1273,6 +1278,25 @@ export class ServerModel {
     const sidecars = updates.length > 0 ? this.sidecars(bucketId, updates) : undefined
     if (sidecars) result.sidecars = sidecars
     return { result: { oneofKind: "getUpdates", getUpdates: result } }
+  }
+
+  private readonly replay = { start: 0, high: 0, records: 0, repeats: 0, blockedUntil: 0, touched: 0 }
+
+  /** The main rule of the server's guard against a client that reads one page over and over. */
+  private mayReplay(start: number, records: number): boolean {
+    const { replay } = this
+    const now = this.now()
+    if (start > replay.high || now - replay.touched >= 600) Object.assign(replay, { high: start, repeats: 0, records: 0, blockedUntil: 0 })
+    replay.touched = now
+    if (now < replay.blockedUntil) return false
+    if (start !== replay.start) replay.repeats = 0
+    else if (replay.records > 0 && (replay.repeats += 1) > 2) {
+      replay.blockedUntil = now + 60 * 2 ** Math.min(replay.repeats - 3, 5)
+      replay.records = 0
+      return false
+    }
+    Object.assign(replay, { start, records })
+    return true
   }
 
   /** The server encodes a chat with its bucket's current sequence (`encodeChat.ts`). */
