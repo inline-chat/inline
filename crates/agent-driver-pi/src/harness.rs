@@ -529,6 +529,7 @@ impl HarnessDriver for PiHarness {
                 tools.bind_session(grant, session.clone());
             }
             let mut mapper = Mapper::new(Some(cwd));
+            mapper.picked_model = spec.settings.model;
             mapper.settings.model = state.get("model").and_then(model_option);
             mapper.settings.effort = state
                 .get("thinkingLevel")

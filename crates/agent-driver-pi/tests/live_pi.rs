@@ -422,9 +422,22 @@ async fn a_model_pi_cannot_run_fails_the_open_with_the_reason() {
         signed_out.starts_with("Pi is not signed in to anthropic."),
         "{signed_out}"
     );
-    // An unlisted model of a signed-in provider still opens.
-    let session = open("fake/not-listed").await.expect("open");
-    session.release().await.expect("release");
+    // An unlisted model of a signed-in provider still opens, and so does part
+    // of a name. Both run after the bridge has handed the open session the
+    // thread's settings again, where Pi refuses these names.
+    for model in ["fake/not-listed", "fake-1"] {
+        let session = open(model).await.expect("open");
+        let change = SettingsChange {
+            model: Some(model.to_owned()),
+            ..SettingsChange::default()
+        };
+        let scope = SettingsScope::Thread;
+        let again = session.control(Op::Settings { change, scope }).await;
+        assert!(matches!(again, Err(OpError::Rejected(_))), "{again:?}");
+        let answered = turn(&*session, "hello", "say hi").await;
+        assert_eq!(answered.outcome, TurnOutcome::Completed);
+        session.release().await.expect("release");
+    }
 }
 
 /// With nobody signed in to anything, Pi still opens on a model named to it
