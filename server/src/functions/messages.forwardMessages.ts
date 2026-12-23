@@ -20,7 +20,7 @@ import { Log } from "@in/server/utils/log"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { collectReadyBlockPhotoIds, projectReadyBlockPhotos } from "@in/server/modules/message/blockContent"
 import { encodePhoto } from "@in/server/realtime/encoders/encodePhoto"
-import { and, eq, inArray, isNotNull } from "drizzle-orm"
+import { and, eq, inArray } from "drizzle-orm"
 import { isSubthreadParentMessage } from "@in/server/modules/subthreads"
 
 const log = new Log("functions.forwardMessages")
@@ -231,22 +231,31 @@ export const forwardMessages = async (input: Input, context: FunctionContext): P
     currentUserId,
   })
 
-  // Album members forwarded together stay one album in the destination, under a new id.
-  const forwardedGroupedIds = forwardedAlbumIds(
-    await db
-      .select({ messageId: messages.messageId, fromId: messages.fromId, groupedId: messages.groupedId })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.chatId, sourceChat.id),
-          inArray(
-            messages.messageId,
-            input.messageIds.map((id) => Number(id)),
-          ),
-          isNotNull(messages.groupedId),
+  const sources = await db
+    .select({
+      messageId: messages.messageId,
+      fromId: messages.fromId,
+      groupedId: messages.groupedId,
+      mediaType: messages.mediaType,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.chatId, sourceChat.id),
+        inArray(
+          messages.messageId,
+          input.messageIds.map((id) => Number(id)),
         ),
       ),
-  )
+    )
+
+  // Media only a later server knows: its copy would be stored empty. Refused before any of them is forwarded.
+  if (sources.some(({ mediaType }) => mediaType !== null && !messages.mediaType.enumValues.includes(mediaType))) {
+    throw RealtimeRpcError.BadRequest()
+  }
+
+  // Album members forwarded together stay one album in the destination, under a new id.
+  const forwardedGroupedIds = forwardedAlbumIds(sources)
 
   for (const messageId of input.messageIds) {
     let sourceMessage: Awaited<ReturnType<typeof MessageModel.getMessage>>
