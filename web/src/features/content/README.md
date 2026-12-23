@@ -68,7 +68,7 @@ The row decides which slots a message fills and where they go (`features/message
 - **Streaming updates one block.** `ContentMemo` passes every model through `reuseTree` and the block tree through `updateBlockTree`, so unchanged parts keep identity across fresh row copies; each view reads its own node, so only the changed block's bindings run. Views are Solid: components run once, and an element handed to a controller with `attach` is keyed (`<Show keyed>`) on that controller when it can change (a new source, a new URL's reveal, a new player).
 - **Links** come only from the allowlist (`safeLink` output in the models): previews, task cards and `openUrl` buttons are anchors with `target="_blank" rel="noopener noreferrer"` and call `onExternalLink` first. A refused URL leaves text, or a disabled button with "This action isn’t available".
 - **Secrets.** A secret form field is a password input that never starts filled; answers live in the `FormController` for the life of the view only and secret ones are emptied after a successful submit.
-- **One submit.** `FormController` wraps `chat-ui`'s `beginSubmit` / `submitSucceeded` / `submitFailed`.
+- **One submit.** `FormController` wraps `chat-ui`'s `beginSubmit` / `submitSucceeded` / `submitFailed`. Its button takes keyboard focus as the answers go out and keeps it (`aria-disabled`, not `disabled`), so "Sent" is said and nobody loses their place.
 - No effects, Suspense or HTML sinks in views; StyleX with the kit's tokens (`chatText` for message text), logical properties, `dir` from the model or `auto`.
 
 ## Controllers (framework-free, unit-tested)

@@ -22,7 +22,7 @@ import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { createMemo, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
+import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
 import { FormController, formLockReason } from "./form-controller"
 import { contentText, RichTextView } from "./RichText"
 import type { RowContent } from "./row-content"
@@ -48,6 +48,9 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
     return lock() === undefined && controller().editable(props.block)
   }
   const sending = () => session().phase === "submitting"
+  // Sent from here, or on its way: its button is marked as off, not disabled, which would drop keyboard focus.
+  const [handedIn, setHandedIn] = createSignal(false)
+  const done = () => handedIn() && session().phase !== "editing"
   const statusId = createUniqueId()
   const set = (fieldId: string, answer: FormAnswer) => controller().setAnswer(props.block, fieldId, answer)
 
@@ -58,7 +61,13 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
       aria-describedby={error() || lock() ? statusId : undefined}
       onSubmit={(event) => {
         event.preventDefault()
-        if (editable()) void controller().submit(props.block)
+        if (!editable()) return
+        const form = controller()
+        void form.submit(props.block)
+        if (form.session.peek().phase !== "submitting") return
+        setHandedIn(true)
+        // Sent with Enter in a field: the fields are off now.
+        if (event.currentTarget.contains(document.activeElement)) event.submitter?.focus()
       }}
       {...stylex.attrs(styles.form)}
     >
@@ -73,7 +82,14 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
         {(field) => <Field field={field()} session={session()} editable={editable()} ctx={props.ctx} onAnswer={set} />}
       </For>
       <div {...stylex.attrs(styles.footer)}>
-        <Button type="submit" variant="primary" size="small" disabled={!editable() || sending()}>
+        <Button
+          type="submit"
+          variant="primary"
+          size="small"
+          disabled={!editable() && !done()}
+          aria-disabled={done() ? "true" : undefined}
+          style={done() && styles.off}
+        >
           {sending() && <Progress variant="spinner" label="Sending" />}
           {formButtonLabel(props.block, session())}
         </Button>
@@ -389,6 +405,7 @@ function OptionRow(props: {
 const SMALL_TEXT = `calc(${chatText.messageFontSize} * 12 / 13)`
 
 const styles = stylex.create({
+  off: { opacity: 0.45, pointerEvents: "none" },
   form: {
     display: "flex",
     flexDirection: "column",
