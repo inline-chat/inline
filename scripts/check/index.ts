@@ -19,7 +19,7 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, appendFileS
 import { homedir, cpus, loadavg, tmpdir } from "node:os"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { digestTreeLines } from "../ci/validation-gates.mjs"
+import { digestTreeLines, findAppleMarker } from "../ci/validation-gates.mjs"
 import { planChecks, hostAvailable, type Check, type HostLoad } from "./plan"
 import { heavyLock, describeWait, type Owner } from "./lock"
 import { allGone, processTree, signalAll } from "./stop"
@@ -106,7 +106,7 @@ function plan(snap: ReturnType<typeof snapshot>) {
 
 const receiptFile = (check: Check) => path.join(receipts, `${check.id.replace(":", "-")}${filter ? `-filter-${createHash("sha1").update(filter).digest("hex").slice(0, 8)}` : ""}@${check.hash}.json`)
 
-function passedBefore(check: Check): string | undefined {
+async function passedBefore(check: Check): Promise<string | undefined> {
   if (force) return undefined
   const file = receiptFile(check)
   if (existsSync(file)) {
@@ -115,8 +115,15 @@ function passedBefore(check: Check): string | undefined {
   }
   // An app check's inputs equal its CI lane's inputs, so a CI marker proves it too.
   if (check.ciLane && !filter) {
-    const keys = sh(["gh", "api", `repos/inline-chat/inline/actions/caches?key=apple-lane-${check.ciLane}-${check.hash}-`, "--jq", ".actions_caches[].key"], { allowFail: true }).trim()
-    if (keys) return `CI marker ${keys.split("\n")[0]}`
+    const marker = await findAppleMarker({
+      api: async (endpoint: string) => JSON.parse(sh(["gh", "api", endpoint])),
+      repository: "inline-chat/inline",
+      repositoryId: 853402951,
+      lane: check.ciLane,
+      hash: check.hash,
+      modes: ["full", "debug"],
+    }).catch(() => "")
+    if (marker) return `CI marker ${marker}`
   }
   return undefined
 }
@@ -252,11 +259,12 @@ async function main() {
     console.log(only ? `No Apple check matches ${only.join(",")}.` : "No Apple inputs changed against origin/main; nothing to check.")
     return
   }
-  const todo = checks.filter((check) => {
-    const prior = passedBefore(check)
+  const todo: Check[] = []
+  for (const check of checks) {
+    const prior = await passedBefore(check)
     if (prior) console.log(`✓ ${check.id} already validated (${prior})`)
-    return !prior
-  })
+    else todo.push(check)
+  }
   if (dryRun) {
     for (const check of todo) console.log(`• ${check.id} would run (${check.hash})`)
     return
@@ -316,7 +324,7 @@ async function main() {
   guardExit(cleanup)
   try {
     for (const check of checks) {
-      const prior = passedBefore(check)
+      const prior = await passedBefore(check)
       if (prior) {
         console.log(`✓ ${check.id} already validated (${prior})`)
         continue

@@ -115,6 +115,73 @@ export function selectAppleLanes(eventName, markers, pullRequest = {}) {
   })
 }
 
+// A marker records that a lane passed on exactly these inputs. It is an artifact named
+// after the lane, its input digest and its build mode, so main can find one a pull
+// request saved, and the Actions cache filling up cannot evict it.
+export function appleMarkerName(lane, hash, mode) {
+  return `apple-lane-${lane}-${hash}-${mode}`
+}
+
+// Job names as they appear in the API; tests keep them equal to the workflow.
+export const appleLaneJobNames = {
+  contracts: "Apple source, scripts, and Swift protocol",
+  "swift-main": "Swift packages (main)",
+  "swift-utilities": "Swift packages (utilities)",
+  "macos-app": "macOS app (Debug; Release on main)",
+  "ios-app": "iOS device app (Debug; Release on main)",
+}
+const appleMarkerEvents = ["push", "pull_request", "workflow_dispatch"]
+
+/**
+ * The name of a trusted marker for this lane and digest, or "" when there is none.
+ * Anyone can name an artifact, so its name proves nothing: a fork's pull request uploads
+ * to this repository too. The run that made it must be Apple Validation on a branch of
+ * this repository, its event must build the mode the marker claims, and the lane's own
+ * job must have succeeded in it. `api(path)` returns a GitHub API response or throws.
+ */
+export async function findAppleMarker({ api, repository, repositoryId, lane, hash, modes }) {
+  const ours = (id) => Number.isSafeInteger(id) && id === Number(repositoryId)
+  for (const mode of modes) {
+    const name = appleMarkerName(lane, hash, mode)
+    const { artifacts } = await api(`repos/${repository}/actions/artifacts?name=${name}&per_page=100`)
+    const candidates = artifacts.filter((artifact) => artifact.name === name && artifact.expired === false
+      && ours(artifact.workflow_run?.repository_id) && ours(artifact.workflow_run?.head_repository_id))
+    for (const { workflow_run: { id } } of candidates.slice(0, 3)) {
+      const run = await api(`repos/${repository}/actions/runs/${id}`)
+      if (!ours(run.repository?.id) || !ours(run.head_repository?.id) || run.path !== ".github/workflows/apple-validation.yml"
+        || !appleMarkerEvents.includes(run.event) || appleBuildMode(run.event, lane) !== mode) continue
+      // Every attempt: "re-run failed jobs" keeps a lane that passed in an earlier one.
+      const { jobs } = await api(`repos/${repository}/actions/runs/${id}/jobs?filter=all&per_page=100`)
+      if (jobs.some((job) => job.name === appleLaneJobNames[lane] && job.conclusion === "success")) return name
+    }
+  }
+  return ""
+}
+
+/** Trusted markers for every lane. A lane whose lookup fails gets none, so it runs. */
+export async function findAppleMarkers({ eventName, hashes, ...source }) {
+  return Object.fromEntries(await Promise.all(validationJobs.apple.map(async (lane) => {
+    const modes = appleBuildMode(eventName, lane) === "full" ? ["full"] : ["debug", "full"]
+    try {
+      return [lane, await findAppleMarker({ ...source, lane, hash: hashes[lane], modes })]
+    } catch (error) {
+      console.log(`${lane}: marker lookup failed (${error instanceof Error ? error.message : error}); the lane runs`)
+      return [lane, ""]
+    }
+  })))
+}
+
+function githubApi(token, signal) {
+  return async (path) => {
+    const response = await fetch(`https://api.github.com/${path}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+      signal,
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return response.json()
+  }
+}
+
 // Paths no server job reads. Any package.json still counts: workspace manifests
 // shape bun.lock and the server image's pruned workspace.
 export const serverIgnoredPrefixes = ["apple/", "cli/", "crates/", "vendor/", "landing/", "web/", "plugins/", "skills/", ".agents/", ".codex/", ".github/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]
@@ -176,27 +243,27 @@ function readRepoManifest(name) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const command = process.argv[2]
-  if (command === "apple-keys") {
-    // Marker cache keys per lane: apple-lane-<lane>-<inputs>-<mode>. The restore
-    // prefix lets a pull request accept a marker of either mode.
+  if (command === "select-apple") {
     const eventName = process.env.GITHUB_EVENT_NAME ?? "push"
     const entries = execFileSync("git", ["ls-tree", "-r", "--full-tree", "HEAD"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).split("\n").filter(Boolean)
     const hashes = appleLaneHashes(entries, readRepoManifest)
-    const lines = []
-    for (const lane of validationJobs.apple) {
-      const prefix = `apple-lane-${lane}-${hashes[lane]}-`
-      lines.push(`prefix_${outputName(lane)}=${prefix}`, `key_${outputName(lane)}=${prefix}${appleBuildMode(eventName, lane)}`)
-    }
-    writeOutputs(lines)
-  } else if (command === "select-apple") {
-    const eventName = process.env.GITHUB_EVENT_NAME ?? "push"
-    const markers = Object.fromEntries(validationJobs.apple.map((lane) => [lane, process.env[`MARKER_${outputName(lane).toUpperCase()}`] ?? ""]))
     let pullRequest = {}
     try {
       const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8")).pull_request
       if (pr) pullRequest = { headRef: pr.head?.ref ?? "", labels: (pr.labels ?? []).map((label) => label.name) }
     } catch {}
+    // Look markers up only when they can change the plan.
+    const markers = selectAppleLanes(eventName, {}, pullRequest).length === 0 || eventName === "workflow_dispatch" ? {} : await findAppleMarkers({
+      eventName,
+      hashes,
+      repository: process.env.GITHUB_REPOSITORY,
+      repositoryId: process.env.GITHUB_REPOSITORY_ID,
+      // One deadline for the whole lookup, well inside the job's own.
+      api: githubApi(process.env.GH_TOKEN ?? "", AbortSignal.timeout(60_000)),
+    })
     const selected = selectAppleLanes(eventName, markers, pullRequest)
+    // The name each lane's marker gets if it passes in this run.
+    writeOutputs(validationJobs.apple.map((lane) => `marker_${outputName(lane)}=${appleMarkerName(lane, hashes[lane], appleBuildMode(eventName, lane))}`))
     writeOutputs([`selected=${JSON.stringify(selected)}`, `run=${selected.length > 0}`])
     if (eventName === "pull_request" && isUnlabelledAgentPullRequest(pullRequest)) {
       summarize(`Apple validation skipped for agent branch ${pullRequest.headRef}: it validates with \`bun run check\` and on main after landing. Add the \`${appleOptInLabel}\` label to run it here.\n`)

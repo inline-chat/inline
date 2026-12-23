@@ -8,9 +8,11 @@ import {
   serverInputsChanged,
   appleBuildMode,
   appleLaneHashes,
+  appleLaneJobNames,
   applePackageDirs,
   appleSwiftPackages,
   checkResults,
+  findAppleMarkers,
   localPackageClosure,
   selectAppleLanes,
   validationJobs,
@@ -107,6 +109,76 @@ describe("Apple selection", () => {
     expect(appleBuildMode("pull_request", "macos-app")).toBe("debug")
     expect(appleBuildMode("push", "macos-app")).toBe("full")
     expect(appleBuildMode("pull_request", "swift-main")).toBe("full")
+  })
+})
+
+describe("Apple markers", () => {
+  const us = 100
+  const fork = 200
+  const hashes = Object.fromEntries(validationJobs.apple.map((lane) => [lane, "abc"]))
+  type Json = Record<string, any>
+  /** GitHub holding the markers one run left, saved the way the workflow names them. */
+  function github({ event = "pull_request", run = {}, artifact = {}, conclusion = "success", lanes = validationJobs.apple, mode }: { event?: string; run?: Json; artifact?: Json; conclusion?: string | null; lanes?: string[]; mode?: string } = {}) {
+    const names = lanes.map((lane) => `apple-lane-${lane}-abc-${mode ?? appleBuildMode(event, lane)}`)
+    return async (request: string): Promise<Json> => {
+      const url = new URL(request, "https://api.github.com/")
+      if (url.pathname.endsWith("/artifacts")) {
+        const name = url.searchParams.get("name")
+        return { artifacts: names.filter((saved) => saved === name).map((saved) => ({ name: saved, expired: false, workflow_run: { id: 7, repository_id: us, head_repository_id: us }, ...artifact })) }
+      }
+      if (url.pathname.endsWith("/runs/7")) return { id: 7, event, path: ".github/workflows/apple-validation.yml", repository: { id: us }, head_repository: { id: us }, ...run }
+      if (url.pathname.endsWith("/runs/7/jobs")) return { jobs: validationJobs.apple.map((lane) => ({ name: appleLaneJobNames[lane as keyof typeof appleLaneJobNames], conclusion })) }
+      throw new Error(`unexpected request ${request}`)
+    }
+  }
+  /** Lanes that run for `eventName` when GitHub answers with `api`. */
+  async function lanesRun(eventName: string, api: (request: string) => Promise<Json>, digests = hashes) {
+    return selectAppleLanes(eventName, await findAppleMarkers({ eventName, hashes: digests, api, repository: "o/r", repositoryId: String(us) }))
+  }
+  const every = validationJobs.apple
+
+  it("names lane jobs as the workflow does", () => {
+    const jobs = parse(readFileSync(path.join(repoRoot, ".github/workflows/apple-validation.yml"), "utf8")).jobs
+    expect(Object.fromEntries(every.map((lane) => [lane, jobs[lane].name]))).toEqual(appleLaneJobNames)
+  })
+  it("main reuses a pull request's lanes except the Debug-only apps", async () => {
+    expect(await lanesRun("push", github())).toEqual(["macos-app", "ios-app"])
+    expect(await lanesRun("pull_request", github())).toEqual([])
+  })
+  it("main and pull requests reuse every lane of a full run", async () => {
+    for (const event of ["push", "workflow_dispatch"]) {
+      expect(await lanesRun("push", github({ event }))).toEqual([])
+      expect(await lanesRun("pull_request", github({ event }))).toEqual([])
+    }
+  })
+  it("never accepts a full app marker from a pull request, which builds Debug only", async () => {
+    expect(await lanesRun("push", github({ mode: "full" }))).toEqual(["macos-app", "ios-app"])
+  })
+  it("runs a lane whose inputs differ or that left no marker", async () => {
+    expect(await lanesRun("push", github({ event: "push" }), { ...hashes, "swift-main": "def" })).toEqual(["swift-main"])
+    expect(await lanesRun("push", github({ event: "push", lanes: ["contracts"] }))).toEqual(every.filter((lane) => lane !== "contracts"))
+  })
+  it("ignores markers from forks, whichever record shows the fork", async () => {
+    expect(await lanesRun("push", github({ artifact: { workflow_run: { id: 7, repository_id: us, head_repository_id: fork } } }))).toEqual(every)
+    expect(await lanesRun("push", github({ run: { head_repository: { id: fork } } }))).toEqual(every)
+    // GitHub reports no head repository once a fork is deleted.
+    expect(await lanesRun("push", github({ run: { head_repository: null } }))).toEqual(every)
+  })
+  it("ignores markers from other workflows, other events, expired artifacts and lanes that did not pass", async () => {
+    expect(await lanesRun("push", github({ event: "push", run: { path: ".github/workflows/integrations.yml" } }))).toEqual(every)
+    expect(await lanesRun("push", github({ event: "pull_request_target" }))).toEqual(every)
+    expect(await lanesRun("push", github({ event: "push", artifact: { expired: true } }))).toEqual(every)
+    for (const conclusion of ["failure", "cancelled", "skipped", null]) expect(await lanesRun("push", github({ event: "push", conclusion }))).toEqual(every)
+  })
+  it("runs only the lanes whose lookup fails or answers something unexpected", async () => {
+    const good = github({ event: "push" })
+    expect(await lanesRun("push", async () => { throw new Error("HTTP 500") })).toEqual(every)
+    expect(await lanesRun("push", async () => ({}))).toEqual(every)
+    expect(await lanesRun("push", async (request) => request.includes("/jobs") ? {} : good(request))).toEqual(every)
+    expect(await lanesRun("push", async (request) => {
+      if (request.includes("apple-lane-ios-app-")) throw new Error("timeout")
+      return good(request)
+    })).toEqual(["ios-app"])
   })
 })
 
