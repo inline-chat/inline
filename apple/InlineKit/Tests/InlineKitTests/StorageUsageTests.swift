@@ -112,6 +112,34 @@ struct StorageUsageTests {
     #expect(fixture.exists(.documents, "orphan.pdf"))
   }
 
+  @Test func stickersAndGIFsAreOneItemEachThatClearingRemoves() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let empty = try await fixture.service.scan()
+    #expect(!empty.items.contains { $0.folder == nil })
+
+    try fixture.keep("Stickers", "1")
+    try fixture.keep("Stickers", "2_still")
+    try fixture.keep("GIFs", "3.mp4")
+    try fixture.keep("RemoteMedia", "a.mp4")
+    let report = try await fixture.service.scan()
+    let kept = report.items(in: .other).filter { $0.folder == nil }
+    #expect(kept.map(\.displayName).sorted() == ["GIFs", "Stickers"])
+    #expect(kept.allSatisfy { $0.bytes > 0 && $0.isRemovable })
+    #expect(report.bytes(for: .other) >= kept.reduce(0) { $0 + $1.bytes })
+    // Automatic cleanup takes only what belongs to a chat.
+    let cleanup = StorageUsageService.cleanupItems(
+      in: report, keepMedia: .week, cacheLimit: .gb1, now: Date().addingTimeInterval(60 * 24 * 60 * 60)
+    )
+    #expect(!cleanup.contains { $0.folder == nil })
+
+    let result = try await fixture.service.remove(kept.filter { $0.displayName == "GIFs" })
+    #expect(result.removed == 1 && result.failed == 0 && result.removedBytes > 0)
+    let left = try await fixture.service.scan()
+    #expect(left.items.filter { $0.folder == nil }.map(\.displayName) == ["Stickers"])
+    #expect(fixture.exists(.documents, "sent.pdf"))
+  }
+
   private struct Fixture {
     let root: URL
     let folders: [FileLocalCacheDirectory: URL]
@@ -128,7 +156,12 @@ struct StorageUsageTests {
       database = AppDatabase.empty()
       let database = database
       let folders = folders
-      service = StorageUsageService(database: { database }, folders: { folders })
+      service = StorageUsageService(database: { database }, folders: { folders }, keptFiles: {
+        [
+          .init(name: "Stickers", folders: [root.appendingPathComponent("Stickers")]),
+          .init(name: "GIFs", folders: [root.appendingPathComponent("GIFs"), root.appendingPathComponent("RemoteMedia")]),
+        ]
+      })
 
       try database.dbWriter.write { db in
         try User(id: 1, email: nil, firstName: "Mo").insert(db)
@@ -163,6 +196,12 @@ struct StorageUsageTests {
       let url = directory.appendingPathComponent(name)
       try Data("data".utf8).write(to: url)
       try FileManager.default.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: url.path)
+    }
+
+    func keep(_ folder: String, _ name: String) throws {
+      let directory = root.appendingPathComponent(folder)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try Data("data".utf8).write(to: directory.appendingPathComponent(name))
     }
 
     func exists(_ folder: FileLocalCacheDirectory, _ name: String) -> Bool {

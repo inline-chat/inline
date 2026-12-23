@@ -1410,6 +1410,9 @@ extension FileCache {
       try await clearDocumentCache()
       try await clearVideoCache()
       try await clearVoiceCache()
+      StickerFiles.removeAll()
+      GifFiles.removeAll()
+      RemoteMediaFiles.removeAll()
     } catch {
       await MainActor.run {
         downloadCoordinator.endCacheMaintenance()
