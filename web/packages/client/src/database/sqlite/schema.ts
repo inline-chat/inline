@@ -384,6 +384,12 @@ export const migrateInlineSqlite = (
   db.exec("PRAGMA trusted_schema = OFF")
   db.exec("PRAGMA temp_store = MEMORY")
   db.exec("PRAGMA synchronous = FULL")
+  // Keep the rollback journal between commits and clear its header, as safe
+  // as deleting it. On OPFS a delete rewrites the pool's file table and
+  // resizes the file, which was most of a small commit (Chrome: 1.7 ms with
+  // it, 0.7 ms without). A big transaction's journal shrinks back to 1 MB.
+  db.exec("PRAGMA journal_mode = PERSIST")
+  db.exec("PRAGMA journal_size_limit = 1048576")
   db.exec(migrationTableSql)
 
   let version = currentVersion(db)
