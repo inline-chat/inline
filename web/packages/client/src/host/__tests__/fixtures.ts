@@ -10,7 +10,7 @@ import {
   type RpcResult,
   type Update,
 } from "@inline-chat/protocol/core"
-import type { Database, Sqlite3Static } from "@sqlite.org/sqlite-wasm"
+import initializeSqlite, { type Database } from "@sqlite.org/sqlite-wasm"
 import {
   applyPatch,
   applySnapshot,
@@ -35,11 +35,9 @@ import { SQLitePersistenceStore } from "../../database/sqlite/SQLitePersistenceS
 import { MockTransport } from "../../realtime/transport/mock-transport"
 import type { HostStorage } from "../account-core"
 
-let sqlitePromise: Promise<Sqlite3Static> | null = null
-const sqlite = () => {
-  sqlitePromise ??= import("@sqlite.org/sqlite-wasm").then(({ default: init }) => init())
-  return sqlitePromise
-}
+// Loaded before any test starts: a test's fake clock runs through its two minutes in half a second, and a busy machine
+// can need longer than that to load it.
+const sqlite3 = await initializeSqlite()
 
 /**
  * One account's "disk". Closing a store leaves the database in place, as a
@@ -51,11 +49,7 @@ export class FakeDisk {
   opened = 0
 
   private async open(): Promise<Database> {
-    if (!this.database) {
-      const sqlite3 = await sqlite()
-      this.database = new sqlite3.oo1.DB(":memory:", "c")
-    }
-    const database = this.database
+    const database = (this.database ??= new sqlite3.oo1.DB(":memory:", "c"))
     // The store closes its handle on close; the "file" stays.
     return new Proxy(database, {
       get(target, property) {
@@ -120,7 +114,13 @@ export class FakeDisk {
 /** A mock transport whose sends a test can await. */
 export class ScriptedTransport extends MockTransport {
   private waiters: Array<{ match: (message: ClientMessage) => boolean; resolve: (message: ClientMessage) => void }> = []
+  private asked: Array<() => void> = []
   private nextId = 100n
+
+  override async start() {
+    await super.start()
+    for (const resolve of this.asked.splice(0)) resolve()
+  }
 
   override async send(message: ClientMessage) {
     await super.send(message)
@@ -143,7 +143,9 @@ export class ScriptedTransport extends MockTransport {
     return new Promise((resolve) => this.waiters.push({ match, resolve }))
   }
 
+  /** Accept the connection, once the client asks for one: after a lost one it asks on a timer, and ignores any before. */
   async open() {
+    while (this.state === "idle") await new Promise<void>((resolve) => this.asked.push(resolve))
     await this.connect()
     await this.emitMessage(
       ServerProtocolMessage.create({

@@ -266,11 +266,6 @@ describe("invariant 5: chat windows follow certified history", () => {
     // Drop the connection, come back, and receive one new message.
     await transport.disconnect()
     await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
-    const inits = () => transport.sent.filter((message) => message.body.oneofKind === "connectionInit").length
-    const initsBefore = inits()
-    for (let turn = 0; turn < 500 && inits() === initsBefore; turn += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve))
-    }
     await transport.open()
     await ui.until(() => ui.core(1)?.connection === "connected", "online again")
     await transport.emitMessage(
@@ -352,10 +347,6 @@ describe("invariant 5: chat windows follow certified history", () => {
     sent = transport.sent.length
     await transport.disconnect()
     await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
-    const asksToConnect = () => transport.sent.slice(sent).some((message) => message.body.oneofKind === "connectionInit")
-    for (let turn = 0; turn < 500 && !asksToConnect(); turn += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve))
-    }
     await transport.open()
     await ui.until(() => transport.sent.slice(sent).some(latest), "asked on the new connection")
     await transport.reply(transport.sent.slice(sent).find(latest)!, {
@@ -423,10 +414,6 @@ describe("invariant 5: chat windows follow certified history", () => {
     sent = transport.sent.length
     await transport.disconnect()
     await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
-    const asksToConnect = () => transport.sent.slice(sent).some((message) => message.body.oneofKind === "connectionInit")
-    for (let turn = 0; turn < 500 && !asksToConnect(); turn += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve))
-    }
     await transport.open()
     await transport.reply(await request(), {
       oneofKind: "getChatHistory",
@@ -442,8 +429,6 @@ describe("invariant 5: chat windows follow certified history", () => {
     const sent = transport.sent.length
     await transport.disconnect()
     await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
-    const asksToConnect = () => transport.sent.slice(sent).some((message) => message.body.oneofKind === "connectionInit")
-    for (let turn = 0; turn < 500 && !asksToConnect(); turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
     await transport.open()
     await ui.until(() => ui.core(1)?.connection === "connected", "connected again")
     return sent
