@@ -4993,6 +4993,7 @@ message GetChatHistoryInput {
 
   // Around mode include anchor row in response.
   optional bool include_anchor = 10;
+
 }
 
 message GetChatHistoryResult {
@@ -5000,6 +5001,8 @@ message GetChatHistoryResult {
   optional ChatAcknowledgements acknowledgements = 2;
   // Chat update sequence of the coherent read snapshot (not a pagination cursor).
   optional int64 seq = 3;
+  // ACK states of the returned messages.
+  optional MessageAcks message_acks = 4;
 }
 
 message GetChatTranscriptInput {
@@ -5060,6 +5063,8 @@ message GetMessagesInput {
 message GetMessagesResult {
   repeated Message messages = 1;
   optional int64 seq = 2;
+  // ACK states of the returned messages.
+  optional MessageAcks message_acks = 3;
 }
 
 enum ThreadReferenceKind {
@@ -6866,8 +6871,9 @@ message GetFilePartResult {
   bytes sha256 = 4;
 }
 
-// One explicit target state per chat and actor. max_id is the exact message
-// carrying the marker; its legacy field name is retained for wire compatibility.
+// Fields 1-7 are the one marker per chat and actor that older apps show.
+// message_ack is the message whose ACK changed, which an undo can leave
+// different from the marker.
 message ChatAcknowledgement {
   int64 chat_id = 1;
   int64 user_id = 2;
@@ -6880,19 +6886,39 @@ message ChatAcknowledgement {
   int64 revision = 6;
   // A durable tombstone. max_id retains the hidden target for idempotent retry.
   bool cleared = 7;
+  optional MessageAck message_ack = 8;
 }
 
 message AcknowledgeMessagesInput {
   InputPeer peer_id = 1;
-  // Set target, or expected current target when clear is true.
+  // Legacy marker target. Leave zero when message_id is present so an
+  // older server cannot mistake an independent ACK for a marker move.
   int64 max_id = 2;
   bool clear = 3;
-  // State observed by the actor; fences delayed clear and target movement.
+  // For message_id, compare only this actor's revision on this message.
+  // Zero means no state observed, including on retries.
   int64 expected_revision = 4;
+  optional int64 message_id = 5;
 }
 message AcknowledgeMessagesResult { repeated Update updates = 1; }
 
 message ChatAcknowledgements { repeated ChatAcknowledgement cursors = 1; }
+
+// Exact state in the enclosing chat. A clear retains its revision so a
+// replay of the initial set cannot restore an ACK that was undone.
+message MessageAck {
+  int64 message_id = 1;
+  int64 user_id = 2;
+  int64 revision = 3;
+  bool cleared = 4;
+}
+
+// Every ACK state of the returned messages at the enclosing snapshot seq,
+// including undone ones. Profiles occur once.
+message MessageAcks {
+  repeated MessageAck acks = 1;
+  repeated User users = 2;
+}
 
 // Transient dictation audio. Creates no stored file or chat message.
 message TranscribeVoiceDraftInput {

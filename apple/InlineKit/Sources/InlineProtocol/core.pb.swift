@@ -22407,12 +22407,23 @@ public nonisolated struct GetChatHistoryResult: Sendable {
   /// Clears the value of `seq`. Subsequent reads from it will return its default value.
   public mutating func clearSeq() {self._seq = nil}
 
+  /// ACK states of the returned messages.
+  public var messageAcks: MessageAcks {
+    get {_messageAcks ?? MessageAcks()}
+    set {_messageAcks = newValue}
+  }
+  /// Returns true if `messageAcks` has been explicitly set.
+  public var hasMessageAcks: Bool {self._messageAcks != nil}
+  /// Clears the value of `messageAcks`. Subsequent reads from it will return its default value.
+  public mutating func clearMessageAcks() {self._messageAcks = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _acknowledgements: ChatAcknowledgements? = nil
   fileprivate var _seq: Int64? = nil
+  fileprivate var _messageAcks: MessageAcks? = nil
 }
 
 public nonisolated struct GetChatTranscriptInput: Sendable {
@@ -22726,11 +22737,22 @@ public nonisolated struct GetMessagesResult: Sendable {
   /// Clears the value of `seq`. Subsequent reads from it will return its default value.
   public mutating func clearSeq() {self._seq = nil}
 
+  /// ACK states of the returned messages.
+  public var messageAcks: MessageAcks {
+    get {_messageAcks ?? MessageAcks()}
+    set {_messageAcks = newValue}
+  }
+  /// Returns true if `messageAcks` has been explicitly set.
+  public var hasMessageAcks: Bool {self._messageAcks != nil}
+  /// Clears the value of `messageAcks`. Subsequent reads from it will return its default value.
+  public mutating func clearMessageAcks() {self._messageAcks = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _seq: Int64? = nil
+  fileprivate var _messageAcks: MessageAcks? = nil
 }
 
 public nonisolated struct ThreadReferenceItem: Sendable {
@@ -30153,8 +30175,9 @@ public nonisolated struct GetFilePartResult: Sendable {
   public init() {}
 }
 
-/// One explicit target state per chat and actor. max_id is the exact message
-/// carrying the marker; its legacy field name is retained for wire compatibility.
+/// Fields 1-7 are the one marker per chat and actor that older apps show.
+/// message_ack is the message whose ACK changed, which an undo can leave
+/// different from the marker.
 public nonisolated struct ChatAcknowledgement: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -30192,12 +30215,22 @@ public nonisolated struct ChatAcknowledgement: Sendable {
   /// A durable tombstone. max_id retains the hidden target for idempotent retry.
   public var cleared: Bool = false
 
+  public var messageAck: MessageAck {
+    get {_messageAck ?? MessageAck()}
+    set {_messageAck = newValue}
+  }
+  /// Returns true if `messageAck` has been explicitly set.
+  public var hasMessageAck: Bool {self._messageAck != nil}
+  /// Clears the value of `messageAck`. Subsequent reads from it will return its default value.
+  public mutating func clearMessageAck() {self._messageAck = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _user: User? = nil
   fileprivate var _peerID: Peer? = nil
+  fileprivate var _messageAck: MessageAck? = nil
 }
 
 public nonisolated struct AcknowledgeMessagesInput: Sendable {
@@ -30214,19 +30247,31 @@ public nonisolated struct AcknowledgeMessagesInput: Sendable {
   /// Clears the value of `peerID`. Subsequent reads from it will return its default value.
   public mutating func clearPeerID() {self._peerID = nil}
 
-  /// Set target, or expected current target when clear is true.
+  /// Legacy marker target. Leave zero when message_id is present so an
+  /// older server cannot mistake an independent ACK for a marker move.
   public var maxID: Int64 = 0
 
   public var clear: Bool = false
 
-  /// State observed by the actor; fences delayed clear and target movement.
+  /// For message_id, compare only this actor's revision on this message.
+  /// Zero means no state observed, including on retries.
   public var expectedRevision: Int64 = 0
+
+  public var messageID: Int64 {
+    get {_messageID ?? 0}
+    set {_messageID = newValue}
+  }
+  /// Returns true if `messageID` has been explicitly set.
+  public var hasMessageID: Bool {self._messageID != nil}
+  /// Clears the value of `messageID`. Subsequent reads from it will return its default value.
+  public mutating func clearMessageID() {self._messageID = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _peerID: InputPeer? = nil
+  fileprivate var _messageID: Int64? = nil
 }
 
 public nonisolated struct AcknowledgeMessagesResult: Sendable {
@@ -30247,6 +30292,42 @@ public nonisolated struct ChatAcknowledgements: Sendable {
   // methods supported on all messages.
 
   public var cursors: [ChatAcknowledgement] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Exact state in the enclosing chat. A clear retains its revision so a
+/// replay of the initial set cannot restore an ACK that was undone.
+public nonisolated struct MessageAck: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var messageID: Int64 = 0
+
+  public var userID: Int64 = 0
+
+  public var revision: Int64 = 0
+
+  public var cleared: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Every ACK state of the returned messages at the enclosing snapshot seq,
+/// including undone ones. Profiles occur once.
+public nonisolated struct MessageAcks: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var acks: [MessageAck] = []
+
+  public var users: [User] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -59031,7 +59112,7 @@ nonisolated extension GetChatHistoryInput: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension GetChatHistoryResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "GetChatHistoryResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}messages\0\u{1}acknowledgements\0\u{1}seq\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}messages\0\u{1}acknowledgements\0\u{1}seq\0\u{3}message_acks\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -59042,6 +59123,7 @@ nonisolated extension GetChatHistoryResult: SwiftProtobuf.Message, SwiftProtobuf
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.messages) }()
       case 2: try { try decoder.decodeSingularMessageField(value: &self._acknowledgements) }()
       case 3: try { try decoder.decodeSingularInt64Field(value: &self._seq) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._messageAcks) }()
       default: break
       }
     }
@@ -59061,6 +59143,9 @@ nonisolated extension GetChatHistoryResult: SwiftProtobuf.Message, SwiftProtobuf
     try { if let v = self._seq {
       try visitor.visitSingularInt64Field(value: v, fieldNumber: 3)
     } }()
+    try { if let v = self._messageAcks {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -59068,6 +59153,7 @@ nonisolated extension GetChatHistoryResult: SwiftProtobuf.Message, SwiftProtobuf
     if lhs.messages != rhs.messages {return false}
     if lhs._acknowledgements != rhs._acknowledgements {return false}
     if lhs._seq != rhs._seq {return false}
+    if lhs._messageAcks != rhs._messageAcks {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -59253,7 +59339,7 @@ nonisolated extension GetMessagesInput: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension GetMessagesResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "GetMessagesResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}messages\0\u{1}seq\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}messages\0\u{1}seq\0\u{3}message_acks\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -59263,6 +59349,7 @@ nonisolated extension GetMessagesResult: SwiftProtobuf.Message, SwiftProtobuf._M
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.messages) }()
       case 2: try { try decoder.decodeSingularInt64Field(value: &self._seq) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._messageAcks) }()
       default: break
       }
     }
@@ -59279,12 +59366,16 @@ nonisolated extension GetMessagesResult: SwiftProtobuf.Message, SwiftProtobuf._M
     try { if let v = self._seq {
       try visitor.visitSingularInt64Field(value: v, fieldNumber: 2)
     } }()
+    try { if let v = self._messageAcks {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: GetMessagesResult, rhs: GetMessagesResult) -> Bool {
     if lhs.messages != rhs.messages {return false}
     if lhs._seq != rhs._seq {return false}
+    if lhs._messageAcks != rhs._messageAcks {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -70631,7 +70722,7 @@ nonisolated extension GetFilePartResult: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension ChatAcknowledgement: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "ChatAcknowledgement"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}user_id\0\u{3}max_id\0\u{1}user\0\u{3}peer_id\0\u{1}revision\0\u{1}cleared\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}user_id\0\u{3}max_id\0\u{1}user\0\u{3}peer_id\0\u{1}revision\0\u{1}cleared\0\u{3}message_ack\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -70646,6 +70737,7 @@ nonisolated extension ChatAcknowledgement: SwiftProtobuf.Message, SwiftProtobuf.
       case 5: try { try decoder.decodeSingularMessageField(value: &self._peerID) }()
       case 6: try { try decoder.decodeSingularInt64Field(value: &self.revision) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self.cleared) }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._messageAck) }()
       default: break
       }
     }
@@ -70677,6 +70769,9 @@ nonisolated extension ChatAcknowledgement: SwiftProtobuf.Message, SwiftProtobuf.
     if self.cleared != false {
       try visitor.visitSingularBoolField(value: self.cleared, fieldNumber: 7)
     }
+    try { if let v = self._messageAck {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -70688,6 +70783,7 @@ nonisolated extension ChatAcknowledgement: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs._peerID != rhs._peerID {return false}
     if lhs.revision != rhs.revision {return false}
     if lhs.cleared != rhs.cleared {return false}
+    if lhs._messageAck != rhs._messageAck {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -70695,7 +70791,7 @@ nonisolated extension ChatAcknowledgement: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension AcknowledgeMessagesInput: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "AcknowledgeMessagesInput"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}peer_id\0\u{3}max_id\0\u{1}clear\0\u{3}expected_revision\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}peer_id\0\u{3}max_id\0\u{1}clear\0\u{3}expected_revision\0\u{3}message_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -70707,6 +70803,7 @@ nonisolated extension AcknowledgeMessagesInput: SwiftProtobuf.Message, SwiftProt
       case 2: try { try decoder.decodeSingularInt64Field(value: &self.maxID) }()
       case 3: try { try decoder.decodeSingularBoolField(value: &self.clear) }()
       case 4: try { try decoder.decodeSingularInt64Field(value: &self.expectedRevision) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self._messageID) }()
       default: break
       }
     }
@@ -70729,6 +70826,9 @@ nonisolated extension AcknowledgeMessagesInput: SwiftProtobuf.Message, SwiftProt
     if self.expectedRevision != 0 {
       try visitor.visitSingularInt64Field(value: self.expectedRevision, fieldNumber: 4)
     }
+    try { if let v = self._messageID {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -70737,6 +70837,7 @@ nonisolated extension AcknowledgeMessagesInput: SwiftProtobuf.Message, SwiftProt
     if lhs.maxID != rhs.maxID {return false}
     if lhs.clear != rhs.clear {return false}
     if lhs.expectedRevision != rhs.expectedRevision {return false}
+    if lhs._messageID != rhs._messageID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -70797,6 +70898,86 @@ nonisolated extension ChatAcknowledgements: SwiftProtobuf.Message, SwiftProtobuf
 
   public static func ==(lhs: ChatAcknowledgements, rhs: ChatAcknowledgements) -> Bool {
     if lhs.cursors != rhs.cursors {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension MessageAck: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "MessageAck"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}message_id\0\u{3}user_id\0\u{1}revision\0\u{1}cleared\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self.messageID) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.userID) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self.revision) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.cleared) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.messageID != 0 {
+      try visitor.visitSingularInt64Field(value: self.messageID, fieldNumber: 1)
+    }
+    if self.userID != 0 {
+      try visitor.visitSingularInt64Field(value: self.userID, fieldNumber: 2)
+    }
+    if self.revision != 0 {
+      try visitor.visitSingularInt64Field(value: self.revision, fieldNumber: 3)
+    }
+    if self.cleared != false {
+      try visitor.visitSingularBoolField(value: self.cleared, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: MessageAck, rhs: MessageAck) -> Bool {
+    if lhs.messageID != rhs.messageID {return false}
+    if lhs.userID != rhs.userID {return false}
+    if lhs.revision != rhs.revision {return false}
+    if lhs.cleared != rhs.cleared {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension MessageAcks: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "MessageAcks"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}acks\0\u{1}users\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.acks) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.users) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.acks.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.acks, fieldNumber: 1)
+    }
+    if !self.users.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.users, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: MessageAcks, rhs: MessageAcks) -> Bool {
+    if lhs.acks != rhs.acks {return false}
+    if lhs.users != rhs.users {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
