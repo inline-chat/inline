@@ -74,6 +74,10 @@ public struct GRDBSyncStorage: SyncStorage {
     try await db.reader.read { try SyncRemovalRevision.read($0) }
   }
 
+  public func getAccountCatalog() async throws -> AccountCatalog {
+    try await db.reader.read { try AccountCatalog(in: $0) }
+  }
+
   public func getState() async throws -> SyncState {
     try await db.reader.read { db in
       if let state = try DbGlobalSyncState.fetchOne(db) {

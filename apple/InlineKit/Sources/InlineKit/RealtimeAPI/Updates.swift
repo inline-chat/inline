@@ -1234,6 +1234,7 @@ public actor UpdatesEngine: Sendable {
                 ? .alreadyValidated
                 : .missingOnly,
               replacesActiveCatalog: userProjectionIsCurrent,
+              catalogBefore: snapshot.catalogBefore,
               coldBootstrapChatIDs: coldChatIDs,
               in: db
             )
@@ -1446,6 +1447,7 @@ public actor UpdatesEngine: Sendable {
               userProjectionAdmission: userProjectionIsCurrent ? .alreadyValidated : .missingOnly,
               replacesActiveCatalog: repair.replacesActiveCatalog && userProjectionIsCurrent,
               dropsUnlisted: repair.dropsUnlisted && userProjectionIsCurrent,
+              catalogBefore: repair.catalogBefore,
               coldBootstrapChatIDs: coldChatIDs,
               in: db
             )
