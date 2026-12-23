@@ -172,8 +172,11 @@ function running(line: string) {
 function commandFor(check: Check, place: { derivedData: string; reports: string }) {
   if (check.kind === "lint") return { cmd: "bash scripts/apple/run-ci-checks.sh --lint-only", env: {} }
   if (check.kind === "package") {
-    const test = `xcrun swift test --skip-build --no-parallel${filter ? ` --filter '${filter.replaceAll("'", "")}'` : ""}`
-    return { cmd: `cd apple/${check.target} && xcrun swift build --build-tests && ${test}`, env: {} }
+    // As on CI: only the versions in Package.resolved. A plain build resolves a stale file again on its
+    // own, rewrites it with newer versions and downloads them while it holds the build line.
+    const pinned = "--disable-automatic-resolution"
+    const test = `xcrun swift test --skip-build ${pinned} --no-parallel${filter ? ` --filter '${filter.replaceAll("'", "")}'` : ""}`
+    return { cmd: `cd apple/${check.target} && xcrun swift build --build-tests ${pinned} && ${test}`, env: {} }
   }
   return {
     cmd: `bash scripts/apple/build-ci-app.sh ${check.target}`,
