@@ -101,9 +101,10 @@ const peerPhotoCacheKey = (location: FilePeerPhotoLocation): string => {
 
 const stickerKey = (location: FileStickerLocation) => `${location.stickerId}${location.still ? "/still" : ""}`
 
-/** Identifies the requested file for traces and read-ahead: its ID, or the peer photo size or sticker it names. */
+/** Identifies the requested file for traces and read-ahead: its ID, or the peer photo size, sticker or GIF it names. */
 const requestFileKey = (input: GetFilePartInput): string =>
   input.sticker ? `sticker:${stickerKey(input.sticker)}` :
+  input.gif ? `gif:${input.gif.gifId}:${input.fileUniqueId}` :
   input.peerPhoto ? `peer-photo:${peerPhotoCacheKey(input.peerPhoto)}:${input.fileUniqueId}` : input.fileUniqueId
 
 const readFromStorage = async (path: string, offset: number, length: number, signal?: AbortSignal) => {
@@ -176,7 +177,7 @@ export class NativeDownloadOperations {
   ): Promise<AuthorizedDownload> {
     const session = `${context.userId}:${context.sessionId}`
     const peerPhotoKey = input.peerPhoto ? peerPhotoCacheKey(input.peerPhoto) : ""
-    const key = `${session}:${input.fileUniqueId}:${input.message?.chatId ?? ""}:${input.message?.messageId ?? ""}:${peerPhotoKey}:${input.sticker ? stickerKey(input.sticker) : ""}`
+    const key = `${session}:${input.fileUniqueId}:${input.message?.chatId ?? ""}:${input.message?.messageId ?? ""}:${peerPhotoKey}:${input.sticker ? stickerKey(input.sticker) : ""}:${input.gif?.gifId ?? ""}`
     const now = this.#now()
     const cached = this.#authorizations.get(key)
     if (cached && cached.expiresAt > now) {
@@ -186,7 +187,7 @@ export class NativeDownloadOperations {
       return { file: cached.file, partHashes: cached.partHashes, expiresAt: cached.expiresAt, cacheHit: true }
     }
     this.#authorizations.delete(key)
-    const file = await this.resolveFile(input.fileUniqueId, context.userId, input.message, input.peerPhoto, input.sticker)
+    const file = await this.resolveFile(input.fileUniqueId, context.userId, input.message, input.peerPhoto, input.sticker, input.gif)
     checkAbort(signal)
     // Start the TTL before the lookup so a slow query cannot increase the
     // accepted revocation lag. Missing/inaccessible results are never cached.
@@ -392,9 +393,9 @@ export class NativeDownloadOperations {
         !Number.isSafeInteger(context.sessionId) || context.sessionId <= 0) {
       throw RealtimeRpcError.Unauthenticated()
     }
-    // A peer photo or sticker location names its file, so the file ID may be empty there and only there.
+    // A peer photo, sticker or GIF location names its file, so the file ID may be empty there and only there.
     const fileIdValid = /^[A-Za-z0-9_-]{6,128}$/.test(input.fileUniqueId) ||
-      (input.fileUniqueId === "" && (input.peerPhoto ?? input.sticker) !== undefined && input.message === undefined)
+      (input.fileUniqueId === "" && (input.peerPhoto ?? input.sticker ?? input.gif) !== undefined && input.message === undefined)
     if (!fileIdValid ||
         input.offset < 0n || input.offset > BigInt(Number.MAX_SAFE_INTEGER) ||
         !Number.isInteger(input.limit) || input.limit < 1 || input.limit > MAX_DOWNLOAD_PART_SIZE ||

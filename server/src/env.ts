@@ -164,6 +164,7 @@ const optionalVariables = [
   "NOTION_CLIENT_ID",
   "NOTION_CLIENT_SECRET",
   "FILES_PROXY_SIGNING_KEY",
+  "KLIPY_APP_KEY",
 ]
 
 optionalVariables.forEach((variable) => {

@@ -2,6 +2,7 @@ import { REMOVED_STICKER_TEXT } from "@in/server/modules/stickers/encode"
 import type { DbFullDocument, DbFullPhoto, DbFullVideo, DbFullVoice } from "@in/server/db/models/files"
 import type { DbFullMessage, ProcessedLinkEmbed } from "@in/server/db/models/messages"
 import { getSignedMediaPhotoUrl, getSignedUrl } from "@in/server/modules/files/path"
+import { withRemoteVideoLink } from "@in/server/modules/remoteVideo"
 import { toMd } from "@in/server/modules/translation2/entities"
 
 export const CHAT_TRANSCRIPT_DEFAULT_LIMIT = 500
@@ -95,8 +96,9 @@ export function normalizeChatTranscriptMessage(
   options: { includeMedia: boolean; nowSeconds: number },
 ): ChatTranscriptMessage {
   const isRemovedSticker = message.sticker?.isTakenDown === true
-  const markdownText = isRemovedSticker ? REMOVED_STICKER_TEXT : message.text?.trim()
-    ? toMd(message.text, message.entities).trim()
+  const { text, entities } = withRemoteVideoLink(message)
+  const markdownText = isRemovedSticker ? REMOVED_STICKER_TEXT : text?.trim()
+    ? toMd(text, entities).trim()
     : undefined
 
   return {

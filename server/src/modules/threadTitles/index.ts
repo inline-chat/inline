@@ -481,7 +481,7 @@ function messageContextSource(message: DbFullMessage): string | undefined {
   }
 
   if (message.mediaType === "photo") return "Photo"
-  if (message.mediaType === "video") return "Video"
+  if (message.mediaType === "video" || message.mediaType === "remote_video") return "Video"
   if (message.mediaType === "document") return "Document"
   if (message.mediaType === "voice") return "Voice message"
   if (message.mediaType === "nudge") return "Nudge"
