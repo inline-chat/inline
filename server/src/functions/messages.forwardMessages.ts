@@ -203,6 +203,23 @@ function closedDecision(state: BlockDecisionState): BlockDecisionState {
 export const MAX_FORWARD_MESSAGE_IDS = 1_000
 
 export const forwardMessages = async (input: Input, context: FunctionContext): Promise<Output> => {
+  const progress = { stored: 0 }
+  try {
+    return await forwardInOrder(input, context, progress)
+  } catch (error) {
+    if (progress.stored === 0) throw error
+    // A caller may send a refused request again by itself. Once a copy is stored, no failure may look like a refusal.
+    log.error("forwardMessages stopped partway", { stored: progress.stored, error })
+    throw RealtimeRpcError.InternalError()
+  }
+}
+
+/** Counts each copy in `progress` as soon as it is stored. */
+const forwardInOrder = async (
+  input: Input,
+  context: FunctionContext,
+  progress: { stored: number },
+): Promise<Output> => {
   if (!input.fromPeerId || !input.toPeerId) {
     throw RealtimeRpcError.PeerIdInvalid()
   }
@@ -394,6 +411,7 @@ export const forwardMessages = async (input: Input, context: FunctionContext): P
       },
       context,
     )
+    progress.stored += 1
 
     updates.push(...result.updates)
     const sentMessageId = result.updates.find(

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { InputPeer } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
 import { chatParticipants, chats, files, members, messages, subthreadParentMessages, voices } from "@in/server/db/schema"
@@ -342,6 +342,38 @@ describe("forwardMessages DM -> private thread", () => {
     }
 
     expect(await db.select().from(messages).where(eq(messages.chatId, scenario.destinationThreadId))).toEqual([])
+  })
+
+  test("reports a failure after the first message as an internal error, which the apps don't send again", async () => {
+    const scenario = await createScenario({ sourceFromCurrentUser: false })
+    for (const messageId of [2, 3]) {
+      await testUtils.createTestMessage({
+        messageId,
+        chatId: scenario.sourceChatId,
+        fromId: scenario.dmPeerUser.id,
+        text: `message ${messageId}`,
+      })
+    }
+    const getMessage = MessageModel.getMessage
+    const read = spyOn(MessageModel, "getMessage").mockImplementation(async (messageId, chatId) => {
+      if (chatId === scenario.sourceChatId && messageId === 2) throw RealtimeRpcError.BadRequest()
+      return getMessage(messageId, chatId)
+    })
+
+    try {
+      await expect(forwardMessages({
+        fromPeerId: scenario.fromPeerId,
+        toPeerId: scenario.toPeerId,
+        messageIds: [scenario.sourceMessageId, 2n, 3n],
+      }, testUtils.functionContext({ userId: scenario.currentUser.id })))
+        .rejects.toMatchObject({ code: RealtimeRpcError.Code.INTERNAL_ERROR })
+    } finally {
+      read.mockRestore()
+    }
+
+    const delivered = await db.select().from(messages).where(eq(messages.chatId, scenario.destinationThreadId))
+    expect(delivered).toHaveLength(1)
+    expect((await MessageModel.getMessage(delivered[0]!.messageId, scenario.destinationThreadId)).text).toBe("forward me")
   })
 
   test("rejects an inaccessible destination before forwarding any source message", async () => {
