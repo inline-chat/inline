@@ -25,6 +25,12 @@ type SetDialogOpenForUsersInput = {
   folderId?: number
   openPlacementByUserId?: ReadonlyMap<number, DialogOpenPlacement>
   showInChatList?: boolean
+  /**
+   * For sends, whose chat is nearly always open already. Seeing that takes no lock, so a send doesn't
+   * wait on its recipients' other work. It can miss a close that commits at the same moment, so a
+   * person's own open doesn't use it.
+   */
+  leaveOpenChatsAlone?: boolean
 }
 
 // Sidebar inbox state is tri-state by design:
@@ -204,7 +210,32 @@ export async function setDialogOpenForUsers(
     return { dialogs: [], changedDialogs: [] }
   }
 
+  if (input.open && input.leaveOpenChatsAlone) {
+    const existingDialogs = await dialogsForUsers(db, input.chat.id, userIds)
+    if (existingDialogs.length === userIds.length && !existingDialogs.some((dialog) => needsOpening(dialog, input))) {
+      return { dialogs: existingDialogs, changedDialogs: [] }
+    }
+  }
+
   return db.transaction((tx) => setDialogOpenForUsersInTransaction(tx, { ...input, userIds }))
+}
+
+/** The id list is one array parameter, so any number of users is the same prepared statement. */
+function dialogsForUsers(executor: typeof db | Transaction, chatId: number, userIds: number[]): Promise<DbDialog[]> {
+  return preparedShape("dialogs.byChatAndUsers", executor
+    .select()
+    .from(dialogs)
+    .where(and(eq(dialogs.chatId, chatId), sql`${dialogs.userId} = any(${sql.param(userIds)}::bigint[])`)))
+}
+
+function needsOpening(dialog: DbDialog, input: Pick<SetDialogOpenForUsersInput, "folderId" | "showInChatList">): boolean {
+  return (
+    dialog.open !== true ||
+    !dialog.order ||
+    dialog.archived === true ||
+    (input.folderId !== undefined && dialog.folderId !== input.folderId) ||
+    (input.showInChatList !== false && dialog.chatListHidden === true)
+  )
 }
 
 async function setDialogOpenForUsersInTransaction(
@@ -225,28 +256,14 @@ async function setDialogOpenForUsersInTransaction(
       .orderBy(asc(users.id))
       .for("no key update"))
 
-    const existingDialogs = await tx
-      .select()
-      .from(dialogs)
-      .where(and(eq(dialogs.chatId, input.chat.id), sql`${dialogs.userId} = any(${sql.param(userIds)}::bigint[])`))
+    const existingDialogs = await dialogsForUsers(tx, input.chat.id, userIds)
 
     const existingUserIds = new Set(existingDialogs.map((dialog) => dialog.userId))
     const changedUserIds = new Set<number>()
 
     if (input.open) {
       const showInChatList = input.showInChatList !== false
-      const dialogsToOpen = existingDialogs.filter((dialog) => {
-        if (
-          dialog.open !== true ||
-          !dialog.order ||
-          dialog.archived === true ||
-          (input.folderId !== undefined && dialog.folderId !== input.folderId)
-        ) {
-          return true
-        }
-
-        return showInChatList && dialog.chatListHidden === true
-      })
+      const dialogsToOpen = existingDialogs.filter((dialog) => needsOpening(dialog, input))
       const missingUserIds = userIds.filter((userId) => !existingUserIds.has(userId))
       if (dialogsToOpen.length === 0 && missingUserIds.length === 0) {
         return { dialogs: existingDialogs, changedDialogs: [] }

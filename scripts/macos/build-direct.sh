@@ -13,6 +13,13 @@ if [[ -f "${RELEASE_CONFIG_ROOT}/scripts/.env" ]]; then
   set +a
 fi
 
+# Xcode build phases, SwiftPM plugins and create-dmg run below. Nothing here signs the appcast,
+# uploads or talks to GitHub, so those keys go. The notarization key and Apple ID password stay
+# readable by this script for notarytool, but no child process gets them.
+unset MACOS_SPARKLE_PRIVATE_KEY SPARKLE_PRIVATE_KEY PREVIOUS_SPARKLE_PRIVATE_KEY \
+  PUBLIC_RELEASES_R2_ACCESS_KEY_ID PUBLIC_RELEASES_R2_SECRET_ACCESS_KEY SENTRY_AUTH_TOKEN GH_TOKEN GITHUB_TOKEN
+export -n APPLE_NOTARIZATION_KEY APPLE_PASSWORD
+
 SPARKLE_VERSION=${SPARKLE_VERSION:-2.9.3}
 SCHEME=${SCHEME:-"Inline (macOS)"}
 CHANNEL=${CHANNEL:-stable}
@@ -102,6 +109,13 @@ elif [[ "${EXPERIMENTAL_TIP}" != "1" ]]; then
 fi
 verify_frozen_source
 
+# create-dmg pinned with its whole tree in scripts/macos/dmg wins over a global one when installed.
+PINNED_CREATE_DMG_MODULES="${ROOT_DIR}/scripts/macos/dmg/node_modules"
+if [[ -z "${CREATE_DMG_DIR:-}" && -f "${PINNED_CREATE_DMG_MODULES}/create-dmg/package.json" ]]; then
+  export CREATE_DMG_DIR="${PINNED_CREATE_DMG_MODULES}/create-dmg"
+  export PATH="${PINNED_CREATE_DMG_MODULES}/.bin:${PATH}"
+fi
+
 if [[ -z "${CREATE_DMG_NODE_BIN_DIR}" ]]; then
   for candidate in /opt/homebrew/opt/node@20/bin /usr/local/opt/node@20/bin; do
     if [[ -x "${candidate}/node" ]]; then
@@ -139,7 +153,7 @@ if [[ -z "${MACOS_CERTIFICATE_NAME:-}" ]]; then
 fi
 
 if ! command -v create-dmg >/dev/null 2>&1; then
-  echo "create-dmg is required (install via npm install --global create-dmg)" >&2
+  echo "create-dmg is required. Install the pinned one: npm ci --prefix scripts/macos/dmg --ignore-scripts && npm rebuild --prefix scripts/macos/dmg fs-xattr macos-alias" >&2
   exit 1
 fi
 if ! create-dmg --version >/dev/null 2>&1; then
@@ -178,13 +192,7 @@ if [[ -n "${MACOS_PROVISIONING_PROFILE_PATH}" && ! -f "${MACOS_PROVISIONING_PROF
   exit 1
 fi
 
-mkdir -p "${SPARKLE_DIR}"
-
-if [[ ! -f "${SPARKLE_DIR}/Sparkle.xcframework/Info.plist" ]]; then
-  curl -L "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-for-Swift-Package-Manager.zip" \
-    -o "${SPARKLE_DIR}/sparkle.zip"
-  unzip -o "${SPARKLE_DIR}/sparkle.zip" -d "${SPARKLE_DIR}"
-fi
+bash "${ROOT_DIR}/scripts/macos/fetch-sparkle.sh" "${SPARKLE_VERSION}" "${SPARKLE_DIR}"
 
 SPARKLE_FRAMEWORK_PATH="${SPARKLE_DIR}/Sparkle.xcframework/macos-arm64_x86_64"
 if [[ ! -d "${SPARKLE_FRAMEWORK_PATH}" ]]; then

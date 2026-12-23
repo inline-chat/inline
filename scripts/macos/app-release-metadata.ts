@@ -1,4 +1,4 @@
-import { spawnSync } from "bun";
+import { spawnSync } from "./child-process";
 import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
