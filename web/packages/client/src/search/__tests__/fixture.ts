@@ -89,7 +89,8 @@ export const openSearchDb = async (
   const store = options.store ?? createSqliteMemoryPersistenceStore(options.storeOptions)
   await store.open()
   const db = new Db({ autoHydrate: false, persistenceStore: store })
-  const search = new MessageSearch({ pause: async () => {}, ...options, db, store })
+  // The query budget's clock stands still, or a busy machine would cut a page short.
+  const search = new MessageSearch({ pause: async () => {}, now: () => 0, ...options, db, store })
   return {
     db,
     store,
