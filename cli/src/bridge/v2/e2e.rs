@@ -1790,6 +1790,9 @@ async fn codex_round_trip_through_inline() {
             .send_text(agent_mention(format!("hop {hop}")))
             .await
             .unwrap();
+        // Inline closes a connection that sends more than 120 frames in a
+        // second, and each update it gets takes one to confirm.
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
     let texts = wait_for(
         &model,
