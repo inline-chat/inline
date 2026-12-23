@@ -23,6 +23,33 @@ Reference machines: an M-series MacBook, and Chromium with 4x CPU throttling as 
 | Memory | JS heap under 250 MB after a working day; DOM under about 15,000 nodes |
 | Initial UI JavaScript (signed in, `bun run size`) | 200 kB gzip. Signed out: 160 kB. The worker and WASM load in parallel and are not counted |
 
+## Measured on 23 December 2026
+
+The budget check proper: `web/lab-perf.html?scale=large&cpu=4`, a production build in headless Chrome 159 on an M5 MacBook with 4x CPU throttling, the seeded account with 1,100 chats, a window 1,900 px wide. "Before" is the same check of the build of 21 December.
+
+| Moment | Before (median) | Now | Budget | Result |
+| --- | --- | --- | --- | --- |
+| Warm start, first paint of sidebar and last chat | 158 ms | 139 ms, worst 155 | 150 ms | pass |
+| Warm start, core live | 658 ms | 629 ms | 500 ms | fail; most of it is the simulated server, which shares the worker |
+| Switch to a chat in memory, send | next frame | next frame | next frame | pass |
+| Switch to a chat only in SQLite | 159 ms | 82 ms, worst 107 | 100 ms | pass |
+| Typing | no long task | no long task, no change under the timeline | none | pass |
+| Incoming message at the bottom | 3 frames | 2 frames from the simulated server's acknowledgement | 1 frame from the patch | pass |
+| Streaming at 20 to 60 updates a second | 2.1 to 2.9 ms per update | 1 to 1.7 ms | 4 ms | pass |
+| Scroll and history paging | 167 ms worst | 16.7 ms frames, 33.4 worst | 32 ms | fails by one skipped frame in 700 |
+| Sidebar: scroll, one chat updated | | 16.7 ms frames, one row | 32 ms, one row | pass |
+| JS heap, DOM after the journeys | 56 MB, 1,800 elements | 49 MB, 1,900 elements | 250 MB, 15,000 nodes | pass |
+
+Not in the lab, same account, no throttling: its first load takes 9 s instead of 14, the "Updating…" after a reload is gone or up for 0.15 s instead of 2 s, and one changed chat costs the worker 0.7 ms instead of 2.5.
+
+What the time went into, so it does not come back:
+
+- **Rows.** A message row costs about 1.3 ms to build and lay out on the throttled profile, whether it is on screen or not. Sixty in one frame are the hitch; the timeline adds eight.
+- **Work per chat.** One changed chat rebuilt every sidebar row, compiled its SQL again and published a patch of its own. An account that was away changes a thousand.
+- **Commits.** SQLite deleted and made its journal file with every one of them.
+
+Notes for whoever measures next. A narrow window hides the app's panes and the lab fails on it. Throttling slows the page, not the worker. A private window stores much more slowly than a normal profile, so use a profile directory. Let the account catch up first (the lab waits for it): until then changes from elsewhere share a patch every 50 ms.
+
 ## First measurements
 
 From `web/lab-perf.html` (the real app in a production build, driven through scripted journeys against the demo core) on 17 November 2026. Chromium 156, an M-series laptop **without CPU throttling**, a small seeded account, a simulated server. These are a baseline, not the budget check: rerun with `?scale=large&cpu=4` and devtools CPU throttling at 4x before trusting a pass.
@@ -40,7 +67,7 @@ From `web/lab-perf.html` (the real app in a production build, driven through scr
 | Scroll and history paging | 13 ms frames, none over 32 ms | 32 ms | pass |
 | JS heap after the journeys | 49 MB | 250 MB after a day | pass (minutes of use) |
 | DOM size, worst | about 2,000 elements | about 15,000 nodes | pass |
-| Initial UI JavaScript | 206.9 kB signed in, 110.5 kB signed out on 1 December 2026 after the port to Solid 2 (267.2 and 160.0 kB on React the same day; canonical method below) | 200 kB, 160 kB signed out | signed in over by 6.7 kB (207.1 kB on 3 December, 208.0 on 7 December; 206.7 on 7 December once chat translation and its language detection load only when a chat's translation is on, `chat-translation-lazy.ts`, 1.3 kB; 207.9 on 22 December, 206.3 once the buttons for unread mentions and reactions load with the message content, `ActivityButtons.tsx`). Spread thin: deferring the other first-use modules (selection, pinned bar) saves about 1 kB more; a side-effect-free `src` saves 0.2. Every build ID changes every chunk hash, so the size moves by a few tens of bytes from commit to commit: keep a few hundred bytes under the ratchet. CI fails above 208 kB, a ratchet lowered as cuts land |
+| Initial UI JavaScript | 206.9 kB signed in, 110.5 kB signed out on 1 December 2026 after the port to Solid 2 (267.2 and 160.0 kB on React the same day; canonical method below) | 200 kB, 160 kB signed out | signed in over by 6.7 kB (207.1 kB on 3 December, 208.0 on 7 December; 206.7 on 7 December once chat translation and its language detection load only when a chat's translation is on, `chat-translation-lazy.ts`, 1.3 kB; 207.9 on 22 December, 206.3 once the buttons for unread mentions and reactions load with the message content, `ActivityButtons.tsx`; 207.4 on 23 December). Spread thin: deferring the other first-use modules (selection, pinned bar) saves about 1 kB more; a side-effect-free `src` saves 0.2. Every build ID changes every chunk hash, so the size moves by a few tens of bytes from commit to commit: keep a few hundred bytes under the ratchet. CI fails above 208 kB, a ratchet lowered as cuts land |
 
 Anchor drift, measured by `web/lab-timeline.html` (`bun run lab timeline`): 25 of 25 operations pass at device pixel ratios 1, 1.5 and 2; at most 0.91 px in one operation; under 0.5 px accumulated over 100 prepends or resizes.
 

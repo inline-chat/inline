@@ -33,6 +33,7 @@ import {
   afterPaint,
   countNodes,
   describeMutation,
+  keptInSight,
   measureFrameTimes,
   nextFrame,
   recordFrames,
@@ -321,6 +322,7 @@ export class Journeys {
   /** A chat is open with its rows painted; opens the first sidebar chat otherwise. */
   async ensureChatOpen(): Promise<{ key: string; chatId: string }> {
     const frame = this.frame
+    await frame.caughtUp()
     const app = frame.app()
     const selected = frame.selectedSidebarRow()?.dataset.sidebarKey
     if (app.openChat && selected && frame.keyedRows().length > 0) return { key: selected, chatId: app.openChat.chatId }
@@ -857,6 +859,7 @@ export class Journeys {
       await this.stopAgent()
       const streamingRow = frame.keyedRows().find((row) => row.dataset.timelineKey === first.key) ?? first.row
       const outside: MutationRecord[] = []
+      let kept = 0
       let rowUpdates = 0
       let inside = 0
       for (const batch of batches) {
@@ -865,6 +868,8 @@ export class Journeys {
           if (streamingRow.contains(record.target)) {
             touched = true
             inside += 1
+          } else if (keptInSight(record)) {
+            kept += 1
           } else {
             outside.push(record)
           }
@@ -908,6 +913,7 @@ export class Journeys {
             extra("frame time", `median ${ms(median(deltas))}, p95 ${ms(percentile(deltas, 95))}, worst ${ms(maxOf(deltas))}`),
             extra("row DOM updates", `${roundTo((rowUpdates * 1000) / elapsed, 1)}/s`),
             extra("edits sent", `${roundTo(((editsAfter - editsBefore) * 1000) / elapsed, 1)}/s (status, approximate)`),
+            extra("changes to what stays in sight while the list follows", String(kept)),
             extra("mutations inside the row per update", rowUpdates === 0 ? "–" : String(roundTo(inside / rowUpdates, 1))),
             ...longWorkExtras(summary),
           ],

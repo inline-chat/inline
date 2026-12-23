@@ -128,6 +128,12 @@ export class AppFrame {
     )
   }
 
+  /** Wait for the account to catch up: until then changes from elsewhere share a patch every 50 ms, and the core is busy with them. */
+  async caughtUp(timeoutMs = BOOT_TIMEOUT_MS): Promise<void> {
+    const connection = () => (this.peekApp()?.core as CoreResource | null)?.connection
+    await this.until(() => connection() === "connected", "the account to catch up", timeoutMs, () => `connection ${connection() ?? "none"}`)
+  }
+
   /** Frames (of the lab's window, which shares the app's) until `condition` holds, or a named timeout. */
   async until(condition: () => boolean, what: string, timeoutMs: number, describe?: () => string): Promise<void> {
     try {

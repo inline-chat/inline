@@ -11,6 +11,7 @@
 
 import type { AppSnapshot } from "../../app/dev-snapshot"
 import type { DemoControl } from "../../core/demo/control"
+import { DAY_PILL_ATTRIBUTE, PIN_ATTRIBUTE } from "../../features/timeline/sticky-attributes"
 import { FrameTimeoutError, FRAME_TIMEOUT_MS } from "../timeline/frames"
 
 /** The app frame's window, with the automation globals of the labs build. */
@@ -286,6 +287,12 @@ export const describeMutation = (record: MutationRecord): string => {
     : ""
   const kind = record.type === "attributes" ? `@${record.attributeName ?? ""}` : record.type === "childList" ? "children" : "text"
   return `${tag}${marker} ${kind}`
+}
+
+/** A change to what the timeline keeps in sight while the list moves: a group's avatar, a day's pill, the floating day. */
+export const keptInSight = (record: MutationRecord): boolean => {
+  const element = record.target.nodeType === 1 ? (record.target as Element) : record.target.parentElement
+  return element?.closest(`[${PIN_ATTRIBUTE}], [${DAY_PILL_ATTRIBUTE}], [aria-hidden="true"]:not([data-timeline-key] *)`) != null
 }
 
 export const countNodes = (doc: Document): { elements: number; nodes: number } => {
