@@ -203,7 +203,13 @@ public struct GetChatHistoryTransaction: Transaction2 {
     guard let ranges = provenCoverages(context: context, messageIDs: response.messages.map(\.id))
     else { throw HistoryPageAdmissionError.rejected("coverage") }
     let savedMessages = try HistoryPageReducer.save(response.messages, db: db)
-    try Acknowledgement.save(db, cursors: response.acknowledgements.cursors, chatId: chatID)
+    if response.hasMessageAcks {
+      try Acknowledgement.savePage(
+        db, page: response.messageAcks, chatId: chatID, messageIds: Set(response.messages.map(\.id)), seq: response.seq
+      )
+    } else {
+      try Acknowledgement.save(db, cursors: response.acknowledgements.cursors, chatId: chatID)
+    }
     try Chat.updateLastMsgIds(db, messages: savedMessages)
     try HistoryPageReducer.admitCoverage(
       ranges, messages: response.messages, chatId: chatID, scope: .timeline,

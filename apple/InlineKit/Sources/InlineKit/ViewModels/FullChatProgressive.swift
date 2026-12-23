@@ -1067,8 +1067,7 @@ public class MessagesProgressiveViewModel {
             next.applyAcknowledgement(projection, currentUserId: currentUserId)
           }
           if previous.acknowledgements != next.acknowledgements
-            || previous.acknowledgementAction(currentUserId: currentUserId)
-            != next.acknowledgementAction(currentUserId: currentUserId)
+            || previous.currentUserAcknowledgement != next.currentUserAcknowledgement
           {
             replaceRow(at: index, with: next)
             updated.append(next)
@@ -1393,9 +1392,8 @@ public class MessagesProgressiveViewModel {
 
   private func reapplyingPendingAcknowledgements(to message: FullMessage) -> FullMessage {
     var message = message
-    for projection in publisher.pendingAcknowledgementProjections(
-      chatId: message.chatId,
-      canonicalCurrent: message.currentUserAcknowledgement
+    if let projection = publisher.pendingAcknowledgementProjection(
+      chatId: message.chatId, messageId: message.message.messageId, userId: currentUserId
     ) {
       message.applyAcknowledgement(projection, currentUserId: currentUserId)
     }
@@ -2465,6 +2463,7 @@ public final class MessagesPublisher {
 
   private struct OptimisticAcknowledgementKey: Hashable {
     let chatId: Int64
+    let messageId: Int64
     let userId: Int64
   }
 
@@ -2756,25 +2755,31 @@ public final class MessagesPublisher {
     publisher.send(.pinnedMessages(change))
   }
 
-  /// Cursor publication only updates already-loaded rows. No message query or anchor routing.
-  public func acknowledgementsChanged(_ cursors: [FullAcknowledgement], peer: Peer, animated: Bool?) {
-    guard !cursors.isEmpty else { return }
-    for cursor in cursors where !cursor.acknowledgement.isOptimisticProjection {
-      pendingAcknowledgements.removeValue(forKey: OptimisticAcknowledgementKey(
-        chatId: cursor.acknowledgement.chatId,
-        userId: cursor.acknowledgement.userId
-      ))
+  /// Keep the latest local gesture visible across reloads, sibling updates and
+  /// responses to earlier gestures. Only its own completion retires it.
+  public func acknowledgementsChanged(
+    _ cursors: [FullAcknowledgement],
+    peer: Peer,
+    animated: Bool?,
+    confirming requestId: UUID? = nil
+  ) {
+    let projections = cursors.compactMap { cursor -> AcknowledgementProjection? in
+      let row = cursor.acknowledgement
+      let key = OptimisticAcknowledgementKey(chatId: row.chatId, messageId: row.maxId, userId: row.userId)
+      if let pending = pendingAcknowledgements[key] {
+        guard pending.requestId == requestId else { return nil }
+        pendingAcknowledgements.removeValue(forKey: key)
+      }
+      return .replace(cursor)
     }
-    guard shouldPublish(peer: peer) else { return }
+    guard !projections.isEmpty, shouldPublish(peer: peer) else { return }
     publisher.send(.acknowledgements(AcknowledgementChange(
-      projections: cursors.map(AcknowledgementProjection.replace),
-      animated: animated,
-      peer: peer
+      projections: projections, animated: animated, peer: peer
     )))
   }
 
-  /// Atomically admits one local ACK intent per actor/chat and assigns its
-  /// monotonic, process-local row token before any asynchronous work begins.
+  /// A second tap can reverse the exact optimistic state it saw. Reject a
+  /// duplicate gesture from a stale view without blocking other messages.
   @discardableResult
   func beginOptimisticAcknowledgement(
     requestId: UUID,
@@ -2782,12 +2787,15 @@ public final class MessagesPublisher {
     userId: Int64,
     maxId: Int64,
     cleared: Bool,
+    replacingRevision: Int64 = 0,
     peer: Peer,
     animated: Bool?
   ) -> Bool {
     guard chatId > 0, userId > 0, maxId > 0 else { return false }
-    let key = OptimisticAcknowledgementKey(chatId: chatId, userId: userId)
-    guard pendingAcknowledgements[key] == nil else { return false }
+    let key = OptimisticAcknowledgementKey(chatId: chatId, messageId: maxId, userId: userId)
+    if let pending = pendingAcknowledgements[key]?.projection.acknowledgement {
+      guard pending.revision == replacingRevision, pending.cleared != cleared else { return false }
+    }
 
     let token = nextAcknowledgementProjectionToken
     nextAcknowledgementProjectionToken = token == Int64.max ? 1 : token + 1
@@ -2816,13 +2824,14 @@ public final class MessagesPublisher {
   func enrichOptimisticAcknowledgement(
     requestId: UUID,
     chatId: Int64,
+    messageId: Int64,
     userId: Int64,
     userInfo: UserInfo?,
     peer: Peer,
     animated: Bool?
   ) {
     guard let userInfo else { return }
-    let key = OptimisticAcknowledgementKey(chatId: chatId, userId: userId)
+    let key = OptimisticAcknowledgementKey(chatId: chatId, messageId: messageId, userId: userId)
     guard var pending = pendingAcknowledgements[key], pending.requestId == requestId else { return }
     pending.projection.userInfo = userInfo
     pendingAcknowledgements[key] = pending
@@ -2834,34 +2843,17 @@ public final class MessagesPublisher {
     )))
   }
 
-  func hasOptimisticAcknowledgement(requestId: UUID, chatId: Int64, userId: Int64) -> Bool {
-    pendingAcknowledgements[OptimisticAcknowledgementKey(chatId: chatId, userId: userId)]?.requestId
-      == requestId
+  func hasOptimisticAcknowledgement(requestId: UUID, chatId: Int64, messageId: Int64, userId: Int64) -> Bool {
+    let key = OptimisticAcknowledgementKey(chatId: chatId, messageId: messageId, userId: userId)
+    return pendingAcknowledgements[key]?.requestId == requestId
   }
 
-  func pendingAcknowledgementProjections(
-    chatId: Int64,
-    canonicalCurrent: Acknowledgement?
-  ) -> [AcknowledgementProjection] {
-    var resolvedKeys: [OptimisticAcknowledgementKey] = []
-    var projections: [AcknowledgementProjection] = []
-    for (key, pending) in pendingAcknowledgements where key.chatId == chatId {
-      let desired = pending.projection.acknowledgement
-      if let canonicalCurrent,
-         !canonicalCurrent.isOptimisticProjection,
-         canonicalCurrent.userId == key.userId,
-         canonicalCurrent.maxId == desired.maxId,
-         canonicalCurrent.cleared == desired.cleared
-      {
-        resolvedKeys.append(key)
-      } else {
-        projections.append(.replace(pending.projection))
-      }
-    }
-    for key in resolvedKeys {
-      pendingAcknowledgements.removeValue(forKey: key)
-    }
-    return projections
+  func pendingAcknowledgementProjection(
+    chatId: Int64, messageId: Int64, userId: Int64?
+  ) -> AcknowledgementProjection? {
+    guard let userId else { return nil }
+    let key = OptimisticAcknowledgementKey(chatId: chatId, messageId: messageId, userId: userId)
+    return pendingAcknowledgements[key].map { .replace($0.projection) }
   }
 
   /// Reverts one still-current optimistic projection without touching a newer
@@ -2869,18 +2861,20 @@ public final class MessagesPublisher {
   func restoreOptimisticAcknowledgement(
     requestId: UUID,
     chatId: Int64,
+    messageId: Int64,
     userId: Int64,
     previous: FullAcknowledgement?,
     peer: Peer,
     animated: Bool?
   ) {
-    let key = OptimisticAcknowledgementKey(chatId: chatId, userId: userId)
+    let key = OptimisticAcknowledgementKey(chatId: chatId, messageId: messageId, userId: userId)
     guard let pending = pendingAcknowledgements[key], pending.requestId == requestId else { return }
     pendingAcknowledgements.removeValue(forKey: key)
     guard shouldPublish(peer: peer) else { return }
     publisher.send(.acknowledgements(AcknowledgementChange(
       projections: [.restore(
         chatId: chatId,
+        messageId: messageId,
         userId: userId,
         replacingRevision: pending.projection.acknowledgement.revision,
         previous: previous
