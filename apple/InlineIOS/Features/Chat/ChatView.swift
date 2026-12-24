@@ -232,19 +232,6 @@ struct ChatView: View {
           }
         }
 
-        if peerId.isPrivate {
-          ToolbarItem(placement: .primaryAction) {
-            NudgeButton(
-              peer: peerId,
-              chatId: fullChatViewModel.chat?.id
-            )
-          }
-
-          if #available(iOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-          }
-        }
-
         ToolbarItem(placement: .primaryAction) {
           ChatToolbarMoreMenuHost(
             peer: peerId,
@@ -1065,9 +1052,14 @@ private struct ChatToolbarMoreMenu: View {
   @State private var showMakePublicAlert = false
   @State private var showMakePrivateSheet = false
   @State private var isAddingToInbox = false
+  @State private var isConfirmingUrgentNudge = false
 
   var body: some View {
     Menu {
+      if peer.isPrivate {
+        NudgeMenuItems(.tiles, peer: peer, chatId: chat?.id, isConfirmingUrgent: $isConfirmingUrgentNudge)
+      }
+
       if includesTranslationAction {
         Button("Translate", systemImage: "translate") {
           showTranslationPopover = true
@@ -1178,6 +1170,7 @@ private struct ChatToolbarMoreMenu: View {
       Image(systemName: "ellipsis")
     }
     .accessibilityLabel("More")
+    .urgentNudgeConfirmation(isPresented: $isConfirmingUrgentNudge, peer: peer, chatId: chat?.id)
     .popover(isPresented: $showTranslationPopover, arrowEdge: .bottom) {
       TranslationPopover(
         peer: peer,
