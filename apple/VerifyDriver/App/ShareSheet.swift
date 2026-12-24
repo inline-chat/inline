@@ -99,7 +99,7 @@ private struct ShareSheet: UIViewControllerRepresentable {
     switch parts[0] {
     case "contact": return contact()
     case "textfile":
-      try? Data("One\nTwo\n".utf8).write(to: file)
+      try? Data("One two\n".utf8).write(to: file)
       let provider = NSItemProvider(contentsOf: file)
       provider?.suggestedName = value
       return provider
