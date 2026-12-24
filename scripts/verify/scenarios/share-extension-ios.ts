@@ -62,6 +62,7 @@ export const scenario: Scenario = {
           group: m.groupedId ? String(m.groupedId) : undefined,
           kind: media?.oneofKind,
           fileName: media?.oneofKind === "document" ? media.document.document?.fileName : undefined,
+          url: media?.oneofKind === "document" ? media.document.document?.cdnUrl : undefined,
         }
       })
     }
@@ -106,6 +107,8 @@ export const scenario: Scenario = {
       ])
       proof.expect(messages.length === 2 && messages.every((m) => m.kind === "document" && !m.text), "two files, no text", messages)
       proof.expect(messages[0]!.fileName === "notes.txt" && messages[1]!.fileName?.endsWith(".csv") === true, "a .txt and a .csv", messages)
+      const contents = await Promise.all(messages.map(async (m) => (await fetch(m.url!)).text()))
+      proof.expect(JSON.stringify(contents) === JSON.stringify(["One\nTwo\n", "a,b\n1,2\n"]), "the text itself", contents)
     })
 
     await proof.step("Cancel sends nothing and leaves no upload behind", async () => {
