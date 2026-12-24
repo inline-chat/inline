@@ -15,10 +15,10 @@ use futures_util::{FutureExt, StreamExt};
 use inline_agent_bridge::group::{
     ConsiderOutcome, ConsiderQueue, ContextBudget, ContextMessage, DailySpeakGateBudget, DayKey,
     GateAdmission, GateAvailability, Grants, GuideFacts, HandoffInstruction, HandoffProvider,
-    HandoffTarget, HoldEffect, HoldEvent, HoldMachine, HoldState, IdleRelease, Operation,
-    ParticipationMode, PassiveBatch, PendingInput, Publication, PublicationEffect,
-    PublicationEvent, ReleaseCause, SpeakGateError, SpeakVerdict, WorkPhase, gate_admission,
-    handoff_instruction, release_event, run_state_event, trusted_guide,
+    HandoffTarget, HoldEffect, HoldEvent, HoldMachine, HoldState, IdleRelease, JoinContext,
+    JoinContextInput, Operation, ParticipationMode, PassiveBatch, PendingInput, Publication,
+    PublicationEffect, PublicationEvent, ReleaseCause, SpeakGateError, SpeakVerdict, WorkPhase,
+    gate_admission, handoff_instruction, release_event, run_state_event, trusted_guide,
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
@@ -52,6 +52,12 @@ const WORKING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a session has to close, or its background work to stop, before a
 /// thread goes on in another folder. Whoever picked it waits meanwhile.
 const LET_GO_WITHIN: Duration = Duration::from_secs(2);
+
+/// How much of a thread a new session reads when the old one is gone, and how
+/// long Inline may take to give it. The agent reads more with its own tools.
+const READ_AGAIN_MESSAGES: u32 = 100;
+const READ_AGAIN_BYTES: usize = 48 * 1024;
+const READ_AGAIN_PATIENCE: Duration = Duration::from_secs(20);
 /// How long a session's turn or background work has to end when it is told to.
 const END_WORK_WITHIN: Duration = Duration::from_secs(15);
 /// A session start this long is logged, by provider.
@@ -634,6 +640,8 @@ pub(crate) fn spawn(
             .labeled_key(format!("chat {chat_id}")),
         started_ms: now_ms(),
         passive: PassiveBatch::new(chat_id),
+        said_before: None,
+        takes_place_of: None,
         title: None,
         rename_pending: false,
         settings_pending: !thread_settings.is_empty(),
@@ -833,6 +841,13 @@ struct Actor {
     started_ms: u64,
     /// Messages observed since the agent last took input (spec §5.1).
     passive: PassiveBatch,
+    /// What this thread said before, for a new session whose predecessor is
+    /// gone. It goes with the first input.
+    said_before: Option<String>,
+    /// What Inline calls the session that is gone, until the new one has its
+    /// first input. Saved only then: a session that never got what the thread
+    /// said before is not one to go on in after a restart.
+    takes_place_of: Option<ProviderSessionId>,
     /// The Inline thread's title, once known.
     title: Option<String>,
     /// The native session still needs `title`.
@@ -2298,19 +2313,83 @@ impl Actor {
         }
         let fresh = !matches!(mode, OpenMode::Resume { .. });
         let session = match self.open_session(mode.clone()).await {
-            // The native session is gone. A new session belongs in a new
-            // thread, so this one says how to start one.
             Err(OpenFailure::Other(message))
                 if matches!(mode, OpenMode::Resume { .. }) && message == NOT_FOUND =>
             {
-                return Err(OpenFailure::Other(
-                    "its session is no longer on this machine. Start a fresh thread with /new"
-                        .to_owned(),
-                ));
+                return self.open_anew().await;
             }
             other => other?,
         };
         self.adopt(session, fresh).await
+    }
+
+    /// The saved session is gone: Claude Code deletes old ones, and a person
+    /// can. The message that waits starts a new one here, which first reads
+    /// what the thread said before. When Inline doesn't give that, the message
+    /// goes on waiting, and the next one tries again.
+    async fn open_anew(&mut self) -> Result<(), OpenFailure> {
+        let mut waiting = self.held.iter().filter_map(|id| self.inputs.get(id));
+        let first = waiting
+            .find(|(input, _, _)| !matches!(input.delivery, Delivery::Passive))
+            .map(|(_, _, message_id)| *message_id);
+        let Some(first) = first else {
+            return Err(OpenFailure::Other(
+                "its old session is gone. The next message starts a new one here".to_owned(),
+            ));
+        };
+        // A task or a scheduled run has no message of its own.
+        let before = (first > 0).then_some(first);
+        let earlier = super::runtime::earlier_messages(
+            &self.agent,
+            self.chat_id,
+            before,
+            READ_AGAIN_MESSAGES,
+        );
+        let reason = match tokio::time::timeout(READ_AGAIN_PATIENCE, earlier).await {
+            Ok(Ok(earlier)) => {
+                let session = self.open_session(OpenMode::Start).await?;
+                // Inline keeps one session per thread and agent, so the new
+                // one goes on under the name of the one that is gone. A new
+                // one that is gone before it got a message had none itself.
+                if self.takes_place_of.is_none() && self.inline_has_session() {
+                    self.takes_place_of = self
+                        .native
+                        .as_ref()
+                        .map(|gone| self.named(gone))
+                        .transpose()
+                        .map_err(OpenFailure::Other)?;
+                }
+                self.adopt(session, true).await?;
+                self.read_again(earlier, first).await;
+                return Ok(());
+            }
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "no answer in time".to_owned(),
+        };
+        log::warn!(target: "inline::bridge::v2", "chat={} session gone and thread not read: {reason}", self.chat_id);
+        Err(OpenFailure::Other(
+            "its old session is gone, and this thread couldn't be read to go on from".to_owned(),
+        ))
+    }
+
+    /// Keeps what the thread said before `first` for the new session's first
+    /// input, and says that it goes on in one.
+    async fn read_again(&mut self, earlier: super::runtime::Earlier, first: i64) {
+        self.passive.forget_before(first);
+        let said = JoinContext::build(
+            &JoinContextInput {
+                chat_id: self.chat_id,
+                title: self.title.clone(),
+                recent: earlier.messages,
+                earlier_unfetched: (!earlier.page.has_more).then_some(0),
+                trigger_message_id: first,
+                ..Default::default()
+            },
+            ContextBudget::bytes(READ_AGAIN_BYTES),
+        );
+        self.said_before = Some(said.text);
+        self.notice("The old session is gone, so I read this thread again and continue here.")
+            .await;
     }
 
     /// The session v1 left for this thread goes on here. One that does not
@@ -2343,6 +2422,9 @@ impl Actor {
                 self.agent.agent_name
             )));
         }
+        if failure == NOT_FOUND {
+            return self.open_anew().await;
+        }
         log::warn!(
             target: "inline::bridge::v2",
             "v1 session for chat {} did not reopen, starting a fresh one: {failure}",
@@ -2369,6 +2451,8 @@ impl Actor {
             self.unbind_tools();
             self.native_from_v1 = false;
         }
+        // Back after all.
+        self.takes_place_of.take_if(|gone| *gone == native);
         self.native = Some(native);
         self.attach(session);
         if let (Some(tools), Some(native)) = (&self.agent.tools, &self.native) {
@@ -2668,7 +2752,42 @@ impl Actor {
     }
 
     /// Records the native session as this thread's work (owner-authenticated).
+    /// What Inline calls this session: its own name, or that of the one whose
+    /// place it took.
+    fn named(&self, native: &ProviderSessionId) -> Result<ProviderSessionId, String> {
+        let was = self.agent.ledger.session_was(native.as_str());
+        match was.map_err(|error| error.to_string())? {
+            Some(was) => ProviderSessionId::new(was).map_err(|error| error.to_string()),
+            None => Ok(native.clone()),
+        }
+    }
+
+    /// Whether Inline has a session for this thread, as far as this machine
+    /// knows: an import asks for one before the work learns of it.
+    fn inline_has_session(&self) -> bool {
+        self.agent_session_id.load(Ordering::Acquire) != 0
+            || matches!(self.agent.ledger.import_of(self.chat_id), Ok(Some(_)))
+    }
+
+    /// The new session has what the thread said before, so the thread goes on
+    /// in it from now on, also after a restart. An imported thread takes in
+    /// what is typed there elsewhere, as it did from the one that is gone.
+    fn keep_new_session(&mut self) {
+        let Some((was, now)) = self.takes_place_of.take().zip(self.native.as_ref()) else {
+            return;
+        };
+        let id = self.agent_session_id.load(Ordering::Acquire);
+        let ledger = &self.agent.ledger;
+        if let Err(error) = ledger.save_session_now(self.chat_id, was.as_str(), now.as_str(), id) {
+            log::warn!(target: "inline::bridge::v2", "chat={} new session not saved: {error}", self.chat_id);
+        }
+    }
+
     async fn connect(&self, native: &ProviderSessionId) -> Result<(), String> {
+        let named = match &self.takes_place_of {
+            Some(gone) => gone.clone(),
+            None => self.named(native)?,
+        };
         let parent = self
             .agent
             .ledger
@@ -2684,7 +2803,7 @@ impl Actor {
                 bot_user_id: self.agent.bot_user_id,
                 provider: self.agent.provider as i32,
                 instance_ref: self.agent.installation_id.clone(),
-                session_ref: native.to_string(),
+                session_ref: named.to_string(),
                 workspace_label: Some(super::workspaces::label(&self.folder())),
                 project_ref: self
                     .agent
@@ -2778,6 +2897,28 @@ impl Actor {
             .filter(|_| self.settings_pending && !self.settings_told);
         let was_held = self.held.contains(&pending.id);
         self.held.retain(|held| held != &pending.id);
+        // A session that takes the place of one that is gone first learns
+        // what this thread said before.
+        let said_before = self.said_before.take();
+        if let Some(said) = &said_before {
+            let context =
+                input
+                    .content
+                    .context
+                    .get_or_insert_with(|| inline_agent_bridge::TurnContext {
+                        instructions: String::new(),
+                        conversation: String::new(),
+                    });
+            for (kept, first) in [
+                (&mut context.instructions, READ_AGAIN),
+                (&mut context.conversation, said.as_str()),
+            ] {
+                if !kept.is_empty() {
+                    kept.insert_str(0, "\n\n");
+                }
+                kept.insert_str(0, first);
+            }
+        }
         // What the thread said since the agent last took input travels with
         // it as untrusted context, kept apart from the author's words. Every
         // harness and version keeps that apart; a separate passive message
@@ -2846,6 +2987,7 @@ impl Actor {
         // is never sent.
         if !self.mark(&pending.id, InputState::Sent) {
             self.return_reports(reports);
+            self.said_before = said_before;
             self.inputs.remove(&pending.id);
             self.reply(
                 message_id,
@@ -2904,6 +3046,9 @@ impl Actor {
             }
         } else {
             self.return_reports(reports);
+        }
+        if matches!(&result, Ok(_) | Err(SendError::Unknown(_))) {
+            self.keep_new_session();
         }
         match result {
             Ok(receipt) => {
@@ -2974,6 +3119,7 @@ impl Actor {
                 .await;
             }
             Err(error) => {
+                self.said_before = said_before;
                 self.inputs.remove(&pending.id);
                 self.mark(&pending.id, InputState::Failed);
                 self.reply(
@@ -5029,6 +5175,9 @@ impl std::fmt::Display for OpenFailure {
 }
 
 const NOT_FOUND: &str = "the native session was not found";
+
+/// Goes with what a thread said before, to a session that wasn't there for it.
+const READ_AGAIN: &str = "Your earlier session in this thread is gone, so you don't remember it. The conversation shows what was said here before, with your own messages marked \"you\". Go on from there.";
 const MODELS_WAIT: Duration = Duration::from_secs(15);
 /// The same where the running model answers until the list is there.
 const BACK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
@@ -6165,6 +6314,8 @@ pub(crate) mod recovery_tests {
                 .labeled_key(format!("chat {chat_id}")),
             started_ms: now_ms(),
             passive: PassiveBatch::new(chat_id),
+            said_before: None,
+            takes_place_of: None,
             title: None,
             rename_pending: false,
             settings_pending: !thread_settings.is_empty(),

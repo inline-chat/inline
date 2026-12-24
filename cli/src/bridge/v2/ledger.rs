@@ -390,6 +390,54 @@ impl Ledger {
         Ok(())
     }
 
+    /// A thread's session was gone, and `now` goes on in its place. Inline
+    /// keeps one session per thread and agent and goes on calling it `was`,
+    /// by one ID. If the thread had imported the one that is gone, it takes in
+    /// what is added to `now` from here on.
+    pub(crate) fn save_session_now(
+        &self,
+        chat_id: i64,
+        was: &str,
+        now: &str,
+        agent_session_id: i64,
+    ) -> rusqlite::Result<()> {
+        let mut connection = self.connection.lock().expect("ledger poisoned");
+        let tx = connection.transaction()?;
+        let (key, at) = (format!("{SESSION_NOW}{was}"), now_seconds());
+        // The one that is gone may have taken another's place itself.
+        tx.execute(
+            "UPDATE v2_imports SET session_ref = ?3, agent_session_id = ?4, state = 'ready',
+                 seen_at = ?5, updated_at = ?5
+             WHERE chat_id = ?1 AND session_ref IN
+                 (?2, (SELECT value FROM v2_defaults WHERE key = ?6))",
+            params![chat_id, was, now, agent_session_id, at, key],
+        )?;
+        tx.execute(
+            "INSERT INTO v2_defaults (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (key) DO UPDATE SET value = ?2, updated_at = ?3",
+            params![key, now, at],
+        )?;
+        tx.commit()
+    }
+
+    /// The session that goes on in the place of the one Inline names.
+    pub(crate) fn session_now(&self, was: &str) -> rusqlite::Result<Option<String>> {
+        self.default_value(&format!("{SESSION_NOW}{was}"))
+    }
+
+    /// What Inline calls a session that took another's place.
+    pub(crate) fn session_was(&self, now: &str) -> rusqlite::Result<Option<String>> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection
+            .query_row(
+                "SELECT substr(key, length(?1) + 1) FROM v2_defaults
+                 WHERE value = ?2 AND substr(key, 1, length(?1)) = ?1",
+                params![SESSION_NOW, now],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     /// Every saved thread: (chat, settings, composer configuration).
     pub(crate) fn threads(&self) -> rusqlite::Result<Vec<(i64, String, Option<String>)>> {
         let connection = self.connection.lock().expect("ledger poisoned");
@@ -997,6 +1045,10 @@ fn now_seconds() -> i64 {
         .unwrap_or_default()
 }
 
+/// Before the name Inline has for a session, in the key of the one that took
+/// its place.
+const SESSION_NOW: &str = "session_now:";
+
 fn thread_yes_key(chat_id: i64) -> String {
     format!("thread_yes:{chat_id}")
 }
@@ -1055,6 +1107,29 @@ mod tests {
         assert!(ledger.import_of(10).unwrap().is_none());
         assert_eq!(ledger.import_of(11).unwrap().unwrap().session_ref, "s-1");
         assert_eq!(ledger.imports().unwrap().len(), 1);
+    }
+
+    /// A gone session's import goes on in the next one, also when that one is
+    /// gone later. A thread that carries another session's import keeps it.
+    #[test]
+    fn an_import_follows_the_session_that_takes_its_place() {
+        let ledger = Ledger::in_memory().unwrap();
+        for chat in [10, 11] {
+            ledger.begin_import(chat, "s-1").unwrap();
+        }
+        for next in ["s-2", "s-3"] {
+            ledger.save_session_now(10, "s-1", next, 7).unwrap();
+            assert_eq!(ledger.session_now("s-1").unwrap().as_deref(), Some(next));
+            assert_eq!(ledger.session_was(next).unwrap().as_deref(), Some("s-1"));
+            let record = ledger.import_of(10).unwrap().unwrap();
+            assert_eq!(record.session_ref, next);
+            assert_eq!(record.agent_session_id, Some(7));
+            assert!(record.ready);
+        }
+        ledger.save_session_now(11, "fork-1", "fork-2", 8).unwrap();
+        let other = ledger.import_of(11).unwrap().unwrap();
+        assert_eq!(other.session_ref, "s-1");
+        assert!(!other.ready);
     }
 
     #[test]

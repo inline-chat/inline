@@ -187,6 +187,10 @@ told beside the run loop (`Runtime::tell`), so other chats go on meanwhile.
   order; it never moves by itself. A turn or background work that already runs
   there goes on until the pick, which stops background work and refuses while a
   turn runs. After a restart the question is asked again.
+- A thread whose session is gone (Claude Code deletes old ones) goes on in a new
+  one with its next message (`Actor::open_anew`): the agent first gets the
+  thread's last messages as context, and the chat says so in one line. If Inline
+  doesn't give those messages, the chat says that and the message waits.
 - An opened session is saved in the ledger (`v2_imports`) before Inline is asked
   to record it, so a dropped connection or a restart only delays it: the pass
   that brings in the conversation connects it first and is retried until done.

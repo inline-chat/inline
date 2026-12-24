@@ -2188,7 +2188,21 @@ fn open_error(error: ConnectError, folder: &Path) -> OpenError {
             )),
         };
     }
-    OpenError::Driver(DriverError::Unavailable(error.to_string()))
+    let text = error.to_string();
+    let exit = match &error {
+        ConnectError::Initialize {
+            exit: Some(exit), ..
+        } => exit.describe(),
+        _ => String::new(),
+    };
+    // Its file can still be there, with only a title in it.
+    if [&text, &exit]
+        .iter()
+        .any(|said| said.contains("No conversation found with session ID"))
+    {
+        return OpenError::NotFound;
+    }
+    OpenError::Driver(DriverError::Unavailable(text))
 }
 
 #[cfg(test)]
@@ -2196,6 +2210,29 @@ mod launch_tests {
     use inline_agent_bridge::StdioMcpTool;
 
     use super::*;
+
+    #[test]
+    fn only_a_session_claude_does_not_have_is_gone() {
+        let error = |stderr: &str| ConnectError::Initialize {
+            error: ControlError::Unknown("the process ended".into()),
+            exit: Some(Box::new(crate::client::ExitReport {
+                read_error: Some(stderr.into()),
+                ..Default::default()
+            })),
+        };
+        let folder = Path::new("/tmp");
+        assert_eq!(
+            open_error(
+                error("No conversation found with session ID: 0b6d8144"),
+                folder
+            ),
+            OpenError::NotFound
+        );
+        assert!(matches!(
+            open_error(error("model not found"), folder),
+            OpenError::Driver(_)
+        ));
+    }
 
     #[test]
     fn stdio_servers_and_chrome_reach_the_launch_arguments() {
