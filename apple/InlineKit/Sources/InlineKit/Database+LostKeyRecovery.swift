@@ -20,9 +20,28 @@ import UIKit
 /// even when reading it just failed, so a key that was there after all puts the folder back.
 ///
 /// Unlike Telegram the renamed folder is not deleted at once: Apple does not say when a restore brings the
-/// keychain back, so the old key could still arrive. It is deleted once a database opens while signed in,
-/// which means the person has moved on. The same step removes a folder left by a crash after the rename.
+/// keychain back, so the old key could still arrive. If it does, the next launch puts the folder back in place
+/// (`putBack`). Nothing here ever deletes a database a key in the keychain opens. Otherwise it is deleted once a database opens while signed in, which means the person has moved
+/// on. The same step removes a folder left by a crash after the rename.
+///
+/// The decisions and file moves here run on every platform so tests can drive them; only iOS calls them.
 enum LostDatabaseKeyRecovery {
+  /// How this device compares with the one the database last opened on.
+  enum DeviceModelMatch: Equatable {
+    case same
+    case different
+    /// Nothing saved: a backup or an install from before the model was saved.
+    case unknown
+
+    init(saved: String?, current: String?) {
+      guard let saved else {
+        self = .unknown
+        return
+      }
+      self = saved == current ? .same : .different
+    }
+  }
+
   /// What has to be true before the old database may be moved.
   struct Evidence {
     var admission: PersistentStoreAdmission
@@ -31,9 +50,9 @@ enum LostDatabaseKeyRecovery {
     var isAccountTransitionPending: Bool
     var isAppActive: Bool
     var isProtectedDataAvailable: Bool
-    /// The last database opened here was on this same model of iPhone. A restore onto a new phone changes the
-    /// model, so on the same one an empty keychain more likely means this build reads it wrong.
-    var isSameDeviceModel: Bool
+    /// A restore onto a new phone changes the model, so on the same one an empty keychain more likely means
+    /// this build reads it wrong. With nothing saved there is no telling, so it does not start over either.
+    var deviceModel: DeviceModelMatch
   }
 
   enum Blocker: String, Equatable {
@@ -44,12 +63,14 @@ enum LostDatabaseKeyRecovery {
     case appInactive = "app_inactive"
     case protectedDataUnavailable = "protected_data_unavailable"
     case sameDeviceModel = "same_device_model"
+    case noSavedDeviceModel = "no_saved_device_model"
 
     /// Passes by itself within the same launch, so it is not worth reporting.
     var isTransient: Bool {
       switch self {
         case .accountTransition, .appInactive, .protectedDataUnavailable: true
-        case .differentFailure, .keyNotProvenAbsent, .loginNotProvenAbsent, .sameDeviceModel: false
+        case .differentFailure, .keyNotProvenAbsent, .loginNotProvenAbsent, .sameDeviceModel, .noSavedDeviceModel:
+          false
       }
     }
   }
@@ -65,6 +86,30 @@ enum LostDatabaseKeyRecovery {
     case restoreFailed = "restore_failed"
   }
 
+  /// What the launch step did with a renamed folder the current key opens.
+  enum PutBack: String, Equatable {
+    case restored = "put_back"
+    /// The database in place opens with the key too, so both stay where they are.
+    case bothOpen = "put_back_both_open"
+    case failed = "put_back_failed"
+  }
+
+  /// What recovery asks the system. Live values on iOS; tests pass their own.
+  struct Environment {
+    var loadKey: () -> DatabaseKeyAvailability
+    var createKey: () -> DatabaseKeyCreation
+    var isLoginProvenAbsent: () -> Bool
+    var isAccountTransitionPending: () -> Bool
+    var savedDeviceModel: () -> String?
+    var currentDeviceModel: () -> String?
+    var report: (_ outcome: String, _ level: SentryLevel) -> Void
+  }
+
+  struct AppState {
+    var isActive: Bool
+    var isProtectedDataAvailable: Bool
+  }
+
   private static let log = Log.scoped("LostDatabaseKeyRecovery")
 
   // MARK: - Decision
@@ -77,8 +122,11 @@ enum LostDatabaseKeyRecovery {
     guard evidence.isAppActive else { return .appInactive }
     guard evidence.isProtectedDataAvailable else { return .protectedDataUnavailable }
     // Last, so it is reported only when everything else says the key is gone.
-    guard !evidence.isSameDeviceModel else { return .sameDeviceModel }
-    return nil
+    switch evidence.deviceModel {
+      case .same: return .sameDeviceModel
+      case .unknown: return .noSavedDeviceModel
+      case .different: return nil
+    }
   }
 
   /// The key was missing, and SQLite read the file and rejected the legacy passphrases.
@@ -87,9 +135,39 @@ enum LostDatabaseKeyRecovery {
     return failure.reason == .keyUnavailable && failure.sqliteCode == Int32(ResultCode.SQLITE_NOTADB.rawValue)
   }
 
-  /// True while another attempt to open the file would use exactly the passphrases that failed.
+  /// True while another attempt to open the file would use exactly the passphrases that failed. The token is one
+  /// of those passphrases, which is why it is checked here and not whether someone is signed in.
   static func isKeyStillMissing(after admission: PersistentStoreAdmission) -> Bool {
     isMissingKeyFailure(admission) && DatabaseKeyStore.load() == .notFound && Auth.shared.getToken() == nil
+  }
+
+  /// Runs under the promotion lock. True when the caller may create a new database.
+  static func recover(
+    admission: PersistentStoreAdmission,
+    directory: URL,
+    app: AppState,
+    environment: Environment,
+    now: Date = Date()
+  ) -> Bool {
+    let blocker = Self.blocker(Evidence(
+      admission: admission,
+      keyAvailability: environment.loadKey(),
+      isLoginProvenAbsent: environment.isLoginProvenAbsent(),
+      isAccountTransitionPending: environment.isAccountTransitionPending(),
+      isAppActive: app.isActive,
+      isProtectedDataAvailable: app.isProtectedDataAvailable,
+      deviceModel: DeviceModelMatch(saved: environment.savedDeviceModel(), current: environment.currentDeviceModel())
+    ))
+    if let blocker {
+      log.info("Lost database key recovery waits: \(blocker.rawValue)")
+      if !blocker.isTransient { environment.report(blocker.rawValue, .error) }
+      return false
+    }
+
+    let outcome = replaceDatabase(directory: directory, now: now, createKey: environment.createKey)
+    log.info("Lost database key recovery finished: \(outcome.rawValue)")
+    environment.report(outcome.rawValue, outcome == .recovered ? .warning : .error)
+    return outcome == .recovered
   }
 
   // MARK: - Files
@@ -116,9 +194,7 @@ enum LostDatabaseKeyRecovery {
     switch createKey() {
       case .created:
         // Only its old key opens it, and that key never travels with a backup of this phone.
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? copy.setResourceValues(values)
+        setExcludedFromBackup(true, on: &copy)
         return .recovered
       case .alreadyExists: refusal = .keyAlreadyExists
       case .locked: refusal = .keychainLocked
@@ -135,24 +211,73 @@ enum LostDatabaseKeyRecovery {
     }
   }
 
-  /// Deletes every renamed folder the current key cannot open, and returns the ones it kept. Call only once a
-  /// database has opened while signed in.
+  /// At launch, before the database opens: puts back the newest renamed folder the key in the keychain opens.
+  ///
+  /// That happens when the old key arrives after a restore, or when a launch stopped between the two moves below.
+  /// Only a database in place that the key cannot open, or that has no file, makes room: it is moved aside like any
+  /// other renamed folder, and cleanup deletes it later. When the key opens it too, nothing moves; any other error
+  /// moves nothing either. Stopped between the moves, the next launch finds no database in place and finishes.
+  static func putBack(directory: URL, key: DatabaseKeyAvailability, now: Date = Date()) -> PutBack? {
+    let candidates = copies(of: directory)
+    guard !candidates.isEmpty, case let .available(key) = key else { return nil }
+    guard let copy = candidates.first(where: { readability(of: $0, with: key) == .opens }) else { return nil }
+
+    let fileManager = FileManager.default
+    var movedAside: URL?
+    switch readability(of: directory, with: key) {
+      case .opens:
+        return .bothOpen
+      case .rejected, .missing:
+        if fileManager.fileExists(atPath: directory.path) {
+          let aside = copyURL(for: directory, at: now)
+          do {
+            try fileManager.moveItem(at: directory, to: aside)
+            movedAside = aside
+          } catch {
+            log.error("Could not move the database in place aside to put the old one back", error: error)
+            return .failed
+          }
+        }
+      case .failed:
+        return nil
+    }
+
+    do {
+      try fileManager.moveItem(at: copy, to: directory)
+    } catch {
+      log.error("Could not put the old database back", error: error)
+      // Leave things as they were rather than with no database in place, which would start a new one.
+      if let movedAside { try? fileManager.moveItem(at: movedAside, to: directory) }
+      return .failed
+    }
+    var restored = directory
+    setExcludedFromBackup(false, on: &restored)
+    return .restored
+  }
+
+  /// Once a database has opened while signed in, by any kind of sign-in: deletes every renamed folder the current
+  /// key cannot open and returns the ones it kept. Nil when nobody is signed in, which deletes nothing.
+  @discardableResult
+  static func cleanUpAfterOpen(directory: URL, status: AuthStatus, key: DatabaseKeyAvailability) -> [URL]? {
+    // Email and phone sign-ins have no token, so being signed in is the status, not the token.
+    guard status.isAuthenticated else { return nil }
+    var current: String?
+    if case let .available(value) = key { current = value }
+    return removeCopies(of: directory, currentKey: current)
+  }
+
+  /// Deletes every renamed folder the current key cannot open, and returns the ones it kept.
   @discardableResult
   static func removeCopies(of directory: URL, currentKey: String?) -> [URL] {
-    let fileManager = FileManager.default
-    let parent = directory.deletingLastPathComponent()
-    let prefix = copyPrefix(for: directory)
-    let names = (try? fileManager.contentsOfDirectory(atPath: parent.path)) ?? []
     var kept: [URL] = []
-    for name in names where name.hasPrefix(prefix) && TimeInterval(name.dropFirst(prefix.count)) != nil {
-      let copy = parent.appendingPathComponent(name)
+    for copy in copies(of: directory) {
       // A folder that could not be put back may still open with the key we have.
       guard isUnreadable(copy, with: currentKey) else {
         kept.append(copy)
         continue
       }
       do {
-        try fileManager.removeItem(at: copy)
+        try FileManager.default.removeItem(at: copy)
       } catch {
         log.error("Could not delete an unreadable database", error: error)
       }
@@ -162,21 +287,61 @@ enum LostDatabaseKeyRecovery {
 
   /// True only when there is no database file, or SQLite read it and rejected the key. Anything else keeps it.
   static func isUnreadable(_ copy: URL, with key: String?) -> Bool {
-    let file = copy.appendingPathComponent("db.sqlite")
-    guard FileManager.default.fileExists(atPath: file.path) else { return true }
-    guard let key else { return false }
+    guard let key else { return !FileManager.default.fileExists(atPath: databaseFile(in: copy).path) }
+    switch readability(of: copy, with: key) {
+      case .missing, .rejected: return true
+      case .opens, .failed: return false
+    }
+  }
+
+  enum Readability: Equatable {
+    case opens
+    /// SQLite read the file and rejected the key.
+    case rejected
+    case missing
+    /// Busy, I/O or anything else: says nothing about the key.
+    case failed
+  }
+
+  static func readability(of directory: URL, with key: String) -> Readability {
+    let file = databaseFile(in: directory)
+    guard FileManager.default.fileExists(atPath: file.path) else { return .missing }
     var configuration = AppDatabase.makeConfiguration(passphrase: key)
     configuration.readonly = true
     do {
       let queue = try DatabaseQueue(path: file.path, configuration: configuration)
       defer { try? queue.close() }
       _ = try queue.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM sqlite_master") }
-      return false
+      return .opens
     } catch let error as DatabaseError where error.resultCode == .SQLITE_NOTADB {
-      return true
+      return .rejected
     } catch {
-      return false
+      return .failed
     }
+  }
+
+  /// Renamed folders, newest first.
+  static func copies(of directory: URL) -> [URL] {
+    let parent = directory.deletingLastPathComponent()
+    let prefix = copyPrefix(for: directory)
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+    return names
+      .compactMap { name -> (URL, Int)? in
+        guard name.hasPrefix(prefix), let stamp = Int(name.dropFirst(prefix.count)) else { return nil }
+        return (parent.appendingPathComponent(name, isDirectory: true), stamp)
+      }
+      .sorted { $0.1 > $1.1 }
+      .map(\.0)
+  }
+
+  private static func databaseFile(in directory: URL) -> URL {
+    directory.appendingPathComponent("db.sqlite")
+  }
+
+  private static func setExcludedFromBackup(_ excluded: Bool, on url: inout URL) {
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = excluded
+    try? url.setResourceValues(values)
   }
 
   private static func copyPrefix(for directory: URL) -> String {
@@ -194,51 +359,40 @@ extension LostDatabaseKeyRecovery {
   private static let reportLock = NSLock()
   private nonisolated(unsafe) static var reported: Set<String> = []
 
-  struct AppState {
-    var isActive: Bool
-    var isProtectedDataAvailable: Bool
+  static let live = Environment(
+    loadKey: { DatabaseKeyStore.load() },
+    createKey: { DatabaseKeyStore.createIfAbsent() },
+    isLoginProvenAbsent: { Auth.isStoredLoginProvenAbsent() },
+    isAccountTransitionPending: { Auth.shared.getHasPendingAccountTransition() },
+    savedDeviceModel: { DatabaseDeviceModel.saved() },
+    currentDeviceModel: { DatabaseDeviceModel.current() },
+    report: { report($0, level: $1) }
+  )
 
-    @MainActor
-    static func current() -> AppState {
-      AppState(
-        isActive: UIApplication.shared.applicationState == .active,
-        isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
-      )
-    }
+  @MainActor
+  static func currentAppState() -> AppState {
+    AppState(
+      isActive: UIApplication.shared.applicationState == .active,
+      isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
+    )
   }
 
-  /// Runs under the promotion lock. True when the caller may create a new database.
-  static func recover(admission: PersistentStoreAdmission, directory: URL, app: AppState) -> Bool {
-    let blocker = Self.blocker(Evidence(
-      admission: admission,
-      keyAvailability: DatabaseKeyStore.load(),
-      isLoginProvenAbsent: Auth.isStoredLoginProvenAbsent(),
-      isAccountTransitionPending: Auth.shared.getHasPendingAccountTransition(),
-      isAppActive: app.isActive,
-      isProtectedDataAvailable: app.isProtectedDataAvailable,
-      // Nothing saved yet means a backup from before the model was saved, so it counts as another phone.
-      isSameDeviceModel: DatabaseDeviceModel.saved().map { $0 == DatabaseDeviceModel.current() } ?? false
-    ))
-    if let blocker {
-      log.info("Lost database key recovery waits: \(blocker.rawValue)")
-      if !blocker.isTransient { report(blocker.rawValue, level: .error) }
-      return false
-    }
-
-    let outcome = replaceDatabase(directory: directory, createKey: { DatabaseKeyStore.createIfAbsent() })
-    log.info("Lost database key recovery finished: \(outcome.rawValue)")
-    report(outcome.rawValue, level: outcome == .recovered ? .warning : .error)
-    return outcome == .recovered
+  /// Before the database opens. Costs one directory listing when there is nothing to put back.
+  static func putBackAtLaunch(directory: URL) {
+    guard !copies(of: directory).isEmpty, let result = putBack(directory: directory, key: DatabaseKeyStore.load())
+    else { return }
+    log.info("Lost database key put back: \(result.rawValue)")
+    report(result.rawValue, level: result == .restored ? .warning : .error)
   }
 
   static func databaseDidOpen(directory: URL) {
     DatabaseDeviceModel.save()
-    // Signed in, and the current key opens the current database: the person has moved on from the old one.
-    guard Auth.shared.getToken() != nil else { return }
+    let status = Auth.shared.getStatus()
+    guard status.isAuthenticated else { return }
     Task.detached(priority: .background) {
-      var key: String?
-      if case let .available(value) = DatabaseKeyStore.load() { key = value }
-      if !removeCopies(of: directory, currentKey: key).isEmpty { report("copy_kept_readable", level: .error) }
+      if cleanUpAfterOpen(directory: directory, status: status, key: DatabaseKeyStore.load())?.isEmpty == false {
+        report("copy_kept_readable", level: .error)
+      }
     }
   }
 
@@ -246,10 +400,10 @@ extension LostDatabaseKeyRecovery {
   private static func report(_ outcome: String, level: SentryLevel) {
     guard SentrySDK.isEnabled, reportLock.withLock({ reported.insert(outcome).inserted }) else { return }
     // UserDefaults come back with a backup, so another model here means the app moved to a new device.
-    let deviceChanged = switch DatabaseDeviceModel.saved() {
-      case nil: "unknown"
-      case DatabaseDeviceModel.current(): "false"
-      default: "true"
+    let deviceChanged = switch DeviceModelMatch(saved: DatabaseDeviceModel.saved(), current: DatabaseDeviceModel.current()) {
+      case .unknown: "unknown"
+      case .same: "false"
+      case .different: "true"
     }
     _ = SentrySDK.capture(message: "apple_database_key_lost") { scope in
       scope.setLevel(level)

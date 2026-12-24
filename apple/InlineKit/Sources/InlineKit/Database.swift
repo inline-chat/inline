@@ -2365,6 +2365,10 @@ public extension AppDatabase {
     let databaseUrl = getDatabaseUrl()
     pathSpan.end()
     let databasePath = databaseUrl.path
+    #if os(iOS)
+    // A database moved aside by lost-key recovery goes back when its key is in the keychain again.
+    LostDatabaseKeyRecovery.putBackAtLaunch(directory: databaseUrl.deletingLastPathComponent())
+    #endif
     let fileManager = FileManager.default
     let fileExists = fileManager.fileExists(atPath: databasePath)
     var finalAdmission: PersistentStoreAdmission?
@@ -2610,7 +2614,7 @@ public extension AppDatabase {
     let database = shared
     guard !database.isPersistent else { return false }
     #if os(iOS)
-    let app = await LostDatabaseKeyRecovery.AppState.current()
+    let app = await LostDatabaseKeyRecovery.currentAppState()
     #endif
     return await promoteToPersistentIfPossible(database, reopenStorage: {
       if LostDatabaseKeyRecovery.isKeyStillMissing(after: database.persistentStoreAdmission) {
@@ -2619,7 +2623,8 @@ public extension AppDatabase {
         guard LostDatabaseKeyRecovery.recover(
           admission: database.persistentStoreAdmission,
           directory: getDatabaseUrl().deletingLastPathComponent(),
-          app: app
+          app: app,
+          environment: .live
         ) else { return nil }
         #else
         return nil
