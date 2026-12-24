@@ -1653,12 +1653,18 @@ final class ComposeBottomEdgeView: UIView {
     var fadeHeight: CGFloat = 48
     /// How much of the fade sits behind the composer, below its top.
     var fadeInset: CGFloat = 32
-    /// Canvas alpha where the fade ends and at the edge's bottom, in light mode.
+    /// Canvas alpha where the fade ends and at the edge's bottom, in light mode, before the extra
+    /// below.
     var fadeEndAlpha: CGFloat = 0.25
     var bottomAlpha: CGFloat = 0.55
     /// The same in dark mode, stronger so a draft stays legible over bright photos.
     var darkFadeEndAlpha: CGFloat = 0.4
     var darkBottomAlpha: CGFloat = 0.7
+    /// How much stronger the fade gets behind the composer, on top of `fadeEndAlpha`, so a message
+    /// right behind the text field doesn't compete with the placeholder. It grows from nothing at the
+    /// composer's top and starts flat there, so the part above the composer stays as it is.
+    var composerExtraAlpha: CGFloat = 0.15
+    var darkComposerExtraAlpha: CGFloat = 0
   }
 
   /// Read once per view; the timeline harness sets it to compare variants.
@@ -1670,9 +1676,10 @@ final class ComposeBottomEdgeView: UIView {
     didSet { updateColors() }
   }
 
-  /// From clear to `fadeEndAlpha`, `fadeHeight` tall, `fadeInset` of it behind the composer.
+  /// From clear to `fadeEndAlpha` plus the extra, `fadeHeight` tall, `fadeInset` of it behind the
+  /// composer.
   private let topFade = GradientView()
-  /// From `fadeEndAlpha` to `bottomAlpha`, the rest of the way down.
+  /// From there to `bottomAlpha`, the rest of the way down.
   private let bodyFade = GradientView()
 
   init(canvas: UIColor) {
@@ -1713,20 +1720,34 @@ final class ComposeBottomEdgeView: UIView {
     let dark = traitCollection.userInterfaceStyle == .dark
     let end = dark ? tuning.darkFadeEndAlpha : tuning.fadeEndAlpha
     let bottom = dark ? tuning.darkBottomAlpha : tuning.bottomAlpha
+    let extra = dark ? tuning.darkComposerExtraAlpha : tuning.composerExtraAlpha
+    // Where the composer's top falls along the fade, 0 at its start and 1 at its end. With no part
+    // of the fade behind the composer the extra starts below it, with the rest of the way down.
+    let composerTop = tuning.fadeHeight > 0
+      ? min(max((tuning.fadeHeight - tuning.fadeInset) / tuning.fadeHeight, 0), 1) : 1
+    let extraInFade = composerTop < 1 ? extra : 0
+    let behindComposer: (CGFloat) -> CGFloat = { t in
+      t > composerTop ? Self.smoothstep((t - composerTop) / (1 - composerTop)) : 0
+    }
+    let fadeEnd = end + extraInFade
+    let edgeBottom = bottom + extra
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     // Evenly spaced stops (no locations), each layer's own; a taller composer only stretches them.
-    // Smoothstep for the fade, then an ease-in that starts as flat as the fade ends.
-    topFade.gradient.colors = Self.stops { $0 * $0 * (3 - 2 * $0) }
-      .map { color.withAlphaComponent(end * $0).cgColor }
-    bodyFade.gradient.colors = Self.stops { $0 * $0 }
-      .map { color.withAlphaComponent(end + (bottom - end) * $0).cgColor }
+    // Smoothstep for the fade, the extra eased in behind the composer, then an ease-in that starts
+    // as flat as the fade ends.
+    topFade.gradient.colors = Self.stops { end * Self.smoothstep($0) + extraInFade * behindComposer($0) }
+      .map { color.withAlphaComponent($0).cgColor }
+    bodyFade.gradient.colors = Self.stops { fadeEnd + (edgeBottom - fadeEnd) * $0 * $0 }
+      .map { color.withAlphaComponent($0).cgColor }
     CATransaction.commit()
   }
 
-  private static func stops(_ curve: (CGFloat) -> CGFloat) -> [CGFloat] {
+  private static func smoothstep(_ t: CGFloat) -> CGFloat { t * t * (3 - 2 * t) }
+
+  private static func stops(_ alpha: (CGFloat) -> CGFloat) -> [CGFloat] {
     let count = 12
-    return (0 ..< count).map { curve(CGFloat($0) / CGFloat(count - 1)) }
+    return (0 ..< count).map { alpha(CGFloat($0) / CGFloat(count - 1)) }
   }
 
   private final class GradientView: UIView {
