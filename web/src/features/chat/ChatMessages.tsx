@@ -381,6 +381,9 @@ const translatedRow = (row: MessageRow, shown: ShownTranslation): MessageRow => 
   if (cached?.shown === shown) return cached.row
   const translated: MessageRow = { ...row, text: shown.text, entities: [...shown.entities] }
   translatedRows.set(row, { shown, row: translated })
+  // It is still the bubble of its album.
+  const album = albumOfBubble.get(row)
+  if (album) albumOfBubble.set(translated, album)
   return translated
 }
 const noEnv = noChunk
