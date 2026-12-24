@@ -93,6 +93,23 @@ struct HangReportContextTests {
     #expect(HangReportContext.clipped("chat.dm") == "chat.dm")
   }
 
+  @Test("the window in front is named, and the screen comes from the main window behind a panel")
+  func pickWindows() {
+    // Cmd+K or a popover is key; the main window still says which chat is open.
+    let panel = HangReportContext.pick(key: "CommandBarPanel", main: "MainWindowController") { "unused" }
+    #expect(panel.front == "CommandBarPanel")
+    #expect(panel.main == "MainWindowController")
+
+    // An inactive app has neither; the frontmost window that could be main stands in for both.
+    let inactive = HangReportContext.pick(key: String?.none, main: nil) { "MainWindowController" }
+    #expect(inactive.front == "MainWindowController")
+    #expect(inactive.main == "MainWindowController")
+
+    let noWindows = HangReportContext.pick(key: String?.none, main: nil) { nil }
+    #expect(noWindows.front == nil)
+    #expect(noWindows.main == nil)
+  }
+
   @Test("a screen change before observing starts reads nothing")
   @MainActor
   func screenChangeBeforeStart() {
