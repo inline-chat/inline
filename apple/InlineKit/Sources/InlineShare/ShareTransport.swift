@@ -44,7 +44,9 @@ final class RealtimeShareTransport: ShareTransport {
     )
     let noted = NotedUploadTransport(base: session, workspace: workspace)
     self.session = session
-    uploads = DurableUploadCoordinator(transport: noted, remembersServerTraits: true)
+    uploads = DurableUploadCoordinator(
+      transport: noted, staging: ShareUploadStaging(workspace: workspace), remembersServerTraits: true
+    )
     cleanup = Task(priority: .userInitiated) {
       guard !workspace.abandonedUploads.isEmpty else { return }
       await session.connectIfNeeded()
@@ -87,6 +89,46 @@ final class RealtimeShareTransport: ShareTransport {
       try Task.checkCancellation()
       return try await session.callRpcDirect(method: method, input: input, timeout: Self.sendTimeout)
     }
+  }
+}
+
+/// Keeps the copies uploads are read from in the share's workspace, so they go away with it, also
+/// when iOS ended the share. What the server must still be told stays where the app finds it.
+struct ShareUploadStaging: NativeUploadStaging {
+  private let copies: FileNativeUploadStagingStore
+  private let cancellations: FileNativeUploadStagingStore
+
+  init(workspace: ShareWorkspace, cancellations: FileNativeUploadStagingStore = .shared) {
+    copies = FileNativeUploadStagingStore(root: workspace.directory.appendingPathComponent("staged", isDirectory: true))
+    self.cancellations = cancellations
+  }
+
+  func stage(logicalID: String, sourceURL: URL) async throws -> URL {
+    try await copies.stage(logicalID: logicalID, sourceURL: sourceURL)
+  }
+
+  func sourceHash(
+    logicalID: String,
+    stagedURL: URL,
+    compute: @escaping @Sendable (URL) async throws -> (Int64, Data)
+  ) async throws -> (Int64, Data) {
+    try await copies.sourceHash(logicalID: logicalID, stagedURL: stagedURL, compute: compute)
+  }
+
+  func discard(logicalID: String) async { await copies.discard(logicalID: logicalID) }
+
+  func identitySalt(logicalID: String) async throws -> Data { try await copies.identitySalt(logicalID: logicalID) }
+
+  func invalidateIdentity(logicalID: String) async { await copies.invalidateIdentity(logicalID: logicalID) }
+
+  func pendingCancellationIDs(owner: String) async -> [Data] { await cancellations.pendingCancellationIDs(owner: owner) }
+
+  func recordPendingCancellation(uploadID: Data, owner: String) async {
+    await cancellations.recordPendingCancellation(uploadID: uploadID, owner: owner)
+  }
+
+  func removePendingCancellation(uploadID: Data, owner: String) async {
+    await cancellations.removePendingCancellation(uploadID: uploadID, owner: owner)
   }
 }
 
