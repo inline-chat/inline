@@ -1700,7 +1700,8 @@ mod tests {
         event
             .tags
             .insert("failure".into(), "owner_dm_repaired".into());
-        event.tags.insert("chat_id".into(), "7108".into());
+        // No digits: the event has a random ID and a time of its own.
+        event.tags.insert("chat_id".into(), "chat-seven".into());
 
         let safe = allowlisted_event(event);
         let encoded = serde_json::to_string(&safe).unwrap();
@@ -1716,7 +1717,7 @@ mod tests {
             ]
         );
         assert!(!encoded.contains("private"));
-        assert!(!encoded.contains("7108"));
+        assert!(!encoded.contains("chat-seven"));
         assert!(!encoded.contains("chat_id"));
     }
 
