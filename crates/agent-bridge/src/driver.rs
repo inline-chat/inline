@@ -540,6 +540,27 @@ pub struct DriverModelOption {
     pub is_default: bool,
 }
 
+impl DriverModelOption {
+    /// The model a person set for the provider, as the default, when it isn't
+    /// `listed`. Which levels it takes is unknown, so it offers all of them.
+    pub fn unlisted_default(value: &str, listed: &[Self]) -> Self {
+        let mut reasoning: Vec<DriverSettingOption> = Vec::new();
+        for level in listed.iter().flat_map(|model| &model.reasoning) {
+            if !reasoning.iter().any(|known| known.value == level.value) {
+                reasoning.push(level.clone());
+            }
+        }
+        Self {
+            value: value.to_owned(),
+            label: value.to_owned(),
+            description: None,
+            reasoning,
+            default_reasoning: None,
+            is_default: true,
+        }
+    }
+}
+
 /// One opaque provider setting choice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriverSettingOption {

@@ -664,11 +664,12 @@ impl Runtime {
         let mut bound_configs = HashMap::new();
         let moved = ledger.moves()?.into_iter().collect();
         for (chat_id, saved, bound) in ledger.threads()? {
-            if let Ok(saved) = serde_json::from_str::<SettingsChange>(&saved) {
+            if let Ok(mut saved) = serde_json::from_str::<SettingsChange>(&saved) {
+                saved.model = picked_model(config.vocabulary, saved.model);
                 thread_settings.insert(chat_id, saved);
             }
-            if let Some(Ok(bound)) = bound.map(|bound| serde_json::from_str(&bound)) {
-                bound_configs.insert(chat_id, bound);
+            if let Some(Ok((model, effort))) = bound.map(|bound| serde_json::from_str(&bound)) {
+                bound_configs.insert(chat_id, (picked_model(config.vocabulary, model), effort));
             }
         }
         let agent = Arc::new(Agent {
@@ -2181,6 +2182,7 @@ impl Runtime {
         model: Option<String>,
         effort: Option<String>,
     ) {
+        let model = picked_model(self.config.vocabulary, model);
         let seen = (model.clone(), effort.clone());
         if self.bound_configs.get(&chat_id) == Some(&seen) {
             return;
@@ -6641,6 +6643,11 @@ fn held_dropped(count: usize) -> String {
         // What people said to each other waited too, so no number.
         "Dropped the messages that were still waiting.".to_owned()
     }
+}
+
+/// Claude Code's own model was once listed as "default" too, which is no pick.
+fn picked_model(vocabulary: Vocabulary, model: Option<String>) -> Option<String> {
+    model.filter(|model| vocabulary != Vocabulary::Claude || model != "default")
 }
 
 /// Whether a stored message is a command that ends work. Who may send it is

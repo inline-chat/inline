@@ -236,7 +236,7 @@ impl CodexHarness {
             effort: text(response.get("reasoningEffort")),
             speed: text(response.get("serviceTier")),
             permission_mode: super::mapper::permission_mode(&response),
-            mode: None,
+            mode: text(response.pointer("/collaborationMode/mode")),
             folder: text(response.get("cwd")).map(PathBuf::from),
         };
         let inner = match early {
@@ -254,6 +254,7 @@ impl CodexHarness {
         *inner.model.lock().expect("model poisoned") =
             settings.model.as_ref().map(|model| model.value.clone());
         *inner.effort.lock().expect("effort poisoned") = settings.effort.clone();
+        *inner.mode.lock().expect("mode poisoned") = settings.mode.clone();
         inner.hub.emit(Event::Settings {
             effective: settings,
         });
@@ -592,28 +593,15 @@ fn mark_own(models: &mut Vec<DriverModelOption>, config: &Value) {
             model.is_default = model.value == own;
         }
         if !models.iter().any(|model| model.is_default) {
-            models.push(DriverModelOption {
-                label: own.clone(),
-                value: own,
-                description: None,
-                reasoning: Vec::new(),
-                default_reasoning: None,
-                is_default: true,
-            });
+            models.push(DriverModelOption::unlisted_default(&own, models));
         }
     }
-    let offers = |model: &DriverModelOption, level: &str| {
-        let mut levels = model.reasoning.iter();
-        levels.any(|listed| listed.value == level)
-    };
-    if let Some(level) = set("/config/model_reasoning_effort") {
-        // Inline takes a level only if one of the models lists it.
-        let known = models.iter().any(|model| offers(model, &level));
-        if let Some(own) = models.iter_mut().find(|model| model.is_default)
-            && (offers(own, &level) || own.reasoning.is_empty() && known)
-        {
-            own.default_reasoning = Some(level);
-        }
+    // Inline takes a level only if the model lists it.
+    if let Some(level) = set("/config/model_reasoning_effort")
+        && let Some(own) = models.iter_mut().find(|model| model.is_default)
+        && own.reasoning.iter().any(|listed| listed.value == level)
+    {
+        own.default_reasoning = Some(level);
     }
 }
 
@@ -1017,6 +1005,7 @@ struct SessionInner {
     /// The thread's reasoning effort, from its latest settings (`None`: the
     /// model's default).
     effort: StdMutex<Option<String>>,
+    mode: StdMutex<Option<String>>,
     queue: StdMutex<Vec<QueuedInput>>,
     /// Background terminals still running, from `thread/backgroundTerminals/list`.
     terminals: StdMutex<Vec<inline_agent_bridge::harness::ChildRef>>,
@@ -1048,6 +1037,7 @@ impl SessionInner {
             thread,
             model: StdMutex::new(None),
             effort: StdMutex::new(None),
+            mode: StdMutex::new(None),
             queue: StdMutex::new(Vec::new()),
             terminals: StdMutex::new(Vec::new()),
             connection: Arc::downgrade(connection),
@@ -1108,6 +1098,7 @@ impl SessionInner {
                 // Each settings event is the whole thread's: no effort is
                 // the model's default.
                 *self.effort.lock().expect("effort poisoned") = effective.effort.clone();
+                *self.mode.lock().expect("mode poisoned") = effective.mode.clone();
             }
             if let Event::Queue { entries } = &event {
                 *self.queue.lock().expect("queue poisoned") = entries.clone();
@@ -1693,12 +1684,14 @@ impl Session for CodexSession {
             }
             let model = self.inner.model.lock().expect("model poisoned").clone();
             let effort = self.inner.effort.lock().expect("effort poisoned").clone();
+            let mode = self.inner.mode.lock().expect("mode poisoned").clone();
             let request = op_request(
                 &self.inner.thread,
                 TurnFacts {
                     active: active.as_ref(),
                     last_finished: last_finished.as_ref(),
                     child: child.as_ref(),
+                    mode: mode.as_deref(),
                 },
                 model.as_deref(),
                 effort.as_deref(),
@@ -2440,6 +2433,7 @@ done
             let default = defaults.next().unwrap();
             assert_eq!(default.value, own);
             assert_eq!(default.default_reasoning.as_deref(), level);
+            assert_eq!(default.reasoning, model("any", false).reasoning);
             assert!(defaults.next().is_none());
         }
     }

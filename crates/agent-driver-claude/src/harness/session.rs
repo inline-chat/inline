@@ -1113,48 +1113,35 @@ fn held_by(live: &LiveSession) -> HeldBy {
     }
 }
 
-/// Marks `own`, a model the person set for Claude Code, as the default:
-/// Claude's list marks the account's. Without one, that entry ("Default
-/// (recommended)") reads as the model it runs ("Opus 5.6"), and its value
-/// stays, so picking it works the same.
+/// Marks the model a thread without a pick runs: `own`, which the person set
+/// for Claude Code, else the account's. Claude lists the account's as "Default
+/// (recommended)" too. Where the list has that model by its name, only that row
+/// stays.
 fn name_default(init: &InitializeResponse, own: Option<&str>, catalog: &mut Catalog) {
-    if let Some(own) = own {
-        let named = |model: &&ModelInfo| model.value == own;
-        let runs = |model: &&ModelInfo| model.resolved_model.as_deref() == Some(own);
-        let mut listed = init.models.iter();
-        let row = listed.clone().find(named).or_else(|| listed.find(runs));
-        let value = row.map_or(own, |model| model.value.as_str());
-        for model in &mut catalog.models {
-            model.is_default = model.value == value;
-        }
-        if row.is_none() {
-            catalog.models.push(DriverModelOption {
-                value: own.to_owned(),
-                label: own.to_owned(),
-                description: None,
-                reasoning: Vec::new(),
-                default_reasoning: None,
-                is_default: true,
-            });
-        }
-        return;
+    let runs = |model: &&ModelInfo, runs: &str| model.resolved_model.as_deref() == Some(runs);
+    let account = init.models.iter().find(|model| model.value == "default");
+    let mut listed = init.models.iter().filter(|model| model.value != "default");
+    let named = account
+        .and_then(|account| account.resolved_model.as_deref())
+        .and_then(|id| listed.clone().find(|model| runs(model, id)));
+    if named.is_some() {
+        catalog.models.retain(|model| model.value != "default");
     }
-    let runs = init
-        .models
-        .iter()
-        .find(|model| model.value == "default")
-        .and_then(|model| model.resolved_model.as_ref());
-    let name = init
-        .models
-        .iter()
-        .find(|model| model.value != "default" && model.resolved_model.as_ref() == runs)
-        .and_then(|model| model.display_name.clone());
-    if runs.is_some()
-        && let Some(name) = name
-        && let Some(entry) = catalog.models.iter_mut().find(|model| model.is_default)
-    {
-        entry.label = name;
-        entry.description = Some("Default".to_owned());
+    let default = match own {
+        Some(own) => {
+            let row = listed.clone().find(|model| model.value == own);
+            let row = row.or_else(|| listed.find(|model| runs(model, own)));
+            let row = row.or(account.filter(|account| runs(account, own)));
+            if row.is_none() {
+                let own = DriverModelOption::unlisted_default(own, &catalog.models);
+                catalog.models.push(own);
+            }
+            row.map_or(own, |model| model.value.as_str())
+        }
+        None => named.map_or("default", |model| model.value.as_str()),
+    };
+    for model in &mut catalog.models {
+        model.is_default = model.value == default;
     }
 }
 
@@ -2215,7 +2202,7 @@ mod catalog_tests {
     /// The answers of Claude Code 2.1.356.
     #[test]
     fn the_default_is_what_a_thread_without_a_pick_runs() {
-        let init: InitializeResponse = serde_json::from_value(json!({"models": [
+        let mut init: InitializeResponse = serde_json::from_value(json!({"models": [
             {"value": "default", "resolvedModel": "claude-opus-5-6",
              "displayName": "Default (recommended)",
              "description": "Opus 5.6 · For complex work and everyday tasks"},
@@ -2223,26 +2210,37 @@ mod catalog_tests {
             {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6"}
         ]}))
         .unwrap();
-        for (own, value, label) in [
-            (None, "default", "Opus 5.6"),
-            // Set for Claude Code by its short or full name, or unlisted.
-            (Some("sonnet"), "sonnet", "Sonnet 5.6"),
-            (Some("claude-sonnet-5-6"), "sonnet", "Sonnet 5.6"),
-            (
-                Some("claude-opus-4-8"),
-                "claude-opus-4-8",
-                "claude-opus-4-8",
-            ),
-        ] {
-            let mut catalog = catalog_from(&init, &[]);
-            name_default(&init, own, &mut catalog);
+        let rows = |init: &InitializeResponse, own: Option<&str>| {
+            let mut catalog = catalog_from(init, &[]);
+            name_default(init, own, &mut catalog);
             let mut defaults = catalog.models.iter().filter(|model| model.is_default);
-            let default = defaults.next().unwrap();
-            assert_eq!(
-                (default.value.as_str(), default.label.as_str()),
-                (value, label)
-            );
+            let default = defaults.next().unwrap().value.clone();
             assert!(defaults.next().is_none());
+            let labels = catalog.models.into_iter().map(|model| model.label);
+            (default, labels.collect::<Vec<_>>())
+        };
+        let known = ["Opus 5.6", "Sonnet 5.6"];
+        for (own, value) in [
+            (None, "opus"),
+            // Set for Claude Code by its short or full name.
+            (Some("sonnet"), "sonnet"),
+            (Some("claude-opus-5-6"), "opus"),
+            (Some("claude-sonnet-5-6"), "sonnet"),
+        ] {
+            let (default, labels) = rows(&init, own);
+            assert_eq!(default, value);
+            assert_eq!(labels, known);
+        }
+        let unlisted = "claude-opus-4-8";
+        let (default, labels) = rows(&init, Some(unlisted));
+        assert_eq!(default, unlisted);
+        assert_eq!(labels, [known[0], known[1], unlisted]);
+        // The account's model isn't listed by its name.
+        init.models.remove(1);
+        for own in [None, Some("claude-opus-5-6")] {
+            let (default, labels) = rows(&init, own);
+            assert_eq!(default, "default");
+            assert_eq!(labels, ["Default (recommended)", "Sonnet 5.6"]);
         }
     }
 }

@@ -1464,6 +1464,33 @@ async fn a_pinned_mode_the_host_now_forbids_falls_back_to_an_allowed_default() {
 }
 
 #[tokio::test]
+async fn claudes_row_named_default_reads_as_no_pick_after_a_restart() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let level = Some("high".to_owned());
+    // Chat 10 got its model with /model, its own configuration names none.
+    let named_default = (Some("default".to_owned()), level.clone());
+    runtime.bound_configs.insert(10, named_default.clone());
+    for (chat, model) in [(9, "default"), (10, "opus")] {
+        let settings = runtime.thread_settings.entry(chat).or_default();
+        settings.model = Some(model.into());
+        runtime.save_thread(chat);
+    }
+    drop(runtime);
+    let mut restarted = super::faults::runtime(&mut cleanup, harness);
+    let model = |chat| restarted.thread_settings[&chat].model.as_deref();
+    assert_eq!((model(9), model(10)), (None, Some("opus")));
+    // Nor does the thread's own configuration bring it back, or read as new.
+    for chat in [9, 10] {
+        let (model, level) = named_default.clone();
+        restarted.bound_settings(chat, model, level).await;
+    }
+    let settings = &restarted.thread_settings[&9];
+    assert_eq!((&settings.model, &settings.effort), (&None, &level));
+    let model = restarted.thread_settings[&10].model.as_deref();
+    assert_eq!(model, Some("opus"));
+}
+
+#[tokio::test]
 async fn a_forbidden_saved_default_is_not_widened_to_full_access() {
     let (mut runtime, harness, mut cleanup) = fixture(false);
     let mode = |value: &str, disabled: bool| DriverSettingOption {
