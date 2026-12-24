@@ -281,6 +281,8 @@ describe("Sentry Logs sink", () => {
     expect(requestLogLevel(line)).toBe("info")
     expect(requestLogLevel({ ...line, outcome: "error", errorKind: "rpc_unavailable" })).toBe("warn")
     expect(requestLogLevel({ ...line, status: 502, outcome: "error", errorKind: "oauth_introspection_failed" })).toBe("error")
+    expect(requestLogLevel({ ...line, status: 500, outcome: "error", errorKind: "http_500" })).toBe("error")
+    expect(requestLogLevel({ ...line, status: 500, outcome: "error", errorKind: "client_cancelled" })).toBe("warn")
   })
 
   it("lets only request lines leave as Sentry logs", () => {

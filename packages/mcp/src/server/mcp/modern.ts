@@ -10,6 +10,7 @@ import {
   type JSONRPCResponse,
 } from "@modelcontextprotocol/sdk/types.js"
 import { EventsRpcError, type EventsProxy } from "./events-proxy"
+import { RequestLog } from "../observability/request-log"
 import { MAX_MCP_REQUEST_BYTES } from "./request-limits"
 
 export const MODERN_MCP_VERSION = "2026-07-28"
@@ -284,12 +285,19 @@ export async function handleModernRequest(params: {
   // Cancellation can arrive while connect() is still running, before the race.
   void aborted.catch(() => undefined)
   const onAbort = () => rejectAborted(new EventsRpcError(-32603, "Request interrupted; confirm any write outcome before retrying"))
+  // When the client hung up (its own deadline or a cancel) rather than hitting the 90-second limit, the answer
+  // reaches nobody: the log names it instead of counting a server failure. Noted here, inside the request's
+  // log scope; the abort listener runs in the scope of whoever aborted.
+  const interrupted = (message: string) => {
+    if (req.signal.aborted) RequestLog.noteError("client_cancelled")
+    return rpcError(id, -32603, message, 500)
+  }
   signal.addEventListener("abort", onAbort, { once: true })
   try {
-    if (signal.aborted) return rpcError(id, -32603, "Request interrupted before execution", 500)
+    if (signal.aborted) return interrupted("Request interrupted before execution")
     server = params.createServer()
     await server.connect(transport)
-    if (signal.aborted) return rpcError(id, -32603, "Request interrupted before execution", 500)
+    if (signal.aborted) return interrupted("Request interrupted before execution")
     if (request.method === "tools/call") {
       // The legacy SDK wraps unknown tool names as tool errors. Modern MCP
       // requires a protocol error; obtain descriptors through the public RPC.
@@ -320,7 +328,7 @@ export async function handleModernRequest(params: {
     }
     return rpcError(id, -32603, "Unexpected server response", 500)
   } catch (error) {
-    return rpcError(id, -32603, error instanceof EventsRpcError ? error.message : "MCP request failed", 500)
+    return interrupted(error instanceof EventsRpcError ? error.message : "MCP request failed")
   } finally {
     signal.removeEventListener("abort", onAbort)
     if (server) {
