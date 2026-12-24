@@ -356,6 +356,9 @@ final class MessageAcknowledgementView: NSView {
       isHidden = false
       alphaValue = 1
       playRemoval()
+      // The list updates its rows with layer actions off, which ends this fade at once.
+      CATransaction.begin()
+      CATransaction.setDisableActions(false)
       NSAnimationContext.runAnimationGroup { context in
         context.duration = Motion.removal
         context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -370,6 +373,7 @@ final class MessageAcknowledgementView: NSView {
         self.stopMotion()
         self.needsLayout = true
       }
+      CATransaction.commit()
       return
     }
 
