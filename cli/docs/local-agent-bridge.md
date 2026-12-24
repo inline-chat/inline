@@ -179,8 +179,14 @@ told beside the run loop (`Runtime::tell`), so other chats go on meanwhile.
 - The whole visible conversation is imported, across Claude compactions and
   with messages sent while a turn ran, through Inline's agent-history sync at
   original times and already read; tool calls become one summary line per turn.
-  Import is idempotent per item. When the session's folder is gone, it goes on
-  in its repository, else the default folder, and the reply says so.
+  Import is idempotent per item.
+- A thread whose folder is gone asks once where to go on
+  (`bridge/v2/missing_folder.rs`): its repository's main folder first, when git
+  or the path still tells which that was, or another folder. Messages stay
+  pending until someone who may configure the agent picks, and then run in
+  order; it never moves by itself. A turn or background work that already runs
+  there goes on until the pick, which stops background work and refuses while a
+  turn runs. After a restart the question is asked again.
 - An opened session is saved in the ledger (`v2_imports`) before Inline is asked
   to record it, so a dropped connection or a restart only delays it: the pass
   that brings in the conversation connects it first and is retried until done.

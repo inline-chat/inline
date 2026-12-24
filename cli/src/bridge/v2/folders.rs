@@ -157,6 +157,14 @@ impl Folders {
             .collect()
     }
 
+    /// Every folder listed.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
     /// A listed folder by its id; No project has none until a thread takes it.
     pub(crate) fn folder(&self, id: &str) -> Option<&Path> {
         self.entries
@@ -179,13 +187,13 @@ impl Folders {
 }
 
 /// The same opaque id v1 gives a folder.
-fn folder_id(path: &Path) -> Option<String> {
+pub(crate) fn folder_id(path: &Path) -> Option<String> {
     crate::bridge::workspace_id(path)
         .ok()
         .map(|id| id.as_str().to_owned())
 }
 
-fn folder_name(path: &Path) -> String {
+pub(crate) fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -193,7 +201,7 @@ fn folder_name(path: &Path) -> String {
 }
 
 /// `~/dev` rather than `/Users/mo/dev`.
-fn home_relative(path: &Path) -> String {
+pub(crate) fn home_relative(path: &Path) -> String {
     std::env::var_os("HOME")
         .and_then(|home| std::fs::canonicalize(home).ok())
         .and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf))

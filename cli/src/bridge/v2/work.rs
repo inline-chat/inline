@@ -49,6 +49,9 @@ const TICK: Duration = Duration::from_secs(15);
 /// The apps drop a compose action after 6 s without a repeat.
 const WORKING_HEARTBEAT: Duration = Duration::from_secs(3);
 const WORKING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a session has to close, or its background work to stop, before a
+/// thread goes on in another folder. Whoever picked it waits meanwhile.
+const LET_GO_WITHIN: Duration = Duration::from_secs(2);
 /// How long a session's turn or background work has to end when it is told to.
 const END_WORK_WITHIN: Duration = Duration::from_secs(15);
 /// A session start this long is logged, by provider.
@@ -162,6 +165,9 @@ pub(crate) struct Agent {
     /// Bound chat → the project its owner chose. Inline pins a bound
     /// thread's sessions to it, so connecting names it.
     pub bound_projects: std::sync::Mutex<HashMap<i64, String>>,
+    /// The folders this agent knows, to tell which repository one that is
+    /// gone belonged to.
+    pub known_folders: std::sync::Mutex<Vec<PathBuf>>,
     /// Decision cards (chat, message) this run is deciding or has decided:
     /// a plan, task or next-step button press, or a plan card a newer one
     /// replaced. The first claim wins, so a second press, or a press while
@@ -309,6 +315,12 @@ pub(crate) enum ActionData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         q: Option<String>,
     },
+    /// The thread's folder is gone: go on in folder `f` (its choice id).
+    #[serde(rename = "fi")]
+    ContinueIn { f: String },
+    /// The other folders to go on in, from the `o`th.
+    #[serde(rename = "fo")]
+    OtherFolders { o: usize },
 }
 
 pub(crate) enum Command {
@@ -360,9 +372,11 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Option<String>>,
     },
     /// The folder this work's session opens in. Refused once a session
-    /// exists: it keeps its folder.
+    /// exists: it keeps its folder, unless that is gone.
     Folder {
         folder: PathBuf,
+        /// The question this answers, which whoever sends this closes.
+        card: Option<i64>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     /// The MCP servers the open session works without, for `/status`.
@@ -585,6 +599,8 @@ pub(crate) fn spawn(
         parent_card: None,
         parent_card_text: None,
         agent_session_id: agent_session_id.clone(),
+        folder_question: None,
+        moved: false,
         native: known.native,
         catalog_session: catalog_session.clone(),
         last_turn: last_turn.clone(),
@@ -755,6 +771,11 @@ struct Actor {
     /// What the parent card shows, so a status update can redraw it.
     parent_card_text: Option<(ParentCard, i64)>,
     agent_session_id: Arc<AtomicI64>,
+    /// The open question about where to go on: its message, and the folder
+    /// that is gone. The messages that wait for the answer are pending.
+    folder_question: Option<(i64, PathBuf)>,
+    /// The session goes on in another folder than Inline shows for it.
+    moved: bool,
     native: Option<ProviderSessionId>,
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
@@ -1033,8 +1054,18 @@ impl Actor {
                 let toast = self.session_op(op).await;
                 let _ = reply.send(toast);
             }
-            Command::Folder { folder, reply } => {
-                let _ = reply.send(self.set_folder(folder));
+            Command::Folder {
+                folder,
+                card,
+                reply,
+            } => {
+                let set = self.set_folder(folder).await;
+                let done = set.is_ok();
+                let _ = reply.send(set);
+                if done && self.folder_question.is_some() {
+                    self.close_folder_question(card).await;
+                    self.resume().await;
+                }
             }
             Command::McpServers(reply) => {
                 let servers = self
@@ -1503,12 +1534,91 @@ impl Actor {
     }
 
     /// Runs `pending` once the session is there, after what already waits.
+    /// When the thread's folder is gone it waits instead, and the chat asks
+    /// where to go on.
     async fn run_input(&mut self, pending: PendingInput) {
-        if self.held_session().is_some() {
+        let gone = self.folder();
+        if super::missing_folder::is_gone(&gone) {
+            self.wait(&pending.id, false);
+            self.let_go().await;
+            if self.folder_question.is_none() {
+                self.ask_for_folder(gone).await;
+            }
+            self.report().await;
+        } else if self.folder_question.is_some() {
+            // It is back: what waited for it goes first.
+            self.wait(&pending.id, false);
+            self.close_folder_question(None).await;
+            Box::pin(self.resume()).await;
+        } else if self.held_session().is_some() {
             self.deliver(pending).await;
         } else {
             self.wait(&pending.id, false);
             self.event(HoldEvent::AcquireRequested).await;
+        }
+    }
+
+    async fn ask_for_folder(&mut self, gone: PathBuf) {
+        let known = self
+            .agent
+            .known_folders
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let repository = super::missing_folder::repository(&gone, &known);
+        let question =
+            super::missing_folder::question(&self.agent.agent_name, &gone, repository.as_deref());
+        let choices = super::missing_folder::choices(repository.as_deref());
+        // Not posted: the next message asks.
+        if let Some(card) = self.send(&question, choices, Notify::Normal).await {
+            self.folder_question = Some((card, gone));
+            self.waiting = Some((proto::AgentWaitingReason::Question, card));
+        }
+    }
+
+    /// Settles the question, unless `closed` already is that card.
+    async fn close_folder_question(&mut self, closed: Option<i64>) {
+        let Some((card, gone)) = self.folder_question.take() else {
+            return;
+        };
+        self.waiting = None;
+        if closed != Some(card) {
+            self.edit(
+                card,
+                &super::missing_folder::settled_on(&gone, &self.folder()),
+                Some(proto::MessageActions::default()),
+            )
+            .await;
+        }
+    }
+
+    /// Closes the session if nothing runs in it: it opens again in the folder
+    /// the thread goes on in. Whether it is closed.
+    async fn let_go(&mut self) -> bool {
+        if let Some(session) = self.held_session() {
+            let live = session.live_work();
+            self.event(HoldEvent::Activity { live }).await;
+            self.event(HoldEvent::ReleaseRequested {
+                cause: ReleaseCause::Stale,
+            })
+            .await;
+        }
+        self.read_until(|work| work.session.is_none() || work.held_session().is_some())
+            .await;
+        self.session.is_none()
+    }
+
+    /// Handles what the session reports until `done`, for a moment at most.
+    /// Codex answers a request first, and says a little later that it did it.
+    async fn read_until(&mut self, done: impl Fn(&Self) -> bool) {
+        let limit = tokio::time::Instant::now() + LET_GO_WITHIN;
+        while !done(self) {
+            let next = tokio::time::timeout_at(limit, next_envelope(&mut self.events));
+            match next.await {
+                Ok(Some(envelope)) => Box::pin(self.envelope(envelope)).await,
+                Ok(None) => Box::pin(self.stream_ended()).await,
+                Err(_) => break,
+            }
         }
     }
 
@@ -1522,7 +1632,9 @@ impl Actor {
             | ActionData::Task { .. }
             | ActionData::NextStep { .. }
             | ActionData::OpenSession { .. }
-            | ActionData::MoreSessions { .. } => None,
+            | ActionData::MoreSessions { .. }
+            | ActionData::ContinueIn { .. }
+            | ActionData::OtherFolders { .. } => None,
             ActionData::Pick { i, f, o } => {
                 let label = self
                     .cards
@@ -2246,8 +2358,10 @@ impl Actor {
         let native = session.key().session.clone();
         // Inline may not have recorded a session that is being opened here.
         let unrecorded = self.agent_session_id.load(Ordering::Acquire) == 0;
-        if fresh || unrecorded || self.native_from_v1 || self.native.as_ref() != Some(&native) {
+        let other = self.native.as_ref() != Some(&native);
+        if fresh || unrecorded || self.moved || self.native_from_v1 || other {
             self.connect(&native).await.map_err(OpenFailure::Other)?;
+            self.moved = false;
             // A fork or a fresh start replaces the work's session.
             self.unbind_tools();
             self.native_from_v1 = false;
@@ -2399,8 +2513,30 @@ impl Actor {
             .unwrap_or_else(|| self.agent.folder.clone())
     }
 
-    fn set_folder(&mut self, folder: PathBuf) -> Result<(), String> {
-        if self.native.is_some() || self.session.is_some() {
+    async fn set_folder(&mut self, folder: PathBuf) -> Result<(), String> {
+        if super::missing_folder::is_gone(&self.folder()) {
+            // Work it left in the background there ends with the move.
+            if let Some(session) = self.held_session() {
+                let live = session.live_work();
+                if live.turn.is_none() && !live.children.is_empty() {
+                    let stop = stop_background(&session, &live.children);
+                    if let Ok(Ok(())) = tokio::time::timeout(LET_GO_WITHIN, stop).await {
+                        self.read_until(|work| {
+                            work.held_session()
+                                .is_none_or(|session| session.live_work().children.is_empty())
+                        })
+                        .await;
+                    }
+                }
+            }
+            if !self.let_go().await {
+                return Err(format!(
+                    "{} still works in the folder that is gone. Pick again once it is done, or /release it first.",
+                    self.agent.agent_name
+                ));
+            }
+            self.moved = self.native.is_some();
+        } else if self.folder() != folder && (self.native.is_some() || self.session.is_some()) {
             return Err(settings::folder_fixed(&super::workspaces::label(
                 &self.folder(),
             )));
@@ -2448,6 +2584,9 @@ impl Actor {
         let settings = settings::effective(named.as_ref().unwrap_or(&self.settings));
         let starts = matches!(mode, OpenMode::Start).then(|| settings.clone());
         let folder = self.folder();
+        if super::missing_folder::is_gone(&folder) {
+            return Err(OpenFailure::Other(super::missing_folder::reason(&folder)));
+        }
         let no_project = super::workspaces::is_managed(&folder);
         if no_project {
             // A No project folder someone removed comes back empty.
@@ -5946,6 +6085,8 @@ pub(crate) mod recovery_tests {
             parent_card: None,
             parent_card_text: None,
             agent_session_id: agent_session_id.clone(),
+            folder_question: None,
+            moved: false,
             native: known.native,
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),

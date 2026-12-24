@@ -6,11 +6,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use inline_agent_bridge::harness::{
-    Availability, AvailabilityMatrix, Catalog, CatalogFolder, CatalogScope, DeliveryKind, Event,
-    EventHub, EventStream, ExecutableInfo, ExecutableSource, HarnessFuture, HistoryEntry,
-    HistoryRole, HistoryTurn, InputDisposition, InputFact, InputReceipt, LiveWork, Op, OpError,
-    OpKind, OpOutcome, OpenError, OpenMode, OpenSpec, Origin, Released, RuntimeInfo, SendError,
-    Session, SessionKey, SessionPage, SessionQuery,
+    Availability, AvailabilityMatrix, Catalog, CatalogFolder, CatalogScope, ChildStatus,
+    ChildUpdate, DeliveryKind, Event, EventHub, EventStream, ExecutableInfo, ExecutableSource,
+    HarnessFuture, HistoryEntry, HistoryRole, HistoryTurn, InputDisposition, InputFact,
+    InputReceipt, LiveWork, Op, OpError, OpKind, OpOutcome, OpenError, OpenMode, OpenSpec, Origin,
+    Released, RuntimeInfo, SendError, Session, SessionKey, SessionPage, SessionQuery,
 };
 use inline_agent_bridge::{DriverFuture, DriverSettingOption, ProviderId, TurnId};
 
@@ -278,10 +278,12 @@ impl Session for FakeSession {
                 if self.children_hang.load(Ordering::SeqCst) {
                     return Box::pin(std::future::pending());
                 }
-                self.children
-                    .lock()
-                    .unwrap()
-                    .retain(|running| running.id != child.id);
+                if !self.lets_go_later.load(Ordering::SeqCst) {
+                    self.children
+                        .lock()
+                        .unwrap()
+                        .retain(|running| running.id != child.id);
+                }
             }
             _ => {}
         }
@@ -431,6 +433,15 @@ impl Posted {
             })
             .collect();
         self.buttons.insert(message, buttons);
+    }
+
+    /// The one message that has buttons, and their labels.
+    fn card(&self) -> (i64, Vec<String>) {
+        let mut open = self.buttons.iter().filter(|(_, it)| !it.is_empty());
+        let (message, buttons) = open.next().expect("a message with buttons");
+        assert!(open.next().is_none(), "{:?}", self.messages);
+        let labels = buttons.iter().map(|(label, _)| label.clone());
+        (*message, labels.collect())
     }
 
     fn has_buttons(&self) -> bool {
@@ -2030,7 +2041,9 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
         let (mut runtime, harness, mut cleanup) = fixture(false);
         runtime.config.vocabulary = vocabulary;
         runtime.config.acp = true;
-        let folder = PathBuf::from("/project-with-commands");
+        // One that is gone would ask where to go on instead.
+        let folder = cleanup.dir.join("project-with-commands");
+        std::fs::create_dir_all(&folder).unwrap();
         runtime.thread_settings.entry(9).or_default().folder = Some(folder.clone());
         let advertised = if vocabulary == Vocabulary::OpenCode {
             vec!["compact", "plan", "review", "undo", "clear", "init"]
@@ -4393,7 +4406,16 @@ impl OwnerCalls for NoSessionYet {
 fn folder_fixture(
     owner: Arc<dyn OwnerCalls>,
 ) -> (Runtime, Arc<FakeHarness>, Cleanup, PathBuf, PathBuf) {
-    let (mut runtime, harness, cleanup) = fixture(false);
+    folder_fixture_on(owner, false, inline_client::InMemoryBackend::new())
+}
+
+/// With `turns`, as in [`FakeSession`], nothing joins a running one.
+fn folder_fixture_on(
+    owner: Arc<dyn OwnerCalls>,
+    turns: bool,
+    backend: inline_client::InMemoryBackend,
+) -> (Runtime, Arc<FakeHarness>, Cleanup, PathBuf, PathBuf) {
+    let (mut runtime, harness, cleanup) = session_fixture_on(false, turns, !turns, backend);
     // The bridge keeps canonical paths, the agent's own folder among them.
     let own = std::fs::canonicalize(&cleanup.dir).unwrap();
     let other = own.join("other");
@@ -5327,7 +5349,15 @@ async fn a_session_inline_knows_keeps_its_folder_with_no_work_here() {
 /// A runtime that knows v1's session `session` for chat 9, in the harness's
 /// other folder: (runtime, harness, cleanup, other folder).
 fn v1_fixture(session: &str) -> (Runtime, Arc<FakeHarness>, Cleanup, PathBuf) {
-    let (runtime, harness, cleanup, _own, other) = folder_fixture(Arc::new(NoSessionYet));
+    v1_fixture_on(session, inline_client::InMemoryBackend::new())
+}
+
+fn v1_fixture_on(
+    session: &str,
+    backend: inline_client::InMemoryBackend,
+) -> (Runtime, Arc<FakeHarness>, Cleanup, PathBuf) {
+    let (runtime, harness, cleanup, _own, other) =
+        folder_fixture_on(Arc::new(NoSessionYet), false, backend);
     let v1 = super::super::folders::FolderSource::listing(
         &cleanup.dir.join("v1.sqlite"),
         "faults",
@@ -5346,6 +5376,395 @@ fn v1_fixture(session: &str) -> (Runtime, Arc<FakeHarness>, Cleanup, PathBuf) {
         )
         .unwrap();
     (runtime.with_legacy_store(v1.store), harness, cleanup, other)
+}
+
+/// [`Owner`], and the folders the work names to Inline.
+#[derive(Default)]
+struct LabelOwner(Mutex<Vec<String>>);
+impl OwnerCalls for LabelOwner {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        let label = input.workspace_label.clone().unwrap_or_default();
+        self.0.lock().unwrap().push(label);
+        Owner.connect(input)
+    }
+    fn lookup(
+        &self,
+        input: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        Owner.lookup(input)
+    }
+}
+
+/// Thread 9, whose session worked in a worktree of `app` that is gone.
+struct Gone {
+    runtime: Runtime,
+    harness: Arc<FakeHarness>,
+    owner: Arc<LabelOwner>,
+    posted: Arc<Mutex<Posted>>,
+    cleanup: Cleanup,
+    /// The folder that is gone.
+    gone: PathBuf,
+    app: PathBuf,
+    other: PathBuf,
+}
+
+impl Gone {
+    async fn new() -> Self {
+        Self::with(false).await
+    }
+
+    /// `turns` as in [`folder_fixture_on`].
+    async fn with(turns: bool) -> Self {
+        let backend = inline_client::InMemoryBackend::new();
+        let posted = record_posts(&backend);
+        let owner = Arc::new(LabelOwner::default());
+        let (mut runtime, harness, cleanup, own, other) =
+            folder_fixture_on(owner.clone(), turns, backend);
+        let app = own.join("app");
+        std::fs::create_dir_all(app.join(".git")).unwrap();
+        let gone = app.join(".claude/worktrees/fix");
+        runtime.set_thread_folder(9, gone.clone());
+        runtime.ensure_work(9, None).await.unwrap();
+        Self {
+            runtime,
+            harness,
+            owner,
+            posted,
+            cleanup,
+            gone,
+            app,
+            other,
+        }
+    }
+
+    /// Its session is open with a turn that runs, for the message returned.
+    async fn working() -> (Self, String) {
+        let thread = Self::with(true).await;
+        std::fs::create_dir_all(&thread.gone).unwrap();
+        let first = thread.say(91).await;
+        thread.ran(&[&first]).await;
+        (thread, first)
+    }
+
+    fn turn_ends(&self) {
+        finish(&self.harness, inline_agent_bridge::TurnOutcome::Completed);
+    }
+
+    fn folder_goes(&self) {
+        std::fs::remove_dir_all(&self.gone).unwrap();
+        *self.harness.session.last_words.lock().unwrap() = Some("Closing".to_owned());
+    }
+
+    /// Someone writes in the thread.
+    async fn say(&self, message: i64) -> String {
+        let (id, command) = input(&self.runtime, message);
+        self.runtime.works[&9].tx.send(command).await.unwrap();
+        id
+    }
+
+    /// The question is up: its message and buttons.
+    async fn asked(&self) -> (i64, Vec<String>) {
+        until(|| self.posted.lock().unwrap().has_buttons()).await;
+        self.posted.lock().unwrap().card()
+    }
+
+    /// `actor` taps the button `label` on `message`; the toast it gets.
+    async fn tap(&mut self, message: i64, label: &str, actor: i64) -> Option<String> {
+        let data = {
+            let posted = self.posted.lock().unwrap();
+            let buttons = &posted.buttons[&message];
+            let button = buttons.iter().find(|(text, _)| text == label);
+            button.expect("the button").1.clone()
+        };
+        match serde_json::from_slice(&data).unwrap() {
+            work::ActionData::ContinueIn { f } => {
+                self.runtime.on_continue_in(9, message, actor, &f).await
+            }
+            work::ActionData::OtherFolders { o } => {
+                self.runtime.on_other_folders(9, message, actor, o).await
+            }
+            other => panic!("not on this card: {other:?}"),
+        }
+    }
+
+    /// The agent gets these messages, in this order.
+    async fn ran(&self, ids: &[&str]) {
+        until(|| received_ids(&self.harness).len() >= ids.len()).await;
+        assert_eq!(received_ids(&self.harness), ids);
+    }
+
+    /// The work has gone through everything it was sent, and a while passed
+    /// for what it started besides: the agent got no more than `ids`.
+    async fn only_ran(&self, ids: &[&str]) {
+        let (reply, answer) = oneshot::channel();
+        let command = Command::McpServers(reply);
+        self.runtime.works[&9].tx.send(command).await.unwrap();
+        answer.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(received_ids(&self.harness), ids);
+    }
+
+    fn opened_in(&self) -> Vec<PathBuf> {
+        let opened = self.harness.opened.lock().unwrap();
+        opened.iter().map(|spec| spec.folder.clone()).collect()
+    }
+
+    fn text(&self, message: i64) -> String {
+        self.posted.lock().unwrap().messages[&message].clone()
+    }
+
+    fn containing(&self, text: &str) -> usize {
+        self.posted.lock().unwrap().containing(text)
+    }
+}
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let works = self.runtime.works.drain();
+        self.cleanup.tasks.extend(works.map(|(_, work)| work.task));
+    }
+}
+
+#[tokio::test]
+async fn a_thread_whose_folder_is_gone_asks_and_goes_on_in_its_repository() {
+    let mut thread = Gone::new().await;
+    let first = thread.say(91).await;
+    let (card, buttons) = thread.asked().await;
+    assert_eq!(buttons, ["Continue in app", "Another folder"]);
+    assert!(thread.text(card).contains(".claude/worktrees/fix`"));
+    // Only someone who may set the agent up decides where it works.
+    let refused = thread.tap(card, "Continue in app", 5).await;
+    assert_eq!(refused.as_deref(), Some(NO_ACCESS));
+    thread.only_ran(&[]).await;
+    assert!(thread.opened_in().is_empty());
+
+    assert_eq!(thread.tap(card, "Continue in app", 1).await, None);
+    thread.ran(&[&first]).await;
+    assert_eq!(opened_modes(&thread.harness), ["resume fault-session"]);
+    assert_eq!(thread.opened_in(), [thread.app.clone()]);
+    assert_eq!(thread.runtime.thread_folder(9), thread.app);
+    assert!(!thread.posted.lock().unwrap().has_buttons());
+    let settled = thread.text(card);
+    assert!(settled.contains("Continuing in") && settled.contains("/app`."));
+    // Inline shows the folder it works in now.
+    assert_eq!(*thread.owner.0.lock().unwrap(), ["app"]);
+
+    // From here on it is a thread like any other: its folder stays.
+    let next = thread.say(92).await;
+    thread.ran(&[&first, &next]).await;
+    assert_eq!(thread.containing("is gone"), 1);
+    let shown = thread.runtime.chat_settings(9, 1, 1, None).await;
+    assert!(folder_item(&shown).disabled);
+}
+
+#[tokio::test]
+async fn with_its_repository_gone_too_it_only_offers_the_other_folders() {
+    let mut thread = Gone::new().await;
+    std::fs::remove_dir_all(&thread.app).unwrap();
+    let first = thread.say(91).await;
+    let (card, buttons) = thread.asked().await;
+    assert_eq!(buttons, ["Another folder"]);
+    assert_eq!(thread.tap(card, "Another folder", 1).await, None);
+    let (listed, folders) = thread.posted.lock().unwrap().card();
+    assert_eq!(listed, card, "the same message");
+    let own = super::super::folders::folder_name(&thread.runtime.config.folder);
+    assert_eq!(folders, [own.as_str(), "Other project", "No project"]);
+    thread.only_ran(&[]).await;
+
+    assert_eq!(thread.tap(card, "Other project", 1).await, None);
+    thread.ran(&[&first]).await;
+    assert_eq!(thread.opened_in(), [thread.other.clone()]);
+}
+
+#[tokio::test]
+async fn messages_sent_before_anyone_picks_wait_and_run_once_in_order() {
+    let mut thread = Gone::new().await;
+    let first = thread.say(91).await;
+    let (card, _) = thread.asked().await;
+    let second = thread.say(92).await;
+    let third = thread.say(93).await;
+    thread.only_ran(&[]).await;
+    // It asked once, and nothing else was said.
+    assert_eq!(thread.posted.lock().unwrap().messages.len(), 1);
+
+    assert_eq!(thread.tap(card, "Continue in app", 1).await, None);
+    thread.ran(&[&first, &second, &third]).await;
+    // A second tap, sent before the card changed, moves nothing.
+    let doubled = thread.runtime.on_continue_in(9, card, 1, "no-project");
+    assert_eq!(doubled.await, None);
+    assert_eq!(thread.runtime.thread_folder(9), thread.app);
+    thread.only_ran(&[&first, &second, &third]).await;
+    assert_eq!(thread.opened_in(), [thread.app.clone()]);
+}
+
+#[tokio::test]
+async fn a_folder_that_comes_back_needs_no_answer() {
+    let thread = Gone::new().await;
+    let first = thread.say(91).await;
+    let (card, _) = thread.asked().await;
+    std::fs::create_dir_all(&thread.gone).unwrap();
+    let second = thread.say(92).await;
+    thread.ran(&[&first, &second]).await;
+    assert_eq!(thread.opened_in(), std::slice::from_ref(&thread.gone));
+    assert!(thread.text(card).contains("folder is back"));
+    assert!(!thread.posted.lock().unwrap().has_buttons());
+
+    // A tap finds it back as well.
+    let mut thread = Gone::new().await;
+    let first = thread.say(91).await;
+    let (card, _) = thread.asked().await;
+    std::fs::create_dir_all(&thread.gone).unwrap();
+    assert_eq!(thread.tap(card, "Continue in app", 1).await, None);
+    thread.ran(&[&first]).await;
+    assert_eq!(thread.opened_in(), [thread.gone.clone()]);
+    assert!(!thread.posted.lock().unwrap().has_buttons());
+}
+
+#[tokio::test]
+async fn a_folder_picked_in_settings_answers_the_question() {
+    let mut thread = Gone::new().await;
+    let first = thread.say(91).await;
+    let (card, _) = thread.asked().await;
+    let shown = thread.runtime.chat_settings(9, 1, 1, None).await;
+    assert!(!folder_item(&shown).disabled);
+    let other = BotSettingsValue::String(folders::folder_id(&thread.other).unwrap());
+    let revision = revision(&shown);
+    let picked = (settings::ITEM_FOLDER_CHOICE, Some(&other), &*revision);
+    thread.runtime.chat_settings(9, 1, 1, Some(picked)).await;
+    thread.ran(&[&first]).await;
+    assert_eq!(thread.opened_in(), [thread.other.clone()]);
+    until(|| !thread.posted.lock().unwrap().has_buttons()).await;
+    assert!(thread.text(card).contains("/other`."));
+}
+
+/// A session at rest whose folder is deleted closes with the next message,
+/// which asks. Work it left in the background there ends with the pick.
+#[tokio::test]
+async fn a_folder_that_goes_while_its_session_is_open_is_asked_about() {
+    let server = inline_agent_bridge::harness::ChildRef {
+        id: inline_agent_bridge::harness::ChildId::new("server").unwrap(),
+        kind: inline_agent_bridge::harness::ChildKind::BackgroundTask,
+    };
+    for (left, later) in [
+        (vec![], false),
+        (vec![server.clone()], false),
+        (vec![server], true),
+    ] {
+        let stops = left.len();
+        let (mut thread, first) = Gone::working().await;
+        let session = &thread.harness.session;
+        session.lets_go_later.store(later, Ordering::SeqCst);
+        *thread.harness.session.children.lock().unwrap() = left;
+        thread.turn_ends();
+        thread.folder_goes();
+        let second = thread.say(92).await;
+        let (card, _) = thread.asked().await;
+        thread.only_ran(&[&first]).await;
+        if later {
+            let harness = thread.harness.clone();
+            tokio::spawn(async move {
+                until(|| !harness.session.stops.lock().unwrap().is_empty()).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let child = harness.session.children.lock().unwrap().remove(0);
+                let update = ChildUpdate {
+                    child,
+                    status: ChildStatus::Stopped,
+                    title: None,
+                    accepts_direct_input: false,
+                    native: serde_json::Value::Null,
+                };
+                harness.session.hub.emit(Event::Child { update });
+            });
+        }
+        assert_eq!(thread.tap(card, "Continue in app", 1).await, None);
+        thread.ran(&[&first, &second]).await;
+        let opened = [thread.gone.clone(), thread.app.clone()];
+        assert_eq!(thread.opened_in(), opened);
+        assert_eq!(thread.harness.session.stops.lock().unwrap().len(), stops);
+        assert_eq!(thread.containing("pending"), 0);
+    }
+}
+
+/// A turn that runs as its folder goes may end there. What was sent since
+/// the turn began waits for the pick, which has to wait for the turn.
+#[tokio::test]
+async fn a_pick_during_a_turn_in_a_folder_that_is_gone_waits_for_its_end() {
+    let (mut thread, first) = Gone::working().await;
+    let second = thread.say(92).await;
+    until(|| thread.containing("Queued") == 1).await;
+    thread.folder_goes();
+    let third = thread.say(93).await;
+    let (card, _) = thread.asked().await;
+    let told = thread.tap(card, "Continue in app", 1).await.unwrap();
+    assert!(told.contains("still works in the folder that is gone"));
+    assert_eq!(thread.runtime.thread_folder(9), thread.gone);
+    thread.turn_ends();
+    thread.only_ran(&[&first]).await;
+
+    assert_eq!(thread.tap(card, "Continue in app", 1).await, None);
+    thread.ran(&[&first, &second]).await;
+    thread.turn_ends();
+    thread.ran(&[&first, &second, &third]).await;
+    assert_eq!(thread.containing("pending"), 0);
+}
+
+/// Git's list of worktrees names the repository of one that was elsewhere.
+#[tokio::test]
+async fn a_worktree_outside_its_repository_is_offered_it_too() {
+    let mut thread = Gone::new().await;
+    let gone = thread.other.join("fix");
+    let kept = thread.app.join(".git/worktrees/fix");
+    std::fs::create_dir_all(&kept).unwrap();
+    let git = format!("{}\n", gone.join(".git").display());
+    std::fs::write(kept.join("gitdir"), git).unwrap();
+    thread.harness.folders.lock().unwrap().push(CatalogFolder {
+        path: thread.app.clone(),
+        label: "App".into(),
+    });
+    // The harness is listed anew.
+    thread.runtime.catalog = None;
+    thread.runtime.catalog_refreshing.clear();
+    thread.runtime.catalog().await;
+    thread.runtime.set_thread_folder(12, gone);
+    thread.runtime.ensure_work(12, None).await.unwrap();
+    let (_, command) = input(&thread.runtime, 91);
+    thread.runtime.works[&12].tx.send(command).await.unwrap();
+    let (_, buttons) = thread.asked().await;
+    assert_eq!(buttons, ["Continue in app", "Another folder"]);
+}
+
+/// The project a thread is bound to is no answer: it asks all the same.
+#[tokio::test]
+async fn a_bound_project_does_not_answer_for_a_folder_that_is_gone() {
+    let mut thread = Gone::new().await;
+    let other = folders::folder_id(&thread.other).unwrap();
+    thread.runtime.bound_project(9, Some(other)).await;
+    assert_eq!(thread.runtime.thread_folder(9), thread.gone);
+    thread.say(91).await;
+    thread.asked().await;
+    thread.only_ran(&[]).await;
+}
+
+/// The old bridge's threads ask too, rather than going on in the agent's
+/// own folder.
+#[tokio::test]
+async fn a_thread_v1_served_in_a_folder_that_is_gone_asks() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup, other) = v1_fixture_on("fault-session", backend);
+    std::fs::remove_dir_all(&other).unwrap();
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(runtime.thread_folder(9), other);
+    let (_, command) = input(&runtime, 93);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| posted.lock().unwrap().has_buttons()).await;
+    assert_eq!(posted.lock().unwrap().containing("is gone"), 1);
+    assert!(harness.opened.lock().unwrap().is_empty());
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
 fn opened_modes(harness: &FakeHarness) -> Vec<String> {
@@ -7799,6 +8218,28 @@ async fn a_restart_before_an_opened_session_is_recorded_keeps_its_session() {
     cleanup
         .tasks
         .push(restarted.works.remove(&chat_id).unwrap().task);
+}
+
+/// Opening a session whose folder is gone brings its conversation in and
+/// says that the thread will ask.
+#[tokio::test]
+async fn an_opened_session_whose_folder_is_gone_says_so() {
+    let (mut runtime, _harness, _backend, _owner, posted, cleanup) =
+        opening_fixture(OpeningOwner::default()).await;
+    let gone = cleanup.dir.join("gone");
+    let session = SessionSummary {
+        folder: Some(gone.clone()),
+        ..saved_session()
+    };
+    runtime
+        .open_native("fault-session", Some(session), 40)
+        .await
+        .unwrap();
+    until(|| posted.lock().unwrap().containing("Its folder is gone") == 1).await;
+    let import = runtime.agent.ledger.import_by_session("fault-session");
+    let import = import.unwrap().unwrap();
+    assert!(import.ready);
+    assert_eq!(runtime.thread_folder(import.chat_id), gone);
 }
 
 #[tokio::test]

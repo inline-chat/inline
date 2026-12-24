@@ -42,7 +42,7 @@ use crate::bridge::runtime::{BotAgentResolver, mentioned_agent_id};
 use super::api::{self, Notify, chat_peer};
 use super::blocks;
 use super::doc::DocBuilder;
-use super::folders::{FolderSource, Folders};
+use super::folders::{self, FolderSource, Folders};
 use super::intake::{
     MessageFacts, asked, grants_by_user, grants_from_operations, group_message, has_scoped_grants,
 };
@@ -51,6 +51,7 @@ use super::lead::{
     card_text, note_text, report_event_id, report_text, status_word,
 };
 use super::ledger::{Begin, ChildRecord, InputState, LeadEventRecord, Ledger, input_id};
+use super::missing_folder;
 use super::render::{ActionStyle, QUESTION_FORM_ID, Vocabulary};
 use super::settings;
 use super::skills::{self, Skill, SkillPublisher};
@@ -729,6 +730,7 @@ impl Runtime {
             usage: std::sync::Mutex::new(Vec::new()),
             context: std::sync::Mutex::new(HashMap::new()),
             bound_projects: std::sync::Mutex::new(HashMap::new()),
+            known_folders: std::sync::Mutex::new(Vec::new()),
             decisions: std::sync::Mutex::new(HashSet::new()),
         });
         Ok(Self {
@@ -820,6 +822,7 @@ impl Runtime {
     /// Lets threads pick their folder, among these and the harness's.
     pub(crate) fn with_folders(mut self, source: FolderSource) -> Self {
         self.folder_source = Some(source);
+        self.learn_folders(&Catalog::default());
         self
     }
 
@@ -1580,6 +1583,24 @@ impl Runtime {
                             actor_user_id.get(),
                             o,
                             q,
+                        )
+                        .await
+                    }
+                    Ok(ActionData::ContinueIn { f }) => {
+                        self.on_continue_in(
+                            chat_id.get(),
+                            message_id.get(),
+                            actor_user_id.get(),
+                            &f,
+                        )
+                        .await
+                    }
+                    Ok(ActionData::OtherFolders { o }) => {
+                        self.on_other_folders(
+                            chat_id.get(),
+                            message_id.get(),
+                            actor_user_id.get(),
+                            o,
                         )
                         .await
                     }
@@ -2529,6 +2550,7 @@ impl Runtime {
                 self.agent.record_limits(&catalog.usage);
                 match key {
                     CatalogKey::Installation => {
+                        self.learn_folders(&catalog);
                         self.catalog = Some((now, catalog));
                         // Published from the loop, not from the handler that
                         // happened to wait for it.
@@ -2681,6 +2703,23 @@ impl Runtime {
             .ok()
     }
 
+    /// The works tell from these which repository a folder that is gone
+    /// belonged to.
+    fn learn_folders(&self, catalog: &Catalog) {
+        let known = self.known_folders(self.folders(catalog).as_ref());
+        *self
+            .agent
+            .known_folders
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = known;
+    }
+
+    fn known_folders(&self, folders: Option<&Folders>) -> Vec<PathBuf> {
+        folders
+            .map(Folders::paths)
+            .unwrap_or_else(|| vec![self.config.folder.clone()])
+    }
+
     /// Where this thread's work runs: its pick, else the agent's folder.
     fn thread_folder(&self, chat_id: i64) -> PathBuf {
         self.thread_settings
@@ -2708,8 +2747,13 @@ impl Runtime {
         Ok(known)
     }
 
-    /// A session works in this thread's folder, so it stays.
+    /// A session works in this thread's folder, so it stays, unless the
+    /// folder is gone.
     async fn folder_fixed(&mut self, chat_id: i64) -> bool {
+        !missing_folder::is_gone(&self.thread_folder(chat_id)) && self.has_session(chat_id).await
+    }
+
+    async fn has_session(&mut self, chat_id: i64) -> bool {
         match self.works.get(&chat_id) {
             Some(work) if !work.task.is_finished() => *work.phase.borrow() != WorkPhase::None,
             _ => self.session_known(chat_id).await.unwrap_or(false),
@@ -2718,8 +2762,14 @@ impl Runtime {
 
     /// Sets the folder this thread's work opens its session in. A running
     /// work decides, since only it knows whether a session opened; a session
-    /// keeps its folder, so the change is refused with how to work elsewhere.
-    async fn choose_folder(&mut self, chat_id: i64, folder: PathBuf) -> Result<(), String> {
+    /// keeps its folder, so the change is refused with how to work elsewhere,
+    /// unless that folder is gone. `card` is the question this answers.
+    async fn choose_folder(
+        &mut self,
+        chat_id: i64,
+        folder: PathBuf,
+        card: Option<i64>,
+    ) -> Result<(), String> {
         if !folder.is_dir() {
             return Err(format!(
                 "The folder {} is not available on this machine.",
@@ -2733,6 +2783,7 @@ impl Runtime {
                 work.tx
                     .send(Command::Folder {
                         folder: folder.clone(),
+                        card,
                         reply,
                     })
                     .await
@@ -2748,6 +2799,8 @@ impl Runtime {
                     })?
                     .map_err(|_| stopped())??;
             }
+            // Whatever worked there goes on where it is told to.
+            _ if missing_folder::is_gone(&self.thread_folder(chat_id)) => {}
             _ => {
                 let known = self
                     .session_known(chat_id)
@@ -2824,7 +2877,17 @@ impl Runtime {
                 return;
             }
         };
-        if self.thread_folder(chat_id) == folder {
+        let current = self.thread_folder(chat_id);
+        if current == folder {
+            return;
+        }
+        // A session whose folder is gone asks where to go on (`work`): the
+        // project it is bound to is not an answer. So does one that Inline
+        // could not be asked about.
+        if missing_folder::is_gone(&current)
+            && (self.has_session(chat_id).await || self.session_known(chat_id).await.is_err())
+        {
+            workspaces::forget(&folder);
             return;
         }
         let alive = self
@@ -2832,7 +2895,7 @@ impl Runtime {
             .get(&chat_id)
             .is_some_and(|work| !work.task.is_finished());
         let result = if alive || self.session_known(chat_id).await.is_ok() {
-            self.choose_folder(chat_id, folder.clone()).await
+            self.choose_folder(chat_id, folder.clone(), None).await
         } else {
             self.set_thread_folder(chat_id, folder.clone());
             Ok(())
@@ -2946,7 +3009,7 @@ impl Runtime {
                 let chosen = match self.chosen_folder(chat_id, &id, folders.as_ref()) {
                     Ok(folder) if folder == self.thread_folder(chat_id) => Ok(()),
                     Ok(folder) => {
-                        let chosen = self.choose_folder(chat_id, folder.clone()).await;
+                        let chosen = self.choose_folder(chat_id, folder.clone(), None).await;
                         if chosen.is_err() {
                             workspaces::forget(&folder);
                         }
@@ -4737,8 +4800,7 @@ impl Runtime {
             .workspace(&installation, &workspace_id)
             .ok()
             .flatten()
-            .map(|workspace| workspace.path)
-            .filter(|path| path.is_dir());
+            .map(|workspace| workspace.path);
         Some((native, folder))
     }
 
@@ -4950,6 +5012,119 @@ impl Runtime {
         None
     }
 
+    /// What every tap on the question about a thread's missing folder needs:
+    /// the folder that is gone, its repository and the folders to pick from.
+    /// `Err` answers the tap: whoever tapped may not, or the thread already
+    /// has a folder, which the card then says.
+    async fn missing_folder(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        actor: i64,
+    ) -> Result<(PathBuf, Option<PathBuf>, Option<Folders>), Option<String>> {
+        if !self
+            .access
+            .grants(actor)
+            .await
+            .permits(Operation::Configure)
+        {
+            return Err(Some(NO_ACCESS.to_owned()));
+        }
+        let gone = self.thread_folder(chat_id);
+        if !missing_folder::is_gone(&gone) {
+            // It may be back while messages still wait for an answer.
+            let control = Control::Resume;
+            self.ask(chat_id, |reply| Command::Control {
+                control,
+                actor,
+                reply,
+            })
+            .await;
+            let doc = missing_folder::already_in(&gone);
+            return Err(self.settle_folder_card(chat_id, message_id, &doc).await);
+        }
+        let catalog = self.catalog().await;
+        let folders = self.folders(&catalog);
+        let known = self.known_folders(folders.as_ref());
+        let repository = missing_folder::repository(&gone, &known);
+        Ok((gone, repository, folders))
+    }
+
+    async fn settle_folder_card(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        doc: &super::doc::Doc,
+    ) -> Option<String> {
+        let none = Some(proto::MessageActions::default());
+        api::edit_doc(&self.agent.bot, chat_id, message_id, doc, none)
+            .await
+            .err()
+            .map(|error| {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} folder question not closed: {error}");
+                "Couldn't update this message.".to_owned()
+            })
+    }
+
+    /// A folder picked on the question: the thread goes on there.
+    async fn on_continue_in(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        actor: i64,
+        id: &str,
+    ) -> Option<String> {
+        let (gone, repository, folders) =
+            match self.missing_folder(chat_id, message_id, actor).await {
+                Ok(missing) => missing,
+                Err(answer) => return answer,
+            };
+        // The repository need not be among the folders the agent lists.
+        let folder = match repository {
+            Some(repository) if folders::folder_id(&repository).as_deref() == Some(id) => {
+                repository
+            }
+            _ => match self.chosen_folder(chat_id, id, folders.as_ref()) {
+                Ok(folder) => folder,
+                Err(reason) => return Some(reason),
+            },
+        };
+        if let Err(reason) = self
+            .choose_folder(chat_id, folder.clone(), Some(message_id))
+            .await
+        {
+            workspaces::forget(&folder);
+            return Some(reason);
+        }
+        let doc = missing_folder::settled_on(&gone, &folder);
+        self.settle_folder_card(chat_id, message_id, &doc).await
+    }
+
+    /// "Another folder" on the question: the folders to pick from, in place.
+    async fn on_other_folders(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        actor: i64,
+        offset: usize,
+    ) -> Option<String> {
+        let (gone, repository, folders) =
+            match self.missing_folder(chat_id, message_id, actor).await {
+                Ok(missing) => missing,
+                Err(answer) => return answer,
+            };
+        let options = match &folders {
+            Some(folders) => folders.options(),
+            None => vec![workspaces::choice()],
+        };
+        let doc = missing_folder::question(&self.config.agent_name, &gone, repository.as_deref());
+        let actions = missing_folder::folder_choices(repository.as_deref(), &options, offset);
+        api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, Some(actions))
+            .await
+            .err()
+            .map(|error| format!("Couldn't show the folders: {error}"))
+    }
+
     /// Opens native session `id` from this machine in a new thread under the
     /// DM, with its whole conversation, and says where.
     async fn open_native(
@@ -4991,15 +5166,17 @@ impl Runtime {
                 ));
             }
         }
-        let (folder, own_folder) = super::import::session_folder(&summary, &self.config.folder);
-        // Where it goes on, when its own folder is gone.
-        let moved = match &summary.folder {
-            Some(gone) if !own_folder => format!(
-                " Its folder, `{}`, is gone, so it works in `{}` now.",
-                gone.display(),
-                folder.display()
+        let folder = summary
+            .folder
+            .clone()
+            .unwrap_or_else(|| self.config.folder.clone());
+        // The first message there asks where to go on.
+        let missing = match missing_folder::is_gone(&folder) {
+            true => format!(
+                " Its folder is gone, so {} asks there where to go on.",
+                self.config.agent_name
             ),
-            _ => String::new(),
+            false => String::new(),
         };
         let created = match self
             .agent
@@ -5056,7 +5233,7 @@ impl Runtime {
             }
             let answer = match imported {
                 Ok(_) => {
-                    format!("Opened {link} with its conversation. Continue it there.{moved}")
+                    format!("Opened {link} with its conversation. Continue it there.{missing}")
                 }
                 Err(error) => {
                     log::warn!(target: "inline::bridge::v2", "import failed chat={chat_id}: {error}");

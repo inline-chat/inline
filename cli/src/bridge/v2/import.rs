@@ -16,7 +16,7 @@
 //! while it is idle.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use inline_agent_bridge::ProviderSessionId;
@@ -850,25 +850,6 @@ fn ago(now: i64, then: i64) -> String {
     }
 }
 
-/// The folder an opened session goes on in, and whether that is its own. A
-/// session outlives the folder it started in (a worktree since removed, a
-/// scratch folder): it goes on in the worktree's repository, else in
-/// `default`, as Claude Code itself resumes one from wherever it is started.
-pub(crate) fn session_folder(session: &SessionSummary, default: &Path) -> (PathBuf, bool) {
-    let Some(folder) = &session.folder else {
-        return (default.to_owned(), false);
-    };
-    if folder.is_dir() {
-        return (folder.clone(), true);
-    }
-    let repository = folder
-        .ancestors()
-        .find(|ancestor| ancestor.ends_with(".claude/worktrees"))
-        .and_then(|worktrees| worktrees.parent()?.parent())
-        .filter(|repository| repository.is_dir());
-    (repository.unwrap_or(default).to_owned(), false)
-}
-
 fn now_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -878,6 +859,8 @@ fn now_seconds() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use inline_agent_bridge::harness::HistoryEntry;
 
     use super::*;
@@ -1241,30 +1224,6 @@ mod tests {
             assert!(callback.data.len() <= 1024);
             assert!(action.text.encode_utf16().count() <= 64);
         }
-    }
-
-    #[test]
-    fn a_session_whose_folder_is_gone_goes_on_in_its_repository_or_the_default() {
-        let root = tempfile::tempdir().unwrap();
-        let repository = root.path().join("app");
-        std::fs::create_dir_all(&repository).unwrap();
-        let default = root.path().join("default");
-        let folder = |path: &Path| {
-            session_folder(
-                &session("a", "t", &path.display().to_string(), None),
-                &default,
-            )
-        };
-        assert_eq!(folder(&repository), (repository.clone(), true));
-        assert_eq!(
-            folder(&repository.join(".claude/worktrees/fix-login")),
-            (repository.clone(), false)
-        );
-        assert_eq!(
-            folder(&repository.join(".claude/worktrees/fix-login/web")),
-            (repository.clone(), false)
-        );
-        assert_eq!(folder(&root.path().join("gone")), (default.clone(), false));
     }
 
     #[test]
