@@ -561,7 +561,7 @@ async fn edit_session_opened(
                 chat_id: InlineId::new(chat_id),
                 message_id: InlineId::new(message_id),
                 text: format!(
-                    "Session history opened in [Open thread](inline://thread?id={thread_id}). Use /resume there to sync history and enable prompts."
+                    "Session history opened in [Open thread](inline://thread?id={thread_id}). Send a message there to go on."
                 ),
                 external_id: None,
                 parse_markdown: true,

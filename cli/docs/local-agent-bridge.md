@@ -96,8 +96,8 @@ for a parked provider, with the reason it needs setup.
 - Bridge v2 reads access from Inline's agent grants (`listAgentGrants`,
   `Access` in `bridge/v2/runtime.rs`; `Grants`/`Operation` in
   `crates/agent-bridge/src/group/permissions.rs`): invoke (start work), steer
-  (steer, queue, stop, pause, resume), approve, configure. Space and group
-  grants are resolved by the server. Unknown grants admit only the owner.
+  (steer, queue, stop), approve, configure. Space and group grants are resolved
+  by the server. Unknown grants admit only the owner.
 - The owner manages access with `/share @name` / `/unshare @name` (alias
   `/allowlist`), setup sharing flags, or Inline's agent settings.
 - A bot sender acts for its owner and inherits what that owner may delegate
@@ -152,7 +152,7 @@ names are forwarded as typed.
 |---|---|
 | `/status`, `/help` | State, model, folder; command list |
 | `/model`, `/reasoning`, `/permissions` | Show or set for this thread (configure grant) |
-| `/stop`, `/pause`, `/resume` | Stop the turn (in the DM also stops running tasks); pause and resume |
+| `/stop` | Stop the turn (in the DM also stops running tasks); the next message goes on in the same session |
 | `/queue <message>` | Run after the current turn |
 | `/compact`, `/clear` | Shrink or reset the session context, when the provider supports it |
 | `/new <task>`, `/fork [message]` | New thread with a fresh session; continue this conversation in a new thread |

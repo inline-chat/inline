@@ -62,7 +62,7 @@ impl BridgeNotice {
                 "The previous agent session was unavailable, so I started a new one."
             }
             Self::SessionActiveElsewhere => {
-                "This Codex session is open in another interface. Close it there, then retry /resume or your message here."
+                "This Codex session is open in another interface. Close it there, then send your message here again."
             }
             Self::InlineReconnecting => {
                 "Inline is reconnecting. Accepted work will resume automatically."

@@ -9,8 +9,8 @@
 //!   when the harness says so: Codex `thread/closed`, or the Claude process
 //!   exiting. Before that, continuing it elsewhere fails. The shared Codex
 //!   app-server is never killed.
-//! - **Acquire** on direct input or `/resume`. A session another client holds is
-//!   shown as open there, and the next message tries again.
+//! - **Acquire** on direct input. A session another client holds is shown as
+//!   open there, and the next message tries again.
 //!
 //! The input that waits is the runtime's; the machine says when it can run.
 //!
@@ -106,7 +106,7 @@ pub enum HoldState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HoldEvent {
-    /// Direct input or `/resume` wants the session.
+    /// Direct input wants the session.
     AcquireRequested,
     Acquired,
     /// Another client holds it: Codex `Conflict` ("already has a live local

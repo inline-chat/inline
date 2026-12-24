@@ -263,8 +263,8 @@ fn idle_release_for(vocabulary: Vocabulary) -> IdleRelease {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Stop,
-    Pause,
-    Resume,
+    /// Runs what waited for the thread's folder, which is there again.
+    RunWaiting,
     Release(ReleaseCause),
 }
 
@@ -612,7 +612,6 @@ pub(crate) fn spawn(
         inputs: HashMap::new(),
         held: VecDeque::new(),
         removing: HashSet::new(),
-        paused: false,
         stopping: false,
         turn: None,
         turn_started: None,
@@ -796,7 +795,6 @@ struct Actor {
     held: VecDeque<InputId>,
     /// Inputs this bridge is taking out of the native queue.
     removing: HashSet<InputId>,
-    paused: bool,
     stopping: bool,
     turn: Option<TurnId>,
     turn_started: Option<i64>,
@@ -991,9 +989,7 @@ impl Actor {
                 answer_reply,
                 ..
             } => {
-                // Direct input restarts paused work (spec §4.5) and answers
-                // anything the speak gate was weighing.
-                self.paused = false;
+                // Direct input answers anything the speak gate was weighing.
                 if matches!(&input.origin, Origin::Agent { bot, .. } if bot.0 == self.agent.bot_user_id)
                 {
                     self.lead_inputs.insert(input.id.clone());
@@ -1064,7 +1060,7 @@ impl Actor {
                 let _ = reply.send(set);
                 if done && self.folder_question.is_some() {
                     self.close_folder_question(card).await;
-                    self.resume().await;
+                    self.run_waiting().await;
                 }
             }
             Command::McpServers(reply) => {
@@ -1225,7 +1221,6 @@ impl Actor {
         let admission = gate_admission(
             ParticipationMode::Active,
             &availability,
-            self.paused,
             &mut self.agent.gate_budget.lock().expect("gate budget"),
             DayKey::from_unix(now as i64 / 1000, 0),
         );
@@ -1290,25 +1285,22 @@ impl Actor {
 
     async fn control(&mut self, control: Control, actor: i64) -> Option<String> {
         let grants = self.agent.access.grants(actor).await;
-        let required = match control {
-            Control::Stop | Control::Release(_) => Operation::Stop,
-            Control::Pause => Operation::Pause,
-            Control::Resume => Operation::Resume,
-        };
-        if !grants.permits(required) {
+        if !grants.permits(Operation::Stop) {
             return Some(NO_ACCESS.to_owned());
         }
         match control {
             // A request that waits on no turn (Codex elicitations may name
             // none) is what a stop then ends.
-            Control::Stop => match self.stop(false).await {
+            Control::Stop => match self.stop().await {
                 Some(text) if text == NOTHING_RUNNING && self.cancel_open_cards(actor).await => {
                     None
                 }
                 other => other,
             },
-            Control::Pause => self.stop(true).await,
-            Control::Resume => self.resume().await,
+            Control::RunWaiting => {
+                self.run_waiting().await;
+                None
+            }
             Control::Release(ReleaseCause::Asked) => self.hand_back(actor).await,
             Control::Release(cause) => {
                 self.event(HoldEvent::ReleaseRequested { cause }).await;
@@ -1440,34 +1432,16 @@ impl Actor {
         cancelled
     }
 
-    /// Stop the running turn. Pause also takes this bridge's queued input out
-    /// of the native queue first, so nothing runs until a resume. Inline hears
-    /// of it afterwards: it may take a minute to answer, and the agent would
-    /// work on until then.
-    async fn stop(&mut self, pause: bool) -> Option<String> {
+    /// Stops the running turn; the next message goes on in the same session.
+    /// Inline hears of it afterwards: it may take a minute to answer, and the
+    /// agent would work on until then.
+    async fn stop(&mut self) -> Option<String> {
         let Some(session) = self.held_session() else {
-            if pause {
-                self.paused = true;
-                return None;
-            }
             return Some(match self.drop_waiting() {
                 0 => NOTHING_RUNNING.to_owned(),
                 dropped => super::runtime::held_dropped(dropped),
             });
         };
-        if pause {
-            self.paused = true;
-            if let Err(error) = self.take_queued(&session).await {
-                // Not paused after all: what waits here runs again, and the
-                // chat no longer reports Paused.
-                self.paused = false;
-                self.release_held().await;
-                return Some(format!(
-                    "Could not hold queued input, so the agent was not paused: {}",
-                    error.reason()
-                ));
-            }
-        }
         let live = session.live_work();
         if live.turn.is_some() {
             self.stopping = true;
@@ -1494,43 +1468,27 @@ impl Actor {
             {
                 *last = live.turn;
             }
-        } else if !pause && !live.children.is_empty() {
+        } else if !live.children.is_empty() {
             // Only background work is left running (a shell or a sub-agent
             // the turn started): Stop ends that too.
             if let Err(error) = stop_background(&session, &live.children).await {
                 return Some(format!("Could not stop: {}", error.reason()));
             }
-        } else if !pause {
+        } else {
             return Some(NOTHING_RUNNING.to_owned());
         }
         None
     }
 
-    /// Resume paused work: what waits runs, in order.
-    async fn resume(&mut self) -> Option<String> {
-        self.paused = false;
+    /// Runs what waits here, in order.
+    async fn run_waiting(&mut self) {
         let first = self.held.front().and_then(|id| self.inputs.get(id));
-        if let Some((_, first, _)) = first.cloned() {
-            self.run_input(first).await;
-            self.release_held().await;
-            return None;
-        }
-        // Native input queued from elsewhere starts again too.
-        if let Some(session) = self.held_session()
-            && !session.live_work().queued.is_empty()
-            && session.availability().op(OpKind::QueueStart).is_supported()
-            && let Err(error) = session
-                .control(Op::Queue {
-                    action: QueueOp::Start,
-                })
-                .await
-            // Taken already: it runs.
-            && !matches!(error, OpError::NotQueued)
-        {
-            return Some(format!("Could not resume the queue: {}", error.reason()));
-        }
-        self.report().await;
-        None
+        let Some((_, first, _)) = first.cloned() else {
+            self.report().await;
+            return;
+        };
+        self.run_input(first).await;
+        self.release_held().await;
     }
 
     /// Runs `pending` once the session is there, after what already waits.
@@ -1549,7 +1507,7 @@ impl Actor {
             // It is back: what waited for it goes first.
             self.wait(&pending.id, false);
             self.close_folder_question(None).await;
-            Box::pin(self.resume()).await;
+            Box::pin(self.run_waiting()).await;
         } else if self.held_session().is_some() {
             self.deliver(pending).await;
         } else {
@@ -3036,15 +2994,11 @@ impl Actor {
 
     /// Runs what waits, oldest first, while the session is open and no turn is
     /// in the way. Without mid-turn input each starts its own turn, so the
-    /// rest wait for that one to end. Pause keeps them all.
+    /// rest wait for that one to end.
     async fn release_held(&mut self) {
         // An agent that exits ends its turn first, then says it is gone.
         self.read_ready().await;
-        while !self.paused {
-            let (Some(session), Some(id)) = (self.held_session(), self.held.front().cloned())
-            else {
-                return;
-            };
+        while let (Some(session), Some(id)) = (self.held_session(), self.held.front().cloned()) {
             let Some((input, pending, _)) = self.inputs.get(&id).cloned() else {
                 self.held.pop_front();
                 continue;
@@ -4728,7 +4682,7 @@ impl Actor {
             .waiting
             .filter(|_| self.card_waiting())
             .map(|(_, card)| card);
-        if let Some(error) = self.stop(false).await {
+        if let Some(error) = self.stop().await {
             log::warn!(target: "inline::bridge::v2", "chat={} cannot stop a stuck turn for an update: {error}", self.chat_id);
             return false;
         }
@@ -4756,9 +4710,8 @@ impl Actor {
     /// Why this work holds a runtime update, if it does. A turn or card
     /// counts only while its session lives: a request that ended with its
     /// process can never be answered, so it must not hold an update. Nor do
-    /// messages that wait without a session: they run after the restart,
-    /// which would also end a pause. A usage limit holds nothing once its
-    /// turn ended; the notice stays.
+    /// messages that wait without a session: they run after the restart. A
+    /// usage limit holds nothing once its turn ended; the notice stays.
     fn update_busy_reason(&self) -> Option<&'static str> {
         let live = self.session.is_some();
         let card = matches!(
@@ -4772,7 +4725,7 @@ impl Actor {
             Some("waiting on an answer")
         } else if live && self.turn.is_some() {
             Some("running a turn")
-        } else if (live || self.paused) && !(self.inputs.is_empty() && self.uncertain.is_empty()) {
+        } else if live && !(self.inputs.is_empty() && self.uncertain.is_empty()) {
             Some("delivering a message")
         } else if !self.outbox.is_empty() || !self.edits.is_empty() {
             Some("posting to Inline")
@@ -4828,9 +4781,7 @@ impl Actor {
                 .session
                 .as_ref()
                 .is_some_and(|session| session.live_work().turn.is_none());
-        let phase = if self.paused {
-            WorkPhase::Paused
-        } else if self.turn.is_some() && !stopped {
+        let phase = if self.turn.is_some() && !stopped {
             WorkPhase::Running
         } else if self.native.is_some() || self.session.is_some() {
             WorkPhase::Idle
@@ -4911,7 +4862,6 @@ impl Actor {
                 state.started_at = self.turn_started;
                 proto::AgentRunState::Working
             }
-            _ if self.paused => proto::AgentRunState::Paused,
             _ => proto::AgentRunState::Idle,
         };
         state.run_state = run_state as i32;
@@ -6098,7 +6048,6 @@ pub(crate) mod recovery_tests {
             inputs: HashMap::new(),
             held: VecDeque::new(),
             removing: HashSet::new(),
-            paused: false,
             stopping: false,
             turn: None,
             turn_started: None,
@@ -6364,8 +6313,7 @@ pub(crate) mod recovery_tests {
         work.event(HoldEvent::Detached).await;
         assert!(work.session.is_none());
         assert_eq!(work.update_busy_reason(), None, "nothing holds the update");
-        // Nor does a message that waits: it runs after the restart. That
-        // would end a pause, so a paused one does.
+        // Nor does a message that waits: it runs after the restart.
         let Command::Input {
             input,
             pending,
@@ -6380,9 +6328,6 @@ pub(crate) mod recovery_tests {
             .insert(waits.clone(), (*input, pending, message_id));
         work.wait(&waits, false);
         assert_eq!(work.update_busy_reason(), None);
-        work.paused = true;
-        assert_eq!(work.update_busy_reason(), Some("delivering a message"));
-        work.paused = false;
         work.drop_waiting();
         assert!(work.turn.is_none());
         assert!(work.waiting.is_none());

@@ -473,9 +473,9 @@ async fn codex_round_trip_through_inline() {
         // `/new` starts a fresh session in a new thread under the DM message.
         json!({"type": "message", "role": "assistant",
             "content": [{"type": "output_text", "text": "E2E_NEW_THREAD"}]}),
-        // After /pause, a direct message restarts the work.
+        // The message after /pause, which Inline no longer has.
         json!({"type": "message", "role": "assistant",
-            "content": [{"type": "output_text", "text": "E2E_AFTER_PAUSE"}]}),
+            "content": [{"type": "output_text", "text": "E2E_CARRIED_ON"}]}),
         // Escalation makes Codex ask for approval before running it.
         json!({"type": "function_call", "call_id": "call-1", "name": "exec_command",
             "arguments": json!({"cmd": "echo E2E_RAN > ran.txt",
@@ -983,47 +983,32 @@ async fn codex_round_trip_through_inline() {
         "an edited message ran again"
     );
 
-    // 4e. /pause: the work reports paused; the next message restarts it.
+    // 4e. /pause is gone: it says what to use, and the next message runs.
     send(&owner, chat_id, "/pause").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let states = owner
-            .invoke_rpc(
-                proto::Method::GetAgentSessionStates,
-                proto::rpc_call::Input::GetAgentSessionStates(proto::GetAgentSessionStatesInput {
-                    peer_id: Some(super::api::chat_peer(chat_id)),
-                }),
-            )
-            .await
-            .unwrap();
-        let proto::rpc_result::Result::GetAgentSessionStates(states) = states else {
-            panic!("unexpected result");
-        };
-        if states.sessions.iter().any(|session| {
-            session
-                .state
-                .as_ref()
-                .is_some_and(|state| state.run_state == proto::AgentRunState::Paused as i32)
-        }) {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the work never reported paused"
-        );
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    wait_for(
+        &model,
+        &owner,
+        chat_id,
+        bot_user_id,
+        "the answer to /pause",
+        |texts| {
+            texts
+                .iter()
+                .any(|(_, text)| text.contains("There is no /pause any more. Use /stop"))
+        },
+    )
+    .await;
     send(&owner, chat_id, "Carry on").await;
     wait_for(
         &model,
         &owner,
         chat_id,
         bot_user_id,
-        "the answer after pause",
+        "the answer after /pause",
         |texts| {
             texts
                 .iter()
-                .any(|(_, text)| text.contains("E2E_AFTER_PAUSE"))
+                .any(|(_, text)| text.contains("E2E_CARRIED_ON"))
         },
     )
     .await;
