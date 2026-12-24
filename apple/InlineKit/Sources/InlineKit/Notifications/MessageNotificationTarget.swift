@@ -133,7 +133,9 @@ public enum MessageNotificationPresentation {
     if !urgent.isEmpty { return urgent }
     guard !isViewingConversation,
           let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
-          target.messageID != nil
+          // A failed send has no server message ID, and a reply from a notification fails with
+          // its chat closed.
+          target.messageID != nil || content.userInfo["type"] as? String == "messageFailed"
     else { return [] }
     return content.sound == nil ? [.banner, .list] : [.banner, .list, .sound]
   }
