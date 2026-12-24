@@ -115,6 +115,79 @@ struct BillingFormatTests {
     #expect(BillingFormat.status(comp) == "Provided by Inline")
   }
 
+  @Test func seatReviewMatchesTheServerWireFormat() throws {
+    // Encoded using the server’s TypeScript BillingAccount and CreateBillingPortalInput codecs.
+    let bytes = try #require(Data(base64Encoded: "CCoaAigFKAcyLAgHEgdwZW5kaW5nGICX2NkGIgxmaXJzdC1yZXZpZXcooJwBMODFCDgCQIkn"))
+    let account = try BillingAccount(serializedBytes: bytes)
+    #expect(account.spaceID == 42)
+    #expect(account.subscription.seats == 5)
+    #expect(account.billableMembers == 7)
+    #expect(account.seatReview.targetSeats == 7)
+    #expect(account.seatReview.reviewBy == 1_798_704_000)
+    #expect(account.seatReview.estimateUsdCents == 20_000)
+    #expect(account.seatReview.renewalUsdCents == 140_000)
+    #expect(account.seatReview.provisionalSeats == 2)
+    #expect(account.seatReview.payerUserID == 5001)
+    let request = CreateBillingPortalInput.with {
+      $0.spaceID = account.spaceID
+      $0.seatReviewKey = account.seatReview.reviewKey
+    }
+    #expect(try request.serializedData().base64EncodedString() == "CCoSDGZpcnN0LXJldmlldw==")
+  }
+
+  @Test func annualSeatReviewKeepsPaidSeatsSeparateAndRetriesTheInvoice() throws {
+    var account = BillingAccount()
+    account.spaceID = 42
+    account.billableMembers = 7
+    account.subscription.seats = 5
+    account.seatReview = .with {
+      $0.status = "pending"
+      $0.targetSeats = 7
+      $0.estimateUsdCents = 20_000
+      $0.renewalUsdCents = 140_000
+      $0.reviewKey = "first-review"
+    }
+    #expect(BillingFormat.seats(account) == "7 billable members · 5 paid seats · 2 pending")
+    #expect(BillingFormat.reviewDetails(account.seatReview, paid: 5).contains("$200"))
+    #expect(BillingFormat.renewalAfterReview(account.seatReview).contains("7 seats"))
+    #expect(BillingFormat.reviewAction(account.seatReview) == "Review and Pay…")
+    account.seatReview.status = "payment_needed"
+    #expect(BillingFormat.reviewAction(account.seatReview) == "Retry Payment…")
+    #expect(BillingFormat.rosterChange(account) == nil)
+    account.billableMembers = 6
+    #expect(BillingFormat.rosterChange(account)?.contains("invoice still covers 7 seats") == true)
+    account.billableMembers = 8
+    #expect(BillingFormat.rosterChange(account)?.contains("reviewed separately") == true)
+    account.billableMembers = 7
+    #expect(!BillingFormat.reviewDetails(account.seatReview, paid: 5).contains("$200"))
+    #expect(BillingFormat.reviewDetails(account.seatReview, paid: 5).contains("card for renewal"))
+    #expect(!BillingFormat.reviewDetails(account.seatReview, paid: 5, canPay: false).contains("Retry"))
+    #expect(BillingFormat.temporaryAccess(account)?.contains("need a paid seat") == true)
+    account.seatReview.provisionalSeats = 1
+    #expect(BillingFormat.temporaryAccess(account)?.contains("1 extra member has") == true)
+    account.seatReview.provisionalSeats = 2
+    #expect(BillingFormat.temporaryAccess(account)?.contains("2 extra members have") == true)
+    account.seatReview.status = "reconcile"
+    #expect(BillingFormat.reviewDetails(account.seatReview, paid: 5).contains("Contact Inline"))
+    account.seatReview.status = "overdue"
+    #expect(BillingFormat.reviewDetails(account.seatReview, paid: 5).contains("still chat"))
+    let review = CreateBillingPortalTransaction(spaceID: 42, seatReviewKey: account.seatReview.reviewKey)
+    guard case let .createBillingPortal(input) = review.input(from: review.context) else {
+      Issue.record("Missing seat review")
+      return
+    }
+    #expect(input.spaceID == 42)
+    #expect(input.seatReviewKey == "first-review")
+    let manage = CreateBillingPortalTransaction(spaceID: 42)
+    guard case let .createBillingPortal(portal) = manage.input(from: manage.context) else {
+      Issue.record("Missing normal portal")
+      return
+    }
+    #expect(!portal.hasSeatReviewKey)
+    account.subscription.seats = 7
+    #expect(!BillingFormat.seats(account).contains("pending"))
+  }
+
   @Test func errorsExplainTheServerReason() {
     #expect(BillingError.reason(of: refusal("checkout_in_progress")) == "checkout_in_progress")
     #expect(BillingError.message(for: refusal("checkout_in_progress"), forSpace: true).title == "Checkout in Progress")

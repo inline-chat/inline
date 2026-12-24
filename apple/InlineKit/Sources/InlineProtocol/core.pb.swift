@@ -21031,7 +21031,7 @@ public nonisolated struct GetBillingResult: Sendable {
   /// Clears the value of `me`. Subsequent reads from it will return its default value.
   public mutating func clearMe() {self._me = nil}
 
-  /// One per space the viewer owns or administers.
+  /// Spaces the viewer administers, plus management-only entries for other plans they pay for.
   public var spaces: [BillingAccount] = []
 
   /// Plans the viewer can buy right now. Empty when checkout is unavailable.
@@ -21044,50 +21044,125 @@ public nonisolated struct GetBillingResult: Sendable {
   fileprivate var _me: BillingAccount? = nil
 }
 
-public nonisolated struct BillingAccount: Sendable {
+public nonisolated struct BillingAccount: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   /// Absent for the viewer's personal account.
   public var spaceID: Int64 {
-    get {_spaceID ?? 0}
-    set {_spaceID = newValue}
+    get {_storage._spaceID ?? 0}
+    set {_uniqueStorage()._spaceID = newValue}
   }
   /// Returns true if `spaceID` has been explicitly set.
-  public var hasSpaceID: Bool {self._spaceID != nil}
+  public var hasSpaceID: Bool {_storage._spaceID != nil}
   /// Clears the value of `spaceID`. Subsequent reads from it will return its default value.
-  public mutating func clearSpaceID() {self._spaceID = nil}
+  public mutating func clearSpaceID() {_uniqueStorage()._spaceID = nil}
 
-  public var isPro: Bool = false
+  public var isPro: Bool {
+    get {_storage._isPro}
+    set {_uniqueStorage()._isPro = newValue}
+  }
 
   /// The live plan, if any.
   public var subscription: BillingSubscription {
-    get {_subscription ?? BillingSubscription()}
-    set {_subscription = newValue}
+    get {_storage._subscription ?? BillingSubscription()}
+    set {_uniqueStorage()._subscription = newValue}
   }
   /// Returns true if `subscription` has been explicitly set.
-  public var hasSubscription: Bool {self._subscription != nil}
+  public var hasSubscription: Bool {_storage._subscription != nil}
   /// Clears the value of `subscription`. Subsequent reads from it will return its default value.
-  public mutating func clearSubscription() {self._subscription = nil}
+  public mutating func clearSubscription() {_uniqueStorage()._subscription = nil}
 
   /// Admin-managed credit. Absent unless the account has wallet entries.
   public var wallet: BillingWallet {
-    get {_wallet ?? BillingWallet()}
-    set {_wallet = newValue}
+    get {_storage._wallet ?? BillingWallet()}
+    set {_uniqueStorage()._wallet = newValue}
   }
   /// Returns true if `wallet` has been explicitly set.
-  public var hasWallet: Bool {self._wallet != nil}
+  public var hasWallet: Bool {_storage._wallet != nil}
   /// Clears the value of `wallet`. Subsequent reads from it will return its default value.
-  public mutating func clearWallet() {self._wallet = nil}
+  public mutating func clearWallet() {_uniqueStorage()._wallet = nil}
+
+  /// Eligible full members. Hidden for a payer who no longer administers the space.
+  public var billableMembers: Int32 {
+    get {_storage._billableMembers ?? 0}
+    set {_uniqueStorage()._billableMembers = newValue}
+  }
+  /// Returns true if `billableMembers` has been explicitly set.
+  public var hasBillableMembers: Bool {_storage._billableMembers != nil}
+  /// Clears the value of `billableMembers`. Subsequent reads from it will return its default value.
+  public mutating func clearBillableMembers() {_uniqueStorage()._billableMembers = nil}
+
+  public var seatReview: BillingSeatReview {
+    get {_storage._seatReview ?? BillingSeatReview()}
+    set {_uniqueStorage()._seatReview = newValue}
+  }
+  /// Returns true if `seatReview` has been explicitly set.
+  public var hasSeatReview: Bool {_storage._seatReview != nil}
+  /// Clears the value of `seatReview`. Subsequent reads from it will return its default value.
+  public mutating func clearSeatReview() {_uniqueStorage()._seatReview = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _spaceID: Int64? = nil
-  fileprivate var _subscription: BillingSubscription? = nil
-  fileprivate var _wallet: BillingWallet? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// Only the payer who still administers the space may open a payment page.
+/// During an attempt the target is fixed, even if the roster changes.
+public nonisolated struct BillingSeatReview: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var targetSeats: Int32 = 0
+
+  /// pending | review | payment_needed | payment_window | processing | overdue | blocked | reconcile
+  public var status: String = String()
+
+  public var reviewBy: Int64 = 0
+
+  /// Opaque version for CreateBillingPortal. Omitted for read-only viewers.
+  public var reviewKey: String {
+    get {_reviewKey ?? String()}
+    set {_reviewKey = newValue}
+  }
+  /// Returns true if `reviewKey` has been explicitly set.
+  public var hasReviewKey: Bool {self._reviewKey != nil}
+  /// Clears the value of `reviewKey`. Subsequent reads from it will return its default value.
+  public mutating func clearReviewKey() {self._reviewKey = nil}
+
+  public var estimateUsdCents: Int64 {
+    get {_estimateUsdCents ?? 0}
+    set {_estimateUsdCents = newValue}
+  }
+  /// Returns true if `estimateUsdCents` has been explicitly set.
+  public var hasEstimateUsdCents: Bool {self._estimateUsdCents != nil}
+  /// Clears the value of `estimateUsdCents`. Subsequent reads from it will return its default value.
+  public mutating func clearEstimateUsdCents() {self._estimateUsdCents = nil}
+
+  public var renewalUsdCents: Int64 = 0
+
+  public var provisionalSeats: Int32 = 0
+
+  public var payerUserID: Int64 {
+    get {_payerUserID ?? 0}
+    set {_payerUserID = newValue}
+  }
+  /// Returns true if `payerUserID` has been explicitly set.
+  public var hasPayerUserID: Bool {self._payerUserID != nil}
+  /// Clears the value of `payerUserID`. Subsequent reads from it will return its default value.
+  public mutating func clearPayerUserID() {self._payerUserID = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _reviewKey: String? = nil
+  fileprivate var _estimateUsdCents: Int64? = nil
+  fileprivate var _payerUserID: Int64? = nil
 }
 
 public nonisolated struct BillingSubscription: Sendable {
@@ -21242,11 +21317,22 @@ public nonisolated struct CreateBillingPortalInput: Sendable {
   /// Clears the value of `spaceID`. Subsequent reads from it will return its default value.
   public mutating func clearSpaceID() {self._spaceID = nil}
 
+  /// Present only for an annual Team adjustment. The server computes the target.
+  public var seatReviewKey: String {
+    get {_seatReviewKey ?? String()}
+    set {_seatReviewKey = newValue}
+  }
+  /// Returns true if `seatReviewKey` has been explicitly set.
+  public var hasSeatReviewKey: Bool {self._seatReviewKey != nil}
+  /// Clears the value of `seatReviewKey`. Subsequent reads from it will return its default value.
+  public mutating func clearSeatReviewKey() {self._seatReviewKey = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _spaceID: Int64? = nil
+  fileprivate var _seatReviewKey: String? = nil
 }
 
 public nonisolated struct CreateBillingPortalResult: Sendable {
@@ -57248,7 +57334,112 @@ nonisolated extension GetBillingResult: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension BillingAccount: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "BillingAccount"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}space_id\0\u{3}is_pro\0\u{1}subscription\0\u{1}wallet\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}space_id\0\u{3}is_pro\0\u{1}subscription\0\u{1}wallet\0\u{3}billable_members\0\u{3}seat_review\0")
+
+  fileprivate class _StorageClass {
+    var _spaceID: Int64? = nil
+    var _isPro: Bool = false
+    var _subscription: BillingSubscription? = nil
+    var _wallet: BillingWallet? = nil
+    var _billableMembers: Int32? = nil
+    var _seatReview: BillingSeatReview? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _spaceID = source._spaceID
+      _isPro = source._isPro
+      _subscription = source._subscription
+      _wallet = source._wallet
+      _billableMembers = source._billableMembers
+      _seatReview = source._seatReview
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularInt64Field(value: &_storage._spaceID) }()
+        case 2: try { try decoder.decodeSingularBoolField(value: &_storage._isPro) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._subscription) }()
+        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._wallet) }()
+        case 5: try { try decoder.decodeSingularInt32Field(value: &_storage._billableMembers) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._seatReview) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._spaceID {
+        try visitor.visitSingularInt64Field(value: v, fieldNumber: 1)
+      } }()
+      if _storage._isPro != false {
+        try visitor.visitSingularBoolField(value: _storage._isPro, fieldNumber: 2)
+      }
+      try { if let v = _storage._subscription {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      try { if let v = _storage._wallet {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._billableMembers {
+        try visitor.visitSingularInt32Field(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._seatReview {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BillingAccount, rhs: BillingAccount) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._spaceID != rhs_storage._spaceID {return false}
+        if _storage._isPro != rhs_storage._isPro {return false}
+        if _storage._subscription != rhs_storage._subscription {return false}
+        if _storage._wallet != rhs_storage._wallet {return false}
+        if _storage._billableMembers != rhs_storage._billableMembers {return false}
+        if _storage._seatReview != rhs_storage._seatReview {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BillingSeatReview: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = "BillingSeatReview"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}target_seats\0\u{1}status\0\u{3}review_by\0\u{3}review_key\0\u{3}estimate_usd_cents\0\u{3}renewal_usd_cents\0\u{3}provisional_seats\0\u{3}payer_user_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -57256,10 +57447,14 @@ nonisolated extension BillingAccount: SwiftProtobuf.Message, SwiftProtobuf._Mess
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try { try decoder.decodeSingularInt64Field(value: &self._spaceID) }()
-      case 2: try { try decoder.decodeSingularBoolField(value: &self.isPro) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._subscription) }()
-      case 4: try { try decoder.decodeSingularMessageField(value: &self._wallet) }()
+      case 1: try { try decoder.decodeSingularInt32Field(value: &self.targetSeats) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.status) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self.reviewBy) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._reviewKey) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self._estimateUsdCents) }()
+      case 6: try { try decoder.decodeSingularInt64Field(value: &self.renewalUsdCents) }()
+      case 7: try { try decoder.decodeSingularInt32Field(value: &self.provisionalSeats) }()
+      case 8: try { try decoder.decodeSingularInt64Field(value: &self._payerUserID) }()
       default: break
       }
     }
@@ -57270,26 +57465,42 @@ nonisolated extension BillingAccount: SwiftProtobuf.Message, SwiftProtobuf._Mess
     // allocates stack space for every if/case branch local when no optimizations
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._spaceID {
-      try visitor.visitSingularInt64Field(value: v, fieldNumber: 1)
-    } }()
-    if self.isPro != false {
-      try visitor.visitSingularBoolField(value: self.isPro, fieldNumber: 2)
+    if self.targetSeats != 0 {
+      try visitor.visitSingularInt32Field(value: self.targetSeats, fieldNumber: 1)
     }
-    try { if let v = self._subscription {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    if !self.status.isEmpty {
+      try visitor.visitSingularStringField(value: self.status, fieldNumber: 2)
+    }
+    if self.reviewBy != 0 {
+      try visitor.visitSingularInt64Field(value: self.reviewBy, fieldNumber: 3)
+    }
+    try { if let v = self._reviewKey {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
     } }()
-    try { if let v = self._wallet {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    try { if let v = self._estimateUsdCents {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 5)
+    } }()
+    if self.renewalUsdCents != 0 {
+      try visitor.visitSingularInt64Field(value: self.renewalUsdCents, fieldNumber: 6)
+    }
+    if self.provisionalSeats != 0 {
+      try visitor.visitSingularInt32Field(value: self.provisionalSeats, fieldNumber: 7)
+    }
+    try { if let v = self._payerUserID {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 8)
     } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: BillingAccount, rhs: BillingAccount) -> Bool {
-    if lhs._spaceID != rhs._spaceID {return false}
-    if lhs.isPro != rhs.isPro {return false}
-    if lhs._subscription != rhs._subscription {return false}
-    if lhs._wallet != rhs._wallet {return false}
+  public static func ==(lhs: BillingSeatReview, rhs: BillingSeatReview) -> Bool {
+    if lhs.targetSeats != rhs.targetSeats {return false}
+    if lhs.status != rhs.status {return false}
+    if lhs.reviewBy != rhs.reviewBy {return false}
+    if lhs._reviewKey != rhs._reviewKey {return false}
+    if lhs._estimateUsdCents != rhs._estimateUsdCents {return false}
+    if lhs.renewalUsdCents != rhs.renewalUsdCents {return false}
+    if lhs.provisionalSeats != rhs.provisionalSeats {return false}
+    if lhs._payerUserID != rhs._payerUserID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -57529,7 +57740,7 @@ nonisolated extension CreateBillingCheckoutResult: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension CreateBillingPortalInput: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = "CreateBillingPortalInput"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}space_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}space_id\0\u{3}seat_review_key\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -57538,6 +57749,7 @@ nonisolated extension CreateBillingPortalInput: SwiftProtobuf.Message, SwiftProt
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularInt64Field(value: &self._spaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self._seatReviewKey) }()
       default: break
       }
     }
@@ -57551,11 +57763,15 @@ nonisolated extension CreateBillingPortalInput: SwiftProtobuf.Message, SwiftProt
     try { if let v = self._spaceID {
       try visitor.visitSingularInt64Field(value: v, fieldNumber: 1)
     } }()
+    try { if let v = self._seatReviewKey {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: CreateBillingPortalInput, rhs: CreateBillingPortalInput) -> Bool {
     if lhs._spaceID != rhs._spaceID {return false}
+    if lhs._seatReviewKey != rhs._seatReviewKey {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

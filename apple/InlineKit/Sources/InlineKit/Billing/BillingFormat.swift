@@ -103,6 +103,10 @@ public enum BillingError {
           ? String(localized: "A payment is already in progress for this space. Check the plan before trying again.")
           : String(localized: "A payment is already in progress. Check your plan before trying again.")
       )
+    case "no_billable_members":
+      return Message(title: String(localized: "No Paid Seats Needed"), body: String(localized: "Only full customer members count toward a Team plan."))
+    case "seat_review_changed":
+      return Message(title: String(localized: "Seat Review Updated"), body: String(localized: "Check the latest seat count and payment status before continuing."))
     case "not_payer":
       return Message(
         title: String(localized: "Managed by Another Admin"),
@@ -156,7 +160,77 @@ public enum BillingFormat {
 
   /// What a space plan adds. Only what the server enforces today.
   public static let spacePitch =
-    "Space plans include Grid transcription for everyone in the space."
+    "Space plans include Grid transcription. Guests, bots and Inline staff don’t count toward the price."
+
+  public static func seats(_ account: BillingAccount) -> String {
+    let paid = account.subscription.seats
+    let extra = max(0, account.billableMembers - paid)
+    let members = account.billableMembers == 1 ? "1 billable member" : "\(account.billableMembers) billable members"
+    let seats = paid == 1 ? "1 paid seat" : "\(paid) paid seats"
+    return extra > 0 ? "\(members) · \(seats) · \(extra) pending" : "\(members) · \(seats)"
+  }
+
+  public static func reviewDetails(_ review: BillingSeatReview, paid: Int32, canPay: Bool = true) -> String {
+    let extra = max(0, review.targetSeats - paid)
+    let count = extra == 1 ? "1 additional seat" : "\(extra) additional seats"
+    switch review.status {
+    case "payment_window":
+      guard canPay else { return "The payer has a payment in progress for \(count)." }
+      return "Finish payment in the original browser window. If it’s closed, wait for the pending payment to expire before trying again."
+    case "reconcile":
+      return "We couldn’t verify the seat count or price with Stripe. Contact Inline before making another payment."
+    case "processing":
+      return "Checking payment for \(count). Your paid seats stay active."
+    case "payment_needed":
+      guard canPay else { return "Payment is pending for \(count). The paid seats stay active." }
+      return "Payment needed for \(count). Your paid seats stay active. Retry the existing invoice, then check the card for renewal in Manage Billing."
+    case "blocked":
+      return "Seat increases are paused. The payer needs an active plan and admin access."
+    default:
+      let action = switch review.status {
+      case "overdue": "The review period ended. Extra members can still chat."
+      case "review" where canPay && !review.hasReviewKey:
+        "The roster changed. Close the earlier review and wait for an updated seat count."
+      case "review": canPay ? "Finish reviewing \(count) in your browser." : "The payer is reviewing \(count)."
+      default: canPay ? "Review \(count) by \(date(review.reviewBy))."
+        : "The review for \(count) is due by \(date(review.reviewBy))."
+      }
+      let estimate = review.hasEstimateUsdCents
+        ? " About \(dollars(review.estimateUsdCents)) for the rest of the year, plus applicable tax." : ""
+      return action + estimate
+    }
+  }
+
+  public static func rosterChange(_ account: BillingAccount) -> String? {
+    guard account.hasSeatReview, account.hasBillableMembers else { return nil }
+    let review = account.seatReview
+    if review.targetSeats < account.billableMembers {
+      return "This review covers \(review.targetSeats) seats. Later additions will be reviewed separately."
+    }
+    guard review.targetSeats > account.billableMembers,
+          ["payment_needed", "payment_window"].contains(review.status) else { return nil }
+    return "This invoice still covers \(review.targetSeats) seats. If you need fewer, let this payment expire and review the new count."
+  }
+
+  public static func temporaryAccess(_ account: BillingAccount) -> String? {
+    guard account.hasSeatReview, account.billableMembers > account.subscription.seats else { return nil }
+    let count = account.seatReview.provisionalSeats
+    if count == 0 { return "Extra members need a paid seat to start Grid transcription." }
+    let temporary = count == 1 ? "1 extra member has" : "\(count) extra members have"
+    return "\(temporary) temporary Team access. Everyone can still chat."
+  }
+
+  public static func renewalAfterReview(_ review: BillingSeatReview) -> String {
+    "If approved, \(review.targetSeats) seats renew at \(dollars(review.renewalUsdCents)) a year before tax."
+  }
+
+  public static func reviewAction(_ review: BillingSeatReview) -> String {
+    switch review.status {
+    case "payment_needed": "Retry Payment…"
+    case "review": "Continue Review…"
+    default: "Review and Pay…"
+    }
+  }
 
   public static let paymentFooter =
     "Plans renew automatically until canceled. Stripe shows the final total before you pay. Your statement shows LINK.COM*."
