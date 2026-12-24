@@ -276,34 +276,25 @@ enum LostDatabaseKeyRecovery {
   struct LaunchStep: Equatable {
     var putBack: PutBack?
     var newDatabase: NewDatabase
-    /// Set after "both open": skip the same check on later launches of this version (it derives a key each time).
-    var rememberBothOpen: String?
   }
 
   /// At launch, before the database opens, with the one key read this launch uses for everything.
-  ///
-  /// `remembered` is the value an earlier launch returned in `rememberBothOpen`. When it matches this version and
-  /// the same renamed folders, and the database is in place, nothing is opened again.
   static func launchStep(
     directory: URL,
     key: DatabaseKeyAvailability,
-    version: String,
-    remembered: String?,
     now: Date = Date(),
     move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
   ) -> LaunchStep {
     let candidates = copies(of: directory)
     guard !candidates.isEmpty else { return LaunchStep(putBack: nil, newDatabase: .allowed) }
-    let signature = ([version] + candidates.map(\.lastPathComponent)).joined(separator: "|")
     let inPlace = FileManager.default.fileExists(atPath: databaseFile(in: directory).path)
-    if inPlace, remembered == signature { return LaunchStep(putBack: .bothOpen, newDatabase: .allowed) }
 
     let result = putBack(directory: directory, key: key, now: now, move: move)
     switch result {
       case .restored:
         return LaunchStep(putBack: result, newDatabase: .allowed)
       case .bothOpen:
-        return LaunchStep(putBack: result, newDatabase: .allowed, rememberBothOpen: signature)
+        return LaunchStep(putBack: result, newDatabase: .allowed)
       case .failed:
         return LaunchStep(putBack: result, newDatabase: .refused)
       case nil:
@@ -457,21 +448,11 @@ extension LostDatabaseKeyRecovery {
     )
   }
 
-  private static let bothOpenDefaultsKey = "lostDatabaseKeyBothOpen"
-
   /// Before the database opens, with the key read the caller then opens with. Costs one directory listing when
-  /// nothing was renamed.
+  /// nothing was renamed. Only a phone with a renamed folder its key still opens pays for opening it, each launch.
   static func launchStepAtStart(directory: URL, key: DatabaseKeyAvailability) -> LaunchStep {
-    let defaults = UserDefaults.standard
-    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
-    let step = launchStep(
-      directory: directory,
-      key: key,
-      version: version,
-      remembered: defaults.string(forKey: bothOpenDefaultsKey)
-    )
-    if let remember = step.rememberBothOpen { defaults.set(remember, forKey: bothOpenDefaultsKey) }
-    if let result = step.putBack, step.rememberBothOpen != nil || result != .bothOpen {
+    let step = launchStep(directory: directory, key: key)
+    if let result = step.putBack {
       log.info("Lost database key put back: \(result.rawValue)")
       report(result.rawValue, level: result == .restored ? .warning : .error)
     }
