@@ -358,11 +358,15 @@ private struct TimelineHarnessChat: UIViewRepresentable {
       tuning.bottomAlpha = 0
       tuning.darkFadeEndAlpha = 0
       tuning.darkBottomAlpha = 0
+      tuning.composerExtraAlpha = 0
+      tuning.darkComposerExtraAlpha = 0
     } else {
       let values = raw.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
       guard values.count == 3 else { return }
       tuning.fadeHeight = values[0]
       tuning.fadeInset = 0
+      tuning.composerExtraAlpha = 0
+      tuning.darkComposerExtraAlpha = 0
       tuning.fadeEndAlpha = values[1]
       tuning.bottomAlpha = values[2]
       tuning.darkFadeEndAlpha = values[1]
