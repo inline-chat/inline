@@ -73,7 +73,7 @@ export async function removeChatParticipant(
         throw new RealtimeRpcError(RealtimeRpcError.Code.BAD_REQUEST, "Chat is not a thread", 400)
       }
 
-      await ensureCanManageChatParticipants(chat, context.currentUserId)
+      await ensureCanManageChatParticipants(chat, context.currentUserId, tx)
 
       const user = await tx.select().from(users).where(eq(users.id, userId)).limit(1)
       if (!user || user.length === 0) {
@@ -192,8 +192,8 @@ async function removeChatParticipantGroup(
         throw new RealtimeRpcError(RealtimeRpcError.Code.BAD_REQUEST, "Chat is not a thread", 400)
       }
 
-      await ensureCanManageChatParticipants(chat, context.currentUserId)
-      await ensureGroupCanParticipateInChat(chat, input.groupId)
+      await ensureCanManageChatParticipants(chat, context.currentUserId, tx)
+      await ensureGroupCanParticipateInChat(chat, input.groupId, tx)
 
       const [participant] = await tx
         .select()

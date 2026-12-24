@@ -62,10 +62,11 @@ export class UsersModel {
    * Get a user by id
    *
    * @param id - The id of the user
+   * @param query - The caller's open transaction, if any
    * @returns The user
    */
-  static async getUserById(id: number): Promise<DbUser | undefined> {
-    const user = await db._query.users.findFirst({
+  static async getUserById(id: number, query: Pick<Transaction, "_query"> = db): Promise<DbUser | undefined> {
+    const user = await query._query.users.findFirst({
       where: eq(users.id, id),
     })
 

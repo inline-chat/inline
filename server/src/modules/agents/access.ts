@@ -33,7 +33,7 @@ import { and, desc, eq, inArray, or } from "drizzle-orm"
  * answer must never widen because the owner let people message the bot.
  */
 
-type Query = Pick<Transaction, "select">
+type Query = Pick<Transaction, "select" | "_query">
 
 export async function isOpenToEveryone(botUserId: number, query: Query = db): Promise<boolean> {
   const [row] = await query
@@ -119,17 +119,27 @@ export async function resolveBotReach(bot: DbUser, userId: number, actor?: DbUse
 }
 
 /** True for people, for the bot itself and for anyone who can reach the bot. */
-export async function canMessageBot(target: DbUser, userId: number, actor?: DbUser): Promise<boolean> {
+export async function canMessageBot(
+  target: DbUser,
+  userId: number,
+  actor?: DbUser,
+  query: Query = db,
+): Promise<boolean> {
   if (target.bot !== true || target.id === userId) return true
   if (target.botCreatorId == null || target.botCreatorId === userId) return true
   // The cheap answer first: most bots people message are open or their own.
-  if (await isOpenToEveryone(target.id)) return true
-  const access = await resolveAgentAccess(target, userId, actor)
+  if (await isOpenToEveryone(target.id, query)) return true
+  const access = await resolveAgentAccess(target, userId, actor, query)
   return access.isOwner || access.operations !== 0
 }
 
-export async function ensureCanMessageBot(target: DbUser, userId: number, actor?: DbUser): Promise<void> {
-  if (!(await canMessageBot(target, userId, actor))) throw RealtimeRpcError.BotAccessRequired()
+export async function ensureCanMessageBot(
+  target: DbUser,
+  userId: number,
+  actor?: DbUser,
+  query: Query = db,
+): Promise<void> {
+  if (!(await canMessageBot(target, userId, actor, query))) throw RealtimeRpcError.BotAccessRequired()
 }
 
 const MAX_THREAD_DEPTH = 8
@@ -185,10 +195,10 @@ export async function ensureCanAddBots(
   // One indexed read that is empty for the usual all-people case.
   const bots = await query.select().from(users).where(and(inArray(users.id, targets), eq(users.bot, true)))
   if (bots.length === 0) return
-  const actor = await UsersModel.getUserById(actorUserId)
+  const actor = await UsersModel.getUserById(actorUserId, query)
   for (const bot of bots) {
     if (UsersModel.isDeleted(bot)) continue
-    await ensureCanMessageBot(bot, actorUserId, actor)
+    await ensureCanMessageBot(bot, actorUserId, actor, query)
   }
 }
 

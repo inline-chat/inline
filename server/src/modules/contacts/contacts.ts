@@ -7,6 +7,7 @@ import {
   type GetContactsResult,
 } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
+import type { Transaction } from "@in/server/db/types"
 import { UsersModel } from "@in/server/db/models/users"
 import {
   agentGrants,
@@ -30,6 +31,8 @@ import { Log } from "@in/server/utils/log"
 import { aliasedTable, and, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm"
 
 const log = new Log("contacts")
+
+type Query = Pick<Transaction, "select" | "_query">
 
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 50
@@ -364,19 +367,20 @@ async function addDmPartners(candidates: Candidates, principals: number[], query
 export async function isContactOf(
   actor: DbUser,
   targetUserId: number,
-  options: { ignoreDmChatId?: number } = {},
+  options: { ignoreDmChatId?: number; query?: Query } = {},
 ): Promise<boolean> {
+  const query = options.query ?? db
   const principals = principalsOf(actor)
   if (principals.ids.includes(targetUserId)) return true
-  const target = await UsersModel.getUserById(targetUserId)
+  const target = await UsersModel.getUserById(targetUserId, query)
   if (!target || UsersModel.isDeleted(target)) return false
   if (target.botCreatorId != null && principals.ids.includes(target.botCreatorId)) return true
   // A bot I (or my owner) may use, including through a space or group grant.
-  if (target.bot === true && (await resolveAgentAccess(target, actor.id, actor)).operations !== 0) return true
+  if (target.bot === true && (await resolveAgentAccess(target, actor.id, actor, query)).operations !== 0) return true
 
   const checks: Array<() => Promise<boolean>> = [
     async () => {
-      const [row] = await db
+      const [row] = await query
         .select({ id: chats.id })
         .from(chats)
         .where(and(
@@ -395,7 +399,7 @@ export async function isContactOf(
     },
     async () => {
       const mine = aliasedTable(chatParticipants, "mine")
-      const [row] = await db
+      const [row] = await query
         .select({ id: mine.id })
         .from(mine)
         .innerJoin(chatParticipants, and(eq(chatParticipants.chatId, mine.chatId), eq(chatParticipants.userId, targetUserId)))
@@ -405,7 +409,7 @@ export async function isContactOf(
     },
     async () => {
       const mine = aliasedTable(members, "mine")
-      const [row] = await db
+      const [row] = await query
         .select({ id: mine.id })
         .from(mine)
         .innerJoin(spaces, and(eq(spaces.id, mine.spaceId), isNull(spaces.deleted)))
@@ -415,7 +419,7 @@ export async function isContactOf(
       return row !== undefined
     },
     async () => {
-      const [row] = await db
+      const [row] = await query
         .select({ id: agentGrants.id })
         .from(agentGrants)
         .innerJoin(users, eq(users.id, agentGrants.botUserId))
@@ -470,12 +474,12 @@ export function botReachModeFromEnv(env: Record<string, string | undefined> = pr
 export async function ensureBotCanReach(
   actor: DbUser,
   targetUserId: number,
-  options: { ignoreDmChatId?: number; action: string; mode?: BotReachMode },
+  options: { ignoreDmChatId?: number; action: string; mode?: BotReachMode; query?: Query },
 ): Promise<void> {
   if (actor.bot !== true) return
   const mode = options.mode ?? botReachModeFromEnv()
   if (mode === "off") return
-  if (await isContactOf(actor, targetUserId, { ignoreDmChatId: options.ignoreDmChatId })) return
+  if (await isContactOf(actor, targetUserId, { ignoreDmChatId: options.ignoreDmChatId, query: options.query })) return
   log.warn("Bot reached outside its contacts", {
     botUserId: actor.id,
     targetUserId,
