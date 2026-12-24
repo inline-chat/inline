@@ -347,6 +347,27 @@ impl Ledger {
         Ok(())
     }
 
+    /// The person whose lasting yes to a tool that acts counts in this
+    /// thread. Kept beside the thread's settings and not in them: a subthread
+    /// or fork that starts from those settings asks for itself.
+    pub(crate) fn thread_yes(&self, chat_id: i64) -> rusqlite::Result<Option<i64>> {
+        let user = self.default_value(&thread_yes_key(chat_id))?;
+        Ok(user.and_then(|user| user.parse().ok()))
+    }
+
+    pub(crate) fn save_thread_yes(&self, chat_id: i64, user_id: i64) -> rusqlite::Result<()> {
+        self.save_default_value(&thread_yes_key(chat_id), &user_id.to_string())
+    }
+
+    pub(crate) fn forget_thread_yes(&self, chat_id: i64) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "DELETE FROM v2_defaults WHERE key = ?1",
+            params![thread_yes_key(chat_id)],
+        )?;
+        Ok(())
+    }
+
     /// Every saved thread: (chat, settings, composer configuration).
     pub(crate) fn threads(&self) -> rusqlite::Result<Vec<(i64, String, Option<String>)>> {
         let connection = self.connection.lock().expect("ledger poisoned");
@@ -933,6 +954,10 @@ fn now_seconds() -> i64 {
         .unwrap_or_default()
 }
 
+fn thread_yes_key(chat_id: i64) -> String {
+    format!("thread_yes:{chat_id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1003,6 +1028,27 @@ mod tests {
             )]
         );
     }
+
+    #[test]
+    fn a_lasting_yes_stays_with_its_own_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite");
+        {
+            let ledger = Ledger::open(&path).unwrap();
+            ledger.save_thread(7, "{}", None).unwrap();
+            ledger.save_thread_yes(7, 42).unwrap();
+        }
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(ledger.thread_yes(7).unwrap(), Some(42));
+        // Neither a fork nor the thread its work moves to takes it along.
+        ledger.copy_thread(7, 8).unwrap();
+        ledger.move_thread(7, 9).unwrap();
+        assert_eq!(ledger.thread_yes(8).unwrap(), None);
+        assert_eq!(ledger.thread_yes(9).unwrap(), None);
+        ledger.forget_thread_yes(7).unwrap();
+        assert_eq!(ledger.thread_yes(7).unwrap(), None);
+    }
+
     #[test]
     fn agent_defaults_survive_reopening() {
         let dir = tempfile::tempdir().unwrap();

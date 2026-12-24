@@ -92,6 +92,18 @@ pub struct ClaudeHarnessConfig {
 }
 
 impl ClaudeHarnessConfig {
+    /// The tools of the stdio servers that act, by Claude's names.
+    fn acting_tools(&self) -> Vec<String> {
+        self.stdio_mcp_servers
+            .iter()
+            .flat_map(|server| {
+                server
+                    .acting()
+                    .map(|tool| format!("mcp__{}__{tool}", server.name))
+            })
+            .collect()
+    }
+
     pub fn new(executable: impl Into<PathBuf>, driver_version: impl Into<String>) -> Self {
         Self {
             executable: executable.into(),
@@ -906,6 +918,7 @@ impl HarnessDriver for ClaudeHarness {
                 version,
                 self.signed_out.clone(),
                 app_copy.then(|| options.command()),
+                self.config.acting_tools(),
             )
             .await?;
             // Restore positive consumption facts from the available transcript;
@@ -1480,6 +1493,7 @@ impl ClaudeSession {
         version: ClaudeVersion,
         signed_out: Arc<std::sync::atomic::AtomicBool>,
         app_copy: Option<CommandSpec>,
+        acting_tools: Vec<String>,
     ) -> Result<Self, OpenError> {
         let slot = Arc::new(Mutex::new(None));
         let config = ClientConfig {
@@ -1509,7 +1523,9 @@ impl ClaudeSession {
             hub: EventHub::new(key.clone(), DEFAULT_HUB_CAPACITY),
             key,
             client,
-            mapper: Mutex::new(ClaudeMapper::new(Some(cwd.clone()))),
+            mapper: Mutex::new(
+                ClaudeMapper::new(Some(cwd.clone())).with_acting_tools(acting_tools),
+            ),
             tracker: Mutex::new(RunStateTracker::new(RunState::Idle)),
             replies: Mutex::new(HashMap::new()),
             initialize: Some(init),

@@ -711,6 +711,7 @@ impl HarnessDriver for OpenCodeHarness {
                 connection.link.clone(),
                 connection.bus.clone(),
                 Arc::downgrade(shared),
+                crate::catalog::acting_tools(&shared.config.stdio_mcp_servers),
             );
             shared
                 .state()

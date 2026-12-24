@@ -572,6 +572,15 @@ pub struct Interaction {
     pub native: Value,
 }
 
+impl Interaction {
+    /// Whether a yes that counts for the thread answers it: it offers
+    /// [`Decision::ALLOW_IN_THREAD`].
+    pub fn takes_thread_yes(&self) -> bool {
+        matches!(&self.kind, InteractionKind::Approval { decisions, .. }
+            if decisions.iter().any(|decision| decision.id.as_str() == Decision::ALLOW_IN_THREAD))
+    }
+}
+
 /// What an interaction asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -682,6 +691,27 @@ pub struct Decision {
     /// Native decision value sent back verbatim.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub native: Value,
+}
+
+impl Decision {
+    /// Id of the lasting yes that counts for one Inline thread.
+    pub const ALLOW_IN_THREAD: &'static str = "allow_in_thread";
+
+    /// The lasting yes for a tool of a [`StdioMcpServer`](crate::StdioMcpServer)
+    /// that acts. It takes the place of the harness's own, which would count
+    /// for the whole project. The harness hears a plain yes (`native`) and
+    /// remembers nothing; the bridge keeps the choice with the thread and
+    /// gives this answer from then on.
+    pub fn allow_in_thread(native: Value) -> Self {
+        Self {
+            id: DecisionId::new(Self::ALLOW_IN_THREAD).expect("static decision id"),
+            label: "Yes, and don't ask again in this thread".to_owned(),
+            kind: DecisionKind::AcceptAndRemember,
+            description: None,
+            accepts_message: false,
+            native,
+        }
+    }
 }
 
 /// Decision category.

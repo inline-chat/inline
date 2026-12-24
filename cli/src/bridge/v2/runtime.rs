@@ -2079,8 +2079,14 @@ impl Runtime {
     }
 
     /// Keeps a person's permission pick as the agent's default for new
-    /// threads.
-    fn remember_permission(&self, change: &SettingsChange) {
+    /// threads. Any pick ends the thread's lasting yes: from here on the mode
+    /// decides again.
+    fn remember_permission(&self, chat_id: i64, change: &SettingsChange) {
+        if change.permission_mode.is_some()
+            && let Err(error) = self.agent.ledger.forget_thread_yes(chat_id)
+        {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} lasting yes not ended: {error}");
+        }
         let Some(mode) = settings::permission_pick(change) else {
             return;
         };
@@ -2754,7 +2760,7 @@ impl Runtime {
             Ok(settings::Invocation::Change(change)) => {
                 settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
                 self.save_thread(chat_id);
-                self.remember_permission(&change);
+                self.remember_permission(chat_id, &change);
                 SessionOp::Settings(change)
             }
             Ok(settings::Invocation::Folder(id)) => {
@@ -2854,7 +2860,7 @@ impl Runtime {
                 Ok(settings::Invocation::Change(change)) => {
                     settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
                     self.save_thread(chat_id);
-                    self.remember_permission(&change);
+                    self.remember_permission(chat_id, &change);
                     if self.works.contains_key(&chat_id) {
                         self.ask(chat_id, |reply| Command::Session {
                             op: SessionOp::Settings(change),
