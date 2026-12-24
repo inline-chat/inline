@@ -87,6 +87,25 @@ describe("changing a dialog while its person reads the chat", () => {
   }
 })
 
+describe("changing an existing dialog while its space is deleted", () => {
+  for (const [name, change] of Object.entries({ follow, collapse })) {
+    test(name, async () => {
+      await db.insert(S.dialogs).values({ chatId: chat.id, userId: readerId, spaceId: chat.spaceId })
+
+      // Deleting a space locks its people and then its chats.
+      let changing!: Promise<unknown>
+      await db.transaction(async (tx) => {
+        await tx.select({ id: S.users.id }).from(S.users).where(eq(S.users.id, readerId)).for("update")
+        changing = change()
+        changing.catch(() => {})
+        await untilWaiting(1)
+        await tx.select({ id: S.chats.id }).from(S.chats).where(eq(S.chats.id, chat.id)).for("update")
+      })
+      await changing
+    })
+  }
+})
+
 describe("a person's first dialog while a message holds the chat", () => {
   for (const [name, change] of Object.entries({ follow, collapse })) {
     test(name, async () => {

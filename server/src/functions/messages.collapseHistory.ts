@@ -14,7 +14,7 @@ import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
-import { eq, sql } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 
 type Input = {
   peerId: InputPeer
@@ -46,9 +46,14 @@ export const collapseHistory = async (input: Input, context: FunctionContext): P
       : null
 
   const { maxId: effectiveMaxId, stored } = await db.transaction(async (tx) => {
-    // The person before their dialog, like reading. The dialog also needs its chat, and a message being sent
+    // The person before their dialog, like reading. A new dialog also needs its chat, and a message being sent
     // holds the chat before it numbers its people, so the chat comes first.
-    await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, chat.id)).for("key share")
+    const [existing] = await tx
+      .select({ id: dialogs.id })
+      .from(dialogs)
+      .where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, context.currentUserId)))
+      .limit(1)
+    if (!existing) await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, chat.id)).for("key share")
     await lockUsersInOrder(tx, [context.currentUserId])
     const [dialog] = await tx
       .insert(dialogs)
