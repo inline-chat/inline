@@ -1225,11 +1225,12 @@ impl Renderer {
         }
         // One progress message for the whole turn uses the turn's own time. A
         // bridge that stops may end a turn before hearing that it started.
+        let lead = std::mem::take(&mut self.start_lead_ms);
         let elapsed = if self.turn_slots <= 1 {
             duration_ms.unwrap_or_else(|| match self.turn {
                 Some(_) => now.saturating_sub(self.turn_started_ms),
                 None => self.slot_elapsed(now),
-            }) + std::mem::take(&mut self.start_lead_ms)
+            }) + lead
         } else {
             self.slot_elapsed(now)
         };
@@ -5332,6 +5333,26 @@ mod tests {
         renderer.starting(now + 60_000);
         let ops = run(&mut renderer, vec![(now + 62_000, stopped())]);
         assert_eq!(kinds(&ops), vec!["end 3: Stopped after 2s".to_owned()]);
+        // Nor with the wait before a turn that went on in a second message.
+        renderer.starting(now + 100_000);
+        let update = completed(
+            "u1",
+            message("Halfway."),
+            Some(AgentMessagePhase::Delivered),
+        );
+        run(
+            &mut renderer,
+            vec![
+                (now + 104_000, turn(TurnPhase::Started { inputs: vec![] })),
+                (now + 105_000, command("c1")),
+                (now + 106_000, update),
+                (now + 107_000, command("c2")),
+                (now + 108_000, finished(None, TurnOutcome::Completed)),
+            ],
+        );
+        renderer.starting(now + 200_000);
+        let ops = run(&mut renderer, vec![(now + 202_000, stopped())]);
+        assert_eq!(kinds(&ops), vec!["end 6: Stopped after 2s".to_owned()]);
     }
 
     #[test]
