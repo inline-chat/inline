@@ -1031,6 +1031,9 @@ pub(crate) struct RelayHost<'a> {
     pub(crate) bot: &'a InlineClient,
     pub(crate) inline_events: &'a mut LosslessEventReceiver,
     pub(crate) dm_chat_id: InlineId,
+    /// When the bot was set up, in seconds. As with the coding agents,
+    /// messages from before it are not input; `0` takes them all.
+    pub(crate) accept_messages_after: i64,
     pub(crate) connection_lease: Option<&'a ProviderConnectionLease>,
     pub(crate) report: &'a (dyn Fn(&RelayHealth) + Sync),
 }
@@ -1054,6 +1057,7 @@ pub(crate) async fn serve_relay(
         bot,
         inline_events,
         dm_chat_id,
+        accept_messages_after,
         connection_lease,
         report,
     } = host;
@@ -1128,6 +1132,7 @@ pub(crate) async fn serve_relay(
                     lease.observe(delivery.event(), bot);
                 }
                 let mapped = match guest_candidate(delivery.event(), dm_chat_id, owner_user_id) {
+                    _ if is_older_message(delivery.event(), accept_messages_after) => None,
                     Some(candidate) => admit_guest(bot, guest_store, dm_chat_id, candidate).await,
                     None => relay_event(delivery.event(), dm_chat_id),
                 };
@@ -1203,6 +1208,13 @@ pub(crate) fn report_readiness(
         Some(ConnectorHealth::Ready) => readiness.mark_ready(installation_id),
         None => readiness.mark_restarting(installation_id),
     }
+}
+
+/// Whether `event` is a message sent before `accept_messages_after`. A bot
+/// that starts for the first time, or without its local data, is handed what
+/// was said in its chats before.
+fn is_older_message(event: &ClientEvent, accept_messages_after: i64) -> bool {
+    matches!(event, ClientEvent::MessageStored { message } if message.timestamp < accept_messages_after)
 }
 
 /// Maps a bot client event to a relay event for the owner DM. Events from
@@ -1417,6 +1429,7 @@ pub(crate) async fn run_dots_relay(
             bot: &bot,
             inline_events: &mut inline_events,
             dm_chat_id,
+            accept_messages_after: installation.accept_messages_after,
             connection_lease: Some(connection_lease),
             report: &report,
         },
@@ -1481,6 +1494,202 @@ mod tests {
             relay_event(&stored(42, false, text, true), dm),
             Some(InlineEvent::Message { message_id: 9, .. })
         ));
+    }
+
+    /// An agent that only notes what it is sent.
+    #[derive(Default)]
+    struct NotingAgent {
+        sent: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl inline_relay::Connector for NotingAgent {
+        fn capabilities(&self) -> inline_relay::Capabilities {
+            inline_relay::Capabilities {
+                reactions: false,
+                send_files: false,
+                max_file_bytes: 0,
+                edits: false,
+                turns: false,
+                reply_threads: false,
+                interrupt: false,
+            }
+        }
+        fn run<'a>(
+            &'a self,
+            _checkpoint: Option<String>,
+            events: tokio::sync::mpsc::Sender<inline_relay::ConnectorEvent>,
+        ) -> BoxFuture<'a, inline_relay::ConnectorResult<()>> {
+            Box::pin(async move {
+                let ready = inline_relay::ConnectorEvent::Health(ConnectorHealth::Ready);
+                let _ = events.send(ready).await;
+                events.closed().await;
+                Ok(())
+            })
+        }
+        fn send<'a>(
+            &'a self,
+            message: &'a inline_relay::OutboundMessage,
+        ) -> BoxFuture<'a, inline_relay::ConnectorResult<String>> {
+            Box::pin(async move {
+                let mut sent = self.sent.lock().unwrap();
+                sent.push(message.text.clone());
+                Ok(format!("remote-{}", sent.len()))
+            })
+        }
+        fn find_sent<'a>(
+            &'a self,
+            _request_id: &'a str,
+            _reply_to: Option<&'a str>,
+        ) -> BoxFuture<'a, inline_relay::ConnectorResult<Option<String>>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn set_reaction<'a>(
+            &'a self,
+            _message_id: &'a str,
+            _emoji: Option<&'a str>,
+        ) -> BoxFuture<'a, inline_relay::ConnectorResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn fetch_file<'a>(
+            &'a self,
+            _message_id: &'a str,
+            _file: &'a inline_relay::RemoteFile,
+        ) -> BoxFuture<'a, inline_relay::ConnectorResult<Option<FileData>>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn answer_confirmation<'a>(
+            &'a self,
+            _message_id: &'a str,
+            _key: &'a str,
+            _accept: bool,
+        ) -> BoxFuture<'a, inline_relay::ConnectorResult<inline_relay::ConfirmationAnswer>>
+        {
+            Box::pin(async { Ok(inline_relay::ConfirmationAnswer::Applied) })
+        }
+        fn describe(&self) -> BoxFuture<'_, String> {
+            Box::pin(async { String::new() })
+        }
+    }
+
+    /// The owner writing `text` at `timestamp`, naming the bot.
+    fn said(chat: i64, id: i64, timestamp: i64, text: &str) -> ClientEvent {
+        let content = MessageContent::Text { text: text.into() };
+        let ClientEvent::MessageStored { mut message } = stored(chat, false, content, false) else {
+            unreachable!();
+        };
+        message.message_id = InlineId::new(id);
+        message.timestamp = timestamp;
+        message.reply_to_message_id = None;
+        message.metadata.mentioned = Some(true);
+        ClientEvent::MessageStored { message }
+    }
+
+    /// Runs a bridge set up at `setup` over `state` while `events` arrive,
+    /// until the agent was sent `last`.
+    async fn bridge_run(
+        state: &Path,
+        setup: i64,
+        events: Vec<ClientEvent>,
+        last: &str,
+    ) -> Vec<String> {
+        const OWNER: i64 = 100;
+        let dm_chat_id = InlineId::new(42);
+        let backend = inline_client::InMemoryBackend::new();
+        backend.push_event_batch(events);
+        let bot = InlineClient::builder().backend(backend).build().spawn();
+        let mut inline_events = bot.take_lossless_events().unwrap();
+        bot.connect(inline_client::ConnectRequest::new(
+            inline_client::AuthCredential::AccessToken {
+                token: inline_client::AuthToken::try_new("synthetic-bot").unwrap(),
+            },
+        ))
+        .await
+        .unwrap();
+        let bot_store = SqliteStore::open_in_memory().unwrap();
+        let agent = Arc::new(NotingAgent::default());
+        let relay = Arc::new(Relay::new(
+            agent.clone(),
+            Arc::new(BotDm::new(bot.clone(), bot_store.clone(), dm_chat_id, None, None).unwrap()),
+            Arc::new(RelayStore::open(state).unwrap()),
+            RelayConfig {
+                owner_user_id: OWNER,
+                agent_name: "Agent".into(),
+                network_name: "Network".into(),
+                request_salt: "bot-1".into(),
+                mirror_owner_default: true,
+            },
+        ));
+        relay.recover().await.unwrap();
+        let arrived = async {
+            while times(&agent.sent.lock().unwrap(), last) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let served = serve_relay(
+            RelayHost {
+                label: "",
+                log_target: "inline::bridge::dots",
+                network: "Network",
+                relay,
+                bot: &bot,
+                inline_events: &mut inline_events,
+                dm_chat_id,
+                accept_messages_after: setup,
+                connection_lease: None,
+                report: &|_| {},
+            },
+            arrived,
+            &bot_store,
+            OWNER,
+        );
+        tokio::time::timeout(Duration::from_secs(20), served)
+            .await
+            .expect("the last message reaches the agent")
+            .unwrap();
+        bot.shutdown().await.unwrap();
+        agent.sent.lock().unwrap().clone()
+    }
+
+    fn times(sent: &[String], word: &str) -> usize {
+        sent.iter().filter(|text| text.contains(word)).count()
+    }
+
+    #[tokio::test]
+    async fn messages_from_before_setup_are_not_sent_to_the_agent() {
+        const SETUP: i64 = 1_000;
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("relay.sqlite");
+        // What the chats hold when the bridge starts for the first time.
+        let before_start = vec![
+            said(42, 1, 10, "old-direct"),
+            said(42, 2, SETUP - 1, "just-before-setup"),
+            said(57, 3, 20, "old-elsewhere"),
+            said(42, 4, SETUP, "at-setup"),
+            said(42, 5, SETUP + 30, "before-the-start"),
+        ];
+        let first = bridge_run(&state, SETUP, before_start.clone(), "before-the-start").await;
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert_eq!(times(&first, "at-setup"), 1);
+        assert_eq!(times(&first, "before-the-start"), 1);
+
+        // A restart that is handed everything again sends only what is new.
+        let mut again = before_start.clone();
+        again.push(said(42, 6, SETUP + 60, "after-the-restart"));
+        let second = bridge_run(&state, SETUP, again, "after-the-restart").await;
+        assert_eq!(second.len(), 1, "{second:?}");
+
+        // Without a saved setup time nothing is left out.
+        let unknown = folder.path().join("unknown.sqlite");
+        let all = bridge_run(&unknown, 0, before_start, "before-the-start").await;
+        for word in [
+            "old-direct",
+            "just-before-setup",
+            "old-elsewhere",
+            "at-setup",
+            "before-the-start",
+        ] {
+            assert_eq!(times(&all, word), 1, "{word}: {all:?}");
+        }
     }
 
     #[test]

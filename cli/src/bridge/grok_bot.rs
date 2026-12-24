@@ -453,6 +453,7 @@ pub(crate) async fn run_grokbot_relay(
                     bot: &bot,
                     inline_events: &mut inline_events,
                     dm_chat_id,
+                    accept_messages_after: installation.accept_messages_after,
                     connection_lease: Some(connection_lease),
                     report: &report,
                 },
@@ -747,6 +748,8 @@ impl<'a> Roster<'a> {
         );
         let owner_control = self.owner_control.clone();
         let owner_user_id = self.owner_user_id;
+        // An extra bot the bridge takes over again has older messages too.
+        let accept_messages_after = self.installation.accept_messages_after;
         Box::pin(async move {
             run_satellite(
                 config,
@@ -756,6 +759,7 @@ impl<'a> Roster<'a> {
                 state_dir,
                 owner_control,
                 owner_user_id,
+                accept_messages_after,
                 satellite,
                 stopped,
             )
@@ -1445,6 +1449,7 @@ async fn run_satellite(
     state_dir: &Path,
     owner_control: Option<Arc<super::owner_control::OwnerControl>>,
     owner_user_id: i64,
+    accept_messages_after: i64,
     mut satellite: Satellite,
     mut stopped: watch::Receiver<bool>,
 ) {
@@ -1546,6 +1551,7 @@ async fn run_satellite(
                     bot: &bot,
                     inline_events: &mut events,
                     dm_chat_id,
+                    accept_messages_after,
                     connection_lease: None,
                     report: &report,
                 },
