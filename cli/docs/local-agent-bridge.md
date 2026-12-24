@@ -164,6 +164,9 @@ names are forwarded as typed.
 
 Mid-turn direct input steers the running turn when the provider supports it.
 
+`/stop` and `/release` stop the agent before Inline hears of it
+(`Actor::stop`, `Actor::hand_back`), so a slow Inline does not keep it working.
+
 ## Sessions
 
 - `/sessions` (or pasting a `codex://threads/…` link, `claude --resume <id>`

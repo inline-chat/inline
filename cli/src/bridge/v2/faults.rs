@@ -111,6 +111,8 @@ struct FakeSession {
     still_closing: std::sync::atomic::AtomicBool,
     /// It refuses to end its turn.
     stop_refused: std::sync::atomic::AtomicBool,
+    /// A stop takes until the test lets it end.
+    slow_stop: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Input it took into the running turn and drops unread when that turn is
     /// interrupted, as Codex does.
     unread: Mutex<Vec<InputId>>,
@@ -238,6 +240,12 @@ impl Session for FakeSession {
             }
             Op::Interrupt { .. } => {
                 self.stops.lock().unwrap().push("interrupt".to_owned());
+                if let Some(end) = self.slow_stop.lock().unwrap().clone() {
+                    return Box::pin(async move {
+                        end.acquire().await.unwrap().forget();
+                        Ok(OpOutcome::accepted())
+                    });
+                }
                 let unread = std::mem::take(&mut *self.unread.lock().unwrap());
                 if !unread.is_empty() {
                     let turn = self.live.lock().unwrap().take().expect("a turn runs");
@@ -718,6 +726,7 @@ fn session_fixture_on(
         lets_go_later: Default::default(),
         still_closing: Default::default(),
         stop_refused: Default::default(),
+        slow_stop: Mutex::new(None),
         unread: Mutex::new(Vec::new()),
         follow_up: Mutex::new(None),
     });
@@ -3923,6 +3932,118 @@ async fn a_release_during_a_turn_stops_it_and_shows_how_to_continue() {
         assert_eq!(posted.containing("Releasing Fault."), 0, "{shown:?}");
         assert!(!posted.has_buttons(), "{shown:?}");
     }
+}
+
+/// Inline can take a minute to answer. The agent is stopped before Inline
+/// hears of it, or it would work on until then.
+#[tokio::test]
+async fn a_stop_and_a_release_reach_the_agent_while_inline_does_not_answer() {
+    for control in [Control::Stop, Control::Release(ReleaseCause::Asked)] {
+        let backend = inline_client::InMemoryBackend::new();
+        let posted = record_posts(&backend);
+        let (runtime, harness, mut cleanup) =
+            session_fixture_on(false, true, true, backend.clone());
+        let tx = spawn_work(&runtime, &mut cleanup);
+        working_turn(&runtime, &harness, &tx, &posted).await;
+        // What the turn's start reports is answered still.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        backend.handle_rpc(|_, input| {
+            Box::pin(async move {
+                match input {
+                    proto::rpc_call::Input::UpdateAgentSessionState(_)
+                    | proto::rpc_call::Input::SendMessage(_) => std::future::pending().await,
+                    _ => Err(inline_client::BackendError::new(
+                        inline_client::ClientErrorCategory::Network,
+                        "offline",
+                    )),
+                }
+            })
+        });
+        let (reply, answer) = oneshot::channel();
+        tx.send(Command::Control {
+            control,
+            actor: 1,
+            reply,
+        })
+        .await
+        .unwrap();
+        until(|| *harness.session.stops.lock().unwrap() == ["interrupt"]).await;
+        // Whoever stopped it hears so at once too.
+        if matches!(control, Control::Stop) {
+            let answer = tokio::time::timeout(Duration::from_secs(1), answer).await;
+            assert_eq!(answer.expect("no answer").unwrap(), None);
+        }
+    }
+}
+
+/// An agent can take a while to stop: the chat shows that it is stopping.
+#[tokio::test]
+async fn a_slow_stop_shows_as_stopping() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend.clone());
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (_, command) = input(&runtime, 711);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let kept = reported.clone();
+    backend.handle_rpc(move |_, input| {
+        if let proto::rpc_call::Input::UpdateAgentSessionState(update) = input {
+            kept.lock().unwrap().push(update.state.unwrap().run_state);
+        }
+        Box::pin(async {
+            Ok(proto::rpc_result::Result::UpdateAgentSessionState(
+                Default::default(),
+            ))
+        })
+    });
+    let end = Arc::new(tokio::sync::Semaphore::new(0));
+    *harness.session.slow_stop.lock().unwrap() = Some(end.clone());
+    let (reply, mut answer) = oneshot::channel();
+    tx.send(Command::Control {
+        control: Control::Stop,
+        actor: 1,
+        reply,
+    })
+    .await
+    .unwrap();
+    let stopping = proto::AgentRunState::Stopping as i32;
+    until(|| reported.lock().unwrap().contains(&stopping)).await;
+    assert_eq!(*harness.session.stops.lock().unwrap(), ["interrupt"]);
+    assert!(answer.try_recv().is_err(), "answered before it stopped");
+    end.add_permits(1);
+    assert_eq!(answer.await.unwrap(), None);
+}
+
+/// A stopped turn is over for the rest of the bridge at once, not when Inline
+/// has shown what it wrote: another task may start, and a fork goes on from it.
+#[tokio::test]
+async fn a_stopped_turn_is_over_before_inline_shows_it() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    runtime.ensure_work(9, None).await.unwrap();
+    let tx = runtime.works[&9].tx.clone();
+    let _ = turn_with_unread(&runtime, &harness, &tx).await;
+    until(|| *runtime.works[&9].phase.borrow() == WorkPhase::Running).await;
+    let turn = harness.session.live.lock().unwrap().clone();
+    // What the turn's start reports is answered still.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    backend.handle_rpc(|_, _| Box::pin(std::future::pending()));
+    let (reply, answer) = oneshot::channel();
+    tx.send(Command::Control {
+        control: Control::Stop,
+        actor: 1,
+        reply,
+    })
+    .await
+    .unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(1), answer).await;
+    assert_eq!(answer.expect("no answer").unwrap(), None);
+    let work = &runtime.works[&9];
+    assert_eq!(*work.phase.borrow(), WorkPhase::Idle);
+    assert_eq!(work.fork_point().unwrap().1, turn);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
 /// An agent whose turn goes on never closes the session, so the chat says

@@ -995,11 +995,16 @@ impl Actor {
                 reply,
             } => {
                 let toast = self.control(control, actor).await;
+                self.publish_phase();
                 // Whoever asked was told it was busy and stopped waiting:
                 // the outcome still reaches the chat.
                 if let Err(Some(toast)) = reply.send(toast) {
                     self.notice(&toast).await;
                 }
+                // The next message may already wait: it must find the session
+                // as this left it, which can be closed.
+                self.read_ready().await;
+                self.report().await;
             }
             Command::Action {
                 message_id,
@@ -1290,27 +1295,42 @@ impl Actor {
             // Asked twice: the first notice already says what follows.
             format!("Still releasing {agent}; this takes a few seconds.")
         });
-        if again.is_none() && self.session.is_some() {
-            let text = format!("Releasing {agent}. How to continue follows once it lets go.");
-            self.release_notice = self.notice(&text).await;
+        let text = (again.is_none() && self.session.is_some())
+            .then(|| format!("Releasing {agent}. How to continue follows once it lets go."));
+        let held = self.held_session();
+        if let Some(session) = &held
+            && let Err(error) = self.take_queued(session).await
+        {
+            log::debug!(target: "inline::bridge::v2", "chat={} handing back with its queue: {error:?}", self.chat_id);
         }
-        if let Some(session) = self.held_session() {
-            let queued = self.take_queued(&session).await;
-            let ended =
-                tokio::time::timeout(END_WORK_WITHIN, end_work(&session, UserId(actor))).await;
-            log::debug!(target: "inline::bridge::v2", "chat={} handing back queued={queued:?} ended={ended:?}", self.chat_id);
-            if let Ok(Err(error)) = ended {
-                let text = format!(
-                    "{} was not released, because its turn could not be stopped: {}",
-                    self.agent.agent_name,
-                    error.reason()
-                );
-                if let Some(notice) = self.release_notice.take() {
-                    self.edit(notice, &paragraph(&text), None).await;
-                }
-                self.release_held().await;
-                return None;
+        // Both at once: the agent stops however long Inline takes to show it.
+        let telling = async {
+            match &text {
+                Some(text) => self.notice(text).await,
+                None => self.release_notice,
             }
+        };
+        let ending = async {
+            let Some(session) = &held else {
+                return Ok(());
+            };
+            tokio::time::timeout(END_WORK_WITHIN, end_work(session, UserId(actor)))
+                .await
+                .unwrap_or(Ok(()))
+        };
+        let (notice, ended) = tokio::join!(telling, ending);
+        self.release_notice = notice;
+        if let Err(error) = ended {
+            let text = format!(
+                "{} was not released, because its turn could not be stopped: {}",
+                self.agent.agent_name,
+                error.reason()
+            );
+            if let Some(notice) = self.release_notice.take() {
+                self.edit(notice, &paragraph(&text), None).await;
+            }
+            self.release_held().await;
+            return None;
         }
         self.event(HoldEvent::ReleaseRequested {
             cause: ReleaseCause::Asked,
@@ -1390,12 +1410,13 @@ impl Actor {
     }
 
     /// Stop the running turn. Pause also takes this bridge's queued input out
-    /// of the native queue first, so nothing runs until a resume.
+    /// of the native queue first, so nothing runs until a resume. Inline hears
+    /// of it afterwards: it may take a minute to answer, and the agent would
+    /// work on until then.
     async fn stop(&mut self, pause: bool) -> Option<String> {
         let Some(session) = self.held_session() else {
             if pause {
                 self.paused = true;
-                self.report().await;
                 return None;
             }
             return Some(match self.drop_waiting() {
@@ -1410,7 +1431,6 @@ impl Actor {
                 // chat no longer reports Paused.
                 self.paused = false;
                 self.release_held().await;
-                self.report().await;
                 return Some(format!(
                     "Could not hold queued input, so the agent was not paused: {}",
                     error.reason()
@@ -1420,16 +1440,28 @@ impl Actor {
         let live = session.live_work();
         if live.turn.is_some() {
             self.stopping = true;
-            self.report().await;
-            if let Err(error) = session
-                .control(Op::Interrupt {
-                    cancel_queued: false,
-                })
-                .await
-            {
+            let mut interrupt = session.control(Op::Interrupt {
+                cancel_queued: false,
+            });
+            let stopped = tokio::select! {
+                biased;
+                stopped = &mut interrupt => {
+                    // A report cut off here may not have reached Inline.
+                    self.reported = None;
+                    stopped
+                }
+                // Shown while the agent takes its time to stop.
+                () = self.report() => interrupt.await,
+            };
+            if let Err(error) = stopped {
                 self.stopping = false;
-                self.report().await;
                 return Some(format!("Could not stop: {}", error.reason()));
+            }
+            // A fork goes on from here, also before the end was shown.
+            if session.live_work().turn.is_none()
+                && let Ok(mut last) = self.last_turn.lock()
+            {
+                *last = live.turn;
             }
         } else if !pause && !live.children.is_empty() {
             // Only background work is left running (a shell or a sub-agent
@@ -1440,10 +1472,6 @@ impl Actor {
         } else if !pause {
             return Some(NOTHING_RUNNING.to_owned());
         }
-        // The next message may already wait: it must find the session as this
-        // stop left it, which can be closed.
-        self.read_ready().await;
-        self.report().await;
         None
     }
 
@@ -4655,9 +4683,15 @@ impl Actor {
 
     fn publish_phase(&self) {
         self.update_busy.set_reason(self.update_busy_reason());
+        // A stopped turn is over before all it wrote was shown.
+        let stopped = self.stopping
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.live_work().turn.is_none());
         let phase = if self.paused {
             WorkPhase::Paused
-        } else if self.turn.is_some() {
+        } else if self.turn.is_some() && !stopped {
             WorkPhase::Running
         } else if self.native.is_some() || self.session.is_some() {
             WorkPhase::Idle
