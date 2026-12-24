@@ -45,8 +45,10 @@ struct ShareContentReader: Sendable {
     var attachments: [Attachment] = []
     var texts: [String] = []
     for item in items {
-      if let text = item.text { texts.append(text) }
-      attachments += item.attachments.map(classify)
+      let own = item.attachments.map(classify)
+      attachments += own
+      // An app may give a text file's text next to the file too. It goes once, as the file.
+      if let text = item.text, await !isContent(text, ofFileIn: own) { texts.append(text) }
     }
     // Read together, kept in the order they were shared.
     let pieces = await withTaskGroup(of: (Int, Piece).self) { group in
@@ -117,6 +119,18 @@ struct ShareContentReader: Sendable {
       guard case let .text(text)? = await item(from: provider, typeIdentifier: typeIdentifier) else { return .unsupported }
       return .text(text)
     }
+  }
+
+  private static func isContent(_ text: String, ofFileIn attachments: [Attachment]) async -> Bool {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return false }
+    for case let .file(file) in attachments {
+      guard case let .provider(provider, typeIdentifier) = file.source, UTType(typeIdentifier)?.conforms(to: .text) == true,
+            case let .text(content)? = await item(from: provider, typeIdentifier: typeIdentifier)
+      else { continue }
+      if content.trimmingCharacters(in: .whitespacesAndNewlines) == text { return true }
+    }
+    return false
   }
 
   private enum Item: Sendable {

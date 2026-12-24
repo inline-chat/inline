@@ -240,6 +240,24 @@ struct ShareContentTests {
     #expect(prepared.map(\.mimeType) == ["text/plain", "text/csv", "text/plain"])
   }
 
+  @Test("a text file's text, also given next to the file, goes once", arguments: [true, false])
+  func textGivenTwice(asString: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let notes = root.appendingPathComponent("notes.txt")
+    try Data("one\ntwo\n".utf8).write(to: notes)
+    let file = asString
+      ? NSItemProvider(item: "one\ntwo\n" as NSString, typeIdentifier: UTType.plainText.identifier)
+      : try #require(NSItemProvider(contentsOf: notes))
+    file.suggestedName = "notes.txt"
+
+    let same = await ShareContentReader.read([.init(text: "one\ntwo", attachments: [file])]).content
+    #expect(same.texts.isEmpty && same.files.count == 1)
+    let other = await ShareContentReader.read([.init(text: "About it", attachments: [file])]).content
+    #expect(other.texts == ["About it"] && other.files.count == 1)
+  }
+
   @Test("the copies uploads are read from go away with a share iOS ended")
   func stagedCopies() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
