@@ -20,6 +20,7 @@ import { deleteChat } from "@in/server/functions/messages.deleteChat"
 import { createDialogFolder } from "@in/server/functions/messages.dialogFolders"
 import { getChats } from "@in/server/functions/messages.getChats"
 import { moveThread } from "@in/server/functions/messages.moveThread"
+import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { showInChatList as showInChatListForReal } from "@in/server/functions/messages.showInChatList"
 import { updateChatInfo } from "@in/server/functions/messages.updateChatInfo"
 import { updateDialogNotificationSettings } from "@in/server/functions/messages.updateDialogNotificationSettings"
@@ -33,6 +34,8 @@ import { chatTitleHash } from "@in/server/modules/encryption/chatTitleStorage"
 import { DIALOG_FOLLOWING, setDialogFollowModeForUsers } from "@in/server/modules/dialogFollow"
 import { authorizeLiveDeliveries } from "@in/server/modules/internalMessaging/liveAuthorization"
 import { MAX_LIVE_UPDATES } from "@in/server/modules/internalMessaging/liveDelivery"
+import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
+import { queueFirstMessageExperience } from "@in/server/modules/subthreadParentMaterialization"
 import { ensureLinkedSubthreadDialogs } from "@in/server/modules/subthreads"
 import { createUserGroup } from "@in/server/modules/userGroups"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
@@ -578,7 +581,71 @@ describe("messages.moveThread with subthreads", () => {
     })
     expect((await loadChat(Number((await creating!).chat.id))).spaceId).toBeNull()
   })
+
+  test("a subthread's first message while its parent is moving still puts one card in the parent", async () => {
+    const { space, person } = await setup({ creator: "member" })
+    const { parentId, side } = await sideTopic(space.id, person("creator"))
+    const canAccess = AccessGuards.hasChatAccess
+    let attempts = 0
+    // Only the move checks the parent in a transaction. It has locked the parent and nothing under it yet.
+    const checking = spyOn(AccessGuards, "hasChatAccess").mockImplementation(async (...args) => {
+      if (args[2] !== undefined && args[0].id === parentId && ++attempts === 1) {
+        await sendMessage({ peerId: chatPeer(side), message: "first" }, as(person("creator")))
+        await waitForLockWaiter()
+      }
+      return canAccess(...args)
+    })
+    try {
+      await moveThread({ chatId: parentId, spaceId: null }, as(person("creator")))
+    } finally {
+      checking.mockRestore()
+    }
+    await applicationBackgroundWork.waitForIdle()
+
+    expect(attempts).toBe(1)
+    expect([(await loadChat(parentId)).spaceId, (await loadChat(side)).spaceId]).toEqual([null, null])
+    await expectOneCard(parentId, side)
+  })
+
+  test("a subthread's card is put in once when something else locks the subthread before its parent", async () => {
+    const { space, person } = await setup({ creator: "member" })
+    const { parentId, side } = await sideTopic(space.id, person("creator"))
+    await db.transaction(async (tx) => {
+      // So that the card gives way here, not this transaction.
+      await tx.execute(sql`set local deadlock_timeout = '20s'`)
+      const lock = (id: number) => tx.select({ id: schema.chats.id }).from(schema.chats).where(eq(schema.chats.id, id)).for("update")
+      await lock(side)
+      queueFirstMessageExperience({
+        chat: await loadChat(side), message: { ...noForward, messageId: 1, mediaType: null },
+        text: "first", entities: undefined, currentUserId: person("creator").id,
+      })
+      await waitForLockWaiter()
+      await lock(parentId)
+    })
+    await applicationBackgroundWork.waitForIdle()
+    await expectOneCard(parentId, side)
+  })
 })
+
+/** A parent without messages, so only a card can be there, and a titled subthread of it. */
+async function sideTopic(spaceId: number, creator: schema.DbUser) {
+  const parent = await createChat({
+    title: "Parent", isPublic: false, spaceId: BigInt(spaceId), participants: [{ userId: BigInt(creator.id) }],
+  }, as(creator))
+  const parentId = Number(parent.chat.id)
+  const side = await createSubthread({ parentChatId: BigInt(parentId), title: "Side topic" }, as(creator))
+  return { parentId, side: Number(side.chat.id) }
+}
+
+const noForward = { fwdFromPeerUserId: null, fwdFromPeerChatId: null, fwdFromMessageId: null, fwdFromSenderId: null }
+
+async function expectOneCard(parentId: number, side: number) {
+  const cards = await db.select({ chatId: schema.messages.chatId }).from(schema.subthreadParentMessages)
+    .innerJoin(schema.messages, eq(schema.messages.globalId, schema.subthreadParentMessages.parentMessageGlobalId))
+    .where(eq(schema.subthreadParentMessages.childChatId, side))
+  expect(cards).toEqual([{ chatId: parentId }])
+  expect(await db.$count(schema.messages, eq(schema.messages.chatId, parentId))).toBe(1)
+}
 
 async function recordPushes(run: () => Promise<unknown>) {
   const pushed: { userId: number; kind: Update["update"]["oneofKind"]; chatId?: number; seq?: number }[] = []
