@@ -42,7 +42,7 @@ use crate::client::{
     CancelSignal, ClaudeClient, ClientConfig, ClientEvent, ConnectError, ControlError,
     ControlHandler, IncomingCall,
 };
-use crate::control::{InitializeRequest, InitializeResponse, ModelInfo};
+use crate::control::{InitializeRequest, InitializeResponse};
 use crate::input::{Priority, UserMessage};
 use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer};
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
@@ -361,26 +361,20 @@ impl ClaudeHarness {
         parse_permission_modes(&self.help())
     }
 
-    /// Marks and names the model that runs without a pick in `catalog`.
+    /// Names Claude's default in `catalog`, unless a model set for Claude Code
+    /// runs instead: its list doesn't show that.
     async fn name_default(
         &self,
         client: &ClaudeClient,
         init: &InitializeResponse,
         catalog: &mut Catalog,
     ) {
-        let Ok(settings) = client.get_settings(USAGE_TIMEOUT).await else {
-            return;
-        };
-        let set = |at| Some(settings.pointer(at)?.as_str()?.to_owned());
-        let own = self
-            .config
-            .model
-            .clone()
-            .or_else(|| set("/effective/env/ANTHROPIC_MODEL"))
-            .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
-            .or_else(|| set("/effective/model"))
-            .filter(|model| !model.is_empty() && model != "default");
-        name_default(init, own.as_deref(), catalog);
+        if self.config.model.is_none()
+            && std::env::var_os("ANTHROPIC_MODEL").is_none()
+            && let Ok(settings) = client.get_settings(USAGE_TIMEOUT).await
+        {
+            name_default(init, &settings, catalog);
+        }
     }
 
     /// Launch options with the flags this CLI lacks dropped.
@@ -1082,32 +1076,13 @@ fn held_by(live: &LiveSession) -> HeldBy {
     }
 }
 
-/// Marks `own`, a model the person set for Claude Code, as the default:
-/// Claude's list marks the account's. Without one, that entry ("Default
-/// (recommended)") reads as the model it runs ("Opus 5.6"), and its value
-/// stays, so picking it works the same.
-fn name_default(init: &InitializeResponse, own: Option<&str>, catalog: &mut Catalog) {
-    if let Some(own) = own {
-        let named = |model: &&ModelInfo| model.value == own;
-        let runs = |model: &&ModelInfo| model.resolved_model.as_deref() == Some(own);
-        let mut listed = init.models.iter();
-        let row = listed.clone().find(named).or_else(|| listed.find(runs));
-        let value = row.map_or(own, |model| model.value.as_str());
-        for model in &mut catalog.models {
-            model.is_default = model.value == value;
-        }
-        if row.is_none() {
-            catalog.models.push(DriverModelOption {
-                value: own.to_owned(),
-                label: own.to_owned(),
-                description: None,
-                reasoning: Vec::new(),
-                default_reasoning: None,
-                is_default: true,
-            });
-        }
-        return;
-    }
+/// Labels Claude's "Default (recommended)" entry with the model it runs
+/// ("Opus 5.6"). Its value stays, so picking it works the same. A model the
+/// person set shows in `settings`; one picked in a thread doesn't.
+fn name_default(init: &InitializeResponse, settings: &Value, catalog: &mut Catalog) {
+    let set = ["/effective/model", "/effective/env/ANTHROPIC_MODEL"]
+        .iter()
+        .any(|at| settings.pointer(at).is_some_and(|model| !model.is_null()));
     let runs = init
         .models
         .iter()
@@ -1118,7 +1093,8 @@ fn name_default(init: &InitializeResponse, own: Option<&str>, catalog: &mut Cata
         .iter()
         .find(|model| model.value != "default" && model.resolved_model.as_ref() == runs)
         .and_then(|model| model.display_name.clone());
-    if runs.is_some()
+    if !set
+        && runs.is_some()
         && let Some(name) = name
         && let Some(entry) = catalog.models.iter_mut().find(|model| model.is_default)
     {
@@ -2180,7 +2156,7 @@ mod catalog_tests {
 
     /// The answers of Claude Code 2.1.356.
     #[test]
-    fn the_default_is_what_a_thread_without_a_pick_runs() {
+    fn the_default_is_named_only_when_a_thread_without_a_pick_runs_it() {
         let init: InitializeResponse = serde_json::from_value(json!({"models": [
             {"value": "default", "resolvedModel": "claude-opus-5-6",
              "displayName": "Default (recommended)",
@@ -2189,26 +2165,28 @@ mod catalog_tests {
             {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6"}
         ]}))
         .unwrap();
-        for (own, value, label) in [
-            (None, "default", "Opus 5.6"),
-            // Set for Claude Code by its short or full name, or unlisted.
-            (Some("sonnet"), "sonnet", "Sonnet 5.6"),
-            (Some("claude-sonnet-5-6"), "sonnet", "Sonnet 5.6"),
+        for (settings, label) in [
+            (json!({"effective": {}}), "Opus 5.6"),
+            // Picked in the thread that answered, so not a default.
             (
-                Some("claude-opus-4-8"),
-                "claude-opus-4-8",
-                "claude-opus-4-8",
+                json!({"effective": {}, "applied": {"model": "claude-sonnet-5-6"}}),
+                "Opus 5.6",
+            ),
+            (
+                json!({"effective": {"model": "sonnet"}}),
+                "Default (recommended)",
+            ),
+            (
+                json!({"effective": {"env": {"ANTHROPIC_MODEL": "haiku"}}}),
+                "Default (recommended)",
             ),
         ] {
             let mut catalog = catalog_from(&init, &[]);
-            name_default(&init, own, &mut catalog);
-            let mut defaults = catalog.models.iter().filter(|model| model.is_default);
-            let default = defaults.next().unwrap();
-            assert_eq!(
-                (default.value.as_str(), default.label.as_str()),
-                (value, label)
-            );
-            assert!(defaults.next().is_none());
+            name_default(&init, &settings, &mut catalog);
+            assert_eq!(catalog.models[0].label, label, "{settings}");
+            // Picking it still goes back to Claude's default.
+            assert_eq!(catalog.models[0].value, "default");
+            assert!(catalog.models[0].is_default);
         }
     }
 }

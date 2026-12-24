@@ -2452,7 +2452,8 @@ impl Actor {
         let picked = settings::effective(&self.settings);
         let harness = self.agent.harness.clone();
         let half = picked.model.is_some() != picked.effort.is_some();
-        if !back && !(half && harness.settings_go_together()) {
+        let by_name = back || half && harness.settings_go_together();
+        if !by_name {
             return Some(self.settings.clone());
         }
         let scope = CatalogScope {

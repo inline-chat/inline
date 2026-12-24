@@ -3,7 +3,7 @@ use futures_util::StreamExt;
 use inline_agent_bridge::harness::*;
 use inline_agent_bridge::{
     HostToolCall, HostToolConfiguration, HostToolFuture, HostToolHandler, HostToolResult,
-    HostToolSpec, TurnOutcome,
+    HostToolSpec, ProviderSessionId, TurnOutcome,
 };
 use inline_agent_driver_acp::{AcpLaunchDescriptor, IsolatedAcpHarness};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -546,5 +546,18 @@ async fn a_new_session_is_on_the_agents_own_model_and_level() {
     assert_eq!(own_model(&harness, folder.clone()).await, "own");
     let chat = harness.open(spec(OpenMode::Start, folder)).await.unwrap();
     assert_eq!(reply(chat.as_ref(), "hello").await, "own low");
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reopened_session_without_a_level_is_on_the_agents_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let (harness, folder) = models_fixture(temp.path()).await;
+    own_model(&harness, folder.clone()).await;
+    let session = ProviderSessionId::new("ses_left").unwrap();
+    let mut reopened = spec(OpenMode::Resume { session }, folder);
+    reopened.settings.model = Some("other".into());
+    let chat = harness.open(reopened).await.unwrap();
+    assert_eq!(reply(chat.as_ref(), "hello").await, "other low");
     harness.shutdown().await.unwrap();
 }
