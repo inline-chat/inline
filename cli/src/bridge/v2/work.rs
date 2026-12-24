@@ -1299,6 +1299,18 @@ impl Actor {
             let ended =
                 tokio::time::timeout(END_WORK_WITHIN, end_work(&session, UserId(actor))).await;
             log::debug!(target: "inline::bridge::v2", "chat={} handing back queued={queued:?} ended={ended:?}", self.chat_id);
+            if let Ok(Err(error)) = ended {
+                let text = format!(
+                    "{} was not released, because its turn could not be stopped: {}",
+                    self.agent.agent_name,
+                    error.reason()
+                );
+                if let Some(notice) = self.release_notice.take() {
+                    self.edit(notice, &paragraph(&text), None).await;
+                }
+                self.release_held().await;
+                return None;
+            }
         }
         self.event(HoldEvent::ReleaseRequested {
             cause: ReleaseCause::Asked,
@@ -4830,8 +4842,9 @@ fn live_turn(session: &Arc<dyn Session>) -> Option<TurnId> {
 }
 
 /// Ends the open requests, the turn and the background work of a session that
-/// is handed back.
-async fn end_work(session: &Arc<dyn Session>, by: UserId) {
+/// is handed back. A turn that goes on is an error: Codex would never close
+/// the session.
+async fn end_work(session: &Arc<dyn Session>, by: UserId) -> Result<(), OpError> {
     let live = session.live_work();
     for interaction in live.interactions {
         let response = InteractionResponse::Cancel;
@@ -4844,15 +4857,21 @@ async fn end_work(session: &Arc<dyn Session>, by: UserId) {
             .await;
     }
     if live.turn.is_some() {
-        let _ = session
-            .control(Op::Interrupt {
-                cancel_queued: true,
-            })
-            .await;
+        // Codex and ACP agents refuse the interrupt that also cancels a queue.
+        let cancel_queued = session
+            .availability()
+            .op(OpKind::InterruptCancelQueued)
+            .is_supported();
+        let stopped = session.control(Op::Interrupt { cancel_queued }).await;
+        // One that ended by itself just now is refused too.
+        if stopped.is_err() && session.live_work().turn.is_some() {
+            return stopped.map(|_| ());
+        }
     }
     if !live.children.is_empty() {
         let _ = stop_background(session, &live.children).await;
     }
+    Ok(())
 }
 
 /// Ends background work that outlived its turn. OpenCode's own stop ends
