@@ -771,10 +771,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     return id
   }
 
-  @MainActor private func openChat(peer: Peer, targetMessageId: Int64? = nil) {
+  /// Returns the window that shows the chat.
+  @discardableResult
+  @MainActor private func openChat(peer: Peer, targetMessageId: Int64? = nil) -> NSWindow? {
     guard Auth.shared.getIsLoggedIn(), dependencies.viewModel.topLevelRoute == .main else {
       MainWindowOpenCoordinator.shared.openOnboarding()
-      return
+      return nil
     }
 
     let mainWindow = setupMainWindow()
@@ -783,6 +785,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     } else {
       mainWindow.route(.chat(peer: peer))
     }
+    return mainWindow.window
   }
 
   @MainActor private func registerMainWindowCoordinator() {
@@ -1186,23 +1189,54 @@ extension AppDelegate {
       return
     }
 
-    let threadIdentifier = response.notification.request.content.threadIdentifier
+    let request = response.notification.request
+    let threadIdentifier = request.content.threadIdentifier
 
     if handleGridScreenShareNotification(userInfo) {
       return
     } else if let target = MessageNotificationTarget(userInfo: userInfo, threadIdentifier: threadIdentifier) {
-      guard let account = MessageNotificationAccount.capture(userInfo: userInfo) else { return }
+      let unsentReply = NotificationButtonRunner.unsentReply(in: userInfo)
+      // The tap removed the notice, the only copy of the text. It comes back unless the text
+      // reached the chat.
+      let keepUnsentReply: @MainActor () -> Void = {
+        guard unsentReply != nil else { return }
+        Task { try? await UNUserNotificationCenter.current().add(request) }
+      }
+      guard let account = MessageNotificationAccount.capture(userInfo: userInfo) else {
+        keepUnsentReply()
+        return
+      }
       notificationNavigationTask = Task(priority: .userInitiated) { @MainActor in
         let peerId = await target.resolvePeer(fetchIfMissingFor: account)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else {
+          keepUnsentReply()
+          return
+        }
         guard let peerId, MessageNotificationAccount.isCurrent(account) else {
+          keepUnsentReply()
           log.warning("Failed to resolve notification conversation")
           return
         }
         // A notification opens where the news is, as Telegram: at the unread line or the latest
         // messages, never back at a saved reading place.
         ChatReadingPlaceStore.shared.clear(for: peerId)
-        self.openChat(peer: peerId, targetMessageId: target.focusMessageID)
+        let window = self.openChat(peer: peerId, targetMessageId: target.focusMessageID)
+        if let unsentReply {
+          // On its own: the chat can take a moment to show, and another tap ends that wait.
+          Task { await self.unarchiveIfNeeded(peer: peerId) }
+          guard let window else {
+            keepUnsentReply()
+            return
+          }
+          do {
+            try await InlineMacIntents.placeDraft(unsentReply, for: peerId, in: window) {
+              try Auth.shared.handle.validateAccountMutation(account)
+            }
+          } catch {
+            keepUnsentReply()
+          }
+          return
+        }
         guard !Task.isCancelled, MessageNotificationAccount.isCurrent(account) else { return }
         await self.unarchiveIfNeeded(peer: peerId)
       }

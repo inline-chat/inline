@@ -55,23 +55,35 @@ enum InlineMacIntents {
       guard isAccountReady() else { throw InlineIntentError.unavailable }
       try Auth.shared.handle.validateAccountMutation(account)
       guard open(peer, accountID: account.userID) else { throw InlineIntentError.accountChanged }
-      for _ in 0 ..< 40 {
-        try Task.checkCancellation()
+      try await placeDraft(text, for: peer) {
         guard isAccountReady() else { throw InlineIntentError.unavailable }
         try Auth.shared.handle.validateAccountMutation(account)
-        let windows = NSApp.windows.sorted { $0.isKeyWindow && !$1.isKeyWindow }
-        for window in windows where window.isVisible {
-          if let root = window.contentView, let accept = findComposer(in: root, peer: peer) {
-            guard isAccountReady() else { throw InlineIntentError.unavailable }
-            try Auth.shared.handle.validateAccountMutation(account)
-            guard accept(text) else { throw InlineIntentError.draftInProgress }
-            return
-          }
-        }
-        try await Task.sleep(for: .milliseconds(100))
       }
-      throw InlineIntentError.unavailable
     })
+  }
+
+  /// Puts `text` into the compose field of the chat just opened, once it is on screen. Throws when
+  /// the field already holds something, or never shows. `window` leaves the chat's other windows
+  /// alone, whose field can be empty while the chat has a saved draft.
+  static func placeDraft(
+    _ text: String,
+    for peer: Peer,
+    in window: NSWindow? = nil,
+    checkAccount: @MainActor () throws -> Void
+  ) async throws {
+    for _ in 0 ..< 40 {
+      try Task.checkCancellation()
+      try checkAccount()
+      let windows = window.map { [$0] } ?? NSApp.windows.sorted { $0.isKeyWindow && !$1.isKeyWindow }
+      for window in windows where window.isVisible {
+        if let root = window.contentView, let accept = findComposer(in: root, peer: peer) {
+          guard accept(text) else { throw InlineIntentError.draftInProgress }
+          return
+        }
+      }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    throw InlineIntentError.unavailable
   }
 
   private static func open(_ peer: Peer, accountID: Int64) -> Bool {
