@@ -14,7 +14,7 @@ export type SpacePrivacyContext = {
 export async function getSpacePrivacyContext(
   spaceId: number,
   userId: number,
-  options?: { tx?: Transaction },
+  options?: { tx?: Pick<Transaction, "select"> },
 ): Promise<SpacePrivacyContext> {
   const executor = options?.tx ?? db
   const [row] = await executor

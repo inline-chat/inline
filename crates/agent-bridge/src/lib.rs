@@ -7,6 +7,7 @@
 //! direction, fresh sessions, or unavailable controls without probing a
 //! provider by trial and error.
 
+mod agent_child;
 mod command;
 mod driver;
 pub mod group;
@@ -20,6 +21,7 @@ mod store;
 mod turn;
 pub mod widget;
 
+pub use agent_child::AgentChild;
 pub use command::{CommandParseError, parse_command};
 pub use driver::{
     ActivityDetail, ActivityDetailStyle, ActivitySemanticKind, ActivityStatus, ActivityTextStream,
@@ -31,7 +33,8 @@ pub use driver::{
     HostToolCall, HostToolConfiguration, HostToolFuture, HostToolHandler, HostToolResult,
     HostToolSpec, HostToolTransport, PlanStep, PlanStepStatus, Question, QuestionAnswer,
     QuestionOption, QuestionRequest, ResumeSessionSpec, SessionReplay, SessionSpec, StartedTurn,
-    StdioMcpServer, SteeringSupport, TurnContext, TurnInput, TurnOptions, TurnOutcome, TurnTiming,
+    StdioMcpServer, StdioMcpTool, SteeringSupport, TurnContext, TurnInput, TurnOptions,
+    TurnOutcome, TurnTiming,
 };
 pub use model::{
     BindingKey, Direction, DirectionId, InputAttachment, InputAttachmentKind, InstallationId,

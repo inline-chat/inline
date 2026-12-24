@@ -1102,13 +1102,8 @@ impl SessionInner {
                 ) {
                     (_, None, None) => None,
                     (Some(model), _, effort) => {
-                        match crate::catalog::model_ref(&model, effort.as_deref()) {
-                            Some(reference) => Some((model, reference)),
-                            None => {
-                                skipped.push(format!("{model} is not an OpenCode model"));
-                                None
-                            }
-                        }
+                        let reference = crate::catalog::model_ref(&model, effort.as_deref());
+                        Some((model, reference))
                     }
                     (None, _, _) => {
                         skipped.push("choose a model before its reasoning level".to_owned());
@@ -1126,7 +1121,12 @@ impl SessionInner {
                     native.push(json!({"model": model}));
                 }
                 if let Some(mode) = &change.permission_mode {
-                    match crate::catalog::permission_rules(mode) {
+                    let Some(harness) = self.harness.upgrade() else {
+                        return Err(OpError::Unavailable(Availability::unavailable(
+                            "OpenCode is shutting down",
+                        )));
+                    };
+                    match harness.permission_rules(mode) {
                         Some(rules) => {
                             api.send(
                                 Method::PATCH,

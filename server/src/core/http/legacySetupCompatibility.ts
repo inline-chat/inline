@@ -1,3 +1,5 @@
+import { routedPath } from "./routedPath"
+
 /**
  * Paths that currently inherit `server/src/setup.ts`.
  *
@@ -6,14 +8,13 @@
  * the documentation endpoints are mounted outside the legacy setup plugin.
  */
 export const usesLegacySetupMiddleware = (
-  path: string,
+  requestPath: string,
 ): boolean => {
+  const path = routedPath(requestPath)
   if (
     path === "/" ||
     path === "/health" ||
-    path === "/health/" ||
-    path === "/healthz" ||
-    path === "/healthz/"
+    path === "/healthz"
   ) {
     return true
   }

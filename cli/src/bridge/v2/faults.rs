@@ -77,6 +77,9 @@ struct FakeSession {
     unknown_first: bool,
     /// Modes the work switched the session to, in order.
     modes: Mutex<Vec<String>>,
+    /// Settings the work handed the open session, in order.
+    settings: Mutex<Vec<SettingsChange>>,
+    settings_fail: std::sync::atomic::AtomicBool,
     /// A started turn stays live until the test ends it with [`finish`].
     turns: bool,
     /// With `turns`: whether input can join a running turn. Without, the
@@ -192,6 +195,12 @@ impl Session for FakeSession {
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
         if let Op::Mode { mode } = &op {
             self.modes.lock().unwrap().push(mode.as_str().to_owned());
+        }
+        if let Op::Settings { change, .. } = &op {
+            if self.settings_fail.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(OpError::Rejected("busy".into())) });
+            }
+            self.settings.lock().unwrap().push(change.clone());
         }
         match &op {
             Op::Interrupt { .. } => {
@@ -331,6 +340,8 @@ fn prints(id: &str, text: &str) -> Event {
 struct Posted {
     messages: std::collections::BTreeMap<i64, String>,
     edits: Vec<String>,
+    /// Nothing gets through while set.
+    offline: bool,
 }
 
 impl Posted {
@@ -349,6 +360,10 @@ fn record_posts(backend: &inline_client::InMemoryBackend) -> Arc<Mutex<Posted>> 
     backend.handle_rpc(move |_, input| {
         let mut posted = kept.lock().unwrap();
         let result = match input {
+            _ if posted.offline => Err(inline_client::BackendError::new(
+                inline_client::ClientErrorCategory::Network,
+                "offline",
+            )),
             proto::rpc_call::Input::SendMessage(send) => {
                 let id = 5_000 + posted.messages.len() as i64 + posted.edits.len() as i64;
                 posted.messages.insert(id, send.message.unwrap_or_default());
@@ -396,6 +411,8 @@ struct FakeHarness {
     /// Sessions a resume does not find.
     missing: Mutex<Vec<String>>,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
+    together: std::sync::atomic::AtomicBool,
+    models: Mutex<Vec<inline_agent_bridge::DriverModelOption>>,
     commands: Mutex<HashMap<PathBuf, Vec<inline_agent_bridge::DriverCommand>>>,
     /// When set, each listing waits for a permit: a slow harness.
     catalog_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -420,6 +437,10 @@ impl HarnessDriver for FakeHarness {
         }
     }
 
+    fn settings_go_together(&self) -> bool {
+        self.together.load(Ordering::SeqCst)
+    }
+
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
         Box::pin(async move {
             let gate = self.catalog_gate.lock().unwrap().clone();
@@ -440,6 +461,7 @@ impl HarnessDriver for FakeHarness {
             self.catalog_scopes.lock().unwrap().push(scope);
             Ok(Catalog {
                 commands,
+                models: self.models.lock().unwrap().clone(),
                 permission_modes: vec![DriverSettingOption {
                     value: "plan".into(),
                     label: "Plan".into(),
@@ -543,6 +565,8 @@ fn session_fixture_on(
         received: Mutex::new(Vec::new()),
         unknown_first,
         modes: Mutex::new(Vec::new()),
+        settings: Mutex::new(Vec::new()),
+        settings_fail: std::sync::atomic::AtomicBool::new(false),
         turns,
         steers,
         live: Mutex::new(None),
@@ -560,6 +584,8 @@ fn session_fixture_on(
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
         catalog_scopes: Mutex::new(vec![]),
+        together: false.into(),
+        models: Mutex::new(vec![]),
         commands: Mutex::new(HashMap::new()),
         catalog_gate: Mutex::new(None),
         catalog_fails: std::sync::atomic::AtomicBool::new(false),
@@ -2133,6 +2159,83 @@ async fn a_sender_hears_that_a_held_message_still_waits() {
     assert_eq!(posted.lock().unwrap().containing(waits), 1);
 }
 
+/// A bridge that stopped takes no more messages: the next start gets them.
+#[tokio::test]
+async fn a_message_after_the_bridge_stopped_waits_for_the_next_start() {
+    use inline_client::ClientBackend;
+    let backend = inline_client::InMemoryBackend::new();
+    let (runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    // `run_v2_provider` keeps this handle until after its events are gone.
+    let bot = runtime.agent.bot.clone();
+    let mut events = bot.take_lossless_events().unwrap();
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    runtime
+        .run(&mut events, std::future::ready(()))
+        .await
+        .unwrap();
+    drop(events);
+    backend.push_event_batch(vec![typed(10, 531, "anyone there?")]);
+    // Time enough for a client that still runs to take it.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let waiting = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        backend.receive_events(),
+    )
+    .await
+    .expect("the stopped bridge took the message")
+    .unwrap();
+    assert!(matches!(
+        &waiting[..],
+        [ClientEvent::MessageStored { message }] if message.message_id.get() == 531
+    ));
+    drop(bot);
+}
+
+/// The bridge gives a stopping provider 15 seconds, and it still has to end
+/// its works and close its client in them.
+#[tokio::test(start_paused = true)]
+async fn an_offline_report_nobody_answers_does_not_hold_up_the_stop() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (runtime, _harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = asked.clone();
+    backend.handle_rpc(move |_, input| match input {
+        proto::rpc_call::Input::ReportAgentRuntime(report)
+            if report.status() == proto::AgentRuntimeStatus::Offline =>
+        {
+            seen.store(true, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+        _ => Box::pin(std::future::ready(Err(inline_client::BackendError::new(
+            inline_client::ClientErrorCategory::Network,
+            "offline",
+        )))),
+    });
+    let bot = runtime.agent.bot.clone();
+    let mut events = bot.take_lossless_events().unwrap();
+    bot.connect(inline_client::ConnectRequest::new(
+        inline_client::AuthCredential::AccessToken {
+            token: inline_client::AuthToken::try_new("lab").unwrap(),
+        },
+    ))
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        runtime.run(&mut events, std::future::ready(())),
+    )
+    .await
+    .expect("the stop waited for the report")
+    .unwrap();
+    assert!(asked.load(Ordering::SeqCst));
+}
+
 /// Deliveries of `events` to a connected bot, as the run loop gets them.
 async fn deliveries(
     runtime: &Runtime,
@@ -2328,74 +2431,6 @@ async fn a_message_held_as_its_agent_exits_is_kept() {
     assert_eq!(harness.opened.lock().unwrap().len(), 2);
 }
 
-/// A saved model the agent no longer offers: the thread hears once what the
-/// turns run on, and `/status` names it.
-#[tokio::test]
-async fn a_saved_model_that_is_gone_is_told_once_and_shown_in_status() {
-    let backend = inline_client::InMemoryBackend::new();
-    let posted = record_posts(&backend);
-    let (mut runtime, harness, _cleanup) = session_fixture_on(false, true, false, backend);
-    let saved = SettingsChange {
-        model: Some("terra".to_owned()),
-        ..SettingsChange::default()
-    };
-    runtime.thread_settings.insert(9, saved.clone());
-    let handle = work::spawn(
-        runtime.agent.clone(),
-        9,
-        Known {
-            agent_session_id: Some(1),
-            native: Some(ProviderSessionId::new("fault-session").unwrap()),
-            from_v1: false,
-            fork_from: None,
-            fork_at: None,
-        },
-        OutputMode::Detailed,
-        saved.clone(),
-    );
-    let tx = handle.tx.clone();
-    runtime.works.insert(9, handle);
-    for message in [730, 731] {
-        let (id, command) = input(&runtime, message);
-        tx.send(command).await.unwrap();
-        until(|| live(&harness)).await;
-        harness.session.hub.emit(Event::Turn {
-            turn: harness.session.live.lock().unwrap().clone().unwrap(),
-            phase: inline_agent_bridge::harness::TurnPhase::Started {
-                inputs: vec![InputId::new(id).unwrap()],
-            },
-        });
-        harness.session.hub.emit(Event::Settings {
-            effective: inline_agent_bridge::harness::EffectiveSettings {
-                model: Some(DriverSettingOption {
-                    value: "sol".into(),
-                    label: "Sol".into(),
-                    description: None,
-                    disabled: false,
-                }),
-                not_offered: saved.clone(),
-                ..Default::default()
-            },
-        });
-        let answer = format!("answer {message}");
-        harness.session.hub.emit(said(&answer, &answer));
-        finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
-        until(|| posted.lock().unwrap().containing(&answer) == 1).await;
-    }
-    assert_eq!(
-        posted
-            .lock()
-            .unwrap()
-            .containing("The saved model terra isn't offered now, so sol is used."),
-        1
-    );
-    let status = runtime.status(9, 1).await;
-    assert!(
-        status.contains("Model: sol (terra was not offered). Reasoning: default."),
-        "{status}"
-    );
-}
-
 /// Starts a turn that runs a command, and waits for its progress.
 async fn working_turn(
     runtime: &Runtime,
@@ -2496,6 +2531,54 @@ async fn nothing_is_shown_after_a_chat_finished_for_the_exit() {
     harness.session.hub.emit(said("late", "Still writing"));
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(posted.lock().unwrap().messages, shown);
+}
+
+/// An answer finished while Inline is out of reach replaces its own first
+/// half once the connection is back, instead of standing beside it.
+#[tokio::test(start_paused = true)]
+async fn an_answer_finished_offline_leaves_no_half_of_itself() {
+    use inline_agent_bridge::harness::{DeltaStream, Item, ItemDelta, ItemId, ItemUpdate};
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (id, command) = input(&runtime, 711);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    let turn = harness.session.live.lock().unwrap().clone().unwrap();
+    harness.session.hub.emit(Event::Turn {
+        turn: turn.clone(),
+        phase: inline_agent_bridge::harness::TurnPhase::Started {
+            inputs: vec![InputId::new(id.clone()).unwrap()],
+        },
+    });
+    harness.session.hub.emit(Event::Item(
+        Item::new(
+            ItemId::new("m1").unwrap(),
+            None,
+            ItemUpdate::Delta {
+                delta: ItemDelta {
+                    stream: DeltaStream::Text,
+                    index: None,
+                    text: "One two".to_owned(),
+                },
+            },
+            serde_json::Value::Null,
+        )
+        .with_kind(inline_agent_bridge::harness::ItemKind::Message),
+    ));
+    until(|| posted.lock().unwrap().containing("One two") == 1).await;
+
+    posted.lock().unwrap().offline = true;
+    harness.session.hub.emit(said("m1", "One two three four"));
+    harness.session.hub.emit(completed(turn.as_str(), &[&id]));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    posted.lock().unwrap().offline = false;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+
+    let posted = posted.lock().unwrap();
+    let shown: Vec<&String> = posted.messages.values().collect();
+    assert_eq!(shown, ["One two three four"]);
 }
 
 /// Output that streams in while an edit waits goes out with it, as one
@@ -2960,6 +3043,185 @@ async fn a_bound_thread_runs_in_its_project_and_a_restart_keeps_it() {
     until(|| state(&restarted, &id) == Some(InputState::Accepted)).await;
     assert_eq!(harness.opened.lock().unwrap().last().unwrap().folder, other);
     cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
+}
+
+/// The listing can be old, not there yet, or leave out a model that works.
+#[tokio::test]
+async fn a_model_picked_in_the_composer_reaches_the_agent_listed_or_not() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+    let some = |value: &str| Some(value.to_owned());
+    // A composer without a pick changes nothing.
+    let typed = SettingsChange {
+        model: some("typed"),
+        ..SettingsChange::default()
+    };
+    runtime.thread_settings.insert(9, typed.clone());
+    runtime.bound_settings(9, None, None).await;
+    assert_eq!(runtime.thread_settings[&9], typed);
+    runtime
+        .bound_settings(9, some("unlisted"), some("high"))
+        .await;
+    runtime.ensure_work(9, None).await.unwrap();
+    let (_, command) = input(&runtime, 94);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| !harness.opened.lock().unwrap().is_empty()).await;
+    let settings = harness.opened.lock().unwrap()[0].settings.clone();
+    assert_eq!(settings.model.as_deref(), Some("unlisted"));
+    assert_eq!(settings.effort.as_deref(), Some("high"));
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Two models: "sol", the agent's own at "low", and "luna".
+fn two_models() -> Vec<inline_agent_bridge::DriverModelOption> {
+    let model = |value: &str, level: Option<&str>| inline_agent_bridge::DriverModelOption {
+        value: value.into(),
+        label: value.into(),
+        description: None,
+        reasoning: Vec::new(),
+        default_reasoning: level.map(str::to_owned),
+        is_default: level.is_some(),
+    };
+    vec![model("sol", Some("low")), model("luna", None)]
+}
+
+/// Whether thread 9 has a model saved.
+fn picked(runtime: &Runtime) -> bool {
+    let model = &runtime.thread_settings[&9].model;
+    model.as_deref().is_some_and(|model| !model.is_empty())
+}
+
+/// Sends message `n` to thread 9 and waits until it is taken or refused.
+async fn say(runtime: &Runtime, n: i64) -> InputState {
+    let (id, command) = input(runtime, n);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    let done = || {
+        state(runtime, &id)
+            .filter(|state| matches!(state, InputState::Accepted | InputState::Failed))
+    };
+    until(|| done().is_some()).await;
+    done().unwrap()
+}
+
+/// The apps send their default rows as no model and no level.
+#[tokio::test]
+async fn the_default_rows_put_an_open_session_back_on_the_agents_own() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+    *harness.models.lock().unwrap() = two_models();
+    let pair = |settings: &SettingsChange| (settings.model.clone(), settings.effort.clone());
+    let some = |value: &str| Some(value.to_owned());
+    // A new thread without a pick is on the agent's own already.
+    runtime.bound_settings(9, None, None).await;
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 95).await, InputState::Accepted);
+    assert_eq!(
+        pair(&harness.opened.lock().unwrap()[0].settings),
+        (None, None)
+    );
+    assert!(harness.session.settings.lock().unwrap().is_empty());
+    for (at, (tapped, sent)) in [
+        ((some("luna"), some("high")), (some("luna"), some("high"))),
+        // The default level of the model picked, which lists none.
+        ((some("luna"), None), (some("luna"), None)),
+        ((None, None), (some("sol"), some("low"))),
+        // A level alone goes with the agent's own model.
+        ((None, some("high")), (some("sol"), some("high"))),
+        ((None, None), (some("sol"), some("low"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        runtime.bound_settings(9, tapped.0, tapped.1).await;
+        assert_eq!(say(&runtime, 101 + at as i64).await, InputState::Accepted);
+        let last = harness.session.settings.lock().unwrap().last().cloned();
+        assert_eq!(pair(&last.unwrap()), sent);
+    }
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    drop(runtime);
+
+    // A restart resumes the session, which would go on with its last model.
+    let mut restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    assert!(!picked(&restarted));
+    harness.session.settings.lock().unwrap().clear();
+    restarted.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&restarted, 96).await, InputState::Accepted);
+    let resumed = harness.opened.lock().unwrap().last().unwrap().clone();
+    assert!(matches!(resumed.mode, OpenMode::Resume { .. }));
+    assert_eq!(pair(&resumed.settings), (None, None));
+    let last = harness.session.settings.lock().unwrap().last().cloned();
+    assert_eq!(pair(&last.unwrap()), (some("sol"), some("low")));
+    cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
+}
+
+/// Codex and OpenCode need both. For the others a new thread's pick doesn't
+/// wait for a list, which can start another process.
+#[tokio::test]
+async fn a_level_alone_brings_the_model_only_where_both_are_needed() {
+    for together in [false, true] {
+        let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        runtime.bound_settings(9, None, None).await;
+        runtime.bound_settings(9, None, Some("high".into())).await;
+        // The runtime's own listing, for the permission mode.
+        runtime.catalog().await;
+        harness.catalog_scopes.lock().unwrap().clear();
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        let opened = harness.opened.lock().unwrap()[0].settings.clone();
+        assert_eq!(opened.model.as_deref(), together.then_some("sol"));
+        assert_eq!(opened.effort.as_deref(), Some("high"));
+        assert_eq!(harness.catalog_scopes.lock().unwrap().is_empty(), !together);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
+}
+
+/// The model picked before must not answer after a tap on the default.
+/// As with a picked model: the message goes on, the chat hears once that the
+/// last model still answers, and the next message tries again.
+#[tokio::test]
+async fn a_default_the_agent_did_not_take_is_tried_again_with_the_next_message() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let told = || {
+        let posted = posted.lock().unwrap();
+        posted.containing("Fault didn't take the new model or settings yet")
+    };
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+    *harness.models.lock().unwrap() = two_models();
+    let last = |harness: &FakeHarness| {
+        let sent = harness.session.settings.lock().unwrap();
+        sent.last().and_then(|change| change.model.clone())
+    };
+    runtime.bound_settings(9, Some("luna".into()), None).await;
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 97).await, InputState::Accepted);
+    // The tap doesn't wait for a slow list: a Stop couldn't get through.
+    let slow = Arc::new(tokio::sync::Semaphore::new(0));
+    *harness.catalog_gate.lock().unwrap() = Some(slow);
+    let tap = runtime.bound_settings(9, None, None);
+    let tap = tokio::time::timeout(std::time::Duration::from_secs(2), tap).await;
+    tap.expect("the tap waited for the list");
+    *harness.catalog_gate.lock().unwrap() = None;
+    // Its models can't be read, then it refuses the change.
+    harness.catalog_fails.store(true, Ordering::SeqCst);
+    assert!(!picked(&runtime));
+    assert_eq!(told(), 0);
+    assert_eq!(say(&runtime, 98).await, InputState::Accepted);
+    until(|| told() == 1).await;
+    harness.catalog_fails.store(false, Ordering::SeqCst);
+    harness.session.settings_fail.store(true, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 99).await, InputState::Accepted);
+    assert_eq!(last(&harness).as_deref(), Some("luna"));
+    harness.session.settings_fail.store(false, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+    assert_eq!(last(&harness).as_deref(), Some("sol"));
+    assert_eq!(told(), 1);
+    // A pick it doesn't take is told the same way.
+    harness.session.settings_fail.store(true, Ordering::SeqCst);
+    runtime.bound_settings(9, Some("luna".into()), None).await;
+    assert_eq!(say(&runtime, 101).await, InputState::Accepted);
+    until(|| told() == 2).await;
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
 #[tokio::test]

@@ -141,6 +141,10 @@ const CATALOG_WAIT: Duration = Duration::from_secs(3);
 const WORK_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a stopping bridge waits for its works to end what they show.
 const WORK_FINISH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a stopping bridge tries to say that it went offline.
+const OFFLINE_REPORT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the bot's client may take to stop.
+const CLIENT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `/status` waits for the work to name its MCP servers.
 const MCP_SERVERS_TIMEOUT: Duration = Duration::from_secs(1);
 /// A runtime step slower than this is logged by name.
@@ -879,8 +883,9 @@ impl Runtime {
         if let Some(task) = self.beat_task.take() {
             task.abort();
         }
-        self.report_status(proto::AgentRuntimeStatus::Offline, None)
-            .await;
+        // Inline may not answer, and the steps below matter more.
+        let offline = self.report_status(proto::AgentRuntimeStatus::Offline, None);
+        let _ = tokio::time::timeout(OFFLINE_REPORT_TIMEOUT, offline).await;
         // Input still downloading stays received, so the next start says it
         // did not run.
         for (_, queue) in self.downloads.drain() {
@@ -894,6 +899,10 @@ impl Runtime {
         for work in works {
             work.task.abort();
         }
+        // Left connected, the client would take in what comes next and, with
+        // nobody left to read it, count it as handled. Stopped, it leaves that
+        // to the next start.
+        let _ = tokio::time::timeout(CLIENT_STOP_TIMEOUT, self.agent.bot.shutdown()).await;
         result.map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::ConnectionAborted, error).into()
         })
@@ -2060,7 +2069,8 @@ impl Runtime {
     }
 
     /// A bound thread's model and reasoning, as its composer chain set them.
-    /// Absent means the harness's default.
+    /// Absent means the agent's own; a chain that never had either says
+    /// nothing about the thread.
     async fn bound_settings(
         &mut self,
         chat_id: i64,
@@ -2071,14 +2081,25 @@ impl Runtime {
         if self.bound_configs.get(&chat_id) == Some(&seen) {
             return;
         }
-        self.bound_configs.insert(chat_id, seen);
-        let catalog = self.catalog_for_chat(chat_id).await;
-        let change = settings::bound(model, effort, &catalog);
+        let untouched = seen == (None, None);
+        if self.bound_configs.insert(chat_id, seen).is_none() && untouched {
+            self.save_thread(chat_id);
+            return;
+        }
         let current = self
             .thread_settings
             .get(&chat_id)
             .cloned()
             .unwrap_or_default();
+        // Empty takes back what was picked before.
+        let or_own = |picked: Option<String>, before: &Option<String>| {
+            picked.or_else(|| before.as_ref().map(|_| String::new()))
+        };
+        let change = SettingsChange {
+            model: or_own(model, &current.model),
+            effort: or_own(effort, &current.effort),
+            ..SettingsChange::default()
+        };
         let mut next = current.clone();
         settings::merge(&mut next, &change);
         if next == current {
@@ -3027,37 +3048,15 @@ impl Runtime {
             .get(&chat_id)
             .cloned()
             .unwrap_or_default();
-        let label = |value: &Option<String>| value.clone().unwrap_or_else(|| "default".to_owned());
-        let in_use = self
-            .works
-            .get(&chat_id)
-            .map(WorkHandle::in_use)
-            .unwrap_or_default();
-        let used = super::settings::model_in_use(&in_use);
-        let mut model = super::settings::in_use(&settings.model, &in_use.not_offered.model, used);
-        // No turn has said yet, so the agent's list is all there is to go by.
-        if self.config.acp
-            && used.is_none()
-            && in_use.not_offered.model.is_none()
-            && let Some(saved) = &settings.model
-            && !catalog.models.is_empty()
-            && !catalog.models.iter().any(|offered| offered.value == *saved)
-        {
-            model.push_str(" (not offered now, so the agent uses its own)");
-        }
         let info = self.agent.harness.describe();
         let mcp_servers = self.unavailable_mcp_servers(chat_id).await;
         format!(
             "{} on {}: {state}\nModel: {}. Reasoning: {}. Permissions: {}.\nFolder: {}. {} {}.{}{}",
             self.config.agent_name,
             self.config.machine_label,
-            model,
-            super::settings::in_use(
-                &settings.effort,
-                &in_use.not_offered.effort,
-                in_use.effort.as_deref()
-            ),
-            label(&settings.permission_mode),
+            settings::shown(&settings.model),
+            settings::shown(&settings.effort),
+            settings::shown(&settings.permission_mode),
             folder_label(&self.thread_folder(chat_id)),
             match self.config.vocabulary {
                 Vocabulary::Codex => "Codex",

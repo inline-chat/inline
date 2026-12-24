@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use futures_util::StreamExt;
 use inline_agent_bridge::harness::*;
-use inline_agent_bridge::{ProviderSessionId, TurnId, TurnOutcome};
+use inline_agent_bridge::{ProviderSessionId, StdioMcpTool, TurnId, TurnOutcome};
 use inline_agent_driver_opencode::api::Api;
 use inline_agent_driver_opencode::link::Link;
 use inline_agent_driver_opencode::service::{self, Endpoint, ServerInfo, ServiceConfig};
@@ -1339,6 +1339,10 @@ fn with_computer_use() -> OpenCodeHarnessConfig {
         name: "computer-use".into(),
         command: "/opt/inline/computer-use".into(),
         args: vec!["mcp".into()],
+        tools: vec![
+            StdioMcpTool::new("snapshot", true),
+            StdioMcpTool::new("click", false),
+        ],
     }];
     config
 }
@@ -1353,6 +1357,64 @@ async fn requested(fake: &Fake, route: &str, count: usize, wait: Duration) -> Ve
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_first_asks_before_a_stdio_server_acts() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url) = serve(folder.path(), Script::default()).await;
+    let api = Api::new(Endpoint {
+        url,
+        password: Some(PASSWORD.into()),
+    })
+    .unwrap();
+    let link = Link::fixed(
+        api,
+        ServerInfo {
+            version: "2.2.5".into(),
+            pid: fake.pid,
+        },
+        ServiceConfig::new("/nonexistent/opencode"),
+    );
+    let harness = OpenCodeHarness::with_link(with_computer_use(), link)
+        .await
+        .unwrap();
+    let rulesets = || -> Vec<Vec<String>> {
+        fake.requests("other")
+            .iter()
+            .filter_map(|body| body["permissions"].as_array().cloned())
+            .map(|rules| {
+                rules
+                    .iter()
+                    .map(|rule| {
+                        assert_eq!(rule["effect"], "ask");
+                        rule["action"].as_str().unwrap().to_owned()
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let ask = ["edit", "shell", "webfetch", "computer-use_click"].map(str::to_owned);
+    let mode = |mode: &str| SettingsChange {
+        permission_mode: Some(mode.into()),
+        ..Default::default()
+    };
+    // A session opened again gets the rules, whatever it had before.
+    let mut spec = resume(folder.path());
+    spec.settings = mode("ask");
+    let session = harness.open(spec).await.unwrap();
+    assert_eq!(rulesets(), [ask.to_vec()]);
+    // So does a change while it is open; OpenCode's own rules take over again.
+    for value in ["default", "ask"] {
+        session
+            .control(Op::Settings {
+                change: mode(value),
+                scope: SettingsScope::Thread,
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(rulesets(), [ask.to_vec(), Vec::new(), ask.to_vec()]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

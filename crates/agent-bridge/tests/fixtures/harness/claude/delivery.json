@@ -393,6 +393,16 @@
             "subtype": "set_model",
             "model": "sonnet"
           }
+        },
+        {
+          "type": "control_request",
+          "request_id": "<any>",
+          "request": {
+            "subtype": "apply_flag_settings",
+            "settings": {
+              "effortLevel": null
+            }
+          }
         }
       ]
     },

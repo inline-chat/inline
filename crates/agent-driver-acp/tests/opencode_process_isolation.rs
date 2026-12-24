@@ -3,7 +3,7 @@ use futures_util::StreamExt;
 use inline_agent_bridge::harness::*;
 use inline_agent_bridge::{
     HostToolCall, HostToolConfiguration, HostToolFuture, HostToolHandler, HostToolResult,
-    HostToolSpec, TurnOutcome,
+    HostToolSpec, ProviderSessionId, TurnOutcome,
 };
 use inline_agent_driver_acp::{AcpLaunchDescriptor, IsolatedAcpHarness};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -485,5 +485,91 @@ async fn release_still_reaps_process_when_cancel_is_not_acknowledged() {
         .unwrap();
     assert_eq!(result.outcome, ReleaseOutcome::NativeReleased);
     stopped_on_purpose(session, events).await;
+    harness.shutdown().await.unwrap();
+}
+
+/// An agent that starts on its own model and level, and reopens a session on
+/// the level it was left on. It answers with what it runs on.
+async fn models_fixture(dir: &std::path::Path) -> (IsolatedAcpHarness, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("models-fixture");
+    std::fs::write(&script, r#"#!/usr/bin/env python3
+import json, sys, os
+session = 'ses_' + str(os.getpid())
+now = {'model':'own', 'level':'low'}
+def select(id, category, values):
+    return {'id':id, 'name':id, 'category':category, 'type':'select', 'currentValue':now[id],
+        'options':[{'value':v,'name':v} for v in values]}
+def options():
+    return [select('model', 'model', ['own', 'other']), select('level', 'thought_level', ['low', 'high'])]
+for line in sys.stdin:
+    r = json.loads(line)
+    method, p = r.get('method'), r.get('params', {})
+    if 'id' not in r: continue
+    if method == 'initialize':
+        value = {'protocolVersion':1, 'agentInfo':{'name':'opencode','version':'2.0.32'}, 'agentCapabilities':{'sessionCapabilities':{'resume':{}}}, 'authMethods':[]}
+    elif method in ['session/new', 'session/resume']:
+        if method == 'session/resume': now['level'] = 'high'
+        session = p.get('sessionId', session)
+        value = {'sessionId':session, 'configOptions':options()}
+    elif method == 'session/set_config_option':
+        now[p['configId']] = p['value']
+        value = {'configOptions':options()}
+    elif method == 'session/prompt':
+        text = now['model'] + ' ' + now['level']
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':session,'update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}}}), flush=True)
+        value = {'stopReason':'end_turn'}
+    else: value = {}
+    print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':value}), flush=True)
+"#).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let harness = IsolatedAcpHarness::connect(AcpLaunchDescriptor::opencode(script), "test", None)
+        .await
+        .unwrap();
+    (harness, dir.canonicalize().unwrap())
+}
+
+async fn own_model(harness: &IsolatedAcpHarness, folder: PathBuf) -> String {
+    let scope = CatalogScope {
+        folder: Some(folder),
+        session: None,
+    };
+    let models = harness.catalog(scope).await.unwrap().models;
+    let own = models.into_iter().find(|model| model.is_default);
+    own.unwrap().value
+}
+
+#[tokio::test]
+async fn a_model_picked_in_a_chat_is_not_the_agents_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let (harness, folder) = models_fixture(temp.path()).await;
+    let mut picked = spec(OpenMode::Start, folder.clone());
+    picked.settings.model = Some("other".into());
+    let chat = harness.open(picked).await.unwrap();
+    assert_eq!(reply(chat.as_ref(), "hello").await, "other low");
+    assert_eq!(own_model(&harness, folder).await, "own");
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_session_is_on_the_agents_own_model_and_level() {
+    let temp = tempfile::tempdir().unwrap();
+    let (harness, folder) = models_fixture(temp.path()).await;
+    assert_eq!(own_model(&harness, folder.clone()).await, "own");
+    let chat = harness.open(spec(OpenMode::Start, folder)).await.unwrap();
+    assert_eq!(reply(chat.as_ref(), "hello").await, "own low");
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reopened_session_without_a_level_is_on_the_agents_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let (harness, folder) = models_fixture(temp.path()).await;
+    own_model(&harness, folder.clone()).await;
+    let session = ProviderSessionId::new("ses_left").unwrap();
+    let mut reopened = spec(OpenMode::Resume { session }, folder);
+    reopened.settings.model = Some("other".into());
+    let chat = harness.open(reopened).await.unwrap();
+    assert_eq!(reply(chat.as_ref(), "hello").await, "other low");
     harness.shutdown().await.unwrap();
 }

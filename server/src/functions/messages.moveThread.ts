@@ -1,4 +1,4 @@
-import { syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
+import { chatSubtreeIds, syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
 import { chatTitleFields, chatTitleMatches } from "@in/server/modules/encryption/chatTitleStorage"
 import { db } from "@in/server/db"
 import { chats, chatParticipants, dialogs, members, type DbChat } from "@in/server/db/schema"
@@ -6,16 +6,20 @@ import { UpdatesModel } from "@in/server/db/models/updates"
 import { UpdateBucket } from "@in/server/db/schema/updates"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { Log } from "@in/server/utils/log"
-import { and, eq, inArray, sql } from "drizzle-orm"
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm"
 import type { Update } from "@inline-chat/protocol/core"
 import { getUpdateGroup, type UpdateGroup } from "@in/server/modules/updates"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import type { FunctionContext } from "@in/server/functions/_types"
-import { allocateThreadNumber } from "@in/server/modules/threadNumbers"
+import { allocateThreadNumbers } from "@in/server/modules/threadNumbers"
 import { invalidateGridTranscriptionForHistory } from "@in/server/modules/grid/transcription/state"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
+import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
+import { MAX_LIVE_UPDATES } from "@in/server/modules/internalMessaging/liveDelivery"
+import { retryParticipantMutation } from "@in/server/modules/updates/participantMutationRetry"
 import type { Transaction } from "@in/server/db/types"
 
 const log = new Log("functions.moveThread")
@@ -41,10 +45,17 @@ export async function moveThread(
   }
 
   let updatedChat: DbChat | undefined
+  let movedSubthreadIds: number[] = []
   let updatePayload: ServerUpdate["update"] | undefined
 
   try {
-    const result = await db.transaction(async (tx): Promise<{ chat: DbChat; updatePayload?: ServerUpdate["update"] }> => {
+    // Going home numbers each subthread under its author, whose row someone's own change may hold while it
+    // waits for one of these chats. The database ends one of the two; if it is this one, start over.
+    const result = await retryParticipantMutation(() => db.transaction(async (tx): Promise<{
+      chat: DbChat
+      subthreadIds: number[]
+      updatePayload?: ServerUpdate["update"]
+    }> => {
       const [chat] = await tx.select().from(chats).where(eq(chats.id, chatId)).for("update").limit(1)
 
       if (!chat) {
@@ -84,7 +95,7 @@ export async function moveThread(
       if (currentSpaceId === targetSpaceId) {
         // No-op: only someone who can read the thread gets it back.
         if (!hasAccess) throw RealtimeRpcError.ChatIdInvalid()
-        return { chat }
+        return { chat, subthreadIds: [] }
       }
 
       // Creator authority only counts while the creator still has access.
@@ -130,10 +141,20 @@ export async function moveThread(
         }
       }
 
-      let nextThreadNumber: number
-      if (targetSpaceId !== null) {
-        nextThreadNumber = await allocateThreadNumber(tx, { type: "space", id: targetSpaceId })
+      if (targetSpaceId === null && chat.createdBy === null) {
+        throw new RealtimeRpcError(
+          RealtimeRpcError.Code.BAD_REQUEST,
+          "Thread has no user scope owner",
+          400,
+        )
+      }
 
+      // Everything under a thread lives where it does, so all of it moves along. A subthread that was
+      // once moved on its own comes back to its parent here.
+      const subthreads = await lockSubthreads(tx, chat.id)
+      const threadNumbers = await numberMovedThreads(tx, targetSpaceId, [chat, ...subthreads])
+
+      if (targetSpaceId !== null) {
         // v1: keep space title uniqueness behavior consistent with createChat.
         // Home threads are intentionally not unique.
         const trimmedTitle = chat.title?.trim()
@@ -161,15 +182,6 @@ export async function moveThread(
             )
           }
         }
-      } else {
-        if (chat.createdBy === null) {
-          throw new RealtimeRpcError(
-            RealtimeRpcError.Code.BAD_REQUEST,
-            "Thread has no user scope owner",
-            400,
-          )
-        }
-        nextThreadNumber = await allocateThreadNumber(tx, { type: "user", id: chat.createdBy })
       }
 
       updatePayload = {
@@ -181,7 +193,8 @@ export async function moveThread(
         },
       }
 
-      await invalidateGridTranscriptionForHistory(tx, { chatIds: [chat.id], reason: "chat_moved" })
+      const subthreadIds = subthreads.map((subthread) => subthread.id)
+      await invalidateGridTranscriptionForHistory(tx, { chatIds: [chat.id, ...subthreadIds], reason: "chat_moved" })
 
       const update = await UpdatesModel.insertUpdate(tx, {
         update: updatePayload,
@@ -196,7 +209,7 @@ export async function moveThread(
         .set({
           ...chatTitleFields(chat.title, { spaceId: targetSpaceId, createdBy: chat.createdBy }),
           spaceId: targetSpaceId,
-          threadNumber: nextThreadNumber,
+          threadNumber: threadNumbers.get(chat.id) ?? null,
           updateSeq: update.seq,
           lastUpdateDate: update.date,
         })
@@ -219,15 +232,27 @@ export async function moveThread(
             date: new Date(),
           })),
         )
-        .onConflictDoUpdate({
-          target: [dialogs.chatId, dialogs.userId],
-          set: { spaceId: targetSpaceId },
-        })
+        .onConflictDoNothing()
 
-      return { chat: chatRecord, updatePayload }
-    })
+      for (const subthread of subthreads) {
+        await tx
+          .update(chats)
+          .set({
+            ...chatTitleFields(subthread.title, { spaceId: targetSpaceId, createdBy: subthread.createdBy }),
+            spaceId: targetSpaceId,
+            threadNumber: threadNumbers.get(subthread.id) ?? null,
+          })
+          .where(eq(chats.id, subthread.id))
+      }
+      // Every dialog there is, also of people who lost the thread and may get it back. Subthreads get no new
+      // ones: that would put a reply thread in people's chat list.
+      await tx.update(dialogs).set({ spaceId: targetSpaceId }).where(inArray(dialogs.chatId, [chat.id, ...subthreadIds]))
+
+      return { chat: chatRecord, subthreadIds, updatePayload }
+    }))
 
     updatedChat = result.chat
+    movedSubthreadIds = result.subthreadIds
     updatePayload = result.updatePayload
   } catch (error) {
     log.error("Failed to move thread", { chatId, targetSpaceId, error })
@@ -247,9 +272,45 @@ export async function moveThread(
       updatePayload,
       currentUserId: context.currentUserId,
     })
+    await pushSubthreadUpdates(movedSubthreadIds, updatePayload.chatMoved)
   }
 
   return { chat: updatedChat }
+}
+
+/**
+ * Locks everything under a thread the caller has locked. A subthread created meanwhile either finished
+ * before its parent was locked, and the next pass finds it, or waits for this transaction to end.
+ */
+async function lockSubthreads(tx: Transaction, rootId: number): Promise<DbChat[]> {
+  let locked: DbChat[] = []
+  for (;;) {
+    const ids = (await chatSubtreeIds(tx, [rootId])).filter((id) => id !== rootId)
+    if (ids.length === locked.length) return locked
+    locked = await tx.select().from(chats).where(inArray(chats.id, ids)).orderBy(chats.id).for("update")
+  }
+}
+
+/** New numbers in the place the threads move to. At home a thread is numbered by who created it. */
+async function numberMovedThreads(
+  tx: Transaction,
+  targetSpaceId: number | null,
+  threads: DbChat[],
+): Promise<Map<number, number>> {
+  const byScope = new Map<number, number[]>()
+  for (const thread of threads) {
+    const scopeId = targetSpaceId ?? thread.createdBy
+    if (scopeId === null) continue
+    byScope.set(scopeId, [...(byScope.get(scopeId) ?? []), thread.id])
+  }
+  const type = targetSpaceId !== null ? "space" : "user"
+  const numbers = new Map<number, number>()
+  // Always in the same order, so two moves can't each wait for the other's user row.
+  for (const [id, threadIds] of [...byScope].sort(([a], [b]) => a - b)) {
+    const first = await allocateThreadNumbers(tx, { type, id }, threadIds.length)
+    threadIds.forEach((threadId, index) => numbers.set(threadId, first + index))
+  }
+  return numbers
 }
 
 // ------------------------------------------------------------
@@ -274,6 +335,8 @@ const pushUpdates = async ({
   const chatsByUserId = await Encoders.chatForUsers(chat, updateGroup.userIds)
   updateGroup.userIds.forEach((userId) => {
     const update: Update = {
+      seq: chat.updateSeq ?? undefined,
+      date: chat.lastUpdateDate ? encodeDateStrict(chat.lastUpdateDate) : undefined,
       update: {
         oneofKind: "chatMoved",
         chatMoved: {
@@ -287,6 +350,56 @@ const pushUpdates = async ({
   })
 
   return { updateGroup }
+}
+
+/**
+ * Tells people about the subthreads they have in their chat list. Nothing is stored per subthread, and
+ * nobody else is told: a stored update would make every participant's app fetch every subthread, and
+ * Apple's would then list ones the person never opened. Someone who was away sees the old place until
+ * they open the subthread.
+ */
+const pushSubthreadUpdates = async (
+  subthreadIds: number[],
+  moved: { oldSpaceId?: bigint; newSpaceId?: bigint },
+): Promise<void> => {
+  if (subthreadIds.length === 0) return
+  // Read again: with no sequence, an older copy would put back a title that changed since the move.
+  const listed = await db
+    .select({ userId: dialogs.userId, chat: chats })
+    .from(dialogs)
+    .innerJoin(chats, eq(chats.id, dialogs.chatId))
+    .where(
+      and(
+        inArray(dialogs.chatId, subthreadIds),
+        or(isNull(dialogs.chatListHidden), eq(dialogs.chatListHidden, false)),
+      ),
+    )
+    .orderBy(chats.id)
+  // One chat the person can't read would stop the whole push, and a list entry outlives access.
+  const access = await getEffectiveChatAccessUserIds(db, listed.map(({ chat }) => chat.id), {
+    userIds: listed.map(({ userId }) => userId),
+  })
+  const chatsByUserId = new Map<number, DbChat[]>()
+  for (const { userId, chat } of listed) {
+    if (!access.get(chat.id)?.has(userId)) continue
+    const userChats = chatsByUserId.get(userId)
+    if (userChats) userChats.push(chat)
+    else chatsByUserId.set(userId, [chat])
+  }
+  for (const [userId, listedChats] of chatsByUserId) {
+    for (let start = 0; start < listedChats.length; start += MAX_LIVE_UPDATES) {
+      const encoded = await Encoders.chatsForUser(
+        listedChats.slice(start, start + MAX_LIVE_UPDATES),
+        { encodingForUserId: userId },
+      )
+      RealtimeUpdates.pushToUser(userId, encoded.map((chat) => ({
+        update: {
+          oneofKind: "chatMoved",
+          chatMoved: { chat, oldSpaceId: moved.oldSpaceId, newSpaceId: moved.newSpaceId },
+        },
+      })))
+    }
+  }
 }
 
 async function isSpaceAdminOrOwner(tx: Transaction, spaceId: number, userId: number): Promise<boolean> {

@@ -23,12 +23,12 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
-    Acceptance, Delivery, DeliveryKind, EffectiveSettings, Envelope, Event, EventStream,
-    FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition,
-    InputFact, InputId, InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError,
-    OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth,
-    SendError, Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase,
-    UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    Acceptance, CatalogScope, Delivery, DeliveryKind, Envelope, Event, EventStream, FieldAnswer,
+    FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact,
+    InputId, InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode,
+    OpenSpec, Origin, OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth, SendError,
+    Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer,
+    UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -469,8 +469,6 @@ pub(crate) struct WorkHandle {
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     /// The session's last completed turn, where a task forks it.
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
-    /// What the last turn ran with, for `/status`.
-    in_use: Arc<std::sync::Mutex<EffectiveSettings>>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -494,16 +492,8 @@ impl WorkHandle {
             agent_session_id: Arc::new(AtomicI64::new(0)),
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
-            in_use: Arc::default(),
             task,
         }
-    }
-
-    /// What the last turn ran with, as its harness reported it.
-    pub(crate) fn in_use(&self) -> EffectiveSettings {
-        self.in_use
-            .lock()
-            .map_or_else(|_| EffectiveSettings::default(), |in_use| in_use.clone())
     }
 
     pub(crate) fn catalog_session(&self) -> Option<ProviderSessionId> {
@@ -559,7 +549,6 @@ pub(crate) fn spawn(
     let agent_session_id = Arc::new(AtomicI64::new(known.agent_session_id.unwrap_or(0)));
     let catalog_session = Arc::new(std::sync::Mutex::new(None));
     let last_turn = Arc::new(std::sync::Mutex::new(None));
-    let in_use = Arc::<std::sync::Mutex<EffectiveSettings>>::default();
     let outbox = agent
         .ledger
         .outputs(chat_id)
@@ -589,7 +578,6 @@ pub(crate) fn spawn(
         native: known.native,
         catalog_session: catalog_session.clone(),
         last_turn: last_turn.clone(),
-        in_use: in_use.clone(),
         native_from_v1: known.from_v1,
         fork_from: known.fork_from.clone(),
         fork_at: known.fork_at.clone(),
@@ -626,7 +614,8 @@ pub(crate) fn spawn(
         passive: PassiveBatch::new(chat_id),
         title: None,
         rename_pending: false,
-        settings_pending: !settings::effective(&thread_settings).is_empty(),
+        settings_pending: !thread_settings.is_empty(),
+        settings_told: false,
         settings: thread_settings,
         consider: ConsiderQueue::default(),
         consider_lines: HashMap::new(),
@@ -647,6 +636,7 @@ pub(crate) fn spawn(
         plan_card: None,
         outbox_due: None,
         outbox_attempt: 0,
+        replaced: Vec::new(),
     };
     let task = tokio::spawn(actor.run(rx));
     WorkHandle {
@@ -655,7 +645,6 @@ pub(crate) fn spawn(
         agent_session_id,
         catalog_session,
         last_turn,
-        in_use,
         task,
     }
 }
@@ -762,7 +751,6 @@ struct Actor {
     native: Option<ProviderSessionId>,
     catalog_session: Arc<std::sync::Mutex<Option<ProviderSessionId>>>,
     last_turn: Arc<std::sync::Mutex<Option<TurnId>>>,
-    in_use: Arc<std::sync::Mutex<EffectiveSettings>>,
     /// `native` came from v1 and Inline does not know it yet.
     native_from_v1: bool,
     /// The session the first open forks, for a task forked from its lead.
@@ -830,6 +818,8 @@ struct Actor {
     settings: SettingsChange,
     /// `settings` changed since the native session last took them.
     settings_pending: bool,
+    /// The chat heard that they weren't taken.
+    settings_told: bool,
     /// Unaddressed messages waiting for a quiet, idle moment (spec §5.4).
     consider: ConsiderQueue,
     consider_lines: HashMap<i64, String>,
@@ -874,6 +864,9 @@ struct Actor {
     outbox_due: Option<tokio::time::Instant>,
     /// Quick retries the outbox's first item has had this round.
     outbox_attempt: usize,
+    /// Progress messages (chat, message) their answer replaced, until Inline
+    /// has deleted them.
+    replaced: Vec<(i64, i64)>,
 }
 
 impl Actor {
@@ -2452,7 +2445,38 @@ impl Actor {
         Ok(())
     }
 
-    async fn open_session(&self, mode: OpenMode) -> Result<Arc<dyn Session>, OpenFailure> {
+    /// The settings with a model and a level by name, where the harness takes
+    /// only both together or has to go `back` to its own model. `None` when
+    /// it doesn't list that one.
+    async fn settings_by_name(&self, back: bool) -> Option<SettingsChange> {
+        let picked = settings::effective(&self.settings);
+        let harness = self.agent.harness.clone();
+        let half = picked.model.is_some() != picked.effort.is_some();
+        let by_name = back || half && harness.settings_go_together();
+        if !by_name {
+            return Some(self.settings.clone());
+        }
+        let scope = CatalogScope {
+            folder: Some(self.folder()),
+            session: None,
+        };
+        // On its own task: giving up on a slow list doesn't break it off.
+        let listing = tokio::spawn(async move { harness.models(scope).await });
+        let models = match tokio::time::timeout(MODELS_WAIT, listing).await {
+            Ok(Ok(Ok(models))) => models,
+            failed => {
+                log::warn!(target: "inline::bridge::v2", "chat={} models not listed: {failed:?}", self.chat_id);
+                Vec::new()
+            }
+        };
+        settings::named(&self.settings, &models)
+    }
+
+    async fn open_session(&mut self, mode: OpenMode) -> Result<Arc<dyn Session>, OpenFailure> {
+        // Going back to the agent's own model comes once it is open.
+        let named = self.settings_by_name(false).await;
+        let settings = settings::effective(named.as_ref().unwrap_or(&self.settings));
+        let starts = matches!(mode, OpenMode::Start).then(|| settings.clone());
         let folder = self.folder();
         let no_project = super::workspaces::is_managed(&folder);
         if no_project {
@@ -2471,7 +2495,7 @@ impl Actor {
             .open(OpenSpec {
                 mode,
                 folder,
-                settings: settings::effective(&self.settings),
+                settings,
                 instructions: Some(trusted_guide(GuideFacts {
                     bot_user_id: self.agent.bot_user_id,
                     owner_user_id: self.agent.owner_user_id,
@@ -2486,6 +2510,11 @@ impl Actor {
                 output_mode: self.renderer.mode(),
             })
             .await;
+        if let Some(settings) = starts.filter(|_| opened.is_ok()) {
+            // A new session has nothing to go back from.
+            let folder = self.settings.folder.take();
+            self.settings = SettingsChange { folder, ..settings };
+        }
         // A slow start (Claude Code waiting on its startup, Codex on a
         // resume) shows in the bridge logs by provider.
         let elapsed = started.elapsed();
@@ -2618,6 +2647,11 @@ impl Actor {
             self.hold_input(&pending.id, message_id, false, true).await;
             return;
         }
+        // A model or level the agent didn't take yet gets one more try.
+        let not_taken = self
+            .sync_settings()
+            .await
+            .filter(|_| self.settings_pending && !self.settings_told);
         let was_held = self.held.contains(&pending.id);
         self.held.retain(|held| held != &pending.id);
         // What the thread said since the agent last took input travels with
@@ -2773,6 +2807,10 @@ impl Actor {
                 }
                 self.live = live.clone();
                 Box::pin(self.event(HoldEvent::Activity { live })).await;
+                if let Some(text) = not_taken {
+                    self.settings_told = true;
+                    self.notice(&text).await;
+                }
             }
             Err(SendError::Unknown(reason)) => {
                 // Never resent: the session settles it, as it runs or when it
@@ -3188,7 +3226,10 @@ impl Actor {
             SessionOp::Settings(change) => {
                 settings::merge(&mut self.settings, &change);
                 self.settings_pending = true;
-                if self.held_session().is_none() {
+                self.settings_told = false;
+                // Going back needs the agent's list, which can take a while.
+                // The next message waits for it, so Stop never does.
+                if self.held_session().is_none() || settings::taken_back(&self.settings) {
                     return Some("Applies to this thread from the next message.".to_owned());
                 }
                 self.sync_settings().await
@@ -3280,8 +3321,18 @@ impl Actor {
         if !self.settings_pending {
             return None;
         }
-        let change = settings::effective(&self.settings);
         let session = self.held_session()?;
+        let later = |reason: String| {
+            Some(format!(
+                "{} didn't take the new model or settings yet ({reason}), so the last ones still answer. The next message tries again.",
+                self.agent.agent_name
+            ))
+        };
+        let back = settings::taken_back(&self.settings);
+        let Some(named) = self.settings_by_name(back).await else {
+            return later("its models could not be read".to_owned());
+        };
+        let change = settings::effective(&named);
         if change.is_empty() {
             self.settings_pending = false;
             return Some("Back to the harness's defaults from the next session.".to_owned());
@@ -3294,15 +3345,13 @@ impl Actor {
             .await
         {
             Ok(_) => {
+                self.settings = named;
                 self.settings_pending = false;
                 Some("Applies to this thread from the next message.".to_owned())
             }
             Err(error) => {
                 log::debug!(target: "inline::bridge::v2", "settings not applied: {error}");
-                Some(format!(
-                    "Applies when this thread's session next opens ({}).",
-                    error.reason()
-                ))
+                later(error.reason())
             }
         }
     }
@@ -3667,7 +3716,6 @@ impl Actor {
                 self.event(HoldEvent::AcquireConflict { by: by.clone() })
                     .await;
             }
-            Event::Settings { effective } => self.settings_in_use(effective).await,
             Event::PromptSuggestion { turn, text } => {
                 self.suggest(turn.as_ref(), text).await;
             }
@@ -3729,21 +3777,6 @@ impl Actor {
         .await
         {
             log::warn!(target: "inline::bridge::v2", "speak gate budget notice failed: {error}");
-        }
-    }
-
-    /// A saved model or level the agent no longer offers: the turn runs
-    /// without it, and the thread hears once what it runs on instead.
-    async fn settings_in_use(&self, effective: &EffectiveSettings) {
-        let Ok(before) = self
-            .in_use
-            .lock()
-            .map(|mut in_use| std::mem::replace(&mut *in_use, effective.clone()))
-        else {
-            return;
-        };
-        for text in settings::not_offered(&self.settings, &before, effective) {
-            self.send(&paragraph(&text), None, Notify::Silent).await;
         }
     }
 
@@ -4052,6 +4085,33 @@ impl Actor {
                 self.report().await;
             }
         }
+        self.delete_replaced().await;
+    }
+
+    /// One Inline cannot delete yet is tried again once the outbox is empty,
+    /// so an answer finished offline does not stay beside its own first half.
+    async fn delete_replaced(&mut self) {
+        while let Some(&(chat, message_id)) = self.replaced.last() {
+            let attempt = tokio::time::timeout(
+                PUBLISH_TIMEOUT,
+                api::delete_message(&self.agent.bot, chat, message_id),
+            )
+            .await;
+            match attempt {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={chat} delete failed: {error}");
+                    if matches!(error.failure(), Failure::Retry(_)) {
+                        return;
+                    }
+                }
+                Err(_) => {
+                    log::warn!(target: "inline::bridge::v2", "chat={chat} delete timed out after {PUBLISH_TIMEOUT:?}");
+                    return;
+                }
+            }
+            self.replaced.pop();
+        }
     }
 
     async fn render(&mut self, ops: Vec<RenderOp>) {
@@ -4114,11 +4174,9 @@ impl Actor {
                 RenderOp::DeleteProgress { slot } => {
                     self.edits.remove(&slot);
                     self.resend.remove(&slot);
-                    if let Some(message_id) = self.slots.remove(&slot)
-                        && let Err(error) =
-                            api::delete_message(&self.agent.bot, self.chat_id, message_id).await
-                    {
-                        log::warn!(target: "inline::bridge::v2", "chat={} delete failed: {error}", self.chat_id);
+                    if let Some(message_id) = self.slots.remove(&slot) {
+                        self.replaced.push((self.chat_id, message_id));
+                        self.delete_replaced().await;
                     }
                 }
                 RenderOp::Image { id, path } => {
@@ -4938,6 +4996,7 @@ impl std::fmt::Display for OpenFailure {
 }
 
 const NOT_FOUND: &str = "the native session was not found";
+const MODELS_WAIT: Duration = Duration::from_secs(15);
 
 async fn next_envelope(events: &mut Option<std::sync::Mutex<EventStream>>) -> Option<Envelope> {
     match events {
@@ -6011,7 +6070,6 @@ pub(crate) mod recovery_tests {
             native: known.native,
             catalog_session: Arc::new(std::sync::Mutex::new(None)),
             last_turn: Arc::new(std::sync::Mutex::new(None)),
-            in_use: Arc::default(),
             native_from_v1: known.from_v1,
             fork_from: known.fork_from.clone(),
             fork_at: known.fork_at.clone(),
@@ -6049,7 +6107,8 @@ pub(crate) mod recovery_tests {
             passive: PassiveBatch::new(chat_id),
             title: None,
             rename_pending: false,
-            settings_pending: !settings::effective(&thread_settings).is_empty(),
+            settings_pending: !thread_settings.is_empty(),
+            settings_told: false,
             settings: thread_settings,
             consider: ConsiderQueue::default(),
             consider_lines: HashMap::new(),
@@ -6070,6 +6129,7 @@ pub(crate) mod recovery_tests {
             plan_card: None,
             outbox_due: None,
             outbox_attempt: 0,
+            replaced: Vec::new(),
         }
     }
 

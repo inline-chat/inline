@@ -6,7 +6,6 @@ import { dialogs, users } from "@in/server/db/schema"
 import { and, eq } from "drizzle-orm"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { encodePeerFromInputPeer } from "@in/server/realtime/encoders/encodePeer"
-import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import {
@@ -89,10 +88,10 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
     return { updates: [] }
   }
 
-  // Create an update for the dialog change
+  // The live copy carries no sequence, though the change is stored in the user's bucket. Apple apps
+  // before August 2026 count a markAsUnread's sequence against the chat, so a user sequence makes
+  // them drop the change, skip a message or keep fetching. Catch-up delivers the stored one.
   const update: Update = {
-    seq: result.seq,
-    date: encodeDateStrict(result.date),
     update: {
       oneofKind: "markAsUnread",
       markAsUnread: {

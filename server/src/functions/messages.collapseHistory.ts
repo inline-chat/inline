@@ -5,6 +5,7 @@ import { dialogs } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
+import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import { isLinkedSubthread } from "@in/server/modules/subthreads"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import type { ServerUpdate } from "@in/server/protocol/server"
@@ -50,7 +51,7 @@ export const collapseHistory = async (input: Input, context: FunctionContext): P
         chatId: chat.id,
         userId: context.currentUserId,
         peerUserId: peerUserId ?? null,
-        spaceId: chat.type === "thread" ? chat.spaceId : null,
+        spaceId: currentChatSpaceId(chat.id),
         collapsedMaxId: requestedMaxId,
         ...dialogOpenDefaultsForChat(chat),
         ...(isLinkedSubthread(chat) ? { chatListHidden: true } : {}),

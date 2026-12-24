@@ -6555,6 +6555,20 @@ async fn send_message(
         ..Default::default()
     };
 
+    let error = match realtime.call(input.clone()).await {
+        Err(error) if errors::is_invalid_peer(error.as_ref()) => error,
+        result => return result,
+    };
+    // Inline makes a direct chat when it is opened, not when it is written to:
+    // the first message to a person opens it and is sent again.
+    if !matches!(peer.r#type, Some(proto::input_peer::Type::User(_))) {
+        return Err(error);
+    }
+    let open = proto::GetChatInput {
+        peer_id: Some(peer.clone()),
+        include_recent_messages: false,
+    };
+    realtime.call(open).await?;
     realtime.call(input).await
 }
 

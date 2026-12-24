@@ -8,6 +8,7 @@ import {
 import { db } from "@in/server/db"
 import { MessageModel } from "@in/server/db/models/messages"
 import {
+  chats,
   subthreadParentMessages,
   messages as messagesTable,
   type DbChat,
@@ -23,6 +24,7 @@ import {
   type ThreadTitleAttachmentContext,
 } from "@in/server/modules/threadTitles"
 import { getUpdateGroup } from "@in/server/modules/updates"
+import { retryParticipantMutation } from "@in/server/modules/updates/participantMutationRetry"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { encodePeerFromChat } from "@in/server/realtime/encoders/encodePeer"
@@ -169,7 +171,9 @@ async function materializeSubthreadParentMessage(input: {
   const encryptedMessage = encryptMessage(fallbackText)
   const encryptedEntities = encryptMessageEntities(MessageEntities.toBinary(entities))
 
-  const inserted = await db.transaction(async (tx) => {
+  const inserted = await retryParticipantMutation(() => db.transaction(async (tx) => {
+    // The claim locks the subthread. Lock its parent first, like a move does.
+    await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, parentChatId)).for("update")
     const [claim] = await tx
       .insert(subthreadParentMessages)
       .values({ childChatId: input.childChat.id, parentMessageGlobalId: null })
@@ -198,7 +202,7 @@ async function materializeSubthreadParentMessage(input: {
       .where(eq(subthreadParentMessages.childChatId, input.childChat.id))
 
     return result
-  })
+  }))
 
   if (!inserted) {
     return

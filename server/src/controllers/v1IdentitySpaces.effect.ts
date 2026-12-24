@@ -5,6 +5,7 @@ import { normalizeToken } from "@in/server/utils/auth"
 import { recordApiError } from "@in/server/utils/metrics"
 import { reportUnexpectedError } from "../core/errors/errorReporter"
 import { parseLegacyElysiaBody } from "../core/http/legacyElysiaBody"
+import { bodyAwaitingSignIn } from "../core/http/requestBodyLimit"
 import { makePlatformApiBase, PLATFORM_API_ID, requireOpenApiRequestHeader } from "../core/http/openApi"
 import { HttpRequestContext } from "../core/http/requestContext"
 import { defineHttpRouteGroup } from "../core/http/routeGroup"
@@ -12,6 +13,7 @@ import {
   missingSessionAuthentication,
   SessionAuthentication,
   type SessionAuthenticationRejected,
+  type SessionIdentity,
 } from "./plugins.effect"
 import {
   V1IdentitySpacesOperationFailure,
@@ -382,15 +384,11 @@ const bodyToInput = async (request: Request, operation: V1IdentitySpacesOperatio
   return normalizeIntegerInput(operation, input === undefined && acceptsAbsentObject ? {} : input)
 }
 
-const prepareRequest = (request: HttpServerRequest.HttpServerRequest, operation: V1IdentitySpacesOperation) =>
-  HttpServerRequest.toWeb(request).pipe(
-    Effect.flatMap((webRequest) =>
-      Effect.tryPromise({
-        try: () => bodyToInput(webRequest, operation),
-        catch: () => InvalidV1Payload,
-      }).pipe(Effect.map((input) => ({ input, webRequest }))),
-    ),
-  )
+const prepareRequest = (webRequest: Request, operation: V1IdentitySpacesOperation) =>
+  Effect.tryPromise({
+    try: () => bodyToInput(webRequest, operation),
+    catch: () => InvalidV1Payload,
+  })
 
 const authenticate = (request: Request) => {
   const token = normalizeToken(request.headers.get("authorization") ?? undefined)
@@ -402,8 +400,9 @@ const authenticate = (request: Request) => {
 
 /**
  * Decode before authentication so malformed requests cannot touch session
- * storage. `runOperation` performs the same deterministic schema decode again
- * to recover the operation-specific static type before invoking its service.
+ * storage; only bodies in `bodyAwaitingSignIn` authenticate first.
+ * `runOperation` performs the same deterministic schema decode again to
+ * recover the operation-specific static type before invoking its service.
  */
 const decodeInput = (
   operation: V1IdentitySpacesOperation,
@@ -441,27 +440,37 @@ const decodeInput = (
   }
 }
 
+const authenticated = <A, E, R>(
+  webRequest: Request,
+  run: (identity: SessionIdentity) => Effect.Effect<A, E, R>,
+) =>
+  authenticate(webRequest).pipe(
+    Effect.matchEffect({
+      onFailure: (error) =>
+        noteApiError.pipe(
+          Effect.andThen(
+            error._tag === "SessionAuthenticationRejected"
+              ? Effect.succeed(publicErrorResponse(error))
+              : reportFailure("v1.authenticate", error.cause).pipe(Effect.as(serverErrorResponse())),
+          ),
+        ),
+      onSuccess: run,
+    }),
+  )
+
 export const executeV1IdentitySpaces = (
   operation: V1IdentitySpacesOperation,
   request: HttpServerRequest.HttpServerRequest,
 ) =>
-  prepareRequest(request, operation).pipe(
-    Effect.flatMap(({ input, webRequest }) =>
-      decodeInput(operation, input).pipe(
-        Effect.matchEffect({
-          onFailure: () => noteApiError.pipe(Effect.as(validationError())),
-          onSuccess: (decodedInput) =>
-            authenticate(webRequest).pipe(
-              Effect.matchEffect({
-                onFailure: (error) =>
-                  noteApiError.pipe(
-                    Effect.andThen(
-                      error._tag === "SessionAuthenticationRejected"
-                        ? Effect.succeed(publicErrorResponse(error))
-                        : reportFailure("v1.authenticate", error.cause).pipe(Effect.as(serverErrorResponse())),
-                    ),
-                  ),
-                onSuccess: (identity) =>
+  HttpServerRequest.toWeb(request).pipe(
+    Effect.flatMap((webRequest) => {
+      const run = (signedIn?: SessionIdentity) =>
+        prepareRequest(webRequest, operation).pipe(
+          Effect.flatMap((input) => decodeInput(operation, input).pipe(
+            Effect.matchEffect({
+              onFailure: () => noteApiError.pipe(Effect.as(validationError())),
+              onSuccess: (decodedInput) => {
+                const execute = (identity: SessionIdentity) =>
                   HttpRequestContext.use((requestContext) =>
                     V1IdentitySpacesOperations.use((operations) =>
                       runOperation(
@@ -475,12 +484,20 @@ export const executeV1IdentitySpaces = (
                         operations,
                       ),
                     ),
-                  ),
-              }),
-            ),
-        }),
-      ),
-    ),
+                  )
+                return signedIn === undefined ? authenticated(webRequest, execute) : execute(signedIn)
+              },
+            }),
+          )),
+        )
+      const readBody = bodyAwaitingSignIn(webRequest)
+      return readBody === undefined
+        ? run()
+        : authenticated(webRequest, (identity) => {
+            readBody()
+            return run(identity)
+          })
+    }),
     Effect.catch((cause) =>
       cause === InvalidV1Payload
         ? noteApiError.pipe(Effect.as(serverErrorResponse()))

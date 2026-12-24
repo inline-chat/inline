@@ -20,7 +20,7 @@ export const V1IdentitySpacesOperationsLive = Layer.succeed(
   V1IdentitySpacesOperations,
   makeV1IdentitySpacesOperations({
     checkUsername: (input, context) => checkUsernameHandler({ ...input }, context),
-    getMe: (input, context) => getMeHandler({ ...input }, context),
+    getMe: (_input, context) => getMeHandler({}, context),
     getUser: (input, context) => getUserHandler({ ...input }, context),
     searchContacts: (input, context) => searchContactsHandler({ ...input }, context),
     updateProfile: (input, context) => updateProfileHandler({ ...input }, context),

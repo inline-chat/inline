@@ -6,12 +6,14 @@ import { HttpRouter, HttpServer, HttpServerRequest } from "effect/unstable/http"
 import { ErrorReporter, type ErrorReporterShape } from "../core/errors/errorReporter"
 import { defineExecutableHttpApi, makeHttpApplication } from "../core/http/application"
 import { defineOpenApiDocument, makeBotApiBase, makePlatformApiBase } from "../core/http/openApi"
+import { httpRequestBodyCaps, limitHttpRequestBody } from "../core/http/requestBodyLimit"
 import { HttpRequestContext } from "../core/http/requestContext"
 import { RequestId } from "../core/helpers/requestId"
 import { MAX_MESSAGE_TEXT_UTF16_UNITS } from "../modules/encryption/limits"
 import {
   SessionAuthentication,
   makeSessionIdentity,
+  missingSessionAuthentication,
   type SessionAuthenticationShape,
 } from "./plugins.effect"
 import {
@@ -391,6 +393,16 @@ const expectSuccess = async (response: Response) => {
   expect(await response.json()).toMatchObject({ ok: true })
 }
 
+/** The request as the listener hands it on: this one announces no length. */
+const listenerRequest = (path: string, body: string) => {
+  const request = new Request(`http://inline.test${path}`, {
+    method: "POST", headers: { authorization: "Bearer 42:token", "content-type": "application/json" }, body,
+  })
+  const limited = limitHttpRequestBody(request, ...httpRequestBodyCaps(request))
+  if (limited instanceof Response) throw new Error("Unexpected preflight failure")
+  return limited.request
+}
+
 describe("Effect /v1 messaging and provider routes", () => {
   it("bounds concurrent upload admission", async () => {
     const admission =
@@ -498,6 +510,37 @@ describe("Effect /v1 messaging and provider routes", () => {
       expect(calls).toHaveLength(41)
       expect(tokens).not.toContain("path-token")
       expect(tokens).not.toContain("ignored-header-token")
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
+  it("signs in once, before reading a body without a length", async () => {
+    let authenticationCalls = 0
+    let accepted = false
+    const kernel = makeKernel({
+      messaging: makeMessaging([]),
+      providers: makeProviders([]),
+      uploads: makeUploads([]),
+      sessionAuthentication: {
+        authenticate: () => {
+          authenticationCalls += 1
+          return accepted
+            ? Effect.succeed(makeSessionIdentity(42, 7))
+            : Effect.fail(missingSessionAuthentication())
+        },
+      },
+    })
+    try {
+      for (const body of ["{", "{}", `{"userId":"43"}`]) {
+        expect((await kernel.handler(listenerRequest("/v1/createPrivateChat", body))).status).toBe(401)
+      }
+      expect(authenticationCalls).toBe(3)
+      accepted = true
+      for (const [body, status] of [["{", 500], ["{}", 400], [`{"userId":"43"}` + " ".repeat(100_000), 200]] as const) {
+        expect((await kernel.handler(listenerRequest("/v1/createPrivateChat", body))).status).toBe(status)
+      }
+      expect(authenticationCalls).toBe(6)
     } finally {
       await kernel.dispose()
     }

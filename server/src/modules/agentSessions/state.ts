@@ -12,6 +12,7 @@ import {
   type UpdateAgentSessionStateResult,
 } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
+import type { Transaction } from "@in/server/db/types"
 import { ChatModel } from "@in/server/db/models/chats"
 import { UsersModel } from "@in/server/db/models/users"
 import { agentSessions, chats, messages, type DbAgentSession, type DbChat } from "@in/server/db/schema"
@@ -143,9 +144,9 @@ async function canReadThroughBot(chat: DbChat, botUserId: number, userId: number
   }
 }
 
-async function statusMessageId(row: DbAgentSession): Promise<bigint | undefined> {
+async function statusMessageId(row: DbAgentSession, query: Pick<Transaction, "select"> = db): Promise<bigint | undefined> {
   if (row.statusMessageGlobalId === null) return undefined
-  const [status] = await db
+  const [status] = await query
     .select({ messageId: messages.messageId })
     .from(messages)
     .where(eq(messages.globalId, row.statusMessageGlobalId))
@@ -154,7 +155,7 @@ async function statusMessageId(row: DbAgentSession): Promise<bigint | undefined>
 }
 
 /** Chat-bucket snapshot of a session; the client peer is encoded per recipient. */
-export async function agentSessionChatUpdate(row: DbAgentSession): Promise<ServerUpdate["update"]> {
+export async function agentSessionChatUpdate(tx: Transaction, row: DbAgentSession): Promise<ServerUpdate["update"]> {
   const fields = agentSessionV2Fields(row)
   return {
     oneofKind: "agentSessionState",
@@ -162,7 +163,7 @@ export async function agentSessionChatUpdate(row: DbAgentSession): Promise<Serve
       agentSessionId: row.id,
       botUserId: BigInt(row.botUserId),
       provider: row.provider,
-      statusMessageId: await statusMessageId(row),
+      statusMessageId: await statusMessageId(row, tx),
       parentSessionId: fields.parentSessionId,
       relation: fields.relation,
       state: fields.state,
@@ -256,7 +257,7 @@ async function updateAgentSessionStateOnce(
     if (!row) throw RealtimeRpcError.InternalError()
     if (!changed) return { row, applied: true as const }
 
-    const { durable } = await insertChatUpdate(tx, lockedChat.id, await agentSessionChatUpdate(row))
+    const { durable } = await insertChatUpdate(tx, lockedChat.id, await agentSessionChatUpdate(tx, row))
     return {
       row,
       applied: true as const,

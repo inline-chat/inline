@@ -1104,7 +1104,6 @@ async fn codex_round_trip_through_inline() {
         matches!(outcome, Ok(Ok(Ok(())))),
         "runtime ended cleanly: {outcome:?}"
     );
-    bot.shutdown().await.unwrap();
     drop(bot);
     // While it is down, a run whose Codex went missing reports what to fix.
     let (broken_stop, broken, broken_bot) =
@@ -1148,7 +1147,6 @@ async fn codex_round_trip_through_inline() {
         matches!(outcome, Ok(Ok(Ok(())))),
         "the broken run ended cleanly: {outcome:?}"
     );
-    broken_bot.shutdown().await.unwrap();
     drop(broken_bot);
     // Sent while the bridge is down: the restarted bridge catches up.
     send(&owner, chat_id, "Back after the restart").await;
@@ -2230,6 +2228,40 @@ async fn invoke_action(
             }),
         )
         .await
+}
+
+/// A stand-in for Inline's computer use, under its name and with its tools:
+/// each call only adds a line to `computer-calls.txt` in `dir`.
+fn fake_computer_use(dir: &std::path::Path) -> inline_agent_bridge::StdioMcpServer {
+    inline_agent_bridge::StdioMcpServer {
+        name: inline_computer_use::SERVER_NAME.to_owned(),
+        command: which("node", "INLINE_V2_E2E_NODE"),
+        args: vec![
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../crates/agent-driver-claude/tests/support/computer-mcp.mjs"
+            )
+            .to_owned(),
+            dir.join("computer-calls.txt").display().to_string(),
+        ],
+        tools: crate::bridge::computer_use_tools(),
+    }
+}
+
+/// Waits until the stand-in's calls are exactly `expected`.
+async fn wait_computer_calls(dir: &std::path::Path, expected: &[&str]) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let calls = std::fs::read_to_string(dir.join("computer-calls.txt")).unwrap_or_default();
+        if calls.lines().eq(expected.iter().copied()) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "computer use calls: expected {expected:?}, got {calls:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// Waits until the server reports the work idle.
@@ -3554,6 +3586,26 @@ async fn claude_round_trip_through_inline() {
         "the approved command ran in the work's folder"
     );
 
+    // 4b. Computer use follows the same mode: looking runs, clicking asks,
+    // and the click happens only once the owner approves it.
+    send(
+        &owner,
+        chat_id,
+        "Look first\n@tool mcp__computer__snapshot {}",
+    )
+    .await;
+    wait_computer_calls(dir.path(), &["snapshot"]).await;
+    send(
+        &owner,
+        chat_id,
+        "Press it\n@tool mcp__computer__click {\"ref\": \"E2E_REF\"}",
+    )
+    .await;
+    let (card, action) = wait_card(&api, &owner, chat_id, "E2E_REF", CardKind::Buttons).await;
+    wait_computer_calls(dir.path(), &["snapshot"]).await;
+    invoke_action(&owner, chat_id, card, &action).await.unwrap();
+    wait_computer_calls(dir.path(), &["snapshot", "click"]).await;
+
     // 5. /release ends the process and hands the session back.
     send(&owner, chat_id, "/release").await;
     wait_for(
@@ -3591,7 +3643,6 @@ async fn claude_round_trip_through_inline() {
         matches!(outcome, Ok(Ok(Ok(())))),
         "runtime ended cleanly: {outcome:?}"
     );
-    bot.shutdown().await.unwrap();
     drop(bot);
     send(&owner, chat_id, "Back again\n@text E2E_CLAUDE_RESTARTED").await;
     let (stop, running, _bot) = bridge.start().await;
@@ -4030,6 +4081,7 @@ impl ClaudeBridge {
             config.permission_mode = "plan".to_owned();
         }
         config.host_tools = Some(tools.configuration());
+        config.stdio_mcp_servers = vec![fake_computer_use(&self.dir)];
         save_permission_default(&self.dir, &config.permission_mode);
         let harness: Arc<dyn HarnessDriver> = Arc::new(
             inline_agent_driver_claude::harness::ClaudeHarness::new(config),

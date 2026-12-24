@@ -470,6 +470,16 @@ impl Session for PiSession {
             let wire = wire_text(&input);
             let images = images(&input).await;
             let mut mapper = self.inner.mapper().await;
+            if let Some(reason) = mapper.refused_model.clone() {
+                let idle = mapper.active_turn().is_none();
+                drop(mapper);
+                if idle {
+                    // The next message starts Pi on the picked model: a new
+                    // process also knows models added since this one started.
+                    self.inner.shut_down(CLOSE_GRACE).await;
+                }
+                return Err(SendError::Rejected(reason));
+            }
             let active = mapper.active_turn();
             let (kind, sent) = match (&input.delivery, &active) {
                 (Delivery::Turn, Some(active)) => {
@@ -566,19 +576,28 @@ impl Session for PiSession {
                         )));
                     }
                     if let Some(model) = change.model.as_deref() {
-                        let (provider, id) = model.split_once('/').ok_or_else(|| {
-                            OpError::InvalidResponse(format!("unknown model {model}"))
-                        })?;
-                        let data = self
+                        let (provider, id) = model.split_once('/').unwrap_or(("", model));
+                        let answer = self
                             .request(
                                 "set_model",
                                 json!({ "provider": provider, "modelId": id }),
                                 COMMAND_TIMEOUT,
                             )
-                            .await?;
+                            .await;
                         let mut mapper = self.inner.mapper().await;
+                        let runs = mapper.picked_model.as_deref() == Some(model);
+                        mapper.refused_model = match &answer {
+                            Err(OpError::Rejected(reason)) if !runs => Some(reason.clone()),
+                            _ => None,
+                        };
+                        let data = answer?;
+                        mapper.picked_model = Some(model.to_owned());
                         mapper.settings.model = crate::mapper::model_option(&data);
                         mapper.context_window = data.get("contextWindow").and_then(Value::as_u64);
+                        drop(mapper);
+                        if change.effort.is_none() {
+                            self.usual_level(provider, id).await?;
+                        }
                     }
                     if let Some(effort) = change.effort.as_deref() {
                         self.request(
@@ -810,6 +829,18 @@ impl PiSession {
                 RpcError::Timeout(_) => OpError::Unknown(error.to_string()),
                 other => OpError::Driver(DriverError::Unavailable(other.to_string())),
             })
+    }
+
+    /// Puts the session on the level Pi starts this model with, the person's
+    /// own or "medium": a new model alone goes on at the last one's.
+    async fn usual_level(&self, provider: &str, id: &str) -> Result<(), OpError> {
+        let medium = json!({ "level": "medium" });
+        self.request("set_thinking_level", medium, COMMAND_TIMEOUT)
+            .await?;
+        let model = json!({ "provider": provider, "modelId": id });
+        self.request("set_model", model, COMMAND_TIMEOUT).await?;
+        self.inner.mapper().await.settings.effort = None;
+        Ok(())
     }
 
     async fn clear_queue(&self) -> Result<(), OpError> {

@@ -11,6 +11,8 @@ import { recentRealtimeRepair, updateBucket } from "./recentRepair"
 import { Log } from "@in/server/utils/log"
 
 export const MAX_LIVE_UPDATE_BYTES = 256 * 1024
+/** A push with more updates than this reaches only the sockets on the server that made it. */
+export const MAX_LIVE_UPDATES = 64
 export const MAX_LIVE_QUEUE_BYTES = 4 * 1024 * 1024
 export const MAX_LIVE_QUEUE_ENTRIES = 512
 export const MAX_LIVE_RECIPIENTS = 256
@@ -38,7 +40,7 @@ export function decodeLiveDelivery(envelope: LiveEnvelope, now = Date.now()): Re
   if (payload.version !== 1 || payload.eventId !== envelope.eventId || payload.originBootId !== envelope.originBootId ||
     payload.partition !== envelope.event.partition ||
     payload.expiresAtMs <= BigInt(now) || payload.expiresAtMs > BigInt(now + 10_000) ||
-    payload.updates.length === 0 || payload.updates.length > 64 ||
+    payload.updates.length === 0 || payload.updates.length > MAX_LIVE_UPDATES ||
     payload.updates.some((update) => ownedElsewhere.has(update.update.oneofKind)) ||
     payload.userIds.length > MAX_LIVE_RECIPIENTS ||
     (payload.spaceId === undefined) === (payload.userIds.length === 0)) {
@@ -111,7 +113,7 @@ export class LiveRealtimeDelivery {
     if (selected.length === 0) return
     let updateBytes: number | undefined
     try {
-      if (selected.length > 64) throw new Error("Realtime update batch too large")
+      if (selected.length > MAX_LIVE_UPDATES) throw new Error("Realtime update batch too large")
       const bytes = Buffer.from(UpdatesPayload.toBinary({ updates: selected }))
       updateBytes = bytes.length
       if (bytes.length > MAX_LIVE_UPDATE_BYTES) throw new Error("Realtime update too large")

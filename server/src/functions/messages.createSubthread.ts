@@ -301,7 +301,15 @@ async function createSubthreadChat(input: {
       chat: DbChat
       participants: InitialParticipant[]
     }> => {
-      const spaceId = input.parentChat.spaceId ?? null
+      // The parent may be moving to or from a space, or changing visibility. Wait for that, then follow it.
+      const [parentChat] = await tx
+        .select({ spaceId: chats.spaceId, publicThread: chats.publicThread })
+        .from(chats)
+        .where(eq(chats.id, input.parentChat.id))
+        .for("key share")
+        .limit(1)
+      if (!parentChat) throw RealtimeRpcError.ChatIdInvalid()
+      const spaceId = parentChat.spaceId ?? null
       const threadNumber = await allocateThreadNumber(
         tx,
         spaceId !== null ? { type: "space", id: spaceId } : { type: "user", id: input.createdBy },
@@ -323,7 +331,7 @@ async function createSubthreadChat(input: {
           description: input.description ?? null,
           emoji: input.emoji ?? null,
           createdBy: input.createdBy,
-          publicThread: input.parentChat.publicThread ?? false,
+          publicThread: parentChat.publicThread ?? false,
           parentChatId: input.parentChat.id,
           parentMessageId: input.parentMessageId ?? null,
           threadNumber,

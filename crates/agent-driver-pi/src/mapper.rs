@@ -107,6 +107,11 @@ pub(crate) struct Mapper {
     dialogs: HashMap<String, Dialog>,
     answered: HashSet<String>,
     pub(crate) settings: EffectiveSettings,
+    /// The name Pi took its model by. It starts on names it refuses later:
+    /// models it doesn't list, or part of a name.
+    pub(crate) picked_model: Option<String>,
+    /// Pi's reason for refusing the picked model, until another is picked.
+    pub(crate) refused_model: Option<String>,
     pub(crate) context_window: Option<u64>,
     folder: Option<PathBuf>,
 }
@@ -125,6 +130,8 @@ impl Mapper {
                 folder: folder.clone(),
                 ..EffectiveSettings::default()
             },
+            picked_model: None,
+            refused_model: None,
             context_window: None,
             folder,
         }

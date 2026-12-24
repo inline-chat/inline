@@ -27,8 +27,8 @@ this one driver (`src/support.rs`), not separate crates.
 - Form elicitation: only bounded single/multi-select fields (plus their free-text
   companions: Antigravity's `qN_other`, OpenCode's `qN_custom`) map to Inline questions.
   Free-text and other forms fail closed; URL elicitation is not advertised.
-- A saved model or reasoning level the agent doesn't offer is logged and left out;
-  the message runs on the agent's own default.
+- A picked model or reasoning level is sent as it is, listed or not. If the agent
+  refuses it, the message fails with the agent's reason.
 - Antigravity starts work by itself when a background command or timer finishes. What
   it then sends, with no prompt open, shows as a turn of its own (`OwnTurns`). It ends
   shortly after the reply that ends in words, or after two silent minutes (thirty while

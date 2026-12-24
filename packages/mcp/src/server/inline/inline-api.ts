@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { InlineSdkClient } from "@inline-chat/realtime-sdk"
+import { InlineSdkClient, ProtocolClientError } from "@inline-chat/realtime-sdk"
 import { createHttpRpcInvoker, type InlineRpcCallOptions, type InlineRpcInvoker } from "./rpc-invoker"
 import { recordRpc } from "./rpc-accounting"
 import { classifyMcpFailure, RequestLog } from "../observability/request-log"
@@ -621,20 +621,61 @@ export function createInlineApi(params: {
     return "home_thread"
   }
 
-  const isChatAllowed = (chat: Chat): boolean => {
-    const spaceId = chat.spaceId
-    if (!spaceId) {
-      const peerType = chat.peerId?.type.oneofKind
-      if (peerType === "user") return allowDms
-      if (peerType === "chat") return allowHomeThreads
-      return false
-    }
-    return allowedSpaceIds.has(spaceId.toString())
+  // Parents read only to place a thread. null: this user can't open the parent.
+  const parentChats = new Map<string, { promise: Promise<Chat | null>; expiresAtMs: number }>()
+  const getParentChat = async (chatId: bigint): Promise<Chat | null> => {
+    const key = chatId.toString()
+    const cached = parentChats.get(key)
+    if (cached && cached.expiresAtMs > Date.now()) return await cached.promise
+    const promise = getChatResultByPeer(buildChatPeer(chatId)).then((result) => result.chat ?? null, (error: unknown) => {
+      // A missing chat and one this user can't open both answer 400.
+      if (error instanceof ProtocolClientError && error.code === "rpc-error" && error.rpcCode === 400) return null
+      throw error
+    })
+    const entry = { promise, expiresAtMs: Date.now() + 15_000 }
+    parentChats.set(key, entry)
+    promise.catch(() => {
+      if (parentChats.get(key) === entry) parentChats.delete(key)
+    })
+    return await promise
   }
 
-  const ensureChatAllowed = (chat: Chat) => {
-    if (isChatAllowed(chat)) return
-    throw new InlineAccessDeniedError("chat is not in an allowed context")
+  /** False only when every parent opens and none is a direct message. */
+  const mayBeUnderDm = async (chat: Chat, listed?: Map<string, Chat>): Promise<boolean> => {
+    const visited = new Set<string>()
+    let current = chat
+    while (!current.spaceId) {
+      if (current.peerId?.type.oneofKind === "user") return true
+      if (current.parentChatId == null) return false
+      const parentKey = current.parentChatId.toString()
+      if (visited.has(parentKey)) return true
+      visited.add(parentKey)
+      const parent = listed?.get(parentKey) ?? await getParentChat(current.parentChatId)
+      if (!parent) return true
+      current = parent
+    }
+    return false
+  }
+
+  const isChatAllowed = async (chat: Chat, listed?: Map<string, Chat>): Promise<boolean> => {
+    if (chat.spaceId) return allowedSpaceIds.has(chat.spaceId.toString())
+    const peerType = chat.peerId?.type.oneofKind
+    if (peerType === "user") return allowDms
+    if (peerType !== "chat" || !allowHomeThreads) return false
+    // A thread under a direct message needs direct messages too.
+    return allowDms || !(await mayBeUnderDm(chat, listed))
+  }
+
+  const allowedChats = async (chats: Chat[]): Promise<Chat[]> => {
+    const listed = new Map(chats.map((chat) => [chat.id.toString(), chat]))
+    const allowed: Chat[] = []
+    // Small batches keep parent lookups under the server's in-flight limit.
+    for (let index = 0; index < chats.length; index += 8) {
+      const batch = chats.slice(index, index + 8)
+      const results = await Promise.all(batch.map((chat) => isChatAllowed(chat, listed)))
+      allowed.push(...batch.filter((_, offset) => results[offset]))
+    }
+    return allowed
   }
 
   // Ordinary (cached) catalog only. Complete archive discovery uses paged GetChats.
@@ -880,8 +921,7 @@ export function createInlineApi(params: {
     }
 
     const eligible: InlineEligibleChat[] = []
-    for (const chat of payload.chats) {
-      if (!isChatAllowed(chat)) continue
+    for (const chat of await allowedChats(payload.chats)) {
       eligible.push(toEligibleChat({ chat, dialogByChatId, spaceById, userById, lastMessageByChatId }))
     }
 
@@ -901,9 +941,10 @@ export function createInlineApi(params: {
     }
   }
 
-  // The grant is applied in the server query as kinds plus space_ids, so each
-  // page is full and the cursor is the server's. The local check below is
-  // defense in depth and never moves the cursor.
+  // The grant is applied in the server query as kinds plus space_ids, and the
+  // cursor is the server's. The local check below never moves the cursor. It
+  // shortens a page only when it drops threads under direct messages, which
+  // the server lists as home threads.
   const listChatsPage = async (params: InlineListChatsParams): Promise<InlineListChatsPage> => {
     const { spaceId, kind } = params
     if (spaceId != null && !allowedSpaceIds.has(spaceId.toString())) {
@@ -933,12 +974,12 @@ export function createInlineApi(params: {
       }),
     })
     return {
-      chats: eligibleChatsFromPage(result.getChats),
+      chats: await eligibleChatsFromPage(result.getChats),
       nextAfterChatId: result.getChats.nextOffset?.chatId ?? null,
     }
   }
 
-  const eligibleChatsFromPage = (payload: GetChatsResult): InlineEligibleChat[] => {
+  const eligibleChatsFromPage = async (payload: GetChatsResult): Promise<InlineEligibleChat[]> => {
     const dialogByChatId = new Map<string, Dialog>()
     for (const dialog of payload.dialogs) {
       if (dialog.chatId != null) dialogByChatId.set(dialog.chatId.toString(), dialog)
@@ -946,8 +987,7 @@ export function createInlineApi(params: {
     const spaceById = new Map(payload.spaces.map((space) => [space.id.toString(), space]))
     const userById = new Map(payload.users.map((user) => [user.id.toString(), user]))
     const lastMessageByChatId = new Map(payload.messages.map((message) => [message.chatId.toString(), message]))
-    return payload.chats
-      .filter(isChatAllowed)
+    return (await allowedChats(payload.chats))
       .map((chat) => toEligibleChat({ chat, dialogByChatId, spaceById, userById, lastMessageByChatId }))
   }
 
@@ -1056,7 +1096,7 @@ export function createInlineApi(params: {
     const result = await getChatResultByPeer(buildChatPeer(chatId))
     const rawChat = result.chat
     if (!rawChat || rawChat.id !== chatId) throw new Error("missing chat")
-    ensureChatAllowed(rawChat)
+    if (!(await isChatAllowed(rawChat))) throw new InlineAccessDeniedError("chat is not in an allowed context")
     expireReadMetadata()
     const previous = eligibleChatsCache && eligibleChatsCache.expiresAtMs > Date.now() ? eligibleChatsCache.byChatId.get(chatId.toString()) : undefined
     const peerUserId = rawChat.peerId?.type.oneofKind === "user" ? rawChat.peerId.type.user.userId : null
@@ -1818,8 +1858,8 @@ export function createInlineApi(params: {
 
     async createSubthread({ parentChatId, parentMessageId, title, description, emoji, participantUserIds }) {
       const parent = await getWritableChat(parentChatId)
-      // A child of a DM is a home thread. Do not create it and discover only
-      // afterward that the grant cannot inspect or send to the result.
+      // A thread under a DM needs home thread access too. Do not create it and
+      // discover only afterward that the grant cannot inspect or send to it.
       if (parent.spaceId == null && !allowHomeThreads) {
         throw new Error("subthread creation outside spaces requires home thread access for this grant")
       }

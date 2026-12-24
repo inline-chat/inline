@@ -503,6 +503,18 @@ impl HarnessDriver for PiHarness {
                 cleanup(&grant);
                 return Err(OpenError::NeedsSetup(SetupReason::SignIn));
             }
+            // Pi opens on a provider nobody signed in to and then refuses
+            // every message. It writes no session file until a message runs,
+            // so a session let go in that state could never be resumed.
+            if let Ok(models) = process
+                .request(command("get_available_models", json!({})), STARTUP_TIMEOUT)
+                .await
+                && let Some(signed_out) = signed_out(&state, &models)
+            {
+                process.close(Duration::from_secs(3)).await;
+                cleanup(&grant);
+                return Err(signed_out);
+            }
             let id = state
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -517,6 +529,7 @@ impl HarnessDriver for PiHarness {
                 tools.bind_session(grant, session.clone());
             }
             let mut mapper = Mapper::new(Some(cwd));
+            mapper.picked_model = spec.settings.model;
             mapper.settings.model = state.get("model").and_then(model_option);
             mapper.settings.effort = state
                 .get("thinkingLevel")
@@ -561,18 +574,44 @@ fn same_folder(saved: Option<&Path>, query: &Path) -> bool {
         || std::fs::canonicalize(saved).is_ok_and(|saved| saved == query)
 }
 
+/// Why Pi did not start, from what it printed. Its warnings are not the
+/// reason: every new session prints "No project session found with id …;
+/// creating a new session with that id".
 fn startup_error(error: RpcError, stderr: &str) -> OpenError {
-    let text = format!("{error}\n{stderr}").to_ascii_lowercase();
+    let said = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("Warning:"))
+        .collect::<Vec<_>>();
+    let text = said.join("\n").to_ascii_lowercase();
     if text.contains("no models available") || text.contains("/login") {
         return OpenError::NeedsSetup(SetupReason::SignIn);
     }
-    if text.contains("no project session found") || text.contains("session not found") {
+    if text.contains("no session found matching") {
         return OpenError::NotFound;
     }
-    OpenError::Driver(DriverError::Unavailable(format!(
-        "Pi did not start: {}",
-        crate::rpc::truncate(&format!("{error}"), 500)
-    )))
+    let reason = said
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("Error: "))
+        .map_or_else(|| format!("Pi did not start: {error}"), ToString::to_string);
+    OpenError::Driver(DriverError::Unavailable(crate::rpc::truncate(&reason, 500)))
+}
+
+/// Says so when Pi has no sign-in for the provider of the session's model.
+/// Pi lists the models of every provider it has one for.
+fn signed_out(state: &Value, models: &Value) -> Option<OpenError> {
+    let provider = state.pointer("/model/provider")?.as_str()?;
+    let listed = models.get("models")?.as_array()?;
+    if listed.is_empty() {
+        return Some(OpenError::NeedsSetup(SetupReason::SignIn));
+    }
+    if listed.iter().any(|model| model["provider"] == provider) {
+        return None;
+    }
+    Some(OpenError::Driver(DriverError::Unavailable(format!(
+        "Pi is not signed in to {provider}. Sign in with /login in Pi on this machine."
+    ))))
 }
 
 fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
@@ -755,6 +794,55 @@ fn thinking_label(level: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_start_gives_pis_own_reason() {
+        let new_session = "Warning: No project session found with id '22d5'; creating a new session with that id.";
+        let exited = || RpcError::Exited("status 1".into());
+        let reason = |stderr: &str| match startup_error(exited(), stderr) {
+            OpenError::Driver(error) => error.reason().to_owned(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            reason(&format!(
+                "{new_session}\nError: Model \"nope/none\" not found. Use --list-models to see available models."
+            )),
+            "Model \"nope/none\" not found. Use --list-models to see available models."
+        );
+        assert_eq!(reason(new_session), "Pi did not start: Pi exited: status 1");
+        assert_eq!(
+            startup_error(exited(), "No session found matching '/gone.jsonl'"),
+            OpenError::NotFound
+        );
+        assert_eq!(
+            startup_error(
+                exited(),
+                "No models available. Use /login to log into a provider."
+            ),
+            OpenError::NeedsSetup(SetupReason::SignIn)
+        );
+    }
+
+    #[test]
+    fn a_model_of_a_provider_without_a_sign_in_is_found_before_a_message_is() {
+        let models = json!({"models": [{"provider": "openai-codex", "id": "gpt-6-luna"}]});
+        let state = |provider: &str| json!({"model": {"provider": provider, "id": "any"}});
+        assert_eq!(
+            signed_out(&state("anthropic"), &models),
+            Some(OpenError::Driver(DriverError::Unavailable(
+                "Pi is not signed in to anthropic. Sign in with /login in Pi on this machine."
+                    .into()
+            )))
+        );
+        // An unlisted model of a signed-in provider is Pi's to judge.
+        assert_eq!(signed_out(&state("openai-codex"), &models), None);
+        // Nobody signed in to anything, and a Pi that did not answer.
+        assert_eq!(
+            signed_out(&state("anthropic"), &json!({"models": []})),
+            Some(OpenError::NeedsSetup(SetupReason::SignIn))
+        );
+        assert_eq!(signed_out(&state("anthropic"), &json!({})), None);
+    }
 
     #[test]
     fn every_listed_model_offers_the_levels_pi_supports() {

@@ -207,12 +207,14 @@ const insertUserUpdates = async (
   const databaseDate = await acquireUpdateDiscoveryWriterFence(tx)
   // Lock owners in ascending id order before touching them, the order the
   // per-update loop used; a multi-row UPDATE alone does not fix its order.
+  // Only counters change, so rows that name an owner may still be stored
+  // meanwhile: FOR UPDATE deadlocks when two transactions have stored such rows.
   const locked = await tx
     .select({ id: users.id })
     .from(users)
     .where(inArray(users.id, userIds))
     .orderBy(asc(users.id))
-    .for("update")
+    .for("no key update")
   if (locked.length !== userIds.length) {
     throw new Error(`Failed to allocate user-bucket seq: ${userIds.filter((id) => !locked.some((row) => row.id === id)).join(",")}`)
   }

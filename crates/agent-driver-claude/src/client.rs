@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use inline_agent_bridge::AgentChild;
 use serde_json::{Value, json};
 use tokio::process::Child;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -420,7 +421,7 @@ impl ClaudeClient {
         });
         match child {
             Some(child) => {
-                tokio::spawn(supervise(inner.clone(), child));
+                tokio::spawn(supervise(inner.clone(), child.into()));
             }
             None => {
                 inner.reaped.send_replace(Some(None));
@@ -573,6 +574,11 @@ impl ClaudeClient {
         self.request(request::get_usage(), timeout).await
     }
 
+    /// The settings the CLI runs with.
+    pub async fn get_settings(&self, timeout: Duration) -> Result<Value, ControlError> {
+        self.request(request::get_settings(), timeout).await
+    }
+
     pub async fn mcp_status(&self) -> Result<Value, ControlError> {
         self.request(request::mcp_status(), self.timeout()).await
     }
@@ -663,7 +669,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The only owner of the child: reaps it when it exits on its own, or shuts
 /// it down (stdin closed, then SIGTERM and SIGKILL to its group) when asked.
-async fn supervise(inner: Arc<Inner>, mut child: Child) {
+async fn supervise(inner: Arc<Inner>, mut child: AgentChild) {
     let status = tokio::select! {
         status = child.wait() => status.ok(),
         () = inner.shutdown.notified() => {

@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { InputPeer } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
-import { chatParticipants, chats, files, members, messages, voices } from "@in/server/db/schema"
+import { chatParticipants, chats, files, members, messages, subthreadParentMessages, voices } from "@in/server/db/schema"
 import type { DbUser } from "@in/server/db/schema"
 import { MessageModel } from "@in/server/db/models/messages"
 import { editMessage } from "@in/server/functions/messages.editMessage"
@@ -295,20 +295,85 @@ describe("forwardMessages DM -> private thread", () => {
     expect(forwarded.map((message) => message.fwdFromMessageId)).toEqual([2, 1, 2])
   })
 
-  test("retains the delivered prefix when a later source message is missing", async () => {
+  // Checked before the first copy is stored: an app that asks again after the refusal adds nothing twice.
+  test("forwards none of them when a later source message is missing, also when asked again", async () => {
     const scenario = await createScenario({ sourceFromCurrentUser: false })
+    await testUtils.createTestMessage({
+      messageId: 3,
+      chatId: scenario.sourceChatId,
+      fromId: scenario.dmPeerUser.id,
+      text: "after the missing one",
+    })
 
-    await expect(forwardMessages({
-      fromPeerId: scenario.fromPeerId,
-      toPeerId: scenario.toPeerId,
-      messageIds: [scenario.sourceMessageId, 999_999n],
-    }, testUtils.functionContext({ userId: scenario.currentUser.id })))
-      .rejects.toMatchObject({ code: RealtimeRpcError.Code.MESSAGE_ID_INVALID })
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(forwardMessages({
+        fromPeerId: scenario.fromPeerId,
+        toPeerId: scenario.toPeerId,
+        messageIds: [scenario.sourceMessageId, 2n, 3n],
+      }, testUtils.functionContext({ userId: scenario.currentUser.id })))
+        .rejects.toMatchObject({ code: RealtimeRpcError.Code.MESSAGE_ID_INVALID })
+    }
 
-    const forwarded = await MessageModel.getMessagesByIds(scenario.destinationThreadId, [1n, 2n])
-    expect(forwarded).toHaveLength(1)
-    expect(forwarded[0]?.text).toBe("forward me")
-    expect(forwarded[0]?.fwdFromMessageId).toBe(Number(scenario.sourceMessageId))
+    expect(await db.select().from(messages).where(eq(messages.chatId, scenario.destinationThreadId))).toEqual([])
+  })
+
+  test("forwards none of them when one is a thread's card, also when asked again", async () => {
+    const scenario = await createScenario({ sourceFromCurrentUser: false })
+    const card = await testUtils.createTestMessage({
+      messageId: 2,
+      chatId: scenario.sourceChatId,
+      fromId: scenario.dmPeerUser.id,
+      text: "a thread starts here",
+    })
+    const [child] = await db
+      .insert(chats)
+      .values({ type: "thread", title: "Side topic", publicThread: false, createdBy: scenario.currentUser.id })
+      .returning()
+    if (!child) throw new Error("Failed to create the child thread")
+    await db.insert(subthreadParentMessages).values({ childChatId: child.id, parentMessageGlobalId: card.globalId })
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(forwardMessages({
+        fromPeerId: scenario.fromPeerId,
+        toPeerId: scenario.toPeerId,
+        messageIds: [scenario.sourceMessageId, BigInt(card.messageId)],
+      }, testUtils.functionContext({ userId: scenario.currentUser.id })))
+        .rejects.toMatchObject({ code: RealtimeRpcError.Code.BAD_REQUEST })
+    }
+
+    expect(await db.select().from(messages).where(eq(messages.chatId, scenario.destinationThreadId))).toEqual([])
+  })
+
+  test("reports a failure after the first message as an internal error, which the apps don't send again", async () => {
+    const scenario = await createScenario({ sourceFromCurrentUser: false })
+    for (const messageId of [2, 3]) {
+      await testUtils.createTestMessage({
+        messageId,
+        chatId: scenario.sourceChatId,
+        fromId: scenario.dmPeerUser.id,
+        text: `message ${messageId}`,
+      })
+    }
+    const getMessage = MessageModel.getMessage
+    const read = spyOn(MessageModel, "getMessage").mockImplementation(async (messageId, chatId) => {
+      if (chatId === scenario.sourceChatId && messageId === 2) throw RealtimeRpcError.BadRequest()
+      return getMessage(messageId, chatId)
+    })
+
+    try {
+      await expect(forwardMessages({
+        fromPeerId: scenario.fromPeerId,
+        toPeerId: scenario.toPeerId,
+        messageIds: [scenario.sourceMessageId, 2n, 3n],
+      }, testUtils.functionContext({ userId: scenario.currentUser.id })))
+        .rejects.toMatchObject({ code: RealtimeRpcError.Code.INTERNAL_ERROR })
+    } finally {
+      read.mockRestore()
+    }
+
+    const delivered = await db.select().from(messages).where(eq(messages.chatId, scenario.destinationThreadId))
+    expect(delivered).toHaveLength(1)
+    expect((await MessageModel.getMessage(delivered[0]!.messageId, scenario.destinationThreadId)).text).toBe("forward me")
   })
 
   test("rejects an inaccessible destination before forwarding any source message", async () => {

@@ -163,7 +163,7 @@ async function persistMemberAdd(tx: Transaction, input: AddSpaceMemberInput): Pr
 
   ensureAdmission(space, actorMembership, input)
   // A bot joins a space only through someone who can reach it.
-  if (user.bot === true) await ensureCanMessageBot(user, input.actorUserId)
+  if (user.bot === true) await ensureCanMessageBot(user, input.actorUserId, undefined, tx)
   if (targetMembership) {
     throw RealtimeRpcError.UserAlreadyMember()
   }

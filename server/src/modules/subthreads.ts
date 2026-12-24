@@ -35,6 +35,7 @@ import {
 } from "@inline-chat/protocol/core"
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm"
 import { dialogOpenDefaultsForChat, setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
+import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import {
   getDirectParticipantUserIds as resolveDirectParticipantUserIds,
   getEffectiveAccessUserIds as resolveEffectiveAccessUserIds,
@@ -164,7 +165,7 @@ export async function ensureLinkedSubthreadDialogs(input: {
         missingUserIds.map((userId) => ({
           chatId: input.chat.id,
           userId,
-          spaceId: input.chat.spaceId ?? null,
+          spaceId: currentChatSpaceId(input.chat.id),
           ...dialogOpenDefaultsForChat(input.chat),
           ...(input.chatListHidden === true ? { chatListHidden: true } : {}),
         })),
@@ -217,7 +218,7 @@ export async function promoteLinkedSubthreadDialogsToChatList(input: {
         missingUserIds.map((userId) => ({
           chatId: input.chat.id,
           userId,
-          spaceId: input.chat.spaceId ?? null,
+          spaceId: currentChatSpaceId(input.chat.id),
           ...dialogOpenDefaultsForChat(input.chat),
         })),
       )
@@ -869,30 +870,41 @@ export async function emitChatListOpenUpdates(input: {
   const projection = await db.transaction(async (tx) => {
     // All callers use this users -> dialogs order. One statement locks every
     // owner in ascending id order, so multi-user batches acquire owners
-    // deterministically.
-    await tx.select({ id: users.id }).from(users).where(inArray(users.id, userIds)).orderBy(asc(users.id)).for("update")
+    // deterministically. No user key changes, so rows naming an owner may still
+    // be stored meanwhile; FOR UPDATE would deadlock with them.
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(inArray(users.id, userIds))
+      .orderBy(asc(users.id))
+      .for("no key update")
 
-    const freshDialogs = await tx
-      .select()
+    const freshRows = await tx
+      .select({ dialog: dialogs, spaceId: chats.spaceId, threadNumber: chats.threadNumber })
       .from(dialogs)
+      .innerJoin(chats, eq(chats.id, dialogs.chatId))
       .where(and(eq(dialogs.chatId, input.chat.id), inArray(dialogs.userId, userIds)))
-    const visibleDialogs = freshDialogs.filter((dialog) => !dialog.chatListHidden)
+    const visibleRows = freshRows.filter(({ dialog }) => !dialog.chatListHidden)
     // Same count as DialogsModel.getUnreadCount for each (chat, user) dialog.
     const unreadByUserId = new Map(
       (
         await DialogsModel.getBatchUnreadCountsForUsers({
-          userIds: visibleDialogs.map((dialog) => dialog.userId),
+          userIds: visibleRows.map(({ dialog }) => dialog.userId),
           chatIds: [input.chat.id],
           tx,
         })
       ).map((row) => [row.userId, row.unreadCount]),
     )
-    const preparedUpdates = visibleDialogs.map((dialog) => ({
-      dialog,
-      chat: chatsByUserId.get(dialog.userId),
-      encodedDialog: Encoders.dialog(dialog, { unreadCount: unreadByUserId.get(dialog.userId) ?? 0 }),
-      user: dialog.peerUserId ? peerUsersById.get(dialog.peerUserId) : undefined,
-    }))
+    const preparedUpdates = visibleRows.map(({ dialog, spaceId, threadNumber }) => {
+      const chat = chatsByUserId.get(dialog.userId)
+      return {
+        dialog,
+        // The caller's chat may have moved since, and apps refuse an open whose chat and dialog disagree.
+        chat: chat && { ...chat, spaceId: spaceId ? BigInt(spaceId) : undefined, number: threadNumber ?? undefined },
+        encodedDialog: Encoders.dialog({ ...dialog, spaceId }, { unreadCount: unreadByUserId.get(dialog.userId) ?? 0 }),
+        user: dialog.peerUserId ? peerUsersById.get(dialog.peerUserId) : undefined,
+      }
+    })
 
     const userUpdates = await UserBucketUpdates.enqueueMany(
       preparedUpdates.map((prepared) => ({

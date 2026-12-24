@@ -42,7 +42,7 @@ use crate::client::{
     CancelSignal, ClaudeClient, ClientConfig, ClientEvent, ConnectError, ControlError,
     ControlHandler, IncomingCall,
 };
-use crate::control::{InitializeRequest, InitializeResponse};
+use crate::control::{InitializeRequest, InitializeResponse, ModelInfo};
 use crate::input::{Priority, UserMessage};
 use crate::mcp::{BoxFuture, SdkMcpServer, ToolDefinition, ToolOutput, ToolServer};
 use crate::options::{CommandSpec, LaunchOptions, ProcessHost, SessionStart};
@@ -84,7 +84,8 @@ pub struct ClaudeHarnessConfig {
     /// Extra launch flags (labs: `--bare`).
     pub bare: bool,
     /// Stdio MCP servers every session gets, such as Inline's computer use.
-    /// Their tools run without prompts, as Inline's own tools do.
+    /// Their tools that only look run without prompts; the permission mode
+    /// decides about the rest.
     pub stdio_mcp_servers: Vec<StdioMcpServer>,
     /// Claude in Chrome (`--chrome`), on as in Claude's desktop app.
     pub chrome: bool,
@@ -133,11 +134,15 @@ impl ClaudeHarnessConfig {
             // Codex dynamic tools are never prompted.
             allowed.push(format!("mcp__{HOST_TOOLS_SERVER}"));
         }
-        allowed.extend(
-            self.stdio_mcp_servers
-                .iter()
-                .map(|server| format!("mcp__{}", server.name)),
-        );
+        for server in &self.stdio_mcp_servers {
+            allowed.extend(
+                server
+                    .tools
+                    .iter()
+                    .filter(|tool| tool.read_only)
+                    .map(|tool| format!("mcp__{}__{}", server.name, tool.name)),
+            );
+        }
         if !allowed.is_empty() {
             options
                 .extra_args
@@ -354,6 +359,28 @@ impl ClaudeHarness {
 
     fn permission_modes(&self) -> Vec<String> {
         parse_permission_modes(&self.help())
+    }
+
+    /// Marks and names the model that runs without a pick in `catalog`.
+    async fn name_default(
+        &self,
+        client: &ClaudeClient,
+        init: &InitializeResponse,
+        catalog: &mut Catalog,
+    ) {
+        let Ok(settings) = client.get_settings(USAGE_TIMEOUT).await else {
+            return;
+        };
+        let set = |at| Some(settings.pointer(at)?.as_str()?.to_owned());
+        let own = self
+            .config
+            .model
+            .clone()
+            .or_else(|| set("/effective/env/ANTHROPIC_MODEL"))
+            .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
+            .or_else(|| set("/effective/model"))
+            .filter(|model| !model.is_empty() && model != "default");
+        name_default(init, own.as_deref(), catalog);
     }
 
     /// Launch options with the flags this CLI lacks dropped.
@@ -576,6 +603,7 @@ impl HarnessDriver for ClaudeHarness {
                 && let Some(init) = session.initialize.as_ref()
             {
                 let mut catalog = catalog_from(init, &self.permission_modes());
+                self.name_default(&session.client, init, &mut catalog).await;
                 if let Ok(usage) = session.client.get_usage(USAGE_TIMEOUT).await {
                     catalog.usage = super::mapper::plan_usage(&usage);
                 }
@@ -592,12 +620,13 @@ impl HarnessDriver for ClaudeHarness {
             .map_err(|error| DriverError::Unavailable(error.to_string()))?;
             // Best effort: API-key accounts and older CLIs have no plan usage.
             let usage = client.get_usage(USAGE_TIMEOUT).await;
+            let mut catalog = catalog_from(&init, &self.permission_modes());
+            self.name_default(&client, &init, &mut catalog).await;
             // The listing doesn't wait for the process to exit (up to 17 s
             // with its grace periods).
             tokio::spawn(async move {
                 client.close().await;
             });
-            let mut catalog = catalog_from(&init, &self.permission_modes());
             self.state().catalogs.insert(
                 folder,
                 CachedCatalog {
@@ -1053,6 +1082,51 @@ fn held_by(live: &LiveSession) -> HeldBy {
     }
 }
 
+/// Marks `own`, a model the person set for Claude Code, as the default:
+/// Claude's list marks the account's. Without one, that entry ("Default
+/// (recommended)") reads as the model it runs ("Opus 5.6"), and its value
+/// stays, so picking it works the same.
+fn name_default(init: &InitializeResponse, own: Option<&str>, catalog: &mut Catalog) {
+    if let Some(own) = own {
+        let named = |model: &&ModelInfo| model.value == own;
+        let runs = |model: &&ModelInfo| model.resolved_model.as_deref() == Some(own);
+        let mut listed = init.models.iter();
+        let row = listed.clone().find(named).or_else(|| listed.find(runs));
+        let value = row.map_or(own, |model| model.value.as_str());
+        for model in &mut catalog.models {
+            model.is_default = model.value == value;
+        }
+        if row.is_none() {
+            catalog.models.push(DriverModelOption {
+                value: own.to_owned(),
+                label: own.to_owned(),
+                description: None,
+                reasoning: Vec::new(),
+                default_reasoning: None,
+                is_default: true,
+            });
+        }
+        return;
+    }
+    let runs = init
+        .models
+        .iter()
+        .find(|model| model.value == "default")
+        .and_then(|model| model.resolved_model.as_ref());
+    let name = init
+        .models
+        .iter()
+        .find(|model| model.value != "default" && model.resolved_model.as_ref() == runs)
+        .and_then(|model| model.display_name.clone());
+    if runs.is_some()
+        && let Some(name) = name
+        && let Some(entry) = catalog.models.iter_mut().find(|model| model.is_default)
+    {
+        entry.label = name;
+        entry.description = Some("Default".to_owned());
+    }
+}
+
 fn catalog_from(init: &InitializeResponse, permission_modes: &[String]) -> Catalog {
     let option =
         |value: &str, label: Option<&str>, description: Option<&str>| DriverSettingOption {
@@ -1157,6 +1231,9 @@ struct SessionInner {
     capabilities: Mutex<Vec<String>>,
     store: Option<SessionStore>,
     cwd: PathBuf,
+    /// A level was picked for this process, so going without one takes it
+    /// back. Otherwise the person's own settings decide.
+    level_picked: std::sync::atomic::AtomicBool,
     /// Inputs written and waiting for their first `command_lifecycle` frame.
     acks: Mutex<HashMap<String, oneshot::Sender<String>>>,
     /// Whether this CLI has sent any lifecycle frame (older ones do not).
@@ -1439,6 +1516,7 @@ impl ClaudeSession {
             capabilities: Mutex::new(Vec::new()),
             store: SessionStore::resolve(&options.env),
             cwd,
+            level_picked: std::sync::atomic::AtomicBool::new(options.effort.is_some()),
             acks: Mutex::new(HashMap::new()),
             lifecycle_seen: std::sync::atomic::AtomicBool::new(false),
             lifecycle_absent: std::sync::atomic::AtomicBool::new(false),
@@ -1908,9 +1986,16 @@ impl Session for ClaudeSession {
             if let Op::Interrupt { .. } = op {
                 self.inner.mapper().stop_requested();
             }
-            match op_plan(&op) {
+            let level_picked = &self.inner.level_picked;
+            match op_plan(&op, level_picked.load(std::sync::atomic::Ordering::Relaxed)) {
                 OpPlan::Control(requests) => {
                     let native = self.requests(requests).await?;
+                    if let Op::Settings { change, .. } = &op
+                        && (change.model.is_some() || change.effort.is_some())
+                    {
+                        let picked = change.effort.is_some();
+                        level_picked.store(picked, std::sync::atomic::Ordering::Relaxed);
+                    }
                     if let Op::Interrupt { .. } = op {
                         let receipt = serde_json::from_value(native.clone()).unwrap_or_default();
                         let events = self.inner.mapper().interrupt_receipt(&receipt);
@@ -2044,6 +2129,8 @@ fn open_error(error: ConnectError, folder: &Path) -> OpenError {
 
 #[cfg(test)]
 mod launch_tests {
+    use inline_agent_bridge::StdioMcpTool;
+
     use super::*;
 
     #[test]
@@ -2054,12 +2141,20 @@ mod launch_tests {
             name: "computer".into(),
             command: "/usr/local/bin/inline".into(),
             args: vec!["computer-use".into(), "mcp".into()],
+            tools: vec![
+                StdioMcpTool::new("snapshot", true),
+                StdioMcpTool::new("click", false),
+                StdioMcpTool::new("screenshot", true),
+            ],
         }];
         let args = config
             .launch(PathBuf::from("/tmp"), SessionStart::Fresh)
             .cli_arguments();
         assert!(args.contains(&"--chrome".to_owned()));
-        assert!(args.contains(&"--allowedTools=mcp__computer".to_owned()));
+        // Only the tools that look skip the permission mode.
+        assert!(args.contains(
+            &"--allowedTools=mcp__computer__snapshot,mcp__computer__screenshot".to_owned()
+        ));
         let mcp = args
             .iter()
             .find_map(|arg| arg.strip_prefix("--mcp-config="))
@@ -2076,6 +2171,45 @@ mod launch_tests {
             .cli_arguments();
         assert!(!args.contains(&"--chrome".to_owned()));
         assert!(!args.iter().any(|arg| arg.starts_with("--mcp-config")));
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    /// The answers of Claude Code 2.1.356.
+    #[test]
+    fn the_default_is_what_a_thread_without_a_pick_runs() {
+        let init: InitializeResponse = serde_json::from_value(json!({"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-6",
+             "displayName": "Default (recommended)",
+             "description": "Opus 5.6 · For complex work and everyday tasks"},
+            {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus 5.6"},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet 5.6"}
+        ]}))
+        .unwrap();
+        for (own, value, label) in [
+            (None, "default", "Opus 5.6"),
+            // Set for Claude Code by its short or full name, or unlisted.
+            (Some("sonnet"), "sonnet", "Sonnet 5.6"),
+            (Some("claude-sonnet-5-6"), "sonnet", "Sonnet 5.6"),
+            (
+                Some("claude-opus-4-8"),
+                "claude-opus-4-8",
+                "claude-opus-4-8",
+            ),
+        ] {
+            let mut catalog = catalog_from(&init, &[]);
+            name_default(&init, own, &mut catalog);
+            let mut defaults = catalog.models.iter().filter(|model| model.is_default);
+            let default = defaults.next().unwrap();
+            assert_eq!(
+                (default.value.as_str(), default.label.as_str()),
+                (value, label)
+            );
+            assert!(defaults.next().is_none());
+        }
     }
 }
 

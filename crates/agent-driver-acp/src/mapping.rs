@@ -5,11 +5,10 @@ use agent_client_protocol::schema::v1::{
     RequestPermissionRequest, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
-use inline_agent_bridge::harness::{EffectiveSettings, SettingsChange};
 use inline_agent_bridge::{
     ActivityDetail, ActivitySemanticKind, ActivityStatus, ActivityTextStream, ActivityUpsert,
     AgentEvent, ApprovalOption, DriverCommand, DriverModelOption, DriverSettingOption,
-    DriverSettingsCatalog, FileChange, PlanStep, PlanStepStatus, TurnId, TurnOptions, TurnOutcome,
+    DriverSettingsCatalog, FileChange, PlanStep, PlanStepStatus, TurnId, TurnOutcome,
     native_tool_activity, sanitize_visible_command,
 };
 
@@ -821,13 +820,10 @@ pub(crate) fn settings_catalog(
 ) -> DriverSettingsCatalog {
     use agent_client_protocol::schema::v1::SessionConfigOptionCategory as Category;
 
-    let reasoning_option = options
-        .iter()
-        .find(|option| matches!(option.category, Some(Category::ThoughtLevel)));
-    let reasoning = reasoning_option
+    let reasoning = level_option(options)
         .and_then(select_setting)
         .unwrap_or_default();
-    let default_reasoning = reasoning_option.and_then(current_select_value);
+    let default_reasoning = current_level(options);
     let models = options
         .iter()
         .find(|option| matches!(option.category, Some(Category::Model)))
@@ -836,13 +832,17 @@ pub(crate) fn settings_catalog(
             select_setting(option).map(|models| {
                 models
                     .into_iter()
-                    .map(|model| DriverModelOption {
-                        is_default: current.as_deref() == Some(model.value.as_str()),
-                        reasoning: reasoning.clone(),
-                        default_reasoning: default_reasoning.clone(),
-                        value: model.value,
-                        label: model.label,
-                        description: model.description,
+                    .map(|model| {
+                        // The current level is the current model's alone.
+                        let is_default = current.as_deref() == Some(model.value.as_str());
+                        DriverModelOption {
+                            is_default,
+                            reasoning: reasoning.clone(),
+                            default_reasoning: default_reasoning.clone().filter(|_| is_default),
+                            value: model.value,
+                            label: model.label,
+                            description: model.description,
+                        }
                     })
                     .collect()
             })
@@ -894,61 +894,8 @@ pub(crate) fn session_modes(
         .then(|| SessionModeState::new(current, available_modes))
 }
 
-/// What a turn runs with, and what it asked for that the agent does not offer.
-pub(crate) fn effective_settings(
-    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
-    asked: &TurnOptions,
-) -> EffectiveSettings {
-    use agent_client_protocol::schema::v1::SessionConfigOptionCategory as Category;
-
-    let listed = |category: Category| {
-        let option = options
-            .iter()
-            .find(|option| option.category.as_ref() == Some(&category));
-        (
-            option.and_then(select_setting).unwrap_or_default(),
-            option.and_then(current_select_value),
-        )
-    };
-    let (models, model) = listed(Category::Model);
-    let (levels, level) = listed(Category::ThoughtLevel);
-    let missing = |asked: &Option<String>,
-                   offered: &[DriverSettingOption],
-                   used: &Option<String>| {
-        asked.clone().filter(|asked| {
-            used.as_ref() != Some(asked) && !offered.iter().any(|offered| offered.value == *asked)
-        })
-    };
-    // An agent that lists no models (signed out, say) has not said what it
-    // offers. One that lists them leaves the levels out for a model with none.
-    let knows_models = !models.is_empty();
-    let knows_levels = knows_models || !levels.is_empty();
-    let not_offered = SettingsChange {
-        model: missing(&asked.model, &models, &model).filter(|_| knows_models),
-        effort: missing(&asked.reasoning, &levels, &level).filter(|_| knows_levels),
-        ..SettingsChange::default()
-    };
-    EffectiveSettings {
-        // The current model can be one the agent no longer lists.
-        model: model.filter(|model| !model.is_empty()).map(|value| {
-            models
-                .into_iter()
-                .find(|listed| listed.value == value)
-                .unwrap_or_else(|| DriverSettingOption {
-                    label: value.clone(),
-                    value,
-                    description: None,
-                    disabled: false,
-                })
-        }),
-        effort: level.filter(|level| !level.is_empty()),
-        not_offered,
-        ..EffectiveSettings::default()
-    }
-}
-
 /// The option a value belongs to, and whether it is already selected; `None`
-/// when the agent does not offer it.
+/// when the agent has no such option.
 pub(crate) fn select_config_id(
     options: &[agent_client_protocol::schema::v1::SessionConfigOption],
     category: agent_client_protocol::schema::v1::SessionConfigOptionCategory,
@@ -957,14 +904,34 @@ pub(crate) fn select_config_id(
     options
         .iter()
         .find(|option| option.category.as_ref() == Some(&category))
-        .filter(|option| {
-            select_setting(option)
-                .is_some_and(|values| values.iter().any(|candidate| candidate.value == value))
-        })
         .map(|option| {
             let selected = current_select_value(option).as_deref() == Some(value);
             (option.id.clone(), selected)
         })
+}
+
+fn level_option(
+    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
+) -> Option<&agent_client_protocol::schema::v1::SessionConfigOption> {
+    use agent_client_protocol::schema::v1::SessionConfigOptionCategory as Category;
+    let mut options = options.iter();
+    options.find(|option| matches!(option.category, Some(Category::ThoughtLevel)))
+}
+
+/// The level a session is on.
+pub(crate) fn current_level(
+    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
+) -> Option<String> {
+    level_option(options).and_then(current_select_value)
+}
+
+/// Whether a session lists this level.
+pub(crate) fn offers_level(
+    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
+    level: &str,
+) -> bool {
+    let listed = level_option(options).and_then(select_setting);
+    listed.is_some_and(|levels| levels.iter().any(|one| one.value == level))
 }
 
 fn current_select_value(
@@ -1021,10 +988,9 @@ fn select_setting(
 mod tests {
     use agent_client_protocol::schema::v1::{
         AvailableCommand, AvailableCommandInput, PermissionOption, PermissionOptionKind, Plan,
-        PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionConfigOption,
-        SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, SessionModeState,
-        TextContent, ToolCall, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
-        ToolCallUpdateFields, ToolKind, UnstructuredCommandInput,
+        PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionMode, SessionModeState, TextContent,
+        ToolCall, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+        UnstructuredCommandInput,
     };
 
     use super::*;
@@ -1892,65 +1858,6 @@ mod tests {
                 serde_json::json!({ "TargetFile": "/work/a.rs", "CodeContent": "secret" })
             )),
             [std::path::PathBuf::from("/work/a.rs")]
-        );
-    }
-
-    fn select(
-        category: SessionConfigOptionCategory,
-        current: &str,
-        values: &[&str],
-    ) -> SessionConfigOption {
-        let values = values
-            .iter()
-            .map(|value| SessionConfigSelectOption::new(value.to_string(), value.to_string()))
-            .collect::<Vec<_>>();
-        SessionConfigOption::select("option", "Option", current.to_owned(), values)
-            .category(category)
-    }
-
-    #[test]
-    fn only_a_listing_agent_says_a_saved_value_is_not_offered() {
-        use SessionConfigOptionCategory::{Model, ThoughtLevel};
-        let asked = TurnOptions {
-            model: Some("gone".to_owned()),
-            reasoning: Some("max".to_owned()),
-            ..TurnOptions::default()
-        };
-        let report = |options: &[SessionConfigOption]| {
-            let report = effective_settings(options, &asked);
-            (
-                report.model.map(|model| model.value),
-                report.effort,
-                report.not_offered.model,
-                report.not_offered.effort,
-            )
-        };
-        let some = |value: &str| Some(value.to_owned());
-        // It lists nothing: signed out, or left out when it resumed.
-        assert_eq!(report(&[]), (None, None, None, None));
-        assert_eq!(
-            report(&[select(Model, "", &[]), select(ThoughtLevel, "", &[])]),
-            (None, None, None, None)
-        );
-        // It lists models, and this one has no levels.
-        assert_eq!(
-            report(&[select(Model, "a", &["a", "b"])]),
-            (some("a"), None, some("gone"), some("max"))
-        );
-        assert_eq!(
-            report(&[
-                select(Model, "a", &["a"]),
-                select(ThoughtLevel, "low", &["low", "high"])
-            ]),
-            (some("a"), some("low"), some("gone"), some("max"))
-        );
-        // Still on the saved model, though it left the list.
-        assert_eq!(
-            report(&[
-                select(Model, "gone", &["a"]),
-                select(ThoughtLevel, "max", &["low", "max"])
-            ]),
-            (some("gone"), some("max"), None, None)
         );
     }
 }

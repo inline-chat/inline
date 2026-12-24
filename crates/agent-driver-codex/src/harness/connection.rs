@@ -238,7 +238,6 @@ impl CodexHarness {
             permission_mode: super::mapper::permission_mode(&response),
             mode: None,
             folder: text(response.get("cwd")).map(PathBuf::from),
-            ..EffectiveSettings::default()
         };
         let inner = match early {
             Some(inner) if inner.thread == thread => inner,
@@ -584,6 +583,40 @@ fn permission_modes(
     modes
 }
 
+/// Marks what a thread starts on without a pick: the model and level in the
+/// person's Codex settings, which its model list leaves out.
+fn mark_own(models: &mut Vec<DriverModelOption>, config: &Value) {
+    let set = |at| text(config.pointer(at)).filter(|value| !value.trim().is_empty());
+    if let Some(own) = set("/config/model") {
+        for model in models.iter_mut() {
+            model.is_default = model.value == own;
+        }
+        if !models.iter().any(|model| model.is_default) {
+            models.push(DriverModelOption {
+                label: own.clone(),
+                value: own,
+                description: None,
+                reasoning: Vec::new(),
+                default_reasoning: None,
+                is_default: true,
+            });
+        }
+    }
+    let offers = |model: &DriverModelOption, level: &str| {
+        let mut levels = model.reasoning.iter();
+        levels.any(|listed| listed.value == level)
+    };
+    if let Some(level) = set("/config/model_reasoning_effort") {
+        // Inline takes a level only if one of the models lists it.
+        let known = models.iter().any(|model| offers(model, &level));
+        if let Some(own) = models.iter_mut().find(|model| model.is_default)
+            && (offers(own, &level) || own.reasoning.is_empty() && known)
+        {
+            own.default_reasoning = Some(level);
+        }
+    }
+}
+
 fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
     let mut seen = std::collections::HashSet::new();
     response
@@ -619,47 +652,72 @@ impl HarnessDriver for CodexHarness {
         self.info.lock().expect("runtime info poisoned").clone()
     }
 
-    fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
+    fn models<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
         Box::pin(async move {
             let connection = self.connection().await.map_err(open_to_driver)?;
-            let mut catalog = Catalog::default();
-            let models = connection
+            let listed = connection
                 .request(Request {
                     method: "model/list",
                     params: json!({"limit": 100, "includeHidden": false}),
                 })
                 .await
                 .map_err(peer_to_driver)?;
-            if let Ok(models) = serde_json::from_value::<crate::protocol::ModelListResponse>(models)
+            let Ok(listed) = serde_json::from_value::<crate::protocol::ModelListResponse>(listed)
+            else {
+                return Ok(Vec::new());
+            };
+            let mut models = listed
+                .data
+                .into_iter()
+                .filter(|model| !model.hidden)
+                .map(|model| DriverModelOption {
+                    label: if model.display_name.is_empty() {
+                        model.model.clone()
+                    } else {
+                        model.display_name
+                    },
+                    value: model.model,
+                    description: (!model.description.is_empty()).then_some(model.description),
+                    reasoning: model
+                        .supported_reasoning_efforts
+                        .into_iter()
+                        .map(|effort| DriverSettingOption {
+                            label: effort.reasoning_effort.clone(),
+                            value: effort.reasoning_effort,
+                            description: Some(effort.description),
+                            disabled: false,
+                        })
+                        .collect(),
+                    default_reasoning: (!model.default_reasoning_effort.is_empty())
+                        .then_some(model.default_reasoning_effort),
+                    is_default: model.is_default,
+                })
+                .collect();
+            if let Some(folder) = &scope.folder
+                && let Ok(config) = connection
+                    .request(super::delivery::config_request(folder))
+                    .await
             {
-                catalog.models = models
-                    .data
-                    .into_iter()
-                    .filter(|model| !model.hidden)
-                    .map(|model| DriverModelOption {
-                        label: if model.display_name.is_empty() {
-                            model.model.clone()
-                        } else {
-                            model.display_name
-                        },
-                        value: model.model,
-                        description: (!model.description.is_empty()).then_some(model.description),
-                        reasoning: model
-                            .supported_reasoning_efforts
-                            .into_iter()
-                            .map(|effort| DriverSettingOption {
-                                label: effort.reasoning_effort.clone(),
-                                value: effort.reasoning_effort,
-                                description: Some(effort.description),
-                                disabled: false,
-                            })
-                            .collect(),
-                        default_reasoning: (!model.default_reasoning_effort.is_empty())
-                            .then_some(model.default_reasoning_effort),
-                        is_default: model.is_default,
-                    })
-                    .collect();
+                mark_own(&mut models, &config);
             }
+            Ok(models)
+        })
+    }
+
+    /// A model alone would keep the last one's effort, or take the one in the
+    /// person's settings.
+    fn settings_go_together(&self) -> bool {
+        true
+    }
+
+    fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
+        Box::pin(async move {
+            let models = self.models(scope.clone()).await?;
+            let connection = self.connection().await.map_err(open_to_driver)?;
+            let mut catalog = Catalog {
+                models,
+                ..Catalog::default()
+            };
             if let Ok(profiles) = connection
                 .request(Request {
                     method: "permissionProfile/list",
@@ -2333,6 +2391,57 @@ done
             .shutdown()
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn the_default_is_the_model_and_level_set_for_codex() {
+        let model = |value: &str, is_default| DriverModelOption {
+            value: value.to_owned(),
+            label: value.to_owned(),
+            description: None,
+            reasoning: ["low", "ultra"]
+                .map(|level| DriverSettingOption {
+                    value: level.to_owned(),
+                    label: level.to_owned(),
+                    description: None,
+                    disabled: false,
+                })
+                .to_vec(),
+            default_reasoning: Some("low".to_owned()),
+            is_default,
+        };
+        for (config, own, level) in [
+            (serde_json::json!({}), "astra", Some("low")),
+            (
+                serde_json::json!({"model": null, "model_reasoning_effort": "ultra"}),
+                "astra",
+                Some("ultra"),
+            ),
+            (
+                serde_json::json!({"model": "sol", "model_reasoning_effort": "ultra"}),
+                "sol",
+                Some("ultra"),
+            ),
+            // One that Codex doesn't list, and a level it lists nowhere.
+            (
+                serde_json::json!({"model": "mine", "model_reasoning_effort": "ultra"}),
+                "mine",
+                Some("ultra"),
+            ),
+            (
+                serde_json::json!({"model": "mine", "model_reasoning_effort": "odd"}),
+                "mine",
+                None,
+            ),
+        ] {
+            let mut models = vec![model("astra", true), model("sol", false)];
+            mark_own(&mut models, &serde_json::json!({ "config": config }));
+            let mut defaults = models.iter().filter(|model| model.is_default);
+            let default = defaults.next().unwrap();
+            assert_eq!(default.value, own);
+            assert_eq!(default.default_reasoning.as_deref(), level);
+            assert!(defaults.next().is_none());
+        }
     }
 
     #[test]

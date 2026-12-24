@@ -237,6 +237,12 @@ impl Shared {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// The session rules for a permission preset, covering the stdio servers
+    /// Inline adds; `None` for an unknown preset.
+    pub(crate) fn permission_rules(&self, mode: &str) -> Option<Value> {
+        crate::catalog::permission_rules(mode, &self.config.stdio_mcp_servers)
+    }
+
     /// Forgets a released handle, unless a newer one holds the session.
     pub(crate) fn forget(&self, session: &str, inner: &SessionInner) {
         let mut state = self.state();
@@ -526,6 +532,11 @@ impl HarnessDriver for OpenCodeHarness {
         }
     }
 
+    /// The effort is a variant of the model.
+    fn settings_go_together(&self) -> bool {
+        true
+    }
+
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
         Box::pin(async move {
             let shared = &self.shared;
@@ -634,17 +645,15 @@ impl HarnessDriver for OpenCodeHarness {
                     if let Some(title) = &spec.title {
                         body["title"] = json!(title);
                     }
-                    if let Some(model) = &spec.settings.model
-                        && let Some(reference) =
-                            crate::catalog::model_ref(model, spec.settings.effort.as_deref())
-                    {
-                        body["model"] = reference;
+                    if let Some(model) = &spec.settings.model {
+                        body["model"] =
+                            crate::catalog::model_ref(model, spec.settings.effort.as_deref());
                     }
                     if let Some(rules) = spec
                         .settings
                         .permission_mode
                         .as_deref()
-                        .and_then(crate::catalog::permission_rules)
+                        .and_then(|mode| shared.permission_rules(mode))
                     {
                         body["permissions"] = rules;
                     }
@@ -741,7 +750,7 @@ impl HarnessDriver for OpenCodeHarness {
                 log::warn!(target: "inline::opencode", "could not attach Inline's guide to {id}: {error}");
             }
             if !matches!(spec.mode, OpenMode::Start) {
-                apply_settings(&api, &id, &spec).await;
+                apply_settings(shared, &api, &id, &spec).await;
             }
             restore(shared, &inner, &api, &info, &folder, &spec).await;
             inner.follow(receiver);
@@ -751,13 +760,12 @@ impl HarnessDriver for OpenCodeHarness {
 }
 
 /// Settings for a resumed or forked session.
-async fn apply_settings(api: &crate::api::Api, id: &str, spec: &OpenSpec) {
+async fn apply_settings(shared: &Shared, api: &crate::api::Api, id: &str, spec: &OpenSpec) {
     if let Some(model) = &spec.settings.model
-        && let Some(reference) = crate::catalog::model_ref(model, spec.settings.effort.as_deref())
         && let Err(error) = api
             .post(
                 &format!("api/session/{id}/model"),
-                json!({"model": reference}),
+                json!({"model": crate::catalog::model_ref(model, spec.settings.effort.as_deref())}),
             )
             .await
     {
@@ -767,7 +775,7 @@ async fn apply_settings(api: &crate::api::Api, id: &str, spec: &OpenSpec) {
         .settings
         .permission_mode
         .as_deref()
-        .and_then(crate::catalog::permission_rules)
+        .and_then(|mode| shared.permission_rules(mode))
         && let Err(error) = api
             .send(
                 Method::PATCH,
@@ -847,7 +855,6 @@ async fn restore(
             permission_mode: spec.settings.permission_mode.clone(),
             mode: info.get("agent").and_then(Value::as_str).map(str::to_owned),
             folder: Some(folder.to_path_buf()),
-            ..Default::default()
         };
         if settings.effort.is_none() {
             settings.effort = spec.settings.effort.clone();
@@ -1070,6 +1077,7 @@ mod tests {
             name: "computer".into(),
             command: "/usr/local/bin/inline".into(),
             args: vec!["computer-use".into(), "mcp".into()],
+            tools: Vec::new(),
         };
         let (name, config) = local_mcp_config(&server);
         assert_eq!(name, "computer");

@@ -65,7 +65,7 @@ export async function moveAgentSession(
       .returning()
     if (!row) throw RealtimeRpcError.InternalError()
     // Both chats learn where the work is now published.
-    const payload = await agentSessionChatUpdate(row)
+    const payload = await agentSessionChatUpdate(tx, row)
     const source = await insertChatUpdate(tx, session.chatId, payload)
     const target = await insertChatUpdate(tx, destination.id, payload)
     return { row, moved: true as const, source, target }
