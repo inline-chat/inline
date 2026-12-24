@@ -1331,6 +1331,13 @@
       "when": 1798053316980,
       "tag": "0189_message-acknowledgements",
       "breakpoints": true
+    },
+    {
+      "idx": 190,
+      "version": "7",
+      "when": 1798115139573,
+      "tag": "0190_annual-team-seats",
+      "breakpoints": true
     }
   ]
 }

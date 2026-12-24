@@ -8,7 +8,11 @@ import {
   createPortal,
   hasManagedSubscription,
   manageableSpaceIds,
+  reviewTeamSeats,
+  spaceSeatSummary,
   subjectBilling,
+  walletBalances,
+  type SubjectBilling,
 } from "@in/server/modules/billing/service"
 import { InMemoryRateLimiter } from "@in/server/modules/oauth/rateLimiter"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -62,13 +66,12 @@ const encodeSubscription = (subscription: DbBillingSubscription, viewerUserId: n
     && subscription.livemode === checkoutConfig()?.live && subscription.payerUserId === viewerUserId,
 })
 
-const encodeAccount = async (subject: { userId: number } | { spaceId: number }, viewerUserId: number): Promise<BillingAccount> => {
-  const billing = await subjectBilling(subject)
+const encodeAccount = (billing: SubjectBilling, viewerUserId: number, spaceId?: number): BillingAccount => {
   // Show credit only when some balance remains; a top-up fully spent on a plan nets to zero.
   const usd = billing.wallet.usd ? billing.wallet.usd : undefined
   const btc = billing.wallet.btc ? billing.wallet.btc : undefined
   return {
-    spaceId: "spaceId" in subject ? BigInt(subject.spaceId) : undefined,
+    spaceId: spaceId !== undefined ? BigInt(spaceId) : undefined,
     isPro: billing.isPro,
     subscription: billing.subscription ? encodeSubscription(billing.subscription, viewerUserId) : undefined,
     wallet: usd !== undefined || btc !== undefined
@@ -87,8 +90,17 @@ export async function getBillingHandler(_input: GetBillingInput, context: Handle
   if (!open && !(await hasManagedSubscription(context.userId))) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
   const spaceIds = await manageableSpaceIds(context.userId)
   return {
-    me: await encodeAccount({ userId: context.userId }, context.userId),
-    spaces: await Promise.all(spaceIds.map((spaceId) => encodeAccount({ spaceId }, context.userId))),
+    me: encodeAccount(await subjectBilling({ userId: context.userId }), context.userId),
+    spaces: (await Promise.all(spaceIds.map(async (spaceId): Promise<BillingAccount | null> => {
+      const summary = await spaceSeatSummary(spaceId, context.userId, open)
+      if (!summary) return null
+      const wallet = summary.admin ? await walletBalances({ spaceId }) : {}
+      return {
+        ...encodeAccount({ subscription: summary.sub, isPro: summary.isPro, wallet }, context.userId, spaceId),
+        billableMembers: summary.billableMembers,
+        seatReview: summary.seatReview,
+      }
+    }))).filter((account): account is BillingAccount => account !== null),
     plans: (open ? availablePlans() : []).map((plan) => ({
       code: plan.code,
       plan: plan.plan,
@@ -123,6 +135,10 @@ export async function createBillingPortalHandler(
   if (context.isBot) throw RealtimeRpcError.BadRequestWithReason("billing_unavailable")
   try {
     const spaceId = spaceIdOf(input.spaceId)
+    if (input.seatReviewKey !== undefined) {
+      if (!spaceId) throw new BillingError("seat_review_changed")
+      return await reviewTeamSeats(context.userId, spaceId, input.seatReviewKey)
+    }
     return await createPortal({ userId: context.userId, ...(spaceId ? { spaceId } : {}) })
   } catch (error) {
     throw toRpcError(error)

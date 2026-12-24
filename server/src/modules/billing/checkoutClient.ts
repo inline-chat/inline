@@ -8,6 +8,8 @@ export interface CheckoutConfig {
   readonly webhookSecret: string
   /** Plan codes the service has configured for Inline; clients only see these. */
   readonly plans: readonly string[]
+  /** Only opt a live seller in after its relay and portal are ready. */
+  readonly annualSeatReviews?: boolean
 }
 
 export const loadCheckoutConfig = (env: Record<string, string | undefined> = process.env): CheckoutConfig | null => {
@@ -25,10 +27,21 @@ export const loadCheckoutConfig = (env: Record<string, string | undefined> = pro
     baseUrl: baseUrl.replace(/\/+$/, ""),
     appId,
     live: mode === "live",
+    annualSeatReviews: mode === "test" || env["INLINE_CHECKOUT_ANNUAL_SEATS"] === "true",
     apiToken,
     webhookSecret,
     plans: (plans ?? env["INLINE_CHECKOUT_PLAN"] ?? "").split(",").map((code) => code.trim()).filter(Boolean),
   }
+}
+
+let cachedConfig: CheckoutConfig | null | undefined
+export const checkoutConfig = (): CheckoutConfig | null => {
+  if (cachedConfig === undefined) cachedConfig = loadCheckoutConfig()
+  return cachedConfig
+}
+/** Tests only. */
+export const setCheckoutConfigForTests = (config: CheckoutConfig | null | undefined) => {
+  cachedConfig = config
 }
 
 export interface CheckoutSessionInfo {
@@ -42,7 +55,24 @@ export interface CheckoutSessionInfo {
   readonly plan?: string
 }
 
+export interface CheckoutInvoice {
+  readonly id: string
+  readonly reason: string
+  readonly status: string
+  readonly periodStart: number
+  readonly periodEnd: number
+  readonly quantity: number
+  readonly previousQuantity: number | null
+  readonly paidAt: number | null
+  readonly paymentIntentId: string | null
+  readonly attempted?: boolean
+  readonly retryAvailable?: boolean
+}
+
 export interface CheckoutSubscriptionInfo {
+  readonly currentPeriodStart?: number | null
+  readonly pendingUpdate?: { expiresAt: number; quantity: number | null } | null
+  readonly latestInvoice?: CheckoutInvoice | null
   readonly id: string
   readonly status: string
   readonly cancelAtPeriodEnd: boolean
@@ -67,7 +97,7 @@ const request = async <T>(config: CheckoutConfig, method: "GET" | "POST", path: 
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     redirect: "error",
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(path.endsWith("/seat-review") ? 20_000 : 10_000),
   })
   const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null
   if (!response.ok || !payload) throw new CheckoutServiceError(response.status, payload?.error ?? "invalid_response")
@@ -85,6 +115,14 @@ export const checkoutService = {
     request<CheckoutSubscriptionInfo>(config, "GET", `/subscriptions/${encodeURIComponent(id)}`),
   setSubscriptionQuantity: (config: CheckoutConfig, id: string, quantity: number) =>
     request<CheckoutSubscriptionInfo>(config, "POST", `/subscriptions/${encodeURIComponent(id)}`, { quantity }),
+  stopEmptyRenewal: (config: CheckoutConfig, id: string, input: {
+    orderId: string; plan: string; periodEnd: number; paid: number
+  }) => request<CheckoutSubscriptionInfo>(config, "POST", `/subscriptions/${encodeURIComponent(id)}/empty-team`, input),
+  seatReview: (config: CheckoutConfig, id: string, input: {
+    orderId: string; plan: string; reviewKey: string; paid: number; target: number; periodEnd: number; invoiceId?: string
+  }) => request<{ url: string; target: number; invoiceId?: string }>(
+    config, "POST", `/subscriptions/${encodeURIComponent(id)}/seat-review`, input,
+  ),
   createPortal: (config: CheckoutConfig, id: string) =>
     request<{ url: string }>(config, "POST", `/subscriptions/${encodeURIComponent(id)}/portal`),
 }

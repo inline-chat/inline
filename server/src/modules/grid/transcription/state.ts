@@ -8,6 +8,7 @@ import {
   spaces,
   type DbGridTranscriptionRun,
 } from "@in/server/db/schema"
+import { canUseTeamSeat } from "@in/server/modules/billing/teamSeats"
 import { getLiveKitGridConfig } from "@in/server/modules/grid/livekit"
 import { insertGridTranscriptMessage } from "./messages"
 import type { Transaction } from "@in/server/db/types"
@@ -42,7 +43,7 @@ export function transcriptionConfig() {
   }
 }
 /** Transcription is a Pro feature: the room's Space must be Pro and a worker must be ready. */
-export async function transcriptionAvailable(tx: Transaction, spaceId: number) {
+export async function transcriptionAvailable(tx: Transaction, spaceId: number, userId: number) {
   if (!transcriptionConfig().enabled || !getLiveKitGridConfig()) return false
   const [space] = await tx.select({ isPro: spaces.isPro }).from(spaces).where(eq(spaces.id, spaceId)).limit(1)
   if (!space?.isPro) return false
@@ -56,7 +57,7 @@ export async function transcriptionAvailable(tx: Transaction, spaceId: number) {
       ),
     )
     .limit(1)
-  return !!worker
+  return !!worker && await canUseTeamSeat(tx, spaceId, userId)
 }
 export async function latestRoomTranscription(tx: Transaction, roomId: number) {
   const [run] = await tx
