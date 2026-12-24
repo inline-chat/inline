@@ -1039,7 +1039,9 @@ public actor RealtimeV2 {
     // Replay-safe work runs again when its outcome is unknown, as it does after a reconnect.
     let replaysUnknownOutcome = outcomeUnknown && transaction.effectiveReconnectReplayPolicy == .replaySafe
     let backsOff = rejectedBeforeExecution || replaysUnknownOutcome
-    if backsOff || isLimitedRetryRpcError(error) {
+    // A refusal can follow work the server already did, so only replay-safe work is sent again.
+    let retriesRefusal = isLimitedRetryRpcError(error) && transaction.effectiveReconnectReplayPolicy == .replaySafe
+    if backsOff || retriesRefusal {
       let requeued = await transactions.retryAfterRpcError(
         transactionWrapper,
         owner: completingOwner,
