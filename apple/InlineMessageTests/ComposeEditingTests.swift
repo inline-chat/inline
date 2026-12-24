@@ -21,12 +21,14 @@ struct ComposeEditingTests {
     first.beginEditing(message(1, "Original message"))
     #expect(first.isEditing)
     #expect(first.textView.text == "Original message")
+    #expect(first.sendButton.accessibilityLabel == String(localized: "Save"))
     first.textView.text = "Original message, amended"
     // What leaving the chat does.
     first.saveDraft()
 
     let second = makeCompose(draft: nil, saves: saves)
     #expect(!second.isEditing)
+    #expect(second.sendButton.accessibilityLabel == String(localized: "Send"))
     // The draft's save runs in the background; the edited text must never be what it saves.
     for _ in 0 ..< 200 where saves.texts.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
     #expect(Set(saves.texts) == ["My separate draft"])
@@ -44,6 +46,7 @@ struct ComposeEditingTests {
     await nextMainTurn()
     #expect(!compose.isEditing)
     #expect(compose.textView.text == draft)
+    #expect(compose.sendButton.accessibilityLabel == String(localized: "Send"))
     if !draft.isEmpty { #expect(saves.clears == 0) }
   }
 

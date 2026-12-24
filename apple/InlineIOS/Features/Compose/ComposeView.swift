@@ -1692,6 +1692,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     sendButton.configuration?.image = UIImage(systemName: imageName)?.withConfiguration(
       UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)
     )
+    sendButton.accessibilityLabel = isEditing ? String(localized: "Save") : String(localized: "Send")
   }
 
   func setupScenePhaseObserver() {

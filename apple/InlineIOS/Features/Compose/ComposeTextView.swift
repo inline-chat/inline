@@ -104,7 +104,7 @@ class ComposeTextView: UITextView {
     }
   }
 
-  var placeholderText: String = "Message" {
+  var placeholderText = String(localized: "Message") {
     didSet {
       guard placeholderText != oldValue else { return }
       updatePlaceholderContent()
@@ -202,7 +202,7 @@ class ComposeTextView: UITextView {
     label.font = .systemFont(ofSize: 17)
     label.textColor = .secondaryLabel
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.textAlignment = .left
+    label.textAlignment = .natural
     label.numberOfLines = 1
     label.lineBreakMode = .byTruncatingTail
     label.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(acceptSuggestion(_:))))
@@ -211,7 +211,8 @@ class ComposeTextView: UITextView {
 
     let inset = textContainer.lineFragmentPadding + textContainerInset.left
     NSLayoutConstraint.activate([
-      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+      // The visible frame, not the scroll content: right to left, the content's leading edge is off screen.
+      label.leadingAnchor.constraint(equalTo: frameLayoutGuide.leadingAnchor, constant: inset),
       label.topAnchor.constraint(equalTo: topAnchor, constant: textContainerInset.top),
       // A long suggestion truncates inside the editor instead of running past it.
       label.widthAnchor.constraint(lessThanOrEqualTo: frameLayoutGuide.widthAnchor, constant: -inset * 2),
