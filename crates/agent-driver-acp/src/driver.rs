@@ -3251,6 +3251,7 @@ mod tests {
             approvals: PendingApprovals::default(),
             elicitations: PendingElicitations::default(),
             listeners: Arc::default(),
+            acting_tools: Arc::default(),
             sequence: Arc::default(),
             epoch: "test".into(),
         }

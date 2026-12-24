@@ -1456,13 +1456,17 @@ async fn a_lasting_yes_to_a_stdio_server_is_not_saved_in_opencode() {
     let session = harness.open(resume(folder.path())).await.unwrap();
     let mut events = session.events();
     for (id, action, save) in [
-        ("per_click", "computer-use_click", "*"),
-        ("per_shell", "shell", "git push *"),
+        ("per_click", "computer-use_click", json!(["*"])),
+        ("per_shell", "shell", json!(["git push *"])),
         // Looking asks only by a rule of the person's own.
-        ("per_look", "computer-use_snapshot", "*"),
+        ("per_look", "computer-use_snapshot", json!(["*"])),
+        // Nothing OpenCode would remember: no lasting yes of either kind.
+        ("per_once", "computer-use_click", json!([])),
     ] {
-        let _ = fake.events.send(json!({"id": id, "type": "permission.asked", "data": {
-            "sessionID": SESSION, "id": id, "action": action, "resources": ["*"], "save": [save]}}));
+        let _ = fake
+            .events
+            .send(json!({"id": id, "type": "permission.asked", "data": {
+            "sessionID": SESSION, "id": id, "action": action, "resources": ["*"], "save": save}}));
     }
     let offered: Vec<Vec<String>> = collect(&mut events, Duration::from_secs(1))
         .await
@@ -1487,7 +1491,9 @@ async fn a_lasting_yes_to_a_stdio_server_is_not_saved_in_opencode() {
         "Reject",
         "Reject and stop",
     ];
-    assert_eq!(offered, [in_thread, always, always]);
+    let once = ["Allow once", "Reject", "Reject and stop"];
+    assert_eq!(offered[..3], [in_thread, always, always]);
+    assert_eq!(offered[3..], [once]);
 
     for (id, decision) in [("per_click", "allow_in_thread"), ("per_shell", "always")] {
         session
