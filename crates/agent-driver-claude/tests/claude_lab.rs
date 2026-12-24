@@ -245,7 +245,7 @@ async fn look_and_click(lab: &Lab, mode: &str, policy: Policy) -> [Vec<String>; 
 
 /// The permission mode decides about a click, and a No keeps it from running.
 /// Looking never asks. Plan mode asks every time: Claude suggests no lasting
-/// rule there, so Inline offers no lasting yes.
+/// rule there, so Inline offers no lasting yes. Neither does 2.0.32, in any mode.
 #[tokio::test]
 #[ignore = "lab: needs CLAUDE_LAB_BIN"]
 async fn lab_computer_use_asks_before_a_click() {
@@ -284,8 +284,15 @@ async fn lab_computer_use_asks_before_a_click() {
         let mode = mode.unwrap_or_else(|| lab.ask_mode());
         let [asked, lasting, ran] = look_and_click(&lab, mode, policy).await;
         assert_eq!(asked, asks, "{name}: asked");
-        let suggests = if mode == "plan" { &[][..] } else { asks };
-        assert_eq!(lasting, suggests, "{name}: lasting");
+        if lab
+            .version
+            .at_least(inline_agent_driver_claude::version::ClaudeVersion::new(
+                2, 1, 292,
+            ))
+        {
+            let suggests = if mode == "plan" { &[][..] } else { asks };
+            assert_eq!(lasting, suggests, "{name}: lasting");
+        }
         let expected: &[&str] = if runs {
             &["snapshot", "click"]
         } else {
