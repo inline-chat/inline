@@ -26,6 +26,7 @@ import { isImportedAgentMessage } from "@in/server/modules/agentSessions/service
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
 import { recordChatParticipation } from "@in/server/modules/notifications/desktopPushSuppression"
+import { withoutRemoteVideoLink } from "@in/server/modules/remoteVideo"
 import {
   getMessageThreadProjectionsMap,
   isSubthreadParentMessage,
@@ -84,6 +85,9 @@ export const editMessage = async (input: Input, context: FunctionContext): Promi
       currentUserId,
     })
     throw RealtimeRpcError.BadRequest()
+  }
+  if (input.text !== undefined && fullMessage.remoteVideo) {
+    input = { ...input, ...withoutRemoteVideoLink(input.text, input.entities, fullMessage.remoteVideo) }
   }
   let botBlockContent: BlockContent | undefined
   if (input.botBlockContent) {
@@ -201,6 +205,7 @@ export const editMessage = async (input: Input, context: FunctionContext): Promi
     video: fullMessage.video ?? undefined,
     document: fullMessage.document ?? undefined,
     voice: fullMessage.voice ?? undefined,
+    sticker: fullMessage.sticker,
   }
   const threadProjection = (
     await getMessageThreadProjectionsMap({

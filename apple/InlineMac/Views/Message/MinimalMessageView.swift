@@ -1179,6 +1179,8 @@ class MinimalMessageViewAppKit: NSView {
       } else if let url = deepLink.url() {
         NSWorkspace.shared.open(url)
       }
+    case let .stickerPack(slug):
+      StickerSheetPresenter.present(.pack(slug: slug), from: fullMessage, over: window)
     case .publicSpace, .spaceInvite:
       if let url = deepLink.url() {
         NSWorkspace.shared.open(url)
@@ -4846,8 +4848,10 @@ extension MinimalMessageViewAppKit: NSMenuDelegate {
       copyItems.append(copyMessageLinkItem)
     }
 
+    // A sticker has its still picture to copy and save, once it's sent.
+    let hasPicture = hasPhoto && (message.sticker == nil || fullMessage.photoInfo != nil)
     // An album's photos open one at a time, from their tiles.
-    if hasPhoto, props.album == nil {
+    if hasPicture, props.album == nil {
       let copyItem = NSMenuItem(title: String(localized: "Copy Image"), action: #selector(photoView.copyImage), keyEquivalent: "i")
       copyItem.target = photoView
       copyItem.isEnabled = true
@@ -4857,7 +4861,13 @@ extension MinimalMessageViewAppKit: NSMenuDelegate {
     addSection(copyItems)
 
     // Media and files.
-    if let photoView = photoViewForMenu {
+    if let sticker = message.sticker {
+      addSection(StickerMessageMenu.items(for: sticker) { [weak self] page in
+        guard let self else { return }
+        StickerSheetPresenter.present(page, from: fullMessage, over: window)
+      })
+    }
+    if hasPicture, let photoView = photoViewForMenu {
       let saveItem = NSMenuItem(title: String(localized: "Save Image"), action: #selector(photoView.saveImage), keyEquivalent: "m")
       saveItem.target = photoView
       saveItem.isEnabled = true
@@ -4873,28 +4883,31 @@ extension MinimalMessageViewAppKit: NSMenuDelegate {
       openItem.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: "Play")
       videoItems.append(openItem)
 
-      let saveItem = NSMenuItem(
-        title: String(localized: "Save Video"),
-        action: #selector(videoView.saveVideo),
-        keyEquivalent: "s"
-      )
-      saveItem.target = videoView
-      saveItem.isEnabled = true
-      saveItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save Video")
-      videoItems.append(saveItem)
-
-      if videoView.canSaveAsGIF {
-        let saveGIFItem = NSMenuItem(
-          title: String(localized: "Save GIF"),
-          action: #selector(videoView.saveGIF),
-          keyEquivalent: "g"
+      if message.remoteVideo == nil {
+        let saveItem = NSMenuItem(
+          title: String(localized: "Save Video"),
+          action: #selector(videoView.saveVideo),
+          keyEquivalent: "s"
         )
-        saveGIFItem.target = videoView
-        saveGIFItem.isEnabled = true
-        saveGIFItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save GIF")
-        videoItems.append(saveGIFItem)
+        saveItem.target = videoView
+        saveItem.isEnabled = true
+        saveItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save Video")
+        videoItems.append(saveItem)
+
+        if videoView.canSaveAsGIF {
+          let saveGIFItem = NSMenuItem(
+            title: ExperimentalFeatureFlags.gifsEnabled ? String(localized: "Save GIF As…") : String(localized: "Save GIF"),
+            action: #selector(videoView.saveGIF),
+            keyEquivalent: "g"
+          )
+          saveGIFItem.target = videoView
+          saveGIFItem.isEnabled = true
+          saveGIFItem.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Save GIF")
+          videoItems.append(saveGIFItem)
+        }
       }
       addSection(videoItems)
+      addSection(GifMenu.items(for: message, video: fullMessage.videoInfo?.video) { $0.show() })
     }
 
     // The message's file, or the album file under the mouse.

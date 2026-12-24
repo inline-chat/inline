@@ -1,3 +1,5 @@
+import { normalizeChatTranscriptMessage } from "./chatTranscript"
+import type { DbFullMessage } from "@in/server/db/models/messages"
 import { describe, expect, test } from "bun:test"
 import {
   renderHumanReadableChatTranscript,
@@ -75,5 +77,16 @@ describe("renderHumanReadableChatTranscript", () => {
     expect(result.expiresAt).toBe(150)
     expect(result.hasMore).toBe(true)
     expect(result.stopReason).toBe("messageLimit")
+  })
+
+  test("a sticker that was taken down has no picture", () => {
+    const removed = {
+      messageId: 1, text: null, entities: null, from: { firstName: "Ann" }, replyToMsgId: null, fwdFromMessageId: null,
+      mediaType: "photo", photo: { photoSizes: [{ file: {} }] }, sticker: { isTakenDown: true },
+    } as unknown as DbFullMessage
+    for (const includeMedia of [true, false]) {
+      expect(normalizeChatTranscriptMessage(removed, { includeMedia, nowSeconds: 0 }))
+        .toMatchObject({ markdownText: "This sticker was removed", media: [] })
+    }
   })
 })

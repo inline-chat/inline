@@ -120,7 +120,7 @@ public enum PendingSendRecovery {
   static func recoverableMedia(for fullMessage: FullMessage) -> [FileMediaItem]? {
     let items = FailedMessageResender.mediaItems(for: fullMessage)
     let message = fullMessage.message
-    let referencesMedia = message.photoId != nil || message.videoId != nil
+    let referencesMedia = message.photoId != nil || (message.videoId != nil && message.unsentGifID == nil)
       || message.documentId != nil || message.voiceContent != nil
     return referencesMedia && items.isEmpty ? nil : items
   }

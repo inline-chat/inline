@@ -2,6 +2,7 @@ import Auth
 import Combine
 import Foundation
 import InlineConfig
+import InlineIOSUI
 import InlineKit
 import InlineNotificationFence
 import InlineSharedSnapshot
@@ -120,10 +121,27 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       pendingSpaceJoin = reference
       resumePendingSpaceJoin(router: router)
       return true
+    case let .stickerPack(slug):
+      openStickerPack(slug)
+      return true
     }
     router.navigate(request)
     openInInboxAfterExternalNavigation(request.peer)
     return true
+  }
+
+  /// Opens a shared pack over whatever is showing. A link that launched the app waits for its window.
+  @MainActor
+  private func openStickerPack(_ slug: String) {
+    Task { @MainActor in
+      for _ in 0 ..< 20 {
+        if let presenter = activeTopViewController() {
+          StickerSheetPresenter.present(.pack(slug: slug), from: presenter)
+          return
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+    }
   }
 
   @MainActor

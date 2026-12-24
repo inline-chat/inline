@@ -98,6 +98,7 @@ public struct HomeChatListItemSnapshot: Hashable, Identifiable, Sendable {
 
     guard let lastMessage = item.lastMessage else { return "" }
     let messageText = lastMessage.documentPreviewText
+      ?? lastMessage.gifPreviewText
       ?? lastMessage.message.stringRepresentationPlain
 
     guard item.chat?.type == .thread else { return messageText }
@@ -129,6 +130,11 @@ public extension AppDatabase {
 }
 
 private extension EmbeddedMessage {
+  var gifPreviewText: String? {
+    guard !message.hasText, videoInfo?.video.isShownAsGif == true else { return nil }
+    return MessagePreviewText.video(isAnimated: true, includesEmoji: false)
+  }
+
   var documentPreviewText: String? {
     guard message.documentId != nil else { return nil }
     return MessagePreviewText.document(

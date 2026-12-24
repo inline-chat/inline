@@ -124,7 +124,7 @@ final class MessageMenuActions: NSObject {
     let isMessageSending = message.status == .sending
     let isMessageFailed = message.status == .failed
 
-    var actions: [UIAction] = []
+    var actions: [UIMenuElement] = []
 
     if message.hasText, includesTextCopy {
       let copyAction = UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "square.on.square")) { _ in
@@ -167,18 +167,32 @@ final class MessageMenuActions: NSObject {
       })
     }
 
+    let hasPhoto = fullMessage.photoInfo != nil
     let copyPhotoAction = UIAction(
       title: String(localized: "Copy Photo"),
       image: UIImage(systemName: "doc.on.clipboard")
     ) { _ in
-      if let image = photo() {
+      let copy = { (image: UIImage) in
         UIPasteboard.general.image = image
         ToastManager.shared.showToast(String(localized: "Photo copied to clipboard"), type: .success, systemImage: "doc.on.clipboard")
+      }
+      if let image = photo() {
+        copy(image)
+      } else if message.sticker != nil {
+        Task { @MainActor in
+          guard let still = await FileCache.shared.stickerStill(of: fullMessage), let image = UIImage(contentsOfFile: still.path) else {
+            ToastManager.shared.showToast(
+              String(localized: "Failed to copy photo"), type: .error, systemImage: "exclamationmark.triangle"
+            )
+            return
+          }
+          copy(image)
+        }
       }
     }
 
     if isMessageSending {
-      if fullMessage.photoInfo != nil { actions.append(copyPhotoAction) }
+      if hasPhoto { actions.append(copyPhotoAction) }
       let cancelAction = UIAction(
         title: fullMessage.showsPhotoUploadProgress ? String(localized: "Cancel Upload") : String(localized: "Cancel"),
         image: fullMessage.showsPhotoUploadProgress ? UIImage(systemName: "xmark.circle") : nil,
@@ -191,7 +205,7 @@ final class MessageMenuActions: NSObject {
     }
 
     if isMessageFailed {
-      if fullMessage.photoInfo != nil { actions.append(copyPhotoAction) }
+      if hasPhoto { actions.append(copyPhotoAction) }
       if let openDocument, let document = fullMessage.documentInfo?.document, let localPath = document.localPath,
          FileManager.default.fileExists(atPath: FileHelpers.getLocalCacheDirectory(for: .documents)
            .appendingPathComponent(localPath).path)
@@ -211,20 +225,33 @@ final class MessageMenuActions: NSObject {
       return UIMenu(children: actions)
     }
 
-    if fullMessage.photoInfo != nil {
+    if let sticker = message.sticker {
+      actions += StickerMenu.messageActions(for: sticker) { [weak self] page in
+        let presenter = self?.presenter()
+        StickerSheetPresenter.present(
+          page, from: presenter, send: ComposeView.stickerSender(for: message.peerId, in: presenter?.viewIfLoaded?.window)
+        )
+      } as [UIMenuElement]
+    }
+
+    actions += GifMenu.elements(for: message, video: fullMessage.videoInfo?.video) { $0.show() }
+
+    if hasPhoto {
       actions.append(copyPhotoAction)
       actions.append(UIAction(
         title: String(localized: "Save Photo"),
         image: UIImage(systemName: "square.and.arrow.down")
       ) { _ in
-        guard let image = photo() else {
-          ToastManager.shared.showToast(
-            String(localized: "Failed to save photo"), type: .error, systemImage: "exclamationmark.triangle"
-          )
-          return
-        }
+        let shown = photo()
         // Like the gallery: ask for add-only access, and only say "saved" once Photos has it.
         Task { @MainActor in
+          let still = shown == nil ? await FileCache.shared.stickerStill(of: fullMessage) : nil
+          guard shown != nil || still != nil else {
+            ToastManager.shared.showToast(
+              String(localized: "Failed to save photo"), type: .error, systemImage: "exclamationmark.triangle"
+            )
+            return
+          }
           let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
           guard status == .authorized || status == .limited else {
             ToastManager.shared.showToast(String(localized: "Allow photo access in Settings"), type: .error, systemImage: "lock")
@@ -232,7 +259,12 @@ final class MessageMenuActions: NSObject {
           }
           do {
             try await PHPhotoLibrary.shared().performChanges {
-              PHAssetChangeRequest.creationRequestForAsset(from: image)
+              if let shown {
+                PHAssetChangeRequest.creationRequestForAsset(from: shown)
+              } else if let still {
+                // The file, as it keeps what is see-through.
+                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: still)
+              }
             }
             ToastManager.shared.showToast(String(localized: "Photo saved to Photos Library"), type: .success, systemImage: "photo")
           } catch {

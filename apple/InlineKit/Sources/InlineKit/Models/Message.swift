@@ -452,7 +452,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
       randomId: nil,
       fromId: from.fromID,
       date: Date(timeIntervalSince1970: TimeInterval(from.date)),
-      text: from.hasMessage ? from.message : nil,
+      text: from.ownText,
       peerUserId: from.peerID.toPeer().asUserId(),
       peerThreadId: from.peerID.toPeer().asThreadId(),
       chatId: from.chatID,
@@ -476,7 +476,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
       actions: from.hasActions ? from.actions : nil,
       isSticker: from.isSticker,
       hasLink: from.hasHasLink_p ? from.hasLink_p : nil,
-      entities: from.hasEntities ? from.entities : nil,
+      entities: from.ownEntities,
       groupedId: from.hasGroupedID ? from.groupedID : nil
     )
   }
@@ -485,8 +485,9 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
   /// before quotes keep the blockquote range but send no blocks; without this the
   /// optimistic quote turns back into flat text once the send is confirmed.
   private static func quoteBlocks(_ from: InlineProtocol.Message) -> BlockContentPayload? {
-    guard from.hasEntities, from.entities.entities.contains(where: { $0.type == .blockquote }) else { return nil }
-    return .literalBlocks(text: from.message, entities: from.entities)
+    guard let text = from.ownText, let entities = from.ownEntities,
+          entities.entities.contains(where: { $0.type == .blockquote }) else { return nil }
+    return .literalBlocks(text: text, entities: entities)
   }
 
   public static let preview = Message(
@@ -539,12 +540,10 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
 
   /// The text `init(from:)` runs link detection on: none when the server marked a link or an entity is one.
   private static func textNeedingLinkDetection(_ message: InlineProtocol.Message) -> String? {
-    guard message.hasMessage, !message.message.isEmpty else { return nil }
+    guard let text = message.ownText, !text.isEmpty else { return nil }
     if message.hasHasLink_p, message.hasLink_p { return nil }
-    if message.hasEntities, message.entities.entities.contains(where: { $0.type == .url || $0.type == .textURL }) {
-      return nil
-    }
-    return message.message
+    if message.ownEntities?.entities.contains(where: { $0.type == .url || $0.type == .textURL }) == true { return nil }
+    return text
   }
 
   private static func textContainsLink(_ text: String, memo: LinkDetectionMemo = .shared) -> Bool {
@@ -674,7 +673,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
 
   private static func hasContentPayload(_ payload: Client_MessageContentPayload) -> Bool {
     payload.hasVoice || payload.hasActions || payload.hasReplies || payload.hasServiceMessage || payload.hasSubthread || payload.hasCountsAsUnread
-      || payload.hasVia
+      || payload.hasVia || payload.hasSticker || payload.hasRemoteVideo || payload.hasGifID
   }
 
   private static func contentPayload(from voice: InlineProtocol.Voice) -> Client_MessageContentPayload {
@@ -707,6 +706,8 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
     }
     if message.hasCountsAsUnread { payload.countsAsUnread = message.countsAsUnread }
     if message.hasVia { payload.via = message.via }
+    if message.hasSticker { payload.sticker = message.sticker }
+    if message.hasRemoteVideo { payload.remoteVideo = message.remoteVideo }
 
     return hasContentPayload(payload) ? payload : nil
   }
@@ -846,6 +847,13 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
           merged.via = existing.via
         }
 
+        if !incoming.hasSticker, existing.hasSticker {
+          merged.sticker = existing.sticker
+        }
+        if !incoming.hasRemoteVideo, existing.hasRemoteVideo {
+          merged.remoteVideo = existing.remoteVideo
+        }
+
         return hasContentPayload(merged) ? merged : nil
 
       case let (incoming?, nil):
@@ -968,6 +976,24 @@ public extension Message {
   var serviceMessage: MessageService? {
     guard let contentPayload, contentPayload.hasServiceMessage else { return nil }
     return contentPayload.serviceMessage
+  }
+
+  /// The pack sticker this message is. Nil for the older stickers that are only a photo.
+  var sticker: InlineProtocol.Sticker? {
+    guard let contentPayload, contentPayload.hasSticker else { return nil }
+    return contentPayload.sticker
+  }
+
+  /// A video on another site, which this device loads from there itself.
+  var remoteVideo: InlineProtocol.RemoteVideo? {
+    guard let contentPayload, contentPayload.hasRemoteVideo else { return nil }
+    return contentPayload.remoteVideo
+  }
+
+  /// The GIF an unsent message is. Its video came with it, so there is nothing to upload.
+  var unsentGifID: Int64? {
+    guard let contentPayload, contentPayload.hasGifID else { return nil }
+    return contentPayload.gifID
   }
 
   var isServiceMessage: Bool {
@@ -1172,7 +1198,9 @@ public extension Message {
     } else if let text, !text.isEmpty {
       text
     } else if isSticker == true {
-      "🖼️ Sticker"
+      MessagePreviewText.sticker(sticker)
+    } else if let remoteVideo {
+      MessagePreviewText.video(isAnimated: remoteVideo.isAnimated)
     } else if fileId != nil {
       "📄 File"
     } else if let _ = photoId {
@@ -1195,7 +1223,9 @@ public extension Message {
     } else if let text, !text.isEmpty {
       text
     } else if isSticker == true {
-      "Sticker"
+      MessagePreviewText.sticker(sticker, fallbackEmoji: nil)
+    } else if let remoteVideo {
+      MessagePreviewText.video(isAnimated: remoteVideo.isAnimated, includesEmoji: false)
     } else if fileId != nil {
       "File"
     } else if let _ = photoId {
@@ -1217,6 +1247,23 @@ public extension Message {
 }
 
 public enum MessagePreviewText {
+  /// A pack sticker reads as the emoji it stands for.
+  public static func sticker(_ sticker: InlineProtocol.Sticker?, fallbackEmoji: String? = "🖼️") -> String {
+    [sticker?.emojis.first ?? fallbackEmoji, "Sticker"].compactMap(\.self).joined(separator: " ")
+  }
+
+  public static func video(isAnimated: Bool, includesEmoji: Bool = true) -> String {
+    let label = isAnimated ? "GIF" : "Video"
+    return includesEmoji ? "\(isAnimated ? "🎞️" : "🎥") \(label)" : label
+  }
+
+  /// A video that Inline stores. Until GIFs are on, a looping one is still called a video.
+  public static func storedVideo(
+    isAnimated: Bool, includesEmoji: Bool = true, gifsEnabled: Bool = ExperimentalFeatureFlags.gifsEnabled
+  ) -> String {
+    video(isAnimated: isAnimated && gifsEnabled, includesEmoji: includesEmoji)
+  }
+
   public static func document(fileName: String?, includesEmoji: Bool = true) -> String {
     let normalizedName = fileName?
       .components(separatedBy: .whitespacesAndNewlines)
@@ -1236,16 +1283,18 @@ public extension InlineProtocol.Message {
   var stringRepresentationWithEmoji: String {
     if hasServiceMessage, let serviceFallbackText = serviceMessage.fallbackText {
       serviceFallbackText
-    } else if hasMessage {
-      message
+    } else if let ownText {
+      ownText
+    } else if hasRemoteVideo {
+      MessagePreviewText.video(isAnimated: remoteVideo.isAnimated)
     } else if isSticker == true {
-      "🖼️ Sticker"
+      MessagePreviewText.sticker(hasSticker ? sticker : nil)
     } else if case .nudge = media.media {
       "👋 Nudge"
     } else if media.photo.hasPhoto {
       "🖼️ Photo"
     } else if media.video.hasVideo {
-      "🎥 Video"
+      MessagePreviewText.storedVideo(isAnimated: media.video.video.isAnimated)
     } else if media.document.hasDocument {
       MessagePreviewText.document(fileName: media.document.document.fileName)
     } else if media.voice.hasVoice {
@@ -1258,16 +1307,18 @@ public extension InlineProtocol.Message {
   var stringRepresentationPlain: String {
     if hasServiceMessage, let serviceFallbackText = serviceMessage.fallbackText {
       serviceFallbackText
-    } else if hasMessage {
-      message
+    } else if let ownText {
+      ownText
+    } else if hasRemoteVideo {
+      MessagePreviewText.video(isAnimated: remoteVideo.isAnimated, includesEmoji: false)
     } else if isSticker == true {
-      "Sticker"
+      MessagePreviewText.sticker(hasSticker ? sticker : nil, fallbackEmoji: nil)
     } else if case .nudge = media.media {
       "Nudge"
     } else if media.photo.hasPhoto {
       "Photo"
     } else if media.video.hasVideo {
-      "Video"
+      MessagePreviewText.storedVideo(isAnimated: media.video.video.isAnimated, includesEmoji: false)
     } else if media.document.hasDocument {
       MessagePreviewText.document(fileName: media.document.document.fileName, includesEmoji: false)
     } else if media.voice.hasVoice {
@@ -1612,6 +1663,20 @@ public extension Message {
           incoming: message.contentPayload,
           existing: existing.contentPayload
         )
+      }
+      // Its pack was taken down: the server now sends words in the sticker's place.
+      if !protocolMessage.hasSticker, !protocolMessage.isSticker, message.contentPayload?.hasSticker == true {
+        message.contentPayload?.clearSticker()
+        if let payload = message.contentPayload, !hasContentPayload(payload) { message.contentPayload = nil }
+        message.photoId = protocolMessage.hasMedia ? message.photoId : nil
+      }
+      // The server's message says whether there is a remote video, and a sent GIF is a video like any other.
+      if var payload = message.contentPayload,
+         payload.hasGifID || (payload.hasRemoteVideo && !protocolMessage.hasRemoteVideo)
+      {
+        payload.clearGifID()
+        if !protocolMessage.hasRemoteVideo { payload.clearRemoteVideo() }
+        message.contentPayload = hasContentPayload(payload) ? payload : nil
       }
       if authoritativeSnapshot || protocolMessage.hasMedia, !protocolMessage.media.voice.hasVoice {
         message.setVoiceContent(nil)

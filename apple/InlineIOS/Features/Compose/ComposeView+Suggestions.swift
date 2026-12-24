@@ -15,6 +15,7 @@ extension ComposeView {
   func refreshSuggestion() {
     let isEditing = peerId.map { ChatState.shared.getState(peer: $0).editingMessageId != nil } ?? true
     textView.suggestionText = isEditing ? nil : peerId.flatMap { ComposeSuggestions.shared.suggestion(for: $0)?.text }
+    updateStickerButton()
   }
 
   /// Typing ends the suggestion.

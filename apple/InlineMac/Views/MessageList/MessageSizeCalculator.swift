@@ -42,8 +42,8 @@ class MessageSizeCalculator {
   static let minimalAvatarSize: CGFloat = 30
   static let minimalMediaMaxWidth: CGFloat = 350
   static let minimalMediaMaxHeight: CGFloat = 300
-  static let stickerMaxSide: CGFloat = 120
-  static let minimalStickerMaxSide: CGFloat = stickerMaxSide
+  /// The longest side of a sticker from a pack, and of the older stickers that are only a small photo.
+  static func stickerMaxSide(_ message: InlineKit.Message) -> CGFloat { message.sticker == nil ? 120 : 180 }
   static let minimalDocumentMaxWidth: CGFloat = 420
   static let minimalAttachmentsMaxWidth: CGFloat = 350
   static let minimalGroupSpacing: CGFloat = 8
@@ -109,6 +109,9 @@ class MessageSizeCalculator {
 
   /// A message's video's own size in pixels (else its thumbnail's), for `mediaContentRect`.
   static func naturalVideoSize(_ message: FullMessage) -> CGSize? {
+    if let remote = message.message.remoteVideo, remote.w > 0, remote.h > 0 {
+      return CGSize(width: CGFloat(remote.w), height: CGFloat(remote.h))
+    }
     if let video = message.videoInfo?.video, let width = video.width, let height = video.height, width > 0,
        height > 0
     {
@@ -958,22 +961,19 @@ class MessageSizeCalculator {
       var width: CGFloat = 0
       var height: CGFloat = 0
 
-      if let file = message.file {
+      if let sticker = message.message.sticker {
+        width = CGFloat(sticker.w)
+        height = CGFloat(sticker.h)
+      } else if let file = message.file {
         width = ceil(CGFloat(file.width ?? 0))
         height = ceil(CGFloat(file.height ?? 0))
       } else if let photoInfo = message.photoInfo {
         let photo = photoInfo.bestPhotoSize()
         width = ceil(CGFloat(photo?.width ?? 0))
         height = ceil(CGFloat(photo?.height ?? 0))
-      } else if let videoInfo = message.videoInfo {
-        width = ceil(CGFloat(videoInfo.video.width ?? 0))
-        height = ceil(CGFloat(videoInfo.video.height ?? 0))
-
-        // Fallback to thumbnail size if intrinsic video dimensions are missing
-        if (width == 0 || height == 0), let thumb = videoInfo.thumbnail?.bestPhotoSize() {
-          width = ceil(CGFloat(thumb.width ?? 0))
-          height = ceil(CGFloat(thumb.height ?? 0))
-        }
+      } else if let size = Self.naturalVideoSize(message) {
+        width = ceil(size.width)
+        height = ceil(size.height)
       }
 
       if let album = props.album {
@@ -985,7 +985,7 @@ class MessageSizeCalculator {
           height: height,
           parentAvailableWidth: parentAvailableWidth - 2 * mediaInset,
           hasCaption: hasText,
-          maxSide: Self.stickerMaxSide
+          maxSide: Self.stickerMaxSide(message.message)
         )
       } else if message.file?.fileType == .photo || message.photoInfo != nil {
         photoSize = calculatePhotoSize(
@@ -995,7 +995,7 @@ class MessageSizeCalculator {
           hasCaption: hasText,
           maxSide: maxMediaSide
         )
-      } else if message.videoInfo != nil {
+      } else if message.hasVideo {
         videoSize = calculatePhotoSize(
           width: width,
           height: height,
@@ -2031,23 +2031,19 @@ class MessageSizeCalculator {
       var mediaIntrinsicWidth: CGFloat = 0
       var mediaIntrinsicHeight: CGFloat = 0
 
-      if let file = message.file {
+      if let sticker = message.message.sticker {
+        mediaIntrinsicWidth = CGFloat(sticker.w)
+        mediaIntrinsicHeight = CGFloat(sticker.h)
+      } else if let file = message.file {
         mediaIntrinsicWidth = ceil(CGFloat(file.width ?? 0))
         mediaIntrinsicHeight = ceil(CGFloat(file.height ?? 0))
       } else if let photoInfo = message.photoInfo {
         let photo = photoInfo.bestPhotoSize()
         mediaIntrinsicWidth = ceil(CGFloat(photo?.width ?? 0))
         mediaIntrinsicHeight = ceil(CGFloat(photo?.height ?? 0))
-      } else if let videoInfo = message.videoInfo {
-        mediaIntrinsicWidth = ceil(CGFloat(videoInfo.video.width ?? 0))
-        mediaIntrinsicHeight = ceil(CGFloat(videoInfo.video.height ?? 0))
-
-        if (mediaIntrinsicWidth == 0 || mediaIntrinsicHeight == 0),
-           let thumb = videoInfo.thumbnail?.bestPhotoSize()
-        {
-          mediaIntrinsicWidth = ceil(CGFloat(thumb.width ?? 0))
-          mediaIntrinsicHeight = ceil(CGFloat(thumb.height ?? 0))
-        }
+      } else if let size = Self.naturalVideoSize(message) {
+        mediaIntrinsicWidth = ceil(size.width)
+        mediaIntrinsicHeight = ceil(size.height)
       }
 
       if let album = props.album {
@@ -2061,7 +2057,7 @@ class MessageSizeCalculator {
           parentAvailableWidth: parentAvailableWidth,
           hasCaption: hasText,
           style: .minimal,
-          maxSide: Self.minimalStickerMaxSide
+          maxSide: Self.stickerMaxSide(message.message)
         )
       } else if message.file?.fileType == .photo || message.photoInfo != nil {
         photoSize = calculatePhotoSize(
@@ -2073,7 +2069,7 @@ class MessageSizeCalculator {
           maxSide: Self.minimalMediaMaxWidth,
           maxHeight: Self.minimalMediaMaxHeight
         )
-      } else if message.videoInfo != nil {
+      } else if message.hasVideo {
         videoSize = calculatePhotoSize(
           width: mediaIntrinsicWidth,
           height: mediaIntrinsicHeight,

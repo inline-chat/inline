@@ -101,6 +101,7 @@ import { startBotOnlineSweeper, stopBotOnlineSweeper } from "@in/server/modules/
 import { startBillingSweeper, stopBillingSweeper } from "@in/server/modules/billing/sweeper"
 import { startAutoDeleteSweeper, stopAutoDeleteSweeper } from "@in/server/modules/autoDelete/sweeper"
 import { startDataTaskWorker, stopDataTaskWorker } from "@in/server/modules/dataTasks/worker"
+import { startStickerWorker, stopStickerWorker } from "@in/server/modules/stickers/worker"
 import { SessionsModel } from "@in/server/db/models/sessions"
 import { Log } from "@in/server/utils/log"
 export type { CoreWebSocketData } from "./combinedWebsocket"
@@ -485,6 +486,7 @@ export const startCoreProductionServer = async <
       stopBillingSweeper(),
       stopAutoDeleteSweeper(),
       stopDataTaskWorker(),
+      stopStickerWorker(),
     ])
     // Stop all producers before any application/hint drain. Disposing the
     // runtime first would also close the database those drains still require.
@@ -720,6 +722,8 @@ export const startCoreProductionServer = async <
       startAutoDeleteSweeper()
       // Pending data tasks (server/docs/data-tasks.md) apply on their own, like migrations.
       startDataTaskWorker()
+      // New sticker packs are prepared in the background.
+      startStickerWorker()
       // Push tokens registered before fingerprints existed get one live owner each. Idempotent.
       applicationBackgroundWork.track(
         SessionsModel.backfillPushTokenFingerprints().catch((error: unknown) => {

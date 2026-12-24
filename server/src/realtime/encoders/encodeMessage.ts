@@ -36,6 +36,8 @@ import { encodeMessageAttachment } from "@in/server/realtime/encoders/encodeMess
 import { displayMessageText } from "@in/server/modules/message/displayText"
 import type { SystemMessage } from "@in/server/modules/systemMessages"
 import { projectReadyBlockPhotos } from "@in/server/modules/message/blockContent"
+import { withRemoteVideo } from "@in/server/modules/remoteVideo"
+import { encodeSticker, REMOVED_STICKER_TEXT, type DbMessageSticker } from "@in/server/modules/stickers/encode"
 
 type EncodableMessage = DbMessage & {
   systemMessage?: SystemMessage | null
@@ -89,6 +91,13 @@ function encodeServiceMessage(systemMessage: SystemMessage | null | undefined): 
   }
 }
 
+/** What is left of a message whose sticker was taken down: a line saying so, in every client. */
+const withoutSticker = (message: Message): Message =>
+  ({
+    ...message, message: REMOVED_STICKER_TEXT, entities: undefined, blockContent: undefined, attachments: undefined,
+    hasLink: false, media: undefined, sticker: undefined, isSticker: false,
+  })
+
 export const encodeMessage = ({
   message,
   file,
@@ -96,6 +105,7 @@ export const encodeMessage = ({
   video,
   document,
   voice,
+  sticker,
   encodingForUserId,
   encodingForPeer,
   sendMode,
@@ -111,6 +121,7 @@ export const encodeMessage = ({
   video?: DbFullVideo | undefined
   document?: DbFullDocument | undefined
   voice?: DbFullVoice | undefined
+  sticker?: DbMessageSticker | undefined
   sendMode?: MessageSendMode
   replies?: MessageReplies
   subthread?: MessageSubthread
@@ -251,6 +262,7 @@ export const encodeMessage = ({
     media: media,
     groupedId: message.groupedId ?? undefined,
     isSticker: message.isSticker || undefined,
+    sticker: sticker && encodeSticker(sticker, { keywords: false }),
     hasLink: hasLink,
     entities: entities,
     sendMode: message.countsAsUnread === false ? MessageSendMode.MODE_SILENT : sendMode ?? undefined,
@@ -267,7 +279,7 @@ export const encodeMessage = ({
     agentSession: message.agentSession,
   }
 
-  return messageProto
+  return sticker?.isTakenDown ? withoutSticker(messageProto) : withRemoteVideo(messageProto, message.remoteVideo)
 }
 
 export const encodeFullMessage = ({
@@ -402,6 +414,7 @@ export const encodeFullMessage = ({
     media: media,
     groupedId: message.groupedId ?? undefined,
     isSticker: message.isSticker ?? false,
+    sticker: message.sticker && encodeSticker(message.sticker, { keywords: false }),
     hasLink: message.hasLink === true || detectHasLink({ entities: message.entities }) || hasLinkFromAttachments,
     attachments: attachments,
     reactions: hasReactions
@@ -424,5 +437,5 @@ export const encodeFullMessage = ({
     agentSession: message.agentSession,
   }
 
-  return messageProto
+  return message.sticker?.isTakenDown ? withoutSticker(messageProto) : withRemoteVideo(messageProto, message.remoteVideo)
 }

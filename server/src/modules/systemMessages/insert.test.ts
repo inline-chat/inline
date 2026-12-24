@@ -68,6 +68,7 @@ const baseMessage: DbMessage = {
   voiceId: null,
   fileId: null,
   isSticker: false,
+  stickerId: null,
   pinnedAt: null,
   hasLink: false,
   blockContentId: null,
@@ -75,6 +76,7 @@ const baseMessage: DbMessage = {
   viaApp: null,
   viaBotUserId: null,
   viaName: null,
+    remoteVideo: null,
 }
 
 describe("system message insertion updates", () => {

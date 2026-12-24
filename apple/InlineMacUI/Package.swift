@@ -69,6 +69,8 @@ let package = Package(
         "InlineMacTabStrip",
         "MacTheme",
         .product(name: "InlineContextMenu", package: "InlineContextMenu"),
+        .product(name: "InlineStickers", package: "InlineUI"),
+        .product(name: "StickerMedia", package: "InlineKit"),
         .product(name: "InlineSpeech", package: "InlineSpeech"),
       ],
       swiftSettings: swiftSettings

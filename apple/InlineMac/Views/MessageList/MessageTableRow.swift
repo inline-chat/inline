@@ -315,6 +315,7 @@ class MessageTableCell: NSView {
     return keepsOrDrops(old.file?.id, new.file?.id)
       && keepsOrDrops(old.photoInfo?.id, new.photoInfo?.id)
       && keepsOrDrops(old.videoInfo?.id, new.videoInfo?.id)
+      && keepsOrDrops(old.message.remoteVideo?.url, new.message.remoteVideo?.url)
       && keepsOrDrops(old.documentInfo?.id, new.documentInfo?.id)
   }
 

@@ -25,6 +25,7 @@ export const DEFAULT_ROOTS = [
   "InlineKit/Sources/InlineWidgetUI",
   "InlineKit/Sources/InlineDotVoice",
   "InlineUI/Sources/InlineUI",
+  "InlineUI/Sources/InlineStickers",
   "InlineUI/Sources/Invite",
   "InlineUI/Sources/Translation",
   "InlineMacUI/Sources/InlineMacUI",

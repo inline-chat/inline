@@ -80,8 +80,9 @@ export const notifyAuthorOfReaction = async (input: ReactionNotificationInput): 
         messageText: message.text ?? undefined,
         mediaType: message.mediaType,
         isSticker: message.isSticker,
+        stickerEmoji: message.sticker?.emojis[0],
         documentFileName: message.document?.fileName ?? undefined,
-        isAnimated: message.video?.isAnimated,
+        isAnimated: message.video?.isAnimated ?? message.remoteVideo?.isAnimated,
         voiceDuration: message.voice?.duration,
         isAlbum: Boolean(message.groupedId),
       })

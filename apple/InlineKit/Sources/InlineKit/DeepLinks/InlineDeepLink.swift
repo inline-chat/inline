@@ -45,6 +45,7 @@ public enum InlineDeepLink: Equatable, Sendable {
   case message(chatId: Int64, messageId: Int64)
   case publicSpace(handle: String)
   case spaceInvite(token: String)
+  case stickerPack(slug: String)
 
   public init?(url: URL, supportedSchemes: Set<String> = Self.supportedSchemes) {
     guard let scheme = url.scheme, supportedSchemes.contains(scheme.lowercased()) else {
@@ -103,12 +104,18 @@ public enum InlineDeepLink: Equatable, Sendable {
         return nil
       }
 
+    case "stickers":
+      guard ExperimentalFeatureFlags.stickersEnabled,
+            pathComponents.count == 1, StickerLink.isSlug(pathComponents[0])
+      else { return nil }
+      self = .stickerPack(slug: pathComponents[0])
+
     default:
       return nil
     }
   }
 
-  /// Parses the `inline.chat` chat, public space and invite links delivered by universal links.
+  /// Parses the `inline.chat` chat, public space, invite and sticker pack links delivered by universal links.
   public init?(universalLink url: URL) {
     guard url.scheme?.lowercased() == "https", url.host?.lowercased() == "inline.chat" else {
       return nil
@@ -130,6 +137,9 @@ public enum InlineDeepLink: Equatable, Sendable {
     case "invite":
       guard Self.isValidSpaceInviteToken(pathComponents[1]) else { return nil }
       self = .spaceInvite(token: pathComponents[1])
+    case "stickers":
+      guard ExperimentalFeatureFlags.stickersEnabled, StickerLink.isSlug(pathComponents[1]) else { return nil }
+      self = .stickerPack(slug: pathComponents[1])
     default:
       return nil
     }
@@ -164,6 +174,10 @@ public enum InlineDeepLink: Equatable, Sendable {
     case let .spaceInvite(token):
       components.host = "join"
       components.path = "/invite/\(token)"
+
+    case let .stickerPack(slug):
+      components.host = "stickers"
+      components.path = "/\(slug)"
     }
 
     return components.url
@@ -187,6 +201,8 @@ public enum InlineDeepLink: Equatable, Sendable {
       components.path = "/s/\(handle)"
     case let .spaceInvite(token):
       components.path = "/invite/\(token)"
+    case let .stickerPack(slug):
+      components.path = "/stickers/\(slug)"
     case .user, .message:
       return nil
     }
@@ -216,6 +232,8 @@ private extension InlineDeepLink {
       Self.isValidPublicSpaceHandle(handle)
     case let .spaceInvite(token):
       Self.isValidSpaceInviteToken(token)
+    case let .stickerPack(slug):
+      StickerLink.isSlug(slug)
     }
   }
 

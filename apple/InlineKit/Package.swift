@@ -69,6 +69,10 @@ let package = Package(
       targets: ["AnimatedMedia"]
     ),
     .library(
+      name: "StickerMedia",
+      targets: ["StickerMedia"]
+    ),
+    .library(
       name: "InlineAudioPlayback",
       targets: ["InlineAudioPlayback"]
     ),
@@ -267,6 +271,21 @@ let package = Package(
     // The VP8 and VP9 decoders of libvpx. Rebuild with scripts/apple/build-vpx-xcframework.sh.
     .binaryTarget(name: "CVPX", path: "Frameworks/CVPX.xcframework"),
 
+    // Plays sticker files: WebP, Lottie (.tgs) and WebM with transparency.
+    .target(
+      name: "StickerMedia",
+      dependencies: ["CLottie", "CWebM"],
+      swiftSettings: swiftSettings
+    ),
+
+    // A small C interface to tlottie. Rebuild it with scripts/apple/build-tlottie-xcframework.sh.
+    .target(
+      name: "CLottie",
+      dependencies: ["CTLottie"],
+      exclude: ["NOTICE.md"]
+    ),
+    .binaryTarget(name: "CTLottie", path: "Frameworks/CTLottie.xcframework"),
+
     .target(
       name: "InlineAudioPlayback",
       swiftSettings: swiftSettings
@@ -376,6 +395,7 @@ let package = Package(
         "InlineKit",
         "InlineNotificationFence",
         .product(name: "InlineThumbnailing", package: "InlineThumbnailing"),
+        .product(name: "Sentry", package: "sentry-cocoa"),
         "WebMVideo",
       ],
       swiftSettings: swiftSettings
@@ -445,6 +465,13 @@ let package = Package(
     .testTarget(
       name: "AnimatedMediaTests",
       dependencies: ["AnimatedMedia"],
+      swiftSettings: swiftSettings
+    ),
+
+    .testTarget(
+      name: "StickerMediaTests",
+      dependencies: ["StickerMedia"],
+      resources: [.copy("Samples")],
       swiftSettings: swiftSettings
     ),
 

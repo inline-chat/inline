@@ -1,4 +1,5 @@
 import Foundation
+import InlineKit
 import InlineUI
 
 /// Static index of searchable settings rows. Rows read their title from here, so search and UI can't drift.
@@ -67,6 +68,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case shareTimeZone
   case focusStatus
   case transcribeVoiceMessages
+  case loadKlipyGIFs
 
   // Data & Storage
   case storageUsage
@@ -108,6 +110,8 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
   case quickForward
   case coreTextMessageText
   case timelineMessageList
+  case stickers
+  case gifs
   case fileBrowser
   case uploadWhileWriting
 
@@ -155,7 +159,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .audioAndVideo
     case .dockBadge, .notificationSounds, .reactionNotifications:
       .notifications
-    case .appearInGlobalSearch, .timeZoneAutomatic, .shareTimeZone, .focusStatus, .transcribeVoiceMessages:
+    case .appearInGlobalSearch, .timeZoneAutomatic, .shareTimeZone, .focusStatus, .transcribeVoiceMessages, .loadKlipyGIFs:
       .privacy
     case .storageUsage, .clearDownloads, .chatStorage, .keepMedia, .cacheLimit,
          .autoDownloadMedia, .autoDownloadFiles, .autoDownloadVoiceMessages:
@@ -173,7 +177,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
       .updates
 #endif
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments,
-         .quickForward, .coreTextMessageText, .timelineMessageList,
+         .quickForward, .coreTextMessageText, .timelineMessageList, .stickers, .gifs,
          .fileBrowser, .uploadWhileWriting:
       .experimental
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground,
@@ -235,6 +239,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .shareTimeZone: "Who Can See My Local Time"
     case .focusStatus: "Who Can See My Focus Status"
     case .transcribeVoiceMessages: "Transcribe My Voice Messages"
+    case .loadKlipyGIFs: "Load GIFs from KLIPY"
     case .storageUsage: "Storage Usage"
     case .clearDownloads: "Clear Downloads"
     case .chatStorage: "Downloads by Chat"
@@ -262,6 +267,8 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .quickForward: "Quick Forward"
     case .coreTextMessageText: "Core Text Message Text"
     case .timelineMessageList: "New Message List"
+    case .stickers: "Stickers"
+    case .gifs: "GIFs"
     case .fileBrowser: "File Browser"
     case .uploadWhileWriting: "Upload While Writing"
     case .syncEngine: "Sync Engine"
@@ -311,6 +318,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .timeZoneAutomatic, .shareTimeZone: "Time Zone"
     case .focusStatus: "Focus Status"
     case .transcribeVoiceMessages: "Voice Messages"
+    case .loadKlipyGIFs: "GIFs"
     case .storageUsage: "Storage"
     case .clearDownloads, .chatStorage: "Downloads"
     case .keepMedia, .cacheLimit: "Automatic Cleanup"
@@ -328,7 +336,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
 #endif
     case .newThreadAgentPicker, .sidebarAgentRowNewThread, .inlineMathAttachments:
       "Agents"
-    case .quickForward, .coreTextMessageText, .timelineMessageList: "Messages"
+    case .quickForward, .coreTextMessageText, .timelineMessageList, .stickers, .gifs: "Messages"
     case .fileBrowser, .uploadWhileWriting: "Files"
     case .syncEngine, .appPermissions, .connectionSecurity, .macDevtools, .devBar, .onboarding, .playground: "Tools"
     case .appCache, .mediaCache, .dismissedPopovers: "Recovery"
@@ -391,6 +399,7 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .shareTimeZone: ["local time", "timezone", "share", "privacy", "exceptions"]
     case .focusStatus: ["do not disturb", "dnd", "notifications silenced", "focus"]
     case .transcribeVoiceMessages: ["transcription", "transcript", "audio", "ai", "speech to text"]
+    case .loadKlipyGIFs: ["gif", "klipy", "search", "ip address"]
     case .storageUsage: ["disk", "space", "size", "cache", "usage"]
     case .clearDownloads: ["clear cache", "delete", "free up space", "remove", "clean"]
     case .chatStorage: ["chats", "largest", "per chat", "clear", "media"]
@@ -418,6 +427,8 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
     case .quickForward: ["forward"]
     case .coreTextMessageText: ["performance", "renderer", "text", "scroll", "core text"]
     case .timelineMessageList: ["message list", "timeline", "scroll", "performance", "animation"]
+    case .stickers: ["emoji", "telegram", "packs"]
+    case .gifs: ["animated", "klipy", "search"]
     case .fileBrowser: ["files window", "browse"]
     case .uploadWhileWriting: ["upload", "attachment", "early", "photo", "video", "send"]
     case .syncEngine: ["realtime", "sync"]
@@ -443,12 +454,14 @@ enum SettingsSearchItem: String, CaseIterable, Identifiable, Hashable, Sendable 
         return true
       }
       return false
-    case .onboarding, .playground, .themeWorkshop, .localDatabase:
+    // Testers get stickers and GIFs once the server has them.
+    case .onboarding, .playground, .themeWorkshop, .localDatabase, .stickers, .gifs:
 #if DEBUG || DEBUG_BUILD
       return true
 #else
       return false
 #endif
+    case .loadKlipyGIFs: return KlipyPreferences.isOffered()
     default:
       return true
     }

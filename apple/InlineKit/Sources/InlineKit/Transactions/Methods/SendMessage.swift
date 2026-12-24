@@ -24,6 +24,8 @@ public enum FailedMessageResender {
   private static var activeMessages: Set<String> = []
 
   public static func mediaItems(for message: FullMessage) -> [FileMediaItem] {
+    // A sticker is sent by its ID; the photo it arrives with is the server's. So is a GIF and its video.
+    guard message.message.sticker == nil, message.message.unsentGifID == nil else { return [] }
     var items: [FileMediaItem] = []
     if let photo = message.photoInfo { items.append(.photo(photo)) }
     if let video = message.videoInfo { items.append(.video(video)) }
@@ -122,7 +124,8 @@ public enum FailedMessageResender {
     guard admit(.init(
       text: message.text, peerId: message.peerId, chatId: message.chatId,
       mediaItems: mediaItems(for: fullMessage), replyToMsgId: message.repliedToMessageId,
-      isSticker: message.isSticker, entities: message.entities
+      isSticker: message.isSticker, sticker: message.sticker, gifId: message.unsentGifID,
+      remoteVideo: message.remoteVideo, entities: message.entities
     )) else { return }
     let deleted = try await database.dbWriter.write { db in
       try auth.validateAccountMutation(account)
@@ -254,6 +257,11 @@ public struct TransactionSendMessage: Transaction {
   public var attachments: [SendMessageAttachment]
   public var replyToMsgId: Int64? = nil
   public var isSticker: Bool? = nil
+  /// The pack sticker to send again.
+  public var sticker: InlineProtocol.Sticker? = nil
+  /// The GIF to send again.
+  public var gifId: Int64? = nil
+  public var remoteVideo: InlineProtocol.RemoteVideo? = nil
   public var entities: MessageEntities? = nil
   public var sendMode: MessageSendMode? = nil
   /// Album id shared with the other photos and videos sent with this one (`TransactionSendMessage.sends`).
@@ -277,6 +285,9 @@ public struct TransactionSendMessage: Transaction {
     case attachments
     case replyToMsgId
     case isSticker
+    case sticker
+    case gifId
+    case remoteVideo
     case entities
     case sendMode
     case groupedId
@@ -297,6 +308,9 @@ public struct TransactionSendMessage: Transaction {
     attachments = try container.decodeIfPresent([SendMessageAttachment].self, forKey: .attachments) ?? []
     replyToMsgId = try container.decodeIfPresent(Int64.self, forKey: .replyToMsgId)
     isSticker = try container.decodeIfPresent(Bool.self, forKey: .isSticker)
+    sticker = try container.decodeIfPresent(Data.self, forKey: .sticker).map { try .init(serializedBytes: $0) }
+    gifId = try container.decodeIfPresent(Int64.self, forKey: .gifId)
+    remoteVideo = try container.decodeIfPresent(Data.self, forKey: .remoteVideo).map { try .init(serializedBytes: $0) }
     entities = try container.decodeIfPresent(MessageEntities.self, forKey: .entities)
     if let rawValue = try container.decodeIfPresent(Int.self, forKey: .sendMode) {
       sendMode = MessageSendMode(rawValue: rawValue) ?? .modeUnspecified
@@ -330,6 +344,9 @@ public struct TransactionSendMessage: Transaction {
     try container.encode(attachments, forKey: .attachments)
     try container.encodeIfPresent(replyToMsgId, forKey: .replyToMsgId)
     try container.encodeIfPresent(isSticker, forKey: .isSticker)
+    try container.encodeIfPresent(sticker?.serializedData(), forKey: .sticker)
+    try container.encodeIfPresent(gifId, forKey: .gifId)
+    try container.encodeIfPresent(remoteVideo?.serializedData(), forKey: .remoteVideo)
     try container.encodeIfPresent(entities, forKey: .entities)
     if let sendMode = sendMode {
       try container.encode(sendMode.rawValue, forKey: .sendMode)
@@ -351,6 +368,9 @@ public struct TransactionSendMessage: Transaction {
     mediaItems: [FileMediaItem] = [],
     replyToMsgId: Int64? = nil,
     isSticker: Bool? = nil,
+    sticker: InlineProtocol.Sticker? = nil,
+    gifId: Int64? = nil,
+    remoteVideo: InlineProtocol.RemoteVideo? = nil,
     entities: MessageEntities? = nil,
     sendMode: MessageSendMode? = nil,
     groupedId: Int64? = nil
@@ -359,6 +379,9 @@ public struct TransactionSendMessage: Transaction {
     self.peerId = peerId
     self.chatId = chatId
     self.isSticker = isSticker
+    self.sticker = sticker
+    self.gifId = gifId
+    self.remoteVideo = remoteVideo
     self.entities = entities
     self.sendMode = sendMode
     self.groupedId = groupedId
@@ -397,6 +420,9 @@ public struct TransactionSendMessage: Transaction {
       mediaItems: mediaItems,
       replyToMsgId: message.repliedToMessageId,
       isSticker: message.isSticker,
+      sticker: message.sticker,
+      gifId: message.unsentGifID,
+      remoteVideo: message.remoteVideo,
       entities: message.entities,
       groupedId: message.groupedId
     )
@@ -443,10 +469,11 @@ public struct TransactionSendMessage: Transaction {
       photoId: media?.asPhotoId(),
       videoId: media?.asVideoId(),
       documentId: media?.asDocumentId(),
-      contentPayload: voiceContent.map { voiceContent in
-        Client_MessageContentPayload.with {
-          $0.voice = voiceContent
-        }
+      contentPayload: voiceContent == nil && sticker == nil && gifId == nil && remoteVideo == nil ? nil : .with {
+        if let voiceContent { $0.voice = voiceContent }
+        if let sticker { $0.sticker = sticker }
+        if let gifId { $0.gifID = gifId }
+        if let remoteVideo { $0.remoteVideo = remoteVideo }
       },
       blockContentPayload: .literalBlocks(text: text, entities: entities),
       transactionId: id,
@@ -557,6 +584,9 @@ public struct TransactionSendMessage: Transaction {
       if let text { $0.message = text }
       if let replyToMsgId { $0.replyToMsgID = replyToMsgId }
       if let inputMedia { $0.media = inputMedia }
+      if let sticker { $0.media = .fromStickerId(sticker.id) }
+      if let gifId { $0.media = .fromGifId(gifId) }
+      if let remoteVideo { $0.media = .fromRemoteVideo(remoteVideo) }
       if let entities { $0.entities = entities }
       if let sendMode { $0.sendMode = sendMode }
       if let groupedId, inputMedia != nil { $0.groupedID = groupedId }

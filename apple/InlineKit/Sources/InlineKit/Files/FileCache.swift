@@ -851,7 +851,9 @@ public actor FileCache: Sendable {
   }
 
   // Note: this does synchronous disk/thumbnail/DB work; avoid calling on MainActor for large assets.
-  public static func saveVideo(url: URL, thumbnail: PlatformImage? = nil) async throws -> InlineKit.VideoInfo {
+  public static func saveVideo(
+    url: URL, thumbnail: PlatformImage? = nil, isAnimated: Bool = false
+  ) async throws -> InlineKit.VideoInfo {
     prewarmUploadConnection()
     // Handle security scoped URL before any reads
     let hasAccess = url.startAccessingSecurityScopedResource()
@@ -925,7 +927,7 @@ public actor FileCache: Sendable {
       size: fileSize,
       thumbnail: thumbnailInfo?.photo,
       localPath: localPath,
-      isAnimated: false,
+      isAnimated: isAnimated,
       hasAudio: hasAudio
     )
     retained = true
@@ -1408,6 +1410,9 @@ extension FileCache {
       try await clearDocumentCache()
       try await clearVideoCache()
       try await clearVoiceCache()
+      StickerFiles.removeAll()
+      GifFiles.removeAll()
+      RemoteMediaFiles.removeAll()
     } catch {
       await MainActor.run {
         downloadCoordinator.endCacheMaintenance()

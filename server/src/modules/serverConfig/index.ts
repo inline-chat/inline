@@ -9,6 +9,7 @@ export const SERVER_CONFIG_KEYS = [
   "auth.session_upgrade_mode",
   "realtime.upgraded_session_transport",
   "email.default_provider",
+  "gifs.klipy",
 ] as const
 
 export type ServerConfigKey = (typeof SERVER_CONFIG_KEYS)[number]
@@ -17,12 +18,14 @@ export type PhoneCodeMode = "prelude" | "custom"
 export type SessionUpgradeMode = "native" | "disabled"
 export type UpgradedSessionTransport = "v3" | "v2"
 export type EmailProvider = "ses" | "resend"
+export type KlipyMode = "on" | "off"
 export interface ServerConfigValueByKey {
   readonly "auth.signup_mode": SignupMode
   readonly "auth.phone_code_mode": PhoneCodeMode
   readonly "auth.session_upgrade_mode": SessionUpgradeMode
   readonly "realtime.upgraded_session_transport": UpgradedSessionTransport
   readonly "email.default_provider": EmailProvider
+  readonly "gifs.klipy": KlipyMode
 }
 export type ServerConfigValue<K extends ServerConfigKey = ServerConfigKey> =
   ServerConfigValueByKey[K]
@@ -130,6 +133,15 @@ const definitions: { readonly [K in ServerConfigKey]: ServerConfigDefinition<K> 
     allowedValues: emailProviders,
     defaultValue: "resend",
     legacyEnvironmentValue: legacyEmailProvider,
+  },
+  "gifs.klipy": {
+    key: "gifs.klipy",
+    label: "GIFs from KLIPY",
+    description: "Off hides KLIPY search in every app and refuses new KLIPY GIFs. The ones already sent stay.",
+    environmentName: "INLINE_CONFIG_GIFS_KLIPY",
+    allowedValues: ["on", "off"],
+    defaultValue: "off",
+    legacyEnvironmentValue: () => null,
   },
 }
 

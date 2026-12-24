@@ -536,3 +536,56 @@ void cwebm_picture_copy_nv12(
     }
   }
 }
+
+bool cwebm_picture_copy_bgra(
+  const CWebMPicture *picture,
+  const CWebMPicture *alpha,
+  int32_t shrink,
+  uint8_t *bgra,
+  size_t stride
+) {
+  if (shrink < 1 || (alpha != nullptr && (alpha->width != picture->width || alpha->height != picture->height))) {
+    return false;
+  }
+  // 16.16 fixed point. A picture that doesn't name its matrix is BT.601, as ffmpeg and Telegram have it.
+  const bool is709 = picture->matrix == CWebMMatrix709;
+  const bool full = picture->full_range;
+  const int black = full ? 0 : 16;
+  const int yScale = full ? 65536 : 76309;
+  const int redV = is709 ? (full ? 103206 : 117489) : (full ? 91881 : 104597);
+  const int greenU = is709 ? (full ? 12276 : 13975) : (full ? 22554 : 25675);
+  const int greenV = is709 ? (full ? 30679 : 34925) : (full ? 46802 : 53279);
+  const int blueU = is709 ? (full ? 121609 : 138438) : (full ? 116130 : 132201);
+  const auto clamp = [](int value) { return std::min(std::max(value, 0), 255); };
+
+  const int samples = shrink * shrink;
+  for (int row = 0; row < picture->height / shrink; ++row) {
+    uint8_t *out = bgra + static_cast<size_t>(row) * stride;
+    for (int column = 0; column < picture->width / shrink; ++column, out += 4) {
+      int blue = 0, green = 0, red = 0, opacity = 0;
+      for (int y = row * shrink; y < (row + 1) * shrink; ++y) {
+        const uint8_t *yRow = picture->planes[0] + y * picture->strides[0];
+        const uint8_t *uRow = picture->planes[1] + (y >> picture->chroma_shift_y) * picture->strides[1];
+        const uint8_t *vRow = picture->planes[2] + (y >> picture->chroma_shift_y) * picture->strides[2];
+        const uint8_t *aRow = alpha == nullptr ? nullptr : alpha->planes[0] + y * alpha->strides[0];
+        for (int x = column * shrink; x < (column + 1) * shrink; ++x) {
+          const int a = aRow == nullptr ? 255 : aRow[x];
+          if (a == 0) continue;
+          const int light = (yRow[x] - black) * yScale + 32768;
+          const int u = uRow[x >> picture->chroma_shift_x] - 128;
+          const int v = vRow[x >> picture->chroma_shift_x] - 128;
+          red += clamp((light + redV * v) >> 16) * a;
+          green += clamp((light - greenU * u - greenV * v) >> 16) * a;
+          blue += clamp((light + blueU * u) >> 16) * a;
+          opacity += a;
+        }
+      }
+      const int half = 255 * samples / 2;
+      out[0] = static_cast<uint8_t>((blue + half) / (255 * samples));
+      out[1] = static_cast<uint8_t>((green + half) / (255 * samples));
+      out[2] = static_cast<uint8_t>((red + half) / (255 * samples));
+      out[3] = static_cast<uint8_t>((opacity + samples / 2) / samples);
+    }
+  }
+  return true;
+}

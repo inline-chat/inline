@@ -18,8 +18,12 @@ struct EmojiPickerPopover2: View {
   }
 
   @MainActor
-  static func makeViewController(onSelect: @escaping (String) -> Void) -> NSViewController {
-    EmojiPicker2ViewController(onSelect: onSelect)
+  static func makeViewController(
+    drawsBackground: Bool = true, onSelect: @escaping (String) -> Void, onRequestClose: (() -> Void)? = nil
+  ) -> NSViewController {
+    let controller = EmojiPicker2ViewController(drawsBackground: drawsBackground, onSelect: onSelect)
+    controller.onRequestClose = onRequestClose
+    return controller
   }
 
   @MainActor
@@ -182,7 +186,10 @@ private final class EmojiPicker2ViewController: NSViewController, EmojiPicker2Ro
   private var onSelect: (String) -> Void
   var onRequestClose: (() -> Void)?
 
-  init(onSelect: @escaping (String) -> Void) {
+  private let drawsBackground: Bool
+
+  init(drawsBackground: Bool = true, onSelect: @escaping (String) -> Void) {
+    self.drawsBackground = drawsBackground
     self.onSelect = onSelect
     super.init(nibName: nil, bundle: nil)
     preferredContentSize = EmojiPickerPopover2.preferredContentSize
@@ -196,6 +203,7 @@ private final class EmojiPicker2ViewController: NSViewController, EmojiPicker2Ro
   override func loadView() {
     let view = EmojiPicker2RootView(frame: NSRect(origin: .zero, size: EmojiPickerPopover2.preferredContentSize))
     view.delegate = self
+    view.drawsBackground = drawsBackground
     self.view = view
   }
 
@@ -217,6 +225,8 @@ private protocol EmojiPicker2RootViewDelegate: AnyObject {
 @MainActor
 private final class EmojiPicker2RootView: NSView {
   weak var delegate: EmojiPicker2RootViewDelegate?
+  /// Off where the picker sits on another view's background.
+  var drawsBackground = true { didSet { backgroundView.isHidden = !drawsBackground } }
 
   private enum HighlightSource {
     case mouse

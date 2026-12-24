@@ -1324,6 +1324,20 @@
       "when": 1797783585324,
       "tag": "0188_photo-transparent",
       "breakpoints": true
+    },
+    {
+      "idx": 189,
+      "version": "7",
+      "when": 1798046809492,
+      "tag": "0189_stickers",
+      "breakpoints": true
+    },
+    {
+      "idx": 190,
+      "version": "7",
+      "when": 1798047238853,
+      "tag": "0190_gifs",
+      "breakpoints": true
     }
   ]
 }

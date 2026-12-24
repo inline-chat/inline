@@ -4,6 +4,7 @@ import GRDB
 import InlineKit
 import InlineMacUI
 import InlineProtocol
+import InlineUI
 import Logger
 import SwiftUI
 import TextProcessing
@@ -13,7 +14,7 @@ enum GlassComposeCompletionMenuPlacement {
   case below
 }
 
-class GlassComposeAppKit: NSView {
+class GlassComposeAppKit: NSView, StickerComposer {
   private static let attachmentMarker = "\u{FFFC}"
 
   // MARK: - Internals
@@ -246,6 +247,8 @@ class GlassComposeAppKit: NSView {
     )
   }
 
+  private var stickerSuggestions: ComposeStickerSuggestions?
+  private var stickerSuggestionsEscape: (() -> Void)?
   private var autocompleteMenu: ComposeAutocompleteMenu?
   private var autocompleteMenuConstraints: [NSLayoutConstraint] = []
   private var autocompleteKeyMonitorEscUnsubscribe: (() -> Void)?
@@ -430,6 +433,7 @@ class GlassComposeAppKit: NSView {
   private lazy var emojiButton: ComposeEmojiButton = {
     let view = ComposeEmojiButton(mode: controlMode)
     view.delegate = self
+    if case .chat = usage { view.offersStickers = true }
     view.translatesAutoresizingMaskIntoConstraints = false
     return view
   }()
@@ -1203,6 +1207,8 @@ class GlassComposeAppKit: NSView {
       .sink { [weak self] text in
         self?.insertPrompt(text)
       }.store(in: &cancellables)
+
+    StickerComposers.add(self)
 
     // Compose actions and prompt suggestions in this chat's messages, or in the anchor of
     // this thread. Only the composer in the window the viewer clicked takes them.
@@ -3236,6 +3242,77 @@ class GlassComposeAppKit: NSView {
     SidebarState.shared.keepInSidebar(peerId)
   }
 
+  var stickerPeer: InlineKit.Peer { peerId }
+
+  /// Sends a sticker from a pack. It answers the message being replied to, and leaves the draft alone.
+  func sendSticker(_ sticker: InlineProtocol.Sticker) {
+    sendPicked(SendMessageTransaction(
+      text: nil, peerId: peerId, chatId: chatId ?? 0, replyToMsgId: state.replyingToMsgId, sticker: sticker,
+      sendMode: state.sendSilently ? .modeSilent : nil
+    ))
+  }
+
+  /// Sends a GIF, in the same way.
+  func sendGif(_ gif: PickableGif) {
+    sendPicked(SendMessageTransaction(
+      text: nil, peerId: peerId, chatId: chatId ?? 0, replyToMsgId: state.replyingToMsgId,
+      gif: gif.stored, remoteVideo: gif.remoteVideo, sendMode: state.sendSilently ? .modeSilent : nil
+    ))
+  }
+
+  private func sendPicked(_ transaction: SendMessageTransaction) {
+    keepCurrentChatInSidebar()
+    state.clearReplyingToMsgId()
+    Task { [log] in
+      do { try await Api.realtime.send(transaction) } catch { log.error("Failed to send a sticker or GIF", error: error) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+      self.state.scrollToBottom()
+    }
+  }
+
+  /// Offers stickers while the draft is one emoji.
+  private func updateStickerSuggestions() {
+    // A thread that isn't made yet has no state of its own.
+    guard case .chat = usage else { return }
+    let text = textEditor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isWriting = window?.firstResponder === textEditor.textView && attachmentItems.isEmpty
+      && state.editingMsgId == nil && state.forwardContext == nil
+    let stickers = isWriting ? ComposeStickerSuggestions.stickers(for: text) : []
+    guard !stickers.isEmpty || stickerSuggestions != nil else { return }
+    let menu = stickerSuggestions ?? ComposeStickerSuggestions(style: .glass) { [weak self] sticker in
+      guard let self else { return }
+      // The emoji only looked for this sticker.
+      let replyToMsgId = state.replyingToMsgId
+      clear()
+      if let replyToMsgId { state.setReplyingToMsgId(replyToMsgId) }
+      sendSticker(sticker)
+      focus()
+    }
+    stickerSuggestions = menu
+    if menu.superview == nil, let host = overlayHostView {
+      host.addSubview(menu)
+      NSLayoutConstraint.activate(completionMenuConstraints(for: menu, spacing: 12))
+    }
+    menu.show(stickers, for: text)
+    stickerSuggestionsEscape?()
+    stickerSuggestionsEscape = !menu.isPresented ? nil : dependencies.keyMonitor?.addHandler(
+      for: .escape, key: "compose_stickers_\(composeSessionKey)"
+    ) { [weak self] _ in self?.closeStickerSuggestions() }
+  }
+
+  /// The user closed them, so they stay away until the text changes.
+  private func closeStickerSuggestions() {
+    stickerSuggestions?.close()
+    hideStickerSuggestions()
+  }
+
+  private func hideStickerSuggestions() {
+    stickerSuggestions?.dismiss()
+    stickerSuggestionsEscape?()
+    stickerSuggestionsEscape = nil
+  }
+
   func sendSticker(_ image: NSImage) {
     let replyToMsgId = state.replyingToMsgId
     let sendMode: MessageSendMode? = state.sendSilently ? .modeSilent : nil
@@ -3427,6 +3504,8 @@ class GlassComposeAppKit: NSView {
     cancellables.removeAll()
 
     // Clean up
+    stickerSuggestionsEscape?()
+    stickerSuggestionsEscape = nil
     keyMonitorUnsubscribe?()
     keyMonitorUnsubscribe = nil
     keyMonitorPasteUnsubscribe?()
@@ -3760,6 +3839,7 @@ extension GlassComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
   func updateSendButtonIfNeeded() {
     sendButton.updateCanSend(canSend)
     updateVoiceAvailability()
+    updateStickerSuggestions()
   }
 
   func calculateContentHeight(for textView: NSTextView) -> CGFloat {
@@ -4038,6 +4118,7 @@ extension GlassComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
       }
 
       // Hide mention menu when text view loses focus
+      hideStickerSuggestions()
       hideMentionCompletion()
       hideCommandCompletion()
       hideAutocomplete()
@@ -4078,6 +4159,18 @@ extension GlassComposeAppKit: ComposeEmojiButtonDelegate {
     } else {
       addImage(image)
     }
+    focus()
+  }
+}
+
+extension GlassComposeAppKit {
+  func composeEmojiButton(_ button: ComposeEmojiButton, didPick sticker: InlineProtocol.Sticker) {
+    sendSticker(sticker)
+    focus()
+  }
+
+  func composeEmojiButton(_ button: ComposeEmojiButton, didPick gif: PickableGif) {
+    sendGif(gif)
     focus()
   }
 }

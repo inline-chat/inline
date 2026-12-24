@@ -129,7 +129,11 @@ final class ChatListChangeRouter: TransactionObserver, @unchecked Sendable {
   // MARK: TransactionObserver
 
   func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool {
-    region.isModified(byEventsOfKind: eventKind)
+    // The list only reads whether a video is a GIF, which is written before its message and never changes.
+    if case .insert("video") = eventKind { return false }
+    if case .update("video", _) = eventKind { return false }
+    if case .delete("video") = eventKind { return false }
+    return region.isModified(byEventsOfKind: eventKind)
   }
 
   func databaseDidChange(with event: DatabaseEvent) {

@@ -142,7 +142,7 @@ public enum InChatMessageSearch {
         date: Date(timeIntervalSince1970: TimeInterval(message.date)),
         senderId: message.fromID,
         sender: users[message.fromID],
-        text: message.hasMessage ? message.message : "",
+        text: message.ownText ?? "",
         fileName: fileName(of: message),
         isOutgoing: message.out
       )

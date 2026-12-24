@@ -136,6 +136,11 @@ public struct Video: Codable, Sendable, Equatable, Hashable, Identifiable, Fetch
   }
 }
 
+public extension Video {
+  /// Whether chats call it a GIF. Until GIFs are on, it stays a video to them.
+  var isShownAsGif: Bool { isAnimated && ExperimentalFeatureFlags.gifsEnabled }
+}
+
 // MARK: - Document
 
 public struct Document: Codable, Sendable, Equatable, Hashable, Identifiable, FetchableRecord, PersistableRecord {

@@ -258,7 +258,8 @@ function firstMessageTitle(text: string | undefined, mediaType: DbMessage["media
 
   switch (mediaType) {
     case "photo": return "Photo"
-    case "video": return "Video"
+    case "video":
+    case "remote_video": return "Video"
     case "document": return "Document"
     case "voice": return "Voice message"
     default: return FALLBACK_TITLE

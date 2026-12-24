@@ -11,7 +11,7 @@ public enum StorageCategory: String, CaseIterable, Sendable, Identifiable, Hasha
   case videos
   case files
   case voice
-  /// Profile photos and files no message refers to any more.
+  /// Profile photos, sticker and GIF files, and files no message refers to any more.
   case other
 
   public var id: String { rawValue }
@@ -40,7 +40,8 @@ public enum StorageCategory: String, CaseIterable, Sendable, Identifiable, Hasha
 /// One downloaded file on this device.
 public struct StorageItem: Identifiable, Sendable, Hashable {
   public struct ID: Hashable, Sendable {
-    public let folder: FileLocalCacheDirectory
+    /// Nil for `StorageKeptFiles`, which `fileName` then names.
+    public let folder: FileLocalCacheDirectory?
     public let fileName: String
   }
 
@@ -69,8 +70,52 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
   public let protection: Protection?
 
   public var isRemovable: Bool { protection == nil }
-  public var folder: FileLocalCacheDirectory { id.folder }
+  public var folder: FileLocalCacheDirectory? { id.folder }
   public var date: Date { messageDate ?? fileDate }
+}
+
+/// Sticker or GIF files, which are kept apart from the chats' downloads. The page shows each kind as one item.
+struct StorageKeptFiles: Sendable {
+  let name: String
+  let folders: [URL]
+
+  static var all: [StorageKeptFiles] {
+    [
+      .init(name: String(localized: "Stickers"), folders: [try? StickerFiles.folder()].compactMap(\.self)),
+      .init(name: String(localized: "GIFs"), folders: [try? GifFiles.folder(), try? RemoteMediaFiles.folder()].compactMap(\.self)),
+    ]
+  }
+
+  var id: StorageItem.ID { .init(folder: nil, fileName: name) }
+
+  /// Nil while there are none.
+  func item() -> StorageItem? {
+    let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .fileSizeKey, .contentModificationDateKey]
+    let files = folders.flatMap {
+      (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: Array(keys))) ?? []
+    }.compactMap { try? $0.resourceValues(forKeys: keys) }
+    let bytes = files.reduce(Int64(0)) { $0 + Int64($1.totalFileAllocatedSize ?? $1.fileSize ?? 0) }
+    guard bytes > 0, let folder = folders.first else { return nil }
+    return StorageItem(
+      id: id,
+      category: .other,
+      displayName: name,
+      url: folder,
+      bytes: bytes,
+      fileDate: files.compactMap(\.contentModificationDate).max() ?? .distantPast,
+      messageDate: nil,
+      chatId: nil,
+      messageId: nil,
+      isProfilePhoto: false,
+      protection: nil
+    )
+  }
+
+  func remove() throws {
+    for folder in folders where FileManager.default.fileExists(atPath: folder.path) {
+      try FileManager.default.removeItem(at: folder)
+    }
+  }
 }
 
 public struct StorageChatUsage: Identifiable, Sendable, Hashable {
@@ -250,6 +295,7 @@ public actor StorageUsageService {
   private let log = Log.scoped("StorageUsage")
   private let databaseProvider: @Sendable () -> AppDatabase
   private let folderProvider: @Sendable () -> [FileLocalCacheDirectory: URL]
+  private let keptFiles: @Sendable () -> [StorageKeptFiles]
 
   init(
     database: @escaping @Sendable () -> AppDatabase = { AppDatabase.shared },
@@ -257,10 +303,12 @@ public actor StorageUsageService {
       Dictionary(uniqueKeysWithValues: LegacyMediaCacheMigration.kinds.map {
         ($0, FileHelpers.getLocalCacheDirectory(for: $0, createIfNeeded: false))
       })
-    }
+    },
+    keptFiles: @escaping @Sendable () -> [StorageKeptFiles] = { StorageKeptFiles.all }
   ) {
     databaseProvider = database
     folderProvider = folders
+    self.keptFiles = keptFiles
   }
 
   /// The folder that holds this device's downloads.
@@ -285,8 +333,7 @@ public actor StorageUsageService {
     let files = Self.listFiles(in: folderProvider())
     let references = try await database.dbWriter.read { db in try Self.readReferences(db) }
 
-    let items = files
-      .map { Self.item(for: $0, references: references, now: now) }
+    let items = (files.map { Self.item(for: $0, references: references, now: now) } + keptFiles().compactMap { $0.item() })
       .sorted { $0.bytes > $1.bytes }
 
     let chats = try await database.dbWriter.read { db in
@@ -633,6 +680,19 @@ public actor StorageUsageService {
     result.skipped = items.count - candidates.count
     guard !candidates.isEmpty else { return result }
 
+    // Nothing in the database points at these, and they are fetched again when they are shown.
+    for kept in keptFiles() {
+      guard let item = candidates.first(where: { $0.id == kept.id }) else { continue }
+      do {
+        try kept.remove()
+        result.removed += 1
+        result.removedBytes += item.bytes
+      } catch {
+        result.failed += 1
+        log.error("Failed to remove sticker or GIF files", error: error)
+      }
+    }
+
     let database = databaseProvider()
     // Fresh look at what must stay: a draft or a send may have started since the scan.
     let references = try await database.dbWriter.read { db in try Self.readReferences(db) }
@@ -640,9 +700,10 @@ public actor StorageUsageService {
     var removed: [FileLocalCacheDirectory: [String]] = [:]
     var voiceOwners: [(chatId: Int64, messageId: Int64)] = []
     for item in candidates {
+      guard let folder = item.folder else { continue }
       let name = item.id.fileName
-      let owner = references.owners[item.folder]?[name]
-      if references.protection(item.folder, name, arrived: Self.arrivalDate(item.url), now: now) != nil {
+      let owner = references.owners[folder]?[name]
+      if references.protection(folder, name, arrived: Self.arrivalDate(item.url), now: now) != nil {
         result.skipped += 1
         continue
       }
@@ -653,15 +714,15 @@ public actor StorageUsageService {
         }
         result.removed += 1
         result.removedBytes += item.bytes
-        removed[item.folder, default: []].append(name)
-        if item.folder == .voices, let chatId = owner?.chatId ?? item.chatId,
+        removed[folder, default: []].append(name)
+        if folder == .voices, let chatId = owner?.chatId ?? item.chatId,
            let messageId = owner?.messageId ?? item.messageId
         {
           voiceOwners.append((chatId, messageId))
         }
       } catch {
         result.failed += 1
-        log.error("Failed to remove \(item.folder) download", error: error)
+        log.error("Failed to remove \(folder) download", error: error)
       }
     }
 

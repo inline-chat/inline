@@ -1,11 +1,12 @@
 import { PUSH_TEXT, pushString, type PushLoc, type PushTextKey } from "./pushText"
 
-export type MessageNotificationMediaType = "photo" | "video" | "document" | "voice" | "nudge" | null | undefined
+export type MessageNotificationMediaType = "photo" | "video" | "document" | "voice" | "nudge" | "remote_video" | null | undefined
 
 type MessageNotificationBodyInput = {
   messageText?: string
   mediaType: MessageNotificationMediaType
   isSticker?: boolean | null
+  stickerEmoji?: string
   documentFileName?: string | null
   isAnimated?: boolean | null
   voiceDuration?: number | null
@@ -18,6 +19,7 @@ const mediaPrefix = (mediaType: MessageNotificationMediaType): string => {
     case "photo":
       return "🖼️ "
     case "video":
+    case "remote_video":
       return "🎥 "
     case "document":
       return "📄 "
@@ -110,6 +112,7 @@ export const messageNotificationPreview = ({
   messageText,
   mediaType,
   isSticker,
+  stickerEmoji,
   documentFileName,
   isAnimated,
   voiceDuration,
@@ -124,11 +127,11 @@ export const messageNotificationPreview = ({
     return text === "🚨" ? fixed(PUSH_TEXT.urgentNudge) : fixed(PUSH_TEXT.nudge)
   }
   if (text) {
-    const prefix = isSticker ? "🖼️ " : mediaType === "video" && isAnimated ? "🎞️ " : mediaPrefix(mediaType)
+    const prefix = isSticker ? "🖼️ " : (mediaType === "video" || mediaType === "remote_video") && isAnimated ? "🎞️ " : mediaPrefix(mediaType)
     return { text: notificationBodyText(prefix + text) }
   }
   if (isSticker) {
-    return fixed(PUSH_TEXT.sticker)
+    return stickerEmoji ? { text: notificationBodyText(`${stickerEmoji} Sticker`) } : fixed(PUSH_TEXT.sticker)
   }
   if (isAlbum && (mediaType === "photo" || mediaType === "video")) {
     return fixed(PUSH_TEXT.album)
@@ -141,6 +144,7 @@ export const messageNotificationPreview = ({
     case "photo":
       return fixed(PUSH_TEXT.photo)
     case "video":
+    case "remote_video":
       return fixed(isAnimated ? PUSH_TEXT.gif : PUSH_TEXT.video)
     case "document": {
       const fileName = truncatePreview(normalizedText(documentFileName), maxDocumentFileNamePreviewBytes)

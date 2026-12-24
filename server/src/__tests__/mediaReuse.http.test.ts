@@ -4,7 +4,7 @@ import { useLiveHttpApp } from "./liveHttpApp"
 import { db } from "@in/server/db"
 import { MessageModel } from "@in/server/db/models/messages"
 import { SessionsModel } from "@in/server/db/models/sessions"
-import { documents, files, photoSizes, photos, users } from "@in/server/db/schema"
+import { documents, files, photoSizes, photos, users, videos } from "@in/server/db/schema"
 import { sendMessage } from "@in/server/functions/messages.sendMessage"
 import { InlineError } from "@in/server/types/errors"
 import { generateToken, hashToken } from "@in/server/utils/auth"
@@ -31,7 +31,7 @@ const createBot = async () => {
   return { bot, token }
 }
 
-const createFile = async (userId: number, fileType: "photo" | "document") => {
+const createFile = async (userId: number, fileType: "photo" | "document" | "video") => {
   const [file] = await db
     .insert(files)
     .values({ fileUniqueId: `${fileType}-${crypto.randomUUID()}`, userId, fileType, fileSize: 128 })
@@ -148,6 +148,30 @@ describe("Media reuse over HTTP", () => {
     })
     expect(resent.status).toBe(200)
     expect((await resent.json()).ok).toBe(true)
+  })
+
+  it("gives a bot its own copy of a user's GIF, which it can send again", async () => {
+    const { human, bot, token, chat } = await setup()
+    const [video] = await db.insert(videos).values({
+      fileId: (await createFile(human.id, "video")).id, width: 10, height: 10, duration: 1, isAnimated: true, hasAudio: false,
+    }).returning()
+    await sendMessage(
+      { peerId: { type: { oneofKind: "chat", chat: { chatId: BigInt(chat.id) } } }, videoId: BigInt(video!.id) },
+      testUtils.functionContext({ userId: human.id, sessionId: 1 }),
+    )
+
+    const copied = await (await post(token, "/bot/forwardMessage", {
+      chat_id: chat.id, from_chat_id: chat.id, message_id: 2, copy: true,
+    })).json()
+    expect(copied.ok).toBe(true)
+    const stored = await MessageModel.getMessage(copied.result.message.message_id, chat.id)
+    expect(stored.videoId).not.toBe(BigInt(video!.id))
+    expect(stored.video!.file.userId).toBe(bot.id)
+
+    const resent = await post(token, "/bot/sendMessage", {
+      chat_id: chat.id, media: { type: "video", file_id: stored.video!.file.fileUniqueId },
+    })
+    expect(resent.status).toBe(200)
   })
 
   it("keeps the forward header when copy is omitted", async () => {

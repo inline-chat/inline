@@ -1661,6 +1661,28 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("stickers") { db in
+      // The user's sticker library as the server last sent it (`StickerLibrary`), in one row, and the
+      // stickers of each pack in it (`GetStickerPackResult`).
+      try db.create(table: "stickerLibrary") { table in
+        table.primaryKey("id", .integer)
+        table.column("payload", .blob).notNull()
+      }
+      try db.create(table: "stickerPack") { table in
+        table.primaryKey("id", .integer)
+        table.column("payload", .blob).notNull()
+      }
+    }
+
+    migrator.registerMigration("gifs") { db in
+      // The user's GIFs as the server last sent them (`SavedGifs`) in row 1, and the first page of the
+      // Inline library (`SearchGifsResult`) in row 2.
+      try db.create(table: "gifList") { table in
+        table.primaryKey("id", .integer)
+        table.column("payload", .blob).notNull()
+      }
+    }
+
     return migrator
   }
 }

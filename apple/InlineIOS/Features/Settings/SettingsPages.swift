@@ -265,6 +265,7 @@ struct NotificationsSettingsView: View {
 
 struct PrivacySettingsView: View {
   @ObservedObject private var privacy = INUserSettings.current.privacy
+  @AppStorage(KlipyPreferences.isOnKey) private var loadsFromKlipy = true
 
   var body: some View {
     List {
@@ -322,6 +323,17 @@ struct PrivacySettingsView: View {
         }
       } footer: {
         Text("Voice messages you send are transcribed by an AI service so people can read them. Turn this off to keep your recordings from being sent for transcription.")
+      }
+
+      if KlipyPreferences.isOffered() {
+        Section {
+          SettingsItem(icon: "photo.stack", iconColor: .pink, title: String(localized: "Load GIFs from KLIPY")) {
+            Toggle("Load GIFs from KLIPY", isOn: Binding(get: { loadsFromKlipy }, set: { KlipyPreferences.setOn($0) }))
+              .labelsHidden()
+          }
+        } footer: {
+          Text("Search KLIPY and play its GIFs in chats on this device. KLIPY sees this device’s IP address, the words you search for, and the GIFs you load and send. When this is off, you choose for each GIF.")
+        }
       }
     }
     .listStyle(.insetGrouped)

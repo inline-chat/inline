@@ -113,8 +113,9 @@ extension MessageBlock {
       blocks.append(MessageBlock(kind: .photo, input: .init(
         id: "media", position: .aboveText, width: .fixed(size.width), height: size.height, isEdgeToEdge: true
       )))
-    } else if let video = message.videoInfo {
-      let size = NewVideoView.displaySize(width: video.video.width, height: video.video.height)
+    } else if message.hasVideo {
+      let pixels = NewVideoView.pixelSize(of: message)
+      let size = NewVideoView.displaySize(width: pixels?.width, height: pixels?.height)
       blocks.append(MessageBlock(kind: .video, input: .init(
         id: "media", position: .aboveText, width: .fixed(size.width), height: size.height, isEdgeToEdge: true
       )))
@@ -232,7 +233,9 @@ extension MessageBlock {
       case .forward: message.forwardHeaderText
       case .reply: "Reply to \(message.repliedToMessage?.from?.shortDisplayName ?? "message")"
       case .photo: "Photo"
-      case .video: "Video"
+      case .video:
+        message.message.remoteVideo.map(RemoteVideoView.spokenName(of:))
+          ?? (message.videoInfo?.video.isShownAsGif == true ? "GIF" : "Video")
       case .album: "Album, \(block.album?.mediaItems.count ?? 0) items"
       case .albumFiles: "\(block.album?.fileItems.count ?? 0) files"
       case .document: message.documentInfo?.document.fileName ?? "File"

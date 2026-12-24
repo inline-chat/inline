@@ -8,11 +8,13 @@ import {
   type Photo,
 } from "@inline-chat/protocol/core"
 import { ChatModel } from "@in/server/db/models/chats"
+import { REMOVED_STICKER_TEXT } from "@in/server/modules/stickers/encode"
 import { FileModel } from "@in/server/db/models/files"
 import { MessageModel } from "@in/server/db/models/messages"
+import { UsersModel } from "@in/server/db/models/users"
 import { db } from "@in/server/db"
 import { urlPreview } from "@in/server/db/schema/attachments"
-import { messages, subthreadParentMessages } from "@in/server/db/schema"
+import { gifs, messages, subthreadParentMessages } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -255,8 +257,10 @@ const forwardInOrder = async (
       fromId: messages.fromId,
       groupedId: messages.groupedId,
       mediaType: messages.mediaType,
+      gifVideoId: gifs.videoId,
     })
     .from(messages)
+    .leftJoin(gifs, eq(gifs.videoId, messages.videoId))
     .where(
       and(
         eq(messages.chatId, sourceChat.id),
@@ -296,6 +300,14 @@ const forwardInOrder = async (
 
   // Album members forwarded together stay one album in the destination, under a new id.
   const forwardedGroupedIds = forwardedAlbumIds(sources)
+  const gifVideoIds = new Set(sources.map(({ gifVideoId }) => gifVideoId))
+
+  let senderIsBotLookup: Promise<boolean> | undefined
+  const senderIsBot = () =>
+    (senderIsBotLookup ??=
+      context.isBot !== undefined
+        ? Promise.resolve(context.isBot)
+        : UsersModel.getUserById(currentUserId).then((user) => user?.bot === true))
 
   for (const messageId of input.messageIds) {
     let sourceMessage: Awaited<ReturnType<typeof MessageModel.getMessage>>
@@ -339,6 +351,14 @@ const forwardInOrder = async (
       }
     }
 
+    // What is left of a sticker that was taken down is the line that says so.
+    if (sourceMessage.sticker?.isTakenDown) {
+      sourceMessage = {
+        ...sourceMessage, text: REMOVED_STICKER_TEXT, entities: null, blockContent: null, messageAttachments: [],
+        photoId: null, stickerId: null, isSticker: false,
+      }
+    }
+
     let attachments: { urlPreviewId: bigint }[] | undefined
     if (sourceMessage.messageAttachments && sourceMessage.messageAttachments.length > 0) {
       const clonedPreviews: { urlPreviewId: bigint }[] = []
@@ -367,12 +387,18 @@ const forwardInOrder = async (
     let documentId: bigint | undefined
     let voiceId: bigint | undefined
 
-    if (sourceMessage.photoId) {
+    // A pack sticker is forwarded as itself, so it still plays and opens its pack.
+    const stickerId = sourceMessage.stickerId ?? undefined
+    if (sourceMessage.photoId && stickerId === undefined) {
       const clonedPhotoId = await FileModel.clonePhotoById(sourceMessage.photoId, currentUserId)
       photoId = BigInt(clonedPhotoId)
     }
 
-    if (sourceMessage.videoId) {
+    if (sourceMessage.videoId && gifVideoIds.has(sourceMessage.videoId) && !(await senderIsBot())) {
+      // A video that is already someone's GIF stays the same one, so it is still that GIF. Any other is copied, for
+      // its new sender to send again by its ID. A bot always gets a copy, which it can send again by its file.
+      videoId = BigInt(sourceMessage.videoId)
+    } else if (sourceMessage.videoId) {
       const clonedVideoId = await FileModel.cloneVideoById(sourceMessage.videoId, currentUserId)
       videoId = BigInt(clonedVideoId)
     }
@@ -402,6 +428,9 @@ const forwardInOrder = async (
         videoId: videoId,
         documentId: documentId,
         voiceId: voiceId,
+        stickerId,
+        remoteVideo: sourceMessage.remoteVideo ?? undefined,
+        isForward: true,
         isSticker: sourceMessage.isSticker ?? false,
         forwardHeader: forwardHeader,
         messageAttachments: attachments,

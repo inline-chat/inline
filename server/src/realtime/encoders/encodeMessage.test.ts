@@ -69,6 +69,7 @@ const baseMessage: DbMessage = {
   voiceId: null,
   fileId: null,
   isSticker: false,
+  stickerId: null,
   pinnedAt: null,
   hasLink: null,
   blockContentId: null,
@@ -76,6 +77,7 @@ const baseMessage: DbMessage = {
   viaApp: null,
   viaBotUserId: null,
   viaName: null,
+    remoteVideo: null,
 }
 
 const baseUser: DbUser = {
@@ -138,6 +140,7 @@ const baseFullMessage: DbFullMessage = {
   voiceId: null,
   fileId: null,
   isSticker: false,
+  stickerId: null,
   pinnedAt: null,
   hasLink: null,
   blockContentId: null,
@@ -145,6 +148,7 @@ const baseFullMessage: DbFullMessage = {
   viaApp: null,
   viaBotUserId: null,
   viaName: null,
+    remoteVideo: null,
   entities: null,
   actions: null,
   systemMessage: null,

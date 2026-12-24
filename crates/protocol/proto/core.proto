@@ -1293,6 +1293,17 @@ message Message {
   // The agent that sent this message for its sender. Absent when the sender
   // sent it themselves. Older clients ignore it and show a plain message.
   optional MessageVia via = 30;
+
+  // The pack sticker this message is. `is_sticker` is set too, and `media` holds the sticker's still
+  // picture as a photo, which is what older clients show.
+  optional Sticker sticker = 32;
+
+  // The video on another site this message shows. `media` and `block_content` are absent, and
+  // media filters don't find it.
+  // `message` always ends with the video's link, on a line of its own after any text the sender wrote:
+  // its `page_url`, or its `url` without one. Older clients show that link. Clients that show the video
+  // leave it out, and the server drops it from text it is sent.
+  optional RemoteVideo remote_video = 33;
 }
 
 // Who sent a message for its sender, shown as "Sent via <name>". Set by the
@@ -2399,6 +2410,30 @@ message MessageMedia {
   }
 }
 
+// A video that stays on another site. Inline keeps its address, not a copy. It is what the message
+// shows; for a video found behind a link in its text, see UrlPreviewExternalVideo.
+message RemoteVideo {
+  // HTTPS address of an MP4 file, on a site Inline allows.
+  string url = 1;
+  // In pixels
+  int32 w = 2;
+  int32 h = 3;
+  // In seconds
+  optional int32 duration = 4;
+  // Plays silently and loops, like Video.is_animated.
+  bool is_animated = 5;
+  // HTTPS address of a still picture of it, on the same site.
+  optional string still_url = 6;
+  // The page people can open it on.
+  optional string page_url = 7;
+  // What the site calls it.
+  optional string title = 8;
+  // The site, such as "klipy".
+  string provider = 9;
+  // The site's own ID for it.
+  optional string provider_id = 10;
+}
+
 message MessagePhoto { Photo photo = 1; }
 
 message MessageVideo { Video video = 1; }
@@ -2772,6 +2807,18 @@ enum Method {
   CREATE_BILLING_PORTAL = 176;
   SET_CHAT_AUTO_DELETE = 177;
   SEND_MULTI_MEDIA = 187;
+  GET_STICKER_LIBRARY = 188;
+  UPDATE_STICKER_LIBRARY = 189;
+  GET_STICKER_PACK = 190;
+  IMPORT_STICKER_PACK = 191;
+  SAVE_STICKER_PACK = 192;
+  DELETE_STICKER_PACK = 193;
+  REPORT_STICKER_PACK = 194;
+  GET_SAVED_GIFS = 195;
+  UPDATE_SAVED_GIFS = 196;
+  SEARCH_GIFS = 197;
+  GET_GIF_SEARCH_CONFIG = 198;
+  UPDATE_GIF_LIBRARY = 199;
 }
 
 message RpcCall {
@@ -2955,6 +3002,18 @@ message RpcCall {
     CreateBillingPortalInput createBillingPortal = 177;
     SetChatAutoDeleteInput setChatAutoDelete = 178;
     SendMultiMediaInput sendMultiMedia = 188;
+    GetStickerLibraryInput getStickerLibrary = 189;
+    UpdateStickerLibraryInput updateStickerLibrary = 190;
+    GetStickerPackInput getStickerPack = 191;
+    ImportStickerPackInput importStickerPack = 192;
+    SaveStickerPackInput saveStickerPack = 193;
+    DeleteStickerPackInput deleteStickerPack = 194;
+    ReportStickerPackInput reportStickerPack = 195;
+    GetSavedGifsInput getSavedGifs = 196;
+    UpdateSavedGifsInput updateSavedGifs = 197;
+    SearchGifsInput searchGifs = 198;
+    GetGifSearchConfigInput getGifSearchConfig = 199;
+    UpdateGifLibraryInput updateGifLibrary = 200;
   }
 }
 
@@ -3140,6 +3199,18 @@ message RpcResult {
     CreateBillingPortalResult createBillingPortal = 177;
     SetChatAutoDeleteResult setChatAutoDelete = 178;
     SendMultiMediaResult sendMultiMedia = 188;
+    GetStickerLibraryResult getStickerLibrary = 189;
+    UpdateStickerLibraryResult updateStickerLibrary = 190;
+    GetStickerPackResult getStickerPack = 191;
+    ImportStickerPackResult importStickerPack = 192;
+    SaveStickerPackResult saveStickerPack = 193;
+    DeleteStickerPackResult deleteStickerPack = 194;
+    ReportStickerPackResult reportStickerPack = 195;
+    GetSavedGifsResult getSavedGifs = 196;
+    UpdateSavedGifsResult updateSavedGifs = 197;
+    SearchGifsResult searchGifs = 198;
+    GetGifSearchConfigResult getGifSearchConfig = 199;
+    UpdateGifLibraryResult updateGifLibrary = 200;
   }
 }
 
@@ -4772,7 +4843,40 @@ message InputMedia {
     InputMediaDocument document = 3;
     InputMediaNudge nudge = 4;
     InputMediaVoice voice = 5;
+    InputMediaSticker sticker = 6;
+    InputMediaGif gif = 7;
+    InputMediaRemoteVideo remote_video = 8;
   }
+}
+
+// A sticker from a pack. Nothing is uploaded, and anyone who has the ID can send it.
+message InputMediaSticker {
+  int64 sticker_id = 1;
+}
+
+// A GIF Inline already stores. Nothing is uploaded, and anyone who has the ID can send it. The message
+// holds its video.
+message InputMediaGif {
+  int64 gif_id = 1;
+}
+
+// The server works out the site and the page from these.
+message InputMediaRemoteVideo {
+  // HTTPS address of an MP4 file, on a site Inline allows.
+  string url = 1;
+  // In pixels
+  int32 w = 2;
+  int32 h = 3;
+  // In seconds
+  optional int32 duration = 4;
+  // Plays silently and loops, like Video.is_animated.
+  bool is_animated = 5;
+  // HTTPS address of a still picture of it, on the same site.
+  optional string still_url = 6;
+  // What the site calls it.
+  optional string title = 7;
+  // The site's own ID for it. Some sites need it, KLIPY among them.
+  optional string provider_id = 8;
 }
 
 message InputMediaPhoto {
@@ -5559,8 +5663,17 @@ message Update {
     UpdateAgentSettings agent_settings = 58;
     UpdateUnreadActivity unread_activity = 59;
     UpdateComposeSuggestion compose_suggestion = 60;
+    UpdateStickers stickers = 61;
+    UpdateSavedGifs saved_gifs = 62;
   }
 }
+
+// The user's sticker library, or a pack in it, changed. Sent to connected sessions only and never
+// stored: clients also ask with their hash when they connect.
+message UpdateStickers {}
+
+// The user's saved GIFs changed. Sent like UpdateStickers.
+message UpdateSavedGifs {}
 
 message UpdateDialogFolder {
   oneof folder_change {
@@ -6847,15 +6960,30 @@ message FilePeerPhotoLocation {
   string size = 3;
 }
 
+// A sticker's file. It never changes: cache it by sticker ID.
+message FileStickerLocation {
+  int64 sticker_id = 1;
+  // Its still picture instead of its own file. Every sticker has one, as a PNG.
+  bool still = 2;
+}
+
+// A GIF's video, or its still picture when file_unique_id names one of its sizes. They never change.
+message FileGifLocation {
+  int64 gif_id = 1;
+}
+
 message GetFilePartInput {
-  // Empty with peer_photo, which names the file itself.
+  // Empty with peer_photo, sticker or gif, which name the file themselves.
   string file_unique_id = 1;
   uint64 offset = 2;
   // 1..524288 bytes. The final range may be shorter; offset == size is EOF.
   uint32 limit = 3;
-  // Required for files the authenticated user does not own. Set one of message or peer_photo.
+  // Required for files the authenticated user does not own. Set one of message, peer_photo,
+  // sticker or gif.
   optional FileMessageLocation message = 4;
   optional FilePeerPhotoLocation peer_photo = 5;
+  optional FileStickerLocation sticker = 6;
+  optional FileGifLocation gif = 7;
 }
 
 message GetFilePartResult {
@@ -6974,3 +7102,260 @@ message AnswerBotFilesystemInput {
   BotFilesystemResponse response = 2;
 }
 message AnswerBotFilesystemResult {}
+
+// Stickers
+
+enum StickerFormat {
+  STICKER_FORMAT_UNSPECIFIED = 0;
+  // WebP picture.
+  STICKER_FORMAT_STILL = 1;
+  // WebP animation.
+  STICKER_FORMAT_ANIMATED_WEBP = 2;
+  // Gzipped Lottie JSON, the file Telegram names .tgs.
+  STICKER_FORMAT_LOTTIE = 3;
+  // WebM video, VP9, with transparency as a second VP9 stream in each block's BlockAdditional.
+  STICKER_FORMAT_WEBM = 4;
+}
+
+message Sticker {
+  // Random and never reused. Its file never changes.
+  int64 id = 1;
+  int64 pack_id = 2;
+  // Emoji it stands for, best first. Never empty.
+  repeated string emojis = 3;
+  // Other words it can be found by. Only in packs and libraries, not in messages.
+  repeated string keywords = 4;
+  StickerFormat format = 5;
+  // In pixels, neither above 512.
+  int32 w = 6;
+  int32 h = 7;
+  // File size in bytes. Fetch the file with GetFilePart and FileStickerLocation.
+  int32 size = 8;
+}
+
+message StickerPack {
+  int64 id = 1;
+  string title = 2;
+  // Opens the pack for anyone who has it: inline.chat/stickers/<slug>.
+  string slug = 3;
+  // Goes up whenever the pack or its stickers change.
+  int32 version = 4;
+  // Stickers ready to use.
+  int32 count = 5;
+  // The first of them. Absent while there is none.
+  optional Sticker cover = 6;
+  // The user made it here and can change it.
+  bool editable = 7;
+  // It is in the user's library.
+  bool added = 8;
+  // Where an imported pack comes from, such as https://t.me/addstickers/Name.
+  optional string source_url = 9;
+  // Stickers still being prepared.
+  int32 pending = 10;
+  // Stickers whose files couldn't be used.
+  int32 failed = 11;
+}
+
+message StickerLibrary {
+  int64 hash = 1;
+  // In the user's order.
+  repeated StickerPack packs = 2;
+  // Newest first.
+  repeated Sticker favorites = 3;
+  // Last used first.
+  repeated Sticker recents = 4;
+}
+
+message GetStickerLibraryInput {
+  // The hash of the library the client has.
+  optional int64 hash = 1;
+}
+
+message GetStickerLibraryResult {
+  // Absent when the client's hash is current.
+  optional StickerLibrary library = 1;
+}
+
+message UpdateStickerLibraryInput {
+  oneof change {
+    // Goes to the top, also when it was already there.
+    int64 add_pack = 1;
+    int64 remove_pack = 2;
+    StickerPackOrder order_packs = 3;
+    int64 add_favorite = 4;
+    int64 remove_favorite = 5;
+    int64 remove_recent = 6;
+    ClearRecentStickers clear_recents = 7;
+  }
+}
+
+message StickerPackOrder {
+  // Packs left out keep their order after these.
+  repeated int64 pack_ids = 1;
+}
+
+message ClearRecentStickers {}
+
+message UpdateStickerLibraryResult { StickerLibrary library = 1; }
+
+message GetStickerPackInput {
+  oneof pack {
+    int64 pack_id = 1;
+    string slug = 2;
+  }
+}
+
+message GetStickerPackResult {
+  StickerPack pack = 1;
+  // In order. Stickers still being prepared are left out.
+  repeated Sticker stickers = 2;
+}
+
+// Copies a public Telegram sticker pack and adds it to the user's library. Stickers appear as they are
+// prepared. A pack someone already imported is brought up to date instead of copied again.
+message ImportStickerPackInput {
+  // t.me/addstickers/Name or tg://addstickers?set=Name.
+  string url = 1;
+  // The user says they made the pack or may share it. Required.
+  bool rights_confirmed = 2;
+}
+
+message ImportStickerPackResult { StickerPack pack = 1; }
+
+// Makes a pack, or replaces the title and contents of one the user made. A new pack is added to the
+// user's library.
+message SaveStickerPackInput {
+  // Absent for a new pack.
+  optional int64 pack_id = 1;
+  // Client-chosen ID of a new pack, so a repeated call makes one pack.
+  optional int64 random_id = 2;
+  // 1 to 64 characters.
+  string title = 3;
+  // Everything in the pack, in order; at most 120. A sticker left out leaves the pack, and messages
+  // that have it keep showing it. In an edit, ones still being prepared stay and come last.
+  repeated InputSticker stickers = 4;
+  // The user says they made the stickers or may share them. Required when a document is added.
+  bool rights_confirmed = 5;
+}
+
+message InputSticker {
+  oneof source {
+    // Already in this pack.
+    int64 sticker_id = 1;
+    // A WebP, PNG, JPEG, GIF, .tgs or .webm file the user uploaded as a document.
+    int64 document_id = 2;
+  }
+  // 1 to 20.
+  repeated string emojis = 3;
+  // At most 20.
+  repeated string keywords = 4;
+}
+
+message SaveStickerPackResult { StickerPack pack = 1; }
+
+// Deletes a pack the user made, from every library. Messages keep showing its stickers.
+message DeleteStickerPackInput { int64 pack_id = 1; }
+
+message DeleteStickerPackResult {}
+
+message ReportStickerPackInput {
+  int64 pack_id = 1;
+  // What is wrong, in the user's words. At most 1000 characters.
+  string reason = 2;
+}
+
+message ReportStickerPackResult {}
+
+// GIFs
+
+// A silent, looping video Inline stores.
+message Gif {
+  // Random and never reused. Whoever has it can send the GIF and load its files, with FileGifLocation.
+  int64 id = 1;
+  // Its files come without a cdn_url.
+  Video video = 2;
+  // What it shows. Only for GIFs in the Inline library.
+  optional string title = 3;
+  // Other words it can be found by. Only for GIFs in the Inline library.
+  repeated string keywords = 4;
+}
+
+// The GIFs a user saved or sent.
+message SavedGifs {
+  int64 hash = 1;
+  // Last saved or sent first; at most 200. The oldest drops off.
+  repeated Gif gifs = 2;
+}
+
+message GetSavedGifsInput {
+  // The hash of the list the client has.
+  optional int64 hash = 1;
+}
+
+message GetSavedGifsResult {
+  // Absent when the client's hash is current.
+  optional SavedGifs saved = 1;
+}
+
+message UpdateSavedGifsInput {
+  oneof change {
+    // The GIF in a message the user can read. Goes to the top, also when it was already there.
+    FileMessageLocation add_message = 1;
+    int64 add_gif = 2;
+    UploadedGif add_upload = 3;
+    int64 remove = 4;
+  }
+}
+
+// A silent, looping video the user uploaded.
+message UploadedGif {
+  int64 video_id = 1;
+  // The video on another site it was copied from. Absent for the user's own file.
+  optional InputMediaRemoteVideo copied_from = 2;
+}
+
+message UpdateSavedGifsResult { SavedGifs saved = 1; }
+
+// Searches the Inline library: the GIFs Inline publishes to everyone.
+message SearchGifsInput {
+  // Empty for all of them.
+  string query = 1;
+  // `next_cursor` of the page before.
+  optional string cursor = 2;
+}
+
+message SearchGifsResult {
+  // Last published first.
+  repeated Gif gifs = 1;
+  // Continues after the last of these. Absent on the last page. Clients may keep it.
+  optional string next_cursor = 2;
+}
+
+message GetGifSearchConfigInput {}
+
+message GetGifSearchConfigResult {
+  // The key for KLIPY's API, which clients call themselves. Absent while Inline doesn't offer it.
+  optional string klipy_app_key = 1;
+  // The user may change the Inline library.
+  bool can_edit_library = 2;
+}
+
+// Changes the Inline library. For Inline's own team.
+message UpdateGifLibraryInput {
+  oneof change {
+    LibraryGif put = 1;
+    // Takes it out of the library. Messages and saved lists keep it.
+    int64 remove = 2;
+  }
+}
+
+// A GIF as it is published. Replaces what the library has for it.
+message LibraryGif {
+  int64 gif_id = 1;
+  // 1 to 100 characters.
+  string title = 2;
+  // At most 30.
+  repeated string keywords = 3;
+}
+
+message UpdateGifLibraryResult {}
