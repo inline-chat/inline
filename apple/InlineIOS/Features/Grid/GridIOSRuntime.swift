@@ -14,10 +14,20 @@ enum GridIOSRuntime {
       isConfigured = true
       var effects = GridPlatformEffects()
       effects.isApplicationActive = { UIApplication.shared.applicationState == .active }
-      effects.playSound = { GridIOSSoundEffects.play($0) }
+      effects.playSound = soundsOff ? nil : { GridIOSSoundEffects.play($0) }
       runtime.configurePlatformEffects(effects)
     }
     return runtime
+  }
+
+  /// Debug builds only: `grid.soundsOff` in the app's defaults keeps Grid's cues quiet, so
+  /// a scripted check on a simulator never plays them through the Mac it runs on.
+  private static var soundsOff: Bool {
+    #if DEBUG
+    UserDefaults.standard.bool(forKey: "grid.soundsOff")
+    #else
+    false
+    #endif
   }
 }
 
