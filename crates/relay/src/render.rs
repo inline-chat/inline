@@ -234,21 +234,47 @@ pub fn file_unavailable(name: &str, network: &str) -> String {
     format!("📎 {name} — couldn't be loaded here. Open it in {network}.")
 }
 
-/// Confirmation card body (without its status line).
-pub fn confirmation_body(confirmation: &Confirmation) -> String {
+/// Confirmation card body (without its status line). `asked_by` is what
+/// [`asked_by`] says when somebody else's request led to it.
+pub fn confirmation_body(confirmation: &Confirmation, asked_by: Option<&str>) -> String {
     let mut text = format!(
-        "**{}**\n{}",
+        "**{}**\n{}{}",
         confirmation
             .title
             .as_deref()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or("Confirmation needed"),
+        asked_by
+            .map(|asked| format!("_{asked}_\n"))
+            .unwrap_or_default(),
         confirmation.message
     );
     for (label, value) in &confirmation.fields {
         text.push_str(&format!("\n• {label}: {value}"));
     }
     text
+}
+
+/// Who asked for something, and where: "Asked by Ada in # Pricing".
+pub fn asked_by(name: &str, chat_title: Option<&str>) -> String {
+    let place = chat_title
+        .map(one_line)
+        .filter(|title| !title.is_empty())
+        .map(|title| format!(" in # {}", plain(&title)))
+        .unwrap_or_default();
+    format!("Asked by {}{place}", plain(&one_line(name)))
+}
+
+/// Text somebody else chose, kept from formatting the words around it.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(character);
+    }
+    out
 }
 
 /// A closed confirmation card.

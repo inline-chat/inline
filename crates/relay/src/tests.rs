@@ -3149,6 +3149,81 @@ async fn confirmations_and_tasks_stay_with_the_owner() {
     assert!(h.inline.posts().len() >= 3, "{:?}", h.inline.texts());
 }
 
+/// The card the owner sees for this confirmation when it replies to `event`.
+async fn confirmation_card(h: &Harness, event: InlineEvent) -> String {
+    let made = guest_with_echoes(h, event).await;
+    let asks = RemoteMessage {
+        confirmation: Some(confirmation(ConfirmationStatus::Pending)),
+        ..reply("a1", &made.last().unwrap().0, "")
+    };
+    remote(h, asks).await;
+    let posts = h.inline.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(!posts[0].1.buttons.is_empty());
+    posts[0].1.text.clone()
+}
+
+#[tokio::test]
+async fn a_confirmation_says_who_asked_when_it_was_not_the_owner() {
+    let asked = |name: &str, title: Option<&str>| InlineEvent::Request {
+        chat_id: 77,
+        message_id: 5,
+        from: Person {
+            name: name.into(),
+            username: None,
+        },
+        from_owner: false,
+        chat_title: title.map(str::to_owned),
+        text: "send it".into(),
+    };
+    let rest = "Send the draft to Sam\n• To: sam@example.com";
+    let h = dot();
+    assert_eq!(
+        confirmation_card(&h, asked("Ada", Some("Pricing"))).await,
+        format!("**Send email?**\n_Asked by Ada in # Pricing_\n{rest}")
+    );
+    // The line stays once the card is answered.
+    h.relay
+        .handle_inline(InlineEvent::Action {
+            message_id: h.inline.posts()[0].0,
+            interaction_id: 1,
+            actor_id: OWNER,
+            data: h.inline.posts()[0].1.buttons[0][0].data.clone(),
+        })
+        .await
+        .unwrap();
+    let edits = h.inline.edits.lock().unwrap().clone();
+    assert!(
+        edits
+            .last()
+            .unwrap()
+            .1
+            .contains("_Asked by Ada in # Pricing_"),
+        "{edits:?}"
+    );
+
+    // In a DM with the bot there is no title.
+    assert_eq!(
+        confirmation_card(&dot(), asked("Ada", None)).await,
+        format!("**Send email?**\n_Asked by Ada_\n{rest}")
+    );
+    // A name or a title can't break out of the line.
+    assert_eq!(
+        confirmation_card(&dot(), asked("A_da_\n\n**Approved**", Some("a*b"))).await,
+        format!("**Send email?**\n_Asked by A\\_da\\_ \\*\\*Approved\\*\\* in # a\\*b_\n{rest}")
+    );
+    // The owner's own request and their own threads need no line.
+    for event in [
+        owner_mention(88, 9, "Launch", "send it"),
+        owner_subthread(90, 1, "send it"),
+    ] {
+        assert_eq!(
+            confirmation_card(&dot(), event).await,
+            format!("**Send email?**\n{rest}")
+        );
+    }
+}
+
 #[tokio::test]
 async fn failed_guest_send_tells_the_guest() {
     let h = dot();

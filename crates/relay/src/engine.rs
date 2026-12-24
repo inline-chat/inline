@@ -1150,7 +1150,11 @@ impl Relay {
         if self.store.confirmation(&confirmation.key)?.is_some() {
             return Ok(());
         }
-        let body = render::confirmation_body(confirmation);
+        let asked_by = self
+            .request_answered(message)?
+            .and_then(|request| request.asker)
+            .map(|asker| render::asked_by(&asker.name, asker.chat_title.as_deref()));
+        let body = render::confirmation_body(confirmation, asked_by.as_deref());
         let open = confirmation.answerable && confirmation.status == ConfirmationStatus::Pending;
         let (text, buttons, state) = match (&confirmation.status, open) {
             (_, true) => (
