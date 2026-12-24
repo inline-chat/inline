@@ -168,12 +168,6 @@ export async function updateChatVisibility(
           .map((row) => row.userId)
         removedUserIds = uniqueIds([...removedUserIds, ...blockedGroupMemberIds])
 
-        if (removedUserIds.length > 0) {
-          await tx
-            .delete(dialogs)
-            .where(and(eq(dialogs.chatId, chatId), inArray(dialogs.userId, removedUserIds)))
-        }
-
         await tx.delete(chatParticipants).where(eq(chatParticipants.chatId, chatId))
         await tx.delete(chatParticipantGroups).where(eq(chatParticipantGroups.chatId, chatId))
       } else {
@@ -213,12 +207,6 @@ export async function updateChatVisibility(
           .where(and(eq(dialogs.chatId, chatId), notInArray(dialogs.userId, uniqueParticipantIds)))
 
         removedUserIds = removedRows.map((row) => row.userId)
-
-        if (removedUserIds.length > 0) {
-          await tx
-            .delete(dialogs)
-            .where(and(eq(dialogs.chatId, chatId), inArray(dialogs.userId, removedUserIds)))
-        }
 
         await tx.delete(chatParticipants).where(eq(chatParticipants.chatId, chatId))
         await tx.delete(chatParticipantGroups).where(eq(chatParticipantGroups.chatId, chatId))
@@ -308,6 +296,12 @@ export async function updateChatVisibility(
         { tx },
       )
       await syncChatAccess(tx, { kind: "chats", chatIds: [chat.id] })
+      // After the updates above, which lock the same people: people before their dialogs, like reading.
+      if (removedUserIds.length > 0) {
+        await tx
+          .delete(dialogs)
+          .where(and(eq(dialogs.chatId, chatId), inArray(dialogs.userId, removedUserIds)))
+      }
 
       return {
         chat: chatRecord,

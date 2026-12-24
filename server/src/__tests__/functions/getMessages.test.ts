@@ -137,7 +137,7 @@ describe("getMessages", () => {
     const result = await getMessages({
       peerId: makeChatPeer(chat.id), messageIds: [],
     }, makeFunctionContext(userA.id))
-    expect(result).toEqual({ messages: [], seq: BigInt(chat.updateSeq ?? 0) })
+    expect(result).toEqual({ messages: [], messageAcks: { acks: [], users: [] }, seq: BigInt(chat.updateSeq ?? 0) })
   })
 
   test("returns full messages in requested order and skips missing IDs", async () => {

@@ -1,11 +1,36 @@
 import { preparedShape } from "@in/server/db/preparedQueries"
-import type { ChatAcknowledgement } from "@inline-chat/protocol/core"
+import type { ChatAcknowledgement, MessageAck, MessageAcks } from "@inline-chat/protocol/core"
 import { db } from "@in/server/db"
-import { acknowledgements } from "@in/server/db/schema"
+import { acknowledgements, messageAcknowledgements } from "@in/server/db/schema"
 import { UsersModel } from "@in/server/db/models/users"
 import { encodeUser } from "@in/server/realtime/encoders/encodeUser"
-import { inArray, asc } from "drizzle-orm"
+import { and, asc, eq, inArray } from "drizzle-orm"
 import type { Transaction } from "@in/server/db/types"
+
+export function encodeMessageAck(
+  row: Pick<typeof messageAcknowledgements.$inferSelect, "messageId" | "userId" | "revision" | "cleared">,
+): MessageAck {
+  return {
+    messageId: BigInt(row.messageId), userId: BigInt(row.userId),
+    revision: BigInt(row.revision), cleared: row.cleared,
+  }
+}
+
+/** The page and all ACK states share the caller's repeatable-read snapshot. */
+export async function getMessageAcknowledgements(
+  tx: Transaction, chatId: number, messageIds: number[],
+): Promise<MessageAcks> {
+  if (!messageIds.length) return { acks: [], users: [] }
+  const rows = await tx.select().from(messageAcknowledgements).where(and(
+    eq(messageAcknowledgements.chatId, chatId), inArray(messageAcknowledgements.messageId, messageIds),
+  )).orderBy(asc(messageAcknowledgements.messageId), asc(messageAcknowledgements.userId))
+  const ids = [...new Set(rows.filter(row => !row.cleared).map(row => row.userId))]
+  const actors = ids.length ? await UsersModel.getUsersWithPhotos(ids, { tx }) : []
+  return {
+    acks: rows.map(encodeMessageAck),
+    users: actors.map(({ user, photoFile }) => encodeUser({ user, photoFile, min: true })),
+  }
+}
 
 /** Batched snapshot projection of one durable cursor state for each actor and chat. */
 export async function getChatAcknowledgements(
@@ -41,6 +66,7 @@ export async function getChatAcknowledgements(
       maxId: BigInt(row.maxId),
       revision: BigInt(row.revision),
       cleared: row.cleared,
+      messageAck: encodeMessageAck({ ...row, messageId: row.maxId }),
       user: row.cleared ? undefined : users.get(row.userId),
     })
     result.set(row.chatId, cursors)

@@ -11,7 +11,6 @@ import {
   dialogs,
   messages,
   subthreadParentMessages,
-  users,
   type DbChat,
   type DbDialog,
   type DbMessage,
@@ -33,7 +32,7 @@ import {
   type MessageSubthread,
   type Update,
 } from "@inline-chat/protocol/core"
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm"
+import { and, eq, inArray, or, sql } from "drizzle-orm"
 import { dialogOpenDefaultsForChat, setDialogOpenForUsers } from "@in/server/modules/dialogOpen"
 import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import {
@@ -42,6 +41,7 @@ import {
 } from "@in/server/modules/authorization/threadAccess"
 import { decryptMessage } from "@in/server/modules/encryption/encryptMessage"
 import { displayMessageText } from "@in/server/modules/message/displayText"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 
 const log = new Log("modules.subthreads")
 
@@ -870,14 +870,8 @@ export async function emitChatListOpenUpdates(input: {
   const projection = await db.transaction(async (tx) => {
     // All callers use this users -> dialogs order. One statement locks every
     // owner in ascending id order, so multi-user batches acquire owners
-    // deterministically. No user key changes, so rows naming an owner may still
-    // be stored meanwhile; FOR UPDATE would deadlock with them.
-    await tx
-      .select({ id: users.id })
-      .from(users)
-      .where(inArray(users.id, userIds))
-      .orderBy(asc(users.id))
-      .for("no key update")
+    // deterministically.
+    await lockUsersInOrder(tx, userIds)
 
     const freshRows = await tx
       .select({ dialog: dialogs, spaceId: chats.spaceId, threadNumber: chats.threadNumber })

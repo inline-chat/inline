@@ -55,7 +55,7 @@ export async function updateDialogOrder(input: Input, context: FunctionContext):
   const mutation = await db.transaction(async (tx) => {
     // Keep the dialog mutation and its subsequent user-bucket projection on
     // one deterministic owner path: users before dialogs.
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("update").limit(1)
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("no key update").limit(1)
 
     const whereClause = and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, context.currentUserId))
     const [existingDialog] = await tx.select().from(dialogs).where(whereClause).limit(1)

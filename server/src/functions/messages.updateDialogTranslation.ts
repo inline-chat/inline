@@ -23,7 +23,7 @@ export async function updateDialogTranslation(
   const peerId = encodeOutputPeerFromChat(chat, { currentUserId: context.currentUserId })
   const mutation = await db.transaction(async (tx) => {
     // Serialize the stored value and its durable sequence under the account owner.
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("update").limit(1)
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("no key update").limit(1)
     const [existing] = await tx.select().from(dialogs)
       .where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, context.currentUserId))).limit(1)
     // Legacy devices contribute only enabled choices. A stored false can only

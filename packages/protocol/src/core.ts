@@ -13101,6 +13101,12 @@ export interface GetChatHistoryResult {
      * @generated from protobuf field: optional int64 seq = 3;
      */
     seq?: bigint;
+    /**
+     * ACK states of the returned messages.
+     *
+     * @generated from protobuf field: optional MessageAcks message_acks = 4;
+     */
+    messageAcks?: MessageAcks;
 }
 /**
  * @generated from protobuf message GetChatTranscriptInput
@@ -13261,6 +13267,12 @@ export interface GetMessagesResult {
      * @generated from protobuf field: optional int64 seq = 2;
      */
     seq?: bigint;
+    /**
+     * ACK states of the returned messages.
+     *
+     * @generated from protobuf field: optional MessageAcks message_acks = 3;
+     */
+    messageAcks?: MessageAcks;
 }
 /**
  * @generated from protobuf message ThreadReferenceItem
@@ -18181,8 +18193,9 @@ export interface GetFilePartResult {
     sha256: Uint8Array;
 }
 /**
- * One explicit target state per chat and actor. max_id is the exact message
- * carrying the marker; its legacy field name is retained for wire compatibility.
+ * Fields 1-7 are the one marker per chat and actor that older apps show.
+ * message_ack is the message whose ACK changed, which an undo can leave
+ * different from the marker.
  *
  * @generated from protobuf message ChatAcknowledgement
  */
@@ -18223,6 +18236,10 @@ export interface ChatAcknowledgement {
      * @generated from protobuf field: bool cleared = 7;
      */
     cleared: boolean;
+    /**
+     * @generated from protobuf field: optional MessageAck message_ack = 8;
+     */
+    messageAck?: MessageAck;
 }
 /**
  * @generated from protobuf message AcknowledgeMessagesInput
@@ -18233,7 +18250,8 @@ export interface AcknowledgeMessagesInput {
      */
     peerId?: InputPeer;
     /**
-     * Set target, or expected current target when clear is true.
+     * Legacy marker target. Leave zero when message_id is present so an
+     * older server cannot mistake an independent ACK for a marker move.
      *
      * @generated from protobuf field: int64 max_id = 2;
      */
@@ -18243,11 +18261,16 @@ export interface AcknowledgeMessagesInput {
      */
     clear: boolean;
     /**
-     * State observed by the actor; fences delayed clear and target movement.
+     * For message_id, compare only this actor's revision on this message.
+     * Zero means no state observed, including on retries.
      *
      * @generated from protobuf field: int64 expected_revision = 4;
      */
     expectedRevision: bigint;
+    /**
+     * @generated from protobuf field: optional int64 message_id = 5;
+     */
+    messageId?: bigint;
 }
 /**
  * @generated from protobuf message AcknowledgeMessagesResult
@@ -18266,6 +18289,46 @@ export interface ChatAcknowledgements {
      * @generated from protobuf field: repeated ChatAcknowledgement cursors = 1;
      */
     cursors: ChatAcknowledgement[];
+}
+/**
+ * Exact state in the enclosing chat. A clear retains its revision so a
+ * replay of the initial set cannot restore an ACK that was undone.
+ *
+ * @generated from protobuf message MessageAck
+ */
+export interface MessageAck {
+    /**
+     * @generated from protobuf field: int64 message_id = 1;
+     */
+    messageId: bigint;
+    /**
+     * @generated from protobuf field: int64 user_id = 2;
+     */
+    userId: bigint;
+    /**
+     * @generated from protobuf field: int64 revision = 3;
+     */
+    revision: bigint;
+    /**
+     * @generated from protobuf field: bool cleared = 4;
+     */
+    cleared: boolean;
+}
+/**
+ * Every ACK state of the returned messages at the enclosing snapshot seq,
+ * including undone ones. Profiles occur once.
+ *
+ * @generated from protobuf message MessageAcks
+ */
+export interface MessageAcks {
+    /**
+     * @generated from protobuf field: repeated MessageAck acks = 1;
+     */
+    acks: MessageAck[];
+    /**
+     * @generated from protobuf field: repeated User users = 2;
+     */
+    users: User[];
 }
 /**
  * Transient dictation audio. Creates no stored file or chat message.
@@ -52704,7 +52767,8 @@ class GetChatHistoryResult$Type extends MessageType<GetChatHistoryResult> {
         super("GetChatHistoryResult", [
             { no: 1, name: "messages", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => Message },
             { no: 2, name: "acknowledgements", kind: "message", T: () => ChatAcknowledgements },
-            { no: 3, name: "seq", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 3, name: "seq", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "message_acks", kind: "message", T: () => MessageAcks }
         ]);
     }
     create(value?: PartialMessage<GetChatHistoryResult>): GetChatHistoryResult {
@@ -52728,6 +52792,9 @@ class GetChatHistoryResult$Type extends MessageType<GetChatHistoryResult> {
                 case /* optional int64 seq */ 3:
                     message.seq = reader.int64().toBigInt();
                     break;
+                case /* optional MessageAcks message_acks */ 4:
+                    message.messageAcks = MessageAcks.internalBinaryRead(reader, reader.uint32(), options, message.messageAcks);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -52749,6 +52816,9 @@ class GetChatHistoryResult$Type extends MessageType<GetChatHistoryResult> {
         /* optional int64 seq = 3; */
         if (message.seq !== undefined)
             writer.tag(3, WireType.Varint).int64(message.seq);
+        /* optional MessageAcks message_acks = 4; */
+        if (message.messageAcks)
+            MessageAcks.internalBinaryWrite(message.messageAcks, writer.tag(4, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -52999,7 +53069,8 @@ class GetMessagesResult$Type extends MessageType<GetMessagesResult> {
     constructor() {
         super("GetMessagesResult", [
             { no: 1, name: "messages", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => Message },
-            { no: 2, name: "seq", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 2, name: "seq", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "message_acks", kind: "message", T: () => MessageAcks }
         ]);
     }
     create(value?: PartialMessage<GetMessagesResult>): GetMessagesResult {
@@ -53020,6 +53091,9 @@ class GetMessagesResult$Type extends MessageType<GetMessagesResult> {
                 case /* optional int64 seq */ 2:
                     message.seq = reader.int64().toBigInt();
                     break;
+                case /* optional MessageAcks message_acks */ 3:
+                    message.messageAcks = MessageAcks.internalBinaryRead(reader, reader.uint32(), options, message.messageAcks);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -53038,6 +53112,9 @@ class GetMessagesResult$Type extends MessageType<GetMessagesResult> {
         /* optional int64 seq = 2; */
         if (message.seq !== undefined)
             writer.tag(2, WireType.Varint).int64(message.seq);
+        /* optional MessageAcks message_acks = 3; */
+        if (message.messageAcks)
+            MessageAcks.internalBinaryWrite(message.messageAcks, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -67530,7 +67607,8 @@ class ChatAcknowledgement$Type extends MessageType<ChatAcknowledgement> {
             { no: 4, name: "user", kind: "message", T: () => User },
             { no: 5, name: "peer_id", kind: "message", T: () => Peer },
             { no: 6, name: "revision", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
-            { no: 7, name: "cleared", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+            { no: 7, name: "cleared", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
+            { no: 8, name: "message_ack", kind: "message", T: () => MessageAck }
         ]);
     }
     create(value?: PartialMessage<ChatAcknowledgement>): ChatAcknowledgement {
@@ -67570,6 +67648,9 @@ class ChatAcknowledgement$Type extends MessageType<ChatAcknowledgement> {
                 case /* bool cleared */ 7:
                     message.cleared = reader.bool();
                     break;
+                case /* optional MessageAck message_ack */ 8:
+                    message.messageAck = MessageAck.internalBinaryRead(reader, reader.uint32(), options, message.messageAck);
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -67603,6 +67684,9 @@ class ChatAcknowledgement$Type extends MessageType<ChatAcknowledgement> {
         /* bool cleared = 7; */
         if (message.cleared !== false)
             writer.tag(7, WireType.Varint).bool(message.cleared);
+        /* optional MessageAck message_ack = 8; */
+        if (message.messageAck)
+            MessageAck.internalBinaryWrite(message.messageAck, writer.tag(8, WireType.LengthDelimited).fork(), options).join();
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -67620,7 +67704,8 @@ class AcknowledgeMessagesInput$Type extends MessageType<AcknowledgeMessagesInput
             { no: 1, name: "peer_id", kind: "message", T: () => InputPeer },
             { no: 2, name: "max_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
             { no: 3, name: "clear", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
-            { no: 4, name: "expected_revision", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
+            { no: 4, name: "expected_revision", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 5, name: "message_id", kind: "scalar", opt: true, T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ }
         ]);
     }
     create(value?: PartialMessage<AcknowledgeMessagesInput>): AcknowledgeMessagesInput {
@@ -67649,6 +67734,9 @@ class AcknowledgeMessagesInput$Type extends MessageType<AcknowledgeMessagesInput
                 case /* int64 expected_revision */ 4:
                     message.expectedRevision = reader.int64().toBigInt();
                     break;
+                case /* optional int64 message_id */ 5:
+                    message.messageId = reader.int64().toBigInt();
+                    break;
                 default:
                     let u = options.readUnknownField;
                     if (u === "throw")
@@ -67673,6 +67761,9 @@ class AcknowledgeMessagesInput$Type extends MessageType<AcknowledgeMessagesInput
         /* int64 expected_revision = 4; */
         if (message.expectedRevision !== 0n)
             writer.tag(4, WireType.Varint).int64(message.expectedRevision);
+        /* optional int64 message_id = 5; */
+        if (message.messageId !== undefined)
+            writer.tag(5, WireType.Varint).int64(message.messageId);
         let u = options.writeUnknownFields;
         if (u !== false)
             (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
@@ -67777,6 +67868,132 @@ class ChatAcknowledgements$Type extends MessageType<ChatAcknowledgements> {
  * @generated MessageType for protobuf message ChatAcknowledgements
  */
 export const ChatAcknowledgements = new ChatAcknowledgements$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class MessageAck$Type extends MessageType<MessageAck> {
+    constructor() {
+        super("MessageAck", [
+            { no: 1, name: "message_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 2, name: "user_id", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 3, name: "revision", kind: "scalar", T: 3 /*ScalarType.INT64*/, L: 0 /*LongType.BIGINT*/ },
+            { no: 4, name: "cleared", kind: "scalar", T: 8 /*ScalarType.BOOL*/ }
+        ]);
+    }
+    create(value?: PartialMessage<MessageAck>): MessageAck {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.messageId = 0n;
+        message.userId = 0n;
+        message.revision = 0n;
+        message.cleared = false;
+        if (value !== undefined)
+            reflectionMergePartial<MessageAck>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: MessageAck): MessageAck {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* int64 message_id */ 1:
+                    message.messageId = reader.int64().toBigInt();
+                    break;
+                case /* int64 user_id */ 2:
+                    message.userId = reader.int64().toBigInt();
+                    break;
+                case /* int64 revision */ 3:
+                    message.revision = reader.int64().toBigInt();
+                    break;
+                case /* bool cleared */ 4:
+                    message.cleared = reader.bool();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: MessageAck, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* int64 message_id = 1; */
+        if (message.messageId !== 0n)
+            writer.tag(1, WireType.Varint).int64(message.messageId);
+        /* int64 user_id = 2; */
+        if (message.userId !== 0n)
+            writer.tag(2, WireType.Varint).int64(message.userId);
+        /* int64 revision = 3; */
+        if (message.revision !== 0n)
+            writer.tag(3, WireType.Varint).int64(message.revision);
+        /* bool cleared = 4; */
+        if (message.cleared !== false)
+            writer.tag(4, WireType.Varint).bool(message.cleared);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message MessageAck
+ */
+export const MessageAck = new MessageAck$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class MessageAcks$Type extends MessageType<MessageAcks> {
+    constructor() {
+        super("MessageAcks", [
+            { no: 1, name: "acks", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => MessageAck },
+            { no: 2, name: "users", kind: "message", repeat: 1 /*RepeatType.PACKED*/, T: () => User }
+        ]);
+    }
+    create(value?: PartialMessage<MessageAcks>): MessageAcks {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.acks = [];
+        message.users = [];
+        if (value !== undefined)
+            reflectionMergePartial<MessageAcks>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: MessageAcks): MessageAcks {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated MessageAck acks */ 1:
+                    message.acks.push(MessageAck.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                case /* repeated User users */ 2:
+                    message.users.push(User.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: MessageAcks, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated MessageAck acks = 1; */
+        for (let i = 0; i < message.acks.length; i++)
+            MessageAck.internalBinaryWrite(message.acks[i], writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* repeated User users = 2; */
+        for (let i = 0; i < message.users.length; i++)
+            User.internalBinaryWrite(message.users[i], writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message MessageAcks
+ */
+export const MessageAcks = new MessageAcks$Type();
 // @generated message type with reflection information, may provide speed optimized methods
 class TranscribeVoiceDraftInput$Type extends MessageType<TranscribeVoiceDraftInput> {
     constructor() {

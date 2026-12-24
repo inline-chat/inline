@@ -84,7 +84,7 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
       .select({ id: users.id })
       .from(users)
       .where(eq(users.id, context.currentUserId))
-      .for("update")
+      .for("no key update")
       .limit(1)
 
     const existing = await tx
@@ -118,6 +118,9 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
         notificationSettings: nextDbBinary,
         ...dialogOpenDefaultsForChat(chat),
         ...(isLinkedSubthread(chat) ? { chatListHidden: true } : {}),
+      }).onConflictDoUpdate({
+        target: [dialogs.chatId, dialogs.userId],
+        set: { notificationSettings: nextDbBinary },
       })
     } else if (bytesEqual(existing.notificationSettings, nextDbBinary)) {
       return undefined

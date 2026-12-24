@@ -21,6 +21,7 @@ import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import type { ChatParticipantGroup, Update, User, UserGroup } from "@inline-chat/protocol/core"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import {
   prepareChatPermissionUpdates,
   pushChatPermissionUpdates,
@@ -603,6 +604,8 @@ async function enqueueGroupMembershipAccessUpdates(
   const directGrantByChatId = new Map(grants.map((grant) => [grant.chatId, grant]))
 
   const updates: MembershipAccessUpdate[] = []
+  // Every chat numbers updates for some of these people: lock them all before the first.
+  await lockUsersInOrder(tx, [...addedUserIds, ...removedUserIds])
   for (const chatId of accessEventChatIds) {
     const directGrant = directGrantByChatId.get(chatId)
     const groupParticipant = directGrant ? encodeChatParticipantGroup(directGrant) : undefined

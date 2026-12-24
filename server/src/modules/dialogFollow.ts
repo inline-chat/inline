@@ -3,11 +3,12 @@ import type { ServerUpdate } from "@in/server/protocol/server"
 import { db } from "@in/server/db"
 import { UsersModel } from "@in/server/db/models/users"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
-import { dialogs, type DbChat, type DbDialog, type DbNewDialog } from "@in/server/db/schema"
+import { chats, dialogs, type DbChat, type DbDialog, type DbNewDialog } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
 import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
@@ -137,6 +138,19 @@ export async function setDialogFollowModeForUsers(input: {
             .map((dialog) => dialog.userId)
         : []
     const updateUserIds = Array.from(new Set([...followModeUpdateUserIds, ...visibilityUpdateUserIds]))
+    const missingUserIds =
+      input.followMode === null
+        ? []
+        : userIds.filter((userId) => !existingUserIds.has(userId))
+
+    // People before their dialogs, like reading. A new dialog also needs its chat, and a message being sent
+    // holds the chat before it numbers its people, so the chat comes first. Most sends change nothing here.
+    if (missingUserIds.length > 0) {
+      await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, input.chat.id)).for("key share")
+    }
+    if (updateUserIds.length > 0 || missingUserIds.length > 0) {
+      await lockUsersInOrder(tx, [...updateUserIds, ...missingUserIds])
+    }
 
     if (updateUserIds.length > 0) {
       await tx
@@ -150,11 +164,6 @@ export async function setDialogFollowModeForUsers(input: {
       updateUserIds.forEach((userId) => changedUserIds.add(userId))
       followModeUpdateUserIds.forEach((userId) => followModeChangedUserIds.add(userId))
     }
-
-    const missingUserIds =
-      input.followMode === null
-        ? []
-        : userIds.filter((userId) => !existingUserIds.has(userId))
 
     if (missingUserIds.length > 0) {
       await tx

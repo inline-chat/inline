@@ -8,6 +8,13 @@ public enum DatabaseKeyAvailability: Sendable, Equatable {
   case error(status: Int32)
 }
 
+public enum DatabaseKeyCreation: Sendable, Equatable {
+  case created
+  case alreadyExists
+  case locked
+  case error(status: Int32)
+}
+
 public enum DatabaseKeyStore {
   // Public so InlineKit can use the same key name if needed for diagnostics.
   public static let keychainKey = "dbKey_v1"
@@ -30,8 +37,9 @@ public enum DatabaseKeyStore {
     switch AuthKeychainConfig.readString(keychainKey, primary: primary, fallback: fallback) {
     case .success(let key, let usedFallback):
       if usedFallback, let fallback {
-        // Migrate legacy macOS item (no access group) into the primary access group.
-        if primary.set(key, forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock) {
+        // Migrate legacy macOS item (no access group) into the primary access group. Add-only: the primary read can
+        // miss a key that is there, and writing over it could lose the database it opens. On a duplicate both stay.
+        if primary.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock) {
           _ = fallback.delete(keychainKey)
         }
       }
@@ -63,38 +71,40 @@ public enum DatabaseKeyStore {
     // Create new key if keychain is available.
     let primary = AuthKeychainConfig.makePrimaryKeychain(mocked: mocked, namespace: namespace)
 
-    var bytes = [UInt8](repeating: 0, count: 32)
-    let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-    guard status == errSecSuccess else {
-      return .error(status: status)
+    let key: String
+    switch makeKey() {
+    case .success(let value): key = value
+    case .failure(let error): return .error(status: error.status)
     }
-
-    let key = Data(bytes).base64EncodedString()
 
     if mocked {
       AuthKeychainConfig.mockSet(key, forKey: keychainKey, namespace: namespace)
       return .available(key: key)
     }
 
-    let ok = primary.set(key, forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
-    if ok {
-      return .available(key: key)
-    }
-
+    // Add-only: the read can miss a key that is there, and replacing it would lose the database it opens.
+    primary.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
     // KeychainStore sets lastResultCode.
     let writeStatus = primary.lastResultCode
+    if let result = availability(afterAdding: key, status: writeStatus, reload: {
+      load(mocked: mocked, namespace: namespace)
+    }) {
+      return result
+    }
     if writeStatus == errSecInteractionNotAllowed || writeStatus == errSecNotAvailable {
       return .locked
     }
 
     // Best-effort macOS fallback if the primary access-group isn't working.
     if let fallback = AuthKeychainConfig.makeFallbackKeychainIfNeeded(mocked: mocked, namespace: namespace) {
-      let okFallback = fallback.set(key, forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
-      if okFallback {
-        return .available(key: key)
-      }
-
+      // Add-only here too: a key the read missed in the fallback must not be written over.
+      fallback.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
       let fallbackStatus = fallback.lastResultCode
+      if let result = availability(afterAdding: key, status: fallbackStatus, reload: {
+        load(mocked: mocked, namespace: namespace)
+      }) {
+        return result
+      }
       if fallbackStatus == errSecInteractionNotAllowed || fallbackStatus == errSecNotAvailable {
         return .locked
       }
@@ -102,6 +112,68 @@ public enum DatabaseKeyStore {
     }
 
     return .error(status: writeStatus)
+  }
+
+  /// What adding a new key settles: the new key, or on a duplicate the key that is there. Nil when the add failed
+  /// for another reason. A duplicate that still cannot be read is an error, never a replacement.
+  static func availability(
+    afterAdding key: String,
+    status: OSStatus,
+    reload: () -> DatabaseKeyAvailability
+  ) -> DatabaseKeyAvailability? {
+    switch status {
+    case errSecSuccess:
+      return .available(key: key)
+    case errSecDuplicateItem:
+      switch reload() {
+      case let .available(existing): return .available(key: existing)
+      case .locked: return .locked
+      case .notFound: return .error(status: errSecDuplicateItem)
+      case let .error(status): return .error(status: status)
+      }
+    default:
+      return nil
+    }
+  }
+
+  /// Creates a key only when there is none, and says so, where `getOrCreate` returns the key either way. Neither
+  /// overwrites a key the last read failed to find.
+  public static func createIfAbsent(mocked: Bool = false, namespace: String? = nil) -> DatabaseKeyCreation {
+    let key: String
+    switch makeKey() {
+    case .success(let value): key = value
+    case .failure(let error): return .error(status: error.status)
+    }
+
+    if mocked {
+      guard AuthKeychainConfig.mockGetData(keychainKey, namespace: namespace) == nil else { return .alreadyExists }
+      AuthKeychainConfig.mockSet(key, forKey: keychainKey, namespace: namespace)
+      return .created
+    }
+
+    let primary = AuthKeychainConfig.makePrimaryKeychain(mocked: mocked, namespace: namespace)
+    primary.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
+    return creation(for: primary.lastResultCode)
+  }
+
+  static func creation(for status: OSStatus) -> DatabaseKeyCreation {
+    switch status {
+    case errSecSuccess: .created
+    case errSecDuplicateItem: .alreadyExists
+    case errSecInteractionNotAllowed, errSecNotAvailable: .locked
+    default: .error(status: status)
+    }
+  }
+
+  private struct RandomKeyError: Error {
+    let status: OSStatus
+  }
+
+  private static func makeKey() -> Result<String, RandomKeyError> {
+    var bytes = [UInt8](repeating: 0, count: 32)
+    let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+    guard status == errSecSuccess else { return .failure(RandomKeyError(status: status)) }
+    return .success(Data(bytes).base64EncodedString())
   }
 
   public static func delete(mocked: Bool = false, namespace: String? = nil) {

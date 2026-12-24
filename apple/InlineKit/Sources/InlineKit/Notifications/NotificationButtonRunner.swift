@@ -77,7 +77,8 @@ public enum NotificationButtonRunner {
     case .unknown:
       await post(notice.saying(String(localized: "Your answer may not have been sent. Open the chat to check.")))
     case let .sent(interactionID):
-      MessageActionInteractionState.shared.expectControlAnswer(interactionID, pressedAt: pressedAt, openURL: { open in
+      let window = MessageActionInteractionState.notificationAnswerWindow
+      MessageActionInteractionState.shared.expectControlAnswer(interactionID, pressedAt: pressedAt, within: window, openURL: { open in
         guard MessageNotificationAccount.isCurrent(account) else { return }
         Task {
           // What the chat would say in the app, the person reads here.

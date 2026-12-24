@@ -7,7 +7,7 @@ import { MessageModel } from "@in/server/db/models/messages"
 import { editMessage } from "@in/server/functions/messages.editMessage"
 import { forwardMessages } from "@in/server/functions/messages.forwardMessages"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
-import { eq, sql } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 import { setupTestLifecycle, testUtils } from "../setup"
 
 const runId = Date.now()
@@ -295,26 +295,69 @@ describe("forwardMessages DM -> private thread", () => {
     expect(forwarded.map((message) => message.fwdFromMessageId)).toEqual([2, 1, 2])
   })
 
-  // Checked before the first copy is stored: an app that asks again after the refusal adds nothing twice.
-  test("forwards none of them when a later source message is missing, also when asked again", async () => {
+  const addSourceMessages = async (scenario: Scenario, ids: number[]) => {
+    for (const messageId of ids) {
+      await testUtils.createTestMessage({
+        messageId, chatId: scenario.sourceChatId, fromId: scenario.dmPeerUser.id, text: `message ${messageId}`,
+      })
+    }
+  }
+
+  const deliveredTexts = async (scenario: Scenario) =>
+    (await MessageModel.getMessagesByIds(scenario.destinationThreadId, [1n, 2n, 3n, 4n]))
+      .sort((a, b) => a.messageId - b.messageId)
+      .map((message) => message.text)
+
+  test("skips a message that is gone and forwards the rest in order", async () => {
     const scenario = await createScenario({ sourceFromCurrentUser: false })
-    await testUtils.createTestMessage({
-      messageId: 3,
-      chatId: scenario.sourceChatId,
-      fromId: scenario.dmPeerUser.id,
-      text: "after the missing one",
+    await addSourceMessages(scenario, [3])
+
+    const result = await forwardMessages({
+      fromPeerId: scenario.fromPeerId,
+      toPeerId: scenario.toPeerId,
+      messageIds: [scenario.sourceMessageId, 2n, 3n],
+    }, testUtils.functionContext({ userId: scenario.currentUser.id }))
+
+    expect(result.messageIds).toHaveLength(2)
+    expect(await deliveredTexts(scenario)).toEqual(["forward me", "message 3"])
+  })
+
+  test("skips a message deleted while the others are being forwarded", async () => {
+    const scenario = await createScenario({ sourceFromCurrentUser: false })
+    await addSourceMessages(scenario, [2, 3])
+    const getMessage = MessageModel.getMessage
+    const read = spyOn(MessageModel, "getMessage").mockImplementation(async (messageId, chatId) => {
+      const message = await getMessage(messageId, chatId)
+      if (chatId === scenario.sourceChatId && messageId === Number(scenario.sourceMessageId)) {
+        await db.delete(messages).where(and(eq(messages.chatId, chatId), eq(messages.messageId, 2)))
+      }
+      return message
     })
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await expect(forwardMessages({
+    try {
+      await forwardMessages({
         fromPeerId: scenario.fromPeerId,
         toPeerId: scenario.toPeerId,
         messageIds: [scenario.sourceMessageId, 2n, 3n],
-      }, testUtils.functionContext({ userId: scenario.currentUser.id })))
-        .rejects.toMatchObject({ code: RealtimeRpcError.Code.MESSAGE_ID_INVALID })
+      }, testUtils.functionContext({ userId: scenario.currentUser.id }))
+    } finally {
+      read.mockRestore()
     }
 
-    expect(await db.select().from(messages).where(eq(messages.chatId, scenario.destinationThreadId))).toEqual([])
+    expect(await deliveredTexts(scenario)).toEqual(["forward me", "message 3"])
+  })
+
+  test("refuses when every message is gone", async () => {
+    const scenario = await createScenario({ sourceFromCurrentUser: false })
+
+    await expect(forwardMessages({
+      fromPeerId: scenario.fromPeerId,
+      toPeerId: scenario.toPeerId,
+      messageIds: [999_998n, 999_999n],
+    }, testUtils.functionContext({ userId: scenario.currentUser.id })))
+      .rejects.toMatchObject({ code: RealtimeRpcError.Code.MESSAGE_ID_INVALID })
+
+    expect(await deliveredTexts(scenario)).toEqual([])
   })
 
   test("forwards none of them when one is a thread's card, also when asked again", async () => {
