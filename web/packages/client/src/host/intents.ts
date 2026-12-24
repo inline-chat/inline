@@ -273,6 +273,15 @@ export const runIntent = async (options: RunIntentOptions): Promise<void> => {
     report(result(tx, "rejected", { reason: "unsupported" }))
     return
   }
+  if (account.threads.tooLate(intent)) {
+    report(result(tx, "rejected", { reason: "server" }))
+    return
+  }
+  const here = account.threads.runHere(intent)
+  if (here) {
+    report(await here.then(() => result(tx, "confirmed"), (error: unknown) => settledResult(tx, error, undefined)))
+    return
+  }
   if (intent.kind === "retrySync") {
     account.retrySync()
     report(result(tx, "confirmed"))
@@ -846,6 +855,7 @@ const runDelete = async (
       if (landed === "unknown") uncertain = true
       else if (landed !== "cancelled") toDelete.push(landed)
     }
+    await account.threads.emptied(chatId)
     if (toDelete.length > 0) {
       const call = deleteMessages({
         chatId,

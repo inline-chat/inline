@@ -1,5 +1,6 @@
 /**
- * Reply threads made here that are other ones on the server.
+ * Reply threads made here that are other ones on the server, and threads it
+ * would not make.
  *
  * A reply thread opens at once, under an ID reserved for this device. The
  * server keeps one thread per message: when somebody else started it first,
@@ -8,6 +9,11 @@
  * this remembers for the session what became of it: a window that shows it
  * goes to the other one, and what still names it (a message sent in the same
  * moment, the last words of a draft) is about the other one.
+ *
+ * A refused thread stays on this device for what was written in it
+ * (`refusePendingThread`), and the server knows nothing of it: it is closed
+ * and deleted here. A reply thread goes with the last of its messages, back
+ * to the chat it was started in, where the words typed last are a draft.
  */
 import type { Intent } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
@@ -18,13 +24,15 @@ import { DbQueryPlanType } from "../database/types"
 import { entitiesFromProtocol } from "../queries/rows"
 import type { ThreadOwner } from "../realtime/realtime"
 import { inThread } from "../realtime/transactions/helpers"
+import { refusePendingThread } from "../realtime/transactions/pending-thread"
 import { purgeChat } from "../realtime/updates/membership"
 import { writeDraft } from "./drafts"
 import { hostRecordPayload } from "./durable"
+import { dialogForChat } from "./peers"
 
 type Moved = {
   readonly to: ChatID
-  /** That thread had a draft of its own: ours, as last saved, went after it. */
+  /** That chat has a draft of its own: ours, as last saved, went after it. */
   draft?: { ours?: string }
 }
 
@@ -54,7 +62,7 @@ const rowsOf = (sends: readonly Unsent[], chatId: ChatID) =>
 export class MovedThreads implements ThreadOwner {
   private readonly moved = new Map<ChatID, Moved>()
   /** Where a thread was started that the server would not make. */
-  private readonly parents = new Map<ChatID, ChatID>()
+  private readonly parents = new Map<ChatID, Moved>()
 
   constructor(
     private readonly db: Db,
@@ -67,7 +75,7 @@ export class MovedThreads implements ThreadOwner {
 
   /** What to show in place of a chat that is not here any more: the thread it turned out to be, or the chat it was started in. */
   instead(chatId: ChatID): ChatID | undefined {
-    return this.to(chatId) ?? this.parents.get(chatId)
+    return this.to(chatId) ?? this.parents.get(chatId)?.to
   }
 
   /** Where a message goes: the thread it was written in, or the one that is. */
@@ -77,7 +85,51 @@ export class MovedThreads implements ThreadOwner {
   }
 
   refused(chatId: ChatID, parentChatId: ChatID) {
-    this.parents.set(chatId, parentChatId)
+    this.parents.set(chatId, { to: parentChatId, draft: {} })
+  }
+
+  /** Whether this is a message for a thread the server refused, which has gone. */
+  tooLate(intent: Intent): boolean {
+    return (intent.kind === "sendText" || intent.kind === "sendMedia") && this.gone(intent.chatId) !== undefined
+  }
+
+  private gone(chatId: ChatID): Moved | undefined {
+    return this.db.get(this.db.ref(DbObjectKind.Chat, chatId)) ? undefined : this.parents.get(chatId)
+  }
+
+  /** Close, keep or delete a thread the server refused. Undefined for any other chat. */
+  runHere(intent: Intent): Promise<unknown> | undefined {
+    // Deleted: with what was typed in it, also what is saved after that.
+    if (intent.kind === "saveDraft" && this.gone(intent.chatId)) return Promise.resolve()
+    if (intent.kind !== "setDialogOpen" && intent.kind !== "deleteChat") return undefined
+    const { db } = this
+    const { chatId } = intent
+    if (!this.wasRefused(chatId)) return undefined
+    return db.commit(() => {
+      if (intent.kind === "deleteChat") {
+        delete this.parents.get(chatId)?.draft
+        const draft = db.ref(DbObjectKind.MessageDraft, messageDraftKey({ peerKind: "chat", peerThreadId: chatId }))
+        if (db.get(draft)) db.delete(draft)
+        purgeChat(db, chatId)
+        return
+      }
+      const dialog = dialogForChat(db, chatId)
+      const shown = intent.open ? { archived: false, chatListHidden: undefined } : {}
+      if (dialog) db.replace({ ...dialog, ...shown, open: intent.open, order: undefined })
+    })
+  }
+
+  /** Messages were taken away here: with the last one, and no draft, a refused reply thread goes too. */
+  async emptied(chatId: ChatID) {
+    if (this.wasRefused(chatId) && this.parents.has(chatId)) await this.db.commit(() => refusePendingThread(this.db, chatId))
+  }
+
+  /** Also after a restart: where it was started is known again then. */
+  private wasRefused(chatId: ChatID): boolean {
+    const chat = this.db.get(this.db.ref(DbObjectKind.Chat, chatId))
+    if (chat?.createState !== "failed") return false
+    if (chat.parentChatId !== undefined) this.refused(chatId, chat.parentChatId)
+    return true
   }
 
   async read(from: ChatID) {
@@ -125,10 +177,11 @@ export class MovedThreads implements ThreadOwner {
     return joined ? { draft: ours ? { ours: ours.text } : {} } : {}
   }
 
-  /** What was meant for a thread that is another one now, about that one. */
+  /** What was meant for a thread that is another one now, about that one. The last words for one that is none stay a draft. */
   redirect(intent: Intent): Intent {
     if (!("chatId" in intent)) return intent
-    const moved = this.moved.get(intent.chatId)
+    const gone = intent.kind === "saveDraft" ? this.gone(intent.chatId) : undefined
+    const moved = this.moved.get(intent.chatId) ?? (gone?.draft && gone)
     if (!moved) return intent
     const { to: chatId, draft } = moved
     if (intent.kind === "saveDraft" && draft) {

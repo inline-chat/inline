@@ -125,6 +125,16 @@ describe("a thread the server is still making", () => {
     expect(mh.results(tx("101")).at(-1)).toBe("rejected")
     // The question whether it has the thread after all, and nothing else about it.
     expect(refused(mh)).toEqual(["CREATE_CHAT", "GET_CHAT"])
+
+    // There is no chat to go back to: it stays without it too, until it is closed or deleted.
+    mh.intent(tx("empty"), { kind: "deleteMessages", chatId, messageIds: [], clientKeys: ["101"] })
+    await mh.final(tx("empty"))
+    write(mh, chatId, "102", "Second")
+    await mh.final(tx("102"))
+    await mh.synced()
+    expect(listed(mh)).toBeDefined()
+    expect(shown(mh)).toEqual([["Second", "failed"]])
+    expect(refused(mh)).toEqual(["CREATE_CHAT", "GET_CHAT"])
   })
 
   it("is there when only the answer was lost, with what somebody wrote in it meanwhile", async () => {
