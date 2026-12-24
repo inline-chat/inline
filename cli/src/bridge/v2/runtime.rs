@@ -386,8 +386,11 @@ impl Access {
 }
 
 impl AccessSource for Access {
-    fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants> {
-        Box::pin(async move { self.look_up(user_id).await.0 })
+    fn known(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, (Grants, bool)> {
+        Box::pin(async move {
+            let (grants, error) = self.look_up(user_id).await;
+            (grants, error.is_some_and(|error| !error.is_permanent()))
+        })
     }
 }
 

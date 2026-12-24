@@ -1329,13 +1329,13 @@ async fn a_lasting_yes_to_a_click_counts_in_its_thread_until_a_mode_is_picked() 
 struct Teammate(Arc<std::sync::atomic::AtomicBool>);
 
 impl work::AccessSource for Teammate {
-    fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants> {
+    fn known(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, (Grants, bool)> {
         let grants = Grants {
             owner: user_id == 1,
             approve: user_id == 5 && self.0.load(Ordering::SeqCst),
             ..Grants::NONE
         };
-        Box::pin(async move { grants })
+        Box::pin(async move { (grants, false) })
     }
 }
 
@@ -5106,6 +5106,63 @@ fn finish(harness: &FakeHarness, outcome: inline_agent_bridge::TurnOutcome) {
 
 fn live(harness: &FakeHarness) -> bool {
     harness.session.live.lock().unwrap().is_some()
+}
+
+/// While `away`, Inline doesn't say who may use the agent.
+struct AccessAway {
+    away: std::sync::atomic::AtomicBool,
+    asked: AtomicUsize,
+}
+
+impl work::AccessSource for AccessAway {
+    fn known(&self, _: i64) -> futures_util::future::BoxFuture<'_, (Grants, bool)> {
+        let away = self.away.load(Ordering::SeqCst);
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let grants = if away { Grants::NONE } else { Grants::OWNER };
+        Box::pin(async move { (grants, away) })
+    }
+}
+
+/// A message that waited for a turn is checked again before it runs. While
+/// Inline doesn't say whether its sender still may, it waits on, and they
+/// aren't told that they have no access.
+#[tokio::test]
+async fn a_message_that_waited_isnt_refused_while_inline_cant_say_who_may_send_it() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, true, false, backend);
+    let access = Arc::new(AccessAway {
+        away: std::sync::atomic::AtomicBool::new(false),
+        asked: AtomicUsize::new(0),
+    });
+    Arc::get_mut(&mut runtime.agent).unwrap().access = access.clone();
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (_, command) = input(&runtime, 720);
+    tx.send(command).await.unwrap();
+    until(|| live(&harness)).await;
+    let (waited, command) = input(&runtime, 721);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &waited) == Some(InputState::Pending)).await;
+    let asked = access.asked.load(Ordering::SeqCst);
+    access.away.store(true, Ordering::SeqCst);
+    finish(&harness, inline_agent_bridge::TurnOutcome::Completed);
+    until(|| access.asked.load(Ordering::SeqCst) > asked).await;
+    // It is asked again on the work's next tick.
+    let asked = access.asked.load(Ordering::SeqCst);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
+    let failed = || state(&runtime, &waited) == Some(InputState::Failed);
+    until(|| failed() || access.asked.load(Ordering::SeqCst) > asked).await;
+    assert_eq!(state(&runtime, &waited), Some(InputState::Pending));
+    assert_eq!(posted.lock().unwrap().containing("no longer has access"), 0);
+    access.away.store(false, Ordering::SeqCst);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
+    until(|| live(&harness)).await;
+    assert_eq!(texts(&harness).len(), 2);
+    assert_eq!(posted.lock().unwrap().containing("Queued: "), 1);
 }
 
 /// Without steering a message sent during a turn neither fails nor steers:

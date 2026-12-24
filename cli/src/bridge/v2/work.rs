@@ -113,7 +113,13 @@ impl std::error::Error for LookupError {}
 
 /// The sender grants the runtime knows, shared by every work.
 pub(crate) trait AccessSource: Send + Sync {
-    fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants>;
+    /// What the user may do as far as Inline said, and whether it can't say
+    /// about the rest right now.
+    fn known(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, (Grants, bool)>;
+
+    fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants> {
+        Box::pin(async move { self.known(user_id).await.0 })
+    }
 }
 
 /// What every work of one agent shares.
@@ -903,6 +909,10 @@ impl Actor {
                     self.flush_outbox().await;
                     self.refresh_wakeups().await;
                     self.event(HoldEvent::Tick).await;
+                    // What waits for Inline to say who may send it.
+                    if !self.held.is_empty() && self.held_session().is_some() {
+                        self.release_held().await;
+                    }
                     self.consider_now().await;
                     self.wrap_up_for_update().await;
                     self.publish_phase();
@@ -2686,14 +2696,11 @@ impl Actor {
         let Some((mut input, _, message_id)) = self.inputs.get(&pending.id).cloned() else {
             return;
         };
-        // Grants are rechecked after any wait (spec §7).
-        if !self
-            .agent
-            .access
-            .grants(pending.sender.0)
-            .await
-            .permits(pending.required)
-        {
+        // Grants are rechecked after any wait (spec §7). While Inline can't
+        // say, it waits on.
+        let (grants, unknown) = self.agent.access.known(pending.sender.0).await;
+        let allowed = grants.permits(pending.required);
+        if !allowed && !unknown {
             self.inputs.remove(&pending.id);
             self.mark(&pending.id, InputState::Failed);
             self.reply(
@@ -2712,19 +2719,23 @@ impl Actor {
         // a turn runs that it cannot join) goes out once that clears, behind
         // anything already waiting, so input runs in order.
         let waits = if self.held.contains(&pending.id) {
-            self.held.front() != Some(&pending.id) || self.blocked(&session, &input.delivery)
+            !allowed
+                || self.held.front() != Some(&pending.id)
+                || self.blocked(&session, &input.delivery)
         } else {
-            let newly = !self.held.is_empty() || self.blocked(&session, &input.delivery);
-            if newly {
-                self.hold_input(&pending.id, message_id, false, true).await;
+            let blocked = self.blocked(&session, &input.delivery);
+            if blocked || !self.held.is_empty() {
+                self.hold_input(&pending.id, message_id, false, blocked)
+                    .await;
                 // Held only behind others: the oldest may be free to go.
                 Box::pin(self.release_held()).await;
                 return;
             }
-            false
+            !allowed
         };
         if waits {
-            self.hold_input(&pending.id, message_id, false, true).await;
+            self.hold_input(&pending.id, message_id, false, allowed)
+                .await;
             return;
         }
         let mut mode = self.sync_permission().await;
@@ -3091,13 +3102,8 @@ impl Actor {
             let Some((_, _, message_id)) = self.inputs.get(&pending.id).cloned() else {
                 continue;
             };
-            if !self
-                .agent
-                .access
-                .grants(pending.sender.0)
-                .await
-                .permits(pending.required)
-            {
+            let (grants, unknown) = self.agent.access.known(pending.sender.0).await;
+            if !grants.permits(pending.required) && !unknown {
                 continue;
             }
             self.mark(&pending.id, InputState::Pending);
