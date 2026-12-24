@@ -841,7 +841,7 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(!defaults.bool(forKey: LostDatabaseKeyRecovery.wipePendingKey))
   }
 
-  @Test("a wipe that cannot list the folders keeps it pending; a missing parent folder means there are none")
+  @Test("folders that cannot be listed keep a wipe pending and make no new database; a missing parent holds none")
   func wipeThatCannotListStaysPending() throws {
     let fixture = try Fixture()
     defer { fixture.remove() }
@@ -854,6 +854,9 @@ struct LostDatabaseKeyRecoveryTests {
     // No permission to read the folder that holds them.
     try FileManager.default.setAttributes([.posixPermissions: 0o333], ofItemAtPath: fixture.root.path)
     #expect(throws: (any Error).self) { try LostDatabaseKeyRecovery.listCopies(of: fixture.directory) }
+    // A launch that cannot list them makes no new database: one of them may open.
+    #expect(Self.launch(fixture.directory, FakeKeychain(stored: "old-key"))
+      == .init(key: .available(key: "old-key"), putBack: nil, mayCreateDatabase: false))
     LostDatabaseKeyRecovery.wipeCopies(of: fixture.directory, defaults: defaults)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.root.path)
     #expect(defaults.bool(forKey: LostDatabaseKeyRecovery.wipePendingKey))
