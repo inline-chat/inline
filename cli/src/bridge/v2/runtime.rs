@@ -287,7 +287,7 @@ impl Access {
 
     /// Whether any grant names a space or a group (loads the grants if needed).
     async fn scoped(&self) -> bool {
-        self.own(0).await;
+        let _ = self.own(0).await;
         self.cache
             .lock()
             .await
@@ -296,11 +296,11 @@ impl Access {
     }
 
     /// The server's answer for `user_id`, cached for a few minutes.
-    async fn resolved(&self, user_id: i64) -> Option<Grants> {
+    async fn resolved(&self, user_id: i64) -> Result<Grants, api::ApiError> {
         if let Some((grants, at)) = self.resolved.lock().await.get(&user_id).copied()
             && at.elapsed() < RESOLVED_ACCESS_TTL
         {
-            return Some(grants);
+            return Ok(grants);
         }
         let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
         match api::get_agent_access(&self.bot, 0, user_id).await {
@@ -314,19 +314,19 @@ impl Access {
                 if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
                     resolved.insert(user_id, (grants, std::time::Instant::now()));
                 }
-                Some(grants)
+                Ok(grants)
             }
             Err(error) => {
                 log::warn!(target: "inline::bridge::v2", "access for {user_id} unavailable: {error}");
-                None
+                Err(error)
             }
         }
     }
 
     /// The user's own grants, without acting-for.
-    async fn own(&self, user_id: i64) -> Grants {
+    async fn own(&self, user_id: i64) -> Result<Grants, api::ApiError> {
         if user_id == self.owner_user_id {
-            return Grants::OWNER;
+            return Ok(Grants::OWNER);
         }
         let mut cache = self.cache.lock().await;
         if cache.is_none() {
@@ -338,39 +338,52 @@ impl Access {
                     })
                 }
                 Err(error) => {
-                    // Unknown grants admit nobody but the owner.
                     log::warn!(target: "inline::bridge::v2", "grants unavailable: {error}");
-                    return Grants::NONE;
+                    return Err(error);
                 }
             }
         }
-        cache
+        Ok(cache
             .as_ref()
             .and_then(|cache| cache.by_user.get(&user_id).copied())
-            .unwrap_or_default()
+            .unwrap_or_default())
+    }
+
+    /// What the user may do as far as Inline said, and why the rest is open
+    /// when it did not answer.
+    async fn look_up(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
+        let (own, mut open) = match self.own(user_id).await {
+            Ok(own) if own.owner => return (own, None),
+            Ok(own) => (own, None),
+            // Unknown grants admit nobody by themselves.
+            Err(error) => (Grants::NONE, Some(error)),
+        };
+        // Space and group grants need the server to know who's a member.
+        if self.scoped().await {
+            match self.resolved(user_id).await {
+                Ok(grants) => return (grants, None),
+                Err(error) => open = Some(error),
+            }
+        }
+        let owner = match self.names.look_up(user_id).await {
+            // A bot never inherits from itself.
+            Ok(kind) => kind.owner_user_id.filter(|owner| *owner != user_id),
+            Err(error) => {
+                open.get_or_insert(error);
+                None
+            }
+        };
+        let owner = match owner {
+            Some(owner) => self.own(owner).await.ok(),
+            None => None,
+        };
+        (Grants::acting_for(own, owner), open)
     }
 }
 
 impl AccessSource for Access {
     fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants> {
-        Box::pin(async move {
-            let own = self.own(user_id).await;
-            if own.owner {
-                return own;
-            }
-            // Space and group grants need the server to know who's a member.
-            if self.scoped().await
-                && let Some(grants) = self.resolved(user_id).await
-            {
-                return grants;
-            }
-            let owner = match self.names.owner_of(user_id).await {
-                // A bot never inherits from itself.
-                Some(owner) if owner != user_id => Some(self.own(owner).await),
-                _ => None,
-            };
-            Grants::acting_for(own, owner)
-        })
+        Box::pin(async move { self.look_up(user_id).await.0 })
     }
 }
 
@@ -552,13 +565,23 @@ pub(crate) struct Runtime {
 /// Inline did not answer about a thread the bridge doesn't know, so whether
 /// its messages are for the agent is still open and they wait. What it last
 /// said counts until it says something else: only a thread never read, or one
-/// Inline said changed while nothing ran there, is unknown.
+/// Inline said changed while nothing ran there, is unknown. So are whom a reply
+/// answers and what its sender may do, when that decides whether the agent acts.
 #[derive(Debug, thiserror::Error)]
-#[error("could not look up this thread: {0}")]
-struct UnknownThread(api::ApiError);
+#[error("Inline did not answer about {0:?}: {1}")]
+struct Unknown(Question, api::ApiError);
 
-/// Messages of one chat waiting for its work, or the thread itself, to be
-/// looked up.
+/// What Inline has to answer before a chat's messages can be taken.
+#[derive(Clone, Copy, Debug)]
+enum Question {
+    Thread,
+    Participation,
+    Message(i64),
+    Access(i64),
+}
+
+/// Messages of one chat waiting for its work, or the answer to a [`Question`],
+/// to be looked up.
 struct HeldChat {
     deliveries: VecDeque<LosslessEventDelivery>,
     /// Asks Inline again, beside the run loop.
@@ -566,7 +589,7 @@ struct HeldChat {
 }
 
 /// A held chat's lookup: its work, or why it could not be asked. `None` once
-/// Inline answers about an unknown thread again.
+/// Inline answers a [`Question`] again.
 type HeldLookup = (
     i64,
     Option<Result<proto::GetAgentSessionResult, LookupError>>,
@@ -946,15 +969,16 @@ impl Runtime {
         let failure = self.handle(delivery.event()).await.err();
         note_slow(event_step(delivery.event()), started);
         if let Some(error) = failure {
-            // Inline could not say whose thread this is or which work it has
-            // (a reconnect): the message is not taken yet, so it waits with
-            // its chat.
-            let known = !error.is::<UnknownThread>();
+            // Inline could not say whether this is for the agent or which
+            // work the chat has (a reconnect): the message is not taken yet,
+            // so it waits with its chat.
+            let unknown = error.downcast_ref().map(|Unknown(question, _)| *question);
             if let Some((chat_id, message_id)) = message
-                && (!known || matches!(error.downcast_ref(), Some(LookupError::Passing(_))))
+                && (unknown.is_some()
+                    || matches!(error.downcast_ref(), Some(LookupError::Passing(_))))
             {
                 log::warn!(target: "inline::bridge::v2", "chat={chat_id} message={message_id} held: {error}");
-                self.hold(chat_id, message_id, delivery, known);
+                self.hold(chat_id, message_id, delivery, unknown);
                 return Ok(());
             }
             log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
@@ -977,33 +1001,34 @@ impl Runtime {
     }
 
     /// Keeps a message, and the chat's next ones, until its work is known, or
-    /// the thread itself when it isn't `known`.
+    /// the answer to an `unknown` question about the chat.
     fn hold(
         &mut self,
         chat_id: i64,
         message_id: i64,
         delivery: LosslessEventDelivery,
-        known: bool,
+        unknown: Option<Question>,
     ) {
         if let Some(held) = self.held.get_mut(&chat_id) {
             held.deliveries.push_back(delivery);
             return;
         }
         let (agent, tx) = (self.agent.clone(), self.lookup_tx.clone());
+        let access = self.access.clone();
         let input = self.work_query(chat_id);
         let lookup = skills::AbortOnDrop::spawn(async move {
-            if !known {
+            if let Some(question) = unknown {
                 // People may be talking to each other here, so nobody is told
                 // that it waits, and it is never given up.
                 loop {
                     for wait in HELD_LOOKUP_RETRIES {
                         tokio::time::sleep(wait).await;
-                        if answers_about(&agent.bot, chat_id).await {
+                        if answers(&agent.bot, &access, chat_id, question).await {
                             let _ = tx.send((chat_id, None));
                             return;
                         }
                     }
-                    log::warn!(target: "inline::bridge::v2", "chat={chat_id} still held: Inline doesn't say whose thread it is");
+                    log::warn!(target: "inline::bridge::v2", "chat={chat_id} still held: Inline does not answer about {question:?}");
                 }
             }
             let mut result = Err(LookupError::Passing(String::new()));
@@ -1032,8 +1057,8 @@ impl Runtime {
         );
     }
 
-    /// Takes a chat's held messages now that its work, or the thread, is
-    /// known. When the work could not be looked up, those meant for the agent
+    /// Takes a chat's held messages now that its work, or whom they are for,
+    /// is known. When the work could not be looked up, those meant for the agent
     /// are refused as they are taken: the queue also holds what people said to
     /// each other.
     async fn take_held(
@@ -1701,7 +1726,7 @@ impl Runtime {
 
     /// Whether this agent created the chat (cached; a failed lookup is not).
     /// This bot's follow mode in `chat_id`; `None` when it has made no choice.
-    async fn following(&mut self, chat_id: i64) -> Result<Option<bool>, UnknownThread> {
+    async fn following(&mut self, chat_id: i64) -> Result<Option<bool>, Unknown> {
         const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
         // A choice the agent or /follow made in this run is the newest.
         if let Some(choice) = self
@@ -1734,7 +1759,7 @@ impl Runtime {
                     // The agent works in its own threads until told not to.
                     None if self.own_threads.get(&chat_id) == Some(&true) => None,
                     None if error.is_permanent() => None,
-                    None => return Err(UnknownThread(error)),
+                    None => return Err(Unknown(Question::Thread, error)),
                 }
             }
         };
@@ -1764,7 +1789,7 @@ impl Runtime {
         Ok(())
     }
 
-    async fn is_own_thread(&mut self, chat_id: i64) -> Result<bool, UnknownThread> {
+    async fn is_own_thread(&mut self, chat_id: i64) -> Result<bool, Unknown> {
         if let Some(own) = self.own_threads.get(&chat_id) {
             return Ok(*own);
         }
@@ -1801,7 +1826,7 @@ impl Runtime {
                 log::debug!(target: "inline::bridge::v2", "chat={chat_id} lookup refused: {error}");
                 Ok(false)
             }
-            Err(error) => Err(UnknownThread(error)),
+            Err(error) => Err(Unknown(Question::Thread, error)),
         }
     }
 
@@ -3271,7 +3296,7 @@ impl Runtime {
                 return match self.participation.get(&chat_id) {
                     Some((last, _)) => Ok(last.clone()),
                     None if error.is_permanent() => Err(error.into()),
-                    None => Err(UnknownThread(error).into()),
+                    None => Err(Unknown(Question::Participation, error).into()),
                 };
             }
         };
@@ -3466,14 +3491,18 @@ impl Runtime {
         } else {
             None
         };
-        let (reply_author, reply_mentions_author) = match message.reply_to_message_id {
+        // What Inline did not say, and the message as it would be if that made
+        // it one for the agent.
+        let mut open = None;
+        let replied = match message.reply_to_message_id {
             Some(id) => {
-                let (author, mentions) = self
+                let (replied, unread) = self
                     .replied_to(chat_id, id.get(), message.sender_id.get())
                     .await;
-                (Some(author), mentions)
+                open = unread;
+                replied
             }
-            None => (None, false),
+            None => None,
         };
         let group = group_message(
             message,
@@ -3481,13 +3510,25 @@ impl Runtime {
                 bot_user_id: self.config.bot_user_id,
                 bot_username: &self.config.bot_username,
                 conversation,
-                reply_author,
-                reply_mentions_author,
+                reply_author: replied.map(|(author, _)| author),
+                reply_mentions_author: replied.is_some_and(|(_, mentions)| mentions),
                 author_owner,
                 author_name: self.agent.names.of(message.sender_id.get()).await,
             },
         );
-        let grants = self.access.grants(group.author.user_id).await;
+        let mut meant = group.clone();
+        if open.is_some()
+            && let Some(reply) = &mut meant.reply_to
+        {
+            reply.author_user_id = self.config.bot_user_id;
+            reply.mentions_author = true;
+        }
+        let (grants, error) = self.access.look_up(group.author.user_id).await;
+        let mut allowed = grants;
+        if let Some(error) = error.filter(|error| !error.is_permanent()) {
+            allowed = Grants::OWNER;
+            open.get_or_insert(Unknown(Question::Access(group.author.user_id), error));
+        }
         let participation = match conversation {
             Conversation::Group => self.participation_of(chat_id).await?,
             _ => None,
@@ -3534,42 +3575,52 @@ impl Runtime {
         {
             self.loop_cap_reached(chat_id, limit).await;
         }
-        let decision = decide_intake(IntakeFacts {
-            message: &group,
-            bot_user_id: self.config.bot_user_id,
-            grants,
-            work,
-            participation: participation_mode,
-            loop_verdict,
-        });
-        // In a group thread it follows, every message from a person with
-        // access is for the agent; the thread stays a group thread for
-        // placement and join context.
-        let decision = match decision {
-            IntakeDecision::Observe {
-                reason: ObserveReason::Unaddressed,
-                ..
-            } if followed == Some(true)
-                && conversation == Conversation::Group
-                && !group.author.kind.is_agent()
-                && !matches!(
-                    participation_mode,
-                    Some(ParticipationMode::Muted | ParticipationMode::MentionsOnly)
-                ) =>
-            {
-                let required = required_operation(&group, work);
-                if grants.permits(required) {
-                    IntakeDecision::Act {
-                        reason: DirectReason::WorkThread,
-                        join: false,
-                        required,
+        let decide = |group: &GroupMessage, grants: Grants| {
+            let decision = decide_intake(IntakeFacts {
+                message: group,
+                bot_user_id: self.config.bot_user_id,
+                grants,
+                work,
+                participation: participation_mode,
+                loop_verdict,
+            });
+            // In a group thread it follows, every message from a person with
+            // access is for the agent; the thread stays a group thread for
+            // placement and join context.
+            match decision {
+                IntakeDecision::Observe {
+                    reason: ObserveReason::Unaddressed,
+                    ..
+                } if followed == Some(true)
+                    && conversation == Conversation::Group
+                    && !group.author.kind.is_agent()
+                    && !matches!(
+                        participation_mode,
+                        Some(ParticipationMode::Muted | ParticipationMode::MentionsOnly)
+                    ) =>
+                {
+                    let required = required_operation(group, work);
+                    if grants.permits(required) {
+                        IntakeDecision::Act {
+                            reason: DirectReason::WorkThread,
+                            join: false,
+                            required,
+                        }
+                    } else {
+                        decision
                     }
-                } else {
-                    decision
                 }
+                decision => decision,
             }
-            decision => decision,
         };
+        let acts = |decision: &IntakeDecision| matches!(decision, IntakeDecision::Act { .. });
+        let decision = decide(&group, grants);
+        if let Some(open) = open
+            && !acts(&decision)
+            && acts(&decide(&meant, allowed))
+        {
+            return Err(open.into());
+        }
         if widget_call.is_none()
             && !group.author.kind.is_agent()
             && matches!(
@@ -3586,7 +3637,7 @@ impl Runtime {
         }
         // Only an acted-on agent message counts as handled: a streamed reply
         // that was observed can still be edited into a handoff later.
-        let acted = matches!(decision, IntakeDecision::Act { .. });
+        let acted = acts(&decision);
         let result = match decision {
             IntakeDecision::Act { join, required, .. } => {
                 if join
@@ -3652,23 +3703,35 @@ impl Runtime {
         result
     }
 
-    /// Who wrote the replied-to message (0 when unknown), and whether it
-    /// mentioned `sender`: a reply to this agent's message from someone it
-    /// asked is the answer it asked for (a hand-back). Read from Inline, not
-    /// remembered, so it holds across restarts.
-    async fn replied_to(&self, chat_id: i64, reply_id: i64, sender: i64) -> (i64, bool) {
-        let mine = self.agent.sent.lock().expect("sent").contains(&reply_id);
-        let known = if mine { self.config.bot_user_id } else { 0 };
+    /// Who wrote the replied-to message, and whether it mentioned `sender`: a
+    /// reply to this agent's message from someone it asked is the answer it
+    /// asked for (a hand-back). Read from Inline, not remembered, so it holds
+    /// across restarts. `None` when Inline has no such message: then the reply
+    /// is like any other message here. In the DM it counts as this agent's
+    /// then, and while Inline doesn't say: nobody else can be meant there.
+    async fn replied_to(
+        &self,
+        chat_id: i64,
+        reply_id: i64,
+        sender: i64,
+    ) -> (Option<(i64, bool)>, Option<Unknown>) {
+        let mine = chat_id == self.config.dm_chat_id
+            || self.agent.sent.lock().expect("sent").contains(&reply_id);
+        let mine = mine.then_some((self.config.bot_user_id, false));
         match api::get_messages(&self.agent.bot, chat_id, vec![reply_id]).await {
-            Ok(messages) => messages
-                .iter()
-                .find(|replied| replied.id == reply_id)
-                .map_or((known, false), |replied| {
-                    (replied.from_id, asked(replied, sender))
-                }),
+            Ok(messages) => {
+                let mut messages = messages.iter();
+                let replied = messages.find(|replied| replied.id == reply_id);
+                let replied = replied.map(|replied| (replied.from_id, asked(replied, sender)));
+                (replied.or(mine), None)
+            }
             Err(error) => {
                 log::debug!(target: "inline::bridge::v2", "chat={chat_id} reply lookup failed: {error}");
-                (known, false)
+                if error.is_permanent() {
+                    return (mine, None);
+                }
+                let unknown = Unknown(Question::Message(reply_id), error);
+                (mine.or(Some((0, false))), Some(unknown))
             }
         }
     }
@@ -6587,11 +6650,15 @@ fn stops_work(event: &ClientEvent) -> bool {
     )
 }
 
-/// Whether Inline answers again about a thread the bridge doesn't know.
-async fn answers_about(bot: &InlineClient, chat_id: i64) -> bool {
-    let away = |error: api::ApiError| !error.is_permanent();
-    !api::get_chat(bot, chat_id).await.is_err_and(away)
-        && !api::participations(bot, chat_id).await.is_err_and(away)
+/// Whether Inline answers a question about a chat again.
+async fn answers(bot: &InlineClient, access: &Access, chat_id: i64, question: Question) -> bool {
+    let error = match question {
+        Question::Thread => api::get_chat(bot, chat_id).await.err(),
+        Question::Participation => api::participations(bot, chat_id).await.err(),
+        Question::Message(id) => api::get_messages(bot, chat_id, vec![id]).await.err(),
+        Question::Access(user_id) => access.look_up(user_id).await.1,
+    };
+    error.is_none_or(|error| error.is_permanent())
 }
 
 /// One lookup of a thread's work, bounded.

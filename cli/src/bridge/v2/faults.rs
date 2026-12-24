@@ -805,7 +805,10 @@ async fn replayed_agent_progress_does_not_invoke_or_exhaust_the_loop_guard() {
 
 #[tokio::test]
 async fn a_refused_agent_mention_streamed_in_many_edits_takes_one_loop_hop() {
-    let (mut runtime, harness, mut cleanup) = fixture(false);
+    let backend = inline_client::InMemoryBackend::new();
+    // Inline says nobody else may use the agent.
+    threads(&backend, &[]);
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
     runtime
         .agent
         .names
@@ -2365,8 +2368,20 @@ struct Threads {
     away: bool,
     /// The bot's part in them; `None` when only that can't be read.
     part: Option<proto::AgentParticipationMode>,
+    /// Message → who wrote it.
+    written: HashMap<i64, i64>,
+    /// User 3 may use the bot, by name or as a member of a group.
+    guest: Option<Guest>,
+    /// What user 3 may do, and whom agent 5 acts for (user 1), can't be read.
+    guest_unread: bool,
     refused: usize,
     posts: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Guest {
+    Named,
+    Member,
 }
 
 fn threads(
@@ -2380,6 +2395,9 @@ fn threads(
             .collect(),
         away: false,
         part: Some(proto::AgentParticipationMode::Active),
+        written: HashMap::new(),
+        guest: None,
+        guest_unread: false,
         refused: 0,
         posts: 0,
     }));
@@ -2421,7 +2439,66 @@ fn threads(
                     },
                 ))
             }
+            proto::rpc_call::Input::GetMessages(input) if !threads.away => {
+                let message = |id: &i64| {
+                    threads.written.get(id).map(|from| proto::Message {
+                        id: *id,
+                        from_id: *from,
+                        ..Default::default()
+                    })
+                };
+                Some(proto::rpc_result::Result::GetMessages(
+                    proto::GetMessagesResult {
+                        messages: input.message_ids.iter().filter_map(message).collect(),
+                        ..Default::default()
+                    },
+                ))
+            }
+            proto::rpc_call::Input::ListAgentGrants(_)
+                if !(threads.away
+                    || threads.guest_unread && threads.guest == Some(Guest::Named)) =>
+            {
+                let grant = |guest| proto::AgentGrant {
+                    user_id: if guest == Guest::Named { 3 } else { 0 },
+                    operations: guest_operations(),
+                    ..Default::default()
+                };
+                Some(proto::rpc_result::Result::ListAgentGrants(
+                    proto::ListAgentGrantsResult {
+                        grants: threads.guest.map(grant).into_iter().collect(),
+                        ..Default::default()
+                    },
+                ))
+            }
+            proto::rpc_call::Input::GetAgentAccess(input)
+                if !threads.away && !threads.guest_unread =>
+            {
+                let guest = input.user_id == 3 && threads.guest.is_some();
+                Some(proto::rpc_result::Result::GetAgentAccess(
+                    proto::GetAgentAccessResult {
+                        operations: if guest { guest_operations() } else { vec![] },
+                        ..Default::default()
+                    },
+                ))
+            }
+            proto::rpc_call::Input::GetUsers(input) if !threads.away && !threads.guest_unread => {
+                let user = |id: &i64| proto::User {
+                    id: *id,
+                    bot: Some(*id == 5),
+                    bot_info: (*id == 5).then_some(proto::BotInfo {
+                        owner: Some(proto::bot_info::Owner::OwnerUserId(1)),
+                    }),
+                    ..Default::default()
+                };
+                Some(proto::rpc_result::Result::GetUsers(proto::GetUsersResult {
+                    users: input.user_ids.iter().map(user).collect(),
+                }))
+            }
             proto::rpc_call::Input::GetChat(_)
+            | proto::rpc_call::Input::GetUsers(_)
+            | proto::rpc_call::Input::GetMessages(_)
+            | proto::rpc_call::Input::ListAgentGrants(_)
+            | proto::rpc_call::Input::GetAgentAccess(_)
             | proto::rpc_call::Input::GetAgentParticipations(_) => {
                 threads.refused += 1;
                 None
@@ -2439,6 +2516,11 @@ fn threads(
         Box::pin(std::future::ready(result.ok_or_else(lost)))
     });
     threads
+}
+
+fn guest_operations() -> Vec<i32> {
+    use proto::AgentGrantOperation::{Invoke, Steer};
+    vec![Invoke as i32, Steer as i32]
 }
 
 /// Past the point where a message for the agent gets a notice, with this many
@@ -2543,6 +2625,176 @@ async fn a_first_mention_waits_until_the_agents_part_is_known() {
     ]);
     until(|| texts(&harness).len() == 2).await;
     assert_eq!(texts(&harness), ["@Fault handle this", "elsewhere"]);
+}
+
+/// Whom a reply answers decides whether it is for the agent, in its own threads
+/// too. While Inline doesn't say who wrote that message, the reply waits; one
+/// that names the agent doesn't.
+#[tokio::test]
+async fn a_reply_waits_until_inline_says_whom_it_answers() {
+    use proto::DialogFollowMode::Unspecified;
+    let (owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    owner.store(true, Ordering::SeqCst);
+    let threads = threads(&backend, &[(21, 2, Unspecified), (31, 1, Unspecified)]);
+    // Before this run: 401 by the agent, 402 by the sender, 403 by someone else.
+    threads.lock().unwrap().written = HashMap::from([(401, 2), (402, 1), (403, 3)]);
+    let reply = |event: ClientEvent, to: i64| {
+        let ClientEvent::MessageStored { mut message } = event else {
+            unreachable!()
+        };
+        message.reply_to_message_id = Some(InlineId::new(to));
+        ClientEvent::MessageStored { message }
+    };
+    backend.push_event_batch(vec![typed(21, 581, "first"), mention(31, 582)]);
+    until(|| texts(&harness).len() == 2).await;
+    threads.lock().unwrap().away = true;
+    backend.push_event_batch(vec![reply(mention(21, 583), 403)]);
+    until(|| texts(&harness).len() == 3).await;
+    backend.push_event_batch(vec![
+        reply(typed(21, 584, "about your answer"), 401),
+        reply(typed(21, 585, "about mine"), 402),
+        reply(typed(21, 586, "lunch?"), 403),
+        typed(21, 587, "last"),
+        reply(typed(31, 588, "go on"), 401),
+        reply(typed(31, 589, "lunch?"), 403),
+        reply(mention(31, 590), 403),
+        reply(typed(21, 592, "about one that is gone"), 404),
+        // In the DM nobody else can be meant.
+        reply(typed(9, 591, "elsewhere"), 402),
+    ]);
+    until(|| texts(&harness).len() == 4).await;
+    refused_for_long(&threads, 2).await;
+    assert_eq!(texts(&harness)[3..], ["elsewhere"]);
+    // Only the question about the message is still open here.
+    threads.lock().unwrap().part = None;
+    threads.lock().unwrap().away = false;
+    until(|| texts(&harness).len() == 10).await;
+    let answered = &texts(&harness)[4..];
+    let of = |wanted: &[&str]| -> Vec<String> {
+        let mut texts = answered.to_vec();
+        texts.retain(|text| wanted.contains(&text.as_str()));
+        texts
+    };
+    let own = [
+        "about your answer",
+        "about mine",
+        "last",
+        "about one that is gone",
+    ];
+    assert_eq!(of(&own), own);
+    let shared = ["go on", "@Fault handle this"];
+    assert_eq!(of(&shared), shared);
+
+    // The agent learns which message is meant, and whose it is.
+    let signed = |event: ClientEvent| {
+        let ClientEvent::MessageStored { mut message } = event else {
+            unreachable!()
+        };
+        message.metadata.via = Some(inline_client::MessageViaRecord {
+            app: Some("codex".into()),
+            ..Default::default()
+        });
+        ClientEvent::MessageStored { message }
+    };
+    backend.push_event_batch(vec![
+        reply(typed(9, 593, "about mine here"), 402),
+        signed(reply(typed(9, 594, "from another agent of mine"), 401)),
+    ]);
+    until(|| texts(&harness).len() == 12).await;
+    let meant = |text: &str| {
+        let received = harness.session.received.lock().unwrap();
+        let mut received = received.iter();
+        let input = received.find(|input| input.content.text == text).unwrap();
+        let envelope = input.content.envelope.as_ref().unwrap();
+        (envelope.reply_to_message_id, envelope.reply_to_user_id)
+    };
+    assert_eq!(meant("elsewhere"), (Some(402), Some(2)));
+    assert_eq!(meant("about mine here"), (Some(402), Some(1)));
+    assert_eq!(meant("from another agent of mine"), (Some(401), Some(2)));
+}
+
+/// While Inline doesn't say what a guest may do, their message for the agent
+/// waits, and they aren't told that they have no access. What people say to
+/// each other doesn't wait, nor does the owner.
+#[tokio::test]
+async fn a_guests_message_waits_until_inline_says_what_they_may_do() {
+    use proto::DialogFollowMode::{Following, Unspecified};
+    let from = |sender: i64, event: ClientEvent| {
+        let ClientEvent::MessageStored { mut message } = event else {
+            unreachable!()
+        };
+        message.sender_id = InlineId::new(sender);
+        ClientEvent::MessageStored { message }
+    };
+    for guest in [Guest::Named, Guest::Member] {
+        let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+        let chats = [
+            (21, 2, Unspecified),
+            (31, 1, Unspecified),
+            (41, 1, Following),
+        ];
+        let threads = threads(&backend, &chats);
+        {
+            let mut threads = threads.lock().unwrap();
+            threads.guest = Some(guest);
+            threads.guest_unread = true;
+        }
+        backend.push_event_batch(vec![from(3, typed(31, 601, "lunch?")), mention(31, 602)]);
+        until(|| texts(&harness).len() == 1).await;
+        let posts = threads.lock().unwrap().posts;
+        backend.push_event_batch(vec![
+            from(3, typed(21, 603, "in the agent's own")),
+            from(3, mention(31, 604)),
+            from(3, typed(41, 605, "in one it follows")),
+            typed(10, 606, "elsewhere"),
+        ]);
+        until(|| texts(&harness).len() == 2).await;
+        refused_for_long(&threads, 3).await;
+        assert_eq!(texts(&harness)[1..], ["elsewhere"]);
+        assert_eq!(threads.lock().unwrap().posts, posts);
+        threads.lock().unwrap().guest_unread = false;
+        until(|| texts(&harness).len() == 5).await;
+        // Someone without access is still refused.
+        backend.push_event_batch(vec![
+            from(4, typed(21, 607, "me too")),
+            typed(21, 608, "last"),
+        ]);
+        until(|| texts(&harness).len() == 6).await;
+        assert_eq!(texts(&harness)[5..], ["last"]);
+    }
+}
+
+/// Another agent may do what its owner may. While Inline doesn't say whose it
+/// is, its message waits as well. Once that is known, the list of grants isn't
+/// needed for it.
+#[tokio::test]
+async fn an_agents_message_waits_until_inline_says_whose_it_is() {
+    let from_agent = |message_id: i64| {
+        let mut message = mention_from_agent(message_id);
+        message.chat_id = InlineId::new(31);
+        message.sender_id = InlineId::new(5);
+        ClientEvent::MessageStored { message }
+    };
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(&backend, &[(31, 1, proto::DialogFollowMode::Unspecified)]);
+    threads.lock().unwrap().guest_unread = true;
+    backend.push_event_batch(vec![from_agent(611), typed(10, 612, "elsewhere")]);
+    until(|| texts(&harness).len() == 1).await;
+    refused_for_long(&threads, 1).await;
+    assert_eq!(texts(&harness), ["elsewhere"]);
+    threads.lock().unwrap().guest_unread = false;
+    until(|| texts(&harness).len() == 2).await;
+    {
+        let mut threads = threads.lock().unwrap();
+        threads.guest = Some(Guest::Named);
+        threads.guest_unread = true;
+    }
+    let changed = ClientEvent::AgentAccessChanged {
+        chat_id: None,
+        user_id: None,
+    };
+    backend.push_event_batch(vec![changed, from_agent(613)]);
+    until(|| texts(&harness).len() == 3).await;
 }
 
 /// A thread between people that is made the agent's: what the bridge knew no
@@ -4658,13 +4910,16 @@ async fn a_widget_call_is_a_turn_from_its_viewer_replying_to_the_widget() {
 
 #[tokio::test]
 async fn a_widget_call_from_someone_without_access_is_refused_with_a_toast() {
-    let (mut runtime, harness, _cleanup) = fixture(false);
-    runtime.agent.names.remember(5, "Guest".into()).await;
+    let backend = inline_client::InMemoryBackend::new();
+    // Inline says nobody else may use the agent.
+    threads(&backend, &[]);
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend);
+    runtime.agent.names.remember(3, "Guest".into()).await;
     runtime.agent.sent.lock().unwrap().insert(40);
     let text = widget_call_text("picker", "choose", b"", 40);
     let toast = tokio::time::timeout(
         Duration::from_secs(2),
-        runtime.on_widget_call(78, 9, 40, 5, &text),
+        runtime.on_widget_call(78, 9, 40, 3, &text),
     )
     .await
     .expect("widget call");
