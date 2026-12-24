@@ -2401,6 +2401,8 @@ struct Threads {
     guest: Option<Guest>,
     /// What user 3 may do, and whom agent 5 acts for (user 1), can't be read.
     guest_unread: bool,
+    /// How often it said something about a thread.
+    read: usize,
     refused: usize,
     posts: usize,
     /// The number the bot's next messages get; none of them arrives without.
@@ -2429,6 +2431,7 @@ fn threads(
         written: HashMap::new(),
         guest: None,
         guest_unread: false,
+        read: 0,
         refused: 0,
         posts: 0,
         answers: None,
@@ -2445,7 +2448,9 @@ fn threads(
         };
         let result = match input {
             proto::rpc_call::Input::GetChat(input) if !threads.away => {
-                known(input.peer_id).map(|(creator, follow)| {
+                let known = known(input.peer_id);
+                threads.read += usize::from(known.is_some());
+                known.map(|(creator, follow)| {
                     proto::rpc_result::Result::GetChat(proto::GetChatResult {
                         chat: Some(proto::Chat {
                             created_by: Some(creator),
@@ -2670,6 +2675,25 @@ async fn a_message_waits_until_inline_says_whose_thread_it_is() {
         of(&["lunch?", "@Fault handle this"]),
         ["@Fault handle this"]
     );
+}
+
+/// Whose thread it is and whether the agent follows it come from one answer.
+#[tokio::test]
+async fn a_new_thread_is_read_once() {
+    use proto::DialogFollowMode::{Following, Unfollowed, Unspecified};
+    let (owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    owner.store(true, Ordering::SeqCst);
+    for (chat, follow) in [(21, Unspecified), (22, Following), (24, Unfollowed)] {
+        let threads = threads(&backend, &[(chat, 2, follow)]);
+        let taken = texts(&harness).len();
+        backend.push_event_batch(vec![
+            typed(chat, 541 + chat, "first"),
+            typed(10, 641 + chat, "elsewhere"),
+        ]);
+        let own = usize::from(chat != 24);
+        until(|| texts(&harness).len() == taken + own + 1).await;
+        assert_eq!(threads.lock().unwrap().read, 1, "chat {chat}");
+    }
 }
 
 /// A waiting message is asked about again as soon as the connection is back,

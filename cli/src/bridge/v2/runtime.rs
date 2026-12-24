@@ -1741,7 +1741,6 @@ impl Runtime {
         }
     }
 
-    /// Whether this agent created the chat (cached; a failed lookup is not).
     /// This bot's follow mode in `chat_id`; `None` when it has made no choice.
     async fn following(&mut self, chat_id: i64) -> Result<Option<bool>, Unknown> {
         const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
@@ -1754,34 +1753,23 @@ impl Runtime {
         {
             return Ok(Some(choice));
         }
-        if let Some((mode, read)) = self.follows.get(&chat_id)
+        let known = self.follows.get(&chat_id).copied();
+        if let Some((mode, read)) = known
             && (mode.is_some() || read.is_some_and(|read| read.elapsed() < RECHECK))
         {
-            return Ok(*mode);
+            return Ok(mode);
         }
-        let mode = match api::get_chat(&self.agent.bot, chat_id).await {
-            Ok(result) => {
-                result.dialog.and_then(|dialog| {
-                    match proto::DialogFollowMode::try_from(dialog.follow_mode?) {
-                        Ok(proto::DialogFollowMode::Following) => Some(true),
-                        Ok(proto::DialogFollowMode::Unfollowed) => Some(false),
-                        _ => None,
-                    }
-                })
+        if let Err(error) = self.read_thread(chat_id).await {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} follow lookup failed: {error}");
+            // The agent works in its own threads until told not to.
+            let own = self.own_threads.get(&chat_id) == Some(&true);
+            if known.is_none() && !own && !error.is_permanent() {
+                return Err(Unknown(Question::Thread, error));
             }
-            Err(error) => {
-                log::warn!(target: "inline::bridge::v2", "chat={chat_id} follow lookup failed: {error}");
-                match self.follows.get(&chat_id) {
-                    Some((mode, _)) => *mode,
-                    // The agent works in its own threads until told not to.
-                    None if self.own_threads.get(&chat_id) == Some(&true) => None,
-                    None if error.is_permanent() => None,
-                    None => return Err(Unknown(Question::Thread, error)),
-                }
-            }
-        };
-        self.follows.insert(chat_id, (mode, Some(Instant::now())));
-        Ok(mode)
+            let mode = known.and_then(|(mode, _)| mode);
+            self.follows.insert(chat_id, (mode, Some(Instant::now())));
+        }
+        Ok(self.follows.get(&chat_id).and_then(|(mode, _)| *mode))
     }
 
     async fn set_following(&mut self, chat_id: i64, follow: bool) -> Result<(), String> {
@@ -1806,45 +1794,56 @@ impl Runtime {
         Ok(())
     }
 
+    /// Whether the chat is one of this agent's own threads (cached; a failed
+    /// lookup is not).
     async fn is_own_thread(&mut self, chat_id: i64) -> Result<bool, Unknown> {
-        if let Some(own) = self.own_threads.get(&chat_id) {
-            return Ok(*own);
-        }
-        match api::get_chat(&self.agent.bot, chat_id).await {
-            Ok(result) => {
-                // Made by this agent's bot, or bound to it (an agent thread
-                // its owner started in the app).
-                let bound = result
-                    .chat
-                    .as_ref()
-                    .and_then(|chat| chat.agent_context.as_ref())
-                    .filter(|context| context.bot_user_id == self.config.bot_user_id)
-                    .map(|context| context.configuration.clone().unwrap_or_default());
-                // A subthread of the owner's DM is part of the DM, as v1
-                // treated it, whoever opened it.
-                let own = bound.is_some()
-                    || result.chat.as_ref().is_some_and(|chat| {
-                        chat.created_by == Some(self.config.bot_user_id)
-                            || chat.parent_chat_id == Some(self.config.dm_chat_id)
-                    });
-                if let Some(configuration) = bound {
-                    self.bound_settings(
-                        chat_id,
-                        configuration.model_id,
-                        configuration.reasoning_effort_id,
-                    )
-                    .await;
-                    self.bound_project(chat_id, configuration.project_id).await;
-                }
-                self.own_threads.insert(chat_id, own);
-                Ok(own)
+        if !self.own_threads.contains_key(&chat_id)
+            && let Err(error) = self.read_thread(chat_id).await
+        {
+            if !error.is_permanent() {
+                return Err(Unknown(Question::Thread, error));
             }
-            Err(error) if error.is_permanent() => {
-                log::debug!(target: "inline::bridge::v2", "chat={chat_id} lookup refused: {error}");
-                Ok(false)
-            }
-            Err(error) => Err(Unknown(Question::Thread, error)),
+            log::debug!(target: "inline::bridge::v2", "chat={chat_id} lookup refused: {error}");
         }
+        Ok(self.own_threads.get(&chat_id) == Some(&true))
+    }
+
+    /// Reads what decides whom a chat's messages are for: this bot's follow
+    /// mode there and, the first time, whether it's the agent's own thread.
+    async fn read_thread(&mut self, chat_id: i64) -> api::ApiResult<()> {
+        let result = api::get_chat(&self.agent.bot, chat_id).await?;
+        let mode = result.dialog.and_then(|dialog| dialog.follow_mode);
+        let mode = match mode.map(proto::DialogFollowMode::try_from) {
+            Some(Ok(proto::DialogFollowMode::Following)) => Some(true),
+            Some(Ok(proto::DialogFollowMode::Unfollowed)) => Some(false),
+            _ => None,
+        };
+        self.follows.insert(chat_id, (mode, Some(Instant::now())));
+        if self.own_threads.contains_key(&chat_id) {
+            return Ok(());
+        }
+        // Made by this agent's bot, or bound to it (an agent thread its owner
+        // started in the app).
+        let chat = result.chat.unwrap_or_default();
+        let context = chat.agent_context;
+        let bound = context.filter(|context| context.bot_user_id == self.config.bot_user_id);
+        // A subthread of the owner's DM is part of the DM, as v1 treated it,
+        // whoever opened it.
+        let own = bound.is_some()
+            || chat.created_by == Some(self.config.bot_user_id)
+            || chat.parent_chat_id == Some(self.config.dm_chat_id);
+        if let Some(context) = bound {
+            let configuration = context.configuration.unwrap_or_default();
+            self.bound_settings(
+                chat_id,
+                configuration.model_id,
+                configuration.reasoning_effort_id,
+            )
+            .await;
+            self.bound_project(chat_id, configuration.project_id).await;
+        }
+        self.own_threads.insert(chat_id, own);
+        Ok(())
     }
 
     /// Agents went back and forth here without a person: this agent stops
