@@ -300,8 +300,8 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   var textViewTrailingToSendConstraint: NSLayoutConstraint?
   var textViewTrailingToContentConstraint: NSLayoutConstraint?
   let agentPopoverDelegate = ComposeAgentPopoverDelegate()
-  /// Stop or resume while an Agent works: its own circle just left of send,
-  /// never in send's place.
+  /// Stop while an Agent works: its own circle just left of send, never in
+  /// send's place.
   lazy var agentStopHostingController = makeAgentStopHostingController()
   var agentStopView: UIView { agentStopHostingController.view }
   var textViewTrailingToStopConstraint: NSLayoutConstraint?
