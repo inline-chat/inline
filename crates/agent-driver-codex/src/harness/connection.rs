@@ -2102,7 +2102,9 @@ fn open_error(error: PeerError) -> OpenError {
                 detail: None,
             });
         }
-        if message.contains("not found") || message.contains("no rollout") {
+        // Only the thread: a missing model provider or project is "not found"
+        // too, and a session that is gone gives way to a new one.
+        if message.contains("no rollout found") || message.contains("thread not found") {
             return OpenError::NotFound;
         }
     }
@@ -2202,6 +2204,25 @@ fn op_error(error: PeerError) -> OpError {
 mod tests {
     use super::*;
     use inline_agent_bridge::TurnOutcome;
+
+    #[test]
+    fn only_a_missing_thread_is_a_session_that_is_gone() {
+        let opened = |message: &str| {
+            open_error(PeerError::Remote(crate::peer::RemoteError {
+                code: Some(-32600),
+                message: message.into(),
+            }))
+        };
+        for gone in [
+            "no rollout found for thread id 0199",
+            "thread not found: 0199",
+        ] {
+            assert_eq!(opened(gone), OpenError::NotFound);
+        }
+        for other in ["Model provider `work` not found", "project not found: 7"] {
+            assert!(matches!(opened(other), OpenError::Driver(_)), "{other}");
+        }
+    }
 
     #[cfg(unix)]
     fn scripted_harness(closing: bool) -> (tempfile::TempDir, CodexHarness) {

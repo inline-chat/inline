@@ -118,6 +118,8 @@ struct FakeSession {
     unread: Mutex<Vec<InputId>>,
     /// The next answer comes back as this input.
     follow_up: Mutex<Option<String>>,
+    /// It takes no input.
+    refuses: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSession {
@@ -195,6 +197,9 @@ impl Session for FakeSession {
             let n = self.sends.fetch_add(1, Ordering::SeqCst);
             if self.unknown_first && n == 0 {
                 return Err(SendError::Unknown("the reply was lost".into()));
+            }
+            if self.refuses.load(Ordering::SeqCst) {
+                return Err(SendError::Rejected("not now".into()));
             }
             if self.turns {
                 return self.send_turns(n, input);
@@ -755,6 +760,7 @@ fn session_fixture_on(
         slow_stop: Mutex::new(None),
         unread: Mutex::new(Vec::new()),
         follow_up: Mutex::new(None),
+        refuses: Default::default(),
     });
     let harness = Arc::new(FakeHarness {
         session,
@@ -5996,6 +6002,7 @@ async fn registered_acp_legacy_sessions_inherit_only_their_matching_folder() {
 #[tokio::test]
 async fn a_v1_session_that_does_not_reopen_gives_way_to_a_fresh_one() {
     let (mut runtime, harness, mut cleanup, _other) = v1_fixture("gone-session");
+    connect(&runtime).await;
     harness
         .missing
         .lock()
@@ -6009,6 +6016,286 @@ async fn a_v1_session_that_does_not_reopen_gives_way_to_a_fresh_one() {
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 1);
     until(|| runtime.works[&9].agent_session_id() == Some(1)).await;
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Inline keeps one session per thread and agent: thread 9 has "gone-session",
+/// and any other is refused there.
+#[derive(Default)]
+struct OneSession {
+    /// The sessions thread 9 was connected with, in order.
+    named: Mutex<Vec<String>>,
+    /// This machine never heard that Inline has it.
+    unheard: std::sync::atomic::AtomicBool,
+}
+
+impl OwnerCalls for OneSession {
+    fn connect(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::ConnectAgentSessionResult, String>> {
+        let known = input.session_ref == "gone-session";
+        let result = match input.peer_id {
+            // Only asks which thread has it.
+            None if !known => Ok(proto::ConnectAgentSessionResult::default()),
+            Some(_) if !known => Err("InvalidInput: Bad request (HTTP 400)".to_owned()),
+            _ => Ok(proto::ConnectAgentSessionResult {
+                agent_session: Some(proto::AgentSession {
+                    id: 1,
+                    peer_id: Some(blocks::chat_peer(9)),
+                    ..Default::default()
+                }),
+                state: proto::ConnectAgentSessionState::AlreadyConnected as i32,
+            }),
+        };
+        if input.peer_id.is_some() {
+            self.named.lock().unwrap().push(input.session_ref);
+        }
+        Box::pin(async move { result })
+    }
+
+    fn lookup(
+        &self,
+        input: proto::GetAgentSessionInput,
+    ) -> futures_util::future::BoxFuture<'_, Result<proto::GetAgentSessionResult, LookupError>>
+    {
+        Box::pin(async move {
+            let mut result = Owner.lookup(input).await?;
+            if let Some(connection) = &mut result.connection {
+                connection.session_ref = "gone-session".to_owned();
+            }
+            result
+                .connection
+                .take_if(|_| self.unheard.load(Ordering::SeqCst));
+            Ok(result)
+        })
+    }
+}
+
+/// Claude Code deletes old sessions, and a person can. The next message starts
+/// a new one in the same thread: the agent first gets what was said there, and
+/// the message itself is answered. Later messages come without that, and after
+/// a restart the thread goes on in the new session.
+#[tokio::test]
+async fn a_thread_whose_session_is_gone_goes_on_in_a_new_one() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    let owner = Arc::new(OneSession::default());
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = owner.clone();
+    connect(&runtime).await;
+    let said = |message_id, sender, text: &str| {
+        let mut message = dm_message(message_id, text);
+        message.sender_id = InlineId::new(sender);
+        message
+    };
+    backend.insert_message(said(31, 1, "Fix the sign-in page"));
+    backend.insert_message(said(32, 2, "Fixed it in login.ts"));
+    backend.insert_message(said(33, 3, "Looks good to me"));
+    backend.insert_message(said(40, 1, "a task"));
+    harness.missing.lock().unwrap().push("gone-session".into());
+    runtime
+        .agent
+        .ledger
+        .begin_import(9, "gone-session")
+        .unwrap();
+    runtime.ensure_work(9, None).await.unwrap();
+    let tx = runtime.works[&9].tx.clone();
+    // Said to someone else, and in the thread too: the agent gets it once.
+    let message = ContextMessage {
+        message_id: 33,
+        author_name: "Ann".into(),
+        role: inline_agent_bridge::group::ContextAuthorRole::Teammate,
+        reply_to: None,
+        text: "Looks good to me".into(),
+    };
+    tx.send(Command::Passive { message }).await.unwrap();
+    for message in [40, 41] {
+        let (id, command) = input(&runtime, message);
+        tx.send(command).await.unwrap();
+        until(|| state(&runtime, &id) == Some(InputState::Accepted)).await;
+    }
+    assert_eq!(opened_modes(&harness), ["resume gone-session", "start"]);
+    {
+        let received = harness.session.received.lock().unwrap();
+        assert_eq!(received[0].content.text, "a task");
+        let context = received[0].content.context.as_ref().unwrap();
+        assert!(context.instructions.contains("is gone"), "{context:?}");
+        let conversation = &context.conversation;
+        for line in ["Fix the sign-in page", "Fixed it in login.ts"] {
+            assert!(conversation.contains(line), "{conversation}");
+        }
+        assert_eq!(conversation.matches("Looks good to me").count(), 1);
+        assert!(!conversation.contains("a task"), "{conversation}");
+        assert_eq!(context_of(&received[1]), "");
+        let posted = posted.lock().unwrap();
+        assert_eq!(posted.containing("The old session is gone"), 1);
+        assert_eq!(posted.containing("could not start"), 0);
+    }
+    // What is typed in the new one elsewhere comes in here, as before.
+    let import = runtime.agent.ledger.import_of(9).unwrap().unwrap();
+    assert_eq!(import.session_ref, "fault-session");
+    assert!(import.ready && import.agent_session_id == Some(1));
+    // Opened by its own name, the new session is found in this thread.
+    let new = ProviderSessionId::new("fault-session").unwrap();
+    assert_eq!(runtime.thread_of(&new).await, Ok(Some(9)));
+
+    // Inline still names the old session after a restart.
+    let before = runtime.works.remove(&9).unwrap();
+    before.task.abort();
+    let _ = before.task.await;
+    runtime.ensure_work(9, None).await.unwrap();
+    let (id, command) = input(&runtime, 42);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| state(&runtime, &id) == Some(InputState::Accepted)).await;
+    assert_eq!(opened_modes(&harness)[2..], ["resume fault-session"]);
+    let received = harness.session.received.lock().unwrap();
+    assert_eq!(context_of(&received[2]), "");
+    let posted = posted.lock().unwrap();
+    assert_eq!(posted.containing("The old session is gone"), 1);
+    assert!(
+        owner
+            .named
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|it| it == "gone-session")
+    );
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// The new session is only the thread's once it has a message, and with it what
+/// the thread said before. Until then a restart starts over.
+#[tokio::test]
+async fn a_new_session_that_got_no_message_is_not_kept() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(OneSession::default());
+    connect(&runtime).await;
+    backend.insert_message(dm_message(31, "Fix the sign-in page"));
+    harness.missing.lock().unwrap().push("gone-session".into());
+    for (message, refused) in [(40, true), (41, false)] {
+        harness.session.refuses.store(refused, Ordering::SeqCst);
+        runtime.ensure_work(9, None).await.unwrap();
+        let (id, command) = input(&runtime, message);
+        runtime.works[&9].tx.send(command).await.unwrap();
+        let settled = match refused {
+            true => InputState::Failed,
+            false => InputState::Accepted,
+        };
+        until(|| state(&runtime, &id) == Some(settled)).await;
+        let work = runtime.works.remove(&9).unwrap();
+        work.task.abort();
+        cleanup.tasks.push(work.task);
+    }
+    let again = ["resume gone-session", "start"];
+    assert_eq!(opened_modes(&harness), [again, again].concat());
+    let received = harness.session.received.lock().unwrap();
+    let last = received.last().unwrap();
+    assert!(context_of(last).contains("Fix the sign-in page"));
+}
+
+/// A new session that closes before it got a message is gone too. The next
+/// message starts another, under the name Inline knows.
+#[tokio::test]
+async fn a_new_session_that_closes_without_a_message_is_replaced() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    let owner = Arc::new(OneSession::default());
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = owner.clone();
+    connect(&runtime).await;
+    backend.insert_message(dm_message(31, "Fix the sign-in page"));
+    let gone = ["gone-session".to_owned(), "fault-session".to_owned()];
+    harness.missing.lock().unwrap().extend(gone);
+    let session = &harness.session;
+    session.refuses.store(true, Ordering::SeqCst);
+    runtime.ensure_work(9, None).await.unwrap();
+    let tx = runtime.works[&9].tx.clone();
+    let (first, command) = input(&runtime, 40);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &first) == Some(InputState::Failed)).await;
+    session.refuses.store(false, Ordering::SeqCst);
+    session.hub.emit(Event::State {
+        state: inline_agent_bridge::harness::RunState::Released,
+    });
+    let (second, command) = input(&runtime, 41);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &second) == Some(InputState::Accepted)).await;
+    assert_eq!(
+        opened_modes(&harness),
+        [
+            "resume gone-session",
+            "start",
+            "resume fault-session",
+            "start"
+        ]
+    );
+    let received = session.received.lock().unwrap();
+    assert!(context_of(received.last().unwrap()).contains("Fix the sign-in page"));
+    let named = owner.named.lock().unwrap();
+    assert!(named.iter().all(|it| it == "gone-session"), "{named:?}");
+    let posted = posted.lock().unwrap();
+    assert_eq!(posted.containing("could not start"), 0);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// An import Inline recorded before this machine heard its answer: Inline has
+/// the session that is gone all the same.
+#[tokio::test]
+async fn a_gone_session_inline_recorded_unheard_is_replaced() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    let owner = Arc::new(OneSession::default());
+    owner.unheard.store(true, Ordering::SeqCst);
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = owner.clone();
+    connect(&runtime).await;
+    backend.insert_message(dm_message(31, "Fix the sign-in page"));
+    harness.missing.lock().unwrap().push("gone-session".into());
+    runtime
+        .agent
+        .ledger
+        .begin_import(9, "gone-session")
+        .unwrap();
+    runtime.ensure_work(9, None).await.unwrap();
+    let (id, command) = input(&runtime, 40);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    until(|| state(&runtime, &id) == Some(InputState::Accepted)).await;
+    assert_eq!(opened_modes(&harness), ["resume gone-session", "start"]);
+    let named = owner.named.lock().unwrap();
+    assert!(named.iter().all(|it| it == "gone-session"), "{named:?}");
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Without what the thread said before, a new session would answer blindly:
+/// the chat says so, and the message waits for the next one.
+#[tokio::test]
+async fn a_message_waits_when_the_thread_of_a_gone_session_cannot_be_read() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    // Not connected yet: Inline gives no messages.
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend.clone());
+    harness.missing.lock().unwrap().push("fault-session".into());
+    let tx = spawn_work(&runtime, &mut cleanup);
+    let (first, command) = input(&runtime, 40);
+    tx.send(command).await.unwrap();
+    until(|| posted.lock().unwrap().containing("couldn't be read") == 1).await;
+    assert_eq!(opened_modes(&harness), ["resume fault-session"]);
+    assert_eq!(state(&runtime, &first), Some(InputState::Pending));
+
+    connect(&runtime).await;
+    backend.insert_message(dm_message(31, "Fix the sign-in page"));
+    let (second, command) = input(&runtime, 41);
+    tx.send(command).await.unwrap();
+    until(|| state(&runtime, &second) == Some(InputState::Accepted)).await;
+    assert_eq!(state(&runtime, &first), Some(InputState::Accepted));
+    let received = harness.session.received.lock().unwrap();
+    assert_eq!(received.len(), 2);
+    assert!(context_of(&received[0]).contains("Fix the sign-in page"));
+    assert_eq!(context_of(&received[1]), "");
 }
 
 fn task_report(event: &str, child: i64, text: &str) -> crate::bridge::v2::ledger::LeadEventRecord {

@@ -4423,64 +4423,16 @@ impl Runtime {
     /// message itself.
     async fn join_context(&self, group: &GroupMessage) -> Option<inline_agent_bridge::TurnContext> {
         use inline_agent_bridge::group::{
-            ContextAuthorRole, ContextBudget, ContextMessage, ContextParticipant, JoinContext,
-            JoinContextInput, LinkedThread,
+            ContextBudget, ContextParticipant, JoinContext, JoinContextInput, LinkedThread,
         };
-        let page = self
-            .agent
-            .bot
-            .history(inline_client::HistoryRequest {
-                chat_id: InlineId::new(group.chat_id),
-                limit: Some(JOIN_CONTEXT_MESSAGES),
-                before_message_id: Some(InlineId::new(group.message_id)),
-                after_message_id: None,
-            })
+        let before = Some(group.message_id);
+        let Earlier {
+            page,
+            names,
+            messages: recent,
+        } = earlier_messages(&self.agent, group.chat_id, before, JOIN_CONTEXT_MESSAGES)
             .await
             .ok()?;
-        let mut names: HashMap<i64, String> = HashMap::new();
-        for user in &page.users {
-            let id = user.user_id.get();
-            let name = user
-                .display_name
-                .clone()
-                .or_else(|| user.first_name.clone())
-                .or_else(|| user.username.clone());
-            if let Some(name) = name {
-                self.agent.names.remember(id, name.clone()).await;
-                names.insert(id, name);
-            }
-        }
-        let role = |sender: i64, is_bot: bool| {
-            if sender == self.config.bot_user_id {
-                ContextAuthorRole::Me
-            } else if sender == self.config.owner_user_id {
-                ContextAuthorRole::Owner
-            } else if is_bot {
-                ContextAuthorRole::Agent
-            } else {
-                ContextAuthorRole::Teammate
-            }
-        };
-        let context_message = |message: &MessageRecord, names: &HashMap<i64, String>| {
-            let sender = message.sender_id.get();
-            ContextMessage {
-                message_id: message.message_id.get(),
-                author_name: names
-                    .get(&sender)
-                    .cloned()
-                    .unwrap_or_else(|| format!("user {sender}")),
-                role: role(sender, super::intake::is_agent_authored(message)),
-                reply_to: message.reply_to_message_id.map(InlineId::get),
-                text: super::intake::message_text(&message.content).to_owned(),
-            }
-        };
-        let mut recent: Vec<ContextMessage> = page
-            .messages
-            .iter()
-            .filter(|message| message.message_id.get() != group.message_id)
-            .map(|message| context_message(message, &names))
-            .collect();
-        recent.sort_by_key(|message| message.message_id);
         // The trigger's reply chain, nearest first; ancestors older than the
         // fetched window are read one by one.
         let mut reply_chain = Vec::new();
@@ -4496,7 +4448,7 @@ impl Runtime {
                     let Ok(Some(found)) = found else {
                         break;
                     };
-                    context_message(&found, &names)
+                    context_message(&self.agent, &found, &names)
                 }
             };
             next = message.reply_to;
@@ -4536,7 +4488,11 @@ impl Runtime {
                         .unwrap_or_else(|| format!("user {id}"));
                     ContextParticipant {
                         name,
-                        role: role(id, user.and_then(|user| user.is_bot).unwrap_or(false)),
+                        role: context_role(
+                            &self.agent,
+                            id,
+                            user.and_then(|user| user.is_bot).unwrap_or(false),
+                        ),
                     }
                 })
                 .collect(),
@@ -4729,7 +4685,7 @@ impl Runtime {
         let known = match result.connection {
             Some(connection) if !connection.session_ref.is_empty() => Known {
                 agent_session_id: connection.agent_session.map(|session| session.id),
-                native: Some(ProviderSessionId::new(connection.session_ref)?),
+                native: Some(session_now(&self.agent.ledger, connection.session_ref)?),
                 from_v1: false,
                 fork_from: None,
                 fork_at: None,
@@ -5265,13 +5221,15 @@ impl Runtime {
         if let Ok(Some(record)) = self.agent.ledger.import_by_session(session.as_str()) {
             return Ok(Some(record.chat_id));
         }
+        let was = self.agent.ledger.session_was(session.as_str());
+        let named = was.map_err(|error| error.to_string())?;
         let result = self
             .connect_session(proto::ConnectAgentSessionInput {
                 peer_id: None,
                 bot_user_id: self.config.bot_user_id,
                 provider: self.agent.provider as i32,
                 instance_ref: self.config.installation_id.clone(),
-                session_ref: session.to_string(),
+                session_ref: named.unwrap_or_else(|| session.to_string()),
                 ..Default::default()
             })
             .await?;
@@ -5438,8 +5396,7 @@ impl Runtime {
             })
             .await
             .ok()?;
-        let session_ref = result.connection?.session_ref;
-        ProviderSessionId::new(session_ref)
+        session_now(&self.agent.ledger, result.connection?.session_ref)
             .ok()
             .map(|session| (session, None))
             .or_else(|| self.v1_session(chat_id).map(|(session, _)| (session, None)))
@@ -7123,6 +7080,97 @@ async fn refuse_left(
         left.remove(0);
     }
     true
+}
+
+/// The session a thread goes on in: the one Inline names, or the one that took
+/// its place when it was gone.
+fn session_now(
+    ledger: &Ledger,
+    named: String,
+) -> Result<ProviderSessionId, Box<dyn std::error::Error + Send + Sync>> {
+    let now = ledger.session_now(&named)?;
+    Ok(ProviderSessionId::new(now.unwrap_or(named))?)
+}
+
+/// What a chat said before a message, oldest first.
+pub(super) struct Earlier {
+    pub(super) page: inline_client::HistoryPage,
+    pub(super) names: HashMap<i64, String>,
+    pub(super) messages: Vec<ContextMessage>,
+}
+
+/// A chat's newest messages, or its newest before `before`, as untrusted
+/// context for the agent.
+pub(super) async fn earlier_messages(
+    agent: &Agent,
+    chat_id: i64,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Earlier, api::ApiError> {
+    let page = agent
+        .bot
+        .history(inline_client::HistoryRequest {
+            chat_id: InlineId::new(chat_id),
+            limit: Some(limit),
+            before_message_id: before.map(InlineId::new),
+            after_message_id: None,
+        })
+        .await
+        .map_err(api::ApiError::from)?;
+    let mut names: HashMap<i64, String> = HashMap::new();
+    for user in &page.users {
+        let id = user.user_id.get();
+        let name = user
+            .display_name
+            .clone()
+            .or_else(|| user.first_name.clone())
+            .or_else(|| user.username.clone());
+        if let Some(name) = name {
+            agent.names.remember(id, name.clone()).await;
+            names.insert(id, name);
+        }
+    }
+    let mut messages: Vec<ContextMessage> = page
+        .messages
+        .iter()
+        .map(|message| context_message(agent, message, &names))
+        .collect();
+    messages.sort_by_key(|message| message.message_id);
+    Ok(Earlier {
+        page,
+        names,
+        messages,
+    })
+}
+
+fn context_role(agent: &Agent, sender: i64, is_bot: bool) -> ContextAuthorRole {
+    if sender == agent.bot_user_id {
+        ContextAuthorRole::Me
+    } else if sender == agent.owner_user_id {
+        ContextAuthorRole::Owner
+    } else if is_bot {
+        ContextAuthorRole::Agent
+    } else {
+        ContextAuthorRole::Teammate
+    }
+}
+
+fn context_message(
+    agent: &Agent,
+    message: &MessageRecord,
+    names: &HashMap<i64, String>,
+) -> ContextMessage {
+    let sender = message.sender_id.get();
+    ContextMessage {
+        message_id: message.message_id.get(),
+        author_name: names
+            .get(&sender)
+            .cloned()
+            .unwrap_or_else(|| format!("user {sender}")),
+        role: context_role(agent, sender, super::intake::is_agent_authored(message)),
+        reply_to: message.reply_to_message_id.map(InlineId::get),
+        text: super::intake::message_text(&message.content).to_owned(),
+    }
 }
 
 /// One message as Inline has it now, unless it was deleted.
