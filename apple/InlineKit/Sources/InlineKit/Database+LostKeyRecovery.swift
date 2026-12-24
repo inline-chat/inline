@@ -21,8 +21,9 @@ import UIKit
 ///
 /// Unlike Telegram the renamed folder is not deleted at once: Apple does not say when a restore brings the
 /// keychain back, so the old key could still arrive. If it does, the next launch puts the folder back in place
-/// (`putBack`). Nothing here ever deletes a database a key in the keychain opens. Otherwise it is deleted once a database opens while signed in, which means the person has moved
-/// on. The same step removes a folder left by a crash after the rename.
+/// (`putBack`). A folder no key opens is deleted once a database opens while signed in, which means the person has
+/// moved on; the same step removes a folder left by a crash after the rename. A folder a key still opens is deleted
+/// only with the local data (sign-in, sign-out, Reset Local Data), like the data in place.
 ///
 /// The decisions and file moves here run on every platform so tests can drive them; only iOS calls them.
 enum LostDatabaseKeyRecovery {
@@ -89,8 +90,6 @@ enum LostDatabaseKeyRecovery {
   /// What the launch step did with a renamed folder the current key opens.
   enum PutBack: String, Equatable {
     case restored = "put_back"
-    /// The database in place opens with the key too, so both stay where they are.
-    case bothOpen = "put_back_both_open"
     case failed = "put_back_failed"
   }
 
@@ -211,12 +210,12 @@ enum LostDatabaseKeyRecovery {
     }
   }
 
-  /// At launch, before the database opens: puts back the newest renamed folder the key in the keychain opens.
+  /// Puts back the newest renamed folder the key opens, unless the database in place opens with it.
   ///
   /// That happens when the old key arrives after a restore, or when a launch stopped between the two moves below.
-  /// Only a database in place that the key cannot open, or that has no file, makes room: it is moved aside like any
-  /// other renamed folder, and cleanup deletes it later. When the key opens it too, nothing moves; any other error
-  /// moves nothing either. Stopped between the moves, the next launch finds no database in place and finishes.
+  /// The database in place is checked first: when the key opens it, or it fails for a reason that may pass, nothing
+  /// moves. A rejected or damaged one, or a folder with no file, makes room: it is moved aside like any other renamed
+  /// folder. Stopped between the moves, the next launch finds no database in place and finishes.
   static func putBack(
     directory: URL,
     key: DatabaseKeyAvailability,
@@ -225,26 +224,23 @@ enum LostDatabaseKeyRecovery {
   ) -> PutBack? {
     let candidates = copies(of: directory)
     guard !candidates.isEmpty, case let .available(key) = key else { return nil }
+    switch readability(of: directory, with: key) {
+      case .opens, .failed: return nil
+      case .rejected, .damaged, .missing: break
+    }
     guard let copy = candidates.first(where: { readability(of: $0, with: key) == .opens }) else { return nil }
 
     let fileManager = FileManager.default
     var movedAside: URL?
-    switch readability(of: directory, with: key) {
-      case .opens:
-        return .bothOpen
-      case .rejected, .missing:
-        if fileManager.fileExists(atPath: directory.path) {
-          let aside = copyURL(for: directory, at: now)
-          do {
-            try move(directory, aside)
-            movedAside = aside
-          } catch {
-            log.error("Could not move the database in place aside to put the old one back", error: error)
-            return .failed
-          }
-        }
-      case .failed:
-        return nil
+    if fileManager.fileExists(atPath: directory.path) {
+      let aside = copyURL(for: directory, at: now)
+      do {
+        try move(directory, aside)
+        movedAside = aside
+      } catch {
+        log.error("Could not move the database in place aside to put the old one back", error: error)
+        return .failed
+      }
     }
 
     do {
@@ -260,68 +256,85 @@ enum LostDatabaseKeyRecovery {
     return .restored
   }
 
-  /// Whether a database may be created when none is in place.
-  enum NewDatabase: Equatable {
-    case allowed
-    /// Renamed folders and no key: a key this launch adds itself opens none of them, so a database under it is
-    /// safe. That is the state a stop between the moving and the key in `replaceDatabase` leaves. When the add
-    /// finds a key already there, the read missed it, and that key may open a renamed folder.
-    case onlyUnderAddedKey
-    /// A renamed folder may still open: it could not be put back, or the keychain could not be read. A new
-    /// empty database then could sit beside it under the same key, and both would open.
-    case refused
-  }
-
-  /// What the launch step decided, before the database opens.
-  struct LaunchStep: Equatable {
+  /// What a launch decided before the database opens.
+  struct Launch: Equatable {
+    /// The one key answer this launch uses for everything.
+    var key: DatabaseKeyAvailability
     var putBack: PutBack?
-    var newDatabase: NewDatabase
+    /// With no database in place and a key: whether a new database may be made under it. Only when every renamed
+    /// folder is unreadable with that key, so a new empty database never sits beside one that opens.
+    var mayCreateDatabase: Bool
   }
 
-  /// At launch, before the database opens, with the one key read this launch uses for everything.
-  static func launchStep(
+  static let wipePendingKey = "lostDatabaseKeyWipePending"
+
+  /// At launch, before the database opens. With a database in place the key is read; with none it is read or added,
+  /// and the add never replaces a key the read missed: it returns that key, which then puts its folder back. Costs one
+  /// directory listing when nothing was renamed.
+  static func launch(
     directory: URL,
-    key: DatabaseKeyAvailability,
+    defaults: UserDefaults,
+    loadKey: () -> DatabaseKeyAvailability,
+    getOrCreateKey: () -> DatabaseKeyAvailability,
     now: Date = Date(),
     move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
-  ) -> LaunchStep {
-    let candidates = copies(of: directory)
-    guard !candidates.isEmpty else { return LaunchStep(putBack: nil, newDatabase: .allowed) }
-    let inPlace = FileManager.default.fileExists(atPath: databaseFile(in: directory).path)
-
-    let result = putBack(directory: directory, key: key, now: now, move: move)
-    switch result {
-      case .restored:
-        return LaunchStep(putBack: result, newDatabase: .allowed)
-      case .bothOpen:
-        return LaunchStep(putBack: result, newDatabase: .allowed)
-      case .failed:
-        return LaunchStep(putBack: result, newDatabase: .refused)
-      case nil:
-        switch key {
-          case let .available(value):
-            // Only matters with nothing in place. Every folder must be proven unreadable: one that failed to open for
-            // another reason (busy, I/O) may still be the database.
-            guard !inPlace else { return LaunchStep(putBack: nil, newDatabase: .allowed) }
-            let allUnreadable = copies(of: directory).allSatisfy { isUnreadable($0, with: value) }
-            return LaunchStep(putBack: nil, newDatabase: allUnreadable ? .allowed : .refused)
-          case .notFound:
-            return LaunchStep(putBack: nil, newDatabase: .onlyUnderAddedKey)
-          case .locked, .error:
-            return LaunchStep(putBack: nil, newDatabase: .refused)
-        }
+  ) -> Launch {
+    // A wipe that could not finish goes first, so an earlier account's folder is never put back.
+    if defaults.bool(forKey: wipePendingKey) { wipeCopies(of: directory, defaults: defaults) }
+    let inPlace = { FileManager.default.fileExists(atPath: databaseFile(in: directory).path) }
+    let key = inPlace() ? loadKey() : getOrCreateKey()
+    guard case let .available(value) = key, !copies(of: directory).isEmpty else {
+      return Launch(key: key, putBack: nil, mayCreateDatabase: true)
     }
+    let result = putBack(directory: directory, key: key, now: now, move: move)
+    let mayCreate = inPlace() || copies(of: directory).allSatisfy {
+      switch readability(of: $0, with: value) {
+        case .rejected, .damaged, .missing: true
+        case .opens, .failed: false
+      }
+    }
+    return Launch(key: key, putBack: result, mayCreateDatabase: mayCreate)
   }
 
-  /// On sign-out, like the database itself: deletes every renamed folder, readable or not.
-  static func removeAllCopies(of directory: URL) {
+  /// Whenever local data is wiped (sign-in, sign-out, Reset Local Data): deletes every renamed folder, readable or
+  /// not, like the data in place. One that cannot be deleted is tried again at the next launch, before anything else.
+  static func wipeCopies(of directory: URL, defaults: UserDefaults) {
+    defaults.set(true, forKey: wipePendingKey)
+    var failed = false
     for copy in copies(of: directory) {
       do {
         try FileManager.default.removeItem(at: copy)
       } catch {
-        log.error("Could not delete a renamed database at sign-out", error: error)
+        failed = true
+        log.error("Could not delete a renamed database with the local data", error: error)
       }
     }
+    if !failed { defaults.removeObject(forKey: wipePendingKey) }
+  }
+
+  /// The app's launch step. Renamed folders only ever come from iOS recovery; elsewhere this is a directory listing.
+  static func launchAtStart(directory: URL) -> Launch {
+    let result = launch(
+      directory: directory,
+      defaults: .standard,
+      loadKey: { DatabaseKeyStore.load() },
+      getOrCreateKey: { DatabaseKeyStore.getOrCreate() }
+    )
+    if let putBack = result.putBack {
+      log.info("Lost database key put back: \(putBack.rawValue)")
+      #if os(iOS)
+      report(putBack.rawValue, level: putBack == .restored ? .warning : .error)
+      #endif
+    }
+    if case .available = result.key, !result.mayCreateDatabase {
+      log.warning("A renamed database may still open; not creating a new one")
+    }
+    return result
+  }
+
+  /// With the local data, in `AppDatabase.clearDB` and at sign-in.
+  static func wipeCopiesWithLocalData(directory: URL) {
+    wipeCopies(of: directory, defaults: .standard)
   }
 
   /// Once a database has opened while signed in, by any kind of sign-in: deletes every renamed folder the current
@@ -354,21 +367,25 @@ enum LostDatabaseKeyRecovery {
     return kept
   }
 
-  /// True only when there is no database file, or SQLite read it and rejected the key. Anything else keeps it.
+  /// True only when there is no database file, or SQLite read it and rejected the key. Anything else keeps it,
+  /// a damaged one too: the key may be right.
   static func isUnreadable(_ copy: URL, with key: String?) -> Bool {
     guard let key else { return !FileManager.default.fileExists(atPath: databaseFile(in: copy).path) }
     switch readability(of: copy, with: key) {
       case .missing, .rejected: return true
-      case .opens, .failed: return false
+      case .opens, .damaged, .failed: return false
     }
   }
 
+  /// The same split as `AppDatabase.persistentOpenFailure(for:)`: CORRUPT and NOTADB are the file, the rest may pass.
   enum Readability: Equatable {
     case opens
-    /// SQLite read the file and rejected the key.
+    /// SQLite read the file and rejected it (NOTADB): the wrong key, or not a database at all.
     case rejected
+    /// The key may be right but the file is damaged (CORRUPT).
+    case damaged
     case missing
-    /// Busy, I/O or anything else: says nothing about the key.
+    /// Busy, locked, full, read-only, no access or I/O: may pass by itself, so it says nothing about the file.
     case failed
   }
 
@@ -382,10 +399,17 @@ enum LostDatabaseKeyRecovery {
       defer { try? queue.close() }
       _ = try queue.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM sqlite_master") }
       return .opens
-    } catch let error as DatabaseError where error.resultCode == .SQLITE_NOTADB {
-      return .rejected
     } catch {
-      return .failed
+      return readability(for: error)
+    }
+  }
+
+  static func readability(for error: any Error) -> Readability {
+    guard let error = error as? DatabaseError else { return .failed }
+    switch error.resultCode {
+      case .SQLITE_NOTADB: return .rejected
+      case .SQLITE_CORRUPT: return .damaged
+      default: return .failed
     }
   }
 
@@ -446,17 +470,6 @@ extension LostDatabaseKeyRecovery {
       isActive: UIApplication.shared.applicationState == .active,
       isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
     )
-  }
-
-  /// Before the database opens, with the key read the caller then opens with. Costs one directory listing when
-  /// nothing was renamed. Only a phone with a renamed folder its key still opens pays for opening it, each launch.
-  static func launchStepAtStart(directory: URL, key: DatabaseKeyAvailability) -> LaunchStep {
-    let step = launchStep(directory: directory, key: key)
-    if let result = step.putBack {
-      log.info("Lost database key put back: \(result.rawValue)")
-      report(result.rawValue, level: result == .restored ? .warning : .error)
-    }
-    return step
   }
 
   static func databaseDidOpen(directory: URL) {

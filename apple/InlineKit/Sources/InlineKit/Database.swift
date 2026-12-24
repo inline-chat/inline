@@ -1807,6 +1807,8 @@ public extension AppDatabase {
     try await AppDatabase.shared.dbWriter.write { db in
       try prepareLoginDatabase(db, isCurrent: { auth.isLoginAttemptCurrent(loginAttempt) })
     }
+    // The local data was just wiped for the new sign-in; renamed copies of older data go with it.
+    LostDatabaseKeyRecovery.wipeCopiesWithLocalData(directory: getDatabaseUrl().deletingLastPathComponent())
     log.info("Database prepared for login.")
   }
 
@@ -1872,6 +1874,8 @@ public extension AppDatabase {
     try AppDatabase.shared.dbWriter.write { db in
       try clearTables(db)
     }
+    // Renamed copies of older data go with it: sign-out and Reset Local Data.
+    LostDatabaseKeyRecovery.wipeCopiesWithLocalData(directory: getDatabaseUrl().deletingLastPathComponent())
 
     // Note(@mo): Commented because database file won't be availble for the next user!!!!! If you need this
     // find a way to re-create the database file
@@ -1999,10 +2003,6 @@ public extension AppDatabase {
         )
       }
       try clearDB()
-      #if os(iOS)
-      // Signing out clears the data in place, so renamed copies of older data go too, and only here.
-      LostDatabaseKeyRecovery.removeAllCopies(of: getDatabaseUrl().deletingLastPathComponent())
-      #endif
 
       do {
         // Reset the database passphrase to a default value
@@ -2369,19 +2369,12 @@ public extension AppDatabase {
     let databaseUrl = getDatabaseUrl()
     pathSpan.end()
     let databasePath = databaseUrl.path
-    // One read per launch: the put-back below and the decision to create a database use the same answer.
+    // One key answer per launch: read with a database in place, read or added without one. Putting back a database
+    // moved aside by lost-key recovery, creating a new one and the candidates below all use it.
     let keySpan = PerformanceTrace.begin("DatabaseKeyLoad", category: .launch)
-    let keyAvailability = DatabaseKeyStore.load()
+    let launch = LostDatabaseKeyRecovery.launchAtStart(directory: databaseUrl.deletingLastPathComponent())
+    let keyAvailability = launch.key
     keySpan.end()
-    #if os(iOS)
-    // A database moved aside by lost-key recovery goes back when its key is in the keychain again.
-    let newDatabase = LostDatabaseKeyRecovery.launchStepAtStart(
-      directory: databaseUrl.deletingLastPathComponent(),
-      key: keyAvailability
-    ).newDatabase
-    #else
-    let newDatabase = LostDatabaseKeyRecovery.NewDatabase.allowed
-    #endif
     let fileManager = FileManager.default
     let fileExists = fileManager.fileExists(atPath: databasePath)
     var finalAdmission: PersistentStoreAdmission?
@@ -2469,33 +2462,18 @@ public extension AppDatabase {
 
     // If the database file doesn't exist yet, only create it when the keychain is available.
     if fileExists == false {
-      // The launch's read stands, except that a key it did not find is added (never written over).
-      let newKey: DatabaseKeyAvailability? = switch newDatabase {
-        case .allowed:
-          keyAvailability == .notFound ? DatabaseKeyStore.getOrCreate() : keyAvailability
-        case .onlyUnderAddedKey:
-          switch DatabaseKeyStore.createIfAbsent() {
-            case .created: DatabaseKeyStore.load()
-            case .alreadyExists: nil
-            case .locked: .locked
-            case let .error(status): .error(status: status)
-          }
-        case .refused:
-          nil
-      }
-      guard let newKey else {
-        // A renamed database may still open with the key that is there. A new empty one under that key would sit
-        // beside it; the next promotion reads the key again and puts the folder back.
-        log.warning("Renamed database may still open; using in-memory database until it can be put back")
-        return admit(openInMemory(after: PersistentStoreOpenFailure(
-          reason: .unknown,
-          disposition: .retryable,
-          sqliteCode: nil,
-          sqliteExtendedCode: nil
-        )))
-      }
-      switch newKey {
+      switch keyAvailability {
         case let .available(key):
+          guard launch.mayCreateDatabase else {
+            // A renamed database may still open with this key, after a failed put-back or for a reason that may pass.
+            // A new empty one would sit beside it; the next promotion tries again.
+            return admit(openInMemory(after: PersistentStoreOpenFailure(
+              reason: .unknown,
+              disposition: .retryable,
+              sqliteCode: nil,
+              sqliteExtendedCode: nil
+            )))
+          }
           do {
             return try admit(openPersistent(passphrase: key, candidateLabel: "new_db_key"))
           } catch {
@@ -2659,7 +2637,7 @@ public extension AppDatabase {
           admission: database.persistentStoreAdmission,
           directory: getDatabaseUrl().deletingLastPathComponent(),
           app: app,
-          environment: .live
+          environment: LostDatabaseKeyRecovery.live
         ) else { return nil }
         #else
         return nil
