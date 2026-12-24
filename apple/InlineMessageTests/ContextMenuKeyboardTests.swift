@@ -62,6 +62,9 @@ struct ContextMenuKeyboardTests {
       #expect(list.isContextMenuInteractionActive)
       #expect(menuDismissals == 0)
       try await Task.sleep(for: .seconds(1))
+      // On a busy Mac the sheet is still sliding up by now, and its search field can't take focus yet.
+      for _ in 0 ..< 50 where sheet.isBeingPresented { try await Task.sleep(for: .milliseconds(100)) }
+      #expect(!sheet.isBeingPresented)
       if attempt == 0 {
         let image = UIGraphicsImageRenderer(size: fixture.window.bounds.size).image { _ in
           fixture.window.drawHierarchy(in: fixture.window.bounds, afterScreenUpdates: false)
