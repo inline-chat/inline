@@ -17,7 +17,7 @@ struct BillingSettingsDetailView: View {
   @State private var model = BillingSettingsModel()
 
   // The direct distribution uses Sparkle. Store builds only show status.
-  private static var allowsCheckout: Bool {
+  fileprivate static var allowsCheckout: Bool {
     #if SPARKLE || DEBUG || DEBUG_BUILD
     true
     #else
@@ -122,6 +122,32 @@ struct BillingSettingsDetailView: View {
           Text(spaceStatus(account))
             .font(.callout)
             .foregroundStyle(account.hasSubscription && BillingFormat.isPastDue(account.subscription) ? Color.red : Color.secondary)
+          if account.hasBillableMembers, account.hasSubscription,
+             account.subscription.plan == "team", account.subscription.funding == "stripe" {
+            if account.subscription.interval == "year" {
+              Text(BillingFormat.seats(account))
+                .font(.callout)
+              if account.billableMembers < account.subscription.seats, !account.hasSeatReview {
+                Text(account.billableMembers == 0
+                  ? "There are no billable members. You keep your paid seats until the end of the term."
+                  : "You can reuse unassigned seats. Removing members doesn’t reduce the paid seat count during the year.")
+                  .font(.callout)
+                  .foregroundStyle(.secondary)
+              }
+            } else {
+              Text("\(account.billableMembers) billable members · Monthly changes are prorated on your next invoice.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
+          }
+          if account.hasSeatReview {
+            seatReview(account)
+          }
+          if model.shouldCheckRenewalCard(account) {
+            Text("Seats paid. Check the card for future renewals in Manage Billing. Paying an invoice may leave the old card on your plan.")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+          }
           if account.hasWallet {
             Text("Credit: \(BillingFormat.wallet(account.wallet))")
               .font(.callout)
@@ -135,18 +161,53 @@ struct BillingSettingsDetailView: View {
     } footer: {
       Text(BillingFormat.spacePitch)
       if !offers.isEmpty {
-        Text("Each person counts as one seat. Seat changes are prorated daily on your next invoice.")
+        Text("On annual Team plans, invite people now and review extra seats together. Stripe shows the final amount before you pay.")
       }
     }
   }
 
   @ViewBuilder
+  private func seatReview(_ account: BillingAccount) -> some View {
+    let review = account.seatReview
+    VStack(alignment: .leading, spacing: 5) {
+      Text(BillingFormat.reviewDetails(
+        review, paid: account.subscription.seats, canPay: Self.allowsCheckout && account.subscription.canManage
+      ))
+        .foregroundStyle(review.status == "payment_needed" || review.status == "overdue" ? Color.orange : Color.secondary)
+      if let access = BillingFormat.temporaryAccess(account) {
+        Text(access)
+          .foregroundStyle(.secondary)
+      }
+      if let change = BillingFormat.rosterChange(account) {
+        Text(change)
+          .foregroundStyle(review.targetSeats > account.billableMembers ? Color.orange : Color.secondary)
+      }
+      if !["blocked", "processing", "reconcile"].contains(review.status),
+         review.status != "review" || account.billableMembers >= review.targetSeats {
+        Text(BillingFormat.renewalAfterReview(review))
+          .foregroundStyle(.secondary)
+      }
+      if Self.allowsCheckout, account.subscription.canManage, review.hasReviewKey {
+        Button(BillingFormat.reviewAction(review)) {
+          Task { await model.manage(spaceID: account.spaceID, seatReviewKey: review.reviewKey, realtimeV2) }
+        }
+        .disabled(model.busy)
+      } else if !account.subscription.canManage, !["blocked", "reconcile", "processing"].contains(review.status) {
+        Text(model.payerDescription(review)).foregroundStyle(.secondary)
+      }
+    }
+    .font(.callout)
+    .fixedSize(horizontal: false, vertical: true)
+    .padding(.vertical, 4)
+  }
+
+  @ViewBuilder
   private func spaceAction(_ account: BillingAccount, offers: [BillingPlanOffer]) -> some View {
-    if account.isPro, account.hasSubscription {
+    if account.hasSubscription, account.isPro || account.subscription.canManage {
       if Self.allowsCheckout, account.subscription.canManage {
         manageButton(spaceID: account.spaceID)
       }
-    } else if !offers.isEmpty {
+    } else if !offers.isEmpty, !account.hasBillableMembers || account.billableMembers > 0 {
       Menu("Upgrade") {
         ForEach(offers, id: \.code) { offer in
           Button("\(BillingFormat.planName(offer.plan)) · \(BillingFormat.price(offer))") {
@@ -161,7 +222,9 @@ struct BillingSettingsDetailView: View {
   }
 
   private func spaceStatus(_ account: BillingAccount) -> String {
-    guard account.isPro, account.hasSubscription else { return "Free" }
+    guard account.hasSubscription, account.isPro || account.subscription.canManage else {
+      return account.hasBillableMembers && account.billableMembers == 0 ? "Free · No billable members" : "Free"
+    }
     return BillingFormat.summary(account.subscription)
   }
 
@@ -215,6 +278,50 @@ struct BillingSettingsDetailView: View {
       Text(BillingFormat.paymentFooter)
         .font(.callout)
         .foregroundStyle(.secondary)
+    }
+  }
+}
+
+/// Changes that can affect billing, including completion of a pending signup.
+struct SeatRosterChange: Equatable {
+  let member: InlineKit.Member
+  let pendingSetup: Bool
+  let isBot: Bool
+
+  init(_ item: FullMemberItem) {
+    member = item.member
+    pendingSetup = item.userInfo.user.pendingSetup == true
+    isBot = item.userInfo.user.bot
+  }
+}
+
+/// A read-only count next to member management. A roster update never opens a payment page.
+struct PendingTeamSeatsRow: View {
+  @Environment(\.dependencies) private var dependencies
+  let account: BillingAccount
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Image(systemName: "person.2")
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(BillingFormat.seats(account))
+          .font(.body.weight(.medium))
+        Text(BillingFormat.reviewDetails(
+          account.seatReview, paid: account.subscription.seats,
+          canPay: BillingSettingsDetailView.allowsCheckout && account.subscription.canManage
+        ))
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if let dependencies {
+        Button("View Space Plans…") {
+          dependencies.appBridge.openSettings(dependencies: dependencies, selectedCategory: .billing)
+        }
+      }
     }
   }
 }
@@ -310,12 +417,27 @@ final class BillingSettingsModel {
     }
   }
 
-  /// Last result for this run and the account it belongs to, so reopening the pane draws on the
-  /// first frame without ever showing another account's plan after a switch.
-  private static var cached: (userID: Int64, billing: GetBillingResult, spaceNames: [Int64: String])?
-  private static var cachedForCurrentUser: (billing: GetBillingResult, spaceNames: [Int64: String])? {
-    guard let cached, cached.userID == Auth.shared.getCurrentUserId() else { return nil }
-    return (cached.billing, cached.spaceNames)
+  /// The member list, space settings and billing pane can stay open together.
+  /// Share the latest successful snapshot, never a checkout URL or another user's data.
+  fileprivate struct Snapshot {
+    let userID: Int64
+    let billing: GetBillingResult
+    let spaceNames: [Int64: String]
+    let payerNames: [Int64: String]
+  }
+
+  @MainActor @Observable
+  fileprivate final class Cache {
+    var snapshot: Snapshot?
+    @ObservationIgnored var sequence = 0
+    @ObservationIgnored var applied = 0
+  }
+
+  private static let cache = Cache()
+  private var current: Snapshot? {
+    guard let snapshot = Self.cache.snapshot, snapshot.userID == ownerID,
+          ownerID == Auth.shared.getCurrentUserId() else { return nil }
+    return snapshot
   }
 
   /// How often to ask while checkout is open, in case the pushed update is missed.
@@ -324,8 +446,16 @@ final class BillingSettingsModel {
   private static let pollLimit: Duration = .seconds(30 * 60)
 
   private let log = Log.scoped("BillingSettings")
-  private(set) var billing: GetBillingResult? = BillingSettingsModel.cachedForCurrentUser?.billing
-  private(set) var spaceNames: [Int64: String] = BillingSettingsModel.cachedForCurrentUser?.spaceNames ?? [:]
+  var billing: GetBillingResult? { current?.billing }
+  private var retriedInvoices: [Int64: (target: Int32, term: Int64)] = [:]
+
+  func shouldCheckRenewalCard(_ account: BillingAccount) -> Bool {
+    guard let retry = retriedInvoices[account.spaceID], ownerID == Auth.shared.getCurrentUserId() else { return false }
+    let sub = account.subscription
+    return sub.canManage && !sub.cancelAtPeriodEnd && sub.status == "active"
+      && sub.paidThrough == retry.term && sub.seats >= retry.target
+  }
+
   private(set) var failed = false
   private(set) var busy = false
   var error: BillingError.Message?
@@ -333,39 +463,56 @@ final class BillingSettingsModel {
     didSet { if checkout?.id != oldValue?.id || checkout?.phase != .waiting { stopWatching() } }
   }
 
-  @ObservationIgnored private var loadSequence = 0
   private let ownerID = Auth.shared.getCurrentUserId()
   @ObservationIgnored private var pushWatch: AnyCancellable?
   @ObservationIgnored private var pollTask: Task<Void, Never>?
 
   func spaceName(_ spaceID: Int64) -> String {
-    spaceNames[spaceID] ?? "Space"
+    current?.spaceNames[spaceID] ?? "Space"
+  }
+
+  func pendingSeats(in spaceID: Int64) -> BillingAccount? {
+    guard ownerID == Auth.shared.getCurrentUserId() else { return nil }
+    return billing?.spaces.first { $0.spaceID == spaceID && $0.hasBillableMembers && $0.hasSeatReview }
+  }
+
+  func payerDescription(_ review: BillingSeatReview) -> String {
+    if let name = current?.payerNames[review.payerUserID], !name.isEmpty {
+      return "Only \(name) can approve this payment."
+    }
+    return "Only the plan’s payer can approve this payment."
   }
 
   func load(_ realtime: RealtimeV2) async {
     guard let userID = ownerID, userID == Auth.shared.getCurrentUserId() else { return }
-    loadSequence += 1
-    let sequence = loadSequence
+    Self.cache.sequence += 1
+    let sequence = Self.cache.sequence
     do {
       let result = try await realtime.send(.getBilling())
       guard case let .getBilling(response) = result else { throw BillingSettingsError.invalidResponse }
       let ids = response.spaces.map(\.spaceID)
-      let names = (try? await AppDatabase.shared.reader.read { db in
-        try Space.fetchAll(db, ids: ids)
-      }) ?? []
-      guard sequence == loadSequence, userID == Auth.shared.getCurrentUserId() else { return }
-      spaceNames = Dictionary(uniqueKeysWithValues: names.map { ($0.id, $0.name) })
-      billing = response
+      let payerIDs = Set(response.spaces.compactMap { $0.seatReview.hasPayerUserID ? $0.seatReview.payerUserID : nil })
+      let (names, payers) = (try? await AppDatabase.shared.reader.read { db in
+        (try InlineKit.Space.fetchAll(db, ids: ids), try InlineKit.User.fetchAll(db, ids: Array(payerIDs)))
+      }) ?? ([], [])
+      guard userID == Auth.shared.getCurrentUserId() else { return }
+      if sequence > Self.cache.applied {
+        Self.cache.applied = sequence
+        Self.cache.snapshot = Snapshot(
+          userID: userID, billing: response,
+          spaceNames: Dictionary(uniqueKeysWithValues: names.map { ($0.id, $0.name) }),
+          payerNames: Dictionary(uniqueKeysWithValues: payers.map { ($0.id, $0.displayName) })
+        )
+        BillingAvailability.shared.record(open: true, userID: userID)
+      }
       failed = false
-      BillingAvailability.shared.record(open: true, userID: userID)
-      Self.cached = (userID, response, spaceNames)
-      confirmCheckoutIfLanded(response)
+      if let billing { confirmCheckoutIfLanded(billing) }
     } catch {
-      guard sequence == loadSequence, userID == Auth.shared.getCurrentUserId() else { return }
+      guard sequence > Self.cache.applied, userID == Auth.shared.getCurrentUserId(), !Task.isCancelled else { return }
       log.error("Failed to load billing", error: error)
       if BillingError.reason(of: error) == "billing_unavailable" {
-        billing = nil
-        Self.cached = nil
+        Self.cache.applied = sequence
+        Self.cache.snapshot = nil
         endCheckout()
         BillingAvailability.shared.record(open: false, userID: userID)
       }
@@ -461,18 +608,49 @@ final class BillingSettingsModel {
 
   // MARK: Manage
 
-  func manage(spaceID: Int64?, _ realtime: RealtimeV2) async {
+  func manage(spaceID: Int64?, seatReviewKey: String? = nil, _ realtime: RealtimeV2) async {
     guard !busy, let ownerID, ownerID == Auth.shared.getCurrentUserId() else { return }
     busy = true
     defer { busy = false }
     do {
-      let result = try await realtime.send(.createBillingPortal(spaceID: spaceID))
+      let result = try await realtime.send(.createBillingPortal(spaceID: spaceID, seatReviewKey: seatReviewKey))
       guard case let .createBillingPortal(response) = result else { throw BillingSettingsError.invalidResponse }
       guard ownerID == Auth.shared.getCurrentUserId() else { return }
-      guard NSWorkspace.shared.open(try Self.paymentURL(response.url)) else { throw BillingSettingsError.invalidResponse }
+      let url = try Self.paymentURL(response.url)
+      if seatReviewKey != nil {
+        guard let host = url.host, ["billing.stripe.com", "invoice.stripe.com", "pay.stripe.com"].contains(host),
+              url.user == nil, url.password == nil, url.port == nil
+        else { throw BillingSettingsError.invalidResponse }
+      }
+      guard NSWorkspace.shared.open(url) else { throw BillingSettingsError.invalidResponse }
+      if let seatReviewKey, let spaceID {
+        if let account = pendingSeats(in: spaceID), account.seatReview.status == "payment_needed",
+           account.seatReview.reviewKey == seatReviewKey {
+          retriedInvoices[spaceID] = (account.seatReview.targetSeats, account.subscription.paidThrough)
+        }
+        await load(realtime)
+        watchSeatReview(spaceID, key: seatReviewKey, realtime)
+      } else if let spaceID {
+        retriedInvoices[spaceID] = nil
+      }
     } catch {
       log.error("Failed to open billing portal", error: error)
       self.error = BillingError.message(for: error, forSpace: spaceID != nil)
+      if seatReviewKey != nil { await load(realtime) }
+    }
+  }
+
+  private func watchSeatReview(_ spaceID: Int64, key: String, _ realtime: RealtimeV2) {
+    stopWatching()
+    pollTask = Task { [weak self] in
+      for _ in 0 ..< 60 {
+        try? await Task.sleep(for: Self.pollInterval)
+        guard !Task.isCancelled, let self,
+              let account = self.billing?.spaces.first(where: { $0.spaceID == spaceID }),
+              account.hasSeatReview, account.seatReview.reviewKey == key || account.seatReview.status == "processing"
+        else { return }
+        await self.load(realtime)
+      }
     }
   }
 

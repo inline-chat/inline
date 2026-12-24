@@ -1,8 +1,11 @@
-import InlineGrid
+import AppKit
+import Combine
 import Foundation
+import InlineGrid
 import InlineKit
 import InlineUI
 import Logger
+import RealtimeV2
 import SwiftUI
 
 struct SpaceSettingsView: View {
@@ -11,6 +14,8 @@ struct SpaceSettingsView: View {
   private let onOpenMembers: (() -> Void)?
   private let onExit: (() -> Void)?
 
+  @Environment(\.realtimeV2) private var realtimeV2
+  @State private var billing = BillingSettingsModel()
   @EnvironmentObject private var nav: Nav
   @EnvironmentObject private var data: DataManager
   @Environment(GridRoomService.self) private var gridStore
@@ -163,6 +168,10 @@ struct SpaceSettingsView: View {
         }
       }
 
+      if isAdminOrOwner, let account = billing.pendingSeats(in: spaceId) {
+        Section("Team Seats") { PendingTeamSeatsRow(account: account) }
+      }
+
       Section("Your Access") {
         LabeledContent("Role", value: roleSummary)
         LabeledContent("Permissions") {
@@ -238,6 +247,16 @@ struct SpaceSettingsView: View {
     .scrollContentBackground(.hidden)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .navigationTitle("Space Settings")
+    .task(id: isAdminOrOwner ? viewModel.members.map(SeatRosterChange.init) : nil) {
+      guard isAdminOrOwner else { return }
+      try? await Task.sleep(for: .milliseconds(200))
+      guard !Task.isCancelled else { return }
+      await billing.load(realtimeV2)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      guard isAdminOrOwner, billing.pendingSeats(in: spaceId) != nil else { return }
+      Task { await billing.load(realtimeV2) }
+    }
     .task {
       await membershipStatus.refreshIfNeeded()
       try? await data.getSpace(spaceId: spaceId)
