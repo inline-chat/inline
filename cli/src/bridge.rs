@@ -207,7 +207,7 @@ pub async fn setup_provider(
             println!("{line}");
         }
         if sharing != Default::default()
-            && let Some(note) = relay_share_note(&result.provider)
+            && let Some(note) = relay_share_note(result.provider)
         {
             println!("{note}");
         }
