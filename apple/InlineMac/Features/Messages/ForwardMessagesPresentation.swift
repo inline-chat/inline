@@ -163,6 +163,7 @@ struct ForwardMessagesPresentation: ViewModifier {
       return
     }
 
+    var report = ForwardReport()
     for destination in destinations {
       let destinationPeer = destination.peerId
       do {
@@ -171,15 +172,21 @@ struct ForwardMessagesPresentation: ViewModifier {
           toPeerId: destinationPeer,
           messageIds: selection.messageIds
         ))
+        report.arrived()
 
         if case let .forwardMessages(response) = result, response.updates.isEmpty {
           _ = await Api.realtime.sendQueued(.getChatHistory(peer: destinationPeer))
         }
       } catch {
         Log.shared.error("Forward failed", error: error)
+        report.failed(error)
       }
     }
 
+    if let problem = report.problem {
+      ToastCenter.shared.showError(problem)
+      return
+    }
     ToastCenter.shared.showSuccess(String(localized: "Forwarded to \(destinations.count) chats"))
   }
 }
