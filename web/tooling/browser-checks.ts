@@ -58,6 +58,13 @@ const stop = () => {
     // Already gone.
   }
 }
+// Stopped by hand or by a time limit: a server left behind would hold the port for the next run.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    stop()
+    process.exit(1)
+  })
+}
 
 let ok = false
 try {
