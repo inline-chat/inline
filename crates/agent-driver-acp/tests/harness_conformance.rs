@@ -7,7 +7,7 @@ use std::time::Duration;
 use agent_client_protocol::{Agent, ConnectionTo, schema::v1 as acp};
 use futures_util::StreamExt;
 use inline_agent_bridge::harness::*;
-use inline_agent_bridge::{AgentDriver, ProviderId, ProviderSessionId, TurnOutcome};
+use inline_agent_bridge::{AgentDriver, DriverError, ProviderId, ProviderSessionId, TurnOutcome};
 use inline_agent_driver_acp::{AcpDriver, AcpHarness};
 use tokio::sync::Notify;
 
@@ -46,6 +46,57 @@ fn options(model: &str, effort: &str) -> Vec<acp::SessionConfigOption> {
     ]
 }
 
+/// A session's options, with or without the one that carries its modes.
+fn session_options(modes: bool) -> Vec<acp::SessionConfigOption> {
+    let mut options = options("provider/a", "low");
+    if !modes {
+        options.retain(|option| {
+            !matches!(
+                option.category,
+                Some(acp::SessionConfigOptionCategory::Mode)
+            )
+        });
+    }
+    options
+}
+
+/// The list of modes a session is opened with, when the agent sends one.
+fn mode_list(listed: bool) -> Option<acp::SessionModeState> {
+    let modes = ["build", "plan"].map(|mode| acp::SessionMode::new(mode, mode));
+    listed.then(|| acp::SessionModeState::new("build", modes.to_vec()))
+}
+
+/// How the fake agent brings back a session it had before.
+#[derive(Clone, Copy)]
+enum Reopen {
+    Resume,
+    Load,
+    Fork,
+}
+
+/// What the fake agent does with permission modes.
+#[derive(Clone, Copy)]
+struct Fake {
+    reopen: Reopen,
+    /// A new session lists its modes.
+    lists_on_new: bool,
+    /// A resumed, loaded or forked session lists them again.
+    lists_on_reopen: bool,
+    /// It takes `session/set_mode`.
+    takes_mode: bool,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            reopen: Reopen::Resume,
+            lists_on_new: true,
+            lists_on_reopen: true,
+            takes_mode: true,
+        }
+    }
+}
+
 struct Fixture {
     harness: AcpHarness,
     driver: Arc<AcpDriver>,
@@ -55,6 +106,10 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(Fake::default()).await
+}
+
+async fn fixture_with(fake: Fake) -> Fixture {
     let selections = Arc::new(Mutex::new(Vec::new()));
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let prompt_capture = prompts.clone();
@@ -65,22 +120,36 @@ async fn fixture() -> Fixture {
     let cancel = Arc::new(Notify::new());
     let cancel_request = cancel.clone();
     let agent = Agent.builder()
-        .on_receive_request(async |r: acp::InitializeRequest, responder, _| {
+        .on_receive_request(async move |r: acp::InitializeRequest, responder, _| {
+            let sessions = acp::SessionCapabilities::new();
+            let capabilities = match fake.reopen {
+                Reopen::Resume => acp::AgentCapabilities::new().session_capabilities(sessions.resume(acp::SessionResumeCapabilities::new())),
+                Reopen::Load => acp::AgentCapabilities::new().load_session(true),
+                Reopen::Fork => acp::AgentCapabilities::new().session_capabilities(sessions.fork(acp::SessionForkCapabilities::new())),
+            };
             responder.respond(acp::InitializeResponse::new(r.protocol_version)
                 .agent_info(acp::Implementation::new("opencode", "2.0.32"))
-                .agent_capabilities(acp::AgentCapabilities::new().session_capabilities(
-                    acp::SessionCapabilities::new().resume(acp::SessionResumeCapabilities::new()))))
+                .agent_capabilities(capabilities))
         }, agent_client_protocol::on_receive_request!())
         .on_receive_request(async move |_r: acp::NewSessionRequest, responder, connection: ConnectionTo<agent_client_protocol::Client>| {
             new_session_capture.fetch_add(1, Ordering::SeqCst);
             connection.send_notification(acp::SessionNotification::new("ses_fixture", acp::SessionUpdate::AvailableCommandsUpdate(acp::AvailableCommandsUpdate::new(vec![acp::AvailableCommand::new("fixture-command", "Fixture command")]))))?;
-            responder.respond(acp::NewSessionResponse::new("ses_fixture").config_options(options("provider/a", "low")))
+            responder.respond(acp::NewSessionResponse::new("ses_fixture").config_options(session_options(fake.lists_on_new)))
         }, agent_client_protocol::on_receive_request!())
-        .on_receive_request(async |r: acp::ResumeSessionRequest, responder, _| {
+        .on_receive_request(async move |r: acp::ResumeSessionRequest, responder, _| {
             assert_eq!(r.session_id.to_string(), "ses_fixture");
-            let modes = ["build", "plan"].map(|mode| acp::SessionMode::new(mode, mode));
-            responder.respond(acp::ResumeSessionResponse::new().config_options(options("provider/a", "low"))
-                .modes(acp::SessionModeState::new("build", modes.to_vec())))
+            responder.respond(acp::ResumeSessionResponse::new().config_options(session_options(fake.lists_on_reopen))
+                .modes(mode_list(fake.lists_on_reopen)))
+        }, agent_client_protocol::on_receive_request!())
+        .on_receive_request(async move |r: acp::LoadSessionRequest, responder, _| {
+            assert_eq!(r.session_id.to_string(), "ses_fixture");
+            responder.respond(acp::LoadSessionResponse::new().config_options(session_options(fake.lists_on_reopen))
+                .modes(mode_list(fake.lists_on_reopen)))
+        }, agent_client_protocol::on_receive_request!())
+        .on_receive_request(async move |r: acp::ForkSessionRequest, responder, _| {
+            assert_eq!(r.session_id.to_string(), "ses_fixture");
+            responder.respond(acp::ForkSessionResponse::new("ses_fork").config_options(session_options(fake.lists_on_reopen))
+                .modes(mode_list(fake.lists_on_reopen)))
         }, agent_client_protocol::on_receive_request!())
         .on_receive_request(async move |r: acp::SetSessionConfigOptionRequest, responder, _| {
             let id = r.config_id.to_string();
@@ -94,6 +163,9 @@ async fn fixture() -> Fixture {
         }, agent_client_protocol::on_receive_request!())
         .on_receive_request(async move |r: acp::SetSessionModeRequest, responder, _| {
             mode_capture.lock().unwrap().push(("mode".into(), r.mode_id.to_string()));
+            if !fake.takes_mode {
+                return responder.respond_with_error(agent_client_protocol::Error::new(-32602, "unknown mode"));
+            }
             responder.respond(acp::SetSessionModeResponse::default())
         }, agent_client_protocol::on_receive_request!())
         .on_receive_notification(async move |_r: acp::CancelNotification, _| {
@@ -194,6 +266,14 @@ fn spec(mode: OpenMode) -> OpenSpec {
         after: None,
         output_mode: OutputMode::Detailed,
     }
+}
+/// The fixture's session, brought back the way the fake agent offers.
+fn reopened(way: Reopen) -> OpenSpec {
+    let session = ProviderSessionId::new("ses_fixture").unwrap();
+    spec(match way {
+        Reopen::Resume | Reopen::Load => OpenMode::Resume { session },
+        Reopen::Fork => OpenMode::Fork { session, at: None },
+    })
 }
 fn input(id: &str, text: &str) -> Input {
     Input {
@@ -615,6 +695,84 @@ async fn a_resumed_session_runs_in_its_permission_mode() {
         );
     }
     f.driver.shutdown().await.unwrap();
+}
+
+/// An agent may bring a session back without listing its modes again. The
+/// thread's mode then goes to it by name, once.
+#[tokio::test]
+async fn a_session_opened_without_a_list_of_modes_takes_its_mode_by_name() {
+    for way in [Reopen::Resume, Reopen::Load, Reopen::Fork] {
+        let f = fixture_with(Fake {
+            reopen: way,
+            lists_on_reopen: false,
+            ..Fake::default()
+        })
+        .await;
+        let mut open = reopened(way);
+        open.settings.permission_mode = Some("plan".into());
+        let session = f.harness.open(open).await.unwrap();
+        let mut events = session.events();
+        for id in ["one", "two"] {
+            session.send(input(id, "hello")).await.unwrap();
+            assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
+            assert_eq!(
+                *f.selections.lock().unwrap(),
+                vec![("mode".into(), "plan".into())]
+            );
+        }
+        f.driver.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_message_stops_when_the_agent_refuses_the_mode_it_was_sent_by_name() {
+    let f = fixture_with(Fake {
+        lists_on_reopen: false,
+        takes_mode: false,
+        ..Fake::default()
+    })
+    .await;
+    let mut resume = reopened(Reopen::Resume);
+    resume.settings.permission_mode = Some("plan".into());
+    let session = f.harness.open(resume).await.unwrap();
+    let Err(SendError::Driver(DriverError::Rejected(reason))) =
+        session.send(input("one", "hello")).await
+    else {
+        panic!("the agent refused the mode");
+    };
+    assert_eq!(reason, "unknown mode");
+    assert_eq!(
+        *f.selections.lock().unwrap(),
+        vec![("mode".into(), "plan".into())]
+    );
+    assert!(f.prompts.lock().unwrap().is_empty());
+    // The agent said no and is still there: a thread that picked no mode runs.
+    session.release().await.unwrap();
+    let other = f.harness.open(spec(OpenMode::Start)).await.unwrap();
+    let mut events = other.events();
+    other.send(input("two", "hello")).await.unwrap();
+    assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
+    assert_eq!(f.prompts.lock().unwrap().len(), 1);
+    f.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_without_modes_runs_a_thread_that_picked_none() {
+    for mode in [OpenMode::Start, reopened(Reopen::Resume).mode] {
+        let f = fixture_with(Fake {
+            lists_on_new: false,
+            lists_on_reopen: false,
+            takes_mode: false,
+            ..Fake::default()
+        })
+        .await;
+        let session = f.harness.open(spec(mode)).await.unwrap();
+        let mut events = session.events();
+        session.send(input("one", "hello")).await.unwrap();
+        assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
+        assert!(f.selections.lock().unwrap().is_empty());
+        f.driver.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]

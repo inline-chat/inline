@@ -1315,21 +1315,25 @@ impl AcpDriver {
             let session = sessions.sessions.get(session_id).ok_or_else(|| {
                 DriverError::InvalidSession("ACP session metadata is unavailable".to_string())
             })?;
-            let modes = session.modes.as_ref().ok_or_else(|| {
-                DriverError::Rejected("ACP agent did not advertise permission modes".to_string())
-            })?;
-            let mode_id = modes
-                .available_modes
-                .iter()
-                .find(|mode| mode.id.to_string() == value)
-                .map(|mode| mode.id.clone())
-                .ok_or_else(|| {
-                    DriverError::Rejected(format!(
-                        "ACP agent did not offer the selected permission mode `{value}`"
-                    ))
-                })?;
-            let already_selected = modes.current_mode_id == mode_id;
-            (mode_id, already_selected)
+            match session.modes.as_ref() {
+                Some(modes) => {
+                    let mode_id = modes
+                        .available_modes
+                        .iter()
+                        .find(|mode| mode.id.to_string() == value)
+                        .map(|mode| mode.id.clone())
+                        .ok_or_else(|| {
+                            DriverError::Rejected(format!(
+                                "ACP agent did not offer the selected permission mode `{value}`"
+                            ))
+                        })?;
+                    let already_selected = modes.current_mode_id == mode_id;
+                    (mode_id, already_selected)
+                }
+                // The agent opened this session without a list of modes, so
+                // it is asked for the mode by name and its answer decides.
+                None => (acp::SessionModeId::new(value), false),
+            }
         };
         if already_selected {
             return Ok(());
@@ -2848,12 +2852,17 @@ fn acp_setting_mutation_error(
     error: agent_client_protocol::Error,
     sign_in: &SignIn,
 ) -> DriverError {
-    if error.code == acp::ErrorCode::AuthRequired {
-        return DriverError::AuthenticationRequired(auth_required(sign_in));
+    match error.code {
+        acp::ErrorCode::AuthRequired => DriverError::AuthenticationRequired(auth_required(sign_in)),
+        // The agent said no, so the setting is what it was.
+        acp::ErrorCode::MethodNotFound | acp::ErrorCode::InvalidParams => {
+            DriverError::Rejected(error.to_string())
+        }
+        // Anything else may have happened after the setting changed.
+        _ => DriverError::ProcessExited(format!(
+            "ACP {operation} returned an error after dispatch; provider setting outcome is unknown"
+        )),
     }
-    DriverError::ProcessExited(format!(
-        "ACP {operation} returned an error after dispatch; provider setting outcome is unknown"
-    ))
 }
 
 fn auth_required(sign_in: &SignIn) -> AuthenticationRequired {
