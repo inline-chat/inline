@@ -364,7 +364,13 @@ fn classify(entry: &TranscriptEntry) -> UserInput {
         return UserInput::Ignored;
     }
     let mut words = if trimmed.starts_with("<command-name>") {
-        slash_command(trimmed)
+        let command = slash_command(trimmed);
+        // Inline sends it too, and nothing here says who did. The thread
+        // shows its own already.
+        if command.split(' ').next() == Some("/compact") {
+            return UserInput::Ignored;
+        }
+        command
     } else if let Some(command) = tag(trimmed, "bash-input") {
         format!("! {}", command.trim())
     } else {
@@ -741,6 +747,33 @@ mod tests {
         assert_eq!(turns[0].entries[0].text, "ship it");
         assert_eq!(turns[1].entries[0].text, "/model opus");
         assert!(!turns[1].complete, "the last turn has not ended");
+    }
+
+    /// Sent from Inline, it would stand in the thread a second time.
+    #[test]
+    fn compacting_is_not_a_turn_of_its_own() {
+        let typed = |id, text: &str| user(id, json!(text));
+        let turns = turns(&[
+            typed("u1", "ship it"),
+            assistant("a1", json!([{"type": "text", "text": "ok"}]), "end_turn"),
+            typed(
+                "u2",
+                "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>keep the plan</command-args>",
+            ),
+            typed(
+                "o2",
+                "<local-command-stdout>Compacted </local-command-stdout>",
+            ),
+            typed("u3", "go on"),
+            assistant("a3", json!([{"type": "text", "text": "sure"}]), "end_turn"),
+        ]);
+        let said: Vec<&str> = turns
+            .iter()
+            .flat_map(|turn| &turn.entries)
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(said, ["ship it", "ok", "go on", "sure"]);
+        assert!(turns.iter().all(|turn| !turn.from_inline));
     }
 
     #[test]
