@@ -529,6 +529,8 @@ class GlassComposeAppKit: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    // First, so that staged attachments still get Escape before the bar.
+    syncReplyEscHandler()
     syncAttachmentEscHandler()
 
     guard window != nil else {
@@ -2474,20 +2476,27 @@ class GlassComposeAppKit: NSView {
   }
 
   private var keyMonitorEscUnsubscribe: (() -> Void)?
-  private func addReplyEscHandler() {
-    keyMonitorEscUnsubscribe = dependencies.keyMonitor?.addHandler(
-      for: .escape,
-      key: "compose_reply_\(composeSessionKey)",
-      handler: { [weak self] _ in
-        guard let self else { return }
-        state.closeMessageBar()
-      }
-    )
+  private var isMessageBarOpen = false {
+    didSet { syncReplyEscHandler() }
   }
 
-  private func removeReplyEscHandler() {
-    keyMonitorEscUnsubscribe?()
-    keyMonitorEscUnsubscribe = nil
+  /// Escape closes the bar while the chat is on screen. The handler outlives the composer, so a chat that was
+  /// left with its bar open would keep Escape from the one that is open now.
+  private func syncReplyEscHandler() {
+    let wantsHandler = window != nil && isMessageBarOpen
+    if wantsHandler, keyMonitorEscUnsubscribe == nil {
+      keyMonitorEscUnsubscribe = dependencies.keyMonitor?.addHandler(
+        for: .escape,
+        // Per composer, so one that closes doesn't take the handler of another one for the same chat.
+        key: "compose_reply_\(composeSessionKey)_\(ObjectIdentifier(self).hashValue)",
+        handler: { [weak self] _ in
+          self?.state.closeMessageBar()
+        }
+      )
+    } else if !wantsHandler, let unsubscribe = keyMonitorEscUnsubscribe {
+      unsubscribe()
+      keyMonitorEscUnsubscribe = nil
+    }
   }
 
   private func updateMessageView(
@@ -2503,7 +2512,7 @@ class GlassComposeAppKit: NSView {
       if let message = composedMessage(msgId, chatId: resolvedChatId) {
         messageView.update(with: message, kind: kind)
         messageView.open(animated: animate)
-        addReplyEscHandler()
+        isMessageBarOpen = true
 
         if kind == .editing {
           draftBeforeEdit.begin(typed: textEditor.attributedString, text: editorDraftText())
@@ -2533,7 +2542,7 @@ class GlassComposeAppKit: NSView {
       // Hide and remove the reply view, unless a reply takes the place of an edit
       if !state.hasMessageBar {
         messageView.close(animated: true)
-        removeReplyEscHandler()
+        isMessageBarOpen = false
       }
 
       if kind == .editing {
