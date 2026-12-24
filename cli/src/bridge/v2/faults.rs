@@ -2600,6 +2600,29 @@ async fn a_message_waits_until_inline_says_whose_thread_it_is() {
     );
 }
 
+/// A waiting message is asked about again as soon as the connection is back,
+/// however long the wait has become.
+#[tokio::test]
+async fn a_waiting_message_goes_on_when_the_connection_is_back() {
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(&backend, &[(21, 2, proto::DialogFollowMode::Unspecified)]);
+    threads.lock().unwrap().away = true;
+    backend.push_event_batch(vec![typed(21, 541, "first")]);
+    // Every short wait is used up. The next one is a minute.
+    let short = HELD_LOOKUP_RETRIES.len();
+    for tries in (1..short).step_by(20).chain([short]) {
+        until(|| threads.lock().unwrap().refused >= tries).await;
+    }
+    threads.lock().unwrap().away = false;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(texts(&harness).is_empty());
+    backend.push_event_batch(vec![ClientEvent::StatusChanged {
+        status: inline_client::ClientStatus::Connected,
+        failure: None,
+    }]);
+    until(|| texts(&harness) == ["first"]).await;
+}
+
 /// The first mention in a shared thread waits as well when only the agent's
 /// part in it can't be read, and a changed part is read again.
 #[tokio::test]

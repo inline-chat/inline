@@ -35,7 +35,7 @@ use inline_client::{
 };
 use inline_protocol::proto;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::bridge::runtime::{BotAgentResolver, mentioned_agent_id};
 
@@ -88,7 +88,11 @@ const HELD_LOOKUP_RETRIES: [Duration; 9] = [
 ];
 /// Longer than a test waits, so none is given up on under it.
 #[cfg(test)]
-const HELD_LOOKUP_RETRIES: [Duration; 200] = [Duration::from_millis(20); 200];
+const HELD_LOOKUP_RETRIES: [Duration; 200] = {
+    let mut waits = [Duration::from_millis(20); 200];
+    waits[199] = Duration::from_secs(60);
+    waits
+};
 /// Lookups that may fail (about 22 seconds) before the first sender hears
 /// that the message still waits.
 const HELD_LOOKUPS_BEFORE_NOTICE: usize = 4;
@@ -450,6 +454,8 @@ pub(crate) struct Runtime {
     looked_up: HashMap<i64, Result<proto::GetAgentSessionResult, LookupError>>,
     lookup_tx: mpsc::UnboundedSender<HeldLookup>,
     lookup_rx: Option<mpsc::UnboundedReceiver<HeldLookup>>,
+    /// Changes each time the bot is connected to Inline again.
+    connected: watch::Sender<()>,
     /// A chat a work moved out of → where it went, so cards left behind still
     /// reach it. Messages there never do: the parent may start its own work.
     moved: HashMap<i64, i64>,
@@ -703,6 +709,7 @@ impl Runtime {
             looked_up: HashMap::new(),
             lookup_tx,
             lookup_rx: Some(lookup_rx),
+            connected: watch::Sender::new(()),
             moved,
             moves: Some(moves),
             lead: Some(lead),
@@ -1015,6 +1022,7 @@ impl Runtime {
         }
         let (agent, tx) = (self.agent.clone(), self.lookup_tx.clone());
         let access = self.access.clone();
+        let mut connected = self.connected.subscribe();
         let input = self.work_query(chat_id);
         let lookup = skills::AbortOnDrop::spawn(async move {
             if let Some(question) = unknown {
@@ -1022,7 +1030,9 @@ impl Runtime {
                 // that it waits, and it is never given up.
                 loop {
                     for wait in HELD_LOOKUP_RETRIES {
-                        tokio::time::sleep(wait).await;
+                        // Most often the connection was gone: asked again as
+                        // soon as it is back.
+                        let _ = tokio::time::timeout(wait, connected.changed()).await;
                         if answers(&agent.bot, &access, chat_id, question).await {
                             let _ = tx.send((chat_id, None));
                             return;
@@ -1604,6 +1614,13 @@ impl Runtime {
                 {
                     let _ = work.tx.send(Command::Title(title)).await;
                 }
+                Ok(())
+            }
+            ClientEvent::StatusChanged {
+                status: ClientStatus::Connected,
+                ..
+            } => {
+                self.connected.send_replace(());
                 Ok(())
             }
             ClientEvent::AgentAccessChanged { chat_id, .. } => {
