@@ -8189,7 +8189,8 @@ async fn fetch_history_messages(
     .await
 }
 
-/// All pages in one result. Its `seq` and acknowledgements are the first page's.
+/// All pages in one result. Its `seq` and acknowledgements are the first page's;
+/// `message_acks` belong to each page's messages, so they add up.
 async fn page_history_result(
     offset_id: Option<i64>,
     limit: Option<i32>,
@@ -8199,11 +8200,23 @@ async fn page_history_result(
     )
         -> Result<proto::GetChatHistoryResult, Box<dyn std::error::Error>>,
 ) -> Result<proto::GetChatHistoryResult, Box<dyn std::error::Error>> {
-    let mut first_page = None;
+    let mut first_page: Option<proto::GetChatHistoryResult> = None;
     let messages = page_history(offset_id, limit, async |offset_id, limit| {
         let mut page = fetch_page(offset_id, limit).await?;
         let messages = std::mem::take(&mut page.messages);
-        first_page.get_or_insert(page);
+        if let Some(first) = &mut first_page {
+            if let Some(more) = page.message_acks {
+                let all = first.message_acks.get_or_insert_with(Default::default);
+                all.acks.extend(more.acks);
+                for user in more.users {
+                    if !all.users.iter().any(|known| known.id == user.id) {
+                        all.users.push(user);
+                    }
+                }
+            }
+        } else {
+            first_page = Some(page);
+        }
         Ok(messages)
     })
     .await?;
@@ -9581,6 +9594,18 @@ mod cli_parsing_tests {
                     })
                     .collect(),
                 acknowledgements: Some(Default::default()),
+                // One ack per page, all by the same person.
+                message_acks: Some(proto::MessageAcks {
+                    acks: vec![proto::MessageAck {
+                        message_id: offset_id.unwrap_or(1201) - 1,
+                        user_id: 5,
+                        ..Default::default()
+                    }],
+                    users: vec![proto::User {
+                        id: 5,
+                        ..Default::default()
+                    }],
+                }),
                 seq: Some(seq),
             })
         })
@@ -9590,6 +9615,16 @@ mod cli_parsing_tests {
         assert_eq!(result.messages.len(), 1100);
         assert_eq!(result.seq, Some(8));
         assert!(result.acknowledgements.is_some());
+        let message_acks = result.message_acks.unwrap();
+        assert_eq!(
+            message_acks
+                .acks
+                .iter()
+                .map(|ack| ack.message_id)
+                .collect::<Vec<_>>(),
+            [1200, 700, 200]
+        );
+        assert_eq!(message_acks.users.len(), 1);
     }
 
     #[test]
