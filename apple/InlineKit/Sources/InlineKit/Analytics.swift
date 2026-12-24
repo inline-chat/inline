@@ -92,11 +92,18 @@ public final class Analytics: Sendable {
   }
 
   #if os(macOS)
-  /// Tags hang reports with whether the app was visible, active and throttled. Call once the app has launched.
+  /// Tags hang reports with whether the app was visible, active and throttled, and with the front window and screen.
+  /// Call once the app has launched.
   @MainActor
   public static func observeHangContext() {
     guard SentrySDK.isEnabled else { return }
     HangReportContext.shared.startObserving()
+  }
+
+  /// Tells hang reports that a window now shows another screen. Cheap: call it on every route change.
+  @MainActor
+  public static func hangScreenChanged() {
+    HangReportContext.shared.screenChanged()
   }
   #endif
 
