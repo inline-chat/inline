@@ -251,6 +251,26 @@ describe("a message somebody else answered first", () => {
     expect(refused(mh)).toEqual([])
   })
 
+  it("sends no message that was deleted before its turn", async () => {
+    const mh = await boot()
+    await goOffline(mh)
+    theirs(mh)
+    const chatId = await reply(mh)
+    write(mh, chatId, "101", "Hello")
+    write(mh, chatId, "102", "Second")
+    await mh.until(() => mh.ui.list(6).length === 2, "both messages")
+    // The first one is on its way for a while. The second waits for it, and still names our thread.
+    mh.endpoint.takes = ({ oneofKind }) => (oneofKind === "sendMessage" ? 4_000 : 0)
+    goOnline(mh)
+    await mh.final(tx("reply"))
+    await mh.time.advance(200)
+    mh.intent(tx("delete"), { kind: "deleteMessages", chatId: THEIRS, messageIds: [], clientKeys: ["102"] })
+    expect(await mh.final(tx("delete"))).toMatchObject({ status: "confirmed" })
+    await mh.final(tx("101"))
+    await mh.synced()
+    expect(texts(mh, THEIRS)).toEqual(["I was first", "Hello"])
+  })
+
   it("holds after a restart in between", async () => {
     const mh = await boot()
     await goOffline(mh)

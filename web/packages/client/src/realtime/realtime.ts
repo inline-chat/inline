@@ -1022,10 +1022,11 @@ export class RealtimeClient {
     // First, so nothing waits between finding the send and removing it.
     await readBeforeRemoval(this.db, exactChatId, exactMessageId)
 
+    // While it waits, a message in a thread that turned out to be another one still names the old one (`runTransaction`).
     const queued = this.transactions.holdQueued(
       ({ transaction }) =>
         transaction instanceof SendMessageTransaction &&
-        transaction.context.chatId === exactChatId &&
+        (this.threads?.to(transaction.context.chatId) ?? transaction.context.chatId) === exactChatId &&
         transaction.context.temporaryMessageId === exactMessageId,
     )
     if (queued.length > 1) {
