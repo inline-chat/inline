@@ -410,7 +410,7 @@ async function nextPinnedPosition(
 }
 
 async function lockUser(tx: Transaction, userId: number): Promise<void> {
-  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("update").limit(1)
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("no key update").limit(1)
 }
 
 async function peerDisplayNames(tx: Transaction, rows: DbDialog[]): Promise<string[]> {

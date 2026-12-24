@@ -39,7 +39,7 @@ export const markAsUnread = async (input: Input, context: FunctionContext): Prom
   const result = await db.transaction(async (tx) => {
     // Keep the user-bucket sequence owner ahead of the dialog row owner so
     // this projection commits in the same order as the durable dialog state.
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("update").limit(1)
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("no key update").limit(1)
 
     const [existing] = await tx
       .select({ unreadMark: dialogs.unreadMark })
