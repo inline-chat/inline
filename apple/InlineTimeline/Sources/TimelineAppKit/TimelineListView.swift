@@ -191,6 +191,11 @@ public struct TimelineTransaction<ID: Hashable & Sendable> {
   public var arrives: Bool
   /// A jump to rows that are not near: the side they lie on when the rows cannot tell.
   public var towards: TimelineEdge?
+  /// With `.to`, the row stays at that place through later changes (insets, the view's size, rows growing) until
+  /// something scrolls or the list rests on its newest row: a chat opened at the unread line keeps the line where it
+  /// opened while the composer and late content settle. Without it the list keeps the lowest row being read, and the
+  /// line moves by all that changes.
+  public var holds: Bool
   /// Where an arriving row starts instead of rising from below (a message sent from the composer starts on the text
   /// it was typed as). Asked for the newest arriving row once it is made and laid out, with its settled frame in the
   /// list; rows arriving with it start as far below as it does.
@@ -199,7 +204,8 @@ public struct TimelineTransaction<ID: Hashable & Sendable> {
   public init(
     rows: [ID]? = nil, coverage: TimelineCoverage? = nil, scroll: TimelineScroll<ID> = .preserve,
     topInset: CGFloat? = nil, bottomInset: CGFloat? = nil, changed: Set<ID> = [], timing: TimelineTiming = .none,
-    arrives: Bool = true, towards: TimelineEdge? = nil, arrival: ((ID, NSView, CGRect) -> TimelineArrivalStart?)? = nil
+    arrives: Bool = true, towards: TimelineEdge? = nil, holds: Bool = false,
+    arrival: ((ID, NSView, CGRect) -> TimelineArrivalStart?)? = nil
   ) {
     self.rows = rows
     self.coverage = coverage
@@ -210,6 +216,7 @@ public struct TimelineTransaction<ID: Hashable & Sendable> {
     self.timing = timing
     self.arrives = arrives
     self.towards = towards
+    self.holds = holds
     self.arrival = arrival
   }
 }
@@ -470,6 +477,8 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
   /// moved the target off the place the jump was asked for (48–164 pt in the update lab); updates during the jump keep
   /// the target there instead. A touch, a wheel, a drag or another scroll ends it.
   var jumpTarget: (id: ID, alignment: TimelineAlignment, until: CFTimeInterval)?
+  /// The place a `holds` transaction asked for, kept by every change after it (`heldScroll`).
+  var heldPlace: (id: ID, alignment: TimelineAlignment)?
   /// The running fling bounced on the newest end (or is returning to it): growth of the newest or arrivals during the
   /// bounce move that end away (the solver keeps the newest's top while bounced), and the fling came to rest short of
   /// it, unpinned (63–76 pt in the update lab, the stream then growing below the screen). Its rest glides on to the
@@ -774,6 +783,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     }
     if let top = transaction.topInset { insets.top = top }
     if let bottom = transaction.bottomInset { insets.bottom = bottom }
+    if transaction.scroll != .preserve { heldPlace = nil }
     guard bounds.width > 0, bounds.height > 0 else {
       var waiting = transaction
       waiting.timing = .none
@@ -794,7 +804,10 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     // the nearest row that kept its order, newer first, as a deleted reading row's does (Telegram's moves are a delete
     // and an insert). Anchored on the moved row, everything else would shift by the row it passed.
     var reorders = false
-    if transaction.scroll == .preserve, jumpTarget == nil, let newRows = transaction.rows {
+    let held = transaction.scroll == .preserve ? heldScroll(rows: transaction.rows) : nil
+    if let held {
+      update.scroll = held
+    } else if transaction.scroll == .preserve, jumpTarget == nil, let newRows = transaction.rows {
       var newIndex: [ID: Int] = [:]
       newIndex.reserveCapacity(newRows.count)
       for (i, id) in newRows.enumerated() where newIndex[id] == nil { newIndex[id] = i }
@@ -848,6 +861,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     {
       timing = .none
     }
+    if transaction.holds, case let .to(id, alignment) = transaction.scroll { heldPlace = (id, alignment) }
     perform(
       update, timing: timing, changed: transaction.changed, jump: jump, arrives: transaction.arrives,
       arrival: transaction.arrival
@@ -856,6 +870,23 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     if case let .to(id, alignment) = transaction.scroll, timing.isAnimated {
       jumpTarget = (id, alignment, CACurrentMediaTime() + timing.duration)
     }
+  }
+
+  /// Lets go of the place a `holds` transaction set: later changes keep the lowest row being read, as usual.
+  public func releaseHeldPlace() {
+    heldPlace = nil
+  }
+
+  /// The held place, for a change that keeps the reader's place. It ends when its row is gone, when the list is in
+  /// motion, and when the list rests on its newest row: a list at the end stays at the end.
+  func heldScroll(rows newRows: [ID]?) -> TimelineScroll<ID>? {
+    guard let place = heldPlace else { return nil }
+    let survives = newRows.map { $0.contains(place.id) } ?? (state.index[place.id] != nil)
+    guard survives, !state.layout.isAtBottom, !isTracking, flight == nil, coast == nil else {
+      heldPlace = nil
+      return nil
+    }
+    return .to(place.id, place.alignment)
   }
 
   public func setInsets(top: CGFloat? = nil, bottom: CGFloat? = nil, timing: TimelineTiming = .none) {
@@ -976,6 +1007,7 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     } else if flight != nil || coast != nil {
       update.allowsOverscroll = true
     }
+    if let held = heldScroll(rows: nil) { update.scroll = held }
     return update
   }
 
@@ -1005,6 +1037,8 @@ public final class TimelineListView<ID: Hashable & Sendable>: NSView {
     _ update: TimelineUpdate<ID>, timing: TimelineTiming, changed: Set<ID>, jump: TimelineEdge?? = nil,
     arrives: Bool = true, arrival: ((ID, NSView, CGRect) -> TimelineArrivalStart?)? = nil
   ) {
+    // Every scroll that is not a transaction (wheel, keys, the scroller, a selection drag) comes as `.by`.
+    if case .by = update.scroll { heldPlace = nil }
     guard !isApplying else {
       queued.append { [weak self] in
         self?.perform(update, timing: timing, changed: changed, jump: jump, arrives: arrives, arrival: arrival)
