@@ -96,6 +96,8 @@ private struct UrgentNudgeConfirmationModifier: ViewModifier {
         isPresented = false
         sender.send(.urgent, peer: peer, chatId: chatId)
       }
+      // In dark the chat's toolbar is tinted white, and so was this popover's button, under white text.
+      .tint(.blue)
       .presentationCompactAdaptation(.popover)
     }
   }
