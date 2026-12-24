@@ -53,28 +53,98 @@ struct VideoCompressionTests {
     (fps: Int32(30), timescale: CMTimeScale(1_000)),
     (fps: Int32(60), timescale: CMTimeScale(1_000)),
     (fps: Int32(30), timescale: CMTimeScale(600)),
-  ])
-  func keepsEveryFrame(fps: Int32, timescale: CMTimeScale) async throws {
+  ], [false, true])
+  func keepsEveryFrame(_ source: (fps: Int32, timescale: CMTimeScale), savesMemory: Bool) async throws {
+    let (fps, timescale) = source
     let frames = Int(fps) * 2
     let videoURL = try await makeTestVideoURL(frameCount: frames, fps: fps, timescale: timescale, changesEachFrame: true)
     defer { try? FileManager.default.removeItem(at: videoURL) }
 
-    let options = VideoCompressionOptions(maxDimension: 1_280, videoBitrateKbps: 3_000, forceTranscode: true)
+    let options = VideoCompressionOptions.upload(for: .camera, forceTranscode: true, savesMemory: savesMemory)
     let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
     defer { try? FileManager.default.removeItem(at: result.url) }
 
     #expect(try await compressedFrames(at: result.url).count == frames)
   }
 
+  @Test("a video faster than 60 pictures a second is evened out to 60", arguments: [false, true])
+  func evensOutFastVideo(savesMemory: Bool) async throws {
+    let videoURL = try await makeTestVideoURL(frameCount: 240, fps: 120, timescale: 600, changesEachFrame: true)
+    defer { try? FileManager.default.removeItem(at: videoURL) }
+
+    let options = VideoCompressionOptions.upload(for: .camera, forceTranscode: true, savesMemory: savesMemory)
+    let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
+    defer { try? FileManager.default.removeItem(at: result.url) }
+
+    #expect(try await (119 ... 121).contains(compressedFrames(at: result.url).count))
+    #expect(result.duration == 2)
+  }
+
+  @Test("saving memory, a 4K video is re-encoded within what a share extension can spare")
+  func staysWithinMemory() async throws {
+    let videoURL = try await makeTestVideoURL(
+      size: CGSize(width: 3_840, height: 2_160), frameCount: 90, fps: 30, moves: true
+    )
+    defer { try? FileManager.default.removeItem(at: videoURL) }
+    let options = VideoCompressionOptions.upload(for: .camera, forceTranscode: true, savesMemory: true)
+
+    // The least of three, as anything else the process does counts too. Drawn into the frame, this
+    // video takes about 40 MB and a real one about 100; read at the output size, 2 and 40.
+    var least = Double.infinity
+    for _ in 0 ..< 3 {
+      try await Task.sleep(for: .milliseconds(300))
+      let growth = try await peakMemoryGrowth {
+        let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
+        try? FileManager.default.removeItem(at: result.url)
+        #expect(result.width == 1_280)
+        #expect(result.height == 720)
+      }
+      least = min(least, growth)
+    }
+    #expect(least < 20, "took \(Int(least)) MB")
+  }
+
+  @Test("saving memory, a turned video stays turned by its header")
+  func staysTurned() async throws {
+    let turn = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 896, ty: 0)
+    let videoURL = try await makeTestVideoURL(size: CGSize(width: 1_600, height: 896), transform: turn)
+    defer { try? FileManager.default.removeItem(at: videoURL) }
+
+    let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: .upload(for: .camera, savesMemory: true))
+    defer { try? FileManager.default.removeItem(at: result.url) }
+
+    #expect(CGSize(width: result.width, height: result.height) == CGSize(width: 716, height: 1_280))
+    let track = try #require(try await AVURLAsset(url: result.url).loadTracks(withMediaType: .video).first)
+    let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+    #expect(size == CGSize(width: 1_280, height: 716))
+    #expect(CGRect(origin: .zero, size: size).applying(transform) == CGRect(x: 0, y: 0, width: 716, height: 1_280))
+    #expect(transform.b == 1 && transform.c == -1)
+  }
+
+  @Test("a video with pixels that aren't square keeps its shape", arguments: [false, true])
+  func keepsShape(savesMemory: Bool) async throws {
+    let videoURL = try await makeTestVideoURL(size: CGSize(width: 1_440, height: 1_080), pixelAspectRatio: (4, 3))
+    defer { try? FileManager.default.removeItem(at: videoURL) }
+
+    let options = VideoCompressionOptions.upload(for: .camera, forceTranscode: true, savesMemory: savesMemory)
+    let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
+    defer { try? FileManager.default.removeItem(at: result.url) }
+
+    #expect(CGSize(width: result.width, height: result.height) == CGSize(width: 1_280, height: 720))
+  }
+
   @Test("a re-encode fills the frame, without bars at the edges", arguments: [
     (source: CGSize(width: 1_920, height: 1_080), maxDimension: 1_920, expected: CGSize(width: 1_920, height: 1_080)),
     (source: CGSize(width: 1_600, height: 896), maxDimension: 1_280, expected: CGSize(width: 1_280, height: 716)),
-  ])
-  func fillsTheFrame(source: CGSize, maxDimension: Int, expected: CGSize) async throws {
+  ], [false, true])
+  func fillsTheFrame(_ sizes: (source: CGSize, maxDimension: Int, expected: CGSize), savesMemory: Bool) async throws {
+    let (source, maxDimension, expected) = sizes
     let videoURL = try await makeTestVideoURL(size: source)
     defer { try? FileManager.default.removeItem(at: videoURL) }
 
-    let options = VideoCompressionOptions(maxDimension: maxDimension, videoBitrateKbps: 5_000, forceTranscode: true)
+    let options = VideoCompressionOptions(
+      maxDimension: maxDimension, videoBitrateKbps: 5_000, forceTranscode: true, savesMemory: savesMemory
+    )
     let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
     defer { try? FileManager.default.removeItem(at: result.url) }
 
@@ -220,6 +290,34 @@ private final class AssetWriterBox: @unchecked Sendable {
   }
 }
 
+/// How many MB the process grew by at most while `work` ran, counted as iOS counts it for the limit.
+private func peakMemoryGrowth(during work: () async throws -> Void) async throws -> Double {
+  let before = memoryFootprint()
+  let watch = Task.detached {
+    var peak = before
+    while !Task.isCancelled {
+      peak = max(peak, memoryFootprint())
+      usleep(2_000)
+    }
+    return peak
+  }
+  defer { watch.cancel() }
+  try await work()
+  watch.cancel()
+  return await watch.value - before
+}
+
+private func memoryFootprint() -> Double {
+  var info = task_vm_info_data_t()
+  var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+  let status = withUnsafeMutablePointer(to: &info) {
+    $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+      task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+    }
+  }
+  return status == KERN_SUCCESS ? Double(info.phys_footprint) / 1_000_000 : 0
+}
+
 /// The compressed bytes of each picture, in order.
 private func compressedFrames(at url: URL) async throws -> [Data] {
   let asset = AVURLAsset(url: url)
@@ -324,8 +422,11 @@ private func makeTestVideoURL(
   fps: Int32 = 10,
   timescale: CMTimeScale? = nil,
   changesEachFrame: Bool = false,
+  moves: Bool = false,
   fileType: AVFileType = .mp4,
-  metadata: [AVMetadataItem] = []
+  metadata: [AVMetadataItem] = [],
+  transform: CGAffineTransform = .identity,
+  pixelAspectRatio: (Int, Int)? = nil
 ) async throws -> URL {
   let pathExtension = fileType == .mov ? "mov" : "mp4"
   let outputURL = FileManager.default.temporaryDirectory
@@ -336,14 +437,21 @@ private func makeTestVideoURL(
 
   let writer = try AVAssetWriter(outputURL: outputURL, fileType: fileType)
   writer.metadata = metadata
-  let videoSettings: [String: Any] = [
+  var videoSettings: [String: Any] = [
     AVVideoCodecKey: AVVideoCodecType.h264,
     AVVideoWidthKey: Int(size.width),
     AVVideoHeightKey: Int(size.height)
   ]
+  if let pixelAspectRatio {
+    videoSettings[AVVideoPixelAspectRatioKey] = [
+      AVVideoPixelAspectRatioHorizontalSpacingKey: pixelAspectRatio.0,
+      AVVideoPixelAspectRatioVerticalSpacingKey: pixelAspectRatio.1,
+    ]
+  }
 
   let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
   input.expectsMediaDataInRealTime = false
+  input.transform = transform
   if let timescale { input.mediaTimeScale = timescale }
 
   let adaptor = AVAssetWriterInputPixelBufferAdaptor(
@@ -381,7 +489,13 @@ private func makeTestVideoURL(
     CVPixelBufferLockBaseAddress(pixelBuffer, [])
     if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
       let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-      memset(baseAddress, changesEachFrame ? Int32(0x40 + frame % 64) : 0x7F, bytesPerRow * Int(size.height))
+      if moves {
+        for row in 0 ..< Int(size.height) {
+          memset(baseAddress + row * bytesPerRow, Int32((row / 4 &* 37 + frame * 5) % 256), bytesPerRow)
+        }
+      } else {
+        memset(baseAddress, changesEachFrame ? Int32(0x40 + frame % 64) : 0x7F, bytesPerRow * Int(size.height))
+      }
     }
     CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
 
