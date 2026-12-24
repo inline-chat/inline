@@ -63,6 +63,10 @@ const MAX_MIRROR_INTENT_ATTEMPTS: u32 = 3;
 const WAITING_PREFIX: &str = "guest.waiting:";
 /// After this long without an answer the asker is told, once.
 const ANSWER_WAIT_SECONDS: i64 = 10 * 60;
+/// How long the agent's network must have been followed without a break
+/// before "no answer came" can be said: whatever it answered during an outage
+/// or while the computer slept has been read by then.
+const CAUGHT_UP_SECONDS: i64 = 2 * 60;
 /// A message the agent hasn't answered for this long is no longer part of a
 /// later turn's answer.
 const TURN_WINDOW_SECONDS: i64 = 15 * 60;
@@ -113,6 +117,37 @@ struct AnsweredTurn {
     /// quotes (see `OpenTurn::reply`).
     first: String,
     quote: Option<String>,
+}
+
+/// Tells whether the agent's network has been followed without a break for
+/// [`CAUGHT_UP_SECONDS`].
+pub(crate) struct CaughtUp {
+    since: i64,
+    last_tick: i64,
+}
+
+impl CaughtUp {
+    pub(crate) fn new(now: i64) -> Self {
+        Self {
+            since: now,
+            last_tick: now,
+        }
+    }
+
+    /// The connection started, failed or came back.
+    pub(crate) fn restart(&mut self, now: i64) {
+        self.since = now;
+    }
+
+    /// Called every [`PENDING_RETRY_TICK`]; a much longer gap means the
+    /// computer slept.
+    pub(crate) fn tick(&mut self, now: i64) -> bool {
+        if now - self.last_tick > 4 * PENDING_RETRY_TICK.as_secs() as i64 {
+            self.since = now;
+        }
+        self.last_tick = now;
+        now - self.since >= CAUGHT_UP_SECONDS
+    }
 }
 
 /// The message outside the owner's DM that something sent to the agent came
@@ -403,6 +438,7 @@ impl Relay {
                 // never says Ready while it runs); one that needs sign-in
                 // doesn't.
                 let mut ready = false;
+                let mut caught_up = CaughtUp::new(now());
                 loop {
                     tokio::select! {
                         biased;
@@ -413,6 +449,7 @@ impl Relay {
                             Some(event) => {
                                 if let ConnectorEvent::Health(health) = &event {
                                     ready = !matches!(health, ConnectorHealth::NeedsLogin(_));
+                                    caught_up.restart(now());
                                 }
                                 if !self.apply_or_defer(&event, &mut apply_failures).await? {
                                     retry_event = Some(event);
@@ -439,7 +476,9 @@ impl Relay {
                                 log::warn!(target: "inline::bridge::relay", "pending retry failed: {error}");
                                 self.set_connector_health(ConnectorHealth::Degraded("couldn't update Inline; retrying".into()));
                             }
-                            if let Err(error) = self.tell_unanswered().await {
+                            if caught_up.tick(now())
+                                && let Err(error) = self.tell_unanswered().await
+                            {
                                 log::warn!(target: "inline::bridge::relay", "asker not told yet: {error}");
                             }
                         },
@@ -2282,8 +2321,7 @@ impl Relay {
                 name: "Someone".to_owned(),
                 username: None,
             };
-            self.send_in_lane(&target, &who, chat_title, text).await?;
-            return Ok(());
+            return self.send_in_lane(&target, &who, chat_title, text).await;
         }
         let Some(seen) = self.unseen(&target, text)? else {
             return Ok(());
@@ -2332,13 +2370,7 @@ impl Relay {
             self.store.kv_set(&seen, "1")?;
             return Ok(());
         }
-        if let Some(remote_id) = self.send_in_lane(&target, from, chat_title, text).await? {
-            self.store.kv_set(
-                &format!("{WAITING_PREFIX}{remote_id}"),
-                &serde_json::to_string(&target).expect("guest target serializes"),
-            )?;
-        }
-        Ok(())
+        self.send_in_lane(&target, from, chat_title, text).await
     }
 
     /// The key that marks this message handled, or `None` when there is
@@ -2355,29 +2387,44 @@ impl Relay {
         )
     }
 
+    /// The request id of the header that opens a chat's remote thread.
+    fn lane_request_id(&self, chat_id: i64) -> String {
+        correlation_id(&format!("{}\0lane\0{chat_id}", self.config.request_salt), 0)
+    }
+
     /// Sends a message as a card in its chat's remote thread, opening the
-    /// thread first when the chat has none. Returns its remote id once sent.
+    /// thread first when the chat has none.
     async fn send_in_lane(
         &self,
         target: &GuestTarget,
         who: &Person,
         chat_title: Option<&str>,
         text: &str,
-    ) -> RelayResult<Option<String>> {
+    ) -> RelayResult<()> {
         let Some(seen) = self.unseen(target, text)? else {
-            return Ok(None);
+            return Ok(());
         };
         let root = match self
             .store
             .kv_get(&format!("guest.thread:{}", target.chat_id))?
         {
-            Some(root) => root,
+            Some(root) => {
+                // Somebody else may have written in this thread first. It is
+                // the owner's, and so is all its remote thread says.
+                if target.threaded && !self.is_owner_thread(&root)? {
+                    self.store.kv_set(
+                        &format!("guest.remote:{root}"),
+                        &serde_json::to_string(target).expect("guest target serializes"),
+                    )?;
+                }
+                root
+            }
             None => match self.open_lane(target, chat_title).await {
                 Ok(root) => root,
                 Err(error) => {
                     self.tell_not_sent(target, &error.message).await?;
                     self.store.kv_set(&seen, "1")?;
-                    return Ok(None);
+                    return Ok(());
                 }
             },
         };
@@ -2402,8 +2449,16 @@ impl Relay {
                 },
             )
             .await?;
+        if let Some(remote_id) = sent
+            && !target.threaded
+        {
+            self.store.kv_set(
+                &format!("{WAITING_PREFIX}{remote_id}"),
+                &serde_json::to_string(target).expect("guest target serializes"),
+            )?;
+        }
         self.store.kv_set(&seen, "1")?;
-        Ok(sent)
+        Ok(())
     }
 
     /// Sends `outbound` and remembers it came from `target`. Not queued: if
@@ -2438,8 +2493,7 @@ impl Relay {
     ) -> Result<String, ConnectorError> {
         let chat_id = target.chat_id;
         let stored = serde_json::to_string(target).expect("guest target serializes");
-        let request_id =
-            correlation_id(&format!("{}\0lane\0{chat_id}", self.config.request_salt), 0);
+        let request_id = self.lane_request_id(chat_id);
         let store_error =
             |error: StoreError| ConnectorError::new(FailureKind::Transient, error.to_string());
         let root = match self.connector.open_lane(chat_title).await? {
@@ -2590,7 +2644,29 @@ impl Relay {
             Some(parent) => self.sent_from(parent)?,
             None => turn,
         };
-        Ok(target.filter(|target| target.threaded))
+        let Some(target) = target.filter(|target| target.threaded) else {
+            return Ok(None);
+        };
+        // Older versions also noted an answer to several requests this way,
+        // whatever chat they came from, and without a message.
+        if target.message_id == 0 {
+            let root = self
+                .store
+                .kv_get(&format!("guest.thread:{}", target.chat_id))?;
+            let owners = match root {
+                Some(root) => self.is_owner_thread(&root)?,
+                None => false,
+            };
+            if !owners {
+                return Ok(None);
+            }
+        }
+        Ok(Some(target))
+    }
+
+    /// Whether the remote thread under `root` is a thread of the owner's DM.
+    fn is_owner_thread(&self, root: &str) -> RelayResult<bool> {
+        Ok(self.sent_from(root)?.is_some_and(|target| target.threaded))
     }
 
     /// Handles remote messages that belong outside the owner's DM: the echo
@@ -2609,6 +2685,15 @@ impl Relay {
                     self.store
                         .kv_set(&format!("guest.remote:{}", message.id), &stored)?;
                     from = serde_json::from_str(&stored).ok();
+                    if let Some(chat_id) = from.as_ref().map(|target| target.chat_id)
+                        && request_id == self.lane_request_id(chat_id)
+                    {
+                        // A header that arrived though its send seemed to fail.
+                        self.store
+                            .kv_set(&format!("guest.root:{}", message.id), &chat_id.to_string())?;
+                        self.store
+                            .kv_set(&format!("guest.thread:{chat_id}"), &message.id)?;
+                    }
                 }
                 self.open_turn(message, from.clone())?;
                 Ok(from.is_some())

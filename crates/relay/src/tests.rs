@@ -3916,12 +3916,15 @@ async fn notes_of_an_older_version_never_send_an_answer_to_another_chat() {
     let turns =
         format!(r#"{{"open":[{{"turn":"r1","guest":{asked},"at":4000000000}}],"answered":[]}}"#);
     let posted = r#"{"chat_id":77,"inline_id":9,"rendered":"x"}"#;
+    // One answer to two requests from a chat was noted like a thread's.
+    let to_two = r#"{"chat_id":77,"message_id":0,"at":4000000000,"threaded":true}"#;
     for h in [dot(), grok(), muse()] {
         for (key, value) in [
             ("guest.root:side:1", "77"),
             ("guest.thread:77", "side:1"),
             ("guest.remote:side:1", asked),
             ("guest.remote:answer", asked),
+            ("guest.remote:answer-to-two", to_two),
             ("guest.reply:answer", posted),
             ("guest.pending:request", asked),
             ("guest.turns", turns.as_str()),
@@ -3930,6 +3933,7 @@ async fn notes_of_an_older_version_never_send_an_answer_to_another_chat() {
         }
         remote(&h, reply("a1", "side:1", "in the side chat")).await;
         remote(&h, reply("a2", "answer", "to its own answer")).await;
+        remote(&h, reply("a5", "answer-to-two", "to its answer to two")).await;
         remote(&h, answer_in("a3", "in the turn", "r1")).await;
         remote(&h, agent("a4", "to nothing", "r1")).await;
         h.relay
@@ -3942,8 +3946,111 @@ async fn notes_of_an_older_version_never_send_an_answer_to_another_chat() {
         h.relay.tell_unanswered().await.unwrap();
         assert!(guest_posts(&h).is_empty(), "{:?}", guest_posts(&h));
         assert!(h.inline.typing_in.lock().unwrap().is_empty());
-        assert_eq!(h.inline.texts().len(), 4);
+        assert_eq!(h.inline.texts().len(), 5);
     }
+}
+
+#[tokio::test]
+async fn an_older_versions_notes_keep_the_owners_threads_whole() {
+    let thread = r#"{"chat_id":90,"message_id":1,"at":1,"threaded":true}"#;
+    let to_two = r#"{"chat_id":90,"message_id":0,"at":1,"threaded":true}"#;
+    // Somebody else wrote in this thread before the owner did.
+    let by_ada = r#"{"chat_id":91,"message_id":1,"at":1,"threaded":false}"#;
+    for h in [dot(), muse()] {
+        for (key, value) in [
+            ("guest.root:side:90", "90"),
+            ("guest.thread:90", "side:90"),
+            ("guest.remote:side:90", thread),
+            ("guest.remote:answer-to-two", to_two),
+            ("guest.root:side:91", "91"),
+            ("guest.thread:91", "side:91"),
+            ("guest.remote:side:91", by_ada),
+        ] {
+            h.store.kv_set(key, value).unwrap();
+        }
+        remote(&h, reply("a1", "answer-to-two", "one more thing")).await;
+        remote(&h, reply("a2", "side:91", "before the owner wrote")).await;
+        guest_with_echoes(&h, owner_subthread(91, 2, "now me")).await;
+        remote(&h, reply("a3", "side:91", "for the owner's thread")).await;
+        assert_eq!(
+            guest_posts(&h),
+            vec![
+                (90, None, "one more thing".to_owned()),
+                (91, None, "for the owner's thread".to_owned()),
+            ]
+        );
+        assert_eq!(h.inline.texts(), ["before the owner wrote"]);
+    }
+}
+
+#[tokio::test]
+async fn a_header_that_arrived_though_its_send_failed_is_still_a_header() {
+    let h = dot();
+    h.connector
+        .send_results
+        .lock()
+        .unwrap()
+        .push_back(Err(ConnectorError::new(FailureKind::Uncertain, "timeout")));
+    // The header's echo comes after all; the request itself was never sent.
+    let made = guest_with_echoes(&h, guest(77, 5, "numbers?")).await;
+    assert_eq!(made.len(), 1);
+    assert_eq!(guest_posts(&h).len(), 1, "told that it wasn't sent");
+    remote(&h, reply("a1", &made[0].0, "to the header")).await;
+    assert_eq!(guest_posts(&h).len(), 1);
+    assert_eq!(h.inline.texts(), ["to the header"]);
+    // The next request goes under it, and is answered in its chat.
+    let next = guest_with_echoes(&h, guest(77, 6, "and now?")).await;
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].1.reply_to.as_deref(), Some(made[0].0.as_str()));
+    remote(&h, reply("a2", &next[0].0, "About 420.")).await;
+    assert_eq!(
+        guest_posts(&h).last(),
+        Some(&(77, Some(6), "About 420.".to_owned()))
+    );
+}
+
+/// After a restart or an outage the answer may be in what was missed.
+#[tokio::test]
+async fn nobody_is_told_no_answer_came_before_the_missed_messages_are_read() {
+    let h = dot();
+    let request = send_guest(&h, 77, 5, "numbers?").await;
+    age_requests(&h, 60 * 60);
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    tokio::select! {
+        _ = h.relay.run_remote(stopped) => panic!("the bridge stopped"),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+    }
+    assert_eq!(
+        h.relay.health().borrow().connector,
+        Some(ConnectorHealth::Ready)
+    );
+    assert!(guest_posts(&h).is_empty(), "{:?}", guest_posts(&h));
+    remote(&h, reply("a1", &request, "About 420.")).await;
+    h.relay.tell_unanswered().await.unwrap();
+    assert_eq!(
+        guest_posts(&h),
+        vec![(77, Some(5), "About 420.".to_owned())]
+    );
+}
+
+#[test]
+fn caught_up_means_two_minutes_without_a_break() {
+    let ticks = |state: &mut crate::engine::CaughtUp, from: i64, to: i64| {
+        (from..=to)
+            .step_by(15)
+            .map(|now| state.tick(now))
+            .collect::<Vec<_>>()
+    };
+    let mut state = crate::engine::CaughtUp::new(1000);
+    let first = ticks(&mut state, 1000, 1120);
+    assert_eq!(first.iter().filter(|told| **told).count(), 1, "{first:?}");
+    // The connection failed or came back.
+    state.restart(1121);
+    assert!(!ticks(&mut state, 1135, 1225).contains(&true));
+    assert!(ticks(&mut state, 1240, 1255).contains(&true));
+    // The computer slept for an hour.
+    assert!(!ticks(&mut state, 4855, 4960).contains(&true));
+    assert!(ticks(&mut state, 4975, 4990).contains(&true));
 }
 
 #[tokio::test]
