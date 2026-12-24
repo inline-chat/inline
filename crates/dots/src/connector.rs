@@ -1126,6 +1126,11 @@ impl Connector for DotsConnector {
             edits: false,
             turns: false,
             reply_threads: true,
+            // Measured in December 2026: a Dot's answer names the message it
+            // answers when that was sent as a reply itself (25 of 25), and
+            // mostly doesn't when it was a plain one. The relay sends every
+            // request as a reply. Assumed: that it names the right one while
+            // others write in the same thread.
             exact_replies: true,
             interrupt: false,
         }

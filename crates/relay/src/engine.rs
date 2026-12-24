@@ -2808,6 +2808,9 @@ impl Relay {
                 &serde_json::to_string(&target).expect("guest target serializes"),
             )?;
         } else if let Some(parent) = message.reply_to.as_deref() {
+            // Assumed: the first reply is the answer. It may only announce
+            // longer work; whether the result then replies to the request
+            // too isn't measured yet.
             self.store.kv_delete(&format!("{WAITING_PREFIX}{parent}"))?;
         }
         Ok(true)
