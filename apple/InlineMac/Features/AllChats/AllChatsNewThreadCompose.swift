@@ -484,6 +484,8 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
   }
 
   func selectModel(_ id: String?) {
+    // Picking the default clears the choice, so new threads go on following it.
+    let id = id == agentCatalog?.defaultModelID ? nil : id
     let nextModelID = id ?? agentCatalog?.defaultModelID
     if nextModelID != effectiveModelID,
        let reasoning = selectedReasoningID,
@@ -1687,7 +1689,8 @@ private struct AllChatsComposeAccessoryView: View {
         title: title,
         automaticTitle: model.automaticModelTitle,
         options: models,
-        selection: model.selectedModelID,
+        defaultID: model.agentCatalog?.defaultModelID,
+        selection: model.effectiveModelID,
         isDisabled: model.isSubmitting,
         tooltipPlacement: tooltipPlacement,
         select: model.selectModel
@@ -1836,29 +1839,13 @@ struct AgentModelConfigurationMenu: View {
 
   var body: some View {
     Menu {
-      if let automaticTitle {
-        Button {
-          select(nil)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: automaticTitle,
-            description: nil,
-            isSelected: selection == nil
-          )
-        }
-        if !options.isEmpty { Divider() }
-      }
-      ForEach(options) { option in
-        Button {
-          select(option.id)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: option.label,
-            description: option.id == defaultID ? String(localized: "Default") : option.description,
-            isSelected: selection == option.id
-          )
-        }
-      }
+      AgentModelMenuRows(
+        automaticTitle: automaticTitle,
+        options: options,
+        defaultID: defaultID,
+        selection: selection,
+        select: select
+      )
     } label: {
       AllChatsComposePillLabel(title: title)
     }
@@ -1872,6 +1859,40 @@ struct AgentModelConfigurationMenu: View {
       description: String(localized: "Choose the provider model for this thread only."),
       placement: tooltipPlacement
     )
+  }
+}
+
+/// The models of an Agent as menu rows: the current ones, then "More models".
+struct AgentModelMenuRows: View {
+  /// The row that goes back to the default when no listed model stands for it.
+  let automaticTitle: String?
+  let options: [AgentModelConfigurationOption]
+  let defaultID: String?
+  let selection: String?
+  let select: (String?) -> Void
+
+  var body: some View {
+    let menu = AgentModelMenu(models: options, defaultID: defaultID, selectedID: selection)
+    if let automaticTitle, defaultID == nil {
+      row(automaticTitle, isSelected: selection == nil) { select(nil) }
+      if !options.isEmpty { Divider() }
+    }
+    rows(menu.current)
+    if !menu.more.isEmpty {
+      Divider()
+      Menu("More models") { rows(menu.more) }
+    }
+  }
+
+  private func rows(_ items: [AgentModelMenu.Item]) -> some View {
+    ForEach(items) { item in
+      row(item.title, isSelected: item.isSelected) { select(item.id) }
+        .badge(item.isDefault ? Text("Default") : nil)
+    }
+  }
+
+  private func row(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    Toggle(title, isOn: Binding(get: { isSelected }, set: { _ in action() }))
   }
 }
 

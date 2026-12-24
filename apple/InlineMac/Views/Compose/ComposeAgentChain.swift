@@ -59,8 +59,7 @@ struct ComposeAgentChainBar: View {
         if let title = model.modelTitle {
           AgentModelConfigurationMenu(
             title: title,
-            // The default is one of the models; a row of its own would repeat it.
-            automaticTitle: model.defaultModelID == nil ? model.automaticModelTitle : nil,
+            automaticTitle: model.automaticModelTitle,
             options: model.modelOptions,
             defaultID: model.defaultModelID,
             selection: model.selectedModelID ?? model.defaultModelID,
