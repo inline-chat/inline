@@ -376,6 +376,22 @@ describe("Effect HTTP kernel", () => {
     }
   })
 
+  it("counts every spelling of a path the router accepts", async () => {
+    const kernel = makeKernel({ rateLimit: { max: 1, windowMillis: 60_000 } })
+    const get = (path: string) => kernel.handler(new Request(`http://inline.test${path}`))
+    try {
+      expect((await get("/v1/probe")).status).toBe(200)
+      for (const path of [
+        "/v1/probe", "/v1/probe/", "/V1/probe", "/v1/PROBE", "//v1/probe", "/v1//probe", "/v%31/probe", "/%561/probe", "/v1/probe;x",
+        "//V%31//probe/;x",
+      ]) {
+        expect([path, (await get(path)).status]).toEqual([path, 420])
+      }
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
   it("isolates limiter buckets by the selected trusted proxy header", async () => {
     const kernel = makeKernel({
       clientIpHeader: "x-real-ip",
