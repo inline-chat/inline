@@ -65,6 +65,29 @@ extension Nav3Route {
 
 }
 
+extension Nav3Route {
+  /// The route as hang reports name it: case names and the kind of peer only, never ids or names.
+  var hangReportName: String {
+    switch self {
+    case .empty: "empty"
+    case .allChats: "allChats"
+    case .archivedChats: "archivedChats"
+    case let .chat(peer): peer.isThread ? "chat.thread" : "chat.dm"
+    case let .chatInfo(_, query): "chatInfo.\(query?.rawValue ?? "overview")"
+    case .profile: "profile"
+    case .createSpace: "createSpace"
+    case .newChat: "newChat"
+    case .invite: "invite"
+    case .inviteReview: "inviteReview"
+    case .inviteOutcome: "inviteOutcome"
+    case .members: "members"
+    case .spaceSettings: "spaceSettings"
+    case .spaceIntegrations: "spaceIntegrations"
+    case .grid: "grid"
+    }
+  }
+}
+
 struct Nav3RouteState: Hashable, RawRepresentable {
   var route: Nav3Route
   var selectedSpaceId: Int64?
