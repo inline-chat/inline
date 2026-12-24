@@ -33,17 +33,17 @@ export const scenario: Scenario = {
       await me.client.sendMessage({ userId: bob.userId, text: reply })
     })
 
-    const received = (text: string) =>
-      bob.actor.waitForEvent("message.new", (e) => e.message.message === text && Number(e.message.fromId) === person.userId, 15_000)
     const journey = async (name: string, text: string, steps: DriverStep[]) => {
       await proof.step(name, async () => {
-        const event = received(text)
-        event.catch(() => {})
+        // Only what arrives from here on counts: two journeys send the same emoji.
+        const before = new Set(bob.actor.events)
         const dir = join(proof.dir, name.replaceAll(/\W+/g, "-"))
         const r = drive(app.udid, steps, dir)
         for (const f of readdirSync(dir).filter((f) => f.endsWith(".png"))) proof.attach(f, { file: join(dir, f) })
         proof.expect(r.ok, `driver: ${r.failure}`)
-        await event
+        // The driver blocks this process, so the wait starts once it is done.
+        await bob.actor.waitForEvent("message.new", (e) => !before.has(e) && e.message.message === text &&
+          Number(e.message.fromId) === person.userId)
       })
     }
 
