@@ -14,13 +14,26 @@ struct HangReportContextTests {
       windows: .init(visible: false, appActive: false),
       mainThread: .init(priority: 4, cpuTime: 1)
     )
-    #expect(hidden == ["hang.visible": "no", "hang.app_active": "no", "hang.throttled": "yes"])
+    #expect(hidden == [
+      "hang.visible": "no", "hang.app_active": "no", "hang.throttled": "yes",
+      "hang.window": "none", "hang.screen": "none",
+    ])
 
     let visible = HangReportContext.tags(
-      windows: .init(visible: true, appActive: true),
+      windows: .init(visible: true, appActive: true, front: "MainWindowController", screen: "chat.thread+threadPane"),
       mainThread: .init(priority: 46, cpuTime: 1)
     )
-    #expect(visible == ["hang.visible": "yes", "hang.app_active": "yes", "hang.throttled": "no"])
+    #expect(visible == [
+      "hang.visible": "yes", "hang.app_active": "yes", "hang.throttled": "no",
+      "hang.window": "MainWindowController", "hang.screen": "chat.thread+threadPane",
+    ])
+
+    let unnamed = HangReportContext.tags(
+      windows: .init(visible: true, appActive: true, front: "SettingsWindowController"),
+      mainThread: nil
+    )
+    #expect(unnamed["hang.window"] == "SettingsWindowController")
+    #expect(unnamed["hang.screen"] == "none")
 
     let launching = HangReportContext.tags(windows: nil, mainThread: nil)
     #expect(Set(launching.values) == ["unknown"])
@@ -59,7 +72,9 @@ struct HangReportContextTests {
 
     HangReportContext().annotate(event, detectionDelay: 2)
 
-    #expect(Set((event.tags ?? [:]).keys) == ["hang.visible", "hang.app_active", "hang.throttled"])
+    #expect(Set((event.tags ?? [:]).keys) == [
+      "hang.visible", "hang.app_active", "hang.throttled", "hang.window", "hang.screen",
+    ])
   }
 
   @Test("only hang reports are tagged")
@@ -67,6 +82,29 @@ struct HangReportContextTests {
     let event = Event(level: .error)
     HangReportContext().annotate(event, detectionDelay: 2)
     #expect(event.tags == nil)
+  }
+
+  @Test("windows are named by type only, and long names are cut")
+  func names() {
+    final class SomeWindowController {}
+    #expect(HangReportContext.typeName(of: SomeWindowController()) == "SomeWindowController")
+    let long = String(repeating: "A", count: 500)
+    #expect(HangReportContext.clipped(long).count == HangReportContext.maxNameLength)
+    #expect(HangReportContext.clipped("chat.dm") == "chat.dm")
+  }
+
+  @Test("a screen change before observing starts reads nothing")
+  @MainActor
+  func screenChangeBeforeStart() {
+    let context = HangReportContext()
+    context.screenChanged()
+    let event = Event(level: .error)
+    let exception = Exception(value: "App hanging for at least 2000 ms.", type: "App Hanging")
+    exception.mechanism = Mechanism(type: "AppHang")
+    event.exceptions = [exception]
+    context.annotate(event, detectionDelay: 2)
+    #expect(event.tags?["hang.window"] == "unknown")
+    #expect(event.tags?["hang.screen"] == "unknown")
   }
 
   @Test("reads a live thread's priority and CPU time")

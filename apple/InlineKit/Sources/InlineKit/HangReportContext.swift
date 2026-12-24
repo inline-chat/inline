@@ -4,15 +4,31 @@ import Logger
 import os
 import Sentry
 
-/// Says whether a reported hang was one a person could see.
+/// A window controller that names the screen it shows, for hang reports.
+///
+/// Return type and case names only (`chat.thread`, `chatInfo.files`): never ids, titles, names or anything a person typed.
+@MainActor
+public protocol HangReportScreenNaming: AnyObject {
+  var hangReportScreen: String { get }
+}
+
+/// Says whether a reported hang was one a person could see, and which window and screen were in front.
 ///
 /// Sentry's macOS detector also reports an inactive app with no visible window, where the system may be running the whole
 /// process at background priority. The tags tell those apart; `app.hang` records how long the hang lasted once it ends.
+/// The window and screen are recorded when focus or a route changes, not while the app runs, so they cost nothing then.
 final class HangReportContext: Sendable {
   struct Windows: Equatable, Sendable {
     var visible: Bool
     var appActive: Bool
+    /// Type name of the front window's controller (or of the window when it has none); nil with no window.
+    var front: String? = nil
+    /// What that controller says it shows, when it names its screen.
+    var screen: String? = nil
   }
+
+  /// Longer type names (deeply generic ones) are cut; Sentry keeps 200 characters of a tag.
+  static let maxNameLength = 120
 
   struct MainThread: Equatable, Sendable {
     /// The base priority. The current one also drops for any thread that stays busy while others compete,
@@ -43,6 +59,8 @@ final class HangReportContext: Sendable {
 
     for name in [
       NSWindow.didChangeOcclusionStateNotification,
+      NSWindow.didBecomeKeyNotification,
+      NSWindow.didBecomeMainNotification,
       NSApplication.didBecomeActiveNotification,
       NSApplication.didResignActiveNotification,
     ] {
@@ -53,14 +71,35 @@ final class HangReportContext: Sendable {
     refreshWindows()
   }
 
+  /// Records the front window and screen again after a window changed what it shows. Does nothing before
+  /// `startObserving`, so it costs nothing when Sentry is off.
+  @MainActor
+  func screenChanged() {
+    guard mainThreadPort.withLock({ $0 != nil }) else { return }
+    refreshWindows()
+  }
+
   @MainActor
   private func refreshWindows() {
+    // An inactive app has no key or main window; the frontmost visible one is what a person would see.
+    let front = NSApp.keyWindow ?? NSApp.mainWindow
+      ?? NSApp.orderedWindows.first { $0.canBecomeMain && $0.isVisible }
     let current = Windows(
       // Menu bar items are windows too and are always visible; only count windows that can be the main one.
       visible: NSApp.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) },
-      appActive: NSApp.isActive
+      appActive: NSApp.isActive,
+      front: front.map { Self.typeName(of: $0.windowController ?? $0) },
+      screen: (front?.windowController as? HangReportScreenNaming).map { Self.clipped($0.hangReportScreen) }
     )
     windows.withLock { $0 = current }
+  }
+
+  static func typeName(of object: AnyObject) -> String {
+    clipped(String(describing: type(of: object)))
+  }
+
+  static func clipped(_ name: String) -> String {
+    String(name.prefix(maxNameLength))
   }
 
   /// Runs on the hang detector's thread while the main thread is still blocked.
@@ -98,10 +137,16 @@ final class HangReportContext: Sendable {
     func tag(_ value: Bool?) -> String {
       value.map { $0 ? "yes" : "no" } ?? "unknown"
     }
+    // "unknown" before the first look at the windows; "none" when there was no window or it names no screen.
+    func name(_ value: String?) -> String {
+      windows == nil ? "unknown" : value ?? "none"
+    }
     return [
       "hang.visible": tag(windows?.visible),
       "hang.app_active": tag(windows?.appActive),
       "hang.throttled": tag(mainThread?.isThrottled),
+      "hang.window": name(windows?.front),
+      "hang.screen": name(windows?.screen),
     ]
   }
 
