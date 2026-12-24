@@ -26,10 +26,6 @@ struct AllChatsAgentChoice: Identifiable, Equatable {
   var title: String {
     agent?.name ?? InlineKit.User(from: bot).displayName
   }
-
-  var providerTitle: String? {
-    agent == nil ? nil : InlineKit.User(from: bot).displayName
-  }
 }
 
 private struct AllChatsAgentMentionTarget: Equatable {
@@ -1716,23 +1712,13 @@ private struct AllChatsComposeAccessoryView: View {
 
   private var agentPicker: some View {
     Menu {
-      Button {
+      AgentMenuRow(title: String(localized: "None"), isSelected: model.rememberedAgentChoiceID == nil) {
         model.selectAgent(nil)
-      } label: {
-        AgentConfigurationOptionMenuLabel(
-          title: String(localized: "None"), description: nil, isSelected: model.rememberedAgentChoiceID == nil
-        )
       }
       Divider()
       ForEach(model.agentChoices) { choice in
-        Button {
+        AgentMenuRow(title: choice.title, isSelected: model.selectedAgentChoiceID == choice.id) {
           model.selectAgent(choice.id)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: choice.title,
-            description: choice.providerTitle,
-            isSelected: model.selectedAgentChoiceID == choice.id
-          )
         }
       }
       if model.isLoadingAgentChoices {
@@ -1785,27 +1771,11 @@ struct AgentConfigurationMenu: View {
   var body: some View {
     Menu {
       if let automaticTitle {
-        Button {
-          select(nil)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: automaticTitle,
-            description: nil,
-            isSelected: selection == nil
-          )
-        }
+        AgentMenuRow(title: automaticTitle, isSelected: selection == nil) { select(nil) }
         if !options.isEmpty { Divider() }
       }
       ForEach(options) { option in
-        Button {
-          select(option.id)
-        } label: {
-          AgentConfigurationOptionMenuLabel(
-            title: option.label,
-            description: option.description,
-            isSelected: selection == option.id
-          )
-        }
+        AgentMenuRow(title: option.label, isSelected: selection == option.id) { select(option.id) }
       }
     } label: {
       AllChatsComposePillLabel(title: showsTitle ? title : nil, systemImage: systemImage)
@@ -1874,7 +1844,7 @@ struct AgentModelMenuRows: View {
   var body: some View {
     let menu = AgentModelMenu(models: options, defaultID: defaultID, selectedID: selection)
     if let automaticTitle, defaultID == nil {
-      row(automaticTitle, isSelected: selection == nil) { select(nil) }
+      AgentMenuRow(title: automaticTitle, isSelected: selection == nil) { select(nil) }
       if !options.isEmpty { Divider() }
     }
     rows(menu.current)
@@ -1886,43 +1856,21 @@ struct AgentModelMenuRows: View {
 
   private func rows(_ items: [AgentModelMenu.Item]) -> some View {
     ForEach(items) { item in
-      row(item.title, isSelected: item.isSelected) { select(item.id) }
+      AgentMenuRow(title: item.title, isSelected: item.isSelected) { select(item.id) }
         .badge(item.isDefault ? Text("Default") : nil)
     }
   }
-
-  private func row(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-    Toggle(title, isOn: Binding(get: { isSelected }, set: { _ in action() }))
-  }
 }
 
-@available(macOS 26.0, *)
-struct AgentConfigurationOptionMenuLabel: View {
+/// A choice in an Agent's menu. The checkmark is the menu's own: since macOS 27
+/// menus leave out images, a checkmark drawn as one too.
+struct AgentMenuRow: View {
   let title: String
-  let description: String?
   let isSelected: Bool
+  let action: () -> Void
 
   var body: some View {
-    if isSelected {
-      Label {
-        content
-      } icon: {
-        Image(systemName: "checkmark")
-      }
-    } else {
-      content
-    }
-  }
-
-  private var content: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      Text(title)
-      if let description, !description.isEmpty {
-        Text(description)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-    }
+    Toggle(title, isOn: Binding(get: { isSelected }, set: { _ in action() }))
   }
 }
 

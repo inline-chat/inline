@@ -192,22 +192,14 @@ public struct AgentSettingsMenuItem: View {
   }
 
   public var body: some View {
-    Button(action: action) {
-      if isSelected {
-        Label { label } icon: { Image(systemName: "checkmark") }
-      } else {
-        label
+    // The menu's own checkmark: since macOS 27 menus leave out images.
+    Toggle(isOn: Binding(get: { isSelected }, set: { _ in action() })) {
+      Text(title)
+      if let description, !description.isEmpty {
+        Text(description)
       }
     }
     .disabled(isDisabled)
-  }
-
-  @ViewBuilder
-  private var label: some View {
-    Text(title)
-    if let description, !description.isEmpty {
-      Text(description)
-    }
   }
 }
 

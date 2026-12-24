@@ -106,14 +106,6 @@ struct RouteToolbarSpacePickerTitleItem: View {
   }
 
   private func selectionButton(title: String, spaceID: Int64?) -> some View {
-    Button {
-      onSelect(spaceID)
-    } label: {
-      if selectedSpaceID == spaceID {
-        Label(title, systemImage: "checkmark")
-      } else {
-        Text(title)
-      }
-    }
+    Toggle(title, isOn: Binding(get: { selectedSpaceID == spaceID }, set: { _ in onSelect(spaceID) }))
   }
 }
