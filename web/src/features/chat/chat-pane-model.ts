@@ -10,7 +10,11 @@
  *   cache keeps it resident), and the new chat's model comes from the cache.
  *   A resident chat already has its rows, so the controller is opened with
  *   them in the same task and the next frame paints them.
- * - Showing a message in the chat already shown jumps to it.
+ * - Showing a message in the chat already shown jumps to it, and so does
+ *   opening the message the pane already shows (`jumpOnReopen`): the
+ *   destination does not change then, so `follow` alone would not see it.
+ * - A reply thread opens before the server has made it. When it turns out to
+ *   be another one, or none, the pane leaves it by itself (`followReplaced`).
  * - Rows become timeline items through `timelineItems`, with the unread
  *   line fixed for the visit; read state and paging go back to the model.
  * - Incoming rows reach the timeline in the same task as the store change:
@@ -84,7 +88,7 @@ export const paneDestination = (workspace: Pick<Workspace, "panes">, paneId: Pan
   )
 
 /** What the pane needs from the session. `AccountSession` fits. */
-export type ChatPaneSession = Pick<AccountSession, "openChat" | "userId" | "connection" | "client"> & {
+export type ChatPaneSession = Pick<AccountSession, "openChat" | "userId" | "connection" | "client" | "drafts"> & {
   readonly workspace: Pick<Workspace, "viewState">
 }
 
@@ -110,6 +114,8 @@ export type ChatPaneHooks = {
   readonly onSwitch?: () => void
   /** The pane shows another chat (undefined: none, or the pane closed). */
   readonly onChat?: (chat: OpenChat | undefined) => void
+  /** The pane leaves a reply thread that is no more, for this chat (`followReplaced`). */
+  readonly onReplaced?: (from: ChatID, to: ChatID) => void
 }
 
 export type ChatPaneOptions = {
@@ -154,6 +160,8 @@ export class OpenChat {
   readonly chatId: ChatID
   readonly model: ChatModel
   readonly timeline: TimelineController
+  /** What the session keeps of the composers of chats that were left. */
+  readonly drafts: ChatPaneSession["drafts"]
   readonly header: ReadSignal<ChatHeader>
   /**
    * The header's subtitle, rule 15's order: the connection state, then
@@ -188,6 +196,7 @@ export class OpenChat {
     this.#target = target
     this.#options = options
     this.chatId = target.chatId
+    this.drafts = options.session.drafts
     const anchor: WindowAnchor | undefined = target.messageId ? { around: target.messageId } : undefined
     this.#lease = options.session.openChat(target.chatId, anchor)
     const model = this.#lease.model
@@ -232,6 +241,12 @@ export class OpenChat {
       request: (range) => model.request(range),
       markRead: (decision) => model.markRead(decision.maxId, { readsAll: decision.kind === "readAll" }),
       savePlace: (place) => this.#savePlace(place),
+      // The core keeps what the timeline draws and lets go of the rest, or a long visit would hold every page.
+      trimmed: () => {
+        const kept: RowKey[] = []
+        for (const item of this.timeline.rendered.peek()) if (item.kind === "message") kept.push(...(item.album ?? [item.row]).map(rowKeyOf))
+        model.trimToRows(kept)
+      },
     })
 
     const onStage = options.hooks?.onStage
@@ -289,21 +304,6 @@ export class OpenChat {
         const readState = model.readState.get()
         if (readState) untracked(() => this.timeline.setReadState(readState))
       })
-      // The timeline trimmed its rendered range (idle, far from the reader): the core may
-      // release the rows outside it, so a long visit does not keep every page in memory.
-      let renderedCount = 0
-      effect(() => {
-        const { start, end } = this.timeline.range.get()
-        const count = end - start
-        const shrank = count < renderedCount
-        renderedCount = count
-        if (!shrank || !this.#opened.peek()) return
-        untracked(() => {
-          const kept: RowKey[] = []
-          for (const item of this.timeline.rendered.peek()) if (item.kind === "message") kept.push(rowKeyOf(item.row))
-          model.trimToRows(kept)
-        })
-      })
       // An unread line still loading falls back to latest when the connection drops, whatever the header shows of it.
       effect(() => {
         if (options.session.connection.get() === "waitingForNetwork") untracked(() => this.timeline.connectionLost())
@@ -327,6 +327,12 @@ export class OpenChat {
     if (target.messageId && target.messageId !== previous.messageId) {
       this.timeline.jumpToMessage(target.messageId, { highlight: true })
     }
+  }
+
+  /** The destination was opened again: back to its message. Before the first window, the open itself goes there. */
+  reopened(): void {
+    const { messageId } = this.#target
+    if (messageId && this.#opened.peek()) this.timeline.jumpToMessage(messageId, { highlight: true })
   }
 
   /** The composer's `send`. The timeline follows the sent message. */
@@ -384,6 +390,8 @@ export class ChatPaneModel {
   readonly #options: ChatPaneOptions
   readonly #current = signal<OpenChat | undefined>(undefined)
   #stopFollowing: Dispose | undefined
+  #stopReopens: Dispose | undefined
+  #stopReplaced: Dispose | undefined
   #disposed = false
 
   constructor(options: ChatPaneOptions) {
@@ -422,11 +430,65 @@ export class ChatPaneModel {
     })
   }
 
+  /**
+   * Jump again when what `paneId` already shows is opened once more (the same
+   * message link, search hit or notification). Replaces an earlier call.
+   */
+  jumpOnReopen(workspace: Pick<Workspace, "onOpened">, paneId: PaneId): void {
+    this.#stopReopens?.()
+    this.#stopReopens = workspace.onOpened((opened) => {
+      if (opened.paneId === paneId && !opened.changed) this.#current.peek()?.reopened()
+    })
+  }
+
+  /**
+   * Leave a reply thread that is no more (`ChatWindowState.replacedBy`): on to the one somebody
+   * else started first, or back to the chat when the server would not make it. A pane opened for
+   * it beside that chat closes. `back` is the Back command, which acts on the focused pane and
+   * keeps the browser's history in step. Replaces an earlier call.
+   */
+  followReplaced(
+    workspace: Pick<Workspace, "panes" | "focusedPaneId" | "destination" | "backEntries" | "back" | "closePane" | "replace">,
+    paneId: PaneId,
+    back: () => void,
+  ): void {
+    this.#stopReplaced?.()
+    this.#stopReplaced = effect(() => {
+      const chat = this.#current.get()
+      const replacedBy = chat?.model.window.get().replacedBy
+      if (!chat || replacedBy === undefined) return
+      // After this effect, which reads what leaving changes, and before the next paint.
+      queueMicrotask(() => {
+        if (this.#current.peek() !== chat) return
+        this.#options.hooks?.onReplaced?.(chat.chatId, replacedBy)
+        const shows = (destination: Destination = emptyDestination) => chatPaneTarget(destination)?.chatId === replacedBy
+        const [behind] = workspace.backEntries(paneId, 1)
+        if (shows(behind?.destination)) {
+          if (workspace.focusedPaneId.peek() === paneId) back()
+          else workspace.back(paneId)
+          return
+        }
+        const beside = workspace.panes.peek().some(({ id }) => id !== paneId && shows(workspace.destination(id)))
+        if (!behind && beside) {
+          workspace.closePane(paneId)
+          return
+        }
+        const { destination } = chat.target
+        const other = destination.kind === "thread" && destination.parentChatId !== replacedBy
+        workspace.replace(other ? { ...destination, threadId: replacedBy } : { kind: "chat", chatId: replacedBy }, paneId)
+      })
+    })
+  }
+
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
     this.#stopFollowing?.()
     this.#stopFollowing = undefined
+    this.#stopReopens?.()
+    this.#stopReopens = undefined
+    this.#stopReplaced?.()
+    this.#stopReplaced = undefined
     const current = this.#current.peek()
     this.#current.set(undefined)
     current?.dispose()

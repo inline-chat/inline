@@ -472,7 +472,7 @@ export const writeSeedAccountToStore = async (
         break
       case "chat": {
         upsertChat(scratch, record.chat)
-        upsertDialog(scratch, record.dialog)
+        upsertDialog(scratch, record.dialog, record.chat)
         const chatId = makeChatId(record.chat.id)
         put(scratch.get(scratch.ref(DbObjectKind.Chat, chatId)))
         const dialogs = scratch.queryCollection<DbObjectKind.Dialog, DbDialog, DbQueryPlanType.Objects>(

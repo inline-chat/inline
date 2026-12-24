@@ -1548,9 +1548,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       pruneRowCaches()
       // Before the first layout, that layout places the line (`placeInitialRows`).
       if hasPlacedInitialRows {
-        let scroll: TimelineScroll<RowID> = chatRows.rows.contains(.unreadSeparator)
-          ? .to(.unreadSeparator, .top(8)) : .latest
-        list.apply(TimelineTransaction(rows: chatRows.rows, coverage: coverage(), scroll: scroll, arrives: false))
+        let scroll = chatRows.rows.contains(.unreadSeparator) ? Self.unreadPlace : .latest
+        list.apply(TimelineTransaction(
+          rows: chatRows.rows, coverage: coverage(), scroll: scroll, arrives: false, holds: scroll == Self.unreadPlace
+        ))
       }
     }
     guard hasPlacedInitialRows else {
@@ -1633,7 +1634,9 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
       placeInitialRows()
     } else if let landing {
       // Nothing was shown or scrolled yet: the reading row keeping its pixel place would leave it under the toolbar.
-      list.apply(TimelineTransaction(scroll: landing, topInset: topInset, bottomInset: bottomInset))
+      list.apply(TimelineTransaction(
+        scroll: landing, topInset: topInset, bottomInset: bottomInset, holds: landing == Self.unreadPlace
+      ))
     } else {
       list.setInsets(top: topInset, bottom: bottomInset)
     }
@@ -1642,6 +1645,10 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
   private var hasMeasuredChrome = false
   /// The first frame's scroll when it was placed outside a window, landed again once the toolbar is measured.
   private var landingBeforeChrome: TimelineScroll<RowID>?
+  /// Where a chat with unread messages opens. The list holds it until the reader scrolls or uses the composer, as the
+  /// table list does: the composer (a draft measured, an agent's row), the window and rows whose content comes late
+  /// change after the first frame, and each moved the line.
+  private static let unreadPlace: TimelineScroll<RowID> = .to(.unreadSeparator, .top(8))
 
   private var topInset: CGFloat {
     toolbarHeight + additionalTopContentInset + topOverlayHeight + visiblePinnedHeaderHeight
@@ -1666,13 +1673,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     } else if case let .saved(place) = openAnchor, let found = row(forServerId: place.messageId) {
       scroll = .to(found, .top(place.offset))
       anchor = place.messageId
-    } else if showUnreadAfter != nil, let unread = ids.firstIndex(of: .unreadSeparator) {
-      scroll = .to(ids[unread], .top(8))
+    } else if showUnreadAfter != nil, ids.contains(.unreadSeparator) {
+      scroll = Self.unreadPlace
     }
     if let anchor { chatRows.setHistoryAnchor(anchor) }
     if view.window == nil, scroll != .latest { landingBeforeChrome = scroll }
     list.apply(TimelineTransaction(
-      rows: ids, coverage: coverage(), scroll: scroll, topInset: topInset, bottomInset: bottomInset
+      rows: ids, coverage: coverage(), scroll: scroll, topInset: topInset, bottomInset: bottomInset,
+      holds: scroll == Self.unreadPlace
     ))
     // The messages the chat opened with, translated and analysed after the opening frames.
     scheduleTranslationWork(messages: messages, analyzeForDetection: true)
@@ -2799,7 +2807,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     // required constraints when the list laid the new row out.
     let frame = NSRect(x: 0, y: 0, width: width, height: height(of: id, width: width))
     if host.frame != frame { host.frame = frame }
-    configureRow(id, host: host, width: width, content: content, animate: false)
+    configureRow(id, host: host, width: width, content: content, motion: .none)
     return host
   }
 
@@ -2818,13 +2826,13 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     guard timing.isAnimated, case .message = id, host.shownRow == id,
           let cell = host.content as? MessageTableCell
     else {
-      configureRow(id, host: host, width: width, content: content, animate: timing.isAnimated)
+      configureRow(id, host: host, width: width, content: content, motion: timing.isAnimated ? .standard : .none)
       return
     }
     let before = Self.insideFrames(of: cell)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    configureRow(id, host: host, width: width, content: content, animate: false)
+    configureRow(id, host: host, width: width, content: content, motion: .acknowledgementOnly)
     if host.content === cell {
       cell.layoutSubtreeIfNeeded()
       Self.trackInsides(of: cell, from: before, timing: timing)
@@ -2889,11 +2897,14 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           // A part that appears with this change (reactions, a reply preview, the name) fades in on its timing
           // instead of popping in while the row grows around it; only the outermost new view, so nested parts don't
           // multiply the fade. A rebuilt message view (depth 1) shows at once, as before.
-          if depth >= 2 { subview.layer?.addTrack(timing, keyPath: "opacity", from: -1) }
+          // An Ack handles its own appearance, including the fade for Reduce Motion.
+          if depth >= 2, !(subview is MessageAcknowledgementView) {
+            subview.layer?.addTrack(timing, keyPath: "opacity", from: -1)
+          }
           continue
         }
         track(subview, depth: depth)
-        visit(subview, depth: depth + 1)
+        if !(subview is MessageAcknowledgementView) { visit(subview, depth: depth + 1) }
       }
     }
     track(root, depth: 0)
@@ -2919,7 +2930,9 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     }
   }
 
-  private func configureRow(_ id: RowID, host: TimelineRowHost, width: CGFloat, content: RowContent?, animate: Bool) {
+  private func configureRow(
+    _ id: RowID, host: TimelineRowHost, width: CGFloat, content: RowContent?, motion: MessageRowMotion
+  ) {
     let column = cellWidth(width)
     let sameRow = host.shownRow == id
     host.shownRow = id
@@ -2998,7 +3011,7 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
           layout: shown.layout
         )
         cell.setScrollState(cellScrollState)
-        cell.configure(with: inputProps.album?.bubbleMessage ?? shown.message, props: props, animate: animate)
+        cell.configure(with: inputProps.album?.bubbleMessage ?? shown.message, props: props, motion: motion)
         host.accessibilityMessage = (
           shown.message.message.out == true
             ? NSLocalizedString("You", comment: "VoiceOver: the sender of your own message")
@@ -3449,6 +3462,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     // The composer animates its height in an AppKit animation group and tells the list from inside it: the list's
     // inset (and the buttons above the composer) take the group's duration and curve, so they move as one motion.
     let timing = animate ? Self.timing(matching: NSAnimationContext.current) : .none
+    // A height the composer animates comes from the reader (a reply, an attachment). Typing's is not always animated.
+    if animate, NSAnimationContext.current.allowsImplicitAnimation { readerUsedComposer() }
     if timing != .none {
       // In the composer's group: the buttons take its timing.
       scrollToBottomBottomConstraint?.animator().constant = jumpButtonBottomConstant(slot: 0)
@@ -3486,6 +3501,8 @@ final class TimelineMessageListAppKit: NSViewController, ChatMessageListControll
     // A reader at the newest message stays on it; a reader further up keeps their distance from the composer.
     list.setInsets(bottom: bottomInset, timing: timing)
   }
+
+  func readerUsedComposer() { list?.releaseHeldPlace() }
 
   func composerHeightDidChange(_ height: CGFloat) {
     guard composeInsetShown != nil, outgoingArrival == nil, !isDisposed, hasPlacedInitialRows else { return }

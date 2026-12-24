@@ -15,6 +15,9 @@
  *   row through `highlights` (`FindHighlights`, read by the message rows'
  *   `highlightRangesFor`) and asks the timeline to bring the message into
  *   view with a flash. Closing clears the highlight.
+ * - What is typed between the first Mod+F and the bar is held
+ *   (`holdTyping`), and becomes the query: focus is still in the composer
+ *   then, so it would go into the message being written.
  * - Focus: `open()` remembers where focus was; `close()` returns it there,
  *   or to the composer when that element is gone (the Mac's rule).
  */
@@ -22,6 +25,7 @@
 import { receivedMessageRowId, type MessageRow } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
 import { computed, signal, type Clock, type ReadSignal, type StoreClient } from "@inline/reactive"
+import type { HeldTyping } from "../composer"
 import type { FindCommandTarget } from "../find/commands"
 import type { FindInChatModel, FindJump } from "../find/find-model"
 import { FindHighlights, normalizeRanges } from "../message/find"
@@ -44,6 +48,10 @@ export type ChatFindOptions = {
   readonly peekMessage: (messageId: MessageID) => MessageRow | undefined
   /** Remember focus on open; the returned function restores it on close. */
   readonly captureFocus?: () => (() => void) | undefined
+  /** Hold what is typed until the bar is there (`features/composer/hold-typing.ts`); `onCancel` when the reader moves on. */
+  readonly holdTyping?: (onCancel: () => void) => HeldTyping | undefined
+  /** Find's code did not load. */
+  readonly onUnavailable?: () => void
 }
 
 export class ChatFind implements FindCommandTarget {
@@ -65,7 +73,9 @@ export class ChatFind implements FindCommandTarget {
   readonly #options: ChatFindOptions
   readonly #model = signal<FindInChatModel | undefined>(undefined)
   readonly #active = signal<{ readonly messageId: MessageID; readonly ranges: FindJump["ranges"] } | undefined>(undefined)
-  #pendingSeed: { seed?: string } | undefined
+  /** An open waiting for the chunk. */
+  #pending: { readonly seed?: string } | undefined
+  #held: HeldTyping | undefined
   #loading = false
   #disposed = false
 
@@ -95,17 +105,25 @@ export class ChatFind implements FindCommandTarget {
       model.open(options)
       return
     }
-    this.#pendingSeed = options.seed !== undefined ? { seed: options.seed } : {}
-    if (this.#loading) return
-    this.#loading = true
     const loaded = this.#options.chunk.value.peek()
     if (loaded) {
-      this.#create(loaded)
+      this.#create(loaded).open(options)
       return
     }
+    this.#pending = options
+    this.#held ??= this.#options.holdTyping?.(() => {
+      this.#pending = undefined
+      this.#held = undefined
+    })
+    if (this.#loading) return
+    this.#loading = true
     void this.#options.chunk.load().then((chunk) => {
-      if (chunk) this.#create(chunk)
-      else this.#loading = false
+      this.#loading = false
+      const pending = this.#pending
+      const typed = this.#release()
+      if (!pending || this.#disposed) return
+      if (chunk) this.#create(chunk).open(typed ? { typed } : pending)
+      else this.#options.onUnavailable?.()
     })
   }
 
@@ -124,15 +142,24 @@ export class ChatFind implements FindCommandTarget {
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
+    this.#release()
     const model = this.#model.peek()
     this.#model.set(undefined)
     model?.dispose()
     this.#clear()
   }
 
-  #create(chunk: FindChunk): void {
-    this.#loading = false
-    if (this.#disposed || this.#model.peek()) return
+  /** Forget the waiting open, and take what was typed since. */
+  #release(): string {
+    this.#pending = undefined
+    const typed = this.#held?.release() ?? ""
+    this.#held = undefined
+    return typed
+  }
+
+  #create(chunk: FindChunk): FindInChatModel {
+    const existing = this.#model.peek()
+    if (existing) return existing
     const options = this.#options
     const model = new chunk.FindInChatModel({
       chatId: options.chatId,
@@ -144,9 +171,7 @@ export class ChatFind implements FindCommandTarget {
       onClose: () => this.#clear(),
     })
     this.#model.set(model)
-    const seed = this.#pendingSeed ?? {}
-    this.#pendingSeed = undefined
-    model.open(seed)
+    return model
   }
 
   #jump(target: FindJump): void {

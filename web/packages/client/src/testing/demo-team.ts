@@ -1,0 +1,561 @@
+import { MessageEntity_Type, type MessageEntity } from "@inline-chat/protocol/core"
+import type { DemoAccount, DemoAccountOptions, DemoChatPlan } from "./demo-account"
+import {
+  botMessage,
+  photoSpec,
+  type DemoBotTemplate,
+  type DemoExtras,
+  type DemoModelMessage,
+  type DemoPhotoShape,
+} from "./demo-content"
+import { mixSeed } from "./demo-bytes"
+import { AGENT_USER_ID, demoSpaces, type DemoUser } from "./demo-people"
+import { SeededRandom } from "./rng"
+
+/**
+ * The `team` demo account: a small invented company, written by hand. The
+ * generated accounts are made of random words, which is right for load and
+ * for scripts; this one reads like a real day at work, so the look of the app
+ * can be judged on it. Every chat ends in a written conversation; older
+ * messages come from a small pool of ordinary sentences.
+ */
+
+const PEOPLE = {
+  ava: { id: 2n, firstName: "Ava", lastName: "Chen", username: "ava", avatar: true },
+  noah: { id: 3n, firstName: "Noah", lastName: "Garcia", username: "noah", avatar: false },
+  mia: { id: 4n, firstName: "Mia", lastName: "Rossi", username: "mia", avatar: true },
+  theo: { id: 5n, firstName: "Theo", lastName: "Larsen", username: "theo", avatar: false },
+  priya: { id: 6n, firstName: "Priya", lastName: "Nair", username: "priya", avatar: true },
+  jonas: { id: 7n, firstName: "Jonas", lastName: "Müller", username: "jonas", avatar: false },
+  layla: { id: 8n, firstName: "Layla", lastName: "Haddad", username: "layla", avatar: false },
+  kenta: { id: 9n, firstName: "Kenta", lastName: "Sato", username: "kenta", avatar: true },
+  sam: { id: 10n, firstName: "Sam", username: "sam.okafor", avatar: false },
+  agent: { id: AGENT_USER_ID, firstName: "Agent", username: "agent", avatar: false, bot: true },
+} as const satisfies Record<string, DemoUser>
+
+type Who = keyof typeof PEOPLE | "me"
+
+type More = {
+  /** Answers the line this many lines before. */
+  reply?: number
+  react?: readonly [emoji: string, by: readonly Who[]]
+  photo?: DemoPhotoShape
+  file?: readonly [name: string, mimeType: string, size: number]
+  voice?: number
+  bot?: DemoBotTemplate
+}
+
+/** Who, minutes since the line before, the text (`**bold**`, `` `code` ``, `@name`, links), and what else it carries. */
+type Line = readonly [who: Who, minutes: number, text: string, more?: More]
+
+type Chat = {
+  title?: string
+  emoji?: string
+  /** Index into `SPACES`; none for a direct message. */
+  space?: number
+  /** Everyone in the space can see it. */
+  isPublic?: boolean
+  people: readonly Who[]
+  /** Minutes since the last line. */
+  ago: number
+  /** Lines of others not read yet. */
+  unread?: number
+  pinned?: boolean
+  archived?: boolean
+  /** Older messages, from the pool. */
+  older?: number
+  /** A reply thread: the chat (its title) and the line of it that it answers. */
+  parent?: readonly [chat: string, line: number]
+  lines: readonly Line[]
+}
+
+const SPACES = ["Northwind", "Harbour House"]
+
+const HOUR = 60
+const DAY = 24 * HOUR
+
+const CHATS: readonly Chat[] = [
+  {
+    title: "Launch week",
+    emoji: "🚀",
+    space: 0,
+    isPublic: true,
+    people: ["ava", "noah", "mia", "theo", "priya", "kenta"],
+    ago: 4,
+    unread: 2,
+    pinned: true,
+    older: 240,
+    lines: [
+      ["ava", 0, "Morning! The press kit is final: https://example.com/press-kit"],
+      ["noah", 6, "Read it on the train. The second screenshot still shows the old sidebar"],
+      ["ava", 2, "Good catch, swapping it now"],
+      ["me", 9, "The pricing page is approved too, so only the changelog is missing"],
+      ["me", 1, "I can write that today"],
+      ["theo", 41, "Here is the header in the new colours", { photo: "wide", react: ["❤️", ["ava", "mia", "me"]] }],
+      ["mia", 4, "Love it. Could we try it a little darker for the dark theme?"],
+      ["theo", 3, "Sure, give me half an hour"],
+      ["priya", 55, "Quick numbers from the beta: **412 people** signed up since Monday, and 63% came back the next day", { react: ["🎉", ["ava", "noah", "theo"]] }],
+      ["me", 2, "That is so much better than last time"],
+      ["noah", 1, "What did we do differently?"],
+      ["priya", 3, "Mostly the shorter first run. People get to their first booking in about two minutes, it used to be six", { reply: 1 }],
+      ["ava", 12, "Let's put that number in the announcement"],
+      ["me", 4, "Done. Second paragraph, have a look"],
+      ["mia", 8, "The darker header works great, it is on staging now"],
+      ["noah", 5, "One thing before we freeze: Kenta still sees UTC times in the changelog"],
+    ],
+  },
+  {
+    people: ["ava"],
+    ago: 26,
+    pinned: true,
+    older: 180,
+    lines: [
+      ["ava", 0, "Do you have ten minutes before standup?"],
+      ["me", 3, "Yes, now works"],
+      ["ava", 1, "I would like to move the launch mail to Thursday. Wednesday is full of other news"],
+      ["me", 2, "Fine with me. Does the blog post move too?"],
+      ["ava", 1, "Yes, both. I'll tell Priya"],
+      ["ava", 22, "Also, look what I found from the offsite", { photo: "landscape" }],
+      ["me", 5, "Ha, that one goes on the about page"],
+      ["ava", 1, "Don't you dare"],
+      ["me", 1, "Already in the pull request", { react: ["😂", ["ava"]] }],
+    ],
+  },
+  {
+    title: "Design reviews",
+    emoji: "🎨",
+    space: 0,
+    isPublic: true,
+    people: ["mia", "theo", "ava", "layla"],
+    ago: 95,
+    pinned: true,
+    older: 150,
+    lines: [
+      ["theo", 0, "New empty states are ready for a look", { photo: "landscape" }],
+      ["mia", 7, "The second one is my favourite, it says what to do next without a drawing"],
+      ["layla", 4, "Agreed. The text could be shorter, two lines wrap on small phones"],
+      ["theo", 3, "Shortened both"],
+      ["me", 15, "Ship it"],
+    ],
+  },
+  {
+    title: "Checkout is slow in Safari",
+    emoji: "🐛",
+    space: 0,
+    isPublic: true,
+    people: ["priya", "kenta", "jonas", "agent"],
+    ago: 12,
+    unread: 1,
+    older: 12,
+    lines: [
+      ["priya", 0, "Checkout takes about four seconds in Safari since yesterday's release. Chrome is fine"],
+      ["me", 5, "I can see it too. @agent can you find the change that did this?"],
+      ["agent", 1, "Looking at yesterday's release now."],
+      [
+        "agent",
+        3,
+        "Found it. `cart/totals.ts` now sorts the whole price list again for every row, so a cart with 40 items sorts it 40 times.\n\nThe fix sorts the list once, when it loads. Checkout is back to **380 ms** in Safari, and the tests pass.",
+        { react: ["🙏", ["priya", "me"]] },
+      ],
+      ["me", 4, "Nice. Please open a pull request"],
+      ["agent", 2, "", { bot: "buttons" }],
+    ],
+  },
+  {
+    people: ["noah"],
+    ago: 38,
+    unread: 1,
+    older: 90,
+    lines: [
+      ["me", 0, "Did the hotel answer about the dates?"],
+      ["noah", 18, "Yes, both weeks are free. The second one is a bit cheaper"],
+      ["me", 2, "Then let's take the second one"],
+      ["noah", 9, "Booked it. Confirmation is in your inbox"],
+    ],
+  },
+  {
+    title: "Pricing page copy",
+    space: 0,
+    isPublic: true,
+    people: ["ava", "priya"],
+    ago: 74,
+    older: 0,
+    parent: ["Launch week", 3],
+    lines: [
+      ["priya", 0, "Can we say \"per person\" instead of \"per seat\"? Nobody outside our industry says seat"],
+      ["me", 4, "Yes please"],
+      ["ava", 2, "Changed everywhere, invoices too", { react: ["👍", ["priya", "me"]] }],
+    ],
+  },
+  {
+    title: "Onboarding flow",
+    space: 0,
+    people: ["mia", "priya", "theo"],
+    ago: 2 * HOUR,
+    older: 60,
+    lines: [
+      ["mia", 0, "I watched five recordings. Everyone skips the tour, and nobody misses it"],
+      ["priya", 6, "So we drop it?"],
+      ["mia", 2, "I would. One empty screen with a clear button did better in every session"],
+      ["me", 12, "Let's try it for a week and look at the numbers"],
+      ["theo", 3, "Here is the screen without the tour", { file: ["first-run.pdf", "application/pdf", 1_840_000] }],
+    ],
+  },
+  {
+    title: "Weekly planning",
+    emoji: "🗓️",
+    space: 0,
+    isPublic: true,
+    people: ["ava", "noah", "mia", "jonas", "priya"],
+    ago: 5 * HOUR,
+    older: 210,
+    lines: [
+      ["ava", 0, "Three things this week: the launch, the Safari fix, and the first interviews"],
+      ["jonas", 8, "I can take two of the interviews"],
+      ["noah", 1, "I'll do the other one"],
+      ["ava", 1, "Perfect, thanks both"],
+    ],
+  },
+  {
+    title: "Release notes 2.4",
+    space: 0,
+    people: ["kenta", "jonas", "agent"],
+    ago: 7 * HOUR,
+    older: 24,
+    lines: [
+      ["kenta", 0, "@agent please write down what changed since 2.3"],
+      ["agent", 2, "", { bot: "summary" }],
+      ["kenta", 6, "Good start, I'll shorten it"],
+    ],
+  },
+  {
+    people: ["priya"],
+    ago: 9 * HOUR,
+    older: 70,
+    lines: [
+      ["priya", 0, "", { voice: 14 }],
+      ["me", 11, "Heard it, and yes. Let's talk to them on Friday"],
+      ["priya", 1, "👍"],
+    ],
+  },
+  {
+    title: "Customer calls",
+    emoji: "📞",
+    space: 0,
+    isPublic: true,
+    people: ["priya", "ava", "layla"],
+    ago: DAY + 2 * HOUR,
+    older: 130,
+    lines: [
+      ["layla", 0, "Just talked to the hostel in Porto. They want two people to share one calendar"],
+      ["priya", 5, "Third time this month that somebody asks"],
+      ["ava", 3, "Then it goes on the list for January"],
+    ],
+  },
+  {
+    title: "Hiring: iOS engineer",
+    space: 0,
+    people: ["ava", "jonas"],
+    ago: DAY + 5 * HOUR,
+    older: 40,
+    lines: [
+      ["jonas", 0, "The second candidate was great. Calm, and asked better questions than we did"],
+      ["ava", 14, "Same feeling here. Shall we invite them for a day?"],
+      ["me", 3, "Yes"],
+    ],
+  },
+  {
+    title: "Lunch",
+    emoji: "🍜",
+    space: 1,
+    isPublic: true,
+    people: ["noah", "sam", "layla", "kenta"],
+    ago: 58,
+    unread: 4,
+    older: 320,
+    lines: [
+      ["sam", 0, "The noodle place is open again!"],
+      ["layla", 1, "Finally"],
+      ["kenta", 2, "12:30?"],
+      ["sam", 1, "I'll get us a table"],
+    ],
+  },
+  {
+    title: "Q1 roadmap",
+    emoji: "🧭",
+    space: 0,
+    isPublic: true,
+    people: ["ava", "mia", "noah"],
+    ago: 2 * DAY,
+    older: 80,
+    lines: [
+      ["ava", 0, "First draft is up. Shared calendars moved to the top"],
+      ["mia", 34, "Can we do fewer things? Four big ones in a quarter never worked"],
+      ["ava", 6, "Down to two, you are right"],
+    ],
+  },
+  {
+    title: "Notes from the partner call about billing, taxes and invoices",
+    space: 0,
+    people: ["priya", "jonas"],
+    ago: 2 * DAY + 4 * HOUR,
+    older: 6,
+    lines: [
+      ["priya", 0, "They can send one invoice per month, but only from February"],
+      ["jonas", 9, "That is fine, we would not be ready before that anyway"],
+    ],
+  },
+  {
+    people: ["theo"],
+    ago: 3 * DAY,
+    older: 55,
+    lines: [
+      ["theo", 0, "Which of these two would you choose?", { photo: "square" }],
+      ["me", 4, "The left one"],
+      ["theo", 1, "Thought so"],
+    ],
+  },
+  {
+    title: "Office move",
+    emoji: "📦",
+    space: 1,
+    isPublic: true,
+    people: ["sam", "layla", "noah"],
+    ago: 4 * DAY,
+    older: 95,
+    lines: [
+      ["sam", 0, "The movers come on the 14th at eight. Please label your boxes"],
+      ["noah", 40, "Do plants count as boxes?"],
+      ["sam", 2, "Plants go in my car"],
+    ],
+  },
+  {
+    title: "Brand refresh",
+    space: 0,
+    people: ["theo", "mia"],
+    ago: 6 * DAY,
+    older: 45,
+    lines: [
+      ["theo", 0, "The new typeface is licensed for the web and the app"],
+      ["mia", 8, "Then we can start with the site"],
+    ],
+  },
+  {
+    people: ["layla"],
+    ago: 8 * DAY,
+    older: 30,
+    lines: [
+      ["layla", 0, "Thank you for the flowers, that was really kind"],
+      ["me", 21, "Get well soon!"],
+    ],
+  },
+  {
+    title: "Old website",
+    space: 0,
+    isPublic: true,
+    people: ["theo", "jonas"],
+    ago: 40 * DAY,
+    archived: true,
+    older: 60,
+    lines: [["jonas", 0, "Redirects are in place, we can turn it off"]],
+  },
+  {
+    title: "Summer offsite",
+    emoji: "🏕️",
+    space: 1,
+    isPublic: true,
+    people: ["ava", "noah", "sam"],
+    ago: 90 * DAY,
+    archived: true,
+    older: 110,
+    lines: [["sam", 0, "Everybody home? That was a good one"]],
+  },
+]
+
+const OLDER_LINES = [
+  "Works for me",
+  "I'll have a look after lunch",
+  "Thanks!",
+  "Can you send me the link again?",
+  "The new build is on staging, please try it on your phone",
+  "I moved our call to three, the morning filled up",
+  "Good point, I had not thought about that",
+  "Let's keep it simple and see if anybody asks for more",
+  "Done",
+  "The numbers look a little better than last week",
+  "Who can take the support shift tomorrow?",
+  "I can",
+  "Two customers wrote about the same thing today, so it is probably worth fixing now",
+  "Nice work on this one",
+  "Sorry, I was on the train. Reading up now",
+  "Could we write this down somewhere, so we don't have the same talk in March?",
+  "I put it in the notes",
+  "The invoice went out this morning",
+  "It broke for me when I had no connection, then it was fine again",
+  "Yes, that is the plan",
+  "I would rather do one thing well than three halfway",
+  "Agreed",
+  "Can somebody read this before I send it?",
+  "Looks good, I only changed one word",
+  "I'll be offline from four, back tomorrow",
+  "Have a good weekend everyone",
+] as const
+
+const byName = new Map<string, DemoUser>(Object.entries(PEOPLE))
+
+/** `**bold**`, `` `code` ``, `@name` and links, as text with entities (UTF-16 offsets). */
+const marked = (source: string): { text: string; entities: MessageEntity[] } => {
+  const entities: MessageEntity[] = []
+  let text = ""
+  let from = 0
+  for (const match of source.matchAll(/\*\*(.+?)\*\*|`(.+?)`|@([a-z]+)|https:\/\/\S+/g)) {
+    text += source.slice(from, match.index)
+    from = match.index + match[0].length
+    const [whole, bold, code, name] = match
+    const person = name ? byName.get(name) : undefined
+    const shown = bold ?? code ?? (person ? `@${person.firstName}` : whole)
+    const range = { offset: BigInt(text.length), length: BigInt(shown.length) }
+    text += shown
+    if (bold) entities.push({ type: MessageEntity_Type.BOLD, ...range, entity: { oneofKind: undefined } })
+    else if (code) entities.push({ type: MessageEntity_Type.CODE, ...range, entity: { oneofKind: undefined } })
+    else if (person) {
+      entities.push({ type: MessageEntity_Type.MENTION, ...range, entity: { oneofKind: "mention", mention: { userId: person.id } } })
+    } else if (!name) entities.push({ type: MessageEntity_Type.URL, ...range, entity: { oneofKind: undefined } })
+  }
+  return { text: text + source.slice(from), entities }
+}
+
+const FIRST_CHAT = 1_001n
+const FIRST_SPACE = 100n
+/** Seconds between two older messages, on average. */
+const OLDER_GAP = 47 * 60
+
+export const createTeamAccount = ({ seed, anchor, selfUserId = 1n }: DemoAccountOptions): DemoAccount => {
+  const users: DemoUser[] = Object.values(PEOPLE)
+  const usersById = new Map(users.map((user) => [user.id, user]))
+  const idOf = (who: Who) => (who === "me" ? selfUserId : PEOPLE[who].id)
+  const written = new Map<bigint, readonly Line[]>()
+  const chatIdOf = (title: string) => FIRST_CHAT + BigInt(CHATS.findIndex((chat) => chat.title === title))
+
+  let pins = 0
+  const rank = new Map(CHATS.toSorted((left, right) => left.ago - right.ago).map((chat, index) => [chat, index]))
+  const chats: DemoChatPlan[] = CHATS.map((chat, index) => {
+    const id = FIRST_CHAT + BigInt(index)
+    const others = chat.people.map(idOf)
+    const older = chat.older ?? 0
+    const count = older + chat.lines.length
+    written.set(id, chat.lines)
+    const parent = chat.parent && {
+      chatId: chatIdOf(chat.parent[0]),
+      messageId: BigInt((CHATS.find((other) => other.title === chat.parent![0])?.older ?? 0) + chat.parent[1] + 1),
+    }
+    return {
+      id,
+      title: chat.title ?? "",
+      ...(chat.emoji ? { emoji: chat.emoji } : {}),
+      ...(chat.space != null ? { spaceId: FIRST_SPACE + BigInt(chat.space), isPublic: chat.isPublic ?? false } : {}),
+      ...(chat.title == null ? { peerUserId: others[0]! } : {}),
+      ...(parent ? { parent } : {}),
+      ...(chat.people.includes("agent") ? { agent: true } : {}),
+      participants: [selfUserId, ...others],
+      others,
+      count,
+      lastDate: anchor - chat.ago * 60,
+      gap: OLDER_GAP,
+      readMaxId: BigInt(count - (chat.unread ?? 0)),
+      pinned: chat.pinned ?? false,
+      ...(chat.pinned ? { pinnedOrder: `p${pins++}` } : {}),
+      archived: chat.archived ?? false,
+      open: !chat.archived,
+      ...(chat.archived ? {} : { order: `o${rank.get(chat)!.toString(36).padStart(4, "0")}` }),
+      voice: 0,
+    }
+  })
+  const spaces = demoSpaces({
+    seed,
+    selfUserId,
+    anchor,
+    spaces: SPACES.map((name, index) => ({ id: FIRST_SPACE + BigInt(index), name })),
+    chats,
+    users: [],
+  })
+
+  const streamFor = (chat: DemoChatPlan, id: number) => new SeededRandom(mixSeed(seed, 0x7ea4, Number(chat.id), id))
+
+  /** The date of written line `index`, counted back from the last one. */
+  const lineDate = (chat: DemoChatPlan, lines: readonly Line[], index: number) => {
+    let date = chat.lastDate
+    for (let later = lines.length - 1; later > index; later -= 1) date -= lines[later]![1] * 60
+    return date
+  }
+
+  const messageAt = (chat: DemoChatPlan, id: bigint): DemoModelMessage => {
+    const lines = written.get(chat.id) ?? []
+    const older = chat.count - lines.length
+    const position = Number(id)
+    const line = lines[position - older - 1]
+    if (!line) {
+      // People write a few messages in a row: who writes changes every two or three.
+      const turn = streamFor(chat, Math.floor(position / 2.5) + 1_000_000)
+      const stream = streamFor(chat, position)
+      const date = lineDate(chat, lines, 0) - (older - position + 1) * chat.gap + stream.int(0, chat.gap >> 1)
+      return {
+        id,
+        chatId: chat.id,
+        fromId: turn.bool(0.3) ? chat.participants[0]! : turn.pick(chat.others.filter((other) => other !== AGENT_USER_ID)),
+        text: stream.pick(OLDER_LINES),
+        date: BigInt(date),
+        reactions: [],
+      }
+    }
+    const [who, , source, more = {}] = line
+    const date = BigInt(lineDate(chat, lines, position - older - 1))
+    const random = streamFor(chat, position)
+    const bot = more.bot ? botMessage(more.bot, random) : undefined
+    const { text, entities } = marked(source)
+    const media: DemoExtras["media"] = more.photo
+      ? photoSpec(random.int(1, 1_000_000), more.photo)
+      : more.file
+        ? { kind: "document", seed: random.int(1, 1_000_000), fileName: more.file[0], mimeType: more.file[1], size: more.file[2] }
+        : more.voice
+          ? { kind: "voice", seed: random.int(1, 1_000_000), duration: more.voice }
+          : undefined
+    const extras: DemoExtras = {
+      ...bot?.extras,
+      ...(entities.length > 0 ? { entities } : {}),
+      ...(media ? { media } : {}),
+    }
+    return {
+      id,
+      chatId: chat.id,
+      fromId: idOf(who),
+      text: bot?.text ?? text,
+      date,
+      ...(more.reply ? { replyToMsgId: id - BigInt(more.reply) } : {}),
+      reactions: (more.react?.[1] ?? []).map((by, index) => ({
+        userId: idOf(by),
+        emoji: more.react![0],
+        date: date + BigInt(30 * (index + 1)),
+      })),
+      ...(Object.keys(extras).length > 0 ? { extras } : {}),
+    }
+  }
+
+  return {
+    seed,
+    scale: "team",
+    anchor,
+    selfUserId,
+    agentUserId: AGENT_USER_ID,
+    users,
+    spaces,
+    chats,
+    totalMessages: chats.reduce((sum, chat) => sum + chat.count, 0),
+    voices: [OLDER_LINES],
+    messageAt,
+    holeAt: () => false,
+    authorAt: (chat, id) => messageAt(chat, id).fromId,
+    user: (id) => usersById.get(id),
+    textFor: (_chat, random) => random.pick(OLDER_LINES),
+  }
+}

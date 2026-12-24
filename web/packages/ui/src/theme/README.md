@@ -10,7 +10,7 @@ Appearance (light, dark, follow the system), the Mac app's eight themes, and the
 - **What lands on the root:**
   - classes: the canvas (`background-color: windowBackground`, `color: label`), the `color-scheme` (`light`, `dark`, or `light dark` for system), the theme, Standard density, the monospace message font. Classes the controller did not add are left alone.
   - attributes: `data-appearance`, `data-resolved-appearance`, `data-theme`.
-  - CSS variables, only when not at the default: message font size, line height, and the three emoji-only sizes.
+  - CSS variables, only when not at the default: message font size, line spacing, and the three emoji-only sizes.
 - **Binding** (`stylex-binding.ts`, exported as `@inline/ui/theme/stylex`): the real class names and variable names. It needs the StyleX compiler, so tests use `fakeBinding` from `testing.ts`. `startDocumentAppearance()` creates the document controller (local storage, `window.matchMedia`), attaches it to `<html>`, and reloads on `storage` events from other tabs.
 - **Commands** (`commands.ts`): `appearanceCommands(controller)` returns specs shaped like `@inline/view`'s `CommandSpec`: Make Text Normal Size, Bigger, Smaller (`Mod+0`, `Mod+=` and `Mod+Shift+=`, `Mod+-`, as in AppMenu.swift) and the three appearances. In a browser tab those keys are the browser's zoom, so they are unbound there (`browser: { default: [] }`) and the desktop app binds them.
 - **Views** (`../solid/Appearance.tsx`): `AppearanceScope` (a subtree bound to a controller), `ThemeScope` (a subtree with a fixed theme and appearance), `SegmentedControl` (native radios), `AppearanceSwitch`, `ThemeSwatchGrid` (each swatch drawn with its own theme's tokens), `TextSizeStepper`, `LineSpacingControl`, `MessageFontControl`, `SidebarItemSizeControl`. No effects.
@@ -19,7 +19,7 @@ Appearance (light, dark, follow the system), the Mac app's eight themes, and the
 
 Existing token names and normal-mode values are unchanged. Added:
 
-- `tokens/chat-text.stylex.ts` (`chatText`): `messageFontFamily` (defaults to `font.familySystem`), `messageFontSize` (`font.sizeBody`), `messageLineHeight` (`font.lineHeightTight`), `emojiLarge` 64px, `emojiMedium` 42px, `emojiSmall` 18px. Message views read these instead of `font`.
+- `tokens/chat-text.stylex.ts` (`chatText`): `messageFontFamily` (defaults to `font.familySystem`), `messageFontSize` (`font.sizeBody`), `messageLineSpacing` (1, what a view multiplies its text's line height by), `emojiLarge` 64px, `emojiMedium` 42px, `emojiSmall` 18px. Message views read these instead of `font`.
 - `tokens/density.stylex.ts` (`density`): `sidebarRowHeight` 30 / 40, `sidebarFolderRowHeight` 30 / 32, `sidebarRowIconSize` 22 / 30 (Compact / Standard). `size.sidebarItem` (34) is unchanged; it is the Mac app's fixed top-item height.
 - `tokens/theme-color.stylex.ts` (`themeColor`, generated): `secondaryBubbleLink`, `replyPaneBackground`.
 
@@ -30,7 +30,7 @@ Changed in `tokens/color.stylex.ts`, conditions only:
 
 ## Themes
 
-`catalog.ts` holds the Mac catalog as data; `palette.ts` derives every value with the Mac app's formulas; `generate.ts` renders `themes.ts` (one `createTheme` per theme for `color` and one for `themeColor`) and `tokens/theme-color.stylex.ts`. StyleX needs literal values, so these files are checked in; `generate.test.ts` fails if they drift.
+`catalog.ts` holds the Mac catalog as data; `palette.ts` derives every value with the Mac app's formulas; `generate.ts` renders `themes.ts` (one `createTheme` per theme for `color` and one for `themeColor`), `tokens/theme-color.stylex.ts`, and `canvas.ts` (the window colors the controller hands to the boot script). StyleX needs literal values, and the app should not load the formulas for two colors, so these files are checked in; `generate.test.ts` fails if they drift.
 
 A theme sets these `color` tokens, all of them, the System theme included: `accent`, `accentHover`, `accentPressed`, `prominent`, `focusRing`, `bubble`, `windowBackground`, `sidebarBackground`, `secondaryBubble`; and both `themeColor` tokens. Every other `color` token is listed in `SHARED_COLOR_TOKENS`: AppKit values the Mac app does not theme either. A test reads `color.stylex.ts` and fails unless the two lists partition it exactly, so a new token must be classified.
 

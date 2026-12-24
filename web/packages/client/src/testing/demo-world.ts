@@ -90,6 +90,8 @@ export type DemoWorldOptions = {
   onEvent?: (event: DemoEvent) => void
   /** Asked when the server comes back online, so the client retries at once. */
   onWake?: () => void
+  /** A turn of the event loop before each answer (`ModelServerEndpointOptions.turn`). Default none. */
+  turn?: () => Promise<void>
   /** Chats installed per event-loop turn while seeding. Default 500. */
   chunkSize?: number
   /** Background activity at start; `preset` takes the scale's. Default `off`. */
@@ -255,7 +257,8 @@ export class DemoWorld {
       .map((chat) => chat.id)
     model.onChange = (change) => this.scheduleSave(change.kind === "user")
     model.schedule = (delayMs, run) => this.later(delayMs, run)
-    const endpoint = new ModelServerEndpoint(model, this.transport)
+    const { turn } = this.options
+    const endpoint = new ModelServerEndpoint(model, this.transport, turn ? { turn } : {})
     endpoint.interceptor = (frame) => this.intercept(frame)
     this.endpoint = endpoint
     this.isReady = true
@@ -595,7 +598,8 @@ export class DemoWorld {
       }
       case "blocks":
       case "buttons":
-      case "form": {
+      case "form":
+      case "images": {
         const bot = botMessage(content === "blocks" ? "summary" : content, this.random)
         body = bot.text
         extras = bot.extras
@@ -1038,9 +1042,6 @@ export class DemoWorld {
     const model = this.model
     if (!model) return
     model.rpcLog.length = 0
-    model.readHistory.clear()
-    model.sidecarsAheadOfPage.clear()
-    model.staleReadsServed.clear()
     for (const bucketId of model.bucketIds()) {
       const seq = model.bucketSeq(bucketId)
       if (seq > JOURNAL_KEEP) model.pruneJournal(bucketId, seq - JOURNAL_KEEP)

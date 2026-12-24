@@ -29,7 +29,8 @@ export interface RealtimeService {
     transaction: Transaction,
   ): Promise<RpcResult["result"] | undefined>
   /** Resolve after a replay-safe mutation's local outbox commit, not its RPC. */
-  mutateAccepted(transaction: Transaction): Promise<void>
+  /** Resolves when it is in the outbox, with the server's answer still to come. */
+  mutateAccepted(transaction: Transaction): Promise<{ readonly answer: Promise<RpcResult["result"] | undefined> }>
   /** InlineKit createThreadLocally semantics, owned by the account core. */
   createThread(input: CreateThreadInput): Promise<ChatID>
   resendMessage(

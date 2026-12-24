@@ -249,6 +249,7 @@ export const blockFixtures = (media: MediaFactory): Fixture[] => [
         },
         {
           kind: "list",
+          style: "unordered",
           items: [
             { checked: true, children: [{ kind: "paragraph", text: k1 }] },
             { checked: false, children: [{ kind: "paragraph", text: k2 }] },
@@ -551,12 +552,13 @@ export const blockFixtures = (media: MediaFactory): Fixture[] => [
     ),
   },
   {
-    title: "Agent cards: decided plan, declined approval, review with findings",
+    title: "Agent cards: decided plan, declined approval with its outcome, review with findings",
     row: blockMessage("5", (t) => {
       const plan = t.add("Plan: timeline")
       const step = t.add("Done already")
       const approve = t.add("Delete the cache")
       const cmd = t.add("rm -rf ~/Library/Caches/inline")
+      const outcome = t.add("No, and tell Claude what to do instead (answered by Ada)")
       const review = t.add("Review of the content views")
       const summary = t.add("Two things to fix before landing.")
       const f1 = t.add("Retry button nested in a button")
@@ -566,6 +568,7 @@ export const blockFixtures = (media: MediaFactory): Fixture[] => [
       return [
         { kind: "planProposal", title: plan, state: "accepted", actionIds: [], children: [{ kind: "paragraph", text: step }] },
         { kind: "approval", subject: "command", title: approve, command: cmd, state: "declined", actionIds: [], children: [] },
+        { kind: "footer", text: outcome },
         {
           kind: "review",
           title: review,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import type { ViaInfo } from "@inline/core-protocol"
 import { messageId, userId } from "@inline/ids"
 import { albumItemKey, dayKeyOf, messageItemKey, resolveUnreadLine, timelineItems, UNREAD_LINE_KEY, type TimelineItem } from "./items"
 import { ALICE, BOB, ME, NOON, mid, msg } from "./testing/fixtures"
@@ -49,10 +50,26 @@ describe("grouping (Mac canGroup)", () => {
     ])
   })
 
-  it("leaves a hook for via and service messages", () => {
-    const rows = [msg(1, { date: NOON }), msg(2, { date: NOON + 10 }), msg(3, { date: NOON + 20 })]
-    const items = build(rows, { breaksGroup: (_earlier, later) => later.messageId === messageId(2) }).items
-    expect(shape(items)).toEqual(["[2026-11-17]", "1^$", "2^", "3$"])
+  it("keeps a notice out of the run it stands in", () => {
+    const notice = { ...msg(2, { date: NOON + 10 }), service: { kind: "pinnedMessage" } as const }
+    const rows = [msg(1, { date: NOON }), notice, msg(3, { date: NOON + 20 }), msg(4, { date: NOON + 30 })]
+    expect(shape(build(rows).items)).toEqual(["[2026-11-17]", "1^$", "2^$", "3^", "4$"])
+  })
+
+  it("starts a run where a person's messages begin or stop coming through an agent", () => {
+    const via = (id: number, by?: ViaInfo) => ({ ...msg(id, { date: NOON + id }), ...(by ? { via: by } : {}) })
+    const rows = [
+      via(1),
+      via(2, { kind: "app", app: "codex", name: "Codex" }),
+      // The same agent, sent without its name.
+      via(3, { kind: "app", app: "codex" }),
+      via(4, { kind: "app", app: "claude-code" }),
+      via(5, { kind: "bot", botUserId: BOB }),
+      via(6, { kind: "bot", botUserId: BOB }),
+      via(7, { kind: "bot", botUserId: ALICE }),
+      via(8),
+    ]
+    expect(shape(build(rows).items)).toEqual(["[2026-11-17]", "1^$", "2^", "3$", "4^$", "5^", "6$", "7^$", "8^$"])
   })
 
   it("ignores the unread line when grouping, as the Mac does", () => {

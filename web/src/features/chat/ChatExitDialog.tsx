@@ -8,7 +8,7 @@
  * `ChatExitLauncher`, which opens at once.
  */
 
-import type { ChatID, UserID } from "@inline/ids"
+import type { ChatID } from "@inline/ids"
 import { attach, createModel } from "@inline/reactive/solid"
 import { DialogController } from "@inline/ui"
 import { Button, Dialog } from "@inline/ui/solid"
@@ -28,7 +28,6 @@ const WORDS = {
 export function ChatExitLauncher(props: {
   session: AccountSession
   chatId: ChatID
-  viewerId: UserID
   exit: ChatExit
   chatTitle: string
   onDone: (title: string) => void
@@ -42,22 +41,17 @@ export function ChatExitLauncher(props: {
   // Open once in the document, after the dialog's own element is attached (its part attaches after this one).
   const openOnMount = () => queueMicrotask(() => controller.open())
   const run = async () => {
-    const what = words()
-    const outcome = await form.run(
-      props.exit === "delete"
-        ? { kind: "deleteChat", chatId: props.chatId }
-        : { kind: "removeChatParticipant", chatId: props.chatId, userId: props.viewerId },
-      what.what,
-    )
-    if (!outcome) return
-    controller.close("action")
-    // Every pane on the chat (its messages, its info) goes back to nothing.
-    const workspace = props.session.workspace
-    for (const pane of workspace.panes.peek()) {
-      const destination = pane.entries[pane.index]?.destination
-      if (destination && "chatId" in destination && destination.chatId === props.chatId) workspace.replace({ kind: "empty" }, pane.id)
-    }
-    props.onDone(what.done)
+    const { session, chatId, exit, onDone } = props
+    const { what, done } = words()
+    const confirmed = await form.follow(() => {
+      const handle = session.exitChat(chatId, exit, what)
+      // The session closes the chat's panes, this dialog with them, so what it says next does not wait for the dialog.
+      void handle.outcome.then((outcome) => {
+        if (outcome.status === "confirmed") onDone(done)
+      })
+      return handle
+    }, what)
+    if (confirmed) controller.close("action")
   }
   return (
     <span ref={attach(openOnMount)} {...stylex.attrs(styles.host)}>

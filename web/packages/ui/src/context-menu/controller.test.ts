@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { effect } from "@inline/reactive"
 import { afterEach, describe, expect, test } from "vitest"
 import { openLayerCount } from "../foundations/dismiss"
 import { h, mount, pointer, press } from "../testing/dom"
@@ -76,6 +77,35 @@ describe("context menu", () => {
     expect(menu.menu.isOpen.peek()).toBe(true)
     expect(content.style.left).toBe("100px")
     expect(openLayerCount(document)).toBe(1)
+    menu.dispose()
+  })
+
+  test("the word Safari selects under a secondary click is not a selection the menu can use; one made before is", () => {
+    const { menu, target } = setup()
+    const selection = document.getSelection()!
+    const text = target.firstChild!
+    const selectedAtOpen: string[] = []
+    const stop = effect(() => {
+      if (menu.menu.isOpen.get()) selectedAtOpen.push(selection.toString())
+    })
+    // Safari: the press, then the word, then the request.
+    selection.removeAllRanges()
+    pointer(target, "pointerdown", { button: 2 })
+    selection.setBaseAndExtent(text, 2, text, 9)
+    contextmenu(target, 10, 10)
+    menu.menu.close()
+    // Selected by hand, then asked for the menu on it.
+    selection.setBaseAndExtent(text, 0, text, 9)
+    pointer(target, "pointerdown", { button: 2 })
+    contextmenu(target, 10, 10)
+    menu.menu.close()
+    // The same word further on is still Safari's.
+    const other = target.appendChild(document.createTextNode("A message"))
+    pointer(target, "pointerdown", { button: 2 })
+    selection.setBaseAndExtent(other, 0, other, 9)
+    contextmenu(target, 10, 10)
+    expect(selectedAtOpen).toEqual(["", "A message", ""])
+    stop()
     menu.dispose()
   })
 

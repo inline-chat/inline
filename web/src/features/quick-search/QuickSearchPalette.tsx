@@ -495,6 +495,8 @@ const styles = stylex.create({
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
+    // Next to the title in either script, as in the sidebar.
+    textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
     color: color.secondaryLabel,
   },
   mark: {

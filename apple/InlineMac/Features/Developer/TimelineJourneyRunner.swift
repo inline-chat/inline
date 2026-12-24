@@ -52,6 +52,7 @@ enum TimelineJourneyRunner {
     Scenario(name: "stream-rich", run: runStreamRich),
     Scenario(name: "stream-switch", run: runStreamSwitch),
     Scenario(name: "react", run: runReact),
+    Scenario(name: "ack", run: runAck),
     Scenario(name: "arrive-avatar", run: runArriveAvatar),
     Scenario(name: "menu-hold", run: runMenuHold),
     Scenario(name: "ax", run: runAccessibility),
@@ -1018,6 +1019,129 @@ enum TimelineJourneyRunner {
       ] as [String: Any]
       if arrival == 1 { await j.capture("joined") }
     }
+  }
+
+  /// Drive a first Ack through the live timeline. A cell rendered in isolation misses the list's
+  /// frame tracking and opacity animations. Run with -messageRenderStyle bubble or minimal.
+  static func runAck(_ j: Journey) async {
+    guard PerfHarnessFixture.isRequested else { return j.fail("Ack needs the synthetic chat") }
+    await j.show(shortChat)
+    guard let list = j.list() else { return j.fail("no timeline list") }
+    await j.toNewest(list)
+    let rows = Journey.all(MessageViewAppKit.self, in: list).filter { !$0.visibleRect.isEmpty }.map(\.fullMessage)
+      + Journey.all(MinimalMessageViewAppKit.self, in: list).filter { !$0.visibleRect.isEmpty }.map(\.fullMessage)
+    j.result["style"] = AppSettings.shared.messageRenderStyle.rawValue
+    for (index, outgoing) in [false, true].enumerated() {
+      // Short text makes the bubble change width in both directions.
+      let candidates = rows.filter { ($0.message.out == true) == outgoing && !$0.message.isServiceMessage }
+      guard let message = candidates.min(by: { ($0.message.text?.count ?? .max) < ($1.message.text?.count ?? .max) }) else {
+        return j.fail("no visible message for outgoing=\(outgoing)")
+      }
+      let row = Row.message(id: message.id)
+      func pill() -> MessageAcknowledgementView? {
+        guard let host = list.view(for: row) else { return nil }
+        return Journey.all(MessageAcknowledgementView.self, in: host).first { !$0.isHidden }
+      }
+      func bubble() -> CGRect? {
+        guard let host = list.view(for: row), let view = Journey.bubble(in: host) as? MessageBubbleBackgroundView
+        else { return nil }
+        return list.presentedFrame(of: view)
+      }
+      func send(_ revision: Int64, clear: Bool = false) {
+        let state = Acknowledgement(
+          chatId: message.chatId, userId: PerfHarnessFixture.me, maxId: message.message.messageId,
+          revision: revision, cleared: clear
+        )
+        MessagesPublisher.shared.acknowledgementsChanged(
+          [FullAcknowledgement(acknowledgement: state, userInfo: revision < 0 ? nil : rows.first { $0.message.out == true }?.senderInfo)],
+          peer: shortChat, animated: true
+        )
+      }
+      let revision = Int64(2 * index + 1)
+      let before = bubble()
+      send(-revision)
+      guard await j.until(1000, { pill() != nil }), let view = pill(), let layer = view.layer,
+            let flash = layer.animation(forKey: "ack.highlight")
+      else { return j.fail("no live Ack flash for outgoing=\(outgoing)") }
+      send(revision)
+      var confirmedOnce = false
+      var growing: [CGRect] = []
+      var peak: CGFloat = 0
+      var opacity: Float = 0
+      var fillAlpha: CGFloat = 0
+      let start = Journey.now()
+      while Journey.now() - start < 560 {
+        if before != nil, let frame = bubble() { growing.append(frame) }
+        if !confirmedOnce, Journey.now() - start > 60 {
+          confirmedOnce = pill() === view && layer.animation(forKey: "ack.highlight")?.beginTime == flash.beginTime
+        }
+        if let frame = layer.presentation(), frame.transform.m11 > peak {
+          peak = frame.transform.m11
+          opacity = frame.opacity
+          fillAlpha = frame.backgroundColor?.alpha ?? 0
+        }
+        await Journey.sleep(ms: 8)
+      }
+      let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+      let host = list.view(for: row)
+      let hit = host?.hitTest(view.convert(center, to: host?.superview)) === view
+      let settled = layer.animation(forKey: "ack.highlight") == nil && CATransform3DIsIdentity(layer.transform)
+      let expanded = bubble()
+      send(revision + 1, clear: true)
+      var shrinking: [CGRect] = []
+      if let before, let expanded {
+        let removal = Journey.now()
+        while Journey.now() - removal < 350 {
+          if let frame = bubble() { shrinking.append(frame) }
+          await Journey.sleep(ms: 8)
+        }
+        let drift = (growing + shrinking).map { abs(outgoing ? $0.maxX - before.maxX : $0.minX - before.minX) }.max() ?? 0
+        let widths = { (frames: [CGRect]) in Set(frames.map { Int($0.width.rounded()) }).sorted() }
+        j.result[outgoing ? "ownWidth" : "incomingWidth"] = [
+          "from": before.width, "to": expanded.width, "edgeDrift": Journey.round(Double(drift)),
+          "grow": widths(growing), "shrink": widths(shrinking), "end": shrinking.last?.width ?? 0,
+        ] as [String: Any]
+      }
+      let removed = await j.until(1000) { pill() == nil }
+      j.result[outgoing ? "own" : "incoming"] = [
+        "peakScale": Journey.round(Double(peak)), "peakOpacity": Journey.round(Double(opacity)),
+        "peakFillAlpha": Journey.round(Double(fillAlpha)),
+        "confirmedOnce": confirmedOnce, "settled": settled, "hit": hit, "removed": removed,
+      ] as [String: Any]
+    }
+
+    // Reproduce several quick ACKs in the real list, then undo only the middle one.
+    let consecutive = Array(rows.filter { !$0.message.isServiceMessage }
+      .sorted { $0.message.messageId > $1.message.messageId }.prefix(10))
+    guard consecutive.count >= 3 else { return j.fail("missing consecutive ACK rows") }
+    let middle = consecutive.count / 2
+    j.result["consecutiveCount"] = consecutive.count
+    func stamp(_ index: Int, clear: Bool = false) {
+      let target = consecutive[index]
+      let state = Acknowledgement(
+        chatId: target.chatId, userId: PerfHarnessFixture.me, maxId: target.message.messageId,
+        revision: Int64((clear ? 20 : 10) + index), cleared: clear
+      )
+      MessagesPublisher.shared.acknowledgementsChanged(
+        [FullAcknowledgement(acknowledgement: state)], peer: shortChat, animated: true
+      )
+    }
+    func visiblePills() -> [Bool] {
+      consecutive.map { message in
+        guard let host = list.view(for: Row.message(id: message.id)) else { return false }
+        return Journey.all(MessageAcknowledgementView.self, in: host).contains { !$0.isHidden }
+      }
+    }
+    for index in consecutive.indices { stamp(index) }
+    guard await j.until(1000, { visiblePills().allSatisfy { $0 } }) else {
+      return j.fail("consecutive ACKs did not coexist")
+    }
+    await Journey.sleep(ms: 525)
+    await j.capture("consecutive")
+    stamp(middle, clear: true)
+    let remaining = consecutive.indices.map { $0 != middle }
+    j.result["independentUndo"] = await j.until(1000) { visiblePills() == remaining }
+    for index in consecutive.indices where index != middle { stamp(index, clear: true) }
   }
 
   /// A reaction lands on the newest message at the bottom, then on one a few rows up, and goes again. The row should

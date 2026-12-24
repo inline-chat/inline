@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { Intent, MessageRow } from "@inline/core-protocol"
+import type { Intent, IntentResult, MessageRow } from "@inline/core-protocol"
 import { rowKeyOf, sentMessageRowId } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import { message } from "@inline/reactive/testing"
@@ -199,6 +199,57 @@ describe("message commands", () => {
   })
 })
 
+describe("Reply in Thread", () => {
+  const start = async () => {
+    const s = await setup()
+    const opened: unknown[] = []
+    s.session.attachActions({ ...s.hooks, open: (destination) => opened.push(destination) })
+    void s.session.actions.replyInThread(s.session.actions.target(theirs.id)!)
+    const { tx, intent } = s.lastIntent()
+    expect(intent).toEqual({ kind: "createReplyThread", chatId: cid(5), messageId: mid(1) })
+    const settle = async (...results: Omit<IntentResult, "tx">[]) => {
+      s.endpoint.patch({ settled: results.map((result) => ({ tx, ...result })) })
+      await s.flush()
+    }
+    return { ...s, opened, settle }
+  }
+  const thread = (id: number) => ({ kind: "thread", parentChatId: cid(5), threadId: cid(id) })
+
+  it("opens the thread as soon as it is here, once", async () => {
+    const s = await start()
+    await s.settle({ status: "accepted", created: { chatId: cid(90) } })
+    expect(s.opened).toEqual([thread(90)])
+    // Another one on the server: the pane that shows it goes there by itself.
+    await s.settle({ status: "confirmed", created: { chatId: cid(91) } })
+    expect(s.opened).toEqual([thread(90)])
+    expect(s.notices).toEqual([])
+  })
+
+  it("waits for a thread that the server makes first", async () => {
+    const s = await start()
+    await s.settle({ status: "accepted" })
+    expect(s.opened).toEqual([])
+    await s.settle({ status: "confirmed", created: { chatId: cid(91) } })
+    expect(s.opened).toEqual([thread(91)])
+
+    const both = await start()
+    await both.settle({ status: "accepted" }, { status: "confirmed", created: { chatId: cid(92) } })
+    expect(both.opened).toEqual([thread(92)])
+  })
+
+  it("says why a thread that had opened is no more, and nothing about one still on its way", async () => {
+    const refused = await start()
+    await refused.settle({ status: "accepted", created: { chatId: cid(90) } })
+    await refused.settle({ status: "rejected", reason: "server" })
+    expect(refused.notices).toEqual([expect.objectContaining({ kind: "refused", title: "Couldn't start the thread" })])
+
+    const waiting = await start()
+    await waiting.settle({ status: "accepted", created: { chatId: cid(90) } })
+    await waiting.settle({ status: "uncertain" })
+    expect(waiting.notices).toEqual([])
+  })
+})
+
 describe("message row actions", () => {
   it("lists the viewer's sent message as the Mac menu does, with shortcut hints", async () => {
     const s = await setup()
@@ -283,6 +334,29 @@ describe("sidebar row actions", () => {
     expect(run("archive")).toEqual({ kind: "setDialogArchived", chatId: cid(5), archived: true })
     run("copyLink")
     expect(s.calls.at(-1)).toEqual({ hook: "copyLink", value: { kind: "chat", chatId: cid(5) } })
+  })
+
+  it("offers Open in New Tab with the open hook, and Rename Thread with its own, for a thread only", async () => {
+    const s = await setup()
+    const opened: unknown[] = []
+    s.session.attachActions({
+      open: (...args) => void opened.push(args),
+      renameThread: (chatId) => void opened.push(["rename", chatId]),
+    })
+    const thread = item(s, {})
+    await s.flush()
+    const actions = s.session.actions.sidebarActionsFor(thread.peek()!)
+    expect(ids(actions).slice(-3)).toEqual(["link", "newTab", "rename"])
+    for (const action of actions.slice(-2)) if (action.kind === undefined || action.kind === "action") action.run()
+    expect(opened).toEqual([
+      [{ kind: "chat", chatId: cid(5) }, "newTab"],
+      ["rename", cid(5)],
+    ])
+
+    // A direct message has no name of its own.
+    const direct = item(s, { peerUserId: uid(9) })
+    await s.flush()
+    expect(ids(s.session.actions.sidebarActionsFor(direct.peek()!)).slice(-2)).toEqual(["link", "newTab"])
   })
 
   it("offers the dialog's notification modes (the current one checked) and Follow or Unfollow for a thread, never for a direct message", async () => {

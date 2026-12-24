@@ -6,7 +6,7 @@ import {
   type RpcCall,
   type RpcResult,
 } from "@inline-chat/protocol/core"
-import { chatId, messageId } from "@inline/ids"
+import { chatId, messageId, userId } from "@inline/ids"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Db } from "../../database"
 import {
@@ -16,6 +16,7 @@ import {
 } from "../../database/models"
 import type { InlinePersistenceCollection } from "../../database/persistence"
 import { DbQueryPlanType } from "../../database/types"
+import { forgetLiveMessageChanges } from "../updates"
 import { MemorySyncStorage, type SyncStorage } from "./sync-storage"
 import { DbSyncStorage } from "./db-sync-storage"
 import { SyncEngine, type SyncBucketStall, type SyncEngineOptions, type SyncRpcClient } from "./sync-engine"
@@ -69,7 +70,7 @@ class FakeSyncClient implements SyncRpcClient {
   readonly calls: Array<{ method: Method; input: RpcCall["input"] }> = []
   chatUpdates: (
     input: Extract<RpcCall["input"], { oneofKind: "getUpdates" }>,
-  ) => RpcResult["result"] = () => ({
+  ) => RpcResult["result"] | Promise<RpcResult["result"]> = () => ({
     oneofKind: "getUpdates",
     getUpdates: {
       updates: [],
@@ -176,7 +177,7 @@ describe("SyncEngine", () => {
       await context.engine.processPush([userHint, userHint])
       await requested.promise
       expect(calls).toHaveLength(1)
-      expect(calls[0]?.getUpdates).toMatchObject({ startSeq: 0n, seqEnd: 1n })
+      expect(calls[0]?.getUpdates).toMatchObject({ startSeq: 0n, seqEnd: 0n })
       expect(await context.storage.getBucketState({ kind: "user" })).toEqual({ seq: 0, date: 0 })
       response.resolve({ oneofKind: "getUpdates", getUpdates: {
         updates: [Update.create({ seq: 1, date: 1001n, update: {
@@ -213,37 +214,25 @@ describe("SyncEngine", () => {
     await context.engine.stop()
   })
 
-  it("leaves the cold-start budget after TOO_LONG and completes the bounded slice", async () => {
+  it("reads a stretch too long to replay in one go in slices, to its end", async () => {
     const context = createEngine()
-    let response = 0
-    context.client.userUpdates = () => {
-      response += 1
-      if (response === 1) {
-        return {
-          oneofKind: "getUpdates",
-          getUpdates: {
-            updates: [],
-            seq: 500n,
-            date: 1_500n,
-            final: false,
-            resultType: GetUpdatesResult_ResultType.TOO_LONG,
-            skippedSequences: [],
-          },
-        }
-      }
+    context.client.userUpdates = ({ getUpdates: { startSeq, seqEnd } }) => {
+      const tooLong = seqEnd === 0n && startSeq === 0n
+      const end = tooLong || seqEnd === 0n ? 1_500n : seqEnd
       return {
         oneofKind: "getUpdates",
         getUpdates: {
           updates: [],
-          seq: 500n,
+          seq: end,
           date: 1_500n,
-          final: true,
-          resultType: GetUpdatesResult_ResultType.EMPTY,
-          skippedSequences: Array.from({ length: 500 }, (_, index) => ({
-            seq: BigInt(index + 1),
-            reason:
-              SyncSkippedSequence_Reason.IRRELEVANT_TO_BUCKET,
-          })),
+          final: !tooLong,
+          resultType: tooLong ? GetUpdatesResult_ResultType.TOO_LONG : GetUpdatesResult_ResultType.EMPTY,
+          skippedSequences: tooLong
+            ? []
+            : Array.from({ length: Number(end - startSeq) }, (_, index) => ({
+                seq: startSeq + BigInt(index + 1),
+                reason: SyncSkippedSequence_Reason.IRRELEVANT_TO_BUCKET,
+              })),
         },
       }
     }
@@ -258,18 +247,12 @@ describe("SyncEngine", () => {
         ? [input.getUpdates]
         : [],
     )
-    expect(requests).toHaveLength(2)
-    expect(requests.map((request) => request.totalLimit)).toEqual([
-      50,
-      1_000,
+    expect(requests.map(({ startSeq, seqEnd, totalLimit }) => [startSeq, seqEnd, totalLimit])).toEqual([
+      [0n, 0n, 50],
+      [0n, 1_000n, 1_000],
+      [1_000n, 0n, 1_000],
     ])
-    expect(requests.map((request) => request.seqEnd)).toEqual([
-      0n,
-      500n,
-    ])
-    expect(
-      await context.storage.getBucketState({ kind: "user" }),
-    ).toEqual({ seq: 500, date: 1_500 })
+    expect(await context.storage.getBucketState({ kind: "user" })).toEqual({ seq: 1_500, date: 1_500 })
     await context.engine.stop()
   })
 
@@ -366,6 +349,111 @@ describe("SyncEngine", () => {
     expect(await context.storage.getBucketState(chatKey)).toMatchObject({
       seq: 2,
     })
+    await context.engine.stop()
+  })
+
+  it("takes the answer to a call into its chat's order, so the next push is no gap", async () => {
+    const context = createEngine()
+    await context.storage.setBucketState(chatKey, { seq: 1, date: 1_001 })
+    await context.engine.connectionOpened()
+
+    const receipt = Update.create({ update: { oneofKind: "updateMessageId", updateMessageId: { messageId: 102n, randomId: 5n } } })
+    await context.engine.processAnswer({ oneofKind: "sendMessage", sendMessage: { updates: [receipt, messageUpdate(2, 102)], addedUserIds: [], unaddedUserIds: [] } })
+    await context.engine.processAnswer({ oneofKind: "reserveChatIds", reserveChatIds: { reservations: [] } })
+    await context.engine.processPush([messageUpdate(3, 103)])
+    await context.engine.idle()
+
+    const chatFetches = context.client.calls.filter(
+      ({ input }) => input.oneofKind === "getUpdates" && input.getUpdates.bucket?.type.oneofKind === "chat",
+    )
+    expect(chatFetches).toHaveLength(0)
+    expect(await context.storage.getBucketState(chatKey)).toMatchObject({ seq: 3 })
+    await context.engine.stop()
+  })
+
+  it("fetches after a reconnect what was pushed before it and still waited: that copy lacks what came since", async () => {
+    const context = createEngine()
+    const reaction = (emoji: string) => ({ emoji, userId: 7n, messageId: 102n, chatId: 10n, date: 1_004n })
+    const edit = (...emoji: string[]) =>
+      Update.create({
+        seq: 4,
+        date: 1_004n,
+        update: {
+          oneofKind: "editMessage",
+          editMessage: {
+            message: { id: 102n, chatId: 10n, fromId: 7n, out: false, date: 1_002n, message: "edited", reactions: { reactions: emoji.map(reaction) } },
+          },
+        },
+      })
+    await context.storage.setBucketState(chatKey, { seq: 1, date: 1_001 })
+    await context.engine.connectionOpened()
+    await context.engine.processPush([messageUpdate(2, 102)])
+    await context.engine.idle()
+
+    // The edit comes ahead of change 3, and waits for the read of it. A reaction is pushed, and the connection drops.
+    let drop = (_error: Error) => {}
+    context.client.chatUpdates = () => new Promise((_resolve, reject) => void (drop = reject))
+    await context.engine.processPush([edit("👀")])
+    await vi.waitFor(() => expect(context.client.calls.at(-1)?.input.oneofKind).toBe("getUpdates"))
+    await context.engine.processPush([messageUpdate(3, 103)])
+    await context.engine.processPush([
+      Update.create({ update: { oneofKind: "updateReaction", updateReaction: { reaction: reaction("🎉") } } }),
+    ])
+    context.engine.connectionInterrupted()
+    drop(new Error("disconnected"))
+    await context.engine.idle()
+
+    context.client.chatUpdates = () => ({
+      oneofKind: "getUpdates",
+      getUpdates: {
+        updates: [messageUpdate(3, 103), edit("👀", "🎉")],
+        seq: 4n,
+        date: 1_004n,
+        final: true,
+        resultType: GetUpdatesResult_ResultType.SLICE,
+        skippedSequences: [],
+      },
+    })
+    forgetLiveMessageChanges(context.db)
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+    const message = context.db.get(context.db.ref(DbObjectKind.Message, messageKey(chatId(10), messageId(102))))
+    expect(message?.message).toBe("edited")
+    expect(message?.reactions?.reactions.map(({ emoji }) => emoji)).toEqual(["👀", "🎉"])
+    expect(await context.storage.getBucketState(chatKey)).toMatchObject({ seq: 4 })
+    await context.engine.stop()
+  })
+
+  it("reads all that is new after a reconnect, not just up to a change it had heard of", async () => {
+    const context = createEngine()
+    const user: SyncBucketKey = { kind: "user" }
+    await context.storage.setBucketState(user, { seq: 1, date: 1_001 })
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+
+    // Change 4 is pushed before 2 and 3 are here, and the connection drops while they are read.
+    const answer = context.client.userUpdates
+    const ends: bigint[] = []
+    let drop = (_error: Error) => {}
+    context.client.userUpdates = (input) => {
+      ends.push(input.getUpdates.seqEnd)
+      return new Promise((_resolve, reject) => void (drop = reject))
+    }
+    await context.engine.processPush([
+      Update.create({ seq: 4, date: 1_004n, update: { oneofKind: "updateReadMaxId", updateReadMaxId: { peerId: chatPeer, readMaxId: 9n, unreadCount: 0 } } }),
+    ])
+    await vi.waitFor(() => expect(ends).toEqual([0n]))
+    context.engine.connectionInterrupted()
+    drop(new Error("disconnected"))
+    await context.engine.idle()
+
+    context.client.userUpdates = (input) => {
+      ends.push(input.getUpdates.seqEnd)
+      return answer(input)
+    }
+    await context.engine.connectionOpened()
+    await context.engine.idle()
+    expect(ends[1]).toBe(0n)
     await context.engine.stop()
   })
 
@@ -515,6 +603,42 @@ describe("SyncEngine", () => {
       await engine.processPush([hint(1)])
       await vi.advanceTimersByTimeAsync(2_500)
       expect(chatFetches(client)).toBe(1)
+      expect(asked(client)).toBe(2)
+      expect(engine.catchingUp).toBe(false)
+      await engine.stop()
+    })
+
+    it("ends as soon as what was found is here, when the hints come ahead of the answer as the server sends them", async () => {
+      const client = new FakeSyncClient()
+      const { engine } = createEngine(undefined, undefined, client)
+      const answer = client.callRpc.bind(client)
+      client.callRpc = (async (method: Method, input: RpcCall["input"]) => {
+        if (method === Method.GET_UPDATES_STATE) void engine.processPush([hint(1)])
+        // A fetch takes a moment.
+        else await new Promise((resolve) => setTimeout(resolve, 100))
+        return answer(method, input)
+      }) as typeof client.callRpc
+      client.discoveries = [true]
+      client.chatUpdates = () => ({
+        oneofKind: "getUpdates",
+        getUpdates: {
+          updates: [messageUpdate(1, 101)],
+          seq: 1n,
+          date: 1_001n,
+          final: true,
+          resultType: GetUpdatesResult_ResultType.SLICE,
+          skippedSequences: [],
+        },
+      })
+      await engine.connectionOpened()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(engine.catchingUp).toBe(true)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(chatFetches(client)).toBe(1)
+      expect(engine.catchingUp).toBe(false)
+      // The check that nothing was missed still runs, without a word.
+      expect(asked(client)).toBe(1)
+      await vi.advanceTimersByTimeAsync(2_500)
       expect(asked(client)).toBe(2)
       expect(engine.catchingUp).toBe(false)
       await engine.stop()
@@ -933,6 +1057,62 @@ describe("SyncEngine", () => {
       seq: 500,
       date: 2_500,
     })
+    await context.engine.stop()
+  })
+
+  it("drops what a repair shows is gone, and keeps a message sent meanwhile", async () => {
+    const context = createEngine()
+    const { db } = context
+    const id = chatId(10)
+    const stored = (message: number, date: number) =>
+      db.insert({ kind: DbObjectKind.Message, id: messageKey(id, messageId(message)), messageId: messageId(message), chatId: id, fromId: userId(7), date, message: `message ${message}` })
+    db.insert({ kind: DbObjectKind.Chat, id, title: "Thread", lastMsgId: messageId(7), date: 1_007 })
+    for (const message of [5, 6, 7]) stored(message, 1_000 + message)
+
+    context.client.chatUpdates = () => ({
+      oneofKind: "getUpdates",
+      getUpdates: { updates: [], seq: 500n, date: 2_500n, final: true, resultType: GetUpdatesResult_ResultType.TOO_LONG, skippedSequences: [] },
+    })
+    // Messages 6 and 7 were deleted, and the server no longer has the records that say so.
+    context.client.chatSnapshot = {
+      oneofKind: "getChat",
+      getChat: { chat: { id: 10n, title: "Thread", peerId: chatPeer, date: 900n, lastMsgId: 5n }, dialog: { chatId: 10n, peer: chatPeer }, pinnedMessageIds: [], messages: [] },
+    }
+    const history = {
+      oneofKind: "getChatHistory" as const,
+      getChatHistory: { messages: [{ id: 5n, chatId: 10n, peerId: chatPeer, fromId: 7n, out: false, date: 1_005n, message: "message 5" }] },
+    }
+    const last = () => db.get(db.ref(DbObjectKind.Chat, id))
+    const has = (message: number) => db.get(db.ref(DbObjectKind.Message, messageKey(id, messageId(message)))) != null
+
+    context.client.chatHistory = history
+    await context.engine.connectionOpened()
+    await context.engine.processPush([hint(500)])
+    await context.engine.idle()
+    expect([5, 6, 7].map(has)).toEqual([true, false, false])
+    expect(last()).toMatchObject({ lastMsgId: messageId(5), date: 1_005 })
+
+    // Again, and the answer to a send comes between the snapshot's calls.
+    await context.storage.setBucketState(chatKey, { seq: 500, date: 2_500 })
+    stored(6, 1_006)
+    db.update({ ...last()!, lastMsgId: messageId(6), date: 1_006 })
+    context.client.chatUpdates = () => ({
+      oneofKind: "getUpdates",
+      getUpdates: { updates: [], seq: 900n, date: 2_900n, final: true, resultType: GetUpdatesResult_ResultType.TOO_LONG, skippedSequences: [] },
+    })
+    Object.defineProperty(context.client, "chatHistory", {
+      get: () => {
+        if (!has(8)) {
+          stored(8, 1_008)
+          db.update({ ...last()!, lastMsgId: messageId(8), date: 1_008 })
+        }
+        return history
+      },
+    })
+    await context.engine.processPush([hint(900)])
+    await context.engine.idle()
+    expect([5, 6, 8].map(has)).toEqual([true, false, true])
+    expect(last()).toMatchObject({ lastMsgId: messageId(8), date: 1_008 })
     await context.engine.stop()
   })
 })

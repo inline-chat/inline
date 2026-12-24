@@ -6,7 +6,6 @@
  * exactly one above the last.
  */
 import {
-  rowKey,
   type CoreMessage,
   type IntentResult,
   type ListChange,
@@ -21,6 +20,7 @@ import {
   type SubId,
   type TxId,
 } from "@inline/core-protocol"
+import { compareInlineIds } from "@inline/ids"
 import type { DbResidentChange } from "../database"
 import {
   affects,
@@ -41,7 +41,8 @@ type Subscription = {
   deps?: QueryDeps
   keys?: RowKey[]
   resource?: ResourceValue
-  rowKeys: Set<RowKey>
+  /** The rows it holds, as its last result gave them. */
+  rows: ReadonlyMap<RowKey, Row>
 }
 
 type HeldRow = { row: Row; holders: Set<SubId> }
@@ -94,14 +95,14 @@ export class QueryContext {
       facts,
       ready,
       stale: true,
-      rowKeys: new Set(),
+      rows: new Map(),
     })
   }
 
   unsubscribe(sub: SubId): boolean {
     const state = this.subs.get(sub)
     if (!state) return false
-    for (const key of state.rowKeys) this.release(sub, key)
+    for (const key of state.rows.keys()) this.release(sub, key)
     this.subs.delete(sub)
     return true
   }
@@ -125,6 +126,17 @@ export class QueryContext {
   invalidateSub(sub: SubId) {
     const state = this.subs.get(sub)
     if (state) state.stale = true
+  }
+
+  /** Cut a window's list, or undo all cuts. An end left out stays as it was, unless that would leave nothing. */
+  keep(sub: SubId, keep: SubscriptionFacts["keep"]) {
+    const state = this.subs.get(sub)
+    if (!state || (!keep && !state.facts.keep)) return
+    const { keep: before, ...facts } = state.facts
+    const both = { ...before, ...keep }
+    const nothing = both.from !== undefined && both.to !== undefined && compareInlineIds(both.from, both.to) > 0
+    state.facts = keep ? { ...facts, keep: nothing ? keep : both } : facts
+    state.stale = true
   }
 
   /** The facts a subscription was made ready with. */
@@ -171,16 +183,19 @@ export class QueryContext {
       const result = computeQuery(state.query, env, state.facts)
       state.deps = result.deps
 
-      const next = new Set<RowKey>()
-      for (const row of result.rows) {
-        const key = rowKey(row.kind, row.id)
-        next.add(key)
-        this.hold(sub, key, row, upserts)
+      let kept = 0
+      for (const [key, row] of result.rows) {
+        const before = state.rows.get(key)
+        if (before) kept += 1
+        // The same row as last time (see `rowsOf`): held, and up to date.
+        if (before !== row) this.hold(sub, key, row, upserts)
       }
-      for (const key of state.rowKeys) {
-        if (!next.has(key)) this.release(sub, key)
+      if (kept < state.rows.size) {
+        for (const key of state.rows.keys()) {
+          if (!result.rows.has(key)) this.release(sub, key)
+        }
       }
-      state.rowKeys = next
+      state.rows = result.rows
 
       if (result.keys) {
         const change = diffList(sub, state.keys, result.keys)

@@ -124,7 +124,7 @@ export type DriverStep =
   | { if: string; then?: DriverStep[]; else?: DriverStep[]; timeout?: number; in?: "springboard" }
   | { launch: string; args?: string[] }
   | { activate: string }
-  | { tap: string; timeout?: number; index?: number; in?: "springboard" }
+  | { tap: string; exact?: true; timeout?: number; index?: number; in?: "springboard" }
   | { press: string; duration?: number; timeout?: number; index?: number; in?: "springboard" }
   | { swipe: string; direction?: "left" | "right" | "up" | "down"; timeout?: number; in?: "springboard" }
   | { tapIfPresent: string; timeout?: number; in?: "springboard" }
@@ -145,9 +145,16 @@ export type DriverResult = { ok: boolean; log: string; dir: string; shots: strin
 const prepareDrive = (udid: string, steps: DriverStep[], outDirIn: string, app?: string) => {
   // The runner reads host paths as given: they must be absolute.
   const outDir = resolve(outDirIn)
+  // A busy Mac: VERIFY_PATIENCE=4 waits four times as long for things to appear. It changes no sleep.
+  const patience = Number(process.env.VERIFY_PATIENCE ?? 1)
+  const patient = (list: DriverStep[]): DriverStep[] => list.map((step) => ({
+    ...step,
+    ..."timeout" in step && step.timeout ? { timeout: step.timeout * patience } : {},
+    ..."if" in step ? { then: patient(step.then ?? []), else: patient(step.else ?? []) } : {},
+  }))
   mkdirSync(outDir, { recursive: true })
   const stepsFile = join(outDir, "steps.json")
-  writeFileSync(stepsFile, JSON.stringify({ app: app ?? appBundleId, outDir, steps }, null, 2))
+  writeFileSync(stepsFile, JSON.stringify({ app: app ?? appBundleId, outDir, steps: patient(steps) }, null, 2))
   const xctestrun = run("bash", ["-c", `ls ${driverDerivedData}/Build/Products/*.xctestrun | head -1`]).out.trim()
   if (!xctestrun) throw new Error("VerifyDriver is not built; run: bun run verify sim build-driver")
   const args = [

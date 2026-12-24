@@ -7,6 +7,7 @@
 
 import type { Platform, SendKey } from "@inline/composer"
 import type { IntentRejection } from "@inline/core-protocol"
+import { isComposingEvent } from "@inline/view"
 
 /** The shortcut for `aria-keyshortcuts` on the send button. */
 export const sendShortcut = (sendKey: SendKey, platform: Platform): string =>
@@ -44,6 +45,7 @@ export type KeyFacts = {
   metaKey: boolean
   altKey: boolean
   isComposing?: boolean
+  keyCode?: number
   defaultPrevented?: boolean
 }
 
@@ -55,15 +57,8 @@ export const isTypingKey = (key: string): boolean => {
   return points.length === 1 && !/\p{C}/u.test(key)
 }
 
-/**
- * Type anywhere to focus: a plain character key pressed while focus is not in
- * an editable field moves focus to the composer before the browser handles
- * the key, so the character lands there. Modifier shortcuts, navigation keys,
- * Space (which scrolls the timeline) and keys during a composition never do.
- */
-export const shouldFocusForKey = (event: KeyFacts, context: { targetIsEditable: boolean; composerFocused: boolean }): boolean => {
-  if (context.targetIsEditable || context.composerFocused) return false
-  if (event.defaultPrevented || event.isComposing) return false
+/** Whether a key press types a character (Space excluded), rather than being a shortcut or a navigation key. */
+export const typesCharacter = (event: KeyFacts): boolean => {
   // AltGr arrives as Ctrl+Alt on Windows and types characters (@ on German layouts).
   const altGr = event.ctrlKey && event.altKey && !event.metaKey
   if (!altGr && (event.ctrlKey || event.metaKey)) return false
@@ -73,11 +68,23 @@ export const shouldFocusForKey = (event: KeyFacts, context: { targetIsEditable: 
   return isTypingKey(event.key)
 }
 
+/**
+ * Type anywhere to focus: a plain character key pressed while focus is not in
+ * an editable field moves focus to the composer before the browser handles
+ * the key, so the character lands there. Modifier shortcuts, navigation keys,
+ * Space (which scrolls the timeline) and keys during a composition never do.
+ */
+export const shouldFocusForKey = (event: KeyFacts, context: { targetIsEditable: boolean; composerFocused: boolean }): boolean => {
+  if (context.targetIsEditable || context.composerFocused) return false
+  if (event.defaultPrevented || isComposingEvent(event)) return false
+  return typesCharacter(event)
+}
+
 /** Escape alone, that nothing took first and no composition needs. */
 export const isPlainEscape = (event: KeyFacts & { shiftKey: boolean }): boolean =>
   event.key === "Escape" &&
   !event.defaultPrevented &&
-  !event.isComposing &&
+  !isComposingEvent(event) &&
   !event.ctrlKey &&
   !event.metaKey &&
   !event.altKey &&

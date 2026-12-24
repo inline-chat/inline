@@ -13,9 +13,11 @@ import {
   FAR_JUMP_PHASE2_MS,
   FAR_JUMP_VIEWPORTS,
   FOLLOW_ZONE_PX,
+  GROW_ROWS,
   INITIAL_ROWS_BASE,
   INITIAL_ROWS_FALLBACK,
   INITIAL_ROWS_PX_PER_ROW,
+  KEYBOARD_ROW_MARGIN_PX,
   LOAD_MORE_VIEWPORTS,
   MIN_CORRECTION_PX,
   NEAR_JUMP_MS,
@@ -53,6 +55,48 @@ export const initialWindowSize = (viewportHeight: number): number =>
 
 export type Range = { start: number; end: number }
 
+export type FirstFrameInput = {
+  offset: number
+  viewportHeight: number
+  contentHeight: number
+  /** Number of rendered rows, the top of the first and the bottom of the last, in viewport coordinates. */
+  rows: number
+  top: number
+  bottom: number
+  /** The chat opens with this point of the content (in viewport coordinates now) `to` px below the viewport's top. */
+  from: number
+  to: number
+  /** Rows of the opening window that are not rendered, above and below. */
+  older: number
+  newer: number
+}
+
+/** Rows added beyond the measured gap, so rows a little shorter than the average still close it. */
+const SPARE_ROWS = 2
+
+/**
+ * The rows a first frame still lacks: with the chat placed, part of the view
+ * would be empty although there are rows for it. Null when it is filled, or
+ * nothing is left to fill it with.
+ *
+ * With newer rows still to come it reaches past the follow zone too: at the
+ * end of what is rendered, a reader would pass for one who follows latest.
+ */
+export const planFirstFrame = (input: FirstFrameInput): { older: number; newer: number } | null => {
+  const { viewportHeight, older, newer } = input
+  let shift = input.to - input.from
+  // With no rows left on a side, that end of the list stops at the edge of the view.
+  if (newer === 0) shift = Math.max(shift, viewportHeight - (input.contentHeight - input.offset))
+  if (older === 0) shift = Math.min(shift, input.offset)
+  const rowHeight = Math.max(1, (input.bottom - input.top) / Math.max(1, input.rows))
+  const lacking = (gap: number, left: number) => (gap <= 0 ? 0 : Math.min(left, Math.ceil(gap / rowHeight) + SPARE_ROWS))
+  const add = {
+    older: lacking(input.top + shift, older),
+    newer: lacking(viewportHeight + 2 * FOLLOW_ZONE_PX - input.bottom - shift, newer),
+  }
+  return add.older > 0 || add.newer > 0 ? add : null
+}
+
 export type EdgeInput = {
   offset: number
   viewportHeight: number
@@ -66,8 +110,10 @@ export type EdgeInput = {
   /** An older or newer request is already in flight. */
   loadingOlder: boolean
   loadingNewer: boolean
-  /** Rows to add per local page. */
+  /** Rows in a page. */
   page: number
+  /** The host's, where rows that come in do not make a gesture longer. */
+  gestureReach?: number
 }
 
 export type EdgePlan = {
@@ -77,23 +123,26 @@ export type EdgePlan = {
 }
 
 /**
- * Called only after user movement. Within one viewport of the top: render
- * more loaded rows, or ask the core for older ones. Same at the bottom.
+ * Called only after user movement. Within one viewport of the top: render a
+ * few more loaded rows (a page of them when there is nothing left to scroll),
+ * and ask the core for older ones while the last page of those is left, so a
+ * reader who keeps going does not run into the end. Same at the bottom.
  */
 export const planEdges = (input: EdgeInput): EdgePlan => {
   const { offset, viewportHeight, contentHeight, range, length, page } = input
-  const reach = viewportHeight * LOAD_MORE_VIEWPORTS
-  const nearTop = offset < reach
-  const nearBottom = contentHeight - viewportHeight - offset < reach
+  const reach = Math.max(viewportHeight * LOAD_MORE_VIEWPORTS, input.gestureReach ?? 0)
+  const above = offset
+  const below = contentHeight - viewportHeight - offset
+  const rows = (left: number) => (left <= EXACT_BOTTOM_PX ? page : GROW_ROWS)
   let { start, end } = range
   const requests: ("older" | "newer")[] = []
-  if (nearTop) {
-    if (start > 0) start = Math.max(0, start - page)
-    else if (input.hasOlder && !input.loadingOlder) requests.push("older")
+  if (above < reach) {
+    start = Math.max(0, start - rows(above))
+    if (start < page && input.hasOlder && !input.loadingOlder) requests.push("older")
   }
-  if (nearBottom) {
-    if (end < length) end = Math.min(length, end + page)
-    else if (input.hasNewer && !input.loadingNewer) requests.push("newer")
+  if (below < reach) {
+    end = Math.min(length, end + rows(below))
+    if (length - end < page && input.hasNewer && !input.loadingNewer) requests.push("newer")
   }
   const changed = start !== range.start || end !== range.end
   return changed ? { range: { start, end }, requests } : { requests }
@@ -195,6 +244,36 @@ export const centeredOffset = (input: {
   if (input.rowBottom - input.rowTop > visible) return clamp(input.offset + input.rowTop - input.insetTop, 0, max)
   const middle = input.offset + (input.rowTop + input.rowBottom) / 2
   return clamp(middle - input.insetTop - visible / 2, 0, max)
+}
+
+/**
+ * The offset that shows a row the arrow keys moved to, scrolling as little as
+ * possible. A row taller than the viewport shows the end it was reached from:
+ * its last lines coming up from below, its first coming down from above.
+ */
+export const rowInViewOffset = (input: {
+  offset: number
+  rowTop: number
+  rowBottom: number
+  viewportHeight: number
+  contentHeight: number
+  insetTop: number
+  insetBottom: number
+  travel: "up" | "down"
+}): number => {
+  const top = input.insetTop + KEYBOARD_ROW_MARGIN_PX
+  const bottom = input.viewportHeight - input.insetBottom - KEYBOARD_ROW_MARGIN_PX
+  const aboveTop = input.rowTop - top
+  const belowBottom = input.rowBottom - bottom
+  const by =
+    input.rowBottom - input.rowTop > bottom - top
+      ? input.travel === "up"
+        ? belowBottom
+        : aboveTop
+      : aboveTop < 0
+        ? aboveTop
+        : Math.max(0, belowBottom)
+  return clamp(input.offset + by, 0, maxOffset(input.viewportHeight, input.contentHeight))
 }
 
 // ---------------------------------------------------------------------------

@@ -55,21 +55,39 @@ export type ModelServerEndpointOptions = {
    * for instance a message arriving between a request and its page.
    */
   beforeRpc?: (call: { method: Method; input: RpcCall["input"] }) => void
+  /**
+   * A turn of the event loop before each RPC is answered, as frames from a
+   * socket arrive: without it a long exchange is one task, and what the page
+   * sends the core waits for its end. Default none (tests drive the time).
+   */
+  turn?: () => Promise<void>
+  /**
+   * Answer the calls that are here at the same time last first. The server
+   * runs a connection's calls side by side, so which of them it stores first
+   * is open: a client that needs an order waits for the answer in between.
+   */
+  sideBySide?: boolean
 }
 
 export class ModelServerEndpoint {
   interceptor: FrameInterceptor
   beforeRpc: ((call: { method: Method; input: RpcCall["input"] }) => void) | undefined
+  /** How long the server works on a call before it counts, in ms. The calls after it are answered meanwhile. */
+  takes: ((input: RpcCall["input"]) => number) | undefined
   autoOpen: boolean
   ackRpcs: boolean
   rejectWith: ConnectionError_Reason | undefined
+  sideBySide: boolean
   /** Frames the interceptor dropped, for reports. */
   readonly dropped: OutgoingFrame[] = []
 
   private session: ModelSession | undefined
   private sessionConnection = -1
   private readonly detach: () => void
+  private readonly turn: (() => Promise<void>) | undefined
   private queue: Promise<void> = Promise.resolve()
+  /** Calls here at the same time (`sideBySide`), with the connection each came on. */
+  private together: { message: ClientMessage; connection: number }[] = []
 
   constructor(
     readonly model: ServerModel,
@@ -81,7 +99,20 @@ export class ModelServerEndpoint {
     this.rejectWith = options.rejectWith
     this.interceptor = options.interceptor ?? (() => "deliver")
     this.beforeRpc = options.beforeRpc
+    this.turn = options.turn
+    this.sideBySide = options.sideBySide ?? false
     const unsubscribe = transport.onClientMessage((message) => {
+      if (this.sideBySide && message.body.oneofKind === "rpcCall") {
+        this.together.push({ message, connection: transport.connection })
+        if (this.together.length === 1) setTimeout(() => this.answerTogether(), 1)
+        return
+      }
+      const takes = message.body.oneofKind === "rpcCall" ? (this.takes?.(message.body.rpcCall.input) ?? 0) : 0
+      if (takes > 0) {
+        // It is done also when the connection ends meanwhile; the answer is then lost.
+        setTimeout(() => this.enqueue(() => this.handle(message)), takes)
+        return
+      }
       this.enqueue(() => this.handle(message))
     })
     this.detach = () => {
@@ -97,7 +128,14 @@ export class ModelServerEndpoint {
 
   /** Wait for frames already accepted from the client to be answered. */
   idle() {
+    this.answerTogether()
     return this.queue
+  }
+
+  private answerTogether() {
+    for (const { message, connection } of this.together.splice(0).reverse()) {
+      if (connection === this.transport.connection) this.enqueue(() => this.handle(message))
+    }
   }
 
   dispose() {
@@ -128,6 +166,7 @@ export class ModelServerEndpoint {
         if (this.autoOpen) await this.openSession()
         return
       case "rpcCall": {
+        await this.turn?.()
         const session = this.ensureSession()
         if (this.ackRpcs) {
           await this.send({

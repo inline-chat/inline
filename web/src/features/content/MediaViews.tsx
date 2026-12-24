@@ -26,7 +26,7 @@ import {
 } from "@inline/chat-ui"
 import type { MediaContent, PhotoInfo } from "@inline/core-protocol"
 import { attach, attachCurrent, createDerivedModel } from "@inline/reactive/solid"
-import { IconButton, sx } from "@inline/ui/solid"
+import { sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -36,7 +36,7 @@ import type { JSX } from "@solidjs/web"
 import { type Accessor, createMemo, For, Show, untrack } from "solid-js"
 import { displayFileName, splitFileName } from "./file-name"
 import type { GifPlaybackController } from "./gif-playback"
-import { DownloadIcon, FileKindIcon, ImageOffIcon, PauseIcon, PlayIcon, RetryIcon } from "./icons"
+import { FileKindIcon, ImageOffIcon, PauseIcon, PlayIcon, RetryIcon } from "./icons"
 import { RevealController, type RevealStatus } from "./reveal"
 import type { RowContent } from "./row-content"
 import { listShownPhoto } from "./shown-photos"
@@ -48,9 +48,9 @@ import {
   type MediaSourceState,
   type UploadSource,
 } from "./sources"
-import { showsUpload } from "./upload"
-import { UploadOverlay } from "./UploadOverlay"
-import { VoicePlayerController } from "./voice-player"
+import { downloadSizeText, showsUpload } from "./transfer"
+import { DownloadButton, DownloadOverlay, UploadOverlay } from "./TransferViews"
+import type { VoiceNote } from "./voice-playback"
 
 const MEDIA_RADIUS = "13px" // mediaMetrics.cornerRadius
 
@@ -101,7 +101,7 @@ type RevealInput = {
   mediaKey: string
   photo: PhotoInfo | undefined
   box: Box
-  /** The message the photo belongs to, when it is the message's own media. */
+  /** The message the photo belongs to, when it is the message's own media; else it is one of the row's embedded photos. */
   owner?: MediaOwner | undefined
   thumbnail?: boolean
 }
@@ -121,7 +121,7 @@ function createRevealedImage(input: () => RevealInput): RevealedImage {
   // The media layer returns the same source for the same input, so this stops here when nothing it uses changed.
   const source = createMemo(() => {
     const { ctx, photo, box, owner, thumbnail } = input()
-    return photo ? ctx.env.sources.photo(photo, box, owner, thumbnail) : pendingSource
+    return photo ? ctx.env.sources.photo(photo, box, owner ?? ctx.embeddedOwner(), thumbnail) : pendingSource
   })
   const url = createMemo(() => readyUrl(source().state.get()))
   const reveal = createDerivedModel(() => {
@@ -270,6 +270,7 @@ export function VisualMedia(props: {
 }) {
   const label = () =>
     props.media.sticker ? "Sticker" : props.media.kind === "photo" ? "Photo" : props.media.kind === "gif" ? "GIF" : "Video"
+  const noun = () => label().toLowerCase()
   const image = createRevealedImage(() => ({
     ctx: props.ctx,
     mediaKey: props.media.key,
@@ -285,6 +286,8 @@ export function VisualMedia(props: {
     () => props.ctx,
     () => props.owner,
   )
+  /** Being saved (Save in the message's menu). */
+  const download = () => props.ctx.env.downloads?.progress(props.ctx.rowId)
   const open = () => {
     const onOpenMedia = props.ctx.env.handlers.onOpenMedia
     const media = props.media
@@ -317,7 +320,7 @@ export function VisualMedia(props: {
           fit={props.media.sticker ? "contain" : "cover"}
         />
         <Show when={gifSource()}>{(source) => <GifLayer ctx={props.ctx} source={source()} />}</Show>
-        {props.media.kind === "video" && !upload() && (
+        {props.media.kind === "video" && !upload() && !download() && (
           <span aria-hidden="true" {...stylex.attrs(styles.play)}>
             <PlayIcon size={18} />
           </span>
@@ -333,10 +336,17 @@ export function VisualMedia(props: {
           </span>
         )}
       </button>
-      <Show when={upload()} fallback={image.status() === "failed" && <RetryOverlay onRetry={image.retry} />}>
-        {(upload) => (
-          <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun={label().toLowerCase()} />
-        )}
+      <Show
+        when={upload()}
+        fallback={
+          <Show when={download()} fallback={image.status() === "failed" && <RetryOverlay onRetry={image.retry} />}>
+            {(progress) => (
+              <DownloadOverlay progress={progress()} noun={noun()} onCancel={() => props.ctx.env.downloads?.cancel(props.ctx.rowId)} />
+            )}
+          </Show>
+        }
+      >
+        {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun={noun()} />}
       </Show>
     </div>
   )
@@ -528,15 +538,15 @@ export function DocumentRow(props: {
           {name().tail && <span {...stylex.attrs(styles.fileTail)}>{name().tail}</span>}
         </span>
         <span {...sx(styles.fileMeta, outgoing() ? styles.onAccentSecondary : styles.secondary)}>
-          {props.model.sizeText}
+          {downloadSizeText(props.model.sizeText, props.ctx.env.downloads?.progress(props.ctx.rowId), props.ctx.env.layout.locale)}
         </span>
       </span>
-      <IconButton
-        label={`Download ${displayName()}`}
-        icon={<DownloadIcon />}
-        size="small"
-        disabled={!props.ctx.env.handlers.onDownload}
-        onClick={() => props.ctx.env.handlers.onDownload?.({ rowId: props.ctx.rowId, media: props.raw })}
+      <DownloadButton
+        // Not one that is still being sent: the server has nothing to give yet.
+        downloads={props.owner && showsUpload(props.owner.state) ? undefined : props.ctx.env.downloads}
+        rowId={props.ctx.rowId}
+        media={props.raw}
+        name={displayName()}
         style={outgoing() ? styles.onAccentControl : undefined}
       />
     </div>
@@ -556,37 +566,36 @@ export function VoiceRow(props: {
     const voice = props.raw.kind === "voice" ? props.raw.voice : undefined
     return voice ? props.ctx.env.sources.voice(voice, props.owner) : pendingSource
   })
-  const sourceState = () => source().state.get()
-  const url = createMemo(() => readyUrl(sourceState()))
-  const player = createDerivedModel(() => {
-    const next = url()
-    // A new player for each URL; the duration and group are read once per URL.
-    return untrack(() => new VoicePlayerController({ url: next, duration: props.model.duration, group: props.ctx.env.playback }))
+  // The player is the list's, not the row's: the note plays on when the row is scrolled away.
+  const player = () => props.ctx.env.playback
+  const note = (): VoiceNote => ({
+    key: props.ctx.rowId,
+    source: source(),
+    duration: props.model.duration,
+    sending: props.owner?.attachmentId !== undefined,
   })
-  const status = () => player().status.get()
-  const position = () => player().position.get()
-  const duration = () => player().duration.get()
+  const status = () => player().statusOf(props.ctx.rowId)
+  const position = () => player().positionOf(props.ctx.rowId)
+  const duration = () => player().durationOf({ key: props.ctx.rowId, duration: props.model.duration })
   const playing = () => status() === "playing" || status() === "loading"
   const progress = () => (duration() > 0 ? Math.min(1, position() / duration()) : 0)
   const outgoing = () => props.ctx.tone === "outgoing"
-  const failed = () => status() === "failed" || sourceState().status === "failed"
+  const failed = () => status() === "failed" || (status() === "idle" && source().state.get().status === "failed")
   const time = () => (playing() || position() > 0 ? formatDuration(position()) : props.model.durationText)
 
   const seekFromPointer: JSX.EventHandler<HTMLSpanElement, PointerEvent> = (event) => {
-    if (!player().canPlay) return
     const rect = event.currentTarget.getBoundingClientRect()
     if (rect.width <= 0) return
     const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
     const fraction = rtl ? (rect.right - event.clientX) / rect.width : (event.clientX - rect.left) / rect.width
-    player().seek(fraction)
+    player().seek(note(), fraction)
   }
   const seekFromKey: JSX.EventHandler<HTMLSpanElement, KeyboardEvent> = (event) => {
-    if (!player().canPlay) return
     const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
     const step = event.key === "ArrowRight" ? (rtl ? -0.05 : 0.05) : event.key === "ArrowLeft" ? (rtl ? 0.05 : -0.05) : 0
-    if (event.key === "Home") player().seek(0)
-    else if (event.key === "End") player().seek(1)
-    else if (step !== 0) player().seek(progress() + step)
+    if (event.key === "Home") player().seek(note(), 0)
+    else if (event.key === "End") player().seek(note(), 1)
+    else if (step !== 0) player().seek(note(), progress() + step)
     else return
     event.preventDefault()
   }
@@ -601,22 +610,14 @@ export function VoiceRow(props: {
       <button
         type="button"
         aria-label={failed() ? "Couldn’t play. Try again" : playing() ? "Pause voice message" : "Play voice message"}
-        disabled={!player().canPlay && !failed()}
-        onClick={() => {
-          if (failed()) {
-            source().retry()
-            player().play()
-          } else {
-            player().toggle()
-          }
-        }}
+        onClick={() => player().toggle(note())}
         {...sx(styles.voiceButton, outgoing() && styles.voiceButtonOutgoing)}
       >
         {failed() ? <RetryIcon /> : playing() ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
       </button>
       <span
         role="slider"
-        tabindex={player().canPlay ? 0 : -1}
+        tabindex={0}
         aria-label="Playback position"
         aria-valuemin={0}
         aria-valuemax={Math.round(duration())}
@@ -629,10 +630,6 @@ export function VoiceRow(props: {
         <Waveform bars={props.model.bars} progress={progress()} outgoing={outgoing()} />
       </span>
       <span {...sx(styles.voiceTime, outgoing() ? styles.onAccentSecondary : styles.secondary)}>{time()}</span>
-      {/* Keyed on the player: each player takes its own element. */}
-      <Show when={player()} keyed>
-        {(player) => <audio ref={attach<HTMLAudioElement>(player.part)} preload="none" />}
-      </Show>
     </div>
   )
 }

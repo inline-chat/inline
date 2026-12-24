@@ -7,11 +7,13 @@ import {
   type UpdateDialogFollowModeInput,
 } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
-import { applyUpdates } from "../updates"
+import { applyAnswer } from "../updates"
+import { dialogHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
 import {
   applyDialogIntentResult,
   failDialogIntent,
+  leaveDialogIntentResult,
   nextDialogIntentId,
   registerDialogIntent,
   snapshotDialogIntent,
@@ -19,6 +21,7 @@ import {
   type DialogIntentSnapshot,
 } from "./dialog-intent"
 import { upsertChat, upsertDialog, upsertUser } from "./mappers"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type DialogFollowModeSelection =
@@ -62,6 +65,7 @@ export class UpdateDialogFollowModeTransaction
     replayPolicy: "idempotent" as const,
   }
   readonly context: UpdateDialogFollowModeContext
+  stale = false
 
   constructor(context: UpdateDialogFollowModeContext) {
     this.context = {
@@ -90,6 +94,10 @@ export class UpdateDialogFollowModeTransaction
           }
         : {}),
     }
+  }
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
   }
 
   input(context: UpdateDialogFollowModeContext) {
@@ -135,9 +143,14 @@ export class UpdateDialogFollowModeTransaction
     db.replace(this.optimisticDialog(dialog))
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "updateDialogFollowMode") {
       throw new Error("invalid")
+    }
+    this.stale = dialogHeardSince(db, this.context.peerId, asked, this.intentFields())
+    if (this.stale) {
+      leaveDialogIntentResult(db, this.context.peerId, this.context.intentId!, this.intentFields())
+      return
     }
     for (const update of result.updateDialogFollowMode.updates) {
       if (update.update.oneofKind === "dialogFollowMode") {
@@ -155,7 +168,7 @@ export class UpdateDialogFollowModeTransaction
                 followMode,
               })
             } else {
-              applyUpdates(db, [update])
+              applyAnswer(db, [update])
             }
           },
         )
@@ -169,13 +182,13 @@ export class UpdateDialogFollowModeTransaction
             this.context.peerId,
             this.context.intentId!,
             this.intentFields(),
-            () => upsertDialog(db, dialog),
+            () => upsertDialog(db, dialog, chat, { asked }),
           )
         } else {
-          applyUpdates(db, [update])
+          applyAnswer(db, [update])
         }
       } else {
-        applyUpdates(db, [update])
+        applyAnswer(db, [update])
       }
     }
     applyDialogIntentResult(

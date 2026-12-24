@@ -29,6 +29,7 @@ import {
 } from "@inline/core-protocol"
 import {
   chatId as makeChatId,
+  compareInlineIds,
   parseInlineId,
   spaceId as makeSpaceId,
   userId as makeUserId,
@@ -53,6 +54,24 @@ import { messageContent, type StoredMessageExtras } from "./content"
 export const isServerMessageId = (id: MessageID | undefined): id is MessageID =>
   id != null && parseInlineId<"message">(id, { positive: true }) != null
 
+/**
+ * The messages from `from` to `to` (inclusive, a missing end is open) and
+ * this device's sends. Undefined when no message of the server's is among
+ * them: such a range was named before its sender heard that the window moved,
+ * and following it would leave the chat blank.
+ */
+export const keepMessages = (
+  messages: readonly Message[],
+  { from, to }: { from?: MessageID; to?: MessageID },
+): Message[] | undefined => {
+  const kept = messages.filter(
+    ({ messageId: id }) =>
+      !isServerMessageId(id) ||
+      ((from === undefined || compareInlineIds(id, from) >= 0) && (to === undefined || compareInlineIds(id, to) <= 0)),
+  )
+  return kept.some((message) => isServerMessageId(message.messageId)) ? kept : undefined
+}
+
 export const userRow = (user: User): UserRow => ({
   kind: "user",
   id: user.id,
@@ -66,11 +85,15 @@ export const userRow = (user: User): UserRow => ({
   ...(user.timeZone ? { timeZone: user.timeZone } : {}),
 })
 
+/** A space's row, the same in every query: rows are shared by key. */
 export const spaceRow = (space: Space): SpaceRow => ({
   kind: "space",
   id: space.id,
   name: space.name,
   ...(space.isPublic ? { isPublic: true } : {}),
+  ...(space.handle ? { handle: space.handle } : {}),
+  ...(space.creator ? { creator: true } : {}),
+  ...(space.photoUrl ? { photoUrl: space.photoUrl } : {}),
 })
 
 /**

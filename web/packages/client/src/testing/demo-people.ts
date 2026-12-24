@@ -17,6 +17,9 @@ export type DemoUser = {
   bot?: boolean
 }
 
+/** The bot-like user that streams long answers and posts blocks, buttons and forms. */
+export const AGENT_USER_ID = 9_000n
+
 export type DemoMember = { userId: bigint; role: Member_Role; date: number }
 
 export type DemoSpace = {

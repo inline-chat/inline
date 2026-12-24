@@ -448,6 +448,40 @@ export class AccountSession {
     })
   }
 
+  /**
+   * Delete a thread for everyone, or leave it. Its panes (its messages, its
+   * info) go back to nothing as soon as it is gone from the device, which is
+   * usually before the server's answer, so the session does it: the view that
+   * asked is in one of them.
+   */
+  exitChat(chatId: ChatID, exit: "delete" | "leave", what = `${exit} the chat`): ActionHandle {
+    const { client } = this
+    const chat = client.store.row("chat", chatId)
+    const held = chat.peek() !== undefined
+    const handle = actionHandle(
+      client.intent(exit === "delete" ? { kind: "deleteChat", chatId } : { kind: "removeChatParticipant", chatId, userId: this.userId }),
+      what,
+      { store: client.store, tracker: this.intents },
+    )
+    const stop = effect(() => {
+      if (held && chat.get() === undefined) untracked(() => this.#closeChat(chatId))
+    })
+    void handle.outcome.then((outcome) => {
+      stop()
+      if (outcome.status === "confirmed") this.#closeChat(chatId)
+    })
+    return handle
+  }
+
+  #closeChat(chatId: ChatID): void {
+    if (this.#disposed) return
+    this.drafts.forget(chatId)
+    for (const pane of this.workspace.panes.peek()) {
+      const entry = pane.entries[pane.index]
+      if (entry && destinationChatId(entry.destination) === chatId) this.workspace.replace({ kind: "empty" }, pane.id)
+    }
+  }
+
   /** Connect what only views can do for message and sidebar actions. Returns a function that disconnects them. */
   attachActions(hooks: ActionHooks): () => void {
     return this.actions.attach(hooks)

@@ -5,6 +5,7 @@
  * bots in the chat have the same command).
  */
 
+import { avatarPhoto, userAvatarSeed } from "@inline/chat-ui"
 import type { BotCommandInfo } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 import { signal } from "@inline/reactive"
@@ -44,11 +45,12 @@ export class ChatCommands {
       .map((command) => {
         const shared = (counts.get(command.command) ?? 0) > 1 && command.botUsername
         const text = `/${command.command}${shared ? `@${command.botUsername}` : ""} `
+        const bot = this.#session.client.store.row("user", command.botUserId).get()
         return {
           id: `${command.botUserId}:${command.command}`,
           title: `/${command.command}${command.argsHint ? ` ${command.argsHint}` : ""}`,
           subtitle: command.description || command.botName,
-          avatar: { name: command.botName, seed: command.botUserId },
+          avatar: { name: command.botName, seed: bot ? userAvatarSeed(bot) : command.botName, ...avatarPhoto(bot) },
           item: { kind: "command" as const, text },
         }
       })

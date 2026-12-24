@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest"
-import type { Dialog, Space, User } from "@inline-chat/protocol/core"
-import { chatId, dialogId, spaceId, userId } from "@inline/ids"
+import type { Chat, Dialog, Space, User } from "@inline-chat/protocol/core"
+import { chatId, dialogId, messageId, spaceId, userId } from "@inline/ids"
 import { Db, DbObjectKind } from "../../index"
 import { userRow } from "../../queries/rows"
 import {
   getDialogId,
+  upsertChat,
   upsertDialog,
+  upsertMessage,
   upsertSpace,
   upsertUser,
 } from "../transactions/mappers"
@@ -65,7 +67,7 @@ describe("Inline model mappers", () => {
       followMode: 2,
     } satisfies Dialog
 
-    upsertDialog(db, dialog)
+    upsertDialog(db, dialog, undefined)
 
     expect(getDialogId({ peerThreadId: chatId(499) })).toBe(dialogId(499))
     expect(getDialogId({ peerThreadId: chatId(500) })).toBe(dialogId(-500))
@@ -118,7 +120,7 @@ describe("Inline model mappers", () => {
       open: true,
       order: "00042",
       chatListHidden: true,
-    })
+    }, undefined)
 
     upsertDialog(db, {
       chatId: 801n,
@@ -129,7 +131,7 @@ describe("Inline model mappers", () => {
         },
       },
       sidebarVisible: true,
-    })
+    }, undefined)
 
     expect(db.get(db.ref(DbObjectKind.Dialog, dialogId(-801)))).toMatchObject({
       open: true,
@@ -138,5 +140,71 @@ describe("Inline model mappers", () => {
     expect(
       db.get(db.ref(DbObjectKind.Dialog, dialogId(-801)))?.chatListHidden,
     ).toBe(false)
+  })
+})
+
+describe("a user's cleared fields", () => {
+  const ada = { id: 7n, firstName: "Ada", lastName: "Lovelace", username: "ada", timeZone: "Europe/London", email: "ada@example.com" }
+
+  it("go when the server sends the user whole", () => {
+    const db = new Db({ autoHydrate: false })
+    upsertUser(db, ada)
+    upsertUser(db, { id: 7n, firstName: "Ada", min: false })
+    const user = db.get(db.ref(DbObjectKind.User, userId(7)))
+    expect(user?.firstName).toBe("Ada")
+    expect(user?.lastName).toBeUndefined()
+    expect(user?.username).toBeUndefined()
+    expect(user?.timeZone).toBeUndefined()
+    // Contact details come only in some of a user's own snapshots: absence says nothing.
+    expect(user?.email).toBe("ada@example.com")
+  })
+
+  it("stay when the server sends the short form, which leaves fields out", () => {
+    const db = new Db({ autoHydrate: false })
+    upsertUser(db, ada)
+    upsertUser(db, { id: 7n, firstName: "Ada", min: true })
+    expect(db.get(db.ref(DbObjectKind.User, userId(7)))).toMatchObject({ lastName: "Lovelace", username: "ada", timeZone: "Europe/London" })
+  })
+})
+
+describe("a server copy of a chat", () => {
+  const id = chatId(10)
+  const peerId = { type: { oneofKind: "chat" as const, chat: { chatId: 10n } } }
+  /** The server dates a chat by the day it was made. */
+  const copy = (lastMsgId?: bigint, extra: Partial<Chat> = {}): Chat => ({ id: 10n, title: "Launch", peerId, date: 5n, ...(lastMsgId != null ? { lastMsgId } : {}), ...extra })
+  const message = (messageId: bigint, date: bigint) => ({ id: messageId, chatId: 10n, peerId, fromId: 2n, out: false, message: "Hello", date })
+  const setup = () => {
+    const db = new Db({ autoHydrate: false })
+    upsertChat(db, copy(3n, { emoji: "🚀", untitled: true }))
+    upsertMessage(db, message(3n, 100n))
+    return { db, row: () => db.get(db.ref(DbObjectKind.Chat, id)) }
+  }
+
+  it("keeps the date of its last message, which lists order by", () => {
+    const { db, row } = setup()
+    upsertChat(db, copy(3n))
+    expect(row()).toMatchObject({ lastMsgId: messageId(3), date: 100 })
+    // One that is not here yet: its own date comes with it.
+    upsertChat(db, copy(4n))
+    expect(row()).toMatchObject({ lastMsgId: messageId(4), date: 100 })
+    upsertMessage(db, message(4n, 120n))
+    expect(row()).toMatchObject({ lastMsgId: messageId(4), date: 120 })
+  })
+
+  it("does not take back a message that came after it was made", () => {
+    const { db, row } = setup()
+    upsertMessage(db, message(4n, 120n), { fromUpdate: true })
+    upsertChat(db, copy(3n))
+    expect(row()).toMatchObject({ lastMsgId: messageId(4), date: 120 })
+    upsertChat(db, copy())
+    expect(row()).toMatchObject({ lastMsgId: messageId(4), date: 120 })
+  })
+
+  it("clears what it leaves out", () => {
+    const { db, row } = setup()
+    expect(row()).toMatchObject({ emoji: "🚀", untitled: true })
+    upsertChat(db, copy(3n))
+    expect(row()?.emoji).toBeUndefined()
+    expect(row()?.untitled).toBeUndefined()
   })
 })

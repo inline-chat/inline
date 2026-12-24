@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { encodePreview, PREVIEW_QUALITY, previewSize, sendsAsFile, serialProber } from "./attachment-probe"
+import { encodePreview, PREVIEW_QUALITY, previewSize, serialProber } from "./attachment-probe"
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -11,15 +11,6 @@ describe("attachment probe", () => {
     expect(previewSize(1080, 1920)).toEqual({ width: 23, height: 40 })
     expect(previewSize(20, 10)).toEqual({ width: 20, height: 10 })
     expect(previewSize(5000, 10)).toEqual({ width: 40, height: 1 })
-  })
-
-  it("applies the Mac's photo-or-file rule (GlassComposeAppKit.shouldSendAsFile)", () => {
-    expect(sendsAsFile(49, 49)).toBe(true)
-    expect(sendsAsFile(50, 49)).toBe(false)
-    expect(sendsAsFile(2100, 100)).toBe(true)
-    expect(sendsAsFile(2000, 100)).toBe(false)
-    expect(sendsAsFile(100, 2001)).toBe(true)
-    expect(sendsAsFile(0, 0)).toBe(false)
   })
 
   it("runs one probe at a time, in order, and goes on after a failure", async () => {

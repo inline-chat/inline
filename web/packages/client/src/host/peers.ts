@@ -13,6 +13,16 @@ export const dialogForChat = (db: Db, chatId: ChatID): Dialog | undefined =>
     )
     .at(0)
 
+/** The viewer's chat with a person, when it is on this device. */
+export const directChatWith = (db: Db, userId: UserID): ChatID | undefined =>
+  db
+    .queryCollection<DbObjectKind.Dialog, Dialog, DbQueryPlanType.Objects>(
+      DbQueryPlanType.Objects,
+      DbObjectKind.Dialog,
+      (dialog) => dialog.peerUserId === userId,
+    )
+    .at(0)?.chatId
+
 /** The peer user of a direct message chat, from the chat or its dialog. */
 export const peerUserForChat = (db: Db, chatId: ChatID): UserID | undefined =>
   db.get(db.ref(DbObjectKind.Chat, chatId))?.peerUserId ?? dialogForChat(db, chatId)?.peerUserId

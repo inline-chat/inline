@@ -54,7 +54,7 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const renderItem = (extra: { content?: ChatContent } = {}) =>
+const renderItem = (extra: Pick<Partial<Parameters<typeof createRenderItem>[0]>, "content" | "translation"> = {}) =>
   createRenderItem({
     ...extra,
     store: new ViewStore(),
@@ -62,6 +62,7 @@ const renderItem = (extra: { content?: ChatContent } = {}) =>
     isDM: true,
     parseAppLink: () => undefined,
     openDestination: () => {},
+    openPerson: () => {},
   })
 
 describe("createRenderItem", () => {
@@ -93,6 +94,28 @@ describe("createRenderItem", () => {
     expect(mounted.container.querySelector(".file .fileIcon")).not.toBeNull()
   })
 
+  it("keeps the other pictures and files of an album whose caption is translated", () => {
+    const photo = (id: string) => ({ kind: "photo", photo: { id, sizes: [{ type: "f", width: 1200, height: 800 }] } })
+    const media = [photo("1"), photo("2"), { kind: "document", document: { id: "5", fileName: "Brief.pdf", size: 2_048 } }]
+    const album = media.map((item, index) => ({ ...row(index === 1 ? "Vom Ausflug" : ""), id: `7:${index}`, media: item }) as unknown as MessageRow)
+    const views = {
+      AlbumGridView: (props: { rows: readonly MessageRow[] }) => <i data-album={props.rows.length} />,
+      ContentSlotView: (props: { slot: string }) => <i data-single={props.slot} />,
+    }
+    const content = { env: signal({}), chunk: signal(views), previews: new PreviewUrls() } as unknown as ChatContent
+    const version = signal(0)
+    const translationOf = (message: MessageRow) =>
+      version.peek() > 0 && message.text === "Vom Ausflug" ? { text: "From the trip", entities: [] } : undefined
+    const render = renderItem({ content, translation: { version, translationOf } as never })
+    mounted = mount(() => render(() => ({ ...messageItem(""), row: album[0]!, album })))
+    const drawn = () => [...mounted!.container.querySelectorAll("[data-album], [data-single]")].map((view) => view.outerHTML)
+    const before = drawn()
+    expect(before).toContain('<i data-album="3"></i>')
+    update(() => version.set(1))
+    expect(mounted.container.textContent).toContain("From the trip")
+    expect(drawn()).toEqual(before)
+  })
+
   it("renders a day separator with its label", () => {
     const render = renderItem()
     mounted = mount(() => render(() => ({ kind: "day", key: "d:2023-11-14", dayKey: "2023-11-14", date: 1_700_000_000 })))
@@ -110,6 +133,7 @@ describe("createRenderItem", () => {
         isDM: true,
         parseAppLink: () => undefined,
         openDestination: () => {},
+        openPerson: () => {},
       })
       const date = Date.parse("2026-12-03T12:00:00Z") / 1000
       mounted = mount(() => render(() => ({ kind: "day", key: "d:2026-12-03", dayKey: "2026-12-03", date })))

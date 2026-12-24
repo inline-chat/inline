@@ -42,9 +42,10 @@ export const defaultValue = (value: DeclaredValue | undefined): string | undefin
 /**
  * The style objects a view file declares with `const <name> = stylex.create({...})`,
  * evaluated without the compiler. Token references read as `var(--<group>-<key>)`,
- * keyframes as `keyframes(<name>)`. Dynamic styles (functions) come back as
- * functions. For tests that pin a view's layout rules (a dialog's centering,
- * a toast's placement) where no layout engine is available.
+ * keyframes as `keyframes(<name>)`, the file's one-line `const LIMIT = ...` as
+ * their values. Dynamic styles (functions) come back as functions. For tests
+ * that pin a view's layout rules (a dialog's centering, a toast's placement)
+ * where no layout engine is available.
  */
 export function readStylexStyles(path: string, name = "styles"): Record<string, Record<string, unknown>> {
   const source = readFileSync(path, "utf8")
@@ -71,7 +72,8 @@ export function readStylexStyles(path: string, name = "styles"): Record<string, 
     new Proxy({}, { get: (_target, key) => (typeof key === "string" ? `var(--${groupName}-${key})` : undefined) })
   const names = [...tokenGroups, ...keyframes]
   const values = [...[...tokenGroups].map(group), ...keyframes.map((keyframe) => `keyframes(${keyframe})`)]
-  return new Function(...names, `return (${body})`)(...values) as Record<string, Record<string, unknown>>
+  const constants = [...source.matchAll(/^const [A-Z][A-Z0-9_]* = .+$/gm)].map((match) => match[0]).join("\n")
+  return new Function(...names, `${constants}\nreturn (${body})`)(...values) as Record<string, Record<string, unknown>>
 }
 
 /** Physical properties a view must not use (logical properties only). */

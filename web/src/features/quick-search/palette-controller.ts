@@ -265,8 +265,7 @@ export class QuickSearchPaletteController {
   }
 
   #onKeyDown(event: KeyboardEvent): void {
-    if (event.defaultPrevented) return
-    if (event.isComposing || this.#composing) return
+    if (event.defaultPrevented || this.#composing) return
     const input = this.#input
     const action = paletteKeyAction(event, this.quickSearch.platform.os, !input || input.value.length === 0)
     if (!action) return

@@ -418,10 +418,76 @@ describe("composer attachments: in the composer", () => {
     first.add([file("a.jpg", "image/jpeg")])
     expect(drafts.forChat(chat)).toBe(first)
     expect(drafts.forChat("8" as ChatID)).not.toBe(first)
+    expect(drafts.waiting).toBe(true)
     drafts.dispose()
     expect(urls.live.size).toBe(0)
     expect(core.mediaSubs()).toHaveLength(0)
     expect(core.intents("discardAttachment")).toHaveLength(0)
+    // The account ended: nothing holds the page.
+    expect(drafts.waiting).toBe(false)
+  })
+
+  it("puts what waits in one chat after what waits in another", async () => {
+    const core = scriptedCore()
+    const urls = fakeBlobUrls()
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls, clock: core.time, prober: false, loadView: false })
+    const other = "8" as ChatID
+    const names = (id: ChatID) => drafts.forChat(id).items.peek().map((item) => item.fileName)
+    drafts.forChat(other).add([file("c.pdf", "application/pdf")])
+    drafts.forChat(chat).add([file("a.jpg", "image/jpeg"), file("b.jpg", "image/jpeg")])
+    drafts.move(chat, other)
+    expect(names(other)).toEqual(["c.pdf", "a.jpg", "b.jpg"])
+    expect(names(chat)).toEqual([])
+    // Attached anew there. The ones here are let go, once the core has them.
+    const [, first, second] = core.intents("attachFile")
+    for (const { tx } of [first!, second!]) core.settle(tx, "confirmed")
+    await core.flush()
+    expect(core.intents("discardAttachment").map(({ intent }) => intent.attachmentId)).toEqual([first!.intent.attachmentId, second!.intent.attachmentId])
+    expect(core.intents("attachFile").map(({ intent }) => intent.fileName)).toEqual(["c.pdf", "a.jpg", "b.jpg", "a.jpg", "b.jpg"])
+    expect(urls.live.size).toBe(2)
+
+    drafts.move("6" as ChatID, other)
+    expect(names(other)).toHaveLength(3)
+
+    // They were all taken already: none is over the count now.
+    drafts.forChat(chat).add(Array.from({ length: 20 }, (_, index) => file(`${index}.pdf`, "application/pdf")))
+    drafts.move(chat, other)
+    expect(names(other)).toHaveLength(23)
+    expect(drafts.forChat(other).notice.peek()).toBeNull()
+    drafts.dispose()
+  })
+
+  it("leaves what is being sent where it is until the core has it", async () => {
+    const core = scriptedCore()
+    const drafts = createAttachmentDrafts({ client: core.client, userId: me, urls: fakeBlobUrls(), clock: core.time, prober: false, loadView: false })
+    const other = "8" as ChatID
+    const names = (id: ChatID) => drafts.forChat(id).items.peek().map((item) => item.fileName)
+    const press = (id: ChatID) => drafts.forChat(id).send({ kind: "send", text: "Look", entities: [], revision: 1 })
+    const send = async (id: ChatID) => {
+      drafts.forChat(id).add([file("a.jpg", "image/jpeg")])
+      const outcome = press(id)
+      // The thread turns out to be another one while the core still reads the photo.
+      drafts.move(id, other)
+      const { intent, tx } = core.intents("attachFile").at(-1)!
+      const { sub } = core.mediaSubs((ref) => ref.kind === "attachment" && ref.attachmentId === intent.attachmentId)[0]!
+      core.media(sub, { state: "ready", blob: new Blob([]), attachment: photoInfo(), upload: { state: "staged", sentBytes: 0, totalBytes: 900 } })
+      core.settle(tx, "confirmed")
+      await core.flush()
+      return { outcome, sent: core.intents("sendMedia").at(-1)! }
+    }
+    const taken = await send(chat)
+    core.settle(taken.sent.tx, "accepted")
+    expect(await taken.outcome).toEqual({ status: "accepted" })
+    await core.flush()
+    expect([names(chat), names(other), core.intents("discardAttachment")]).toEqual([[], [], []])
+
+    const back = await send("9" as ChatID)
+    expect(names(other)).toEqual([])
+    core.settle(back.sent.tx, "rejected", "storageFull")
+    expect(await back.outcome).toEqual({ status: "rejected", reason: "storageFull" })
+    await core.flush()
+    expect([names("9" as ChatID), names(other)]).toEqual([[], ["a.jpg"]])
+    drafts.dispose()
   })
 })
 
@@ -471,22 +537,6 @@ describe("composer attachments: size, length and preview before attachFile", () 
     attachments.add([file("clip.mp4", "video/mp4")])
     await tick()
     expect(core.intents("attachFile")[0]?.intent).toMatchObject({ width: 1280, height: 720, duration: 12, preview: jpeg })
-  })
-
-  it("applies the Mac's rule: very small or very wide images go as files (GlassComposeAppKit.shouldSendAsFile)", async () => {
-    const sizes = [
-      { width: 40, height: 30 },
-      { width: 4200, height: 200 },
-      { width: 49, height: 400 },
-    ]
-    const { core, attachments, tick } = probed(() => Promise.resolve({ ...sizes.shift()!, preview: jpeg }))
-    attachments.add([file("icon.png", "image/png"), file("banner.png", "image/png"), file("tall.png", "image/png")])
-    for (let i = 0; i < 3; i++) await tick()
-    const posted = core.intents("attachFile").map(({ intent }) => intent)
-    expect(posted.map((intent) => intent.as)).toEqual(["document", "document", undefined])
-    // As a file: no photo size or preview.
-    expect(posted[0]).not.toHaveProperty("width")
-    expect(posted[2]).toMatchObject({ width: 49, height: 400 })
   })
 
   it("hands the file over without hints when the probe fails or takes too long", async () => {

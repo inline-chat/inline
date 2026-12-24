@@ -66,7 +66,7 @@ afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.shutdown()))
 })
 
-const start = async (pageSize = 20, backoffDelayMs?: () => number, rows = seed(), anchor: "latest" | "unread" = "latest", realtime: { queryTimeoutMs?: number } = {}) => {
+const start = async (pageSize = 20, backoffDelayMs?: () => number, rows = seed(), anchor: "latest" | "unread" | { around: ReturnType<typeof messageId> } = "latest", realtime: { queryTimeoutMs?: number } = {}) => {
   const disk = new FakeDisk()
   await disk.seed(rows)
   const transport = new ScriptedTransport()
@@ -166,6 +166,73 @@ describe("invariant 5: chat windows follow certified history", () => {
     await host.idle()
     expect(texts(ui, 2).at(0)).toBe("m60")
     expect(transport.sent.filter(historyRequest((input) => input.beforeId != null))).toHaveLength(1)
+  })
+
+  it("cuts only the list that trims, when another window shows the same chat", async () => {
+    const { host, transport, ui } = await start()
+    const other = new TestContext(host.openContext())
+    other.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+    await ui.until(() => ui.list(2).length === 15 && other.list(2).length === 15, "latest certified run in both")
+
+    ui.post({ kind: "trimWindow", sub: 2, keep: { to: messageId(90) } } as Command)
+    await ui.until(() => ui.list(2).length !== 15, "trimmed")
+    await transport.emitMessage(
+      ServerProtocolMessage.create({
+        id: 9_001n,
+        body: {
+          oneofKind: "message",
+          message: { payload: { oneofKind: "update", update: { updates: [newMessageUpdate({ ...wire(101), date: 1_101n } as never)] } } },
+        },
+      }),
+    )
+    await other.until(() => other.list(2).length === 16, "a new message")
+    expect(texts(other, 2)).toEqual(ids(86, 101).map((id) => `m${id}`))
+    expect(other.window(2)).toMatchObject({ hasNewer: false, atLatest: true })
+    expect(texts(ui, 2)).toEqual(ids(86, 90).map((id) => `m${id}`))
+    expect(ui.window(2)).toMatchObject({ hasNewer: true, atLatest: false })
+
+    // Its older end goes too. A range with nothing of the last one replaces it.
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(88) } } as Command)
+    await ui.until(() => ui.list(2).length === 3, "trimmed again")
+    expect(texts(ui, 2)).toEqual(["m88", "m89", "m90"])
+    expect(ui.window(2)).toMatchObject({ hasOlder: true, hasNewer: true })
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(100) } } as Command)
+    await ui.until(() => ui.list(2).length === 2, "the newest")
+    expect(texts(ui, 2)).toEqual(["m100", "m101"])
+    // And one with nothing of the window's cuts nothing.
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(200) } } as Command)
+    await ui.until(() => ui.list(2).length !== 2, "all of it")
+    expect(texts(ui, 2)).toEqual(texts(other, 2))
+
+    ui.post({ kind: "trimWindow", sub: 2, keep: { to: messageId(95) } } as Command)
+    await ui.until(() => ui.window(2)?.atLatest === false, "trimmed once more")
+    ui.post({ kind: "ensure", sub: 2, range: "latest" })
+    await ui.until(() => ui.window(2)?.atLatest === true, "latest")
+    expect(texts(ui, 2)).toEqual(texts(other, 2))
+  })
+
+  it("keeps its rows when told to keep others it has let go of", async () => {
+    const { host, transport, ui } = await start()
+    await ui.until(() => ui.list(2).length === 15, "latest certified run")
+    ui.post({ kind: "ensure", sub: 2, range: "older" })
+    const older = await transport.rpc("getChatHistory", historyRequest((input) => input.beforeId === 86n))
+    await transport.reply(older, {
+      oneofKind: "getChatHistory",
+      getChatHistory: { messages: ids(66, 85).reverse().map(wire) },
+    } as never)
+    await ui.until(() => ui.list(2).length === 35, "one page")
+
+    // Sent one after the other, the second before the first one's patch: the reader jumped to the newest messages.
+    ui.post({ kind: "trimWindow", sub: 2, keep: { to: messageId(80) } } as Command)
+    ui.post({ kind: "trimWindow", sub: 2, keep: { from: messageId(95) } } as Command)
+    await ui.until(() => ui.list(2).length !== 35, "trimmed")
+    await host.idle()
+    expect(texts(ui, 2)).toEqual(ids(66, 80).map((id) => `m${id}`))
+    expect(ui.window(2)).toMatchObject({ hasNewer: true, atLatest: false })
+
+    ui.post({ kind: "ensure", sub: 2, range: "latest" })
+    await ui.until(() => texts(ui, 2).at(-1) === "m100", "latest")
+    expect(ui.window(2)).toMatchObject({ atLatest: true })
   })
 
   it("invariant 5: an older page joins the window's certified run, so rows already shown below it are re-proven (sparse IDs)", async () => {
@@ -290,11 +357,11 @@ describe("invariant 5: chat windows follow certified history", () => {
     expect((ui.window(2) as { certifiedThrough?: string }).certifiedThrough).toBe("101")
   })
 
-  it("reads a pinned message back after the window evicts it, so the pinned bar never empties", async () => {
+  it("reads the pinned messages back after the window evicts them, so the pinned bar always has its text", async () => {
     const disk = new FakeDisk()
     await disk.seed(
       seed().map((value) =>
-        value.kind === DbObjectKind.Chat ? { ...value, pinnedMessageIds: [messageId(5)] } : value,
+        value.kind === DbObjectKind.Chat ? { ...value, pinnedMessageIds: [messageId(5), messageId(9)] } : value,
       ),
     )
     const host = new CoreHost({
@@ -313,11 +380,12 @@ describe("invariant 5: chat windows follow certified history", () => {
     await ui.until(() => ui.core(1)?.phase === "ready", "ready")
     ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
     ui.subscribeTo(3, { kind: "chat", chatId: thread })
-    // The pinned bar's message travels as a row beside the chat's.
-    const pinnedShown = () => (ui.state.rows.get(rowKey("message", messageKey(thread, messageId(5)))) as MessageRow | undefined)?.text === "m5"
+    // The pinned bar goes through the pins, so the messages of all of them travel as rows beside the chat's.
+    const pinnedShown = () =>
+      [5, 9].every((id) => (ui.state.rows.get(rowKey("message", messageKey(thread, messageId(id)))) as MessageRow | undefined)?.text === `m${id}`)
     await ui.until(pinnedShown, "pinned read")
 
-    // The window's resident rows are reconciled (a trim): message 5 is not in it, so it leaves memory.
+    // The window's resident rows are reconciled (a trim): they are not in it, so they leave memory.
     const account = (host as unknown as { account: { db: { reconcileResidentMessageWindow(id: typeof thread): void } } }).account
     account.db.reconcileResidentMessageWindow(thread)
     await host.idle()
@@ -457,6 +525,69 @@ describe("invariant 5: chat windows follow certified history", () => {
     expect(transport.sent.slice(sent).filter(older)).toHaveLength(1)
   })
 
+  // Rows paged in from the disk while offline are shown before the server has proved them. A reader at that end has
+  // nothing left to scroll, so nobody asks a second time.
+  for (const { range, anchor, first, stored, proves, brings, end } of [
+    { range: "older", anchor: "latest", first: [81, 100], stored: [61, 80], proves: [61, 80], brings: [41, 60], end: "m41" },
+    { range: "newer", anchor: { around: messageId(50) }, first: [40, 60], stored: [61, 80], proves: [61, 80], brings: [81, 100], end: "m100" },
+  ] as const) {
+    it(`one request for ${range} messages goes on past a page that only proved the rows already shown`, async () => {
+      const rows = [...seed().filter(({ kind }) => kind !== DbObjectKind.Message && kind !== DbObjectKind.HistoryCoverage), ...ids(1, 100).map(row)]
+      const { transport, ui } = await start(20, () => 0, rows, anchor)
+      const paged = historyRequest((input) => input.beforeId != null || input.afterId != null)
+      await ui.until(() => ui.list(2).length >= 20, "rows from the disk")
+      const shown = ui.list(2).length
+      await transport.reply(await transport.rpc("getChatHistory", (message) => !paged(message)), page(first[0], first[1]))
+      await ui.until(() => ui.window(2)?.certifiedThrough !== undefined && ui.window(2)?.loading === "none", "proved")
+      await transport.disconnect()
+      await ui.until(() => ui.core(1)?.connection !== "connected", "offline")
+      ui.post({ kind: "ensure", sub: 2, range })
+      await ui.until(() => ui.list(2).length === shown + 20, `${stored.join("-")} from the disk`)
+      const sent = await reconnect(transport, ui)
+      const requests = () => transport.sent.slice(sent).filter(paged)
+
+      const loading: (string | undefined)[] = []
+      const stop = ui.observe(() => loading.push(ui.window(2)?.loading))
+      ui.post({ kind: "ensure", sub: 2, range })
+      await ui.until(() => requests().length === 1, "the page that proves")
+      await transport.reply(requests()[0]!, page(proves[0], proves[1]))
+      await ui.until(() => requests().length === 2, "the page that was asked for")
+      await transport.reply(requests()[1]!, page(brings[0], brings[1]))
+      await ui.until(() => ui.list(2).length === shown + 40 && ui.window(2)?.loading === "none", "there")
+      stop()
+      expect(texts(ui, 2).at(range === "older" ? 0 : -1)).toBe(end)
+      // One load from start to end: it never looks finished in between.
+      expect(loading.join(" ").trim()).toMatch(new RegExp(`^(none )*(${range} )+none( none)*$`))
+    })
+  }
+
+  it("answers a request for older messages made on the first frame, before the window was open", async () => {
+    const disk = new FakeDisk()
+    await disk.seed(seed())
+    const transport = new ScriptedTransport()
+    const host = new CoreHost({
+      sessionCatalog: false,
+      pageSize: 20,
+      buildId: "2026-11-17T00:00:00Z-test",
+      openStorage: () => disk.storage(),
+      createTransport: () => transport,
+      realtime: { sync: false },
+      now: () => 1_000_000,
+    })
+    hosts.push(host)
+    const ui = new TestContext(host)
+    // The rows of the last visit show at once; their reader is at the top before the core has started.
+    ui.subscribeTo(2, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+    ui.post({ kind: "ensure", sub: 2, range: "older" })
+    ui.post({ kind: "session", action: "start", session: { userId: me, token: "token" } })
+    ui.subscribeTo(3, { kind: "chatWindow", chatId: thread, anchor: "latest" })
+    await ui.until(() => ui.list(2).length === 40, "an older page from the disk")
+    expect(texts(ui, 2).at(0)).toBe("m55")
+    // Kept for the window that asked, and once.
+    await host.idle()
+    expect(ui.list(2).length).toBe(40)
+  })
+
   it("leaves the reader at the unread line on a new connection when its page came late", async () => {
     const empty = seed()
       .filter((model) => model.kind !== DbObjectKind.Message && model.kind !== DbObjectKind.HistoryCoverage)
@@ -473,6 +604,79 @@ describe("invariant 5: chat windows follow certified history", () => {
     const latest = historyRequest((input) => input.beforeId == null && input.afterId == null)
     expect(transport.sent.slice(sent).filter(latest)).toEqual([])
     expect(ui.list(2)).toEqual(before)
+  })
+
+  describe("going to a message only the server has", () => {
+    /** Only 86..100 are stored. */
+    const recent = () => seed().filter((model) => model.kind !== DbObjectKind.Message || Number(model.messageId) > 79)
+    const around = historyRequest((input) => (input as { anchorId?: bigint }).anchorId === 40n)
+    const openRecent = async () => {
+      const opened = await start(20, () => 0, recent())
+      await opened.ui.until(() => opened.ui.list(2).length === 15 && opened.ui.window(2)?.loading === "none", "latest")
+      return opened
+    }
+    const tick = async () => {
+      for (let turn = 0; turn < 50; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+
+    it("keeps its rows and says it is loading until the answer", async () => {
+      const { transport, ui } = await openRecent()
+      ui.post({ kind: "ensure", sub: 2, range: { around: messageId(40) } })
+      const request = await transport.rpc("getChatHistory", around)
+      await tick()
+      expect(ui.window(2)?.loading).toBe("initial")
+      expect(ui.list(2)).toHaveLength(15)
+      // Asked again meanwhile, it is the same trip.
+      ui.post({ kind: "ensure", sub: 2, range: { around: messageId(40) } })
+      await tick()
+      expect(transport.sent.filter(around)).toHaveLength(1)
+      await transport.reply(request, page(30, 50))
+      await ui.until(() => ui.window(2)?.loading === "none", "arrived")
+      expect(texts(ui, 2)).toEqual(ids(30, 50).map((id) => `m${id}`))
+    })
+
+    it("stays where it is when the network goes, and a late page does not move it", async () => {
+      const { host, transport, ui } = await openRecent()
+      ui.post({ kind: "ensure", sub: 2, range: { around: messageId(40) } })
+      await transport.rpc("getChatHistory", around)
+      ui.post({ kind: "signal", signal: { kind: "online", online: false } })
+      await ui.until(() => ui.window(2)?.loading === "none", "stays")
+      expect(ui.list(2)).toHaveLength(15)
+      // Asked with no network, it says so at once.
+      ui.post({ kind: "ensure", sub: 2, range: { around: messageId(40) } })
+      await ui.until(() => ui.window(2)?.loading === "initial", "asked")
+      await timesOut(() => ui.window(2)?.loading === "none")
+      const sent = transport.sent.length
+      ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+      await tick()
+      await transport.open()
+      await ui.until(() => transport.sent.slice(sent).some(around), "asked again")
+      for (const request of transport.sent.slice(sent).filter(around)) await transport.reply(request as never, page(30, 50))
+      await tick()
+      await host.idle()
+      expect(texts(ui, 2)).toEqual(ids(86, 100).map((id) => `m${id}`))
+    })
+
+    it("opens with the newest stored messages meanwhile, not only the ones in memory", async () => {
+      const { ui, transport } = await start(20, () => 0, recent(), { around: messageId(40) })
+      await transport.rpc("getChatHistory", around)
+      await tick()
+      expect(texts(ui, 2)).toEqual(ids(86, 100).map((id) => `m${id}`))
+      expect(ui.window(2)?.loading).toBe("initial")
+    })
+
+    it("goes back to latest when asked on the way", async () => {
+      const { host, transport, ui } = await openRecent()
+      ui.post({ kind: "ensure", sub: 2, range: { around: messageId(40) } })
+      const request = await transport.rpc("getChatHistory", around)
+      ui.post({ kind: "ensure", sub: 2, range: "latest" })
+      await ui.until(() => ui.window(2)?.loading === "none", "stays")
+      await transport.reply(request, page(30, 50))
+      await tick()
+      await host.idle()
+      expect(texts(ui, 2)).toEqual(ids(86, 100).map((id) => `m${id}`))
+      expect(ui.window(2)?.atLatest).toBe(true)
+    })
   })
 
   it("opens a chat whose read marker is zero at its first message: no message has ID 0, and the server refuses it", async () => {

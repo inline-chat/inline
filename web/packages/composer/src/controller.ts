@@ -288,6 +288,9 @@ export const createComposerController = (options: ComposerOptions) => {
     const before = doc.peek()
     if (next === before) return
     lastOrigin = origin
+    // The dismissed trigger was deleted: typed again, it offers its list again.
+    const at = dismissed.peek()?.range.from
+    if (at !== undefined && next.text[at] !== before.text[at]) dismissed.set(null)
     doc.set(next)
     if (next.revision !== before.revision) {
       error.set(null)

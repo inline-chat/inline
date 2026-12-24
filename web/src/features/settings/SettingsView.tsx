@@ -18,7 +18,7 @@ import * as stylex from "@stylexjs/stylex"
 import { createMemo, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
 import type { PermissionPrompt } from "../notifications"
 import { createPermissionPrompt } from "../notifications/permission"
-import { pageSpec, resolvePage, type SettingsPageId } from "./catalog"
+import { pageSpec, resolvePage, SETTINGS_ITEMS, type SettingsPageId } from "./catalog"
 import { BackIcon, PageIcon } from "./icons"
 import { AboutPage } from "./pages/AboutPage"
 import { AccountPage } from "./pages/AccountPage"
@@ -33,17 +33,19 @@ import { SettingsModel } from "./settings-model"
 import type { SettingsViewProps } from "./types"
 
 export function SettingsView(props: SettingsViewProps) {
-  // Rebuilt when the account comes or goes or `onNavigate` changes (memos, so
-  // a new account object or an equal value rebuilds nothing). The page only
+  // Rebuilt when the account or the media handler comes or goes, or
+  // `onNavigate` changes (memos, so an equal value rebuilds nothing). The page only
   // seeds it: later pages reach it through `model.destination(page)`.
   const hasAccount = createMemo(() => props.account !== undefined)
   const onNavigate = createMemo(() => props.onNavigate)
+  const canClearMedia = createMemo(() => props.onClearCachedMedia !== undefined)
   const model = createDerivedModel(
     () =>
       new SettingsModel({
         page: untrack(() => props.page),
         hasAccount: hasAccount(),
         onNavigate: onNavigate(),
+        items: canClearMedia() ? SETTINGS_ITEMS : SETTINGS_ITEMS.filter((item) => item.id !== "clearCachedMedia"),
         platform: untrack(() => props.platform.info.shortcutModifier) === "meta" ? "mac" : "other",
         ...untrack(() => (props.clock ? { clock: props.clock } : {})),
       }),

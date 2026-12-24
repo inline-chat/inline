@@ -14,6 +14,7 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { avatarPhoto } from "@inline/chat-ui"
 import type { RowKey } from "@inline/core-protocol"
+import { isComposingEvent } from "@inline/view"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
@@ -49,6 +50,15 @@ export function ChatInfoPane(props: {
         />
       </Show>
     </section>
+  )
+}
+
+/** Chat info of a chat that is not on the device and could not be had: one the account cannot see. */
+export function ChatInfoMissing() {
+  return (
+    <p role="status" {...stylex.attrs(styles.missing)}>
+      This chat isn't available.
+    </p>
   )
 }
 
@@ -170,7 +180,7 @@ export function AddPeopleBody(props: { model: AddPeopleModel; embedded?: boolean
         value={query()}
         onInput={(event) => picker().setQuery(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (picker().handleKey(event.key)) event.preventDefault()
+          if (!isComposingEvent(event) && picker().handleKey(event.key)) event.preventDefault()
         }}
         {...stylex.attrs(styles.search, styles.focusRing)}
       />
@@ -528,6 +538,17 @@ const styles = stylex.create({
   addActions: { display: "flex", justifyContent: "flex-end", gap: space.sm },
   check: { color: color.accent, flexShrink: 0 },
   note: { margin: 0, paddingBlock: space.huge, textAlign: "center", color: color.secondaryLabel },
+  missing: {
+    display: "grid",
+    placeItems: "center",
+    boxSizing: "border-box",
+    blockSize: "100%",
+    margin: 0,
+    padding: space.xxl,
+    color: color.secondaryLabel,
+    fontFamily: font.familySystem,
+    fontSize: font.sizeBody,
+  },
   listStatus: { margin: 0, minBlockSize: "1.2em", color: color.secondaryLabel, fontSize: font.sizeCallout },
   list: {
     display: "flex",

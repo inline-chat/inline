@@ -3,7 +3,7 @@
  *
  * Durable through the realtime outbox (its registry restores them):
  * `setDialogFollow` (`update_dialog_follow_mode`), `setDialogPinned`
- * (`update_dialog_order`), `markUnread` (`mark_as_unread`).
+ * and `moveDialog` (`update_dialog_order`), `markUnread` (`mark_as_unread`).
  *
  * Durable through host records (`durable.ts`), because their transactions
  * are new and the outbox registry does not know them: `updateUserSettings`,
@@ -48,7 +48,8 @@ import {
   type UpdateUserSettingsContext,
 } from "../realtime/transactions/update-user-settings"
 import type { UserSettingsPatch } from "../realtime/updates/settings"
-import { commitHostRecord, hostSend, type HostRecordPayload } from "./durable"
+import { dialogPlace } from "./dialog-place"
+import { commitHostWork, sendHostWork, type HostRecordPayload } from "./durable"
 import { rejectionReason } from "./errors"
 import { inputPeerForChat } from "./peers"
 
@@ -60,6 +61,7 @@ export type SettingsIntent = Extract<
       | "setDialogNotifications"
       | "setDialogFollow"
       | "setDialogPinned"
+      | "moveDialog"
       | "setDialogArchived"
       | "setDialogTranslation"
       | "markUnread"
@@ -72,6 +74,7 @@ export const SETTINGS_INTENTS = new Set<Intent["kind"]>([
   "setDialogNotifications",
   "setDialogFollow",
   "setDialogPinned",
+  "moveDialog",
   "setDialogArchived",
   "setDialogTranslation",
   "markUnread",
@@ -194,14 +197,14 @@ const runHostDurable = async (
 ) => {
   let recordId: string
   try {
-    recordId = await commitHostRecord(account.db, account.auth, transaction, { kind, tx }, now)
+    recordId = (await commitHostWork(account, tx, [{ kind, transaction }], now))[0]!
   } catch (error) {
     report(rejected(tx, error))
     return
   }
   report({ tx, status: "accepted" })
   try {
-    await account.realtime.execute(hostSend(transaction, recordId))
+    await sendHostWork(account.realtime, transaction, recordId)
     report({ tx, status: "confirmed" })
   } catch (error) {
     report(outcome(tx, error))
@@ -279,6 +282,10 @@ export const runSettingsIntent = async (
     case "setDialogPinned":
       if (typeof intent.pinned !== "boolean") return invalid()
       return runOutbox(account, tx, updateDialogOrder({ peerId, pinned: intent.pinned }), report)
+    case "moveDialog": {
+      const place = dialogPlace(account.db, intent)
+      return place ? runOutbox(account, tx, updateDialogOrder({ peerId, ...place }), report) : invalid()
+    }
     case "markUnread":
       return runOutbox(account, tx, markAsUnread({ peerId }), report)
   }

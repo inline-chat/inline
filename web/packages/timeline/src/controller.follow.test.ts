@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { messageItemKey } from "./items"
 import { history, mid, msg } from "./testing/fixtures"
-import { createHarness, type Harness } from "./testing/harness"
+import { createHarness, LIVE, type Harness } from "./testing/harness"
 
 const atBottom = (h: Harness) => expect(Math.abs(h.distance())).toBeLessThanOrEqual(1)
 const key = (id: number) => messageItemKey(msg(id))
@@ -186,6 +186,29 @@ describe("following latest", () => {
     h.frame()
     atBottom(h)
     expect(h.controller.mode.peek()).toBe("following")
+  })
+
+  it("follows a list too short to scroll once its rows turn out to be all there are", () => {
+    const h = createHarness()
+    const open = { hasOlder: false, hasNewer: true, atLatest: false, loading: "none" } as const
+    // A link to a message, opened before the server said whether there are newer ones.
+    h.open({ kind: "message", messageId: mid(2) }, history(1, 3), open)
+    expect(h.controller.mode.peek()).toBe("reading")
+    expect(h.controller.latestButton.peek().visible).toBe(true)
+    // There are none. No row comes and nothing moves, so no scroll says so.
+    h.update(history(1, 3), { ...LIVE, hasOlder: false })
+    expect(h.controller.mode.peek()).toBe("following")
+    expect(h.controller.latestButton.peek().visible).toBe(false)
+  })
+
+  it("does not follow for a reader above the end when the rows turn out to be all there are", () => {
+    const h = createHarness()
+    const open = { hasOlder: true, hasNewer: true, atLatest: false, loading: "none" } as const
+    h.open({ kind: "message", messageId: mid(50) }, history(20, 80), open)
+    const offset = h.fake.offset()
+    h.update(history(20, 80), LIVE)
+    expect(h.controller.mode.peek()).not.toBe("following")
+    expect(h.fake.offset()).toBe(offset)
   })
 
   it("shows jump to latest with the unread count while reading", () => {

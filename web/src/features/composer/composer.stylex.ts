@@ -9,9 +9,10 @@ import * as stylex from "@stylexjs/stylex"
 export const composerSize = stylex.defineVars({
   minHeight: "34px",
   maxHeight: "300px",
-  lineHeight: "20px",
-  /** (minHeight - lineHeight) / 2 */
-  textPaddingBlock: "7px",
+  /** 20px for text of 13px. */
+  lineHeight: "calc(20em / 13)",
+  /** Centers one line of small text; bigger text makes the field grow. */
+  textPaddingBlock: "max(7px, (34px - 1lh) / 2)",
   textPaddingInline: "12px",
   pillRadius: "17px",
   sendButton: "28px",

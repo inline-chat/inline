@@ -4,9 +4,9 @@ import { describe, expect, it } from "vitest"
 import {
   Db,
   DbObjectKind,
-  DbQueryPlanType,
   messageKey,
 } from "../../index"
+import { createSqliteMemoryPersistenceStore } from "../../database/sqlite/openers"
 import { applyUpdates } from "../updates"
 
 const targetChatId = chatId(801)
@@ -160,8 +160,9 @@ describe("UpdateMessageAttachment", () => {
     ).toBeUndefined()
   })
 
-  it("retains missing-target and malformed updates losslessly", () => {
-    const db = new Db({ autoHydrate: false })
+  it("retains missing-target and malformed updates losslessly", async () => {
+    const store = createSqliteMemoryPersistenceStore()
+    const db = new Db({ autoHydrate: false, persistenceStore: store })
     const missing = attachmentUpdate(
       previewAttachment(60n, 600n, "Later"),
       { seq: 9 },
@@ -175,10 +176,8 @@ describe("UpdateMessageAttachment", () => {
       applied: 0,
       deferred: 2,
     })
-    const deferred = db.queryCollection(
-      DbQueryPlanType.Objects,
-      DbObjectKind.DeferredUpdate,
-    )
+    await db.flushPersistence()
+    const deferred = await store.collection(DbObjectKind.DeferredUpdate).getAll()
     expect(deferred).toHaveLength(2)
     expect(deferred.find((item) => item.seq === 9)?.targetKey).toBe(targetKey)
     expect(deferred.find((item) => item.seq === 10)?.targetKey).toBeUndefined()

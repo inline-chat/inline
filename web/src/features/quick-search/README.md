@@ -7,6 +7,7 @@ The Cmd/Ctrl+K palette: one field that finds chats, people, spaces, commands and
 | File | What |
 | --- | --- |
 | `wiring.ts` | `wireQuickSearch(session, options)`: the model for an `AccountSession`, usage, and performing outcomes. Framework-free, no DOM |
+| `chat-commands.ts` | The commands for the thread on screen |
 | `palette-controller.ts` | `QuickSearchPaletteController`: the dialog, the combobox field, the listbox, pointer and scroll handling, row presentation. DOM, no framework |
 | `QuickSearchPalette.tsx` | The view: renders the controller |
 | `present.ts` | Pure helpers: highlight segments, labels, shortcut keys, dates, item equality, the key map, scroll math, the message title column (`messageTitleMaxWidth`) |
@@ -54,7 +55,8 @@ Mount the palette once, anywhere in the shell: it is a `<dialog>` shown with `sh
 What it reads:
 
 - **Chats**: dialogs of `sidebar(all)`, the session's visible sidebar list, then `sidebar(archived)`, each chat once, through `createRowLocalSource` (a candidate is rebuilt only when one of its rows changes). The `all` and `archived` lists are subscribed for the session's life so the first open is complete from local data; `includeAllChats: false` searches the visible list only.
-- **Spaces**: the spaces of listed chats. **People without a chat**: none yet (see gaps).
+- **Spaces**: all of the account's (`spaces`). **People without a chat**: none yet (see gaps).
+- **The thread on screen** (`chat-commands.ts`): Rename Thread, and Follow Thread or Unfollow Thread, as in the Mac's command bar. They are registered with the wiring and listed only while the focused pane shows a thread or its chat info. Rename opens chat info with the title selected (the `renameThread` hook).
 - **Context**: the space of the focused pane's destination (a chat's space, a space page, a new thread). It scopes message search and enables the Create row.
 - **Usage**: every change of the focused chat is recorded as a switch (a direct chat under its person's key), except the chat already visible when wired (a restored workspace).
 
@@ -65,7 +67,7 @@ What it reads:
 - **Timing** is the model's: it asks 250 ms after the last keystroke (`quickSearchTiming.remoteDelayMs`, the Mac's `searchGlobalUsers` sleep), only for two or more characters, and aborts the previous request on every new query. An abort unsubscribes, which cancels the request in the core; a released request never delivers.
 - **Placement** is the model's: people are ranked (`rankRemoteUsers`), those already shown locally are dropped by user ID, the rest are listed under "Global Search" below every local section. The source also drops duplicate IDs within one answer and asks for at most `SEARCH_USERS_LIMIT` (20); a leading `@` is stripped.
 - **Failure is quiet**: offline (at once when not connected), server or unavailable resolve with no people, so the local results stay and no error line shows. `state` (`RemotePeopleState`: `idle`, `pending`, `done` with `count`, `failed` with `reason`) says what happened, for a quiet hint if the palette ever wants one; `stats()` counts answered, cancelled and failed requests.
-- **Messages stay local.** The server's message search (`searchServerMessages`) covers one chat at a time, so the Messages section keeps using the local index (`searchMessages`); the remote source returns people only. Find in chat is where server message hits are merged.
+- **Messages stay local.** The server can search all of an account's history (`SEARCH_MESSAGES_GLOBAL`), but only on the V3 connection, and the web connects with V2; `searchServerMessages` covers one chat. So the Messages section uses the local index (`searchMessages`), and the remote source returns people only. The model already has a place for server hits (`RemoteSearchResult.messages`). Find in chat merges the server's hits for its chat.
 
 ## Behavior
 
@@ -84,9 +86,8 @@ What it reads:
 
 - `messages` and `remote` are injected (the app passes the core sources above); without them those sections never appear. The lab injects a message source over generated data and the real `createCoreRemoteSource`, answering `searchUsers` on its scripted core.
 - `searchUsers` answers carry no total and no paging; the palette shows at most 20 server people.
-- No query lists spaces, or known people without a direct chat (members, contacts).
-- No intent creates a direct chat; `openUser` falls back to the person's page.
-- The `newThread` destination has no title, so the Create row's title is dropped unless `createThread` is injected.
+- No query lists known people without a direct chat (members, contacts).
+- Without `openUser`, a person with no direct chat opens their page; without `createThread`, the Create row's title is dropped (the `newThread` destination has none). The app passes both.
 
 ## Check in a real browser
 

@@ -85,4 +85,53 @@ describe("MediaViewer", () => {
     expect(images()).toEqual(["blob:a"])
     expect(root.querySelector("img[alt=Photo]")!.className).not.toContain("waiting")
   })
+
+  describe("a video", () => {
+    const openVideo = () => {
+      const state = signal<MediaSourceState>(ready("blob:v"))
+      const source = { state, retry: () => {} } satisfies MediaSource
+      const video = { ...item("v"), kind: "video", photo: undefined, video: { id: "9", width: 800, height: 600, duration: 1, size: 5 } } as unknown as ViewerItem
+      const model = new MediaViewerModel({
+        items: [video, item("b")],
+        index: 0,
+        sources: { photo: () => source, video: () => source, voice: () => source },
+      })
+      mounted = mount(() => <MediaViewer model={model} />)
+      update(() => model.open())
+      cleanups.push(() => model.dispose())
+      const element = () => mounted!.container.querySelector("video")
+      const fails = (code: number) => {
+        Object.defineProperty(element()!, "error", { value: { code }, configurable: true })
+        update(() => element()!.dispatchEvent(new Event("error")))
+      }
+      return { model, element, fails, root: mounted.container }
+    }
+
+    it("the browser cannot play says so and offers the file", () => {
+      const { element, fails, root } = openVideo()
+      fails(2)
+      expect(element()).not.toBeNull()
+      fails(4)
+      expect(element()).toBeNull()
+      expect(root.querySelector("[role=status]")?.textContent).toContain("can't play this video")
+      expect(root.querySelector("a[download]")?.getAttribute("href")).toBe("blob:v")
+    })
+
+    it("with sound but no picture counts as one it cannot play", () => {
+      const { element, root } = openVideo()
+      Object.defineProperty(element()!, "videoWidth", { value: 0, configurable: true })
+      update(() => element()!.dispatchEvent(new Event("loadedmetadata")))
+      expect(root.querySelector("a[download]")).not.toBeNull()
+    })
+
+    it("keeps the arrow keys while focused; anywhere else they step", () => {
+      const { model, element, root } = openVideo()
+      const press = (from: Element) =>
+        from.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))
+      expect(press(element()!)).toBe(true)
+      expect(model.current.peek()?.key).toBe("v")
+      expect(press(root.querySelector("button[aria-label=Close]")!)).toBe(false)
+      expect(model.current.peek()?.key).toBe("b")
+    })
+  })
 })

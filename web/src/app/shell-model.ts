@@ -15,6 +15,7 @@
  * loader (`SessionAttachments`); and the media viewer (`MediaViewerHost`).
  */
 
+import type { ChatID } from "@inline/ids"
 import { computed, signal, type Dispose, type ReadSignal } from "@inline/reactive"
 import { SplitViewController, ToastQueue, type SplitViewState } from "@inline/ui"
 import {
@@ -26,15 +27,17 @@ import {
   type FocusRegion,
   type PaneId,
 } from "@inline/view"
-import type { AccountSession, MessageTarget } from "@inline/view/features"
+import { destinationChatId, type AccountSession, type MessageTarget } from "@inline/view/features"
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
 import { SessionAttachments, type AttachmentsChunkSource } from "../features/chat/chat-attachments"
 import type { ChatFind } from "../features/chat/chat-find"
+import type { FileDownloads } from "../features/chat/download"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
 import { MessageActions, messageRowRect, type MessageLayersFactory } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
 import { chatSelectionText } from "../features/find/selection"
 import type { ComposerModel } from "../features/composer/model"
+import { type HeldTyping, holdTyping } from "../features/composer/hold-typing"
 import { listenTypeAnywhere } from "../features/composer/type-anywhere"
 import type { QuickSearchWiring } from "../features/quick-search/wiring"
 import type { ChatCandidate } from "@inline/view/quick-search"
@@ -84,6 +87,13 @@ export const isPage = (destination: Destination): boolean => pageKinds.has(desti
 
 /** Pages that keep their form for the session (`page-forms.ts`): Escape leaves them from a field with text too. */
 const keptFormKinds: ReadonlySet<DestinationKind> = new Set(["newThread", "createSpace"])
+
+/** Whether a field of the form has another text than it came with. */
+const typedIn = (form: HTMLFormElement | null | undefined): boolean =>
+  Array.from(form?.elements ?? []).some((element) => {
+    const { value, defaultValue } = element as Partial<HTMLInputElement>
+    return defaultValue !== undefined && value !== defaultValue
+  })
 
 const layoutVersion = 1
 
@@ -187,14 +197,19 @@ export class ShellModel {
 
   readonly #options: ShellModelOptions
   readonly #composers = new Map<PaneId, ShellComposer>()
+  /** The chat each composer was registered for: the pane may already be opening another. */
+  readonly #composerChats = new WeakMap<ShellComposer, ChatID>()
   readonly #timelines = new Map<PaneId, FocusTarget>()
   readonly #paneFrames = new Map<PaneId, FocusTarget>()
   readonly #detach: (() => void)[] = []
   readonly #quickSearch = signal<QuickSearchWiring | undefined>(undefined)
   readonly #finds = signal<ReadonlyMap<PaneId, PaneFind>>(new Map())
   #media: { dispose(): void } | undefined
+  #downloads: FileDownloads | undefined
   #pageForms: { readonly unsaved: boolean; dispose(): void } | undefined
   #quickSearchLoad: Promise<QuickSearchWiring | undefined> | undefined
+  /** What is typed while Quick Search loads for a Mod+K. */
+  #quickSearchTyping: HeldTyping | undefined
   #sidebar: HTMLElement | null = null
   /** Focus was last in a composer: the user was typing a message. */
   #wasInComposer = false
@@ -248,7 +263,11 @@ export class ShellModel {
       ...(options.messageLayers ? { layers: options.messageLayers } : {}),
       // The emoji picker's code and data start loading with the first Add Reaction (if not warmed yet).
       onOpenPicker: () => void this.emoji?.use().catch(() => undefined),
-      open: (destination) => void this.session.workspace.open(destination),
+      open: (destination, intent) => void this.session.workspace.open(destination, intent ? { intent } : {}),
+      renameThread: (chatId) => {
+        this.renaming.set(chatId)
+        this.session.workspace.open({ kind: "chatInfo", chatId })
+      },
       ...(doc
         ? {
             isTextSelected: () => {
@@ -256,22 +275,10 @@ export class ShellModel {
               return !!selection && !selection.isCollapsed && selection.toString().length > 0
             },
             rowRect: (rowId: Parameters<typeof messageRowRect>[1]) => messageRowRect(doc, rowId),
-            saveMedia: (target: MessageTarget) => {
-              const media = target.row.media
-              if (!media || target.messageId === undefined) return
-              const messageId = target.messageId
+            saveMedia: ({ rowId, row }: MessageTarget) => {
+              const { media } = row
               // The download code loads on first use (it is not on the first frame).
-              void import("../features/chat/download").then(({ downloadMessageFile }) =>
-                downloadMessageFile(
-                  {
-                    client: this.session.client,
-                    target: () => ({ chatId: target.chatId, messageId }),
-                    toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
-                  },
-                  target.rowId,
-                  media,
-                ),
-              )
+              if (media) void import("../features/chat/download").then(({ FileDownloads }) => this.fileDownloads(FileDownloads).start(rowId, media))
             },
             copyImage: (target: MessageTarget) => {
               if (target.messageId === undefined) return
@@ -302,6 +309,8 @@ export class ShellModel {
           client: options.session.client,
           userId: options.session.userId,
           ...(options.attachmentStrip ? { loadStripView: options.attachmentStrip } : {}),
+          onLoadFailed: () =>
+            this.toasts.show({ title: "Couldn't attach", description: "Check your connection, then try again.", tone: "error", duration: 4000 }),
         })
       : undefined
     this.mediaViewer = options.mediaViewerChunk ? new MediaViewerHost(options.mediaViewerChunk, options.keyboard) : undefined
@@ -326,8 +335,10 @@ export class ShellModel {
         : []),
       // The narrow layout follows the focused destination: a chat shows the chat, nothing shows the list.
       options.session.workspace.subscribe(() => {
-        const empty = options.session.workspace.focusedDestination.peek().kind === "empty"
-        this.narrowShowsList.set(empty)
+        const destination = options.session.workspace.focusedDestination.peek()
+        this.narrowShowsList.set(destination.kind === "empty")
+        // Gone before the title field came: opening that chat info later is not a rename.
+        if (destination.kind !== "chatInfo" || destination.chatId !== this.renaming.peek()) this.renaming.set(undefined)
       }),
       // Opening what the pane already shows changes nothing, but on a phone the list may cover it.
       options.session.workspace.onOpened((opened) => {
@@ -350,7 +361,7 @@ export class ShellModel {
           this.focusComposer()
         },
         restoreFocus: () => this.restoreFocus(),
-        unsaved: () => this.#pageForms?.unsaved ?? false,
+        unsaved: () => (this.#pageForms?.unsaved ?? false) || (this.attachments?.unsaved ?? false),
       }),
     )
   }
@@ -370,11 +381,17 @@ export class ShellModel {
     this.leavePage()
   }
 
-  /** A field with text keeps Escape (it may clear or cancel), except on a page that keeps its form; a search field always does. */
+  /**
+   * A field with text typed in it, or in another of its form, keeps Escape (it may clear or cancel), except on a page
+   * that keeps its form; a search field with text always does.
+   */
   #escapeLeavesField(field: unknown): boolean {
-    if (isEmptyField(field)) return true
-    if ((field as { type?: unknown } | null)?.type === "search") return false
-    return keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind)
+    const empty = isEmptyField(field)
+    const { type, value, defaultValue, form } = (field ?? {}) as Partial<HTMLInputElement>
+    if (type === "search" && !empty) return false
+    if (keptFormKinds.has(this.session.workspace.focusedDestination.peek().kind)) return true
+    // Empty, or the text it came with, such as a thread's title: nothing would be lost.
+    return (empty || (typeof value === "string" && value === defaultValue)) && !typedIn(form)
   }
 
   /** Leave a pane's page: back to what the pane showed before it, or the empty view when it showed nothing. */
@@ -407,6 +424,9 @@ export class ShellModel {
   /** A pane's composer registers itself while mounted. */
   registerComposer(paneId: PaneId, composer: ShellComposer): () => void {
     this.#composers.set(paneId, composer)
+    const destination = this.session.workspace.destination(paneId)
+    const chatId = destination && destinationChatId(destination)
+    if (chatId !== undefined) this.#composerChats.set(composer, chatId)
     if (this.#pendingComposerFocus !== undefined && paneId === this.session.workspace.focusedPaneId.peek()) {
       this.#pendingComposerFocus = undefined
       queueMicrotask(() => {
@@ -462,6 +482,19 @@ export class ShellModel {
     return this.#media as T
   }
 
+  /** The session's file downloads, made on first use by whoever has the code: every place that saves a file shows the same ones. */
+  fileDownloads(Downloads: typeof FileDownloads): FileDownloads {
+    this.#downloads ??= new Downloads({
+      client: this.session.client,
+      target: (rowId) => {
+        const target = this.session.actions.target(rowId)
+        return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
+      },
+      toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
+    })
+    return this.#downloads
+  }
+
   /**
    * The forms of New Thread and Create a Space (`PageForms`, from the account
    * panes' chunk), made when one first opens: they outlive their panes, and
@@ -497,9 +530,10 @@ export class ShellModel {
 
   /**
    * Focus the composer of the chat that is opening in the focused pane, once
-   * it mounts: a chat opened with the pointer (a sidebar row, a search hit)
-   * takes typing at once, as on the Mac. A keyboard open keeps focus where
-   * it is, so arrows keep moving through the list.
+   * it mounts, or at once when the pane already shows that chat: a chat
+   * opened with the pointer (a sidebar row, a search hit) takes typing at
+   * once, as on the Mac. A keyboard open keeps focus where it is, so arrows
+   * keep moving through the list.
    */
   focusComposerWhenReady(): void {
     // On a phone the keyboard would cover the chat that just opened.
@@ -507,15 +541,27 @@ export class ShellModel {
     if (this.#pendingComposerFocus !== undefined) clearTimeout(this.#pendingComposerFocus)
     const doc = this.#options.document
     const before = doc?.activeElement ?? null
-    this.#pendingComposerFocus = setTimeout(() => {
-      // The pane kept its composer (the same chat): focus that one, unless
-      // the user put focus somewhere else meanwhile.
+    const pending = setTimeout(() => {
+      // No composer came: focus the one the pane has, unless the user put
+      // focus somewhere else meanwhile.
       if (this.#pendingComposerFocus === undefined) return
       this.#pendingComposerFocus = undefined
       const now = doc?.activeElement ?? null
       if (now !== before && now !== doc?.body) return
       this.focusComposer()
     }, 1_000)
+    this.#pendingComposerFocus = pending
+    // The pane kept its composer (the same chat). In a microtask, as for one that mounts: the click's handler has
+    // finished with focus by then, and the sidebar's press prevents the browser's own focus change.
+    queueMicrotask(() => {
+      if (this.#disposed || this.#pendingComposerFocus !== pending) return
+      const composer = this.activeComposer()
+      const chatId = destinationChatId(this.session.workspace.focusedDestination.peek())
+      if (!composer || chatId === undefined || this.#composerChats.get(composer) !== chatId) return
+      clearTimeout(pending)
+      this.#pendingComposerFocus = undefined
+      composer.focus()
+    })
   }
 
   /** The sidebar opened a chat: after a click its composer takes typing, in this pane or one beside it. */
@@ -529,10 +575,12 @@ export class ShellModel {
     return this.activeComposer()?.focus() ?? false
   }
 
-  /** Focus the sidebar's selected row (or the list), showing the sidebar first if it is collapsed. */
+  /** Focus the sidebar's selected row (or the list), showing it first if it is collapsed or, on a phone, behind the chat. */
   focusSidebar(): boolean {
     if (this.sidebarCollapsed.peek()) {
-      this.split.setCollapsed(SIDEBAR_PANE, false)
+      // The narrow layout has its own switch: the wide layout's saved collapse stays as it is.
+      if (this.narrow.peek()) this.narrowShowsList.set(true)
+      else this.split.setCollapsed(SIDEBAR_PANE, false)
       const nextFrame = this.#options.nextFrame ?? ((fn: () => void) => void Promise.resolve().then(fn))
       nextFrame(() => this.#focusSidebarNow())
       return true
@@ -544,6 +592,8 @@ export class ShellModel {
   readonly narrow = signal(false)
   /** In the narrow layout: the list shows (else the chat). */
   readonly narrowShowsList = signal(true)
+  /** The thread being renamed: its title field, in chat info, takes focus and clears this. */
+  readonly renaming = signal<ChatID | undefined>(undefined)
 
   toggleSidebar(): void {
     if (this.narrow.peek()) {
@@ -583,10 +633,12 @@ export class ShellModel {
   /**
    * Open Quick Search. Before its code has loaded (the first Mod+K within
    * moments of start), it loads, the palette mounts, and it opens on the
-   * next frame; without a loader, or when loading fails, a toast says so
-   * instead of doing nothing.
+   * next frame with what was typed since; without a loader, or when loading
+   * fails, a toast says so instead of doing nothing.
    */
   openQuickSearch(): void {
+    // Already on its way.
+    if (this.#quickSearchTyping) return
     const wiring = this.#quickSearch.peek()
     if (wiring) {
       wiring.open()
@@ -596,18 +648,38 @@ export class ShellModel {
       this.toasts.show({ id: "quick-search", title: "Quick search isn't available yet", tone: "neutral", duration: 3000 })
       return
     }
+    // Focus is still in the composer until the palette is there: keep the search out of the message being written.
+    let cancelled = false
+    const settled = () => (this.#quickSearchTyping = undefined)
+    const held = this.holdTyping(() => {
+      cancelled = true
+      settled()
+    })
+    this.#quickSearchTyping = held
     void this.loadQuickSearch().then((loaded) => {
-      if (this.#disposed) return
+      if (this.#disposed || cancelled) return
       if (!loaded) {
+        held?.release()
+        settled()
         this.toasts.show({ id: "quick-search", title: "Quick search couldn't load", tone: "neutral", duration: 3000 })
         return
       }
       // The palette mounts in the commit this load caused; open once it is there.
       const nextFrame = this.#options.nextFrame ?? ((fn: () => void) => void Promise.resolve().then(fn))
       nextFrame(() => {
-        if (!this.#disposed) loaded.open()
+        if (this.#disposed || cancelled) return
+        settled()
+        const typed = held?.release()
+        loaded.open()
+        if (typed) loaded.model.setQuery(typed)
       })
     })
+  }
+
+  /** Hold what is typed until the field it is meant for exists. Undefined without a document (tests). */
+  holdTyping(onCancel: () => void): HeldTyping | undefined {
+    const view = this.#options.document?.defaultView
+    return view ? holdTyping(view, onCancel) : undefined
   }
 
   /**
@@ -629,6 +701,7 @@ export class ShellModel {
     if (this.#disposed) return
     this.#disposed = true
     for (const detach of this.#detach.splice(0)) detach()
+    this.#quickSearchTyping?.release()
     this.#quickSearch.peek()?.dispose()
     this.#quickSearch.set(undefined)
     this.messageActions.dispose()
@@ -636,6 +709,7 @@ export class ShellModel {
     this.composeActivity.dispose()
     this.mediaViewer?.dispose()
     this.attachments?.dispose()
+    this.#downloads?.dispose()
     this.#media?.dispose()
     this.#media = undefined
     this.#pageForms?.dispose()

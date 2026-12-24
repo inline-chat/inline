@@ -47,6 +47,7 @@ describe("type anywhere to focus", () => {
     expect(shouldFocusForKey(key("k", { ctrlKey: true }), outside)).toBe(false)
     expect(shouldFocusForKey(key("f", { altKey: true }), outside)).toBe(false)
     expect(shouldFocusForKey(key("a", { isComposing: true }), outside)).toBe(false)
+    expect(shouldFocusForKey(key("a", { keyCode: 229 }), outside)).toBe(false)
     expect(shouldFocusForKey(key("a", { defaultPrevented: true }), outside)).toBe(false)
   })
 
@@ -75,6 +76,8 @@ describe("Escape in the composer", () => {
     expect(escapeLeavesComposer(key("Escape"), { empty: false })).toBe(false)
     expect(escapeLeavesComposer(key("Escape", { defaultPrevented: true }), { empty: true })).toBe(false)
     expect(escapeLeavesComposer(key("Escape", { isComposing: true }), { empty: true })).toBe(false)
+    // Safari sends the key that ends a word after the word.
+    expect(escapeLeavesComposer(key("Escape", { keyCode: 229 }), { empty: true })).toBe(false)
     expect(escapeLeavesComposer(key("Escape", { shiftKey: true }), { empty: true })).toBe(false)
     expect(escapeLeavesComposer(key("Enter"), { empty: true })).toBe(false)
   })

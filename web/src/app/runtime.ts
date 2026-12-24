@@ -56,6 +56,7 @@ import {
   provisionalData,
   type BootSnapshot,
   type BootSnapshotSaver,
+  type captureBootSnapshot,
   type SaveResult,
 } from "./boot-snapshot"
 import type { BootMetrics } from "./perf"
@@ -93,6 +94,8 @@ export type BootSnapshotOptions = {
   readonly initial?: BootSnapshot
   /** For the provisional session's store client (the frame lane) and for idle saves. */
   readonly scheduler: Scheduler
+  /** The code that reads the screen, once it has loaded (`SaverOptions.capture`). */
+  readonly capture: () => typeof captureBootSnapshot | undefined
   /** Wall clock in milliseconds. Default `Date.now`. */
   readonly now?: () => number
   /** A precise clock for the cost of a save (`performance.now`). */
@@ -589,6 +592,7 @@ export class AppRuntime<S extends SignInModelLike = SignInModelLike> {
       const saver = attachBootSnapshotSaver({
         session,
         storage: this.#options.storage,
+        capture: boot.capture,
         buildId,
         clock: this.#options.clock,
         idle: (task) => boot.scheduler.idle(task),

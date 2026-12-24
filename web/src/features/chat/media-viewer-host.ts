@@ -6,7 +6,7 @@
  * render; closing disposes it. Framework-free.
  */
 
-import type { MessageRow } from "@inline/core-protocol"
+import type { MessageRow, MessageRowId } from "@inline/core-protocol"
 import { signal, type ReadSignal } from "@inline/reactive"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaViewerModel, ViewerSources } from "./media-viewer"
@@ -22,6 +22,8 @@ export type OpenMediaRequest = {
   readonly input: OpenMediaInput
   /** The rows of the window the media was opened from, oldest first. */
   readonly rows: () => readonly MessageRow[]
+  /** One message's row now (tracked), for media opened while it is still sending. */
+  readonly row?: (rowId: MessageRowId) => MessageRow | undefined
   readonly sources: ViewerSources
 }
 
@@ -57,6 +59,7 @@ export class MediaViewerHost {
         items,
         index,
         sources: request.sources,
+        ...(request.row ? { row: request.row } : {}),
         onClosed: () => {
           if (this.#viewer.peek() !== model) return
           this.close()

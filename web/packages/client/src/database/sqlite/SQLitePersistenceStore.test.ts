@@ -173,6 +173,29 @@ describe("SQLitePersistenceStore", () => {
     ).resolves.toEqual([matching])
   })
 
+  it("reads many rows by ID in the order asked, and leaves out what is not there", async () => {
+    store = createSqliteMemoryPersistenceStore()
+    const message = (chat: string, id: string, text: string) =>
+      ({
+        kind: DbObjectKind.Message,
+        id: messageKey(chatId(chat), messageId(id)),
+        chatId: chatId(chat),
+        messageId: messageId(id),
+        fromId: userId(1),
+        out: false,
+        date: 1,
+        message: text,
+      }) as Message
+    const big = message("9007199254740993", "9007199254740995", "past 2^53")
+    const temporary = message("10", "-3", "a send of this device")
+    await store.write([message("10", "1", "one"), message("10", "2", "two"), big, temporary].map((object) => ({ type: "put", object })))
+
+    const found = (await store
+      .collection(DbObjectKind.Message)
+      .getMany?.([temporary.id, big.id, "10:7", "nonsense", "10:2", "10:1", "10:2"] as Message["id"][]))!
+    expect(found.map((row) => row.message)).toEqual(["a send of this device", "past 2^53", "two", "one", "two"])
+  })
+
   it("serializes writes issued in the same tick", async () => {
     store = createSqliteMemoryPersistenceStore()
     await Promise.all([

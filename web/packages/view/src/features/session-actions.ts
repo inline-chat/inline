@@ -28,11 +28,12 @@ import type { Platform } from "../commands/platform"
 import type { CommandRegistry, CommandSpec } from "../commands/registry"
 import { formatCombo } from "../commands/shortcut"
 import type { Destination } from "../workspace/destination"
+import type { OpenIntent } from "../workspace/workspace"
 import type { ChatModel } from "./chat-model"
 import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
 import { compareMessageIds } from "./helpers"
 import { messageAbilities, type MessageAbilities } from "./message-abilities"
-import type { SidebarItem } from "./sidebar-model"
+import type { SidebarItem, SidebarPlace } from "./sidebar-model"
 
 export const messageCommandIds = {
   reply: "message.reply",
@@ -85,8 +86,10 @@ export type ActionHooks = {
   readonly openReactionPicker?: (target: MessageTarget, anchor?: unknown) => void
   /** Show a refusal or an uncertain outcome (a toast). */
   readonly notify?: (notice: ActionNotice) => void
-  /** Go somewhere in the focused pane (a reply thread). Without it Reply in Thread is left out. */
-  readonly open?: (destination: Destination) => void
+  /** Go somewhere: in the focused pane (a reply thread), or where `intent` says. Without it Reply in Thread is left out. */
+  readonly open?: (destination: Destination, intent?: OpenIntent) => void
+  /** Take the user to where a thread's title is edited. Without it Rename Thread is left out. */
+  readonly renameThread?: (chatId: ChatID) => void
   /**
    * The text the user has selected inside this message, trimmed, or
    * undefined. With `quote`, the menu then offers Quote (Mac selection menu).
@@ -330,8 +333,8 @@ export class SessionActions {
   }
 
   /**
-   * Open the message's reply thread, making it first when it has none
-   * (`createReplyThread`; the server returns an existing one).
+   * Open the message's reply thread. One it does not have yet opens at once and is made meanwhile
+   * (`createReplyThread`); when the device has no ID for it, once the server has made it.
    */
   async replyInThread(target: MessageTarget): Promise<void> {
     const open = this.#hooks.peek().open
@@ -345,9 +348,14 @@ export class SessionActions {
       { kind: "createReplyThread", chatId: target.chatId, messageId: target.messageId },
       "start the thread",
     )
-    const outcome = await handle.outcome
-    const threadId = outcome.status === "confirmed" ? outcome.created?.chatId : undefined
-    if (threadId !== undefined) open({ kind: "thread", parentChatId: target.chatId, threadId })
+    const first = await handle
+    if (first.status !== "accepted") return
+    let { created } = first
+    if (!created) {
+      const outcome = await handle.outcome
+      if (outcome.status === "confirmed") created = outcome.created
+    }
+    if (created?.chatId !== undefined) open({ kind: "thread", parentChatId: target.chatId, threadId: created.chatId })
   }
 
   /** Forward messages to a chat (the picker's choice); refusals go to `notify`. */
@@ -564,8 +572,9 @@ export class SessionActions {
    * Unarchive, then the dialog's settings: Notifications ▸ Default, All,
    * Mentions, None (radio, the current mode checked: `setDialogNotifications`)
    * and, for a thread, Follow Thread or Unfollow Thread (`setDialogFollow`);
-   * then Copy Link (with the `copyLink` hook). Each maps to the dialog intent
-   * of the same name; refusals go to `notify`.
+   * then, each with its hook, Open in New Tab, Copy Link and, for a thread,
+   * Rename Thread. Each maps to the dialog intent of the same name; refusals
+   * go to `notify`.
    */
   sidebarActionsFor = (item: SidebarItem): readonly SidebarRowAction[] => {
     const hooks = this.#hooks.get()
@@ -627,19 +636,33 @@ export class SessionActions {
         actions.push({
           id: "follow",
           label: following ? "Unfollow Thread" : "Follow Thread",
-          run: intent(following ? "unfollow the thread" : "follow the thread", {
-            kind: "setDialogFollow",
-            chatId,
-            mode: following ? "unfollowed" : "following",
-          }),
+          run: () => void this.followThread(chatId, !following),
         })
       }
     }
-    if (hooks.copyLink) {
-      actions.push({ kind: "separator", id: "link" })
-      actions.push({ id: "copyLink", label: "Copy Link", run: () => this.#hooks.peek().copyLink?.({ kind: "chat", chatId }) })
+    const destination = { kind: "chat", chatId } as const
+    const more: SidebarRowAction[] = []
+    if (hooks.open) more.push({ id: "newTab", label: "Open in New Tab", run: () => this.#hooks.peek().open?.(destination, "newTab") })
+    if (hooks.copyLink) more.push({ id: "copyLink", label: "Copy Link", run: () => this.#hooks.peek().copyLink?.(destination) })
+    if (hooks.renameThread && item.peerUserId === undefined) {
+      more.push({ id: "rename", label: "Rename Thread…", run: () => this.renameThread(chatId) })
     }
-    return actions
+    return more.length > 0 ? [...actions, { kind: "separator", id: "link" }, ...more] : actions
+  }
+
+  /** Put a chat somewhere else in the sidebar (its row was dragged there). False when it cannot go there. */
+  moveInSidebar = async (item: SidebarItem, place: SidebarPlace): Promise<boolean> =>
+    (await this.#dialogIntent({ kind: "moveDialog", chatId: item.chatId, ...place }, "move the chat")).status === "accepted"
+
+  /** Follow a thread, or stop. */
+  followThread(chatId: ChatID, follow: boolean): ActionHandle {
+    const mode = follow ? "following" : "unfollowed"
+    return this.#dialogIntent({ kind: "setDialogFollow", chatId, mode }, follow ? "follow the thread" : "unfollow the thread")
+  }
+
+  /** Take the user to where a thread's title is edited (`renameThread` hook). */
+  renameThread(chatId: ChatID): void {
+    this.#hooks.peek().renameThread?.(chatId)
   }
 
   #dialogIntent(intent: Intent, what: string): ActionHandle {
@@ -657,7 +680,8 @@ export class SessionActions {
       void handle.outcome.then((outcome) => {
         if (outcome.status === "confirmed") {
           if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer)
-        } else {
+        } else if (outcome.status === "rejected" || !first.created) {
+          // What is here already and still on its way goes out on the next connection: nothing to say.
           this.#hooks.peek().notify?.(outcome.notice)
         }
       })

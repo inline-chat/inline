@@ -546,6 +546,20 @@ export type WindowResource = {
    */
   failed?: true
   /**
+   * The account cannot reach the chat, and nothing of it is stored: it was
+   * removed (also while the window is open), was never in it, or the chat is
+   * gone. The server does not say which. Stays set while an `ensure` of
+   * `latest` asks again; cleared when the account can.
+   */
+  noAccess?: true
+  /**
+   * Set instead of `noAccess` for a reply thread that opened before the server
+   * had made it and is no more. What to show in its place: the thread somebody
+   * else started first, which has what was written in this one, or the chat with
+   * its message when the server would not make it and nothing was written.
+   */
+  replacedBy?: ChatID
+  /**
    * The older or newer page last asked for never came, and none is on its way:
    * there is more history at that end than the window has. An `ensure` of that
    * range tries again, and so does the core on its next connection.
@@ -651,7 +665,12 @@ export type Intent =
     }
   /** The direct chat with a person, made when missing; `created.chatId`. */
   | { kind: "openDirectChat"; userId: UserID }
-  /** A reply thread on a message; `created.chatId` (an existing one is returned). */
+  /**
+   * The reply thread of a message, made when it has none; `created.chatId`,
+   * already with `accepted` when it can open before the server has made it. It
+   * is another one with `confirmed` when somebody else started the thread first
+   * (`WindowResource.replacedBy`).
+   */
   | { kind: "createReplyThread"; chatId: ChatID; messageId: MessageID; title?: string }
   /** The bot commands available in a chat (`GET_PEER_BOT_COMMANDS`); `commands`. */
   | { kind: "botCommands"; chatId: ChatID }
@@ -740,6 +759,14 @@ export type Intent =
   | { kind: "setDialogFollow"; chatId: ChatID; mode: "relevance" | "following" | "unfollowed" }
   /** Durable. */
   | { kind: "setDialogPinned"; chatId: ChatID; pinned: boolean }
+  /**
+   * Put a chat somewhere else in the sidebar's own order (dragging its row):
+   * below `after` and above `before`, the one that is not there left out,
+   * among the pinned chats or the others. That also pins or unpins it, and
+   * keeps a chat the list only showed because it is selected. `invalid` when
+   * a neighbor is gone or its order is still on its way. Durable.
+   */
+  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; after?: ChatID; before?: ChatID }
   /** Durable. */
   | { kind: "setDialogArchived"; chatId: ChatID; archived: boolean }
   /** Translate the chat's messages for this account (synced to its other sessions). Durable. */
@@ -932,7 +959,7 @@ export type IntentResult = {
   rows?: RowKey[]
   /** For a `confirmed` `invokeAction` or `submitForm`: the bot's answer, if it gave one in time. */
   answer?: ActionAnswer
-  /** For a `confirmed` account action: what it made or opened. */
+  /** For a `confirmed` account action, and an `accepted` `createReplyThread`: what it made or opened. */
   created?: { chatId?: ChatID; spaceId?: SpaceID }
   /** For a `confirmed` `spaceInviteLink`. */
   link?: string
@@ -978,11 +1005,12 @@ export type Command =
   /** Ask for a full snapshot of every subscription this context holds. */
   | { kind: "resync" }
   /**
-   * Release rows of this subscription's window outside the inclusive range;
-   * the core may keep more. A core that does not implement it ignores it.
-   * An end left out is open: a context keeping the last row it knows at an
-   * end leaves it out, since the core may already have rows past it (a send
-   * just confirmed) that the context has not heard of.
+   * Release rows of this subscription's window outside the inclusive range:
+   * its list ends there from now on, until an `ensure`. A range with none of
+   * the window's messages releases nothing. An end left out is open: a
+   * context keeping the last row it knows at an end leaves it out, since the
+   * core may already have rows past it (a send just confirmed) that the
+   * context has not heard of.
    */
   | { kind: "trimWindow"; sub: SubId; keep: { from?: MessageID; to?: MessageID } }
 
@@ -1081,93 +1109,6 @@ export const optimisticMessageRow = (
   state: "sending",
   ...(tx ? { tx } : {}),
 })
-
-/**
- * The optimistic row for a `sendMedia` intent, from the attachment's info
- * (the `media` query of the attachment gives it to the UI). The core commits
- * the same row.
- */
-export const optimisticMediaRow = (
-  intent: Extract<Intent, { kind: "sendMedia" }>,
-  attachment: AttachmentInfo,
-  fromId: UserID,
-  /** Seconds since the epoch. */
-  date: number,
-  /** The intent's transaction ID, when known (`MessageRow.tx`). */
-  tx?: TxId,
-): MessageRow => {
-  const media = localMedia(attachment)
-  return {
-    kind: "message",
-    id: sentMessageRowId(intent.chatId, intent.clientKey),
-    chatId: intent.chatId,
-    clientKey: intent.clientKey,
-    fromId,
-    out: true,
-    date,
-    text: intent.text ?? "",
-    ...(intent.entities && intent.entities.length > 0 ? { entities: intent.entities } : {}),
-    ...(intent.replyToMessageId ? { replyToMessageId: intent.replyToMessageId } : {}),
-    ...(intent.groupedId ? { groupedId: intent.groupedId } : {}),
-    ...(intent.silent ? { silent: true } : {}),
-    state: "sending",
-    ...(media ? { media } : {}),
-    upload: { attachmentId: intent.attachmentId, attachment },
-    ...(tx ? { tx } : {}),
-  }
-}
-
-/** `MessageRow.media` describing a local attachment, so a row has its final size at once. */
-export const localMedia = (attachment: AttachmentInfo): MediaContent | undefined => {
-  const local = "0" as never
-  switch (attachment.kind) {
-    case "photo":
-      return attachment.width && attachment.height
-        ? {
-            kind: "photo",
-            photo: {
-              id: local,
-              ...(attachment.mimeType === "image/png" ? { format: "png" as const } : attachment.mimeType === "image/jpeg" ? { format: "jpeg" as const } : {}),
-              sizes: [{ type: "f", width: attachment.width, height: attachment.height, size: attachment.size }],
-              ...(attachment.preview ? { preview: attachment.preview } : {}),
-            },
-          }
-        : undefined
-    case "video":
-      return {
-        kind: "video",
-        video: {
-          id: local,
-          width: attachment.width ?? 0,
-          height: attachment.height ?? 0,
-          duration: attachment.duration ?? 0,
-          size: attachment.size,
-          ...(attachment.preview
-            ? {
-                // The poster frame only: it has no stored size to download.
-                thumbnail: { id: local, sizes: [], preview: attachment.preview },
-              }
-            : {}),
-        },
-      }
-    case "document":
-      return {
-        kind: "document",
-        document: { id: local, fileName: attachment.fileName, mimeType: attachment.mimeType, size: attachment.size },
-      }
-    case "voice":
-      return {
-        kind: "voice",
-        voice: {
-          id: local,
-          duration: attachment.duration ?? 0,
-          size: attachment.size,
-          mimeType: attachment.mimeType,
-          ...(attachment.waveform ? { waveform: attachment.waveform } : {}),
-        },
-      }
-  }
-}
 
 /** Whether two build IDs are ordered; the newer one leads. Build IDs sort lexically. */
 export const isNewerBuild = (candidate: string, current: string): boolean => candidate > current

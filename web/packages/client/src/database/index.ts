@@ -292,9 +292,9 @@ export class Db {
 
   /**
    * A chat's history older than `beforeDate` (seconds) was deleted for
-   * everyone (`clearChatHistory` keeping the last days). Its server messages
-   * dated before it go, resident and stored, so an open window keeps what is
-   * left. Coverage stays: what it certified is still true of the server.
+   * everyone (`clearChatHistory`). Its server messages dated before it go,
+   * resident and stored, so an open window keeps what is left. Coverage
+   * stays: what it certified is still true of the server.
    * The chat's last message moves to the newest one left on the device (none
    * when the chat's activity is older than the cutoff: everything went).
    */
@@ -407,13 +407,27 @@ export class Db {
   }
 
   /** The chat's newest message on the server as far as this device knows; 0 for none, undefined for an unknown chat. */
-  private newestKnownMessage(chatId: ChatID): bigint | undefined {
+  newestKnownMessage(chatId: ChatID): bigint | undefined {
     const chat = this.get(this.ref(DbObjectKind.Chat, chatId))
     if (!chat) return undefined
     if (chat.lastMsgId == null) return 0n
     const last = serverMessageNumber(chat.lastMsgId)
     if (last != null) return last
     // A message being sent is the chat's last: the newest confirmed one is below it.
+    return this.newestResidentMessage(chatId)
+  }
+
+  /**
+   * The newest server message of a chat that is stored here; 0 for none. It
+   * can be past the chat's last one: a copy of the chat says which one is the
+   * last now, and the ones deleted after it go with the chat's own updates.
+   */
+  async newestStoredMessage(chatId: ChatID): Promise<bigint> {
+    await this.scanChatMessages(chatId, () => true, { limit: 1, maxScanned: 1 })
+    return this.newestResidentMessage(chatId)
+  }
+
+  private newestResidentMessage(chatId: ChatID): bigint {
     return this.collection<
       DbObjectKind.Message,
       DbModels[DbObjectKind.Message]
@@ -491,12 +505,12 @@ export class Db {
     chatId: ChatID,
     ranges: readonly HistoryRange[],
     returned: readonly MessageID[],
-    knownMaxId?: MessageID,
+    knownMaxId?: bigint,
   ) {
     if (ranges.length === 0) return
     this.batch(() => {
       const keep = new Set(returned.map(String))
-      let knownMax = knownMaxId == null ? 0n : BigInt(knownMaxId)
+      let knownMax = knownMaxId ?? 0n
       for (const id of returned) {
         if (BigInt(id) > knownMax) knownMax = BigInt(id)
       }
@@ -796,6 +810,7 @@ export class Db {
         this.hydrationState = "done"
       } catch (error) {
         this.hydrationState = "failed"
+        this.hydrationPromise = null
         throw error
       } finally {
         this.hasHydrated = true
@@ -1635,6 +1650,14 @@ export class Db {
     }
   }
 
+  /** Make a chat's newest stored messages resident. No window changes. */
+  async hydrateNewestMessages(chatId: ChatID, limit: number): Promise<void> {
+    const rows = await this.collection<DbObjectKind.Message, DbModels[DbObjectKind.Message]>(
+      DbObjectKind.Message,
+    ).readMessageWindowByChatId(chatId, limit)
+    await this.hydrateObjects(DbObjectKind.Message, rows.map((row) => row.id))
+  }
+
   /**
    * Make the stored deferred updates of these kinds resident (invariant 13
    * admission applies), oldest first. The update layer uses it to replay raw
@@ -1846,6 +1869,11 @@ export class Db {
     return task
   }
 
+  /** False once it is closing: what was accepted until then is still written, and nothing more. */
+  get acceptsWrites() {
+    return this.persistenceState === "open"
+  }
+
   private assertWritable() {
     if (
       this.persistenceState !== "open" &&
@@ -2046,7 +2074,12 @@ export class Db {
           }
         }
         this.writeQueue.shift()
-        this.publish(entry.refs, entry.changes)
+        try {
+          this.publish(entry.refs, entry.changes)
+        } catch (error) {
+          // It is written all the same, and the ones behind it are waiting.
+          this.logger.error("observer.failed", { error })
+        }
         entry.resolve()
       }
     } finally {
@@ -2458,6 +2491,10 @@ class Collection<K extends DbObjectKind, O extends DbModels[K] = DbModels[K]> {
         await this.storage!.init()
         const stored = await this.storage!.getAll()
         return this.admitStored(stored, admission).inserted
+      } catch (error) {
+        // A failed read is not remembered: the next call reads again.
+        this.hydrationPromise = null
+        throw error
       } finally {
         this.hasHydrated = true
       }

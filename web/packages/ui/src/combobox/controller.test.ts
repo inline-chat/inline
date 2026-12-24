@@ -90,6 +90,22 @@ describe("combobox with local options", () => {
     expect(combobox.query.peek()).toBe("")
   })
 
+  test("the key that ends an input method's word does nothing here, also in Safari, where it comes after the word", () => {
+    const commits: string[] = []
+    const combobox = new ComboboxController({ items: () => people, onCommit: (item) => commits.push(item.id) })
+    const { input, type } = render(combobox)
+    input.focus()
+    type("a")
+    for (const init of [{ isComposing: true, keyCode: 229 }, { keyCode: 229 }]) {
+      press("Enter", init)
+      press("Escape", init)
+    }
+    expect(commits).toEqual([])
+    expect(combobox.isOpen.peek()).toBe(true)
+    press("Enter")
+    expect(commits).toEqual(["ada"])
+  })
+
   test("clicking an option commits without moving focus; outside press closes", () => {
     const combobox = new ComboboxController({ items: () => people })
     const { input, type, option } = render(combobox)

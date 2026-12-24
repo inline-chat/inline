@@ -25,7 +25,7 @@ const user = (n: number, firstName: string, lastName?: string, extra: Partial<Us
   ...(lastName ? { lastName } : {}),
   ...extra,
 })
-const chat = (n: number, extra: Partial<ChatRow> = {}): ChatRow => ({ kind: "chat", id: cid(n), ...extra })
+const chat = (n: number, extra: Partial<ChatRow> = {}): ChatRow => ({ kind: "chat", id: cid(n), dialogId: did(n), ...extra })
 const dialog = (n: number, extra: Partial<DialogRow> = {}): DialogRow => ({
   kind: "dialog",
   id: did(n),
@@ -123,13 +123,16 @@ const setup = (options: Partial<QuickSearchWiringOptions> = {}, before?: (sessio
     await microtasks()
   }
 
-  /** Deliver rows and the three sidebar lists. */
+  /** Deliver rows, the three sidebar lists and the list of spaces. */
   const seed = async (data: { rows: Row[]; inbox: DialogRow[]; all?: DialogRow[]; archived?: DialogRow[] }) => {
     const keysOf = { inbox: data.inbox, all: data.all ?? data.inbox, archived: data.archived ?? [] }
     const lists = (["inbox", "all", "archived"] as const).flatMap((mode) =>
       subs(mode).map((sub) => ({ sub, op: "replace" as const, keys: keysOf[mode].map(rowKeyOf) })),
     )
-    endpoint.patch({ rows: data.rows.map((row) => ({ op: "upsert" as const, row })), lists })
+    const spaces = [...live()]
+      .filter(([, query]) => query.kind === "spaces")
+      .map(([sub]) => ({ sub, op: "replace" as const, keys: data.rows.filter((row) => row.kind === "space").map(rowKeyOf) }))
+    endpoint.patch({ rows: data.rows.map((row) => ({ op: "upsert" as const, row })), lists: [...lists, ...spaces] })
     await flush()
   }
 
@@ -184,6 +187,16 @@ describe("wireQuickSearch", () => {
     // Each chat once, even though it is in two lists.
     model.setQuery("design")
     expect(titles(s).filter((title) => title === "chats:Design review")).toHaveLength(1)
+  })
+
+  it("finds a space none of the chats belong to", async () => {
+    const s = setup()
+    const data = standardData()
+    data.rows.push(space(6, "Quiet corner"))
+    await s.seed(data)
+    s.quickSearch.open()
+    s.quickSearch.model.setQuery("quiet")
+    expect(titles(s)[0]).toBe("spaces:Quiet corner")
   })
 
   it("skips the extra lists when asked, searching the visible sidebar only", async () => {
@@ -314,6 +327,45 @@ describe("wireQuickSearch", () => {
     expect(created).toEqual(["5 Launch"])
   })
 
+  it("offers Rename and Follow, or Unfollow, for the thread on screen and nothing for a direct chat", async () => {
+    const s = setup()
+    const renamed: ChatID[] = []
+    s.session.attachActions({ renameThread: (chatId) => void renamed.push(chatId) })
+    await s.seed(standardData())
+    const offered = () => {
+      s.quickSearch.open()
+      s.quickSearch.model.setQuery("thread")
+      const found = titles(s).filter((title) => /(Rename|Follow|Unfollow) Thread/.test(title))
+      s.quickSearch.close()
+      return found.sort()
+    }
+    const pick = (title: string) => {
+      s.quickSearch.open()
+      s.quickSearch.model.setQuery(title)
+      s.quickSearch.activate(s.quickSearch.model.items.peek().find((item) => item.title === title))
+      return s.endpoint.commands("intent").at(-1)?.intent
+    }
+    s.session.workspace.open({ kind: "chat", chatId: cid(10) })
+    expect(offered()).toEqual([])
+
+    // The chat's own info page is about the same thread.
+    for (const kind of ["chat", "chatInfo"] as const) {
+      s.session.workspace.open({ kind, chatId: cid(11) })
+      expect(offered()).toEqual(["commands:Follow Thread", "commands:Rename Thread"])
+    }
+    pick("Rename Thread")
+    expect(renamed).toEqual([cid(11)])
+    expect(pick("Follow Thread")).toEqual({ kind: "setDialogFollow", chatId: cid(11), mode: "following" })
+
+    s.endpoint.patch({ rows: [{ op: "upsert", row: dialog(11, { spaceId: sid(5), followMode: "following" }) }] })
+    await s.flush()
+    expect(offered()).toEqual(["commands:Rename Thread", "commands:Unfollow Thread"])
+    expect(pick("Unfollow Thread")).toEqual({ kind: "setDialogFollow", chatId: cid(11), mode: "unfollowed" })
+
+    s.quickSearch.dispose()
+    expect(s.session.registry.get("chat.rename")).toBeUndefined()
+  })
+
   it("records a switch whenever the visible chat changes, not the chat restored at start", async () => {
     const s = setup()
     await s.seed(standardData())
@@ -372,8 +424,8 @@ describe("wireQuickSearch", () => {
     s.quickSearch.dispose()
     expect(inFlight?.signal.aborted).toBe(true)
     expect(s.quickSearch.isOpen.peek()).toBe(false)
-    // The all and archived lists are released.
-    expect(s.live().size).toBe(subs - 2)
+    // The all and archived lists and the spaces are released.
+    expect(s.live().size).toBe(subs - 3)
     // Disposed: open does nothing.
     s.quickSearch.open()
     expect(s.quickSearch.isOpen.peek()).toBe(false)

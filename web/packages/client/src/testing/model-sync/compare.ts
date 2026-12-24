@@ -18,16 +18,26 @@ import type { ServerModel } from "../server-model"
  * | `messages.set` | Per chat, the replica's server-ID message rows are exactly the model's live messages. |
  * | `messages.text` | Each message's text equals the model's text after every edit. |
  * | `messages.reactions` | Each message's reactions (user, emoji) equal the model's, for messages whose every reaction push reached the client in order (reactions are realtime only on the server; a lost push is unrecoverable by design). |
- * | `optimistic.none-stuck` | No row has a temporary (non-positive) ID or a sending/failed status. |
+ * | `optimistic.none-stuck` | No row has a temporary (non-positive) ID or a sending/failed status, but a message the server refused while the account was out of the chat, in a chat it is back in: that one can be sent again. |
  * | `optimistic.no-duplicates` | Each message the model's user sent appears exactly once, under its server ID. |
- * | `outbox.empty` | No pending or failed intent remains. |
+ * | `outbox.empty` | No pending or failed intent remains, but those of such messages. |
+ * | `access.purged` | Of a chat the account was removed from, the replica holds nothing: no chat, dialog, message or cursor. The other chat properties are for chats it can reach. Not when the user bucket was pruned and the chat came without its dialog: no list has it, so nothing says it is gone. |
+ * | `dialog.listed` | A chat the account can reach has its dialog, which is its place in the lists. |
  * | `dialog.readMaxId` | The dialog's read boundary equals the model's. |
- * | `dialog.unread` | The dialog's unread count equals the model's, unless the model changed it in a way the server never reports (deleting an unread message) and nothing authoritative was served since. |
- * | `chat.lastMsgId` | The chat's last message is the model's newest live message. |
+ * | `dialog.unread` | The dialog's unread count equals the model's. |
+ * | `dialog.unreadMark` | The dialog is marked as unread when the model's is. |
+ * | `dialog.open` | The dialog is in the sidebar when it is in the model's. |
+ * | `dialog.archived` | The dialog is archived when the model's is. |
+ * | `chat.space` | The chat and its dialog, which lists go by, are in the space the model's chat is in, or in none. |
+ * | `people.set` | Where the replica says it holds everybody who is in a chat or a space, it does, and nobody else. |
+ * | `chat.lastMsgId` | The chat's last message is the model's newest live message (or such a refused one). |
+ * | `chat.date` | The chat's date is that message's, which lists order by. The server sends the day the chat was made. |
+ * | `chat.title` | The chat's title equals the model's. |
+ * | `chat.pins` | The chat's pinned messages are the model's. One whose message never reached this device can be left when older history went: the chat's view asks for it and finds out. |
  * | `cursor.not-ahead` | No bucket cursor is beyond the model's sequence for that bucket. |
  * | `members.set` | Per space, the replica's members (user and membership generation) are exactly those the space bucket's events build through the replica's space cursor. |
  * | `dialog.notificationMode` | The dialog's notification mode equals the model's (the user bucket is caught up after healing). |
- * | `deferred.retained` | Every user-bucket record at or below the replica's user cursor that the client has no model for (`agentSettings`) is stored for replay (invariant 7). |
+ * | `deferred.retained` | Every user-bucket record at or below the replica's user cursor that the client has no model for (`agentSettings`) is stored for replay (invariant 7). Not after the user bucket was pruned: its snapshot has no such records. |
  * | `resident.durable` | Every message in memory has the same text in SQLite (invariant 1). |
  * | `durable.flushed` | Every accepted write reached SQLite. |
  */
@@ -43,6 +53,8 @@ export type Divergence = {
 export type CompareContext = {
   /** `${chatId}:${messageId}` of messages whose reaction state is unverifiable. */
   unverifiableReactions: ReadonlySet<string>
+  /** The server dropped user-bucket records the client may not have had. */
+  userPruned?: boolean
 }
 
 const isServerId = (message: Message) => {
@@ -67,7 +79,22 @@ export const compareReplica = (
     add({ property: "durable.flushed", detail: String(replica.flushError) })
   }
 
+  /** The account lost the chat and could not be told. */
+  const untold = (chatId: string) =>
+    context.userPruned === true &&
+    replica.chats.some((chat) => chat.id === chatId) &&
+    !replica.dialogs.some((dialog) => dialog.chatId === chatId)
+  /** Refused while the account was out of the chat, and there to be sent again now that it is back. */
+  const refused = replica.messages.filter(
+    (message) =>
+      message.status === MessageSendingStatus.Failed &&
+      message.randomId != null &&
+      model.refusedSends.has(message.randomId) &&
+      (model.hasAccess(BigInt(message.chatId)) || untold(message.chatId)),
+  )
+
   for (const message of replica.messages) {
+    if (refused.includes(message)) continue
     const id = BigInt(message.messageId)
     if (id <= 0n || message.status === MessageSendingStatus.Sending || message.status === MessageSendingStatus.Failed) {
       add({
@@ -78,17 +105,34 @@ export const compareReplica = (
     }
   }
 
-  if (replica.pendingTransactions.length > 0) {
+  const kept = new Set(refused.map((message) => message.randomId))
+  const left = replica.pendingTransactions.filter(
+    (record) =>
+      !(record.type === "send_message" && record.status === "failed" && kept.delete((record.context as { randomId?: bigint }).randomId)),
+  )
+  if (left.length > 0 || kept.size > 0) {
     add({
       property: "outbox.empty",
-      detail: replica.pendingTransactions
+      detail: left
         .map((record) => `${record.type}:${record.status}`)
+        .concat(Array.from(kept, (randomId) => `refused message ${randomId} cannot be sent again`))
         .join(", "),
     })
   }
 
   for (const chat of model.chats.values()) {
     const chatId = String(chat.id)
+    if (!model.hasAccess(chat.id)) {
+      if (untold(chatId)) continue
+      const left = {
+        chats: replica.chats.filter((row) => row.id === chatId).length,
+        dialogs: replica.dialogs.filter((row) => row.chatId === chatId).length,
+        messages: replica.messages.filter((row) => row.chatId === chatId).length,
+        cursors: replica.buckets.filter((row) => row.id === syncBucketId(bucketKeyFor(`chat:${chat.id}`))).length,
+      }
+      if (Object.values(left).some((count) => count > 0)) add({ property: "access.purged", chatId, detail: JSON.stringify(left) })
+      continue
+    }
     const state = model.chatState(chat.id)
     const rows = replica.messages.filter(
       (message) => message.chatId === chatId && isServerId(message),
@@ -151,7 +195,8 @@ export const compareReplica = (
 
     const chatRow = replica.chats.find((candidate) => candidate.id === chatId)
     const replicaLast = chatRow?.lastMsgId == null ? undefined : BigInt(chatRow.lastMsgId)
-    if (replicaLast !== state.lastMsgId) {
+    const lastRefused = refused.some((message) => message.chatId === chatId && message.messageId === chatRow?.lastMsgId)
+    if (replicaLast !== state.lastMsgId && !lastRefused) {
       add({
         property: "chat.lastMsgId",
         chatId,
@@ -159,7 +204,39 @@ export const compareReplica = (
       })
     }
 
+    // The row's date is its last message's: the chat's place in a list by activity.
+    if (state.lastDate != null && BigInt(chatRow?.date ?? 0) !== state.lastDate && !lastRefused) {
+      add({ property: "chat.date", chatId, detail: `replica ${chatRow?.date ?? "none"} model ${state.lastDate}` })
+    }
+
+    if (chatRow && chatRow.title !== state.title) {
+      add({ property: "chat.title", chatId, detail: `replica ${JSON.stringify(chatRow.title)} model ${JSON.stringify(state.title)}` })
+    }
+
+    const pins = (chatRow?.pinnedMessageIds ?? []).filter((id) => state.pins.includes(BigInt(id)) || rowsById.has(BigInt(id))).join(",")
+    if (pins !== state.pins.join(",")) {
+      add({ property: "chat.pins", chatId, detail: `replica [${pins}] model [${state.pins.join(",")}]` })
+    }
+
     const dialog = replica.dialogs.find((candidate) => candidate.chatId === chatId)
+    if (!dialog) add({ property: "dialog.listed", chatId, detail: "no dialog" })
+    if (state.open != null && (dialog?.open ?? false) !== state.open) {
+      add({ property: "dialog.open", chatId, detail: `replica ${dialog ? dialog.open : "no dialog"} model ${state.open}` })
+    }
+    const archived = model.requireDialog(chat.id).archived ?? false
+    if ((dialog?.archived ?? false) !== archived) {
+      add({ property: "dialog.archived", chatId, detail: `replica ${dialog?.archived ?? false} model ${archived}` })
+    }
+    const spaces = [chatRow, dialog].flatMap((row) => (row ? [row.spaceId == null ? "none" : String(row.spaceId)] : []))
+    const space = String(chat.spaceId ?? "none")
+    if (spaces.some((id) => id !== space)) {
+      add({ property: "chat.space", chatId, detail: `replica chat and dialog ${spaces.join(" and ")} model ${space}` })
+    }
+    if (chatRow?.participantRosterComplete) {
+      const people = replica.participants.filter((row) => row.chatId === chatId).map((row) => String(row.userId)).sort().join(",")
+      const expected = chat.participants.map(String).sort().join(",")
+      if (people !== expected) add({ property: "people.set", chatId, detail: `replica [${people}] model [${expected}]` })
+    }
     const replicaRead = dialog?.readMaxId == null ? 0n : BigInt(dialog.readMaxId)
     const replicaUnread = dialog?.unreadCount ?? 0
     if (replicaRead !== state.readMaxId) {
@@ -185,7 +262,11 @@ export const compareReplica = (
         detail: `replica ${dialog?.notificationMode ?? "global"} model ${expectedMode ?? "global"}`,
       })
     }
-    if (!model.isUnreadStale(chat.id) && replicaUnread !== state.unreadCount) {
+    const marked = model.requireDialog(chat.id).unreadMark ?? false
+    if ((dialog?.unreadMark ?? false) !== marked) {
+      add({ property: "dialog.unreadMark", chatId, detail: `replica ${dialog?.unreadMark ?? false} model ${marked}` })
+    }
+    if (replicaUnread !== state.unreadCount) {
       add({
         property: "dialog.unread",
         chatId,
@@ -206,7 +287,7 @@ export const compareReplica = (
       const expected = model.spaceMembersThrough(spaceId, cursor)
       const stored = new Map(
         replica.spaceMembers
-          .filter((member) => BigInt(member.spaceId) === spaceId)
+          .filter((member) => BigInt(member.spaceId) === spaceId && BigInt(member.userId) !== model.selfUserId)
           .map((member) => [BigInt(member.userId), BigInt(member.memberId)]),
       )
       const describe = (members: Map<bigint, bigint>) =>
@@ -220,8 +301,13 @@ export const compareReplica = (
           detail: `${id}@${cursor}: replica [${describe(stored)}] model [${describe(expected)}]`,
         })
       }
+      if (replica.spaces.some((space) => space.id === String(spaceId) && space.memberRosterComplete)) {
+        const people = replica.spaceMembers.filter((row) => BigInt(row.spaceId) === spaceId).map((row) => String(row.userId)).sort().join(",")
+        const members = (model.spaces.get(spaceId)?.members ?? []).map(String).sort().join(",")
+        if (people !== members) add({ property: "people.set", detail: `${id}: replica [${people}] model [${members}]` })
+      }
     }
-    if (bucketId === "user") {
+    if (bucketId === "user" && !context.userPruned) {
       const expected = model
         .journalKinds(bucketId)
         .filter((entry) => entry.kind === "agentSettings" && entry.seq <= cursor)

@@ -58,7 +58,7 @@ export type MediaFitOptions = {
   readonly upscale?: boolean
 }
 
-const finitePositive = (value: number | undefined): number =>
+export const finitePositive = (value: number | undefined): number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0
 
 /** The Mac's `calculatePhotoSize`: aspect-fit into the box, 40 at least. */
@@ -130,42 +130,4 @@ export const singleMediaBox = (media: MediaContent | undefined, options: SingleM
     ...(options.availableWidth !== undefined ? { availableWidth: options.availableWidth } : {}),
     upscale: options.hasCaption === true,
   })
-}
-
-/** A rich image block's box: at most `min(available, 420)` x 420, never upscaled. */
-export const richImageBox = (dimensions: Box | undefined, availableWidth?: number): Box => {
-  const maxWidth = Math.min(finitePositive(availableWidth) || mediaMetrics.richImageMaxSide, mediaMetrics.richImageMaxSide)
-  const maxHeight = mediaMetrics.richImageMaxSide
-  const source =
-    dimensions && dimensions.width > 0 && dimensions.height > 0 ? dimensions : mediaMetrics.richImageUnknown
-  const scale = Math.min(1, maxWidth / source.width, maxHeight / source.height)
-  return { width: Math.max(1, Math.floor(source.width * scale)), height: Math.max(1, Math.floor(source.height * scale)) }
-}
-
-export type AlbumItemBox = Box & { readonly x: number }
-
-export type AlbumLayout = {
-  readonly items: readonly AlbumItemBox[]
-  /** Total width of the strip; it scrolls horizontally when wider than the column. */
-  readonly width: number
-  readonly height: number
-}
-
-/** The album strip: one row, fixed height. Undefined for 0 or more than 10 items (fall back). */
-export const albumLayout = (dimensions: readonly (Box | undefined)[]): AlbumLayout | undefined => {
-  if (dimensions.length === 0 || dimensions.length > mediaMetrics.albumMaxItems) return undefined
-  const height = mediaMetrics.albumHeight
-  const items: AlbumItemBox[] = []
-  let x = 0
-  for (const dimension of dimensions) {
-    const ratio =
-      dimension && dimension.width > 0 && dimension.height > 0
-        ? Math.min(mediaMetrics.albumMaxRatio, Math.max(mediaMetrics.albumMinRatio, dimension.width / dimension.height))
-        : mediaMetrics.albumDefaultRatio
-    const width = Math.min(mediaMetrics.albumMaxItemWidth, Math.max(mediaMetrics.albumMinItemWidth, height * ratio))
-    if (items.length > 0) x += mediaMetrics.albumSpacing
-    items.push({ x, width, height })
-    x += width
-  }
-  return { items, width: x, height }
 }

@@ -1,13 +1,6 @@
 import { Method, type CreateUploadInput } from "@inline-chat/protocol/core"
-import {
-  mediaSendIntents,
-  newClientKey,
-  rowKey,
-  sentMessageRowId,
-  type AttachmentId,
-  type DraftRow,
-  type MessageRow,
-} from "@inline/core-protocol"
+import { newClientKey, rowKey, sentMessageRowId, type AttachmentId, type DraftRow, type MessageRow } from "@inline/core-protocol"
+import { mediaSendIntents } from "@inline/core-protocol/media-sends"
 import { chatId as makeChatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
 import { testBytes } from "../../media/testing/transfer-server"

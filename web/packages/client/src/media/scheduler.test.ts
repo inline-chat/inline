@@ -116,6 +116,39 @@ describe("media scheduler", () => {
     expect(server.httpRequests).toHaveLength(1)
   })
 
+  it("a drop that ends before the stopped request has settled starts the download again, spending no attempt", async () => {
+    const { scheduler, events, asset, waiting, openGate } = await setup()
+    const handle = scheduler.open(asset("flap"))
+    expect(await waiting()).toEqual(["file-flap"])
+    scheduler.setOnline(false)
+    scheduler.setOnline(true)
+    expect(await waiting()).toEqual(["file-flap"])
+    await openGate("file-flap")
+    await handle.done
+    expect(events.some((event) => event.type === "download-failed")).toBe(false)
+  })
+
+  it("asks again for a file the network failed once it returns, but not for one the server refused", async () => {
+    const { clock, server, scheduler, asset, ungate } = await setup()
+    ungate()
+    const lost = asset("lost")
+    server.httpFault({ kind: "status", status: 503, times: 3 })
+    scheduler.setVisible([lost])
+    await clock.runUntil(() => scheduler.status(lost.key) === "failed")
+    const gone = asset("gone")
+    server.httpFault({ kind: "status", status: 404 })
+    scheduler.setVisible([gone])
+    await clock.runUntil(() => scheduler.status(gone.key) === "failed")
+    scheduler.setVisible([lost, gone])
+    await clock.settle()
+    expect([scheduler.status(lost.key), scheduler.status(gone.key)]).toEqual(["failed", "failed"])
+    scheduler.setOnline(false)
+    scheduler.setOnline(true)
+    scheduler.setVisible([lost, gone])
+    await clock.settle()
+    expect([scheduler.status(lost.key), scheduler.status(gone.key)]).toEqual(["complete", "failed"])
+  })
+
   it("cancels a download nobody wants any more and keeps it while someone does", async () => {
     const { scheduler, events, asset, waiting } = await setup()
     const handle = scheduler.open(asset("x"))

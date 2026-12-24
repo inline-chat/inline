@@ -93,10 +93,19 @@ export type KeyInput = {
   ctrlKey?: boolean
   metaKey?: boolean
   isComposing?: boolean
+  keyCode?: number
   preventDefault?(): void
   stopPropagation?(): void
 }
 
+/**
+ * A key an input method is using. Safari sends the key that ends a word
+ * (Enter, Escape) after `compositionend`, when `isComposing` is false again;
+ * its `keyCode` is still 229.
+ */
+export const isComposingKey = (event: Pick<KeyInput, "isComposing" | "keyCode">): boolean =>
+  event.isComposing === true || event.keyCode === 229
+
 /** A single printable character with no command modifier (typeahead input). */
 export const isPrintableKey = (event: KeyInput): boolean =>
-  event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing
+  event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && !isComposingKey(event)

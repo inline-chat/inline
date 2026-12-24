@@ -335,8 +335,9 @@ export class UploadEngine {
       const name = item.path.slice(this.uploadsRoot.length)
       const id = name.endsWith(".body") ? name.slice(0, -".body".length) : undefined
       const job = id ? this.#jobs.get(id) : undefined
-      const keep = job && RESUMABLE.has(job.state) || (job?.state === "failed")
+      const keep = job && job.state !== "canceled"
       if (keep || now - item.modifiedAt < ORPHAN_BLOB_AGE_MS) continue
+      if (this.#closed) break
       await this.#store.remove(item.path)
       removed += 1
     }
@@ -765,8 +766,8 @@ export class UploadEngine {
     job.failure = undefined
     job.acceptedParts = Array.from({ length: job.partCount ?? Math.ceil(job.byteCount / PART_SIZE) }, (_, index) => index)
     // Durable before anyone is told: a restart reports the same completion and never uploads again.
+    // The source stays until `release`: the sending row still shows it, and the sent row takes it over.
     await this.#persist(job)
-    await this.#store.remove(job.sourcePath).catch(() => {})
     this.#emitProgress(job)
     this.#emit({ type: "upload-state", jobId: job.id, state: "complete" })
     this.#emit({ type: "upload-complete", jobId: job.id, complete })

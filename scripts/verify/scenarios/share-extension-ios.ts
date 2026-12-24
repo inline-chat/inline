@@ -1,6 +1,6 @@
 // The share extension on iOS: another app opens the share sheet, the person picks Bob in Inline's
 // real extension, and Bob gets it. Covers albums, a caption, a link shared next to its own text, a
-// contact card, and Cancel.
+// contact card, text files, and Cancel.
 import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { Actor, ensureDm, signIn } from "../lib/actors.ts"
@@ -12,7 +12,8 @@ import type { Scenario } from "../lib/scenario.ts"
 /** Opens the share sheet in the driver's host app and Inline's extension from it. */
 const open = (items: string[], name: string): DriverStep[] => [
   { launch: driverHostBundleId, args: ["share", ...items] },
-  { tap: "Inline Debug", timeout: 30 },
+  // The system's sheet moves its icons while it loads what is shared, and a tap meanwhile misses.
+  { wait: "Inline Debug", timeout: 30 }, { sleep: 2.5 }, { tap: "Inline Debug" },
   { wait: "Bob", timeout: 30 }, { shot: `${name}-picker` },
 ]
 const sendToBob = (name: string, caption?: string): DriverStep[] => [
@@ -62,6 +63,7 @@ export const scenario: Scenario = {
           group: m.groupedId ? String(m.groupedId) : undefined,
           kind: media?.oneofKind,
           fileName: media?.oneofKind === "document" ? media.document.document?.fileName : undefined,
+          url: media?.oneofKind === "document" ? media.document.document?.cdnUrl : undefined,
         }
       })
     }
@@ -97,6 +99,27 @@ export const scenario: Scenario = {
       proof.expect(messages.length === 2, "two messages", messages)
       proof.expect(messages[0]!.text === text, "the text, once", messages[0])
       proof.expect(messages[1]!.kind === "document" && messages[1]!.fileName === "Kate Bell.vcf", "a .vcf file", messages[1])
+    })
+
+    await proof.step("a text file and a table offered only as text arrive as files", async () => {
+      const messages = await run("text", [
+        ...open(["textfile:notes.txt"], "notes"), ...sendToBob("notes"),
+        ...open(["table"], "table"), ...sendToBob("table"),
+      ])
+      proof.expect(messages.length === 2 && messages.every((m) => m.kind === "document" && !m.text), "two files, no text", messages)
+      proof.expect(messages[0]!.fileName === "notes.txt" && messages[1]!.fileName?.endsWith(".csv") === true, "a .txt and a .csv", messages)
+      const contents = await Promise.all(messages.map(async (m) => (await fetch(m.url!)).text()))
+      proof.expect(JSON.stringify(contents) === JSON.stringify(["One two\n", "a,b\n1,2\n"]), "the text itself", contents)
+    })
+
+    await proof.step("a text with a title like a file name stays a text", async () => {
+      const messages = await run("titled", [
+        ...open(["titled:Fix robots.txt"], "titled"), ...sendToBob("titled"),
+        // From a SwiftUI button, which doesn't tell when the share is done.
+        ...open(["sharelink:Fix robots.txt"], "sharelink").toSpliced(1, 0, { tap: "Open", timeout: 10 }),
+        { tap: "Bob" }, { tap: "Send", timeout: 5 }, { waitGone: "Send to", timeout: 60 }, { sleep: 2 },
+      ])
+      proof.expect(messages.length === 2 && messages.every((m) => !m.kind && m.text.includes("Allow all")), "two texts", messages)
     })
 
     await proof.step("Cancel sends nothing and leaves no upload behind", async () => {

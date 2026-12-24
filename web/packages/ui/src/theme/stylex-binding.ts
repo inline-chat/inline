@@ -64,7 +64,7 @@ export const stylexAppearanceBinding: AppearanceBinding = {
   messageFont: { system: "", monospace: className(stylex.props(monospaceText)) },
   vars: {
     messageFontSize: customPropertyName(chatText.messageFontSize),
-    messageLineHeight: customPropertyName(chatText.messageLineHeight),
+    messageLineSpacing: customPropertyName(chatText.messageLineSpacing),
     emojiLarge: customPropertyName(chatText.emojiLarge),
     emojiMedium: customPropertyName(chatText.emojiMedium),
     emojiSmall: customPropertyName(chatText.emojiSmall),

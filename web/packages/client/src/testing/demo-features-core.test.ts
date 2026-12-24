@@ -1,5 +1,4 @@
 import {
-  newAttachmentId,
   newClientKey,
   rowKey,
   sentMessageRowId,
@@ -10,6 +9,7 @@ import {
   type MessageRow,
   type RemoteSearchResource,
 } from "@inline/core-protocol"
+import { newAttachmentId } from "@inline/core-protocol/media-sends"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { Log } from "@inline/log"
 import { afterEach, describe, expect, it } from "vitest"

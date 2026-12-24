@@ -38,6 +38,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   fs.grow = undefined
+  fs.write = undefined
   fs.short = false
   fs.refusePool = undefined
   for (const stop of stops.splice(0)) await stop()
@@ -246,11 +247,11 @@ describe("a write the disk refuses, through the SAH-pool VFS", () => {
   for (const [name, intent] of others) {
     it(`${name}: an I/O error is unavailable, a full disk storageFull`, async () => {
       const { run } = await start()
-      fs.grow = () => {
+      fs.write = () => {
         throw new DOMException("gone", "InvalidStateError")
       }
       expect(await run("io", intent)).toEqual({ tx: "io", status: "rejected", reason: "unavailable" })
-      fs.grow = () => {
+      fs.write = () => {
         throw new DOMException("full", "QuotaExceededError")
       }
       expect(await run("full", intent)).toEqual({ tx: "full", status: "rejected", reason: "storageFull" })

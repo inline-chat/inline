@@ -1,5 +1,6 @@
 import { seededContent, seededHole, type DemoModelMessage } from "./demo-content"
-import { demoSpaces, demoUserName, demoUsers, type DemoSpace, type DemoUser } from "./demo-people"
+import { AGENT_USER_ID, demoSpaces, demoUserName, demoUsers, type DemoSpace, type DemoUser } from "./demo-people"
+import { createTeamAccount } from "./demo-team"
 import { SeededRandom } from "./rng"
 import { generateSeedAccount, SEED_ACCOUNT_SCALES } from "./seed-account"
 import type { ModelReaction } from "./server-model"
@@ -30,19 +31,26 @@ import type { ModelReaction } from "./server-model"
  * has the agent posting blocks, buttons and forms; messages carry media,
  * entities, forwards and edits, and about 1.5% of seeded IDs are holes
  * (deleted long ago). Chat counts per scale are unchanged.
+ *
+ * `team` is another account altogether, written by hand (`demo-team.ts`).
  */
 
-export type DemoScale = keyof typeof SEED_ACCOUNT_SCALES
+type GeneratedScale = keyof typeof SEED_ACCOUNT_SCALES
 
-export const DEMO_SCALES: Record<DemoScale, { chats: number; messages: number }> = SEED_ACCOUNT_SCALES
+export type DemoScale = GeneratedScale | "team"
+
+export const DEMO_SCALES: Record<GeneratedScale, { chats: number; messages: number }> = SEED_ACCOUNT_SCALES
 
 export const isDemoScale = (value: unknown): value is DemoScale =>
-  value === "small" || value === "medium" || value === "large"
+  value === "small" || value === "medium" || value === "large" || value === "team"
 
 export type DemoChatPlan = {
   id: bigint
   title: string
+  emoji?: string
   spaceId?: bigint
+  /** A reply thread: the message elsewhere that it answers. */
+  parent?: { chatId: bigint; messageId: bigint }
   /** Every member, the account's user included. */
   participants: bigint[]
   /** Members other than the account's user; never empty. */
@@ -145,8 +153,6 @@ const CORPUS = { chats: 30, messages: 6_000 } as const
 const reactionEmoji = ["👍", "🎉", "👀", "🔥", "✅", "🙏", "😂"]
 const DAY = 24 * 60 * 60
 
-export const AGENT_USER_ID = 9_000n
-
 const SPACE_NAMES = ["Northwind", "Design Guild", "Platform", "Field Ops", "Research", "Studio", "Growth", "Atlas", "Harbor", "Orbit", "Summit", "Relay"]
 
 /** A user's display name. */
@@ -154,6 +160,7 @@ export const demoDisplayName = demoUserName
 
 export const createDemoAccount = (options: DemoAccountOptions): DemoAccount => {
   const { seed, scale, anchor } = options
+  if (scale === "team") return createTeamAccount(options)
   const selfUserId = options.selfUserId ?? 1n
   const size = DEMO_SCALES[scale]
 

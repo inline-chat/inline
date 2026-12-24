@@ -16,6 +16,8 @@ import { size } from "@inline/ui/tokens/size.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import * as stylex from "@stylexjs/stylex"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
+// The file itself, not the content index: chat info does not load the content views.
+import { downloadSizeText } from "../content/transfer"
 import type { ChatInfoModel } from "./chat-info-model"
 import type { ChatMediaItem, ChatMediaModel, ChatMediaTabId } from "./chat-media-model"
 
@@ -119,6 +121,7 @@ function Thumbnail(props: { source: Source }) {
 function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowKey }) {
   const item = () => props.media.item(props.id).get()
   const handlers = () => props.model.media
+  const progress = (file: ItemOf<"file">) => handlers()?.downloads?.progress(file.rowId)
   return (
     <Switch>
       <Match when={ofKind(item(), "file")}>
@@ -132,17 +135,22 @@ function MediaRow(props: { model: ChatInfoModel; media: ChatMediaModel; id: RowK
                 {file().fileName}
               </span>
               <span {...stylex.attrs(styles.rowSubtitle)}>
-                {file().sizeText} · {file().dateText}
+                {downloadSizeText(file().sizeText, progress(file()))} · {file().dateText}
               </span>
             </span>
-            <Show when={handlers()?.onDownload}>
-              <Button
-                size="small"
-                aria-label={`Download ${file().fileName}`}
-                onClick={() => handlers()?.onDownload?.({ rowId: file().rowId, media: file().media })}
-              >
-                Download
-              </Button>
+            <Show when={handlers()?.downloads}>
+              {(downloads) => (
+                <Button
+                  size="small"
+                  aria-label={`${progress(file()) ? "Cancel download of" : "Download"} ${file().fileName}`}
+                  onClick={() => {
+                    if (progress(file())) downloads().cancel(file().rowId)
+                    else downloads().start(file().rowId, file().media)
+                  }}
+                >
+                  {progress(file()) ? "Cancel" : "Download"}
+                </Button>
+              )}
             </Show>
           </li>
         )}

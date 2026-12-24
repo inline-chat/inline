@@ -53,31 +53,30 @@ export function DataPage(props: {
           description={persistence().detail}
           control={() => <Note tone={persisted() === false ? "warning" : "strong"}>{persistence().status}</Note>}
         />
-        <Row
-          model={props.model}
-          item="clearCachedMedia"
-          description={
-            action().available
-              ? "Photos, videos and files downloaded to this device. They stay in your chats and download again when you open them."
-              : "Not available yet: this build does not keep a media cache it can clear."
-          }
-          control={(ids) => (
-            <>
-              <Show when={statusText()}>
-                <Note tone={status() === "failed" ? "warning" : "normal"} live>
-                  {statusText()}
-                </Note>
-              </Show>
-              <Button
-                aria-describedby={ids.descriptionId}
-                disabled={!action().available || status() === "clearing"}
-                onClick={() => void action().run()}
-              >
-                Clear Cached Media
-              </Button>
-            </>
-          )}
-        />
+        {/* Not shown until the core can clear its cache: a row that never works says nothing useful. */}
+        <Show when={action().available}>
+          <Row
+            model={props.model}
+            item="clearCachedMedia"
+            description="Photos, videos and files downloaded to this device. They stay in your chats and download again when you open them."
+            control={(ids) => (
+              <>
+                <Show when={statusText()}>
+                  <Note tone={status() === "failed" ? "warning" : "normal"} live>
+                    {statusText()}
+                  </Note>
+                </Show>
+                <Button
+                  aria-describedby={ids.descriptionId}
+                  disabled={status() === "clearing"}
+                  onClick={() => void action().run()}
+                >
+                  Clear Cached Media
+                </Button>
+              </>
+            )}
+          />
+        </Show>
       </Section>
     </div>
   )

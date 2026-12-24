@@ -52,8 +52,8 @@ const setRect = (target: Element, x: number, y: number, width: number, height: n
 }
 
 /** A key where focus is, as a keyboard would. */
-const press = (key: string) => {
-  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, composed: true })
+const press = (key: string, init: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, composed: true, ...init })
   ;(document.activeElement ?? document.body).dispatchEvent(event)
   return event
 }
@@ -148,6 +148,9 @@ describe("reaction picker focus", () => {
     expect(active()).toBe(search)
     expect(search.value).toBe("r")
 
+    // An input method's Escape only ends its word; Safari sends it after the word.
+    press("Escape", { keyCode: 229 })
+    expect(search.value).toBe("r")
     // Escape clears the search first, then closes and returns focus to the opener.
     press("Escape")
     expect(controller.popover.isOpen.peek()).toBe(true)

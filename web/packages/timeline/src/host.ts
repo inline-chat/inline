@@ -72,6 +72,12 @@ export type HostEvent =
 
 export type HostListener = (event: HostEvent) => void
 
+/**
+ * What a write of the scroll offset is for: a `correction` keeps what the
+ * reader sees in place, an `absolute` one goes somewhere.
+ */
+export type OffsetWrite = "absolute" | "correction"
+
 export interface TimelineHost {
   viewportHeight(): number
   contentHeight(): number
@@ -84,14 +90,19 @@ export interface TimelineHost {
   /** Keys of the rows intersecting the viewport, in reading order. */
   visibleKeys(): ItemKey[]
   activity(): Activity
-  /** Write the scroll offset. The host clamps and may round it; it never emits user input for it. */
-  setScrollOffset(offset: number): void
+  /** Write the scroll offset (`absolute` unless said). The host clamps and may round it; it never emits user input for it. */
+  setScrollOffset(offset: number, kind?: OffsetWrite): void
   /**
    * Animate the scroll offset to `to`. `done` runs when the animation
    * finishes, not when it is cancelled. Returns the cancel function, which
    * leaves the offset where it is.
    */
   animateScroll(to: number, animation: ScrollAnimation, done: () => void): () => void
+  /**
+   * Set where a gesture cannot go past the rows there were when it began:
+   * how many px of them to render ahead of the reader.
+   */
+  readonly gestureReach?: number
   subscribe(listener: HostListener): () => void
 }
 

@@ -3853,7 +3853,7 @@ class MinimalMessageViewAppKit: NSView {
     }
   }
 
-  func updateTextAndSize(fullMessage: FullMessage, props: MessageViewProps, animate: Bool = false) {
+  func updateTextAndSize(fullMessage: FullMessage, props: MessageViewProps, motion: MessageRowMotion) {
     log.trace(
       "Updating message view content. from: \(self.fullMessage.message.messageId) to: \(fullMessage.message.messageId)"
     )
@@ -3876,7 +3876,7 @@ class MinimalMessageViewAppKit: NSView {
 
     // update internal props
     self.fullMessage = fullMessage
-    configureAcknowledgement(animated: animate)
+    configureAcknowledgement(animated: motion != .none)
     needsLayout = true
     if prev.message.chatId != fullMessage.message.chatId {
       didResolveMessageSpaceId = false
@@ -3910,7 +3910,7 @@ class MinimalMessageViewAppKit: NSView {
     updateReplyThreadSummaryView(for: props)
 
     // Update props and reflect changes
-    updatePropsAndUpdateLayout(props: props, disableTextRelayout: true, textFollows: true, animate: animate)
+    updatePropsAndUpdateLayout(props: props, disableTextRelayout: true, textFollows: true, animate: motion == .standard)
 
     syncSenderViews()
     if showsViaFooter || viaFooterLabel?.isHidden == false {
@@ -4309,6 +4309,10 @@ extension MinimalMessageViewAppKit {
   }
 
   private func interactiveHitTestResult(_ point: NSPoint) -> InteractiveHitResult? {
+    if let hit = acknowledgementView?.hitTest(point) {
+      return InteractiveHitResult(name: "ack", view: hit)
+    }
+
     if let richBlockContentView, richBlockContentView.superview != nil, !richBlockContentView.isHidden,
        let hit = richBlockContentView.interactiveImageHitTest(richBlockContentView.convert(point, from: self))
     {

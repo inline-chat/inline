@@ -4,7 +4,7 @@ import type { ChatID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { createContentEnv } from "./env"
+import { createContentEnv, type DownloadProgress, type RowDownloads } from "./env"
 import { MessageContent } from "./MessageContent"
 import { shownPhotoUrl } from "./shown-photos"
 import type { MediaSource, MediaSources, MediaSourceState } from "./sources"
@@ -102,5 +102,70 @@ describe("photos that already showed", () => {
     mounted!.unmount()
     mounted = undefined
     expect(shownPhotoUrl(photo.id)).toBeUndefined()
+  })
+})
+
+describe("a file being saved", () => {
+  const file: MessageRow = {
+    ...row,
+    media: { kind: "document", document: { id: "8" as never, fileName: "plan.pdf", mimeType: "application/pdf", size: 5_000_000 } as never },
+  }
+  const progress = signal<DownloadProgress | undefined>(undefined)
+  const calls: string[] = []
+  const downloads: RowDownloads = {
+    progress: (rowId) => (rowId === row.id ? progress.get() : undefined),
+    start: (rowId, media) => void calls.push(`start ${rowId} ${media.kind}`),
+    cancel: (rowId) => void calls.push(`cancel ${rowId}`),
+  }
+  const show = (message: MessageRow) => {
+    const env = createContentEnv({ sources: layer(), downloads, layout: { locale: "en" } })
+    mounted = mount(() => <MessageContent message={message} env={env} />)
+    document.body.append(mounted.container)
+    const { container } = mounted
+    return {
+      container,
+      button: (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`),
+      percent: () => container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow"),
+    }
+  }
+  beforeEach(() => {
+    progress.set(undefined)
+    calls.length = 0
+  })
+
+  it("a file's Download turns into Cancel with how far it is, on the same button", () => {
+    const { container, button, percent } = show(file)
+    const download = button("Download plan.pdf")!
+    expect([container.textContent?.includes("5 MB"), percent()]).toEqual([true, undefined])
+    download.focus()
+    download.click()
+    update(() => progress.set({ received: 0, total: 5_000_000 }))
+    expect([percent(), container.textContent?.includes(" / ")]).toEqual(["4", false])
+    update(() => progress.set({ received: 1_200_000, total: 5_000_000 }))
+    expect([percent(), container.textContent?.includes("1.2 MB / 5 MB")]).toEqual(["24", true])
+    expect(button("Cancel download of plan.pdf")).toBe(download)
+    expect(document.activeElement).toBe(download)
+    download.click()
+    expect(calls).toEqual([`start ${row.id} document`, `cancel ${row.id}`])
+    update(() => progress.set(undefined))
+    expect([button("Download plan.pdf") === download, percent()]).toEqual([true, undefined])
+  })
+
+  it("a file that is still being sent has none", () => {
+    const { button } = show({ ...file, state: "sending", out: true })
+    expect(button("Download plan.pdf")!.disabled).toBe(true)
+    button("Download plan.pdf")!.click()
+    expect(calls).toEqual([])
+  })
+
+  it("a photo or video shows it over the picture, with Cancel", () => {
+    const { button, percent } = show(video)
+    expect(button("Cancel download of video")).toBeNull()
+    update(() => progress.set({ received: 1, total: 2 }))
+    expect(percent()).toBe("50")
+    button("Cancel download of video")!.click()
+    expect(calls).toEqual([`cancel ${row.id}`])
+    update(() => progress.set(undefined))
+    expect(button("Cancel download of video")).toBeNull()
   })
 })

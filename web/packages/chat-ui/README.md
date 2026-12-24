@@ -29,7 +29,7 @@ From `@inline/chat-ui`:
 | `userDisplayName`, `userShortName`, `userAvatarSeed`, `userInitials`, `avatarPaletteIndex` | Names, initials and avatar color for a user row |
 | Types | `TextDocument`, `BlockNode`, `InlineNode`, `TextRun`, `Mark`, `SafeLink`, `AppLink`, `EntityInput`, ... |
 
-From `@inline/chat-ui/solid`: `MessageText` with props `document`, `classNames`, `inline`, `highlightRanges`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte).
+From `@inline/chat-ui/solid`: `MessageText` with props `document`, `classNames`, `inline`, `onMention`, `onThreadRef`, `onBotCommand`, `onAppLink`, `onExternalLink`. With `inline`, it renders phrasing content only (for `summary`, `label`, table cells): a `span` root and `span` paragraphs, line breaks as `<br>`, one `<br data-kind="blockBreak">` between blocks, code blocks and display math as `code`, quotes as a `span` of paragraphs. The default output is unchanged (a test pins it byte for byte). `classNames.codeBlockText` is for the `<code>` inside a code block's `<pre>`: browsers give it a font of its own, so it needs `font-family: inherit`.
 
 ## The render model
 
@@ -58,6 +58,7 @@ Entity rules (Mac parity unless noted):
 - Dropped: unknown type, non-integer or negative offset, non-positive length, a range past the text, or an edge that splits a surrogate pair.
 - Edges inside another grapheme cluster (combining mark, ZWJ sequence, flag, CR LF) widen to the cluster. (The Mac styles the partial cluster; in the DOM that detaches the mark, so the web widens.)
 - Containers (link, mention, thread reference, bot command, inline math) never overlap or nest. Sorted by start, then longest, then input order; one that overlaps an accepted one is dropped and its text stays. Inline math goes first. Marks overlap freely, inside and outside containers.
+- A URL in the text that no entity covers is a link too (`detect-links.ts`, as on the Mac): anything with a scheme `safeLink` allows, and bare domains on a known ending. Never inside code, math or another container.
 - `textUrl` to `inline://user/<id>` is a mention and to `inline://chat/<id>` or `inline://thread?...` a thread reference. A URL entity whose text is a phone number is a phone link.
 - A `blockquote` that does not own whole lines, is blank or touches a `pre` stays plain text. Overlapping quotes: earliest, then shortest.
 - `pre` language must match `[A-Za-z0-9_+#.-]{1,32}` or is dropped.
@@ -85,7 +86,7 @@ The view renders web links with `target="_blank" rel="noopener noreferrer"`, mai
 
 ## Find highlights (`text/highlight.ts`)
 
-`MessageText`'s `highlightRanges` (and `highlightTextDocument(doc, ranges)`, `applyHighlights`, `BlockTreeOptions.highlightRanges`) mark find-in-chat matches. Ranges are UTF-16 `[start, end)` into the message's original text, as `{ start, end }` or `[start, end]`.
+`highlightTextDocument(doc, ranges)` (and `applyHighlights`, `BlockTreeOptions.highlightRanges`) mark find-in-chat matches; `MessageText` draws the result, and `CodeText` a `code` block's (`find` on the block). Ranges are UTF-16 `[start, end)` into the message's original text, as `{ start, end }` or `[start, end]`.
 
 - Normalized like entities: dropped unless two safe integers with `0 <= start < end <= text.length` and no edge splitting a surrogate pair; edges inside a grapheme cluster widen to it; overlaps merge; at most 1000.
 - Applied to the built document's leaves: text runs, at the top level and inside links, mentions, thread references and bot commands, split at range edges together with entity runs. The pieces inside a range get the `find` mark, which renders outermost as `<mark data-kind="find">` (class key `find`), distinct from the `highlight` entity (`<mark data-mark="highlight">`). Ranges may cross entity edges, line breaks and paragraphs.
@@ -124,12 +125,13 @@ Framework-free, pure and total like the text model. Input is a `MessageRow` (or 
 
 | Export | What it does |
 | --- | --- |
-| `mediaModel(row, { availableWidth, style, locale })` | `photo`, `video`, `gif`, `document`, `voice` or `nudge` model: box, blurred preview JPEG, sticker and no-bubble flags, duration badge, document and voice rows |
+| `mediaFrame(row, options)` | What the first frame draws of a message's media, before the content chunk is there: the box and its blurred preview, a file's name and size, a voice message's length |
+| `mediaModel(row, { availableWidth, style, locale })` | The same with what the finished rows draw besides (`file-details.ts`, not in the first download): `photo`, `video`, `gif`, `document`, `voice` or `nudge` model: box, blurred preview JPEG, sticker and no-bubble flags, duration badge, document and voice rows |
 | `fitMedia(w, h, options)`, `singleMediaBox(media, options)` | The Mac's `calculatePhotoSize`: aspect-fit into a square `min(320, available)` box, 40 minimum, no upscale unless captioned in bubble style; stickers 120; minimal style 350 x 300 |
 | `richImageBox(dims, available)`, `albumLayout(dims[])`, `groupedMediaLayout(rows)` | Rich image (at most 420 x 420, unknown 240 x 180) and the album strip (height 126, items 96 to 220 wide, ratio 0.2 to 5, 4/3 default, 6 apart, 1 to 10 items). Grouped media messages reuse the strip: the Mac has no grouped-message mosaic |
 | `bestPhotoSize(photo)`, `photoVariantFor(photo, box, pixelRatio)` | The Mac's best size; the smallest size that covers the box at the pixel ratio, else the best |
 | `strippedJpeg(bytes)`, `strippedSize(bytes)` | The `s` size to a JPEG (the Mac's header, height at byte 145, width at 147, `FF D9`); cached per input object |
-| `formatFileSize(bytes, locale)`, `formatDuration(s)`, `fileIcon(mime, name)`, `waveformBars(samples)`, `documentRowModel`, `voiceRowModel` | `ByteCountFormatter` `.file` style (decimal; KB 0, MB 1, GB 2 decimals), `m:ss` / `h:mm:ss`, icon category, 48 bars in [0.12, 1] |
+| `formatFileSize(bytes, locale)`, `formatDuration(s)`, `fileIcon(mime, name)`, `waveformBars(samples)` | `ByteCountFormatter` `.file` style (decimal; KB 0, MB 1, GB 2 decimals), `m:ss` / `h:mm:ss`, icon category, 48 bars in [0.12, 1] |
 
 ### Rich blocks (`src/blocks/`)
 
@@ -139,7 +141,7 @@ Framework-free, pure and total like the text model. Input is a `MessageRow` (or 
 - Text ranges render through `buildTextDocument` on the range with the message's entities clipped to it (`RichText { start, document }`), so links, mentions and styles work inside blocks. Code, math, diff text and monospace field values are literal.
 - A block that cannot be drawn becomes `fallback` with the trimmed text it covers. An unknown kind covers the gap between its nearest siblings that cover text (within its container, after the container's header); a run of unknown kinds shows that text once.
 - Kinds: `paragraph`, `heading` (level clamped to 1 to 6), `footer`, `math` (inert), `code`, `separator`, `list` (bullets, numbers from `start`, task boxes; 1 to 1024 items; ordinal up to 999,999,999), `image`, `album`, `disclosure` (closed by default; shimmer for progress or running; a badge only for waiting, failed, cancelled; a timer from `startedAt` or the message date, `formatElapsed`), `quote`, `table` (header row, alignment per column, equal row lengths), `diff` (at most 400 lines, "N more lines" or "Diff shortened by the agent"), `fields`, `steps` (a card at top level), `callout` (info by default), `meter` (fraction clamped), `form`, `widget`, `planProposal`, `approval`, `review`, `taskSuggestion`, `nextStep`, `promptSuggestions`, `fallback`.
-- Agent cards: chips and notes in the Mac's words ("Awaiting approval", "Kept planning", "Replaced by a newer request", "Waiting on you", "1 finding", "Looks good"); buttons come from `row.actions` by `actionIds` and show only while pending; `BlockTree.claimedActionIds` lists the IDs drawn by cards that rendered and are not inside a closed disclosure (`options.openDisclosures` overrides by key). Pass them to `buttonRowsModel`. A task suggestion past `expiresAt` reads as expired when `options.now` is given.
+- Agent cards: chips and notes in the Mac's words ("Awaiting approval", "Kept planning", "Replaced by a newer request", "Waiting on you", "1 finding", "Looks good"); the footer a bridge writes after a decided approval or plan ("Yes, and don't ask again (answered by Mo)") is the card's note and not drawn again; buttons come from `row.actions` by `actionIds` and show only while pending; `BlockTree.claimedActionIds` lists the IDs drawn by cards that rendered and are not inside a closed disclosure (`options.openDisclosures` overrides by key). Pass them to `buttonRowsModel`. A task suggestion past `expiresAt` reads as expired when `options.now` is given.
 - Widgets: `frame: { kind: "sandboxedFrame", origin: "separate", network: "none" }`, height from the hint (240 default) clamped to 80 to 2000, inline cap 720; only the first widget in a message, later ones fall back. Nothing here loads them.
 - Forms (`form.ts`): `initialFormSession`, `setFormAnswer`, `beginSubmit` (the one-submit rule: only from editing on an open form; "Answer “Label” first" for a required empty field; empty answers omitted, toggles always sent), `submitSucceeded` (locks, drops secret answers), `submitFailed`, `formButtonLabel` ("Answered", "Sent"). Secret fields never have a default; a session lives in memory only.
 
@@ -161,7 +163,7 @@ Framework-free, pure and total like the text model. Input is a `MessageRow` (or 
 | `serviceRowModel(row, { sender })` | Segments with tones and links: "Ada linked from [[Title]]", "You linked to this thread", "Someone pinned a message", "Transcript · ..." (left-aligned), transcript status rows with thread links, an unknown event's text. Undefined for a transcript turn by its sender (an ordinary message) |
 | `serviceFallbackText(row)`, `isTranscriptSpeech(row)` | Preview text without names ("Linked from X", "Pinned a message") |
 | `forwardHeaderModel(forward, { title, me })` | "Forwarded from: Title" or "Forwarded from a private chat", and the click target |
-| `viaModel(via, { botName, sender })`, `sameVia(a, b)` | "Sent via Claude Code", the tooltip, the badge; the grouping test |
+| `viaModel(via, { botName, sender })` | "Sent via Claude Code", the tooltip, the badge |
 | `repliesSummaryModel(replies, locale)` | "3 replies", "Subthread · 1 message", up to 3 avatars, unread; hidden for an empty reply thread or an untitled subthread |
 
 Names come from the caller, so these models stay free of app state.

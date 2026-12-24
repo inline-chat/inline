@@ -18,7 +18,7 @@
 import type { PersonPhoto } from "@inline/chat-ui"
 import type { MessageID, UserID } from "@inline/ids"
 import { computed, effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
-import type { Platform } from "@inline/view"
+import { isComposingEvent, type Platform } from "@inline/view"
 import type { FindHit, FindInChatModel } from "./find-model"
 import { findKeyAction, findListMetrics, formatFindDate, listWindow, revealRow, snippetRuns, type ListWindow, type TextRun } from "./present"
 
@@ -152,8 +152,8 @@ export class FindBarController {
   }
 
   /** A key anywhere in the bar that the field did not handle (focus on a button): Escape closes. */
-  barKeyDown(event: { readonly key: string; readonly defaultPrevented: boolean; readonly nativeEvent?: { readonly isComposing?: boolean }; preventDefault(): void }): void {
-    if (event.defaultPrevented || event.nativeEvent?.isComposing === true || event.key !== "Escape") return
+  barKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || isComposingEvent(event) || event.key !== "Escape") return
     event.preventDefault()
     this.model.close()
   }
@@ -220,7 +220,8 @@ export class FindBarController {
         model.focusRequest.get()
         untracked(() => {
           if (element.ownerDocument.activeElement !== element) element.focus({ preventScroll: true })
-          element.select()
+          if (model.focusSelectsText) element.select()
+          else element.setSelectionRange(element.value.length, element.value.length)
           model.setFieldFocused(element.ownerDocument.activeElement === element)
         })
       }),

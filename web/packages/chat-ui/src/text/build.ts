@@ -25,6 +25,8 @@
  *   with its marks). Inline math is accepted before the others.
  * - Marks (bold, italic, underline, strikethrough, highlight, inline code)
  *   overlap freely, inside and outside containers.
+ * - A URL without an entity is a link too (`detect-links.ts`), except in code or
+ *   where an entity already is: bots and the CLI send plain text.
  * - A link renders only if `safeLink` accepts it. A `textUrl` to
  *   `inline://user/<id>` is a mention and one to `inline://chat/<id>` a thread
  *   reference, as on the Mac. A URL entity whose text is a phone number is a
@@ -37,6 +39,7 @@ import type { EntityType } from "@inline/core-protocol"
 import { parseInlineId, type ChatID, type SpaceID, type UserID } from "@inline/ids"
 import { addTallies, emptyTally, leafDirection, tallyDirection, tallyToDirection, type DirectionTally } from "../direction"
 import { appLinkQuery, isPhoneNumberCandidate, safeLink, type SafeLink, type SafeLinkOptions } from "../links"
+import { detectLinks } from "./detect-links"
 import { graphemeEndAtOrAfter, graphemeStartAtOrBefore, splitsSurrogatePair } from "./graphemes"
 import {
   markOrder,
@@ -504,6 +507,14 @@ export const buildTextDocument = (text: unknown, entities?: unknown, options: Te
     if (placed.some((p) => overlaps(p, span))) continue
     const spec = containerSpec(span, source, options)
     if (spec) placed.push({ start: span.start, end: span.end, index: span.index, spec })
+  }
+  // URLs nothing marks. Not over any other entity that is not a style, a refused one included:
+  // what the sender marked is not reinterpreted.
+  const marked = spans.filter((s) => s.type === "code" || (!markForType[s.type] && s.type !== "blockquote"))
+  for (const found of detectLinks(source)) {
+    if (marked.some((s) => overlaps(s, found))) continue
+    const link = safeLink(source.slice(found.start, found.end), { ...options.links, bareDomain: true })
+    if (link) placed.push({ start: found.start, end: found.end, index: spans.length, spec: { kind: "link", source: "url", link } })
   }
   placed.sort((a, b) => a.start - b.start)
 

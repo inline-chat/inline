@@ -1,7 +1,9 @@
 import type { Method, RpcCall, RpcResult } from "@inline-chat/protocol/core"
 import type { ChatID } from "@inline/ids"
 import type { Db } from "../../database"
+import type { MessageKey } from "../../database/models"
 import type { AuthStore } from "../../auth"
+import type { OutgoingSend } from "./lanes"
 import type { TransactionError } from "./transaction-errors"
 
 export type QueryConfig = {}
@@ -35,19 +37,8 @@ export const Mutation = (config: MutationConfig = {}): TransactionKind => ({
   config,
 })
 
-export type TransactionBlocker = {
-  type: "chatCreated"
-  chatId: ChatID
-}
-
-export type TransactionBlockerState =
-  | "blocked"
-  | "satisfied"
-  | "failed"
-
-export const chatCreatedBlocker = (
-  chatId: ChatID,
-): TransactionBlocker => ({ type: "chatCreated", chatId })
+/** Whether a queued call may go out: it waits for the chat it is about, or fails with it. */
+export type Readiness = "ready" | "waiting" | "failed"
 
 export interface Transaction<Context = unknown> {
   readonly method: Method
@@ -62,10 +53,23 @@ export interface Transaction<Context = unknown> {
      */
     replayPolicy: "idempotent"
   }
-  /** Dependencies that must be satisfied before this transaction is sent. */
-  readonly blockers?: readonly TransactionBlocker[]
-  /** Dependencies made durable by a successful apply. */
-  readonly satisfiedBlockersOnSuccess?: readonly TransactionBlocker[]
+  /** Set on a message: it waits for the ones accepted before it in its chat (`Lanes`). */
+  readonly outgoing?: OutgoingSend
+  /** Set on a change: it waits for the earlier ones of the same thing (`lanes`). */
+  readonly lane?: string
+  /**
+   * The chat whose history gets a record of it that neither the answer nor a
+   * push tells this session of: once answered, the history is read.
+   */
+  readonly recordedIn?: ChatID
+  /** Messages its recipes look at. Memory has only what a window shows, so they are read from the disk before each. */
+  readonly reads?: readonly MessageKey[]
+  /**
+   * Set by `apply`: what is here is newer than the answer, or may be, and the
+   * answer was left out. A read is made again (`readFresh`). After a change the
+   * account's history is read, which has it in its place.
+   */
+  readonly stale?: boolean
   /** Capture owner-local ordering state before this execution is queued. */
   beforeExecute?: (db: Db) => void
   /**
@@ -83,6 +87,8 @@ export interface Transaction<Context = unknown> {
   }
 
   input(context: Context): RpcCall["input"]
+  /** Of a message: the same one to this thread, which the one it was written in turned out to be. */
+  inThread?(chatId: ChatID): Transaction<Context>
   /**
    * Synchronous preflight run inside the same database recipe, before the
    * durable outbox snapshots `context`. Use it only to capture rollback or
@@ -91,9 +97,10 @@ export interface Transaction<Context = unknown> {
   prepare?: (db: Db, auth: AuthStore) => void
   /**
    * Synchronous cache recipe. RealtimeClient commits this together with
-   * durable outbox completion in one database transaction.
+   * durable outbox completion in one database transaction. `asked`: the
+   * changes there were here when the call went out (`changeRevision`).
    */
-  apply(result: RpcResult["result"] | undefined, db: Db): void
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number): void
 
   /**
    * Synchronous cache recipe committed atomically with durable transaction

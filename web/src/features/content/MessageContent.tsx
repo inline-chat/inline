@@ -4,26 +4,22 @@
  * buttons and the reply thread summary. Driven only by props: the row, and
  * an environment shared by the list (`createContentEnv`).
  *
- * Plug it into a row:
- *
- *   const env = createContentEnv({ handlers, names })     // once per list
- *   const context: MessageRowContext = { ..., renderContent: contentRenderer(env) }
- *
- * The slot is drawn above the row's text, so today everything lands there;
- * `sections` picks parts once the row has more slots (README, "Placement").
+ * A row has a slot for each place content goes; `sections` picks what one of
+ * them draws (README, "Plugging into a message row").
  */
 
 import * as stylex from "@stylexjs/stylex"
 import type { MediaContent, MessageRow } from "@inline/core-protocol"
 import type { MediaModel } from "@inline/chat-ui"
 import { createDerivedModel } from "@inline/reactive/solid"
+import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import { Attachments } from "./AttachmentViews"
 import { RichBlocks } from "./BlockViews"
 import { ButtonRows } from "./ButtonViews"
-import { hasContent, messageHasContent } from "./content-memo"
+import { hasContent } from "./content-memo"
 import type { ContentEnv } from "./env"
 import { DocumentRow, VisualMedia, VoiceRow } from "./MediaViews"
 import { contentText } from "./RichText"
@@ -58,7 +54,7 @@ export type MessageContentProps = {
 export function MessageContent(props: MessageContentProps) {
   const rowId = createMemo(() => props.message.id)
   const tone = createMemo(() => (props.message.out ? "outgoing" : "incoming"))
-  const row = createDerivedModel(() => new RowContent(props.env, rowId(), tone()))
+  const row = createDerivedModel(() => new RowContent(props.env, rowId(), tone(), () => props.message))
   const models = createMemo(() =>
     row().memo.read(props.message, props.env, row().disclosures.open.get(), props.highlightRanges),
   )
@@ -86,7 +82,7 @@ export function MessageContent(props: MessageContentProps) {
         return (
           <Show when={blocks()}>
             {(blocks) => (
-              <div data-blocks="" {...stylex.attrs(styles.blocks)}>
+              <div data-blocks="" {...stylex.attrs(styles.blocks, contentText.body)}>
                 <RichBlocks blocks={blocks()} ctx={ctx} />
               </div>
             )}
@@ -108,7 +104,7 @@ export function MessageContent(props: MessageContentProps) {
       {/* Keyed on the row content: every view below may treat `ctx` as fixed. */}
       <Show when={row()} keyed>
         {(ctx) => (
-          <div data-message-content={rowId()} {...stylex.attrs(styles.root, contentText.body)}>
+          <div data-message-content={rowId()} {...stylex.attrs(styles.root)}>
             <For each={props.sections ?? allSections}>{(name) => section(name, ctx)}</For>
           </div>
         )}
@@ -149,17 +145,18 @@ const visualOf = (media: MediaModel) =>
 const documentOf = (media: MediaModel) => (media.kind === "document" ? media : undefined)
 const voiceOf = (media: MediaModel) => (media.kind === "voice" ? media : undefined)
 
-/**
- * A `renderContent` for `MessageRowContext`: the content, or null when the
- * message has none, so text-only rows keep their plain layout. Create it once
- * per environment (and sections) and keep it on the context.
- */
-export const contentRenderer =
-  (env: ContentEnv, sections?: readonly ContentSection[]) =>
-  (message: MessageRow): JSX.Element =>
-    messageHasContent(message) ? <MessageContent message={message} env={env} sections={sections} /> : null
-
 const styles = stylex.create({
-  root: { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space.sm, minInlineSize: 0, maxInlineSize: "100%" },
+  root: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: space.sm,
+    minInlineSize: 0,
+    maxInlineSize: "100%",
+    // File names, link previews and buttons are not message text: its settings change the blocks only.
+    fontFamily: font.familySystem,
+    fontSize: font.sizeBody,
+    lineHeight: font.lineHeightTight,
+  },
   blocks: { alignSelf: "stretch", minInlineSize: 0 },
 })

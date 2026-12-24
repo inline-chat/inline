@@ -63,15 +63,39 @@ export class FakeDisk {
   /** Fail the next write transaction just before COMMIT, as a full disk would. */
   failNextWrite: unknown = undefined
 
+  /** A disk that stays full: no write is committed. */
+  full = false
+
+  private heldWrites: Promise<void> | undefined
+
+  /** A slow disk: what is written from here on waits until the returned function is called. */
+  holdWrites(): () => void {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    this.heldWrites = held
+    return () => {
+      if (this.heldWrites === held) this.heldWrites = undefined
+      release()
+    }
+  }
+
   store(): SQLitePersistenceStore {
-    return new SQLitePersistenceStore(() => this.open(), {
+    const store = new SQLitePersistenceStore(() => this.open(), {
       onWriteCheckpoint: ({ phase }) => {
-        if (phase !== "before-commit" || this.failNextWrite === undefined) return
+        if (phase !== "before-commit") return
+        if (this.full) throw Object.assign(new Error("disk full"), { name: "QuotaExceededError" })
+        if (this.failNextWrite === undefined) return
         const error = this.failNextWrite
         this.failNextWrite = undefined
         throw error
       },
     })
+    const write = store.write.bind(store)
+    store.write = async (operations) => {
+      if (this.heldWrites) await this.heldWrites
+      await write(operations)
+    }
+    return store
   }
 
   storage(): HostStorage {

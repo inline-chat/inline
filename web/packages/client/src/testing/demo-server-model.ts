@@ -67,6 +67,7 @@ import { inputPeerChatId } from "./server-model/protocol"
  *   forms) on every message the model encodes, pushes included;
  * - uploads and downloads (`demo-transfers.ts`), sends with media and
  *   entities, edits, deletes, reactions, forwards, pins;
+ * - new threads and reply threads (`createChat`, `createSubthread`);
  * - dialog actions (pin, archive, open, order, mark unread, notification
  *   and follow modes), read state with "read all", user settings;
  * - compose actions, bot buttons and forms with answers and failures on a
@@ -115,8 +116,22 @@ export type DemoDialogOverrides = {
   notificationMode?: number | null
 }
 
+export type DemoChatInfo = { readonly title?: string; readonly emoji?: string }
+
+/** A thread the account made here: what its plan is made from again after a reload. */
+type DemoMadeThread = {
+  title: string
+  spaceId?: string
+  isPublic?: boolean
+  participants: string[]
+  /** The message it answers: chat ID, message ID. */
+  parent?: [string, string]
+  date: number
+}
+
 export type DemoPersistedChat = {
   id: string
+  made?: DemoMadeThread
   seq: number
   nextId: string
   readMaxId: string
@@ -125,6 +140,8 @@ export type DemoPersistedChat = {
   dialog?: DemoDialogOverrides
   /** Pinned message IDs, latest first. */
   pins?: string[]
+  /** The title and emoji someone gave it. */
+  info?: DemoChatInfo
   /** Participants added (user ID, date) and removed. */
   added?: Array<[string, number]>
   removed?: string[]
@@ -199,6 +216,8 @@ export class DemoServerModel extends ServerModel {
 
   private readonly internals: ModelInternals
   private readonly plans = new Map<bigint, DemoChatPlan>()
+  private readonly made = new Map<bigint, DemoMadeThread>()
+  private lastFreeChatId = 0n
   /** Seeded messages whose stored copy differs from the plan (edited, reacted to). */
   private readonly modified = new Map<bigint, Set<bigint>>()
   private readonly touched = new Set<bigint>()
@@ -206,7 +225,7 @@ export class DemoServerModel extends ServerModel {
   private readonly unreadMemo = new Map<bigint, { readMaxId: bigint; version: number; count: number }>()
   private readonly versions = new Map<bigint, number>()
   private readonly dialogState = new Map<bigint, DemoDialogOverrides>()
-  private readonly pins = new Map<bigint, bigint[]>()
+  private readonly infos = new Map<bigint, DemoChatInfo>()
   private readonly added = new Map<bigint, Map<bigint, number>>()
   private readonly removed = new Map<bigint, Set<bigint>>()
   private readonly rosters = new Map<bigint, Map<bigint, DemoMember>>()
@@ -256,7 +275,9 @@ export class DemoServerModel extends ServerModel {
       title: plan.title,
       ...(plan.spaceId != null ? { spaceId: plan.spaceId } : {}),
       participants: plan.participants,
+      createdAt: (plan.count > 0 ? this.account.messageAt(plan, 1n)?.date : undefined) ?? BigInt(plan.lastDate),
     })
+    if (plan.emoji) this.infos.set(plan.id, { emoji: plan.emoji })
     chat.messages = new DemoLazyMessages(
       plan.count,
       (id) => this.account.messageAt(plan, id),
@@ -272,6 +293,51 @@ export class DemoServerModel extends ServerModel {
     this.setBucketHead(`chat:${plan.id}`, plan.count, plan.lastDate)
   }
 
+  private installMade(id: bigint, made: DemoMadeThread) {
+    const participants = made.participants.map(BigInt)
+    const others = participants.filter((userId) => userId !== this.selfUserId)
+    this.made.set(id, made)
+    this.installChat({
+      id,
+      title: made.title,
+      ...(made.spaceId != null ? { spaceId: BigInt(made.spaceId), isPublic: made.isPublic ?? false } : {}),
+      ...(made.parent ? { parent: { chatId: BigInt(made.parent[0]), messageId: BigInt(made.parent[1]) } } : {}),
+      participants,
+      // Somebody to write in it when a demo control asks for a message.
+      others: others.length > 0 ? others : [this.account.users[0]!.id],
+      count: 0,
+      lastDate: made.date,
+      gap: 60,
+      readMaxId: 0n,
+      pinned: false,
+      archived: false,
+      open: false,
+      voice: 0,
+    })
+  }
+
+  /** From the clock, so that a session after this one gives out others: this one's stay on the device. */
+  private freeChatId() {
+    const now = BigInt(this.now()) * 1_000n
+    this.lastFreeChatId = now > this.lastFreeChatId ? now : this.lastFreeChatId + 1n
+    return this.lastFreeChatId
+  }
+
+  /** The account makes a thread, on its own or as the reply thread of a message. */
+  private makeThread(options: { id?: bigint; title?: string; emoji?: string; spaceId?: bigint; isPublic?: boolean; participants: bigint[]; parent?: DemoChatPlan["parent"] }) {
+    const id = options.id ?? this.freeChatId()
+    this.installMade(id, {
+      title: options.title?.trim() ?? "",
+      ...(options.spaceId != null ? { spaceId: String(options.spaceId), isPublic: options.isPublic ?? false } : {}),
+      participants: Array.from(new Set([this.selfUserId, ...options.participants]), String),
+      ...(options.parent ? { parent: [String(options.parent.chatId), String(options.parent.messageId)] } : {}),
+      date: this.now(),
+    })
+    if (options.emoji) this.infos.set(id, { emoji: options.emoji })
+    this.changed(id, true)
+    return this.requireDemoChat(id)
+  }
+
   plan(chatId: bigint): DemoChatPlan | undefined {
     return this.plans.get(chatId)
   }
@@ -283,7 +349,7 @@ export class DemoServerModel extends ServerModel {
 
   /** Pinned messages of a chat, latest first. */
   pinnedMessageIds(chatId: bigint): bigint[] {
-    return (this.pins.get(chatId) ?? []).slice()
+    return (this.chats.get(chatId)?.pins ?? []).slice()
   }
 
   /** A space's members now (the account included). */
@@ -356,16 +422,17 @@ export class DemoServerModel extends ServerModel {
   }
 
   override editMessage(chatId: bigint, messageId: bigint, text: string) {
-    super.editMessage(chatId, messageId, text)
+    const live = super.editMessage(chatId, messageId, text)
     this.markModified(chatId, messageId)
     this.changed(chatId)
+    return live
   }
 
   override deleteMessages(chatId: bigint, messageIds: bigint[]) {
-    super.deleteMessages(chatId, messageIds)
+    const live = super.deleteMessages(chatId, messageIds)
     for (const id of messageIds) this.modified.get(chatId)?.delete(id)
-    this.pins.set(chatId, (this.pins.get(chatId) ?? []).filter((id) => !messageIds.includes(id)))
     this.changed(chatId)
+    return live
   }
 
   override addReaction(chatId: bigint, messageId: bigint, userId: bigint, emoji: string) {
@@ -426,11 +493,11 @@ export class DemoServerModel extends ServerModel {
   }
 
   /** Someone pins or unpins a message: a chat-bucket `pinnedMessages`. */
-  setPinned(chatId: bigint, messageId: bigint, pinned: boolean, exceptSession?: number): Update | undefined {
-    const current = this.pins.get(chatId) ?? []
+  override setPinned(chatId: bigint, messageId: bigint, pinned: boolean, exceptSession?: number): Update | undefined {
+    const current = this.pinnedMessageIds(chatId)
     const next = pinned ? [messageId, ...current.filter((id) => id !== messageId)] : current.filter((id) => id !== messageId)
     if (next.length === current.length && next.every((id, index) => id === current[index])) return undefined
-    this.pins.set(chatId, next)
+    this.chats.get(chatId)!.pins = next
     const ids = next.slice()
     const live = this.internals.journal(`chat:${chatId}`, (seq, date) =>
       Update.create({
@@ -442,6 +509,16 @@ export class DemoServerModel extends ServerModel {
     this.push([live], "durable", exceptSession)
     this.changed(chatId)
     return live
+  }
+
+  /** Someone renames a thread or gives it an emoji (empty takes it away): a chat-bucket `chatInfo`. */
+  setInfo(chatId: bigint, change: DemoChatInfo, exceptSession?: number): void {
+    this.infos.set(chatId, { ...this.infos.get(chatId), ...change })
+    const live = this.internals.journal(`chat:${chatId}`, (seq, date) =>
+      Update.create({ seq, date: BigInt(date), update: { oneofKind: "chatInfo", chatInfo: { chatId, ...change } } }),
+    )
+    this.push([live], "durable", exceptSession)
+    this.changed(chatId)
   }
 
   /** Someone adds a person to a private thread: a chat-bucket `participantAdd`. */
@@ -519,7 +596,9 @@ export class DemoServerModel extends ServerModel {
         this.internals.journal("user", (seq, date) => Update.create({ seq, date: BigInt(date), update: payload })),
       )
     }
-    if (change.archived !== undefined) {
+    const opens =
+      change.pinned !== undefined || change.pinnedOrder !== undefined || change.open !== undefined || change.order !== undefined
+    if (change.archived !== undefined && !opens) {
       journal(() => ({ oneofKind: "dialogArchived", dialogArchived: { peerId, archived: change.archived! } }))
     }
     if (change.unreadMark !== undefined) {
@@ -542,13 +621,8 @@ export class DemoServerModel extends ServerModel {
         dialogFollowMode: { peerId, ...(mode != null ? { followMode: mode as DialogFollowMode } : {}) },
       }))
     }
-    if (
-      change.pinned !== undefined ||
-      change.pinnedOrder !== undefined ||
-      change.open !== undefined ||
-      change.order !== undefined
-    ) {
-      // The open projection carries the dialog as it is now (`userChatOpen`).
+    if (opens) {
+      // The open projection carries the dialog as it is now (`userChatOpen`), also that it left the archive.
       const open = { chat: this.encodeDemoChat(chat), dialog: this.encodeDemoDialog(chat) }
       journal(() => ({ oneofKind: "chatOpen", chatOpen: open }))
     }
@@ -709,13 +783,17 @@ export class DemoServerModel extends ServerModel {
     const latest = this.latest(chat)
     const plan = this.plans.get(chat.id)
     const peerUserId = this.userForChat.get(chat.id)
+    const info = this.infos.get(chat.id)
     return {
       id: chat.id,
-      title: chat.title,
+      title: info?.title ?? chat.title,
+      ...(info?.emoji ? { emoji: info.emoji } : {}),
       peerId: peerUserId != null ? userPeer(peerUserId) : chatPeer(chat.id),
       ...(chat.spaceId != null ? { spaceId: chat.spaceId } : {}),
       ...(plan?.isPublic != null ? { isPublic: plan.isPublic } : {}),
-      ...(latest ? { lastMsgId: latest.id, date: latest.date } : {}),
+      ...(plan?.parent ? { parentChatId: plan.parent.chatId, parentMessageId: plan.parent.messageId } : {}),
+      ...(latest ? { lastMsgId: latest.id } : {}),
+      date: chat.createdAt,
       // The server encodes a chat with its bucket's current sequence (`encodeChat.ts`).
       seq: this.bucketSeq(`chat:${chat.id}`),
     }
@@ -835,7 +913,7 @@ export class DemoServerModel extends ServerModel {
             getChat: {
               chat: this.encodeDemoChat(chat),
               dialog: this.encodeDemoDialog(chat),
-              pinnedMessageIds: (this.pins.get(chat.id) ?? []).slice(),
+              pinnedMessageIds: this.pinnedMessageIds(chat.id),
               messages: [],
               ...(peerUserId != null ? { user: this.encodeDemoUser(peerUserId) } : {}),
             },
@@ -898,9 +976,7 @@ export class DemoServerModel extends ServerModel {
           }),
         )
         this.push([live], "durable", sessionId)
-        if (ids.some((id) => (this.pins.get(chat.id) ?? []).includes(id))) {
-          this.pins.set(chat.id, (this.pins.get(chat.id) ?? []).filter((id) => !ids.includes(id)))
-        }
+        if (chat.pins) chat.pins = chat.pins.filter((id) => !ids.includes(id))
         this.changed(chat.id)
         return { result: { oneofKind: "deleteMessages", deleteMessages: { updates: [live] } } }
       }
@@ -965,6 +1041,63 @@ export class DemoServerModel extends ServerModel {
         const update = this.setPinned(chat.id, input.pinMessage.messageId, !input.pinMessage.unpin, sessionId)
         return { result: { oneofKind: "pinMessage", pinMessage: { updates: update ? [update] : [] } } }
       }
+      case "updateChatInfo": {
+        const { chatId, title, emoji } = input.updateChatInfo
+        const chat = this.chatFor(chatId)
+        if (!chat || this.userForChat.has(chatId)) return fail(RpcError_Code.CHAT_ID_INVALID, "chat")
+        this.setInfo(chatId, { ...(title !== undefined ? { title } : {}), ...(emoji !== undefined ? { emoji } : {}) }, sessionId)
+        return { result: { oneofKind: "updateChatInfo", updateChatInfo: { chat: this.encodeDemoChat(chat) } } }
+      }
+      case "reserveChatIds": {
+        const expiresAt = BigInt(this.now() + 7 * 24 * 60 * 60)
+        const reservations = Array.from({ length: Math.min(input.reserveChatIds.count, 20) }, () => ({ chatId: this.freeChatId(), expiresAt }))
+        return { result: { oneofKind: "reserveChatIds", reserveChatIds: { reservations } } }
+      }
+      case "createChat": {
+        const { title, emoji, spaceId, isPublic, participants, reservedChatId } = input.createChat
+        if (reservedChatId != null && this.chats.has(reservedChatId)) return badRequest("reservation")
+        const name = title?.trim().toLowerCase()
+        const others = name && spaceId != null ? Array.from(this.chats.values()).filter((chat) => chat.spaceId === spaceId) : []
+        if (others.some((chat) => (this.infos.get(chat.id)?.title ?? chat.title).toLowerCase() === name)) return badRequest("A thread with that name already exists")
+        const chat = this.makeThread({
+          ...(reservedChatId != null ? { id: reservedChatId } : {}),
+          ...(title ? { title } : {}),
+          ...(emoji ? { emoji } : {}),
+          ...(spaceId != null ? { spaceId, isPublic } : {}),
+          participants: participants.flatMap((entry) => entry.userId ?? []),
+        })
+        return { result: { oneofKind: "createChat", createChat: { chat: this.encodeDemoChat(chat), dialog: this.encodeDemoDialog(chat) } } }
+      }
+      case "createSubthread": {
+        const { parentChatId, parentMessageId, title, emoji, participants, reservedChatId } = input.createSubthread
+        const parent = this.chatFor(parentChatId)
+        const message = parentMessageId != null ? this.storedMessage(parentChatId, parentMessageId) : undefined
+        if (!parent) return fail(RpcError_Code.CHAT_ID_INVALID, "chat")
+        if (!message) return fail(RpcError_Code.MESSAGE_ID_INVALID, "message")
+        const existing = Array.from(this.plans.values()).find(
+          (plan) => plan.parent?.chatId === parentChatId && plan.parent.messageId === message.id,
+        )
+        if (!existing && reservedChatId != null && this.chats.has(reservedChatId)) return badRequest("reservation")
+        const chat = existing
+          ? this.requireDemoChat(existing.id)
+          : this.makeThread({
+              // The server names it after the message (`buildDefaultReplyThreadTitle`).
+              ...(reservedChatId != null ? { id: reservedChatId } : {}),
+              title: title || Array.from(message.text.trim().replace(/\s+/g, " ")).slice(0, 60).join("").trim() || "Message",
+              ...(emoji ? { emoji } : {}),
+              ...(parent.spaceId != null ? { spaceId: parent.spaceId, isPublic: this.plans.get(parent.id)?.isPublic ?? false } : {}),
+              participants: [...parent.participants, ...participants.flatMap((entry) => entry.userId ?? [])],
+              parent: { chatId: parentChatId, messageId: message.id },
+            })
+        const anchorMessage = this.encodeDemoMessage(message)
+        anchorMessage.replies ??= { chatId: chat.id, replyCount: 0, hasUnread: false, recentReplierUserIds: [] }
+        return {
+          result: {
+            oneofKind: "createSubthread",
+            createSubthread: { chat: this.encodeDemoChat(chat), dialog: this.encodeDemoDialog(chat), anchorMessage },
+          },
+        }
+      }
       case "updateDialogArchived": {
         const chat = this.chatFor(inputPeerChatId(input.updateDialogArchived.peerId))
         if (!chat) return fail(RpcError_Code.PEER_ID_INVALID, "peer")
@@ -1021,6 +1154,10 @@ export class DemoServerModel extends ServerModel {
             change.pinnedOrder = value.pinnedOrder
           }
           if (value.order != null) change.order = value.order
+          if (value.pinned === true || (value.pinned === false && value.order != null)) {
+            change.open = true
+            change.archived = false
+          }
         } else if (input.oneofKind === "updateDialogOpen") {
           change.open = input.updateDialogOpen.open
           if (input.updateDialogOpen.open) {
@@ -1555,11 +1692,13 @@ export class DemoServerModel extends ServerModel {
       const modified = this.modified.get(chatId)
       const count = BigInt(plan.count)
       const dialog = this.dialogState.get(chatId)
-      const pins = this.pins.get(chatId)
+      const info = this.infos.get(chatId)
       const added = this.added.get(chatId)
       const removed = this.removed.get(chatId)
+      const made = this.made.get(chatId)
       chats.push({
         id: chatId.toString(),
+        ...(made ? { made } : {}),
         seq: this.bucketSeq(`chat:${chatId}`),
         nextId: chat.nextMessageId.toString(),
         readMaxId: (this.dialogs.get(chatId)?.readMaxId ?? 0n).toString(),
@@ -1590,7 +1729,8 @@ export class DemoServerModel extends ServerModel {
           }),
         deleted: messages.deletedSeeded().map((id) => id.toString()),
         ...(dialog ? { dialog } : {}),
-        ...(pins && pins.length > 0 ? { pins: pins.map(String) } : {}),
+        ...(chat.pins && chat.pins.length > 0 ? { pins: chat.pins.map(String) } : {}),
+        ...(info ? { info } : {}),
         ...(added && added.size > 0
           ? { added: Array.from(added, ([userId, date]) => [userId.toString(), date] as [string, number]) }
           : {}),
@@ -1649,6 +1789,7 @@ export class DemoServerModel extends ServerModel {
     }
     for (const saved of state.chats) {
       const chatId = BigInt(saved.id)
+      if (saved.made && !this.chats.has(chatId)) this.installMade(chatId, saved.made)
       const chat = this.chats.get(chatId)
       const plan = this.plans.get(chatId)
       if (!chat || !plan) continue
@@ -1690,7 +1831,8 @@ export class DemoServerModel extends ServerModel {
           else dialog.notificationMode = mode as DialogNotificationSettings_Mode
         }
       }
-      if (saved.pins) this.pins.set(chatId, saved.pins.map((id) => BigInt(id)))
+      if (saved.pins) chat.pins = saved.pins.map((id) => BigInt(id))
+      if (saved.info) this.infos.set(chatId, saved.info)
       if (saved.added) this.added.set(chatId, new Map(saved.added.map(([userId, date]) => [BigInt(userId), date])))
       if (saved.removed) this.removed.set(chatId, new Set(saved.removed.map((id) => BigInt(id))))
       const nextId = BigInt(saved.nextId) + BigInt(DEMO_RESTORE_MARGIN)
@@ -1758,6 +1900,7 @@ export const isDemoPersistedState = (value: unknown): value is DemoPersistedStat
         typeof chat.seq === "number" &&
         isId(chat.nextId) &&
         isId(chat.readMaxId) &&
+        (chat.made == null || (typeof chat.made === "object" && Array.isArray(chat.made.participants) && chat.made.participants.every(isId))) &&
         Array.isArray(chat.deleted) &&
         chat.deleted.every(isId) &&
         (chat.dialog == null || typeof chat.dialog === "object") &&

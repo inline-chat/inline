@@ -104,7 +104,7 @@ export const fakeBinding: AppearanceBinding = {
   messageFont: { system: "", monospace: "font-mono" },
   vars: {
     messageFontSize: "--message-font-size",
-    messageLineHeight: "--message-line-height",
+    messageLineSpacing: "--message-line-spacing",
     emojiLarge: "--emoji-large",
     emojiMedium: "--emoji-medium",
     emojiSmall: "--emoji-small",

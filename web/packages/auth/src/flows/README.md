@@ -13,6 +13,7 @@ Imports: `@inline/config`, `@inline/ids`, `@inline/reactive`, and `AuthStore` fr
 | `loadDeviceId`, `describeDevice`, `createDeviceFacts` | Device ID kept in injected storage (`inline:device-id`); a name like "Chrome on macOS". |
 | `createSignInModel(options)` | The state machine below. |
 | `ProviderAttemptStore`, `buildProviderStartUrl`, `parseProviderReturn`, `validateProviderReturn`, `stripProviderReturnParams`, `createProviderAttempt`, `codeChallengeFor` | Provider pieces, also used by the model. |
+| `PendingCodeStore` | Keeps the code step across a reload of the tab (`pendingCodes`). |
 | `signOut({ authStore, api?, eraseAccountData?, clock?, revokeTimeoutMs? })` | Revoke, clear, erase; resolves to `SignOutResult`. |
 | `watchAccountEnd(authStore, onAccountEnded)` | Calls back when this tab's account ends, wherever the sign-out happened. |
 | `systemClock`, `Clock` | Time source; tests use a virtual clock. |
@@ -25,7 +26,8 @@ const device = createDeviceFacts({ storage: localStorage, randomId: () => crypto
 const api = createSignInApi({ fetch: (u, i) => fetch(u, i), device, clock: systemClock })
 const model = createSignInModel({ api, authStore, clock: systemClock,
   signOut: () => signOut({ authStore, api, clock: systemClock, eraseAccountData }),
-  provider: { crypto, attempts: new ProviderAttemptStore(sessionStorage), apiBaseUrl, returnUrl, device: () => device } })
+  pendingCodes: new PendingCodeStore(sessionStorage),
+  provider: { crypto, attempts: new ProviderAttemptStore(localStorage), apiBaseUrl, returnUrl, device: () => device } })
 await model.completeProvider(location.href)            // at boot; then history.replaceState(null, "", stripProviderReturnParams(location.href))
 const url = await model.startProvider("google"); if (url) location.assign(url)
 ```
@@ -54,6 +56,7 @@ Rules, each covered by a test in `sign-in-model.test.ts`:
 - One request at a time: every action is ignored while `pending` is set. Double submission cannot send twice.
 - On success the session goes to `AuthStore.login`, then `signedInUserId` and `user` are set and the step moves to `setup` or `done`.
 - Resend: 60 seconds after each send (the server allows one send per contact per minute, `otpDeliveryBudget.ts:26`), counted on the injected clock. A rate-limited resend waits for `retry-after`.
+- A reload while a code is awaited comes back to the same step (a phone drops the tab while its owner is in the mail app): the contact, the challenge token, the accepted invite and the countdown are kept in `pendingCodes` for as long as an email code lives, and go at any other step, with the tab, and when another tab signs in. The code the user typed is never kept.
 - `expiredCode` is inferred: the server answers `EMAIL_CODE_INVALID` for a wrong, expired or exhausted code alike. After 10 minutes (`emailLoginChallenges.ts:13`) the model reports it as expired. SMS codes are not inferred, since the SMS provider's lifetime is not in our code.
 - Provider errors (`cancelled`, `failed`, state mismatch, rejected ticket) show on the `provider` step with no automatic redirect; `startProvider` from that step tries again.
 
@@ -93,7 +96,7 @@ The app flow binds a ticket to a verifier the client keeps (PKCE style), which s
 2. Each kind reads only its own parameter: native apps a `callback_scheme` from a fixed list, the web a `return_to` matched exactly against `WEB_PROVIDER_RETURN_URLS` (`modules/auth/provider/service.ts`: `https://app.inline.chat/`, `https://alpha.inline.chat/`, and `http://localhost:8001/` outside production). Server tests: `providerGuards.test.ts`, `webProviderReturn.test.ts`.
 3. The hand-off page sends the browser to that URL with the same `ticket`, `code_challenge` and `error` query parameters the app callback uses.
 
-The ticket arrives in the return URL's query. It is single use and cannot be redeemed without the verifier, which stays in this tab's `sessionStorage`; boot takes it off the address bar before the sign-in chunk loads (`src/app/provider-return.ts`) and the return page should send `Referrer-Policy: no-referrer`.
+The ticket arrives in the return URL's query. It is single use and cannot be redeemed without the verifier, which stays in this browser's `localStorage`; boot takes it off the address bar before the sign-in chunk loads (`src/app/provider-return.ts`) and the return page should send `Referrer-Policy: no-referrer`.
 
 ## Not verified against a live server
 

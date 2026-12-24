@@ -1,0 +1,224 @@
+/**
+ * Voice notes. One plays at a time in the app, apart from its row: the
+ * timeline takes rows away when they are scrolled off, and the note goes on.
+ * A row only shows where its note is, and says play, pause and seek.
+ *
+ * - A `VoicePlayback` belongs to a pane's message list and stops when the
+ *   list goes (`stop`): nothing on screen could pause the note then.
+ * - A note left part-way goes on from there the next time.
+ * - Playing asks for a file that is not on the device (one outside the
+ *   account's auto-download limits, one that failed) and starts once it is.
+ */
+
+import { batch, type Dispose, effect, signal, untracked } from "@inline/reactive"
+import type { MediaSource, MediaSourceState } from "./sources"
+
+export type VoiceStatus = "idle" | "loading" | "playing" | "paused" | "failed"
+
+export type VoiceNote = {
+  /** Its row's ID, which stays the same when a send from this device completes. */
+  readonly key: string
+  readonly source: MediaSource
+  /** Seconds, from the message; the file's own length wins once it is known. */
+  readonly duration: number
+  /** A send that is not on the server yet: its source is the local copy, which goes when the send completes. */
+  readonly sending?: boolean
+}
+
+export type VoicePlaybackOptions = {
+  /** Default: a new `<audio>`, which plays without being in the document. */
+  readonly createAudio?: () => HTMLAudioElement
+}
+
+type Track = {
+  readonly note: VoiceNote
+  readonly audio: HTMLAudioElement
+  /** What the element was given to play. */
+  url: string | undefined
+  /** The user wants it playing: it starts when its file comes. */
+  wanted: boolean
+  close: Dispose
+}
+
+/** The one that plays now, in whichever pane. */
+const audible: { player?: VoicePlayback | undefined } = {}
+
+export class VoicePlayback {
+  readonly #createAudio: () => HTMLAudioElement
+  readonly #track = signal<Track | undefined>(undefined)
+  readonly #status = signal<VoiceStatus>("idle")
+  readonly #position = signal(0)
+  readonly #duration = signal(0)
+  /** Seconds, for notes left part-way. */
+  readonly #places = signal<ReadonlyMap<string, number>>(new Map())
+  #disposed = false
+
+  constructor(options: VoicePlaybackOptions = {}) {
+    this.#createAudio = options.createAudio ?? (() => document.createElement("audio"))
+  }
+
+  // What a row shows. Signals underneath: read them in a view.
+
+  statusOf(key: string): VoiceStatus {
+    return this.#track.get()?.note.key === key ? this.#status.get() : "idle"
+  }
+
+  /** Seconds played. */
+  positionOf(key: string): number {
+    return this.#track.get()?.note.key === key ? this.#position.get() : (this.#places.get().get(key) ?? 0)
+  }
+
+  /** Seconds in total. */
+  durationOf(note: Pick<VoiceNote, "key" | "duration">): number {
+    return this.#track.get()?.note.key === note.key ? this.#duration.get() : note.duration
+  }
+
+  toggle(note: VoiceNote): void {
+    const status = untracked(() => this.statusOf(note.key))
+    if (status === "playing" || status === "loading") this.pause()
+    else this.play(note)
+  }
+
+  play(note: VoiceNote): void {
+    if (this.#disposed) return
+    const current = this.#track.peek()
+    // Not the file it was paused with, once its send is through: that local copy is gone, and the server's is here.
+    const same = current?.note.key === note.key && current.note.source === note.source
+    const track = same ? current : this.#open(note)
+    if (audible.player !== this) audible.player?.pause()
+    audible.player = this
+    track.wanted = true
+    const refused = this.#status.peek() === "failed" && track.url !== undefined
+    // Not on the device, or its bytes would not play: ask for it, whatever its size.
+    if (refused || track.note.source.state.peek().status !== "ready") {
+      track.url = undefined
+      track.note.source.retry()
+    }
+    this.#start(track)
+  }
+
+  pause(): void {
+    const track = this.#track.peek()
+    if (!track) return
+    track.wanted = false
+    track.audio.pause()
+    const status = this.#status.peek()
+    if (status === "loading" || status === "playing") this.#status.set("paused")
+  }
+
+  /** Pause whatever plays, in any pane (the microphone would hear it). */
+  pauseAll(): void {
+    audible.player?.pause()
+  }
+
+  /** Jump to a fraction of the note. One that is not playing starts there the next time. */
+  seek(note: VoiceNote, fraction: number): void {
+    const total = untracked(() => this.durationOf(note))
+    if (total <= 0 || !Number.isFinite(fraction)) return
+    const time = Math.min(1, Math.max(0, fraction)) * total
+    const track = this.#track.peek()
+    if (track?.note.key !== note.key) return this.#keepPlace(note.key, time)
+    this.#position.set(time)
+    if (track.url !== undefined) track.audio.currentTime = time
+  }
+
+  /** Stop, keeping the note's place. */
+  stop(): void {
+    const track = this.#track.peek()
+    if (!track) return
+    if (audible.player === this) audible.player = undefined
+    track.close()
+    batch(() => {
+      this.#keepPlace(track.note.key, this.#position.peek())
+      this.#track.set(undefined)
+      this.#status.set("idle")
+      this.#position.set(0)
+    })
+  }
+
+  dispose(): void {
+    this.#disposed = true
+    this.stop()
+  }
+
+  #open(note: VoiceNote): Track {
+    this.stop()
+    const audio = this.#createAudio()
+    const track: Track = { note, audio, url: undefined, wanted: false, close: () => {} }
+    batch(() => {
+      this.#track.set(track)
+      this.#position.set(this.#places.peek().get(note.key) ?? 0)
+      this.#duration.set(Number.isFinite(note.duration) && note.duration > 0 ? note.duration : 0)
+    })
+    const listeners: Record<string, () => void> = {
+      playing: () => this.#status.set("playing"),
+      waiting: () => this.#change("playing", "loading"),
+      // The browser's own controls and media keys pause it too.
+      pause: () => this.#change("playing", "paused"),
+      timeupdate: () => this.#position.set(audio.currentTime),
+      loadedmetadata: () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) this.#duration.set(audio.duration)
+      },
+      ended: () => {
+        this.#position.set(0)
+        this.stop()
+      },
+      error: () => this.#status.set("failed"),
+    }
+    for (const [type, listener] of Object.entries(listeners)) audio.addEventListener(type, listener)
+    // Held as a media box holds it, so its file and URL stay while the row is gone.
+    const release = note.source.part?.attach(audio)
+    const unfollow = effect(() => {
+      const state = note.source.state.get()
+      untracked(() => this.#onSource(track, state))
+    })
+    track.close = () => {
+      unfollow()
+      for (const [type, listener] of Object.entries(listeners)) audio.removeEventListener(type, listener)
+      audio.pause()
+      release?.()
+    }
+    return track
+  }
+
+  #onSource(track: Track, state: MediaSourceState): void {
+    if (track.url !== undefined && state.status !== "ready") {
+      // The file went while the note was in use: its message was deleted.
+      if (!track.note.sending) this.stop()
+      return
+    }
+    if (!track.wanted || this.#status.peek() === "playing") return
+    // It could not be had: only another click asks again.
+    if (state.status === "failed") track.wanted = false
+    if (state.status !== "ready" || state.url !== track.url) this.#start(track)
+  }
+
+  /** Play the file, or show how it is coming along. */
+  #start(track: Track): void {
+    const state = track.note.source.state.peek()
+    this.#status.set(state.status === "failed" ? "failed" : "loading")
+    if (state.status !== "ready") return
+    const { audio } = track
+    if (track.url !== state.url) {
+      track.url = state.url
+      audio.src = state.url
+      // Before the file's metadata is there, this is where it will start.
+      audio.currentTime = this.#position.peek()
+    }
+    audio.play().catch(() => {
+      // Refused by the browser (no recent click), or paused meanwhile. A file that cannot play says `error`.
+      if (this.#track.peek() === track && audio.paused) this.#change("loading", "paused")
+    })
+  }
+
+  #change(from: VoiceStatus, to: VoiceStatus): void {
+    if (this.#status.peek() === from) this.#status.set(to)
+  }
+
+  #keepPlace(key: string, seconds: number): void {
+    const places = new Map(this.#places.peek())
+    if (seconds > 0) places.set(key, seconds)
+    else places.delete(key)
+    this.#places.set(places)
+  }
+}

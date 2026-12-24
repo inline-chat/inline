@@ -109,7 +109,7 @@ const appGraph = (() => {
 })()
 
 const bootGroup = (id: string, graph: ModuleGraph): string | null =>
-  !graph.getModuleInfo(id)?.isEntry && appGraph(graph)?.has(id) ? "boot" : null
+  !graph.getModuleInfo(id)?.isEntry && !later.includes(id) && appGraph(graph)?.has(id) ? "boot" : null
 
 /**
  * The `Shell` group: the signed-in shell's chunk together with every module
@@ -128,8 +128,8 @@ const bootGroup = (id: string, graph: ModuleGraph): string | null =>
  * signing out never downloads or runs the shell. That set is closed under
  * imports, so the group never forms a cycle with it.
  *
- * Nor the kit's controllers only a later screen creates (`laterControllers`):
- * the shell reaches them through the kit's index file and runs none of them.
+ * Nor modules only a later screen runs (`later`, kept out of `boot` too): the
+ * first paint reaches them through a package's index file and runs none of them.
  * Should it start to, the import stays static and `bun run size` counts it.
  */
 const shellEntry = new URL("./src/app/Shell.tsx", import.meta.url).pathname
@@ -141,14 +141,22 @@ const withoutShell = [
   "./src/app/notifications-chunk.ts",
 ].map((path) => new URL(path, import.meta.url).pathname)
 
-const laterControllers = [
-  ...["dialog", "listbox", "popover", "tabs", "toggle"].map((name) => `${name}/controller`),
+const later = [
+  ...["dialog", "listbox", "popover", "tabs", "toggle"].map((name) => `ui/src/${name}/controller`),
   // The listbox's and menus' own parts.
-  "listbox/selection",
-  "foundations/collection",
+  "ui/src/listbox/selection",
+  "ui/src/foundations/collection",
+  "ui/src/foundations/typeahead",
   // The focus trap of dialogs and popovers.
-  "foundations/focus",
-].map((path) => new URL(`./packages/ui/src/${path}.ts`, import.meta.url).pathname)
+  "ui/src/foundations/focus",
+  // The content chunk's, copying, and find's marks.
+  "chat-ui/src/text/highlight",
+  "chat-ui/src/service/headers",
+  "chat-ui/src/text/document-text",
+  "chat-ui/src/media/rich-layout",
+  // Attachments and voice messages.
+  "core-protocol/src/media-sends",
+].map((path) => new URL(`./packages/${path}.ts`, import.meta.url).pathname)
 
 /**
  * Modules the shell runs before its first paint that `withoutShell` reaches
@@ -161,10 +169,10 @@ const laterControllers = [
  */
 const shellOnly = [
   ...["solid/Controls.tsx", "solid/LazyMenu.tsx", "solid/icons.tsx"].map((path) => `ui/src/${path}`),
-  ...["context-menu/kit.ts", "context-menu/trigger.ts", "foundations/lazy.ts", "foundations/typeahead.ts"].map((path) => `ui/src/${path}`),
-  ...["direction", "local-time", "format/time", "service/headers"].map((path) => `chat-ui/src/${path}.ts`),
-  ...["build", "highlight", "reuse", "types"].map((name) => `chat-ui/src/text/${name}.ts`),
-  ...["files", "layout", "model", "mosaic", "stripped", "variants"].map((name) => `chat-ui/src/media/${name}.ts`),
+  ...["context-menu/kit.ts", "context-menu/trigger.ts", "foundations/lazy.ts", "foundations/normalize-text.ts"].map((path) => `ui/src/${path}`),
+  ...["direction", "local-time", "format/time", "service/replies"].map((path) => `chat-ui/src/${path}.ts`),
+  ...["build", "detect-links", "reuse", "types"].map((name) => `chat-ui/src/text/${name}.ts`),
+  ...["files", "frame", "layout", "mosaic", "stripped", "variants"].map((name) => `chat-ui/src/media/${name}.ts`),
   "view/src/features/pinned-bar.ts",
 ].map((path) => new URL(`./packages/${path}`, import.meta.url).pathname)
 
@@ -183,7 +191,6 @@ const graphFrom = (graph: FullModuleGraph, starts: readonly string[], dynamic: b
     const info = graph.getModuleInfo(id)
     if (!info) continue
     ids.add(id)
-    if (!dynamic && process.env.NOBARREL && /\/index\.tsx?$/.test(id) && id !== shellEntry) continue
     for (const next of info.importedIds) stack.push(next)
     if (dynamic) for (const next of info.dynamicallyImportedIds) stack.push(next)
   }
@@ -198,7 +205,7 @@ const shellGraph = (() => {
     if (cache?.key !== key) {
       const outside = graphFrom(graph, withoutShell, true)
       const ids = graphFrom(graph, [shellEntry], false)
-      for (const id of [...outside, ...laterControllers]) ids.delete(id)
+      for (const id of [...outside, ...later]) ids.delete(id)
       for (const id of shellOnly) ids.add(id)
       cache = { key, ids }
     }

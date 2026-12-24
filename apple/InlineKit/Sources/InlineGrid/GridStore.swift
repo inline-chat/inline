@@ -117,15 +117,18 @@ public final class GridRoomService {
   /// server. A tap is never dropped: the latest one shows at once and is sent
   /// as soon as the change in flight settles.
   @ObservationIgnored private var queuedMembership: QueuedMembership?
-  /// A change that got no answer. Its wish stays on screen until a fresh read
-  /// says what the server did; then only the newest wish is sent.
-  @ObservationIgnored private var membershipRepair: GridMembershipRepair?
-  @ObservationIgnored private var membershipRepairTask: Task<Void, Never>?
-  @ObservationIgnored private var membershipRepairSequence = 0
-  @ObservationIgnored private var membershipRetry: (intent: GridMembershipIntent, attempts: Int)?
-  /// The change a repair sent. If the server refuses it, the read it was fenced
-  /// on may have run before a slow original committed, so it is read again.
-  @ObservationIgnored private var membershipRepairResendRevision: Int?
+  /// A change that got no answer. Its wish stays on screen and is sent again
+  /// once Grid is reachable, unless a newer tap replaces it.
+  @ObservationIgnored private var unanswered: GridUnansweredChange?
+  @ObservationIgnored private var resendTask: Task<Void, Never>?
+  @ObservationIgnored private var unansweredSends: (wish: GridMembershipIntent, count: Int)?
+  /// When the user last tapped Join, Create, Move here or Leave. A change that got no
+  /// answer is sent again only while that tap is recent.
+  @ObservationIgnored private var lastTapAt: ContinuousClock.Instant?
+  private let unansweredTapLifetime: Duration
+  /// The read that finds what to leave after a lost or refused claim. Kept apart from
+  /// `resendTask`, which a reconnect replaces.
+  @ObservationIgnored private var leaveReadTask: Task<Void, Never>?
   private let membershipReplyDeadline: Duration
   @ObservationIgnored private var membershipRollbackBaseline =
     GridOptimisticState.MembershipRollbackBaseline()
@@ -153,7 +156,7 @@ public final class GridRoomService {
   @ObservationIgnored private let log = Log.scoped("GridRoomService")
   private static let aloneMediaGraceSeconds = 5
   /// Unanswered sends of one wish before Grid gives up and says so.
-  private static let membershipRepairAttempts = 3
+  private static let unansweredSendLimit = 3
   private static let connectedCredentialRefreshMargin: TimeInterval = 90
 
   init(
@@ -164,6 +167,7 @@ public final class GridRoomService {
     sendGridTransaction: GridRoomAPI.Send? = nil,
     holdsAudioWhileInRoom: Bool = GridMediaCoordinator.platformHoldsAudioWhileInRoom,
     membershipReplyDeadline: Duration = .seconds(10),
+    unansweredTapLifetime: Duration = .seconds(30),
     health: GridHealth? = nil
   ) {
     self.realtime = realtime
@@ -174,6 +178,7 @@ public final class GridRoomService {
     self.api = api
     avatarStateSync = GridAvatarStateSync(api: api)
     self.membershipReplyDeadline = membershipReplyDeadline
+    self.unansweredTapLifetime = unansweredTapLifetime
     let membershipSync = GridMembershipSync(api: api, auth: auth, replyDeadline: membershipReplyDeadline)
     self.membershipSync = membershipSync
     let networkMonitor = GridNetworkMonitor()
@@ -232,7 +237,7 @@ public final class GridRoomService {
     mediaEventsTask?.cancel()
     membershipEventsTask?.cancel()
     credentialRetryTask?.cancel()
-    membershipRepairTask?.cancel()
+    resendTask?.cancel()
     aloneAutoMuteTask?.cancel()
     screenShareAloneTask?.cancel()
     retentionTask?.cancel()
@@ -284,7 +289,7 @@ public final class GridRoomService {
     retiredMembershipRevision = membershipMutationRevision
     membershipMutationInFlight = false
     cancelPendingMembershipClaim = false
-    cancelMembershipRepair()
+    cancelResend()
     pendingMembershipMutations.removeAll()
     membershipRollbackBaseline.clear()
     membershipSync.reset()
@@ -298,7 +303,7 @@ public final class GridRoomService {
     callTransferEnabled = false
     membershipMutationInFlight = false
     cancelPendingMembershipClaim = false
-    cancelMembershipRepair()
+    cancelResend()
     let invalidatedSpaceIDs = Set(spaceAccessRevisions.keys)
       .union(grids.keys)
       .union(enabledSpaceIDs)
@@ -563,7 +568,8 @@ public final class GridRoomService {
 
   public func createAndJoin(spaceID: Int64) {
     mayResumeAfterRestart = false
-    membershipRetry = nil
+    unansweredSends = nil
+    lastTapAt = .now
     if membershipMutationInFlight {
       queueMembership(.create(spaceID: spaceID))
       return
@@ -606,7 +612,8 @@ public final class GridRoomService {
 
   public func join(roomID: Int64) {
     mayResumeAfterRestart = false
-    membershipRetry = nil
+    unansweredSends = nil
+    lastTapAt = .now
     if membershipMutationInFlight {
       queueMembership(.join(roomID: roomID))
       return
@@ -660,7 +667,8 @@ public final class GridRoomService {
   /// device. Server ownership alone never admits media after browsing.
   public func moveCallHere() {
     mayResumeAfterRestart = false
-    membershipRetry = nil
+    unansweredSends = nil
+    lastTapAt = .now
     // Never dropped: while another change is at the server the move waits
     // its turn like any other pick.
     if membershipMutationInFlight {
@@ -720,14 +728,14 @@ public final class GridRoomService {
 
   public func leaveCurrentRoom(spaceID: Int64) {
     mayResumeAfterRestart = false
-    membershipRetry = nil
+    unansweredSends = nil
+    lastTapAt = .now
     // A hanging claim must never make Leave or Cancel unable to stop locally.
     if membershipMutationInFlight {
       if case .leave = submittedMembership {} else {
         platformEffects.playSound?(.leave)
       }
       submittedMembership = .leave(spaceID: spaceID)
-      membershipRepair?.readFailures = 0
       withdrawLocalAdmission()
       for spaceID in Array(grids.keys) {
         _ = optimisticallyLeave(spaceID: spaceID)
@@ -793,7 +801,15 @@ public final class GridRoomService {
         }
         spaceID = call.spaceID
     }
-    guard queuedMembership?.intent != intent else { return }
+    let pick: GridPendingMembership = switch intent {
+      case .create: .create(spaceID: spaceID)
+      case let .join(roomID): .join(spaceID: spaceID, roomID: roomID)
+      case .move: .move(spaceID: spaceID, roomID: currentCall?.roomID ?? 0)
+    }
+    // Tapping the pick already on its way, or already held, again is the same wait.
+    guard queuedMembership?.intent != intent,
+          queuedMembership != nil || submittedMembership != pick
+    else { return }
     // The newer pick's display replaces the held one.
     discardQueuedMembership(restoringDisplay: false)
     if intent == .move {
@@ -812,21 +828,8 @@ public final class GridRoomService {
       pendingMembershipMutations[display.revision] = display
     }
     let displayRevision = display?.revision
-    queuedMembership = QueuedMembership(
-      intent: intent, displayRevision: displayRevision,
-      knownAbsence: acceptedOwnedRoom?.spaceID == spaceID ? nil : lastAcceptedSnapshotRevisions[spaceID]
-    )
-    // Reads that failed for the wish before it must not use up this one's tries.
-    membershipRepair?.readFailures = 0
-    let pick: GridPendingMembership = switch intent {
-      case .create: .create(spaceID: spaceID)
-      case let .join(roomID): .join(spaceID: spaceID, roomID: roomID)
-      case .move: .move(spaceID: spaceID, roomID: currentCall?.roomID ?? 0)
-    }
-    // Tapping the room on its way again is the same wait.
-    if submittedMembership != pick {
-      health.joinStarted(intent.healthEntry)
-    }
+    queuedMembership = QueuedMembership(intent: intent, displayRevision: displayRevision)
+    health.joinStarted(intent.healthEntry)
     submittedMembership = pick
     platformEffects.playSound?(.join)
     log.debug("GRID_TRACE phase=membership_queued revision=\(membershipMutationRevision)")
@@ -875,7 +878,7 @@ public final class GridRoomService {
     guard callTransferEnabled else { return nil }
     #endif
     // A call on another of the user's devices never blocks a pick here: the
-    // claim carries that call's membership and takes it over.
+    // newest pick takes the call over.
     guard validateNativeAdmission() else { return nil }
     if let entry { health.joinStarted(entry) }
     localIntentRevision &+= 1
@@ -899,6 +902,8 @@ public final class GridRoomService {
     return true
   }
 
+  /// The call this device last saw. The server no longer checks it on a pick
+  /// (the newest one wins); Leave, mute and Prepare still name it.
   private func observedMembershipFence() -> String {
     if let currentCall {
       return currentCall.membershipID
@@ -1739,7 +1744,7 @@ public final class GridRoomService {
     // Reads concurrent with the claim may linearize before its transaction.
     // Their self projection must not be relabeled as a later ownership fact.
     selfReadEpoch &+= 1
-    var mutation = pendingMembershipMutations.removeValue(forKey: operation.revision)
+    let mutation = pendingMembershipMutations.removeValue(forKey: operation.revision)
     let accessCurrent = operation.accessRevision == spaceAccessRevisions[operation.spaceID, default: 0]
     let intentCurrent = operation.intentRevision == localIntentRevision
     let wasCancelled = cancelPendingMembershipClaim || !intentCurrent
@@ -1747,7 +1752,7 @@ public final class GridRoomService {
     // only after this outcome identifies the claim that actually committed.
     membershipMutationInFlight = false
     cancelPendingMembershipClaim = false
-    let queued = queuedMembership
+    var queued = queuedMembership
     queuedMembership = nil
 
     // A membership response can have committed before access was revoked.
@@ -1765,55 +1770,31 @@ public final class GridRoomService {
       return
     }
 
-    let isRepairResend = operation.revision == membershipRepairResendRevision
-    if isRepairResend {
-      membershipRepairResendRevision = nil
-    }
-    let rejection: String? = if case let .failed(_, failure) = event, !failure.isUnknown { failure.message } else { nil }
-    // A refusal usually means the call changed hands before this device heard about it, so read
-    // before giving up on the tap.
-    let needsRepair = switch event {
-      case .failed: true
-      case let .created(_, response), let .joined(_, response), let .moved(_, response): !response.moved
-      case .left: false
-    }
-    if needsRepair,
-       beginMembershipRepair(
-         operation: operation, mutation: mutation, queued: queued,
-         wasCancelled: wasCancelled, rejection: rejection, isResend: isRepairResend
-       )
-    {
-      return
-    }
-    if !event.isFailure {
-      membershipRetry = nil
-    }
-
-    if let queued, !wasCancelled, !queued.supersedes(operation, succeeded: !event.isFailure),
-       isOutdated(event, for: queued),
-       beginMembershipRepair(
-         operation: operation, mutation: mutation, queued: queued,
-         wasCancelled: false, rejection: nil, isResend: isRepairResend
-       )
-    {
-      return
-    }
-
-    if let queued {
-      // After Leave this result admits nothing, so even a pick of the same room has to be sent.
-      if wasCancelled || queued.supersedes(operation, succeeded: !event.isFailure) {
-        settleSuperseded(event)
-        runQueuedMembership(queued)
-        if pendingMembershipMutations.isEmpty {
-          membershipRollbackBaseline.clear()
-        }
+    // No answer: the change may or may not have landed, so the newest wish is sent again.
+    if case let .failed(_, failure) = event, failure.isUnknown {
+      if resendAfterLostAnswer(operation: operation, mutation: mutation, queued: queued, wasCancelled: wasCancelled) {
         return
       }
-      // The last pick is the room this result already admits. It is also what
-      // shows, so it is what comes off the screen if you aren't in after all.
-      if let revision = queued.displayRevision {
-        mutation = pendingMembershipMutations.removeValue(forKey: revision) ?? mutation
+      // Given up: a pick held behind it comes off the screen too.
+      if let revision = queued?.displayRevision, let display = pendingMembershipMutations.removeValue(forKey: revision) {
+        rollbackMembershipMutation(display)
       }
+      queued = nil
+    }
+    if !event.isFailure {
+      unansweredSends = nil
+    }
+
+    // The newest tap always wins: one made while this change was out is sent now,
+    // even for the room this change joined, since your other device may have
+    // taken the call since. When nothing changed, the server keeps the call as it is.
+    if let queued {
+      settleSuperseded(event)
+      runQueuedMembership(queued)
+      if pendingMembershipMutations.isEmpty {
+        membershipRollbackBaseline.clear()
+      }
+      return
     }
 
     switch event {
@@ -1880,31 +1861,23 @@ public final class GridRoomService {
         // never restore local permission/capture/admission.
         clearLocalAdmission()
         mediaCoordinator.restoreAutomaticMicrophoneChangeIfCurrent(operation.automaticMicrophoneChange)
-        lastError = failure.isUnknown ? Self.unreachableMessage : failure.message
+        // You left while this claim was out: the room you were in before may still be yours.
+        if wasCancelled, !failure.isUnknown, operation.kind.isClaim {
+          resendLeave(after: operation)
+          return
+        }
+        let revision = membershipMutationRevision
         await refreshHome()
         if accessCurrent {
           try? await reloadGrid(spaceID: operation.spaceID)
         }
+        // Said after the reads, which clear older errors, unless a newer tap went out meanwhile.
+        if !wasCancelled, !operation.isAutomatic, membershipMutationRevision == revision {
+          lastError = failure.isUnknown ? Self.unreachableMessage : failure.message
+        }
     }
     if pendingMembershipMutations.isEmpty {
       membershipRollbackBaseline.clear()
-    }
-  }
-
-  /// When the room was tapped again, the app had already read that this claim's
-  /// call was gone: the user's other device took it. The claim's late answer
-  /// can't stand in for that tap, so the app reads where the call is and sends it.
-  /// A call taken after the tap stays where it went.
-  private func isOutdated(_ event: GridMembershipSyncEvent, for queued: QueuedMembership) -> Bool {
-    switch event {
-      case let .created(operation, response), let .joined(operation, response), let .moved(operation, response):
-        guard let absence = queued.knownAbsence,
-              let revision = response.grids.first(where: { $0.spaceID == operation.spaceID })?.revision
-        else { return false }
-        // The same revision is the same content, so that answer doesn't have you in the room either.
-        return revision <= absence
-      case .left, .failed:
-        return false
     }
   }
 
@@ -1947,41 +1920,38 @@ public final class GridRoomService {
     ))
   }
 
-  /// A change got no answer, so the server may or may not have made it.
-  /// Nothing is undone: the newest wish stays on screen, the app stays busy so
-  /// later taps queue behind it, and a fresh read decides what to send next.
-  /// Returns false when the change should settle as a plain failure instead.
-  private func beginMembershipRepair(
+  /// A change got no answer, so it may or may not have landed. Nothing is undone:
+  /// the newest wish stays on screen, later taps wait behind it, and it is sent
+  /// again once Grid is reachable. Join, move and Leave are harmless to repeat; a
+  /// repeated create finds the room it made while you are still alone in it.
+  /// False gives up.
+  private func resendAfterLostAnswer(
     operation: GridMembershipOperation,
     mutation: OptimisticMembershipMutation?,
     queued: QueuedMembership?,
-    wasCancelled: Bool,
-    rejection: String?,
-    isResend: Bool
+    wasCancelled: Bool
   ) -> Bool {
     // An automatic resume is never repeated on its own; the user's Resume decides.
     guard !operation.isAutomatic || queued != nil || wasCancelled else { return false }
-    // Nothing is uncertain after a plain refusal, so it never waits for the connection to return.
-    let mayHaveLanded = rejection == nil || isResend
-    guard mayHaveLanded || realtimeReady else { return false }
     // Leave and Cancel drop any held pick, so a held pick is always newer.
-    let intent: GridMembershipIntent = if let queued {
+    let wish: GridMembershipIntent = if let queued {
       queued.intent.membershipIntent
     } else if wasCancelled {
       .leave
     } else {
       GridMembershipIntent(operation.kind, spaceID: operation.spaceID)
     }
-    let attempts = membershipRetry?.intent == intent ? (membershipRetry?.attempts ?? 0) + 1 : 1
-    guard attempts < Self.membershipRepairAttempts else {
-      membershipRetry = nil
-      log.warning("GRID_TRACE phase=membership_repair_exhausted attempts=\(attempts)")
+    // A pick held behind the lost change has not gone out yet, so this loss isn't one of its sends.
+    let sends = queued != nil ? 0 : unansweredSends?.wish == wish ? (unansweredSends?.count ?? 0) + 1 : 1
+    guard sends < Self.unansweredSendLimit else {
+      unansweredSends = nil
+      log.warning("GRID_TRACE phase=membership_resend_exhausted sends=\(sends)")
       return false
     }
-    membershipRetry = (intent, attempts)
+    unansweredSends = (wish, sends)
     membershipMutationInFlight = true
-    cancelPendingMembershipClaim = false
     queuedMembership = queued
+    unanswered = GridUnansweredChange(wish: wish, operation: operation, displayRevision: mutation?.revision)
     if let mutation {
       pendingMembershipMutations[mutation.revision] = mutation
     }
@@ -1990,225 +1960,186 @@ public final class GridRoomService {
       health.joinRetried()
     }
     mediaCoordinator.restoreAutomaticMicrophoneChangeIfCurrent(operation.automaticMicrophoneChange)
-    var spaceIDs: Set<Int64> = [operation.spaceID]
-    if let call = currentCall {
-      spaceIDs.insert(call.spaceID)
-    }
-    let createdIn: Int64? = if mayHaveLanded, case .create = operation.kind,
-                               intent == .create(spaceID: operation.spaceID)
-    {
-      operation.spaceID
-    } else {
-      nil
-    }
-    membershipRepairSequence &+= 1
-    membershipRepair = GridMembershipRepair(
-      id: membershipRepairSequence,
-      intent: intent,
-      displayRevision: mutation?.revision,
-      spaceIDs: spaceIDs,
-      accountToken: operation.accountToken,
-      unansweredCreateSpaceID: createdIn,
-      originRoomID: currentCall?.ownedByCurrentSession == true ? currentCall?.roomID : nil,
-      mayHaveLanded: mayHaveLanded,
-      rejection: rejection,
-      refusedMembershipID: rejection == nil ? nil : operation.expectedMembershipID
-    )
     log.warning(
-      "GRID_TRACE phase=membership_repair_scheduled intent=\(intent.logDescription) attempt=\(attempts) realtime_ready=\(realtimeReady)"
+      "GRID_TRACE phase=membership_resend_scheduled wish=\(wish.logDescription) send=\(sends) realtime_ready=\(realtimeReady)"
     )
-    // A later attempt gives a slow original change time to commit first.
-    scheduleMembershipRepair(after: .seconds(attempts - 1))
+    // A later send gives a slow original change time to commit first.
+    scheduleResend(after: .seconds(max(sends - 1, 0)))
     return true
   }
 
-  private func scheduleMembershipRepair(after delay: Duration = .zero) {
-    membershipRepairTask?.cancel()
-    membershipRepairTask = Task { [weak self] in
+  private func scheduleResend(after delay: Duration = .zero) {
+    resendTask?.cancel()
+    resendTask = Task { [weak self] in
       if delay > .zero {
         try? await Task.sleep(for: delay)
       }
       guard !Task.isCancelled else { return }
-      await self?.repairMembership()
+      self?.resendNewestWish()
     }
   }
 
-  private func repairMembership() async {
-    guard let repair = membershipRepair else { return }
-    // Offline the wish just waits; the connection coming back resumes it.
-    guard realtimeReady else { return }
-    let accessRevisions = spaceAccessRevisions
-    let api = api
-    do {
-      let home = try await gridWithinDeadline(membershipReplyDeadline) {
-        try await api.home(accountToken: repair.accountToken)
-      }
-      var spaceIDs = repair.spaceIDs
-      if let call = home.currentCall {
-        spaceIDs.insert(call.spaceID)
-      }
-      var snapshots: [InlineProtocol.Grid] = []
-      for spaceID in spaceIDs.sorted() where grids[spaceID] != nil || enabledSpaceIDs.contains(spaceID) {
-        try await snapshots.append(gridWithinDeadline(membershipReplyDeadline) {
-          try await api.grid(spaceID: spaceID, accountToken: repair.accountToken).grid
-        })
-      }
-      guard !Task.isCancelled, membershipRepair?.id == repair.id else { return }
-      let current = snapshots.filter {
-        accessRevisions[$0.spaceID, default: 0] == spaceAccessRevisions[$0.spaceID, default: 0]
-      }
-      finishMembershipRepair(repair, home: home, snapshots: current)
-    } catch {
-      // A read cut short by a newer schedule (reconnect, network change) is
-      // not a failed read: that schedule reads again.
-      guard !Task.isCancelled, membershipRepair?.id == repair.id, realtimeReady else { return }
-      membershipRepair?.readFailures += 1
-      log.warning("GRID_TRACE phase=membership_repair_read_failed failures=\(membershipRepair?.readFailures ?? 0)")
-      // After a plain refusal nothing is uncertain, so a failed read does not keep the tap waiting.
-      let isSettled = !repair.mayHaveLanded && repair.intent != .leave
-        && queuedMembership == nil && !cancelPendingMembershipClaim
-      if isSettled || (membershipRepair?.readFailures ?? 0) >= Self.membershipRepairAttempts {
-        abandonMembershipRepair()
-      } else {
-        scheduleMembershipRepair(after: .seconds(2))
-      }
-    }
-  }
-
-  /// Applies what the server says, then sends only the user's newest wish
-  /// with a fence from that read. Runs in one main-actor turn after the read,
-  /// so the wish never flickers off screen. A claim for the room the server
-  /// already shows is a harmless retry that returns its credentials.
-  private func finishMembershipRepair(
-    _ repair: GridMembershipRepair,
-    home: GridHomeResult,
-    snapshots: [InlineProtocol.Grid]
-  ) {
-    membershipRepair = nil
-    membershipRepairTask = nil
+  /// Sends the user's newest wish again, in the same main-actor turn that takes
+  /// the unanswered one off the screen, so it never flickers. Offline it waits;
+  /// the connection coming back resumes it.
+  private func resendNewestWish() {
+    guard let change = unanswered, realtimeReady else { return }
+    unanswered = nil
+    resendTask = nil
     membershipMutationInFlight = false
     selfReadEpoch &+= 1
-    let userLeft = cancelPendingMembershipClaim
+    let userLeft = cancelPendingMembershipClaim || change.wish == .leave
     cancelPendingMembershipClaim = false
-    if let revision = repair.displayRevision,
-       let mutation = pendingMembershipMutations.removeValue(forKey: revision)
-    {
-      // The read below is skipped when a newer one is already showing, with this tap drawn on it.
-      undoMembershipMutation(mutation)
-    }
-    callTransferEnabled = home.callTransferEnabled
-    currentCall = home.currentCall
-    #if os(iOS)
-    if !home.callTransferEnabled {
-      clearLocalAdmission()
-    }
-    #endif
-    applySnapshot(snapshots)
-    let queued = queuedMembership
-    queuedMembership = nil
-    // Leave and Cancel drop any held pick, so a held pick is newer than them.
-    var intent: GridMembershipIntent = queued?.intent.membershipIntent ?? (userLeft ? .leave : repair.intent)
-    // The create that got no answer did make its room: join it rather than
-    // make another and leave whoever came in.
-    if queued == nil, !userLeft, case let .create(spaceID) = intent, repair.unansweredCreateSpaceID == spaceID,
-       let call = home.currentCall, call.ownedByCurrentSession, call.spaceID == spaceID,
-       call.roomID != repair.originRoomID
-    {
-      intent = .join(roomID: call.roomID)
-    }
-    log.info("GRID_TRACE phase=membership_repair_read intent=\(intent.logDescription) server_room=\(home.currentCall?.roomID ?? 0) owned_here=\(home.currentCall?.ownedByCurrentSession ?? false)")
+    let display = change.displayRevision.flatMap { pendingMembershipMutations.removeValue(forKey: $0) }
     let revisionBefore = membershipMutationRevision
-    if let queued {
+    if let lastTapAt, lastTapAt.duration(to: .now) > unansweredTapLifetime {
+      // Too old to act on: a tap from minutes ago never moves or ends a call. Nothing goes
+      // out, and what the server says shows, with no error.
+      if let queued = queuedMembership {
+        queuedMembership = nil
+        if let revision = queued.displayRevision, let held = pendingMembershipMutations.removeValue(forKey: revision) {
+          undoMembershipMutation(held)
+        }
+      }
+      if let display, !userLeft { undoMembershipMutation(display) }
+      health.joinFailed(.unreachable)
+      log.warning("GRID_TRACE phase=membership_resend_expired wish=\(change.wish.logDescription)")
+    } else if let queued = queuedMembership {
+      // A tap made since is the newest wish: wherever the lost change put the call, it moves it.
+      if let display { undoMembershipMutation(display) }
+      queuedMembership = nil
       runQueuedMembership(queued)
-    } else if !userLeft, intent != .leave, repair.refusedMembershipID == observedMembershipFence() {
-      // Nothing changed hands, so the server meant its refusal. Asking again would change nothing.
+    } else if userLeft {
+      // You stay shown out the whole time.
+      resendLeave(after: change.operation)
     } else {
-      switch intent {
+      if let display { undoMembershipMutation(display) }
+      log.info("GRID_TRACE phase=membership_resend wish=\(change.wish.logDescription)")
+      switch change.wish {
         case let .join(roomID): claimRoom(roomID: roomID, announce: false)
         case let .create(spaceID): claimNewRoom(spaceID: spaceID, announce: false)
         case .move: moveCall(isResend: true)
-        case .leave: leaveOwnedCallAfterRepair()
+        case .leave: break
+      }
+      if !membershipMutationInFlight || membershipMutationRevision == revisionBefore {
+        // The wish could not go out again, e.g. its room is gone.
+        health.joinFailed(.unavailable)
       }
     }
-    if membershipMutationInFlight, membershipMutationRevision != revisionBefore {
-      membershipRepairResendRevision = membershipMutationRevision
-    } else {
-      // Nothing left to send: what the server says is what shows.
-      membershipRetry = nil
-      if intent != .leave, let rejection = repair.rejection {
-        lastError = rejection
-      }
-      health.joinFailed(repair.rejection == nil ? .unavailable : .refused)
+    if !membershipMutationInFlight || membershipMutationRevision == revisionBefore {
+      // Nothing went out: what the server says is what shows. Its reads of your call were
+      // set aside while the change was out, and the lost change may have landed, so ask again.
+      unansweredSends = nil
       if pendingMembershipMutations.isEmpty {
         membershipRollbackBaseline.clear()
+      }
+      let spaceID = change.operation.spaceID
+      let accessCurrent = change.operation.accessRevision == spaceAccessRevisions[spaceID, default: 0]
+      Task { [weak self] in
+        await self?.refreshHome()
+        if accessCurrent {
+          try? await self?.reloadGrid(spaceID: spaceID)
+        }
       }
     }
   }
 
-  /// The user left while a change had no answer. If that change did land,
-  /// this device still holds the call at the server; end it there too.
-  private func leaveOwnedCallAfterRepair() {
-    guard let call = currentCall, call.ownedByCurrentSession,
-          let accountToken = try? auth.beginAccountMutation()
-    else {
+  /// You left while a change was out and its answer can't say which call this device
+  /// holds: it was lost, or the change was refused. Only Leaves go out. The server ends a
+  /// call only for this device, in that room, with that membership, so a Leave never
+  /// touches a call your other device holds. A lost Leave goes again as it was; after a
+  /// claim, the server says what this device holds now, and that is left.
+  private func resendLeave(after operation: GridMembershipOperation) {
+    guard let accountToken = try? auth.beginAccountMutation() else {
       clearLocalAdmission()
       return
     }
-    clearLocalAdmission()
-    if let mutation = optimisticallyLeave(spaceID: call.spaceID) {
-      pendingMembershipMutations[mutation.revision] = mutation
-    } else {
-      membershipMutationRevision &+= 1
-    }
+    membershipMutationRevision &+= 1
     membershipMutationInFlight = true
-    submittedMembership = .leave(spaceID: call.spaceID)
-    membershipSync.submit(GridMembershipOperation(
-      kind: .leave(roomID: call.roomID),
-      spaceID: call.spaceID,
-      expectedMembershipID: call.membershipID,
+    cancelPendingMembershipClaim = true
+    submittedMembership = .leave(spaceID: operation.spaceID)
+    let leave = GridMembershipOperation(
+      kind: operation.kind,
+      spaceID: operation.spaceID,
+      expectedMembershipID: operation.expectedMembershipID,
       intentRevision: localIntentRevision,
       accountToken: accountToken,
       microphoneEnabled: false,
       automaticMicrophoneChange: nil,
-      accessRevision: spaceAccessRevisions[call.spaceID, default: 0],
+      accessRevision: spaceAccessRevisions[operation.spaceID, default: 0],
       revision: membershipMutationRevision,
       startedAt: Date()
-    ))
+    )
+    if case .leave = operation.kind {
+      log.info("GRID_TRACE phase=membership_resend wish=leave")
+      membershipSync.submit(leave)
+      return
+    }
+    log.info("GRID_TRACE phase=membership_resend wish=leave read=home")
+    let api = api
+    let deadline = membershipReplyDeadline
+    leaveReadTask = Task { [weak self] in
+      // A claim that was only slow commits first, so the read sees it.
+      try? await Task.sleep(for: .seconds(1))
+      guard !Task.isCancelled else { return }
+      let home: GridHomeResult
+      do {
+        home = try await gridWithinDeadline(deadline) { try await api.home(accountToken: accountToken) }
+      } catch {
+        guard !Task.isCancelled else { return }
+        // No answer to the read either: counted as one more lost send.
+        await self?.handle(.failed(leave, .unknown(Self.unreachableMessage)))
+        return
+      }
+      guard !Task.isCancelled else { return }
+      self?.leaveHeldCall(home.currentCall, as: leave)
+    }
   }
 
-  /// Grid stayed unreachable while connected. Show what is confirmed and say so.
-  private func abandonMembershipRepair() {
-    guard let repair = membershipRepair else { return }
-    log.warning("GRID_TRACE phase=membership_repair_abandoned intent=\(repair.intent.logDescription)")
-    cancelMembershipRepair()
+  private func leaveHeldCall(_ call: GridCurrentCall?, as leave: GridMembershipOperation) {
+    // Only logout or another account ends this Leave; a tap made meanwhile is queued and runs below.
+    guard leave.revision > retiredMembershipRevision,
+          (try? auth.validateAccountMutation(leave.accountToken)) != nil
+    else { return }
+    leaveReadTask = nil
+    if let call, call.ownedByCurrentSession, queuedMembership == nil {
+      membershipSync.submit(GridMembershipOperation(
+        kind: .leave(roomID: call.roomID),
+        spaceID: call.spaceID,
+        expectedMembershipID: call.membershipID,
+        intentRevision: leave.intentRevision,
+        accountToken: leave.accountToken,
+        microphoneEnabled: false,
+        automaticMicrophoneChange: nil,
+        accessRevision: spaceAccessRevisions[call.spaceID, default: 0],
+        revision: leave.revision,
+        startedAt: Date()
+      ))
+      return
+    }
     membershipMutationInFlight = false
     cancelPendingMembershipClaim = false
-    discardQueuedMembership()
-    health.joinFailed(repair.rejection == nil ? .unreachable : .refused)
-    if let revision = repair.displayRevision,
-       let mutation = pendingMembershipMutations.removeValue(forKey: revision)
-    {
-      rollbackMembershipMutation(mutation)
+    unansweredSends = nil
+    if let queued = queuedMembership {
+      // A room picked since is the newest wish.
+      queuedMembership = nil
+      runQueuedMembership(queued)
+    } else {
+      // This device holds no call: nothing to leave.
+      Task { [weak self] in await self?.refreshHome() }
     }
-    clearLocalAdmission()
-    lastError = repair.rejection ?? Self.unreachableMessage
-    if pendingMembershipMutations.isEmpty {
+    if !membershipMutationInFlight, pendingMembershipMutations.isEmpty {
       membershipRollbackBaseline.clear()
-    }
-    // Whose call it is was left for the repair to decide, so other reads did not update it.
-    Task { [weak self] in
-      for spaceID in repair.spaceIDs where self?.enabledSpaceIDs.contains(spaceID) == true {
-        try? await self?.reloadGrid(spaceID: spaceID)
-      }
     }
   }
 
-  private func cancelMembershipRepair() {
-    membershipRepairTask?.cancel()
-    membershipRepairTask = nil
-    membershipRepair = nil
-    membershipRetry = nil
-    membershipRepairResendRevision = nil
+  private func cancelResend() {
+    resendTask?.cancel()
+    resendTask = nil
+    leaveReadTask?.cancel()
+    leaveReadTask = nil
+    unanswered = nil
+    unansweredSends = nil
   }
 
   private static let unreachableMessage = "Grid isn't answering. Check your connection and try again."
@@ -2540,8 +2471,8 @@ public final class GridRoomService {
         break
       case .connected, .updating:
         if previousState == nil || previousState == .connecting {
-          if membershipRepair != nil {
-            scheduleMembershipRepair()
+          if unanswered != nil {
+            scheduleResend()
           }
           selfReadEpoch &+= 1
           networkRefreshRevision &+= 1
@@ -2574,8 +2505,8 @@ public final class GridRoomService {
       return
     }
     if snapshot.available {
-      if membershipRepair != nil {
-        scheduleMembershipRepair()
+      if unanswered != nil {
+        scheduleResend()
       }
       networkRefreshRevision &+= 1
       avatarStateSync.retryLatestFailure()
@@ -2802,7 +2733,7 @@ public final class GridRoomService {
   private func applyPendingMembershipIntent() {
     // You left while a change was still at the server. A read that sees it
     // land must not bring you back, whether its answer is late or lost.
-    if cancelPendingMembershipClaim || membershipRepair?.intent == .leave,
+    if cancelPendingMembershipClaim || unanswered?.wish == .leave,
        case .leave = submittedMembership
     {
       for spaceID in Array(grids.keys) {
@@ -3061,21 +2992,6 @@ private struct QueuedMembership {
   let intent: Intent
   /// The optimistic join shown while the pick waits, if any.
   let displayRevision: Int?
-  /// The newest snapshot of the space read when the room was picked, if it had you in no room.
-  let knownAbsence: Int64?
-
-  /// False only when the pick is the room the settled claim already joined.
-  func supersedes(_ operation: GridMembershipOperation, succeeded: Bool) -> Bool {
-    guard succeeded else { return true }
-    switch (intent, operation.kind) {
-      case let (.join(roomID), .join(claimedRoomID)), let (.join(roomID), .move(_, claimedRoomID)):
-        return claimedRoomID != roomID
-      case (.move, .move):
-        return false
-      default:
-        return true
-    }
-  }
 }
 
 /// The user's newest wish for their call.
@@ -3104,23 +3020,13 @@ private enum GridMembershipIntent: Equatable {
   }
 }
 
-private struct GridMembershipRepair {
-  let id: Int
-  let intent: GridMembershipIntent
+/// A change that got no answer, waiting to be sent again as the user's newest wish.
+private struct GridUnansweredChange {
+  let wish: GridMembershipIntent
+  /// The change that got no answer.
+  let operation: GridMembershipOperation
   /// The optimistic display of the change that got no answer.
   let displayRevision: Int?
-  let spaceIDs: Set<Int64>
-  let accountToken: AuthAccountMutationToken
-  /// The space of a create that got no answer itself, and the room this
-  /// device held before it: a call here in another room means it landed.
-  let unansweredCreateSpaceID: Int64?
-  let originRoomID: Int64?
-  /// Whether some send of this change may still have been carried out.
-  let mayHaveLanded: Bool
-  /// The server's reason when it refused the last send, and the membership that send carried.
-  let rejection: String?
-  let refusedMembershipID: String?
-  var readFailures = 0
 }
 
 private extension GridMembershipSyncEvent {

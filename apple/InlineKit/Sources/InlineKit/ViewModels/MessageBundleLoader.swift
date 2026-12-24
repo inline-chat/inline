@@ -111,7 +111,6 @@ public enum MessageBundleLoader {
       ) { MessageKey(chatId: $0.chatId, messageId: $0.messageId) }
 
       var acknowledgements: [MessageKey: [Acknowledgement]] = [:]
-      var currentUserAcknowledgements: [Int64: Acknowledgement] = [:]
       var replyThreads: [MessageKey: Chat] = [:]
       for (chatId, chatMessages) in byChat {
         let messageIds = json(Set(chatMessages.map(\.messageId)))
@@ -122,12 +121,6 @@ public enum MessageBundleLoader {
           arguments: [chatId, messageIds]
         ) {
           acknowledgements[MessageKey(chatId: ack.chatId, messageId: ack.maxId), default: []].append(ack)
-        }
-        if let ack = try Acknowledgement.fetchOne(
-          db.cachedStatement(sql: "SELECT * FROM acknowledgement WHERE chatId = ? AND userId = ?"),
-          arguments: [chatId, currentUserId ?? 0]
-        ) {
-          currentUserAcknowledgements[chatId] = ack
         }
         for thread in try Chat.fetchAll(
           db.cachedStatement(sql: """
@@ -271,7 +264,7 @@ public enum MessageBundleLoader {
         full.acknowledgements = (acknowledgements[key] ?? []).map {
           FullAcknowledgement(acknowledgement: $0, userInfo: userInfos[$0.userId])
         }
-        full.currentUserAcknowledgement = currentUserAcknowledgements[message.chatId]
+        full.currentUserAcknowledgement = acknowledgements[key]?.first { $0.userId == currentUserId }
         full.file = message.fileId.flatMap { files[$0] }
         full.photoInfo = message.photoId.flatMap { photoInfosByPhotoId[$0] }
         full.videoInfo = videoInfo(message.videoId)

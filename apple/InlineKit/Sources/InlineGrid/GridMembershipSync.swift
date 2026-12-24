@@ -10,6 +10,11 @@ struct GridMembershipOperation: Equatable, Sendable {
     case join(roomID: Int64)
     case leave(roomID: Int64)
     case move(callID: String, roomID: Int64)
+
+    /// Create, join or move: a change that puts this device's call in a room.
+    var isClaim: Bool {
+      if case .leave = self { false } else { true }
+    }
   }
 
   let kind: Kind

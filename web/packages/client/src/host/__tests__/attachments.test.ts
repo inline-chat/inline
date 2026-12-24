@@ -1,16 +1,11 @@
-import { Method, type ClientMessage } from "@inline-chat/protocol/core"
-import {
-  mediaSendIntents,
-  newClientKey,
-  optimisticMediaRow,
-  rowKey,
-  sentMessageRowId,
-  type AttachmentId,
-  type MessageRow,
-} from "@inline/core-protocol"
+import { Method, UploadKind, type ClientMessage } from "@inline-chat/protocol/core"
+import { newClientKey, rowKey, sentMessageRowId, type AttachmentId, type MessageRow } from "@inline/core-protocol"
+import { mediaSendIntents, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import { chatId as makeChatId } from "@inline/ids"
 import { afterEach, describe, expect, it } from "vitest"
-import { PART_SIZE } from "../../media"
+import { PART_SIZE, type MediaCore } from "../../media"
+import { createImagePreparer } from "../../media/image/prepare-image"
+import { ascii, exif, jpeg } from "../../media/testing/pictures"
 import { testBytes } from "../../media/testing/transfer-server"
 import { blobBytes, mediaOf, MediaModelHost } from "./media-host"
 import { self } from "./model-host"
@@ -91,7 +86,153 @@ describe("attachFile", () => {
   })
 })
 
+/** Files staged through a host with an image preparer: what the server is asked to store for each. */
+describe("what a file is uploaded as", () => {
+  const stage = async (
+    files: readonly { name: string; type: string; width?: number; height?: number; bytes?: readonly number[] }[],
+    image: { width: number; height: number } | null = { width: 1200, height: 900 },
+  ) => {
+    const mh = new MediaModelHost({
+      imagePreparer: createImagePreparer({
+        decode: async (file) => (image && file.type !== "image/svg+xml" ? { ...image, close: () => {} } : undefined),
+        draw: () => ({ isTransparent: () => false, encode: async (type) => new Blob([new Uint8Array(500)], { type }) }),
+      }),
+    })
+    running.push(mh)
+    mh.model.addUser(2n, "Ada")
+    await mh.seedDisk()
+    await mh.start()
+    const results = []
+    for (const [index, { name, type, bytes, ...size }] of files.entries()) {
+      mh.intent(`f${index}`, {
+        kind: "attachFile",
+        attachmentId: attachmentId(),
+        file: new Blob([(bytes ? Uint8Array.from(bytes) : testBytes(5_000, index)) as Uint8Array<ArrayBuffer>], { type }),
+        fileName: name,
+        mimeType: type,
+        ...size,
+      })
+      results.push((await mh.final(`f${index}`)).status)
+    }
+    const accepted = results.filter((status) => status === "confirmed").length
+    await mh.until(() => mh.transfers.finalized.length >= accepted, "uploaded")
+    const uploads = Array.from(mh.transfers.uploads.values(), ({ input }) => [UploadKind[input.kind], input.mimeType, input.fileName])
+    const sent = Array.from(mh.transfers.uploads.values(), ({ parts }) => Array.from(parts.get(0)!))
+    return { results, uploads, sent }
+  }
+
+  it("a photo is named after the type it became, so the server takes it", async () => {
+    const { uploads } = await stage([
+      { name: "IMG_0001.HEIC", type: "image/heic" },
+      { name: "photo.jfif", type: "image/jpeg" },
+      { name: "shot", type: "image/webp" },
+      { name: "Trip.JPEG", type: "image/jpeg" },
+      { name: "v1.2.png", type: "image/png" },
+      { name: "from the web.avif", type: "image/avif" },
+    ])
+    expect(uploads).toEqual([
+      ["PHOTO", "image/jpeg", "IMG_0001.jpg"],
+      ["PHOTO", "image/jpeg", "photo.jpg"],
+      ["PHOTO", "image/jpeg", "shot.jpg"],
+      ["PHOTO", "image/jpeg", "Trip.JPEG"],
+      ["PHOTO", "image/jpeg", "v1.2.jpg"],
+      ["PHOTO", "image/jpeg", "from the web.jpg"],
+    ])
+  })
+
+  it("an image that is no photo goes as a file, under its own name", async () => {
+    const files = [
+      { name: "logo.svg", type: "image/svg+xml" },
+      { name: "party.gif", type: "image/gif", bytes: ascii("GIF89a") },
+    ]
+    expect((await stage(files)).uploads).toEqual([
+      ["DOCUMENT", "image/svg+xml", "logo.svg"],
+      ["DOCUMENT", "image/gif", "party.gif"],
+    ])
+    expect((await stage([{ name: "line.png", type: "image/png" }], { width: 4200, height: 200 })).uploads).toEqual([["DOCUMENT", "image/png", "line.png"]])
+  })
+
+  it("only an MP4 of a known size goes as a video; every other one goes as a file", async () => {
+    const size = { width: 1920, height: 1080 }
+    const { uploads } = await stage([
+      { name: "clip.MP4", type: "video/mp4", ...size },
+      { name: "clip.m4v", type: "video/mp4", ...size },
+      { name: "Screen Recording.mov", type: "video/quicktime", ...size },
+      { name: "clip.webm", type: "video/webm", ...size },
+      { name: "unreadable.mp4", type: "video/mp4" },
+    ])
+    expect(uploads).toEqual([
+      ["VIDEO", "video/mp4", "clip.MP4"],
+      ["VIDEO", "video/mp4", "clip.mp4"],
+      ["DOCUMENT", "video/quicktime", "Screen Recording.mov"],
+      ["DOCUMENT", "video/webm", "clip.webm"],
+      ["DOCUMENT", "video/mp4", "unreadable.mp4"],
+    ])
+  })
+
+  it("no picture and no video goes with its place and camera, also one this browser cannot draw", async () => {
+    const place = [0, 0, 0, 16, ...ascii("udta"), ...ascii("48.9,02.")]
+    const video = [0, 0, 0, 8, ...ascii("ftyp"), 0, 0, 0, 24, ...ascii("moov"), ...place]
+    const files = [
+      { name: "a.jpg", type: "image/jpeg", bytes: jpeg(exif({ make: "Apple" })) },
+      { name: "clip.mov", type: "video/quicktime", bytes: video },
+      { name: "clip.mp4", type: "video/mp4", width: 640, height: 360, bytes: video },
+    ]
+    const { uploads, sent } = await stage(files, null)
+    expect(uploads.map(([kind]) => kind)).toEqual(["DOCUMENT", "DOCUMENT", "VIDEO"])
+    const blanked = [...video.slice(0, 20), ...ascii("free"), ...Array<number>(8).fill(0)]
+    expect(sent).toEqual([jpeg(), blanked, blanked])
+  })
+
+  it("a picture or video the browser has no type for goes by its name", async () => {
+    const video = [0, 0, 0, 8, ...ascii("ftyp"), 0, 0, 0, 24, ...ascii("moov"), 0, 0, 0, 16, ...ascii("udta"), ...ascii("48.9,02.")]
+    const { uploads, sent } = await stage(
+      [
+        { name: "IMG_1.HEIC", type: "", bytes: video },
+        { name: "clip.mov", type: "application/octet-stream", bytes: video },
+        { name: "notes.mov.zip", type: "", bytes: video },
+        { name: "mov", type: "", bytes: video },
+      ],
+      null,
+    )
+    expect(uploads).toEqual([
+      ["DOCUMENT", "image/heic", "IMG_1.HEIC"],
+      ["DOCUMENT", "video/quicktime", "clip.mov"],
+      ["DOCUMENT", "application/octet-stream", "notes.mov.zip"],
+      ["DOCUMENT", "application/octet-stream", "mov"],
+    ])
+    expect(sent.map((bytes) => String.fromCharCode(...bytes).includes("48.9"))).toEqual([false, false, true, true])
+  })
+})
+
 describe("sendMedia", () => {
+  it("the sending row keeps showing the file until the sent one takes it over, without a download", async () => {
+    const mh = await boot()
+    const id = attachmentId()
+    mh.ui.subscribeTo(5, { kind: "media", media: { kind: "attachment", attachmentId: id } })
+    await attach(mh, id, PART_SIZE * 3 + 10)
+    await mh.until(() => mediaOf(mh.ui, 5)?.state === "ready", "local bytes")
+    const clientKey = newClientKey()
+    mh.transport.hold()
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+    await mh.until(() => mediaOf(mh.ui, 5)?.upload?.state === "complete" && sends(mh).length === 1, "uploaded and asked")
+    // Uploaded, the send not answered: the row still says sending, and its bytes are still there.
+    expect(row(mh, clientKey)?.state).toBe("sending")
+    expect(mediaOf(mh.ui, 5)?.state).toBe("ready")
+    // One read of the file for the whole upload.
+    const blobs = mh.ui.patches.flatMap((patch) => patch.resources.flatMap(({ value }) => (value.kind === "media" && value.blob ? [value.blob] : [])))
+    expect(new Set(blobs).size).toBe(1)
+    await mh.settleUntil(mh.transport.release())
+    expect((await mh.final("send")).status).toBe("confirmed")
+    await mh.synced()
+    expect(row(mh, clientKey)?.state).toBe("sent")
+    // The bytes are cached as the server's file (the model's message names none), and the staged copy is gone.
+    const { cache } = (mh.host as unknown as { account: { media: { core: MediaCore } } }).account.media.core
+    const [fileUniqueId] = mh.transfers.finalized
+    expect((await blobBytes(await cache.read({ fileUniqueId: fileUniqueId!, variant: "f" })))!.length).toBe(PART_SIZE * 3 + 10)
+    expect(await uploadsLeft(mh)).toBe(0)
+  })
+
   it("one attachment: optimistic row with its final size, uploaded, sent once with the media ID", async () => {
     const mh = await boot()
     const id = attachmentId()
@@ -243,6 +384,110 @@ describe("sendMedia", () => {
     await mh.until(() => row(mh, clientKey)?.state === "sent", "sent")
     expect(sends(mh)).toHaveLength(1)
     expect(mh.model.messagesWithRandomId(BigInt(clientKey))).toHaveLength(1)
+  })
+
+  it("uploads that fail after a restart say so on their messages, also with the chat closed", async () => {
+    const mh = await boot()
+    mh.transfers.fault({ method: Method.FINISH_UPLOAD, kind: "hold-before", times: 2 })
+    // Two: a closed chat's last message is read at the start, the one before it is not.
+    const attachments = [
+      { attachmentId: attachmentId(), clientKey: newClientKey() },
+      { attachmentId: attachmentId(), clientKey: newClientKey() },
+    ]
+    for (const { attachmentId: id } of attachments) await attach(mh, id, PART_SIZE * 2)
+    mediaSendIntents({ chatId: chat, attachments }).forEach((intent, index) => mh.intent(`send-${index}`, intent))
+    await mh.until(() => mh.transfers.held().length === 2, "both held")
+    await mh.stop()
+    mh.transfers.finalizationFailure = { code: 3, retryable: false }
+    await mh.start()
+    await mh.until(() => mh.transfers.callsOf(Method.FINISH_UPLOAD).length >= 4, "both refused")
+    await mh.synced()
+    mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: chat, anchor: "latest" })
+    await mh.until(() => rows(mh).length === 3, "window")
+    await mh.synced()
+    expect(attachments.map(({ clientKey }) => row(mh, clientKey)?.state)).toEqual(["failed", "failed"])
+  })
+
+  it("goes with its chat when the account is removed while it uploads", async () => {
+    const mh = await boot()
+    mh.transfers.fault({ method: Method.FINISH_UPLOAD, kind: "hold-before" })
+    const id = attachmentId()
+    await attach(mh, id, PART_SIZE * 2)
+    const clientKey = newClientKey()
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+    await mh.until(() => mh.transfers.held().length === 1, "finish held")
+    mh.model.removeSelf(10n)
+    await mh.until(() => rows(mh).length === 0, "chat gone")
+    for (const held of mh.transfers.held()) held.release()
+    await mh.final("send")
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    expect(await uploadsLeft(mh)).toBe(0)
+    expect(await jobsLeft(mh)).toBe(0)
+  })
+
+  it("goes with its chat when the account is removed after it failed", async () => {
+    const mh = await boot()
+    mh.transfers.finalizationFailure = { code: 3, retryable: false }
+    const id = attachmentId()
+    await attach(mh, id, 4096)
+    const clientKey = newClientKey()
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey }] })[0]!)
+    await mh.until(() => row(mh, clientKey)?.state === "failed", "failed row")
+    mh.model.removeSelf(10n)
+    await mh.until(() => rows(mh).length === 0, "chat gone")
+    await mh.stop()
+    await mh.start()
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    expect(await uploadsLeft(mh)).toBe(0)
+    expect(await jobsLeft(mh)).toBe(0)
+  })
+
+  /** An app closed with a file still uploading to a chat the account was removed from. */
+  const closedAfterLosingTheChat = async () => {
+    const mh = await boot()
+    mh.transfers.fault({ method: Method.FINISH_UPLOAD, kind: "hold-before" })
+    const id = attachmentId()
+    await attach(mh, id, PART_SIZE * 2)
+    mh.intent("send", mediaSendIntents({ chatId: chat, attachments: [{ attachmentId: id, clientKey: newClientKey() }] })[0]!)
+    await mh.until(() => mh.transfers.held().length === 1, "finish held")
+    mh.model.removeSelf(10n)
+    await mh.until(() => rows(mh).length === 0, "chat gone")
+    await mh.stop()
+    return mh
+  }
+
+  it("removed while it uploads, and the app closed: it holds up nothing sent after the account is back", async () => {
+    const mh = await closedAfterLosingTheChat()
+    await mh.start()
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    mh.model.addSelf(10n)
+    await mh.synced()
+    mh.ui.subscribeTo(2, { kind: "chatWindow", chatId: chat, anchor: "latest" })
+    await mh.until(() => rows(mh).length > 0, "chat back")
+    const clientKey = newClientKey()
+    mh.intent("text", { kind: "sendText", chatId: chat, clientKey, text: "back" })
+    expect((await mh.final("text")).status).toBe("confirmed")
+    expect(mh.model.messagesWithRandomId(BigInt(clientKey))).toHaveLength(1)
+  })
+
+  it("removed while it uploads, and the disk full at the next start: the app starts and sends nothing", async () => {
+    const mh = await closedAfterLosingTheChat()
+    mh.disk.full = true
+    await mh.start({ online: false })
+    expect(mh.ui.core(1)).toMatchObject({ phase: "ready", storage: "full" })
+    mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
+    await mh.time.advance(60_000)
+    expect(sends(mh)).toHaveLength(0)
+    // The next start with room cleans up.
+    mh.disk.full = false
+    await mh.stop()
+    await mh.start()
+    await mh.synced()
+    expect(await mh.disk.count("pending_transaction")).toBe(0)
+    expect(await uploadsLeft(mh)).toBe(0)
   })
 
   it("rejects a send that names no staged attachment, and malformed attachments, as data", async () => {

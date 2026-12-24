@@ -8,8 +8,8 @@
  *   so opening with the line at the top still shows the date.
  * - `MessageListAppKit.swift` (`canGroup`, `isFirstInGroup`, `isLastInGroup`):
  *   grouping is decided between adjacent messages, ignoring separators: same
- *   sender, at most 300 s apart, same calendar day (and same `via`, neither a
- *   service message: see `breaksGroup`).
+ *   sender, sent the same way (by themselves, or through the same agent or
+ *   bot), at most 300 s apart, same calendar day, neither a service message.
  * - `apple/InlineKit/.../ChatUnreadOpening.swift` (`firstUnreadMessageId`):
  *   the unread line sits above the first message after the read boundary that
  *   is not the viewer's own, and only when the window reaches the boundary.
@@ -85,13 +85,6 @@ export type TimelineItemsInput = {
   /** IANA time zone for calendar days, for example "Europe/Berlin". */
   timeZone: string
   unread?: UnreadInput
-  /**
-   * Hook for grouping rules the contract cannot express yet: return true when
-   * two adjacent messages that otherwise group must not (a different `via`
-   * signature, a service message). Mac: `canGroup` checks
-   * `isServiceMessage` and `via`. TODO(contract): `MessageRow` has neither.
-   */
-  breaksGroup?: (earlier: MessageRow, later: MessageRow) => boolean
 }
 
 export type TimelineItemsResult = {
@@ -158,18 +151,20 @@ const compareIds = (a: MessageID, b: MessageID): number => {
 
 const isOwn = (row: MessageRow, viewerId: UserID): boolean => row.out || row.fromId === viewerId
 
+/** Sent the same way: by the person themselves, or by the same agent or bot for them. */
+const sameVia = (a: MessageRow["via"], b: MessageRow["via"]): boolean => {
+  if (a?.kind === "app") return b?.kind === "app" && a.app === b.app
+  if (a?.kind === "bot") return b?.kind === "bot" && a.botUserId === b.botUserId
+  return b === undefined
+}
+
 /** Whether two adjacent messages share a sender run. Mac: `canGroup`. */
-export const canGroup = (
-  earlier: MessageRow,
-  later: MessageRow,
-  timeZone: string,
-  breaksGroup?: TimelineItemsInput["breaksGroup"],
-): boolean => {
+export const canGroup = (earlier: MessageRow, later: MessageRow, timeZone: string): boolean => {
+  if (earlier.service !== undefined || later.service !== undefined) return false
   if (earlier.fromId !== later.fromId) return false
+  if (!sameVia(earlier.via, later.via)) return false
   if (later.date - earlier.date > GROUP_MAX_GAP_SECONDS) return false
-  if (dayKeyOf(earlier.date, timeZone) !== dayKeyOf(later.date, timeZone)) return false
-  if (breaksGroup?.(earlier, later)) return false
-  return true
+  return dayKeyOf(earlier.date, timeZone) === dayKeyOf(later.date, timeZone)
 }
 
 /** The most items one album draws; a longer run splits (Mac `MessageAlbums.maxSize`). */
@@ -235,7 +230,7 @@ export const timelineItems = (
   input: TimelineItemsInput,
   previous?: readonly TimelineItem[],
 ): TimelineItemsResult => {
-  const { rows, viewerId, timeZone, unread, breaksGroup } = input
+  const { rows, viewerId, timeZone, unread } = input
   const lineAbove = unread
     ? (unread.lineAbove ?? resolveUnreadLine(rows, unread.boundary, viewerId, unread.reachesHistoryStart))
     : undefined
@@ -284,8 +279,8 @@ export const timelineItems = (
     const before = index > 0 ? rows[index - 1] : undefined
     const after = runEnd + 1 < rows.length ? rows[runEnd + 1] : undefined
     const last = rows[runEnd]!
-    const firstInGroup = !before || !canGroup(before, row, timeZone, breaksGroup)
-    const lastInGroup = !after || !canGroup(last, after, timeZone, breaksGroup)
+    const firstInGroup = !before || !canGroup(before, row, timeZone)
+    const lastInGroup = !after || !canGroup(last, after, timeZone)
     let key = messageItemKey(row)
     if (row.groupedId !== undefined && isAlbumItem(row)) {
       const groupKey = albumItemKey(row.groupedId)

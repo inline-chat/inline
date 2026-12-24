@@ -3,7 +3,7 @@
  * fields so they are tested without a DOM.
  */
 
-import type { OpenIntent, OS } from "@inline/view"
+import { isComposingEvent, type OpenIntent, type OS } from "@inline/view"
 
 export type Modifiers = {
   readonly metaKey?: boolean
@@ -12,7 +12,7 @@ export type Modifiers = {
   readonly shiftKey?: boolean
 }
 
-export type KeyInput = Modifiers & { readonly key: string; readonly isComposing?: boolean }
+export type KeyInput = Modifiers & { readonly key: string; readonly isComposing?: boolean; readonly keyCode?: number }
 
 /** The platform's command modifier: Cmd on Mac, Ctrl elsewhere. */
 export const hasCommand = (event: Modifiers, os: OS): boolean => (os === "mac" ? !!event.metaKey : !!event.ctrlKey)
@@ -85,7 +85,7 @@ export const listKeyAction = (
   event: KeyInput,
   context: { readonly os: OS; readonly typeaheadActive: boolean; readonly openIntent?: OpenIntentMap },
 ): ListKeyAction | undefined => {
-  if (event.isComposing) return undefined
+  if (isComposingEvent(event)) return undefined
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey
   const move = moves[event.key]
   if (move) return plain && !event.shiftKey ? { kind: "move", to: move } : undefined

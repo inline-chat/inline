@@ -46,6 +46,7 @@ export {
   planJump,
   planLanding,
   planTrim,
+  rowInViewOffset,
   withinFollowZone,
   type JumpPhase,
   type Range,

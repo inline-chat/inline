@@ -54,6 +54,7 @@ export function QuickActions(props: { rowId: MessageRowId; controller: MessageAc
         label="More Actions"
         aria-haspopup="menu"
         icon={<ActionIcon icon="more" />}
+        {...{ [QUICK_ACTION_ATTRIBUTE]: "more" }}
         style={styles.button}
         onClick={openMore}
       />

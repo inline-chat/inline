@@ -17,11 +17,12 @@ import {
 } from "@inline/chat-ui"
 import { createDerivedModel } from "@inline/reactive/solid"
 import { Button, Progress, sx } from "@inline/ui/solid"
+import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { createMemo, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
+import { createMemo, createSignal, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js"
 import { FormController, formLockReason } from "./form-controller"
 import { contentText, RichTextView } from "./RichText"
 import type { RowContent } from "./row-content"
@@ -47,6 +48,9 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
     return lock() === undefined && controller().editable(props.block)
   }
   const sending = () => session().phase === "submitting"
+  // Sent from here, or on its way: its button is marked as off, not disabled, which would drop keyboard focus.
+  const [handedIn, setHandedIn] = createSignal(false)
+  const done = () => handedIn() && session().phase !== "editing"
   const statusId = createUniqueId()
   const set = (fieldId: string, answer: FormAnswer) => controller().setAnswer(props.block, fieldId, answer)
 
@@ -57,7 +61,13 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
       aria-describedby={error() || lock() ? statusId : undefined}
       onSubmit={(event) => {
         event.preventDefault()
-        if (editable()) void controller().submit(props.block)
+        if (!editable()) return
+        const form = controller()
+        void form.submit(props.block)
+        if (form.session.peek().phase !== "submitting") return
+        setHandedIn(true)
+        // Sent with Enter in a field: the fields are off now.
+        if (event.currentTarget.contains(document.activeElement)) event.submitter?.focus()
       }}
       {...stylex.attrs(styles.form)}
     >
@@ -72,7 +82,14 @@ export function FormView(props: { block: FormBlock; ctx: RowContent }) {
         {(field) => <Field field={field()} session={session()} editable={editable()} ctx={props.ctx} onAnswer={set} />}
       </For>
       <div {...stylex.attrs(styles.footer)}>
-        <Button type="submit" variant="primary" size="small" disabled={!editable() || sending()}>
+        <Button
+          type="submit"
+          variant="primary"
+          size="small"
+          disabled={!editable() && !done()}
+          aria-disabled={done() ? "true" : undefined}
+          style={done() && styles.off}
+        >
           {sending() && <Progress variant="spinner" label="Sending" />}
           {formButtonLabel(props.block, session())}
         </Button>
@@ -384,7 +401,11 @@ function OptionRow(props: {
   )
 }
 
+/** 12 px at the default text size, wherever it is nested. */
+const SMALL_TEXT = `calc(${chatText.messageFontSize} * 12 / 13)`
+
 const styles = stylex.create({
+  off: { opacity: 0.45, pointerEvents: "none" },
   form: {
     display: "flex",
     flexDirection: "column",
@@ -405,13 +426,13 @@ const styles = stylex.create({
   },
   title: { fontWeight: font.weightSemibold },
   field: { display: "flex", flexDirection: "column", gap: space.xs, minInlineSize: 0 },
-  header: { fontSize: font.sizeCallout, fontWeight: font.weightSemibold, color: color.secondaryLabel },
+  header: { fontSize: SMALL_TEXT, fontWeight: font.weightSemibold, color: color.secondaryLabel },
   // Flex: the label's text is a block, which would push the required mark to its own line.
   label: { display: "flex", alignItems: "baseline", columnGap: "3px", fontWeight: font.weightMedium },
   required: { color: color.destructive },
   input: {
     minInlineSize: 0,
-    blockSize: "28px",
+    minBlockSize: "28px",
     paddingInline: space.md,
     boxSizing: "border-box",
     borderWidth: "1px",
@@ -421,11 +442,11 @@ const styles = stylex.create({
     backgroundColor: color.control,
     color: color.controlText,
     fontFamily: "inherit",
-    fontSize: font.sizeBody,
+    fontSize: chatText.messageFontSize,
     outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
     opacity: { default: 1, ":disabled": 0.6 },
   },
-  textarea: { blockSize: "auto", minBlockSize: "56px", paddingBlock: space.xs, resize: "vertical" },
+  textarea: { minBlockSize: "56px", paddingBlock: space.xs, resize: "vertical" },
   number: { inlineSize: "120px" },
   options: { display: "flex", flexDirection: "column", gap: space.xxs },
   option: {
@@ -454,6 +475,6 @@ const styles = stylex.create({
   toggleRow: { flexDirection: "row", alignItems: "flex-start", gap: space.sm, cursor: "pointer" },
   toggleText: { display: "flex", flexDirection: "column", gap: "1px" },
   footer: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: space.md },
-  status: { fontSize: font.sizeCallout, color: color.secondaryLabel },
+  status: { fontSize: SMALL_TEXT, color: color.secondaryLabel },
   error: { color: color.destructive },
 })

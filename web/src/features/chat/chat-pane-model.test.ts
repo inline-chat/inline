@@ -1,6 +1,7 @@
 import type { DraftRow, MessageRow, MessageRowId, QueryDescriptor, WindowResource } from "@inline/core-protocol"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { manualTime, signal } from "@inline/reactive"
+import { createFakeHost } from "@inline/timeline/testing"
 import { AccountSession } from "@inline/view/features"
 import { describe, expect, it, vi } from "vitest"
 import { coreHarness, microtasks } from "../../app/test-fixtures"
@@ -37,7 +38,8 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
   const session = new AccountSession({ userId: me, token: "t", connect: () => core.connection, clock: time })
   const paneId = session.workspace.focusedPaneId.peek()
   const events: string[] = []
-  const pane = new ChatPaneModel({
+  const moved: [ChatID, ChatID][] = []
+  const options: ChatPaneOptions = {
     session,
     timeZone: "UTC",
     clock: { now: () => time.now(), setTimeout: () => () => {} },
@@ -45,9 +47,11 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
     hooks: {
       onSwitch: () => events.push("switch"),
       onRowsShown: () => events.push("rows"),
+      onReplaced: (from, to) => void moved.push([from, to]),
     },
     ...extra,
-  })
+  }
+  const pane = new ChatPaneModel(options)
   pane.follow(paneDestination(session.workspace, paneId))
   const isWindow = (chat: number) => (query: QueryDescriptor) => query.kind === "chatWindow" && query.chatId === cid(chat)
   const flush = async () => {
@@ -61,7 +65,7 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
     await flush()
   }
   const open = (chat: number) => session.workspace.open({ kind: "chat", chatId: cid(chat) })
-  return { time, core, session, pane, events, answer, open, flush, isWindow }
+  return { time, core, session, options, pane, events, moved, answer, open, flush, isWindow }
 }
 
 describe("ChatPaneModel", () => {
@@ -116,6 +120,133 @@ describe("ChatPaneModel", () => {
     expect(chat.target.messageId).toBe(mid(1))
   })
 
+  it("jumps again when the message it shows is opened again, and on nothing else", async () => {
+    const s = setup()
+    const { workspace } = s.session
+    const paneId = workspace.focusedPaneId.peek()
+    s.pane.jumpOnReopen(workspace, paneId)
+    const link = { kind: "message", chatId: cid(5), messageId: mid(1) } as const
+    workspace.open(link)
+    const jump = vi.spyOn(s.pane.current.peek()!.timeline, "jumpToMessage")
+    // Still loading: the chat opens at the message by itself.
+    workspace.open(link)
+    expect(jump).not.toHaveBeenCalled()
+    await s.answer(5, [message(5, 1), message(5, 2)])
+    jump.mockClear()
+
+    workspace.open(link)
+    expect(jump.mock.calls).toEqual([[mid(1), { highlight: true }]])
+
+    // Another pane opened, reopened, focused and closed; new rows; the chat itself opened.
+    workspace.open(link, { intent: "newPane" })
+    workspace.open(link)
+    workspace.focus(paneId)
+    workspace.closePane(workspace.panes.peek()[1]!.id)
+    await s.answer(5, [message(5, 1), message(5, 2), message(5, 3)])
+    s.open(5)
+    s.open(5)
+    expect(jump).toHaveBeenCalledTimes(1)
+
+    s.pane.dispose()
+    workspace.open(link)
+    workspace.open(link)
+    expect(jump).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a reply thread that opened before the server had made it", () => {
+    const start = async () => {
+      const s = setup()
+      const { workspace } = s.session
+      const paneId = workspace.focusedPaneId.peek()
+      const back = vi.fn(() => void workspace.back(paneId))
+      s.pane.followReplaced(workspace, paneId, back)
+      s.open(5)
+      await s.answer(5, [message(5, 1)])
+      const thread = (id: number) => ({ kind: "thread", parentChatId: cid(5), threadId: cid(id) }) as const
+      const replaced = (id: number, by: number) => s.answer(id, [], { replacedBy: cid(by) })
+      const shown = () => ({ on: workspace.destination(paneId), behind: workspace.backEntries(paneId).map((entry) => entry.destination).filter(({ kind }) => kind !== "empty") })
+      return { ...s, workspace, paneId, back, thread, replaced, shown }
+    }
+    const parent = { kind: "chat", chatId: cid(5) } as const
+
+    it("goes on to the thread that somebody else started first, in the same place of the history", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      await s.replaced(90, 91)
+      expect(s.shown()).toEqual({ on: s.thread(91), behind: [parent] })
+      expect(s.pane.current.peek()?.chatId).toBe(cid(91))
+      expect(s.moved).toEqual([[cid(90), cid(91)]])
+
+      // Opened from the sidebar, or by a link to a message in it.
+      s.open(92)
+      await s.replaced(92, 93)
+      expect(s.shown().on).toEqual({ kind: "chat", chatId: cid(93) })
+      s.workspace.open({ kind: "message", chatId: cid(94), messageId: mid(1) })
+      await s.replaced(94, 95)
+      expect(s.shown().on).toEqual({ kind: "chat", chatId: cid(95) })
+      expect(s.back).not.toHaveBeenCalled()
+    })
+
+    it("goes back to the chat when the server would not make it", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      await s.replaced(90, 5)
+      expect(s.shown()).toEqual({ on: parent, behind: [] })
+      expect(s.back).toHaveBeenCalledTimes(1)
+      expect(s.moved).toEqual([[cid(90), cid(5)]])
+
+      // Forward to it: back again.
+      s.workspace.forward(s.paneId)
+      await s.flush()
+      expect(s.shown()).toEqual({ on: parent, behind: [] })
+    })
+
+    it("shows the chat in its place when that is not where the pane came from", async () => {
+      const s = await start()
+      s.open(6)
+      s.workspace.open(s.thread(90))
+      await s.replaced(90, 5)
+      expect(s.shown()).toEqual({ on: parent, behind: [{ kind: "chat", chatId: cid(6) }, parent] })
+      expect(s.back).not.toHaveBeenCalled()
+    })
+
+    it("leaves a pane alone that shows something else by then, until it comes back", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      s.open(6)
+      await s.replaced(90, 91)
+      expect(s.shown().on).toEqual({ kind: "chat", chatId: cid(6) })
+      s.workspace.back(s.paneId)
+      await s.flush()
+      expect(s.shown()).toEqual({ on: s.thread(91), behind: [parent] })
+    })
+
+    it("closes the pane that was opened for it, beside the chat", async () => {
+      const s = await start()
+      const beside = async (id: number, by: number) => {
+        s.workspace.open(s.thread(id), { intent: "otherPane" })
+        const paneId = s.workspace.focusedPaneId.peek()
+        const pane = new ChatPaneModel(s.options)
+        pane.follow(paneDestination(s.workspace, paneId))
+        pane.followReplaced(s.workspace, paneId, s.back)
+        await s.replaced(id, by)
+        return s.workspace.panes.peek().map(({ id }) => s.workspace.destination(id))
+      }
+      expect(await beside(90, 5)).toEqual([parent])
+      expect(s.workspace.focusedPaneId.peek()).toBe(s.paneId)
+      // The thread somebody else started stays beside it.
+      expect(await beside(91, 92)).toEqual([parent, s.thread(92)])
+    })
+
+    it("goes nowhere once the pane is closed", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      s.pane.dispose()
+      await s.replaced(90, 91)
+      expect(s.shown().on).toEqual(s.thread(90))
+    })
+  })
+
   it("opens a message link around that message", () => {
     const s = setup()
     s.session.workspace.open({ kind: "message", chatId: cid(5), messageId: mid(40) })
@@ -156,6 +287,81 @@ describe("ChatPaneModel", () => {
     await s.flush()
     expect(followed).toEqual([null, { text: "hello", revision: 3 }, null])
     stop()
+  })
+
+  describe("what the timeline no longer draws", () => {
+    /** The chat on screen. */
+    const onScreen = () => {
+      const fake = createFakeHost({ viewportHeight: 600, devicePixelRatio: 1 })
+      const s = setup({ clock: fake.clock, frames: fake.frames })
+      s.open(5)
+      const chat = s.pane.current.peek()!
+      chat.timeline.attach(fake.host)
+      const draw = () => {
+        for (let frame = 0; frame < 30; frame += 1) {
+          fake.setRows(chat.timeline.rendered.peek().map((item) => ({ key: item.key, height: 60 })))
+          fake.frame()
+        }
+      }
+      return {
+        ...s,
+        chat,
+        /** The core answers, and the page draws what the timeline asks for. */
+        show: async (rows: MessageRow[], extra: Partial<WindowResource> = {}) => {
+          await s.answer(5, rows, extra)
+          draw()
+        },
+        released: () => s.core.endpoint.commands("trimWindow").map((command) => command.keep),
+      }
+    }
+
+    const messages = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => message(5, from + index))
+
+    it("is not what only just came: older messages, above which the day's line moves", async () => {
+      const s = onScreen()
+      await s.show(messages(2, 2), { hasOlder: true })
+      await s.show(messages(1, 2))
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(2)
+
+      // A page, for a reader at the end of a full view.
+      await s.show(messages(101, 150), { hasOlder: true })
+      await s.show(messages(51, 150), { hasOlder: true })
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(100)
+      expect(s.released()).toEqual([])
+    })
+
+    it("is not what went and came back", async () => {
+      const s = onScreen()
+      await s.show(messages(1, 3))
+      await s.show([])
+      await s.show(messages(4, 4), { hasOlder: true })
+      await s.show(messages(1, 4))
+      await s.show(messages(1, 3))
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(3)
+      expect(s.released()).toEqual([])
+    })
+
+    it("is not what a jump leaves behind", async () => {
+      const s = onScreen()
+      await s.show(messages(1, 250))
+      await s.show(messages(1, 400))
+      const drawn = s.chat.timeline.rendered.peek().length
+      s.chat.timeline.jumpToMessage(mid(20))
+      await s.show(messages(1, 400))
+      expect(s.chat.timeline.rendered.peek().length).toBeLessThan(drawn)
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(400)
+      expect(s.released()).toEqual([])
+    })
+
+    it("goes from the core's memory once there is much of it, and an album stays whole", async () => {
+      const s = onScreen()
+      const photo = (row: MessageRow): MessageRow => ({ ...row, groupedId: "8", media: { kind: "photo", id: `p${row.messageId}`, width: 10, height: 10 } } as unknown as MessageRow)
+      await s.show(messages(1, 5))
+      await s.show([...messages(1, 397), ...messages(398, 400).map(photo)])
+      expect(s.chat.timeline.items.peek().at(-1)).toMatchObject({ album: [{ messageId: "398" }, { messageId: "399" }, { messageId: "400" }] })
+      expect(s.released()).toEqual([{ from: mid(199) }])
+      expect(s.chat.model.rowKeys.peek()).toHaveLength(202)
+    })
   })
 
   it("tells the timeline that the first page was refused, and again when it is not", async () => {

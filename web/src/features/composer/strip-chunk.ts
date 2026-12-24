@@ -1,8 +1,8 @@
 /**
- * The attachment strip's chunk (`AttachmentStripView.tsx`), loaded when the
- * first file is added (`ComposerAttachments.add` calls `load`), so a
- * composer without attachments carries none of it. `AttachmentStrip`
- * renders it from `value` once here.
+ * The attachment strip's chunk (`AttachmentStripView.tsx`), loaded by the
+ * shell's warm-up or when the first file is added (`ComposerAttachments.add`
+ * calls `load`), so a composer without attachments carries none of it in the
+ * first frame. `AttachmentStrip` renders it from `value` once here.
  *
  * App registration (`web/src/app/view-chunks.ts`):
  * `attachmentStrip: () => import("../features/composer/AttachmentStripView")`

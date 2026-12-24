@@ -3,7 +3,8 @@
  * fractional row heights like real text (19.59375 px lines). Driven like the
  * browser lab (`web/src/lab/timeline/operations.ts`): sample the anchored
  * row's top before an operation and two frames after it, and sum the signed
- * results. Budget: under 0.5 px accumulated over 100 repetitions.
+ * results. Budget: under one of the screen's own pixels accumulated over 100
+ * repetitions, which is what rounding the first and the last reading can make.
  */
 import { describe, expect, it } from "vitest"
 import type { MessageRow } from "@inline/core-protocol"
@@ -12,7 +13,6 @@ import { SCROLL_ROUNDINGS, type ScrollRounding } from "./testing/fake-host"
 import { history } from "./testing/fixtures"
 import { createHarness, LIVE, type Harness } from "./testing/harness"
 
-const ACCUMULATED_BUDGET = 0.5
 const PER_OPERATION_BUDGET = 1
 
 /** Text-like heights: padding plus lines of 19.59375 px, plus a little extra. */
@@ -78,7 +78,7 @@ describe.each(policies)("accumulated drift, scrollTop %s at %sx", (scrollRoundin
     const accumulated = finals.reduce((sum, rep) => sum + rep.final, 0)
     const worst = Math.max(...finals.map((rep) => Math.max(rep.maxAbs, Math.abs(rep.final))))
     expect(worst).toBeLessThan(PER_OPERATION_BUDGET)
-    expect(Math.abs(accumulated)).toBeLessThan(ACCUMULATED_BUDGET)
+    expect(Math.abs(accumulated)).toBeLessThan(1 / devicePixelRatio)
   }
 
   it("resizing rows above the viewport, 100 times", () => {

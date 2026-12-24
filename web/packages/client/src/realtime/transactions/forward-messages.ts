@@ -8,6 +8,7 @@ import { Method } from "@inline-chat/protocol/core"
 import { protocolId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applySentUpdates } from "../updates"
+import { lostSince } from "./asked"
 import { Mutation, type Transaction } from "./transaction"
 
 export type ForwardMessagesContext = {
@@ -53,11 +54,11 @@ export class ForwardMessagesTransaction
     return input
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "forwardMessages") {
       throw new Error("invalid")
     }
-    applySentUpdates(db, result.forwardMessages.updates)
+    if (!lostSince(db, this.context.toPeerId, asked)) applySentUpdates(db, result.forwardMessages.updates)
   }
 }
 

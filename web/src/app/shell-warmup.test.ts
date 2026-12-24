@@ -36,7 +36,7 @@ describe("the shell's warm-up after its first paint", () => {
     const expected = afterFirstPaint.filter((name) => name !== "content" && !(bootWarmed as readonly string[]).includes(name))
     expect(shellWarmOrder).toEqual(expected)
     // Every name has a warmer (the type says so too), and nothing else is warmed but `content` and the emoji table.
-    const warmers = shellWarmers({ content: () => {}, layers: () => {}, quickSearch: () => {}, chatInfo: () => {}, settings: () => {} })
+    const warmers = shellWarmers({ content: () => {}, layers: () => {}, mentions: () => {}, find: () => {}, quickSearch: () => {}, chatInfo: () => {}, settings: () => {} })
     expect(Object.keys(warmers).sort()).toEqual([...shellWarmOrder, "content", "emojiData"].sort())
   })
 

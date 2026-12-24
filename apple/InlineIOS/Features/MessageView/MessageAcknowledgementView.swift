@@ -6,10 +6,10 @@ import UIKit
 /// Who acked a message: one check and their faces in a quiet pill after the time. It never sends a read receipt or an
 /// emoji reaction.
 final class MessageAcknowledgementView: UIView {
-  /// What the pill sits on; it tints that, never with the accent.
-  enum Surface {
+  /// The resting pill is neutral. A white stamp uses the bubble's own color for its mark.
+  enum Surface: Equatable {
     case incomingBubble
-    case outgoingBubble
+    case outgoingBubble(UIColor)
     /// Beside a time drawn over a photo, a video, large emoji or the chat's background.
     case overlay
   }
@@ -20,15 +20,14 @@ final class MessageAcknowledgementView: UIView {
   private static let faceCut: CGFloat = 1.5
 
   private let check = CAShapeLayer()
-  private let countLabel = UILabel()
+  private let count = AcknowledgementCount()
+  private var countFont = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
   private var avatars: [UserAvatarLayerView] = []
   private var actors: [FullAcknowledgement] = []
   private var avatarActors: [FullAcknowledgement] = []
   private var surface = Surface.incomingBubble
 
-  /// What arrived with the last `configure`, until `playArrival` shows it.
-  private var enters = false
-  private var arrivingFaces: Set<Int64> = []
+  private var arrival = AcknowledgementArrival()
   /// The message shown, so a row reused for another one never finishes the last one's motion.
   private var messageId: FullMessage.ID?
   private var leaveID: UInt = 0
@@ -51,17 +50,15 @@ final class MessageAcknowledgementView: UIView {
     check.lineJoin = .round
     check.actions = ["position": NSNull(), "bounds": NSNull(), "strokeColor": NSNull(), "contentsScale": NSNull()]
     layer.addSublayer(check)
-    countLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(
-      for: .monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
-      maximumPointSize: 11
-    )
-    countLabel.adjustsFontForContentSizeCategory = true
-    countLabel.textAlignment = .center
-    countLabel.adjustsFontSizeToFitWidth = true
-    countLabel.minimumScaleFactor = 0.75
-    addSubview(countLabel)
+    layer.addSublayer(count.layer)
+    updateCountFont()
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: MessageAcknowledgementView, _: UITraitCollection) in
+      view.updateCountFont()
+    }
     isAccessibilityElement = true
     accessibilityTraits = .staticText
+    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggle)))
     isHidden = true
     updateColors()
     registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
@@ -79,12 +76,11 @@ final class MessageAcknowledgementView: UIView {
     messageId = message.id
     guard !message.acknowledgementActors.isEmpty else { return hide(animated: animated && !showsOtherMessage) }
     let appears = isHidden || isLeaving
-    let previousFaces = appears || showsOtherMessage ? [] : Set(avatarActors.map(\.acknowledgement.userId))
-    if appears || showsOtherMessage {
-      stopMotion()
-      enters = false
-      arrivingFaces = []
-    }
+    if appears || showsOtherMessage { stopMotion() }
+    // The row supplies animated only for a live update to the same visible message, including
+    // the first Ack when the newly created pill itself has no previous message ID.
+    let next = message.acknowledgementActors
+    arrival.update(from: appears || showsOtherMessage ? [] : actors, to: next, animated: animated && window != nil)
     isLeaving = false
     isHidden = false
     if surface != self.surface {
@@ -92,7 +88,7 @@ final class MessageAcknowledgementView: UIView {
       updateColors()
     }
 
-    actors = message.acknowledgementActors
+    actors = next
     avatarActors = actors.count <= 3 ? actors.filter { $0.userInfo != nil } : []
     for (index, actor) in avatarActors.enumerated() {
       guard let userInfo = actor.userInfo else { continue }
@@ -107,21 +103,11 @@ final class MessageAcknowledgementView: UIView {
     }
     updateAccessibility(message)
 
-    // The row asks for motion only while it keeps showing the same message, so a message's first Ack pops here even
-    // though this pill has not shown that message yet.
-    if animated, window != nil {
-      enters = enters || appears
-      arrivingFaces.formUnion(Set(avatarActors.map(\.acknowledgement.userId)).subtracting(previousFaces))
-    } else {
-      enters = false
-      arrivingFaces = []
-    }
     setNeedsLayout()
   }
 
   func hide(animated: Bool) {
-    enters = false
-    arrivingFaces = []
+    arrival = AcknowledgementArrival()
     guard !isHidden, animated, window != nil else {
       isLeaving = false
       isHidden = true
@@ -133,23 +119,28 @@ final class MessageAcknowledgementView: UIView {
     playRemoval()
   }
 
-  private func updateAccessibility(_ message: FullMessage) {
-    accessibilityLabel = message.acknowledgementLabel
-    if let action = message.acknowledgementAction(currentUserId: Auth.shared.getCurrentUserId()), onToggle != nil {
-      accessibilityCustomActions = [
-        UIAccessibilityCustomAction(
-          name: action.clear ? "Remove Ack" : "Ack",
-          target: self,
-          selector: #selector(performToggleAccessibilityAction)
-        ),
-      ]
-    } else {
-      accessibilityCustomActions = nil
-    }
+  /// Older rows rebuild the pill when its width changes. Recover who joined from the previous
+  /// visible message, then play once the new constraints have positioned it.
+  func prepareArrival(from previous: FullMessage) {
+    guard window != nil, !isHidden, previous.id == messageId else { return }
+    arrival.update(from: previous.acknowledgementActors, to: actors, animated: true)
   }
 
-  @objc private func performToggleAccessibilityAction() -> Bool {
-    guard let onToggle else { return false }
+  private func updateAccessibility(_ message: FullMessage) {
+    accessibilityLabel = message.acknowledgementLabel
+    let action = message.acknowledgementAction(currentUserId: Auth.shared.getCurrentUserId())
+    let enabled = action != nil && onToggle != nil
+    accessibilityTraits = enabled ? .button : .staticText
+    accessibilityHint = enabled ? (action?.clear == true ? "Remove Ack" : "Ack") : nil
+  }
+
+  @objc private func toggle() {
+    guard !isLeaving else { return }
+    onToggle?()
+  }
+
+  override func accessibilityActivate() -> Bool {
+    guard !isLeaving, accessibilityTraits.contains(.button), let onToggle else { return false }
     onToggle()
     return true
   }
@@ -182,11 +173,15 @@ final class MessageAcknowledgementView: UIView {
       )
       maskFace(avatar, covered: index < shown - 1)
     }
-    let remaining = max(0, actors.count - shown)
-    countLabel.text = remaining > 0 ? (shown == 0 ? "\(remaining)" : "+\(remaining)") : nil
-    countLabel.isHidden = remaining == 0
-    let countX = AcknowledgementLayout.countOriginX(visibleAvatarCount: shown)
-    countLabel.frame = CGRect(x: countX, y: 1, width: max(0, bounds.width - countX - 2), height: 14)
+    count.layout(total: actors.count, faces: shown, width: bounds.width, font: countFont, scale: check.contentsScale)
+  }
+
+  private func updateCountFont() {
+    countFont = UIFontMetrics(forTextStyle: .caption2).scaledFont(
+      for: .monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
+      maximumPointSize: 11, compatibleWith: traitCollection
+    )
+    setNeedsLayout()
   }
 
   /// The check in its 10 pt box.
@@ -222,8 +217,8 @@ final class MessageAcknowledgementView: UIView {
 
   private func updateColors() {
     let mark: UIColor = surface == .incomingBubble ? .secondaryLabel : .white
-    countLabel.textColor = mark
     check.strokeColor = mark.resolvedColor(with: traitCollection).cgColor
+    count.layer.foregroundColor = check.strokeColor
     backgroundColor = switch surface {
     case .incomingBubble: .label.withAlphaComponent(0.09)
     case .outgoingBubble: .white.withAlphaComponent(0.24)
@@ -238,72 +233,52 @@ final class MessageAcknowledgementView: UIView {
     /// The time or the bubble's edge starts out of the way first, so the opening pill never touches it.
     static let pillDelay = 0.04
     static let newRowPillDelay = 0.09
-    /// The check starts once the pill has opened far enough to hold it, and the face follows.
-    static let checkDelay = 0.05
-    static let checkDraw = 0.19
     static let faceDelay = 0.09
     static let faceStagger = 0.03
-    /// The nod, in points down: the pill rises as it opens, dips once and settles.
-    static let nod: [CGFloat] = [0, -1.4, 1, 0]
-    static let nodTimes: [NSNumber] = [0, 0.26, 0.58, 1]
-    static let nodDuration = 0.42
     static let removal = 0.14
-    static let reducedFade = 0.16
   }
 
-  private static let motionKey = "ack.motion"
-  private static let nodKey = "ack.nod"
+  private static let motionKey = AcknowledgementArrival.motionKey
   private static let showKey = "ack.show"
 
-  /// The pill springs open with a small nod, its check draws, and the face pops a beat later. Someone joining only pops
-  /// their face. Call it once the pill has its frame, after the row's own animation is set up, so the nod adds to it.
+  /// Called after the row has put the pill in place and started its own animation.
   func playArrival() {
-    let enters = enters
-    let faces = arrivingFaces
-    self.enters = false
-    arrivingFaces = []
-    guard enters || !faces.isEmpty else { return }
+    let arrival = arrival
+    self.arrival = AcknowledgementArrival()
+    guard !arrival.userIds.isEmpty else { return }
     UIView.performWithoutAnimation { layoutIfNeeded() }
-    let arriving = zip(avatarActors, avatars).compactMap { actor, avatar in
-      faces.contains(actor.acknowledgement.userId) && !avatar.isHidden ? avatar.layer : nil
-    }
-    // The row's animation may still be open, and its curve must not replace the one of these.
+
     CATransaction.begin()
     CATransaction.setAnimationTimingFunction(nil)
     defer { CATransaction.commit() }
-
-    guard !UIAccessibility.isReduceMotionEnabled else {
-      for target in enters ? [layer] : arriving {
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.duration = Motion.reducedFade
-        target.add(fade, forKey: Self.motionKey)
-      }
-      return
+    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+    let delay = !arrival.enters || reduceMotion ? 0 : waitsForNewRow ? Motion.newRowPillDelay : Motion.pillDelay
+    let (fill, ink): (UIColor, UIColor) = switch surface {
+    case .incomingBubble: (.label, .systemBackground)
+    case let .outgoingBubble(bubble): (.white, bubble)
+    case .overlay: (.white, .black)
     }
-
-    let pillDelay = !enters ? 0 : waitsForNewRow ? Motion.newRowPillDelay : Motion.pillDelay
-    if enters {
-      SpringPop.add(to: layer, from: 0.1, side: openingSide, spring: .pill, delay: pillDelay, key: Self.motionKey)
-      nod(delay: pillDelay)
-      // Out of sight until it opens.
+    arrival.play(
+      on: layer, check: check, count: count.layer,
+      fill: fill.resolvedColor(with: traitCollection).cgColor, ink: ink.resolvedColor(with: traitCollection).cgColor,
+      openingSide: openingSide,
+      delay: delay, reduceMotion: reduceMotion
+    )
+    guard !reduceMotion else { return }
+    if arrival.enters {
+      // Out of sight until the time has made room for it.
       let show = CABasicAnimation(keyPath: "opacity")
       show.fromValue = 0
       show.duration = 0.02
-      show.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + pillDelay
+      show.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
       show.fillMode = .backwards
       layer.add(show, forKey: Self.showKey)
-      let draw = CABasicAnimation(keyPath: "strokeEnd")
-      draw.fromValue = 0
-      draw.duration = Motion.checkDraw
-      draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
-      draw.beginTime = check.convertTime(CACurrentMediaTime(), from: nil) + pillDelay + Motion.checkDelay
-      draw.fillMode = .backwards
-      check.add(draw, forKey: Self.motionKey)
     }
-    for (index, face) in arriving.enumerated() {
-      let delay = enters ? pillDelay + Motion.faceDelay + Double(index) * Motion.faceStagger : 0
-      SpringPop.add(to: face, from: 0.01, spring: .face, delay: delay, key: Self.motionKey)
+    var faceDelay = arrival.enters ? delay + Motion.faceDelay : 0
+    for (actor, avatar) in zip(avatarActors, avatars) {
+      guard arrival.userIds.contains(actor.acknowledgement.userId), !avatar.isHidden else { continue }
+      SpringPop.add(to: avatar.layer, from: 0.01, spring: .face, delay: faceDelay, key: Self.motionKey)
+      faceDelay += Motion.faceStagger
     }
   }
 
@@ -336,25 +311,13 @@ final class MessageAcknowledgementView: UIView {
 
   private func stopMotion() {
     layer.removeAnimation(forKey: Self.motionKey)
-    layer.removeAnimation(forKey: Self.nodKey)
+    arrival = AcknowledgementArrival()
+    layer.removeAnimation(forKey: AcknowledgementArrival.nodKey)
+    layer.removeAnimation(forKey: AcknowledgementArrival.highlightKey)
+    check.removeAnimation(forKey: AcknowledgementArrival.highlightKey)
+    count.layer.removeAnimation(forKey: AcknowledgementArrival.highlightKey)
     layer.removeAnimation(forKey: Self.showKey)
     check.removeAnimation(forKey: Self.motionKey)
     for avatar in avatars { avatar.layer.removeAnimation(forKey: Self.motionKey) }
-  }
-
-  /// Moves the layer's position, which the pop leaves alone, on top of the row's own move.
-  private func nod(delay: Double) {
-    let animation = CAKeyframeAnimation(keyPath: "position.y")
-    animation.values = Motion.nod
-    animation.keyTimes = Motion.nodTimes
-    animation.timingFunctions = [
-      CAMediaTimingFunction(controlPoints: 0.2, 0.6, 0.4, 1),
-      CAMediaTimingFunction(name: .easeInEaseOut),
-      CAMediaTimingFunction(name: .easeInEaseOut),
-    ]
-    animation.duration = Motion.nodDuration
-    animation.isAdditive = true
-    animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
-    layer.add(animation, forKey: Self.nodKey)
   }
 }

@@ -141,7 +141,7 @@ class FailNextCommitDb extends Db {
   }
 }
 
-describe("reserved chat create and chatCreated blocker", () => {
+describe("a thread made with a reserved ID", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
@@ -169,7 +169,7 @@ describe("reserved chat create and chatCreated blocker", () => {
     expect(transport.sent).toEqual([])
   })
 
-  it("sends create before Inbox open and releases the blocker only after apply", async () => {
+  it("is made before it is opened in the inbox, which waits until the answer is applied", async () => {
     const transport = new MockTransport()
     const auth = new AuthStore()
     const db = new Db({ autoHydrate: false })
@@ -197,7 +197,6 @@ describe("reserved chat create and chatCreated blocker", () => {
           },
         },
         open: true,
-        requiresChatCreated: true,
       }),
     )
 
@@ -299,7 +298,6 @@ describe("reserved chat create and chatCreated blocker", () => {
           },
         },
         open: true,
-        requiresChatCreated: true,
       }),
     )
     await firstDb.flushPersistence()
@@ -347,7 +345,7 @@ describe("reserved chat create and chatCreated blocker", () => {
     await secondClient.stop()
   })
 
-  it("retries only local result persistence before releasing the open blocker", async () => {
+  it("is not made again when its answer could not be stored: what waits goes once it is", async () => {
     const transport = new MockTransport()
     const auth = new AuthStore()
     const db = new FailNextCommitDb({
@@ -377,7 +375,6 @@ describe("reserved chat create and chatCreated blocker", () => {
           },
         },
         open: true,
-        requiresChatCreated: true,
       }),
     )
     await waitFor(() => rpcCalls(transport, Method.CREATE_CHAT).length === 1)
@@ -407,7 +404,7 @@ describe("reserved chat create and chatCreated blocker", () => {
     await client.stop()
   })
 
-  it("fails a dependent Inbox open when reserved creation fails", async () => {
+  it("leaves nothing of a thread the server will not make, and does not open it", async () => {
     const transport = new MockTransport()
     const auth = new AuthStore()
     const db = new Db({ autoHydrate: false })
@@ -435,36 +432,33 @@ describe("reserved chat create and chatCreated blocker", () => {
           },
         },
         open: true,
-        requiresChatCreated: true,
       }),
     )
     await waitFor(() => rpcCalls(transport, Method.CREATE_CHAT).length === 1)
-    const createCall = rpcCalls(transport, Method.CREATE_CHAT)[0]!
-    await transport.emitMessage(
-      ServerProtocolMessage.create({
-        id: 92n,
-        body: {
-          oneofKind: "rpcError",
-          rpcError: {
-            reqMsgId: createCall.id,
-            code: 400,
-            errorCode: RpcError_Code.BAD_REQUEST,
-            message: "CREATE_FAILED",
-            retryAfterSeconds: 0,
+    const refuse = (method: Method, id: bigint) =>
+      transport.emitMessage(
+        ServerProtocolMessage.create({
+          id,
+          body: {
+            oneofKind: "rpcError",
+            rpcError: {
+              reqMsgId: rpcCalls(transport, method)[0]!.id,
+              code: 400,
+              errorCode: RpcError_Code.BAD_REQUEST,
+              message: "REFUSED",
+              retryAfterSeconds: 0,
+            },
           },
-        },
-      }),
-    )
-    await waitFor(
-      () => pending(db).filter((value) => value.status === "failed").length === 2,
-    )
+        }),
+      )
+    await refuse(Method.CREATE_CHAT, 92n)
+    // It may have it, from a call whose answer was lost.
+    await waitFor(() => rpcCalls(transport, Method.GET_CHAT).length === 1)
+    await refuse(Method.GET_CHAT, 93n)
+    await waitFor(() => pending(db).length === 0)
     expect(rpcCalls(transport, Method.UPDATE_DIALOG_OPEN)).toHaveLength(0)
-    expect(db.get(db.ref(DbObjectKind.Chat, chatId(901)))?.createState).toBe(
-      "failed",
-    )
-    expect(db.get(db.ref(DbObjectKind.Dialog, dialogId(-901)))?.open).toBe(
-      false,
-    )
+    expect(db.get(db.ref(DbObjectKind.Chat, chatId(901)))).toBeUndefined()
+    expect(db.get(db.ref(DbObjectKind.Dialog, dialogId(-901)))).toBeUndefined()
     await client.stop()
   })
 })

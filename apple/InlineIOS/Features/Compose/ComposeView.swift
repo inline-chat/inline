@@ -184,7 +184,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     let normalizedText = (textView.text ?? "").replacingOccurrences(of: "\u{FFFC}", with: "")
     let hasText = !normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let hasAttachments = !attachmentItems.isEmpty
-    let hasForward = peerId.map { ChatState.shared.getState(peer: $0).forwardContext != nil } ?? false
+    let hasForward = pendingForward != nil
     let hasPendingVideos = !pendingVideoAttachments.isEmpty
     return ComposeSendEligibility.canSend(
       hasText: hasText,
@@ -232,12 +232,18 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   var autocompleteManager: ComposeAutocompleteManager?
   let draftManager: DraftManager
   /// The message being edited here. Only this composer knows it, so leaving the chat drops the edit, and a
-  /// draft typed later is never sent as one.
+  /// draft typed later or in another window is never sent as one.
   private(set) var editingMessageId: Int64?
   var isEditing: Bool { editingMessageId != nil }
   /// The unsent draft set aside while a message is edited in the composer. It stays the
   /// persisted draft during the edit and comes back once the edit is sent or cancelled.
   var draftBeforeEdit: NSAttributedString?
+  /// The forward this composer would send. An edit goes first: another window can forward into the chat
+  /// while one is open here.
+  private var pendingForward: ChatState.ForwardContext? {
+    guard !isEditing, let peerId else { return nil }
+    return ChatState.shared.getState(peer: peerId).forwardContext
+  }
 
   var isPickerPresented = false
   var activePickerMode: MediaPickerMode = .photos
@@ -1216,7 +1222,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     let state = ChatState.shared.getState(peer: peerId)
     let editingMessageId = self.editingMessageId
     let isEditing = editingMessageId != nil
-    let forwardContext = state.forwardContext
+    let forwardContext = pendingForward
     guard let chatId else { return }
     let hasPendingVideos = !pendingVideoAttachments.isEmpty
     let hasActiveUploads = hasActiveAttachmentUploads
@@ -1691,6 +1697,7 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     sendButton.configuration?.image = UIImage(systemName: imageName)?.withConfiguration(
       UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)
     )
+    sendButton.accessibilityLabel = isEditing ? String(localized: "Save") : String(localized: "Send")
   }
 
   func setupScenePhaseObserver() {
@@ -1782,9 +1789,15 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
     )
   }
 
+  /// Whether something asked for in `scene` is meant here: this composer is on screen in that window.
+  private func isInWindow(of scene: UIWindowScene?) -> Bool {
+    guard let window else { return false }
+    return scene == nil || window.windowScene === scene
+  }
+
   @objc private func handleEditRequest(_ notification: Notification) {
     guard let request = notification.object as? ComposeEditRequest, request.peer == peerId,
-          window != nil else { return }
+          isInWindow(of: request.scene) else { return }
     beginEditing(messageId: request.messageId)
   }
 
@@ -1877,8 +1890,12 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
   }
 
   @objc private func handleForwardStateChange(_ notification: Notification) {
-    // Messages forwarded into this chat take the composer from an edit.
-    if let peerId, (notification.userInfo?["peer"] as? InlineKit.Peer) == peerId { endEditing() }
+    // Messages forwarded into this chat from this window take the composer from an edit.
+    if (notification.userInfo?["peer"] as? InlineKit.Peer) == peerId,
+       isInWindow(of: notification.object as? UIWindowScene)
+    {
+      endEditing()
+    }
     updateEmbedState(animated: true)
     updateSendButtonVisibility()
   }

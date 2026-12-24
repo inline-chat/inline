@@ -1,7 +1,7 @@
 import { Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
 import { DbObjectKind, type UserSettings } from "../../database/models"
-import { applyUpdates } from "../updates/apply-updates"
+import { applyAnswer } from "../updates/apply-updates"
 import {
   patchUserSettings,
   protocolUserSettings,
@@ -9,6 +9,7 @@ import {
   userSettingsRef,
   type UserSettingsPatch,
 } from "../updates/settings"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type UpdateUserSettingsContext = {
@@ -28,6 +29,7 @@ export class UpdateUserSettingsTransaction
 {
   readonly method = Method.UPDATE_USER_SETTINGS
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
+  readonly lane = lanes.settings
 
   constructor(readonly context: UpdateUserSettingsContext) {}
 
@@ -52,7 +54,7 @@ export class UpdateUserSettingsTransaction
     if (!result || result.oneofKind !== "updateUserSettings") {
       throw new Error("invalid")
     }
-    applyUpdates(db, result.updateUserSettings.updates)
+    applyAnswer(db, result.updateUserSettings.updates)
   }
 
   failed(_error: unknown, db: Db) {

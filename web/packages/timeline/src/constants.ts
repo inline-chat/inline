@@ -38,6 +38,17 @@ export const MIN_CORRECTION_PX = 0.5
 export const OFFSET_ROUNDING_TOLERANCE_PX = 1
 
 // ---------------------------------------------------------------------------
+// Keyboard
+
+/**
+ * Space kept between a message the arrow keys moved to and the edge it came
+ * in from: its focus ring shows whole, and the newest message lands at the
+ * exact bottom (it is more than the content's bottom padding). Web-only: the
+ * Mac list has no keyboard movement between messages.
+ */
+export const KEYBOARD_ROW_MARGIN_PX = 12
+
+// ---------------------------------------------------------------------------
 // Scrolling state
 
 /**
@@ -56,8 +67,39 @@ export const INITIAL_ROWS_BASE = 30
 /** Rows when the viewport has no height yet. Mac: `defaultInitialLimit` fallback = 60. */
 export const INITIAL_ROWS_FALLBACK = 60
 
+/**
+ * A chat opens with this many rows of its window, more when they do not fill
+ * the view (`planFirstFrame`, before anything paints), and the others follow
+ * once the first frame is on screen. Web-only: the Mac's table makes views
+ * for the rows on screen alone, while a browser builds and lays out every
+ * row it is given, and that is most of what opening a chat costs.
+ */
+export const FIRST_FRAME_ROWS = 20
+/** The others wait this long: the first frames belong to the chat that just opened, and one passed by on the way to another never builds them. */
+export const REST_DELAY_MS = 100
+/** Then this many come in with each frame. */
+export const REST_ROWS_PER_FRAME = 20
+
+/**
+ * While the reader scrolls, loaded rows within that distance of an edge come
+ * in this many at a time, with each scroll event: sixty in one frame are a
+ * hitch in the middle of a scroll (83 ms on the slowed-down CPU), and eight
+ * fit in a frame there. They are 300 px at the very least, more than a fast
+ * scroll covers in one. Web-only, for the reason above.
+ */
+export const GROW_ROWS = 8
+
 /** Ask for older or newer rows within this many viewports of an edge. Mac: `handleBoundsChange`, `currentScrollOffset < viewportSize.height`. */
 export const LOAD_MORE_VIEWPORTS = 1
+
+/**
+ * Where rows that come in do not make a gesture longer (`gesture-offset.ts`),
+ * this much of them is rendered ahead instead of a viewport: about as far as
+ * a hard fling goes on an iPhone (3400 px measured).
+ */
+export const GESTURE_REACH_PX = 4000
+/** There the list rests once it has not moved for this long, when no `scrollend` says so. A fling's last pixels are up to 170 ms apart. */
+export const GESTURE_REST_MS = 400
 
 /** Trim the rendered window once it holds more rows than this. Guide start value (`timeline-and-composer.md`, Window); the Mac table does not trim. */
 export const TRIM_ABOVE_ROWS = 300

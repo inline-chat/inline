@@ -309,6 +309,12 @@ export const createLabCore = (options: LabCoreOptions) => {
     },
     /** The loaded window, as message indices. */
     bounds: () => ({ lo, hi, liveEnd }),
+    /** The timeline key of the first loaded message. */
+    headKey: () => {
+      const first = history.slice(lo, hi).find((message) => !deleted.has(message.row.id))
+      if (!first) throw new Error("No message is loaded.")
+      return `m:${first.row.id}`
+    },
     rowIdOfKey: (key: string) => (key.startsWith("m:") ? key.slice(2) : undefined),
     messageOfKey: (key: string): LabMessage | undefined => {
       const index = key.startsWith("m:") ? indexByRowId.get(key.slice(2)) : undefined

@@ -238,6 +238,9 @@ export class FindInChatModel {
   /** Increments when the field should take focus (open, or Mod+F while open). */
   readonly focusRequest: ReadSignal<number> = this.#focusRequest
 
+  /** Whether taking focus selects the field's text (a key then replaces it). Not while the reader is typing it. */
+  focusSelectsText = true
+
   readonly #indexById: ReadSignal<ReadonlyMap<MessageID, number>>
 
   constructor(options: FindModelOptions) {
@@ -327,11 +330,14 @@ export class FindInChatModel {
 
   /**
    * Open the bar, or focus its field when it is open. `seed` (from the
-   * page's text selection, see `selectionSeed`) replaces the query.
+   * page's text selection, see `selectionSeed`) replaces the query. `typed`
+   * is what the reader typed while the bar was loading: it is the query, and
+   * the caret goes after it, so the next key continues it.
    */
-  open(options: { readonly seed?: string } = {}): void {
+  open(options: { readonly seed?: string; readonly typed?: string } = {}): void {
     if (this.#disposed) return
-    const seed = selectionSeed(options.seed)
+    const seed = options.typed || selectionSeed(options.seed)
+    this.focusSelectsText = !options.typed
     batch(() => {
       if (!this.#open.peek()) {
         this.#restoreFocus = this.#options.captureFocus?.()

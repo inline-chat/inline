@@ -17,7 +17,12 @@ import { type Box, photoVariantFor } from "@inline/chat-ui"
 import type { MediaRef, PhotoInfo, VideoInfo, VoiceInfo } from "@inline/core-protocol"
 import type { MediaOwner } from "../content/sources"
 
-export type MediaTarget = { readonly key: string; readonly ref: MediaRef }
+export type MediaTarget = {
+  readonly key: string
+  readonly ref: MediaRef
+  /** Fetched whatever its size and the auto-download limits: its view offers no download. */
+  readonly always?: true
+}
 
 export const attachmentKey = (attachmentId: string): string => `attachment:${attachmentId}`
 
@@ -48,8 +53,9 @@ export const photoTarget = (
       chatId: owner.chatId,
       messageId: owner.messageId,
       size,
-      ...(thumbnail ? { thumbnail: true } : {}),
+      ...(owner.embedded ? { photoFile: fileUniqueId } : thumbnail ? { thumbnail: true } : {}),
     },
+    ...(owner.embedded ? { always: true as const } : {}),
   }
 }
 
@@ -66,4 +72,4 @@ export const fileTarget = (file: VideoInfo | VoiceInfo, owner: MediaOwner): Medi
 export const refId = (ref: MediaRef): string =>
   ref.kind === "attachment"
     ? `a:${ref.attachmentId}`
-    : `m:${ref.chatId}:${ref.messageId}:${ref.size ?? ""}:${ref.thumbnail ? 1 : 0}`
+    : `m:${ref.chatId}:${ref.messageId}:${ref.size ?? ""}:${ref.thumbnail ? 1 : 0}:${ref.photoFile ?? ""}`

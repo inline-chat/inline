@@ -45,6 +45,7 @@ export function ServiceRow(props: ServiceRowProps) {
           data-message-row={props.message.id}
           data-service-row=""
           data-timeline-key={props.itemKey}
+          role="article"
           {...sx(styles.serviceRow, model().align === "start" && styles.serviceRowStart)}
         >
           <p dir="auto" {...sx(styles.pill, model().align === "start" && styles.pillStart)}>
@@ -136,7 +137,7 @@ export function RepliesSummary(props: { model: RepliesSummaryModel; ctx: RowCont
                   <span {...stylex.attrs(styles.avatar)}>
                     <Avatar
                       name={person()?.name ?? "User"}
-                      seed={person()?.seed ?? userId}
+                      seed={person()?.seed}
                       src={person()?.photoUrl}
                       transparent={person()?.photoTransparent}
                       size="small"
@@ -166,6 +167,9 @@ const styles = stylex.create({
     boxSizing: "border-box",
     minBlockSize: "34px",
     alignItems: "center",
+    // As a message row's: the list's keys can be on it.
+    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
+    outlineOffset: "-2px",
   },
   serviceRowStart: { justifyContent: "stretch" },
   pill: {

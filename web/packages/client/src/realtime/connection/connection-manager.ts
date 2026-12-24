@@ -36,6 +36,9 @@ export type ConnectionManagerOptions = {
   now?: () => number
 }
 
+/** A connection that lasted this long was a good one (the Mac's `stableOpenDuration`). */
+const STABLE_OPEN_MS = 20_000
+
 /**
  * Grows from 0.6 s to 8 s over seven attempts, then 8 to 13 s. Every delay
  * is spread by ±20 % so clients that lost the server together (a deploy, a
@@ -74,6 +77,9 @@ export class ConnectionManager {
   private appActive = true
   private backgroundGraceActive = false
   private attempt = 0
+  /** Attempts it took to open the current connection, and when: one that does not last continues the backoff. */
+  private attemptsAtOpen = 0
+  private openedAt: number | null = null
   private generation = 0
   private lifecycleGeneration = 0
   private backoffTimer: ReturnType<typeof setTimeout> | null = null
@@ -112,7 +118,7 @@ export class ConnectionManager {
   async start() {
     if (this.userWantsConnection) return
     this.userWantsConnection = true
-    this.attempt = 0
+    this.resetAttempts()
     await this.evaluateConstraints()
   }
 
@@ -143,7 +149,7 @@ export class ConnectionManager {
   async setAuthAvailable(available: boolean) {
     if (this.authAvailable === available) return
     this.authAvailable = available
-    this.attempt = 0
+    this.resetAttempts()
     if (!available) {
       await this.handleConstraintLoss("authentication-unavailable")
       return
@@ -154,7 +160,7 @@ export class ConnectionManager {
   async setNetworkAvailable(available: boolean) {
     if (this.networkAvailable === available) return
     this.networkAvailable = available
-    this.attempt = 0
+    this.resetAttempts()
     if (!available) {
       await this.handleConstraintLoss("network-unavailable")
       return
@@ -171,7 +177,7 @@ export class ConnectionManager {
       const awayMs = this.inactiveSince === null ? 0 : this.now() - this.inactiveSince
       this.inactiveSince = null
       const wasOpen = this.state === "open"
-      this.attempt = 0
+      this.resetAttempts()
       this.backgroundGraceActive = false
       this.cancelBackgroundGrace()
       await this.evaluateConstraints()
@@ -204,7 +210,7 @@ export class ConnectionManager {
     const connectionWasOpen = this.state === "open"
     this.appActive = true
     this.lifecycleGeneration += 1
-    this.attempt = 0
+    this.resetAttempts()
     this.backgroundGraceActive = false
     this.cancelBackgroundGrace()
     await this.evaluateConstraints()
@@ -220,7 +226,7 @@ export class ConnectionManager {
       trigger: reason,
     })
     this.generation += 1
-    this.attempt = 0
+    this.resetAttempts()
     this.cancelConnectionTimers()
     this.state = "stopped"
     await this.session.stopTransport()
@@ -237,6 +243,11 @@ export class ConnectionManager {
   async reconnectAfterFailure(reason = "runtime-failure") {
     if (!this.userWantsConnection) return
     await this.scheduleReconnect(reason)
+  }
+
+  private resetAttempts() {
+    this.attempt = 0
+    this.attemptsAtOpen = 0
   }
 
   private startListener() {
@@ -281,7 +292,9 @@ export class ConnectionManager {
           return
         }
         this.cancelAuthTimeout()
+        this.attemptsAtOpen = this.attempt
         this.attempt = 0
+        this.openedAt = this.now()
         this.state = "open"
         await this.events.send(event)
         return
@@ -351,6 +364,10 @@ export class ConnectionManager {
         ) {
           return
         }
+        await this.events.send(event)
+        return
+
+      case "turn":
         await this.events.send(event)
         return
     }
@@ -452,6 +469,10 @@ export class ConnectionManager {
 
     this.cancelAuthTimeout()
     this.cancelWakeProbe()
+    if (this.state === "open" && this.openedAt !== null && this.now() - this.openedAt < STABLE_OPEN_MS) {
+      this.attempt = this.attemptsAtOpen
+    }
+    this.openedAt = null
     this.state = "backoff"
     this.attempt += 1
     const generation = ++this.generation

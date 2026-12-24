@@ -3707,6 +3707,7 @@ extension GlassComposeAppKit: NSTextViewDelegate, ComposeTextViewDelegate {
     textView.updateTypingAttributesIfNeeded()
 
     if !ignoreNextHeightChange {
+      messageList?.readerUsedComposer()
       updateHeightIfNeeded(for: textView)
     } else {
       log.trace("ignore next height change")

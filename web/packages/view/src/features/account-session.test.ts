@@ -267,6 +267,76 @@ describe("AccountSession", () => {
     })
   })
 
+  describe("deleting or leaving a chat", () => {
+    /** Two panes on chat 3 (its messages, its info) and one on chat 4; the chat is on the device. */
+    const open = async () => {
+      const s = setup()
+      const { workspace } = s.session
+      workspace.open({ kind: "chat", chatId: cid(3) })
+      workspace.open({ kind: "chatInfo", chatId: cid(3) }, { intent: "newPane" })
+      workspace.open({ kind: "chat", chatId: cid(4) }, { intent: "newPane" })
+      const sub = s.client.subscribe({ kind: "chat", chatId: cid(3) })
+      const row = chatRow(3)
+      s.endpoint.patch({ rows: upserts(row), lists: [{ sub: sub.sub, op: "replace", keys: keys(row) }] })
+      await s.flush()
+      const shown = () => workspace.panes.peek().map((pane) => pane.entries[pane.index]?.destination.kind)
+      expect(shown()).toEqual(["chat", "chatInfo", "chat"])
+      return { ...s, shown, row, sub }
+    }
+    const sent = (s: Awaited<ReturnType<typeof open>>) => {
+      const command = s.endpoint.posted.findLast((posted) => posted.kind === "intent")
+      if (command?.kind !== "intent") throw new Error("nothing sent")
+      return command
+    }
+
+    it("closes its panes as soon as it is gone from the device, before the answer", async () => {
+      const s = await open()
+      const handle = s.session.exitChat(cid(3), "delete")
+      expect(sent(s).intent).toEqual({ kind: "deleteChat", chatId: cid(3) })
+      s.endpoint.patch({ settled: [{ tx: handle.tx, status: "accepted" }] })
+      await s.flush()
+      expect(s.shown()).toEqual(["chat", "chatInfo", "chat"])
+      s.endpoint.patch({
+        rows: [{ op: "remove", kind: "chat", id: s.row.id }],
+        lists: [{ sub: s.sub.sub, op: "replace", keys: [] }],
+      })
+      await s.flush()
+      expect(s.shown()).toEqual(["empty", "empty", "chat"])
+    })
+
+    it("lets go of a reply and an edit left in it earlier, and of no other chat's", async () => {
+      const s = await open()
+      s.session.drafts.leftReplies.set(cid(3), mid(1)).set(cid(1), mid(2))
+      s.session.drafts.unfinishedEdits.set(cid(3), { messageId: mid(1), text: "one, and", entities: [] })
+      s.session.exitChat(cid(3), "delete")
+      s.endpoint.patch({ rows: [{ op: "remove", kind: "chat", id: s.row.id }] })
+      await s.flush()
+      expect([...s.session.drafts.leftReplies.keys(), ...s.session.drafts.unfinishedEdits.keys()]).toEqual([cid(1)])
+    })
+
+    it("closes them with the answer when nothing was heard before", async () => {
+      const s = await open()
+      const handle = s.session.exitChat(cid(3), "leave")
+      expect(sent(s).intent).toEqual({ kind: "removeChatParticipant", chatId: cid(3), userId: uid(1) })
+      s.endpoint.patch({ settled: [{ tx: handle.tx, status: "confirmed" }] })
+      await s.flush()
+      await s.flush()
+      expect(s.shown()).toEqual(["empty", "empty", "chat"])
+    })
+
+    it("leaves them when the server refuses, also when the chat goes for another reason later", async () => {
+      const s = await open()
+      const handle = s.session.exitChat(cid(3), "leave")
+      s.endpoint.patch({ settled: [{ tx: handle.tx, status: "rejected", reason: "server" }] })
+      await s.flush()
+      await s.flush()
+      expect((await handle.outcome).status).toBe("rejected")
+      s.endpoint.patch({ rows: [{ op: "remove", kind: "chat", id: s.row.id }] })
+      await s.flush()
+      expect(s.shown()).toEqual(["chat", "chatInfo", "chat"])
+    })
+  })
+
   it("sends from a chat model through the session's client", () => {
     const s = setup()
     const lease = s.session.openChat(cid(1))

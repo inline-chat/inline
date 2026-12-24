@@ -24,6 +24,7 @@
  * definition in `web/src/app/perf.ts`).
  */
 
+import { initialWindowSize } from "@inline/timeline"
 import type { BudgetId, Extra, ResultRow } from "./budgets"
 import { budgetById, budgetRow, infoRow } from "./budgets"
 import { frameVerdict, type FrameGradingVerdict, type Scale } from "./environment"
@@ -32,6 +33,7 @@ import {
   afterPaint,
   countNodes,
   describeMutation,
+  keptInSight,
   measureFrameTimes,
   nextFrame,
   recordFrames,
@@ -320,6 +322,7 @@ export class Journeys {
   /** A chat is open with its rows painted; opens the first sidebar chat otherwise. */
   async ensureChatOpen(): Promise<{ key: string; chatId: string }> {
     const frame = this.frame
+    await frame.caughtUp()
     const app = frame.app()
     const selected = frame.selectedSidebarRow()?.dataset.sidebarKey
     if (app.openChat && selected && frame.keyedRows().length > 0) return { key: selected, chatId: app.openChat.chatId }
@@ -856,6 +859,7 @@ export class Journeys {
       await this.stopAgent()
       const streamingRow = frame.keyedRows().find((row) => row.dataset.timelineKey === first.key) ?? first.row
       const outside: MutationRecord[] = []
+      let kept = 0
       let rowUpdates = 0
       let inside = 0
       for (const batch of batches) {
@@ -864,6 +868,8 @@ export class Journeys {
           if (streamingRow.contains(record.target)) {
             touched = true
             inside += 1
+          } else if (keptInSight(record)) {
+            kept += 1
           } else {
             outside.push(record)
           }
@@ -907,6 +913,7 @@ export class Journeys {
             extra("frame time", `median ${ms(median(deltas))}, p95 ${ms(percentile(deltas, 95))}, worst ${ms(maxOf(deltas))}`),
             extra("row DOM updates", `${roundTo((rowUpdates * 1000) / elapsed, 1)}/s`),
             extra("edits sent", `${roundTo(((editsAfter - editsBefore) * 1000) / elapsed, 1)}/s (status, approximate)`),
+            extra("changes to what stays in sight while the list follows", String(kept)),
             extra("mutations inside the row per update", rowUpdates === 0 ? "–" : String(roundTo(inside / rowUpdates, 1))),
             ...longWorkExtras(summary),
           ],
@@ -945,7 +952,8 @@ export class Journeys {
       if (!scroller || !content) throw new Error("No message list on screen.")
       tried.add(frame.selectedSidebarRow()?.dataset.sidebarKey ?? "")
       const known = new Set(frame.keyedRows(content).map((row) => row.dataset.timelineKey))
-      let pages = 0
+      const pageRows = initialWindowSize(scroller.clientHeight)
+      let older = 0
       let atTop = 0
       let steps = 0
       const work = recordLongWork(win)
@@ -954,16 +962,14 @@ export class Journeys {
         while (steps < SCROLL_MAX_FRAMES) {
           await nextFrame(win, "scrolling the message list")
           steps += 1
-          // A new key at the head is a page of history arriving.
-          let added = false
+          // New keys at the head are history arriving, a few rows a frame.
           for (const row of frame.keyedRows(content)) {
             const key = row.dataset.timelineKey
             if (!key || known.has(key)) break
             known.add(key)
-            added = true
+            older += 1
           }
-          if (added) pages += 1
-          if (pages >= target) break
+          if (older >= target * pageRows) break
           if (scroller.scrollTop <= 0) {
             atTop += 1
             if (atTop > 90) break
@@ -979,6 +985,7 @@ export class Journeys {
       const recorded = work.stop()
       summary = summarizeLongWork(recorded, { tasks: work.tasks.supported, frames: work.frames.supported })
       deltas.push(...frameDeltas(frames.frames))
+      const pages = roundTo(older / pageRows, 1)
       attempts.push({ chat: frame.peekApp()?.openChat?.chatId, pages, frames: steps, reachedTop: atTop > 90 })
       await this.followLatest()
       if (pages >= Math.min(2, target)) break
@@ -993,7 +1000,7 @@ export class Journeys {
       await this.openRow(next)
       await waitFrames(frame.win(), 10)
     }
-    const pages = sum(attempts.map((a) => a.pages))
+    const pages = roundTo(sum(attempts.map((a) => a.pages)), 1)
     return {
       rows: [
         budgetRow("scrollPaging", budgetById("scroll"), {

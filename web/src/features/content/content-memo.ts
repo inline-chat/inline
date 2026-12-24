@@ -155,20 +155,6 @@ export class DisclosureState {
   }
 }
 
-/**
- * Whether a message has anything for `MessageContent` to draw, from the row
- * alone (no models built), so a row's `renderContent` can return null.
- */
-export const messageHasContent = (row: MessageRow): boolean =>
-  row.service === undefined &&
-  (row.forward !== undefined ||
-    (row.media !== undefined && row.media.kind !== "nudge") ||
-    (row.blocks?.length ?? 0) > 0 ||
-    (row.attachments?.some((attachment) => attachment.kind !== "unknown") ?? false) ||
-    (row.actions?.some((buttons) => buttons.length > 0) ?? false) ||
-    row.via !== undefined ||
-    (row.replies !== undefined && repliesSummaryModel(row.replies) !== undefined))
-
 /** Whether built models have anything to draw. */
 export const hasContent = (models: ContentModels): boolean =>
   models.forward !== undefined ||

@@ -4,7 +4,7 @@ import { MediaCache, type CacheKey, type PinReason, type SweepResult } from "./c
 import { MUTATION_TIMEOUT_MS } from "./constants"
 import { downloadToCache } from "./download/download"
 import { HttpRangeSource, RpcRangeSource, type RangeSource } from "./download/range-source"
-import type { ImagePreparer, ImagePurpose, PreparedImage } from "./image/prepare-image"
+import type { ImagePreparer, PreparedImage } from "./image/prepare-image"
 import { MediaScheduler, type DownloadEvent, type DownloadHandle, type MediaAsset } from "./scheduler"
 import { defaultMediaSettings, type MediaSettings } from "./settings"
 import type { ByteStore } from "./store/byte-store"
@@ -50,6 +50,7 @@ export class MediaCore {
   readonly cache: MediaCache
   readonly scheduler: MediaScheduler
   readonly #options: MediaCoreOptions
+  readonly #log: Log
   readonly #clock: MediaClock
   readonly #listeners = new Set<(event: MediaEvent) => void>()
   readonly #uploadPins = new Map<string, (() => void)[]>()
@@ -63,6 +64,7 @@ export class MediaCore {
     this.#settings = options.settings ?? defaultMediaSettings
     this.root = `accounts/${options.accountKey}/media/`
     const log = options.log ?? new Log("media")
+    this.#log = log
     this.uploads = new UploadEngine({
       rpc: options.rpc,
       store: options.store,
@@ -102,11 +104,17 @@ export class MediaCore {
     this.scheduler.subscribe((event) => this.#emit(event))
   }
 
-  /** Opens the cache index and the job store, then resumes unfinished uploads. */
+  /**
+   * Opens the cache index and the job store, then resumes unfinished uploads.
+   * Sources a crash left without a job go in the background.
+   */
   static async open(options: MediaCoreOptions): Promise<MediaCore> {
     const core = new MediaCore(options)
     await core.cache.open()
     await core.uploads.open()
+    void core.uploads.collectOrphans().catch((error: unknown) => {
+      core.#log.warn("uploads.orphans.failed", { error })
+    })
     return core
   }
 
@@ -156,9 +164,9 @@ export class MediaCore {
     return this.uploads.release(id)
   }
 
-  prepareImage(blob: Blob, purpose: ImagePurpose): Promise<PreparedImage> {
+  prepareImage(file: Blob): Promise<PreparedImage> {
     if (!this.#options.imagePreparer) return Promise.reject(new MediaError("invalid_source", "No image preparer in this context"))
-    return this.#options.imagePreparer.prepareImage(blob, purpose)
+    return this.#options.imagePreparer.prepareImage(file)
   }
 
   // Downloads
@@ -272,13 +280,14 @@ export {
   browserImageCodec,
   browserImagePreparer,
   createImagePreparer,
-  planImage,
   type DecodedImage,
+  type DrawnImage,
   type ImageCodec,
   type ImagePreparer,
-  type ImagePurpose,
+  type PhotoType,
   type PreparedImage,
 } from "./image/prepare-image"
+export { withoutMetadata } from "./metadata"
 export { MediaScheduler, type DownloadEvent, type DownloadHandle, type DownloadStatus, type MediaAsset, type MediaPriority } from "./scheduler"
 export { clampMegabytes, defaultMediaSettings, shouldAutoDownload, type AutoDownloadKind, type AutoDownloadLimits, type MediaSettings } from "./settings"
 export { MemoryByteStore, type ByteStore, type ByteWriter, type StoredItem } from "./store/byte-store"

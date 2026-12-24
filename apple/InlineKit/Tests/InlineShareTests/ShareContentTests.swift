@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import InlineKit
 import InlineProtocol
 import InlineSharedSnapshot
@@ -26,6 +27,14 @@ struct ShareContentTests {
     (["public.zip-archive"], "a.zip", .document),
     (["public.url"], nil, nil),
     (["public.plain-text"], nil, nil),
+    (["public.plain-text"], "Shopping", nil),
+    (["public.plain-text"], "About node.js", nil),
+    (["public.utf8-plain-text"], "notes.txt", .document),
+    (["public.url", "public.plain-text"], "notes.txt", nil),
+    (["public.comma-separated-values-text"], nil, .document),
+    (["public.comma-separated-values-text", "public.plain-text"], "table.csv", .document),
+    (["public.url", "public.comma-separated-values-text"], nil, nil),
+    (["public.url", "public.comma-separated-values-text"], "table.csv", nil),
     (["public.url", "public.data"], nil, nil),
   ] as [([String], String?, ShareFileKind?)])
   func types(identifiers: [String], name: String?, kind: ShareFileKind?) {
@@ -207,6 +216,103 @@ struct ShareContentTests {
     #expect(FileManager.default.fileExists(atPath: open.directory.path))
     current.remove()
     #expect(!FileManager.default.fileExists(atPath: current.directory.path))
+  }
+
+  @Test("a text file arrives as the file it is, also from an app that hands over a string, plain or formatted")
+  func textFiles() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let preparer = try ShareFilePreparer(workspace: ShareWorkspace(root: root))
+    let notes = root.appendingPathComponent("notes.txt")
+    try Data("one".utf8).write(to: notes)
+    let file = try #require(NSItemProvider(contentsOf: notes))
+    file.suggestedName = "notes.txt"
+    let string = NSItemProvider(item: "a,b" as NSString, typeIdentifier: UTType.commaSeparatedText.identifier)
+    string.suggestedName = "table.csv"
+    let formatted = NSItemProvider(item: NSAttributedString(string: "two"), typeIdentifier: UTType.plainText.identifier)
+    formatted.suggestedName = "formatted.txt"
+
+    let files = await ShareContentReader.read([.init(attachments: [file, string, formatted])]).content.files
+    #expect(files.map(\.kind) == [.document, .document, .document])
+    var prepared: [PreparedShareFile] = []
+    for file in files { try await prepared.append(preparer.prepare(file)) }
+    #expect(prepared.map(\.name) == ["notes.txt", "table.csv", "formatted.txt"])
+    #expect(try prepared.map { try String(contentsOf: $0.url, encoding: .utf8) } == ["one", "a,b", "two"])
+    #expect(prepared.map(\.mimeType) == ["text/plain", "text/csv", "text/plain"])
+  }
+
+  @Test("everything prepared is in the share's folder, where its thumbnail is written too")
+  func preparedInFolder() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try ShareWorkspace(root: root)
+    let preparer = ShareFilePreparer(workspace: workspace)
+    func picture(_ type: UTType, frames: Int) throws -> URL {
+      let url = root.appendingPathComponent("picture").appendingPathExtension(for: type)
+      let file = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, frames, nil))
+      for frame in 0 ..< frames {
+        let context = try #require(CGContext(
+          data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: frame == 0 ? 1 : 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        CGImageDestinationAddImage(file, try #require(context.makeImage()), nil)
+      }
+      #expect(CGImageDestinationFinalize(file))
+      return url
+    }
+    let notes = root.appendingPathComponent("notes.txt")
+    try Data("one".utf8).write(to: notes)
+
+    var prepared: [PreparedShareFile] = []
+    for (url, kind) in try [(picture(.png, frames: 1), ShareFileKind.photo), (picture(.gif, frames: 3), .photo), (notes, .document)] {
+      try await prepared.append(preparer.prepare(ShareFile(source: .url(url), suggestedName: nil, typeIdentifier: nil, kind: kind)))
+    }
+    #expect(prepared.map(\.kind) == [.photo, .video, .document])
+    #expect(prepared[1].thumbnail != nil)
+    for file in prepared {
+      #expect(file.url.deletingLastPathComponent().standardizedFileURL.path == workspace.directory.standardizedFileURL.path)
+      #expect(file.byteCount > 0)
+    }
+  }
+
+  @Test("a text file's text, also given next to the file, goes once", arguments: ["string", "data", "file"])
+  func textGivenTwice(as kind: String) async throws {
+    let notes = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString).txt")
+    defer { try? FileManager.default.removeItem(at: notes) }
+    try Data("one\ntwo\n".utf8).write(to: notes)
+    let type = UTType.plainText.identifier
+    let file = kind == "string" ? NSItemProvider(item: "one\ntwo\n" as NSString, typeIdentifier: type) : NSItemProvider()
+    if kind == "data" {
+      file.registerDataRepresentation(forTypeIdentifier: type, visibility: .all) { $0(Data("one\ntwo\n".utf8), nil); return nil }
+    } else if kind == "file" {
+      file.registerFileRepresentation(forTypeIdentifier: type, visibility: .all) { $0(notes, false, nil); return nil }
+    }
+    file.suggestedName = "notes.txt"
+
+    let same = await ShareContentReader.read([.init(text: "one\ntwo", attachments: [file])]).content
+    #expect(same.texts.isEmpty && same.files.count == 1)
+    let other = await ShareContentReader.read([.init(text: "About it", attachments: [file])]).content
+    #expect(other.texts == ["About it"] && other.files.count == 1)
+  }
+
+  @Test("the copies uploads are read from go away with a share iOS ended")
+  func stagedCopies() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    let app = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { for url in [root, app] { try? FileManager.default.removeItem(at: url) } }
+    let dead = try ShareWorkspace(root: root, processID: Self.deadProcess)
+    let staging = ShareUploadStaging(workspace: dead, cancellations: FileNativeUploadStagingStore(root: app))
+    let copy = try await staging.stage(logicalID: "1:share", sourceURL: dead.write(Data([1]), name: "a.jpg"))
+    let id = Data(repeating: 7, count: 16)
+    await staging.recordPendingCancellation(uploadID: id, owner: "1")
+    #expect(FileManager.default.fileExists(atPath: copy.path))
+
+    _ = try ShareWorkspace(root: root)
+    #expect(!FileManager.default.fileExists(atPath: copy.path))
+    // The app still has to tell the server.
+    #expect(await FileNativeUploadStagingStore(root: app).pendingCancellationIDs(owner: "1") == [id])
   }
 
   @Test("takes over the unfinished uploads of a share iOS ended, until the server drops them")

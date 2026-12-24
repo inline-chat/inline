@@ -100,6 +100,9 @@ export type SidebarItem = {
   readonly notificationMode?: DialogRow["notificationMode"]
 }
 
+/** Where a chat dragged in the sidebar goes: among the pinned chats or the others, below `after` and above `before` (none at an end). */
+export type SidebarPlace = { readonly pinned: boolean; readonly after?: ChatID; readonly before?: ChatID }
+
 /**
  * Whether a chat's unread is prominent (feature-map rule 9, Mac
  * `Dialog.prominentUnreadSQL`): a direct message (`peerUserId`, which is

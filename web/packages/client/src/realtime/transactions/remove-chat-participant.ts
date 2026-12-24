@@ -1,8 +1,9 @@
 import { Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
 import type { ChatID } from "@inline/ids"
 import type { Db } from "../../database"
-import { chatParticipantGroupKey, chatParticipantKey, DbObjectKind } from "../../database/models"
+import { deleteParticipant, deleteParticipantGroup, markRosterIncomplete } from "../updates/membership"
 import type { ChatParticipantTarget } from "./add-chat-participant"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type RemoveChatParticipantContext = { chatId: ChatID } & ChatParticipantTarget
@@ -15,14 +16,22 @@ export type RemoveChatParticipantContext = { chatId: ChatID } & ChatParticipantT
  * outbox's registry: the core host keeps it durable (`host/participants.ts`).
  *
  * Optimistic: the grant row goes. A refusal does not put it back (the server
- * may have removed it after all); it marks the chat's roster incomplete so the
- * next reader fetches the authoritative list.
+ * may have removed it after all); it marks the chat's roster incomplete, so
+ * the server's list is fetched where it is shown.
  */
 export class RemoveChatParticipantTransaction implements Transaction<RemoveChatParticipantContext> {
   readonly method = Method.REMOVE_CHAT_PARTICIPANT
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
   constructor(readonly context: RemoveChatParticipantContext) {}
+
+  get lane() {
+    return lanes.participant(this.context)
+  }
+
+  get recordedIn() {
+    return this.context.chatId
+  }
 
   input(context: RemoveChatParticipantContext): RpcCall["input"] {
     return {
@@ -36,25 +45,20 @@ export class RemoveChatParticipantTransaction implements Transaction<RemoveChatP
   }
 
   optimistic(db: Db) {
-    const { chatId } = this.context
-    const ref =
-      this.context.userId != null
-        ? db.ref(DbObjectKind.ChatParticipant, chatParticipantKey(chatId, this.context.userId))
-        : db.ref(DbObjectKind.ChatParticipantGroup, chatParticipantGroupKey(chatId, this.context.groupId!))
-    if (db.get(ref)) db.delete(ref)
+    const { chatId, userId, groupId } = this.context
+    if (userId != null) deleteParticipant(db, chatId, userId)
+    else deleteParticipantGroup(db, chatId, groupId!)
   }
 
-  apply(result: RpcResult["result"] | undefined) {
+  apply(result: RpcResult["result"] | undefined, db: Db) {
     if (!result || result.oneofKind !== "removeChatParticipant") throw new Error("invalid")
-    // The removal is already on the device; the chat bucket's
-    // `participantDelete` follows through sync.
+    // Once more: a list read just before the removal may have come since. The
+    // chat bucket's `participantDelete` follows through sync.
+    this.optimistic(db)
   }
 
   failed(_error: unknown, db: Db) {
-    const chat = db.get(db.ref(DbObjectKind.Chat, this.context.chatId))
-    if (chat && chat.participantRosterComplete !== false) {
-      db.replace({ ...chat, participantRosterComplete: false })
-    }
+    markRosterIncomplete(db, this.context.chatId)
   }
 }
 

@@ -38,7 +38,7 @@ const photoMedia = (fileUniqueId: string, url: string, size = SIZE) => ({
 })
 
 /** A chat whose messages 1..count carry a photo each, cached nowhere. */
-const boot = async (count = 1) => {
+const boot = async (count = 1, extra?: (mh: MediaModelHost) => object) => {
   const mh = new MediaModelHost()
   running.push(mh)
   mh.model.addUser(2n, "Ada")
@@ -57,7 +57,9 @@ const boot = async (count = 1) => {
       const message = db.get(db.ref(DbObjectKind.Message, key)) as Message
       db.replace({
         ...message,
-        media: photoMedia(`photo-${index}-file`, mh.transfers.fileUrl(`photo-${index}-file`)) as never,
+        ...(extra
+          ? extra(mh)
+          : { media: photoMedia(`photo-${index}-file`, mh.transfers.fileUrl(`photo-${index}-file`)) as never }),
       })
     }
   })
@@ -150,6 +152,44 @@ describe("media subscriptions", () => {
       const size = row?.kind === "message" && row.media?.kind === "photo" ? row.media.photo.sizes[0] : undefined
       return size?.cdnUrl === mh.transfers.fileUrl("photo-0-file")
     }, "row carries the fresh URL")
+  })
+
+  it("refreshes an expired image of a block, and of a link preview, the same way", async () => {
+    const embeds = (host: MediaModelHost) => {
+      const photoOf = (file: string) => photoMedia(file, host.transfers.fileUrl(file)).media.photo.photo
+      const image = { kind: { oneofKind: "image", image: { state: { oneofKind: "ready", ready: photoOf("photo-0-file") } } } }
+      const urlPreview = { id: 6n, url: "https://example.com", title: "A page", photo: photoOf("photo-1-file") }
+      return {
+        blockContent: { version: 1, blocks: [{ kind: { oneofKind: "quote", quote: { children: [image] } } }] },
+        attachments: { attachments: [{ id: 5n, attachment: { oneofKind: "urlPreview", urlPreview } }] },
+      }
+    }
+    const { mh, ids } = await boot(2, embeds)
+    const id = ids[0]!
+    const answer = () => {
+      const message = mh.model.chats.get(10n)!.messages.get(id)!
+      return {
+        id,
+        chatId: 10n,
+        fromId: message.fromId,
+        peerId: { type: { oneofKind: "chat", chat: { chatId: 10n } } },
+        date: BigInt(message.date),
+        message: message.text,
+        out: false,
+        ...embeds(mh),
+      }
+    }
+    mh.respond = (_method, input) =>
+      input.oneofKind === "getMessages" ? { result: { oneofKind: "getMessages", getMessages: { messages: [answer()] } } as never } : undefined
+    mh.transfers.expireLinks()
+    for (const [sub, photoFile] of [[10, "photo-0-file"], [11, "photo-1-file"]] as const) {
+      mh.ui.subscribeTo(sub, { kind: "media", media: { ...ref(id), photoFile }, priority: "opened" })
+    }
+    await mh.until(() => [10, 11].every((sub) => mediaOf(mh.ui, sub)?.state === "ready"), "ready after refresh")
+    expect(bytesEqual((await blobBytes(mediaOf(mh.ui, 11)!.blob!))!, testBytes(SIZE, 2))).toBe(true)
+    mh.ui.subscribeTo(12, { kind: "media", media: { ...ref(id), photoFile: "not-in-the-message" } })
+    await mh.synced()
+    expect(mediaOf(mh.ui, 12)?.state).toBe("absent")
   })
 
   it("sign-out erases the account's cached media and upload jobs", async () => {

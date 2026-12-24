@@ -68,6 +68,31 @@ struct GridPresenceContinuityTests {
     await fixture.close()
   }
 
+  @Test("a restart's resume whose answer is lost is never sent again on its own, however long the connection is gone")
+  func lostResumeIsNotSentAgain() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control)
+    do {
+      try await fixture.seedAccount()
+      listOwnedCall(control)
+      try await fixture.goOnline()
+      try await eventuallyGridAuthority { moves(control) == 1 }
+
+      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
+      control.loseReply(0)
+      try await eventuallyGridAuthority { !fixture.service.membershipMutationInFlight }
+      try await fixture.goOnline()
+      try await Task.sleep(for: .milliseconds(200))
+      #expect(moves(control) == 1)
+      #expect(!fixture.service.hasLocalAdmission)
+      #expect(fixture.service.lastError == nil)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
   @Test("a background app resumes only once it is active")
   func resumeWaitsForActiveApp() async throws {
     let control = GridAuthorityMembershipControl()

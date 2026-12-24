@@ -65,7 +65,7 @@ describe("chat info pane", () => {
     const sources = { photo: () => undefined } as never
     let made = 0
     const opened: { input: unknown; rows: readonly unknown[]; sources: unknown }[] = []
-    const downloads: unknown[] = []
+    const downloads = { progress: () => undefined, start: () => {}, cancel: () => {} }
     const links: string[] = []
     const toasts: unknown[] = []
     const keys = [`message:${chat}:3`, `message:${chat}:2`] as never[]
@@ -88,7 +88,7 @@ describe("chat info pane", () => {
           return sources
         },
         openMedia: (input, rowsOf, given) => void opened.push({ input, rows: rowsOf(), sources: given }),
-        download: (input) => void downloads.push(input),
+        downloads,
         openLink: (url) => void links.push(url),
       },
     })
@@ -98,8 +98,7 @@ describe("chat info pane", () => {
     options.media?.onOpenMedia?.(input)
     // The viewer steps through the Media tab's rows, oldest first, over the same sources.
     expect(opened).toEqual([{ input, rows: [rows.get(`message:${chat}:2`), rows.get(`message:${chat}:3`)], sources }])
-    options.media?.onDownload?.({ rowId: `${chat}:2`, media: {} } as never)
-    expect(downloads).toHaveLength(1)
+    expect(options.media?.downloads).toBe(downloads)
     options.media?.onOpenLink?.("https://example.com")
     expect(links).toEqual(["https://example.com"])
     options.onNotice?.({ kind: "done", title: "Added Ada", text: "" } as never)

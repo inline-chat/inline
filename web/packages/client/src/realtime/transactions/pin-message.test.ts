@@ -8,6 +8,7 @@ import { chatId, messageId } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
+import { applyUpdates } from "../updates"
 import { decodePendingTransaction } from "./transaction-registry"
 import { pinMessage } from "./pin-message"
 
@@ -165,5 +166,19 @@ describe("PinMessageTransaction", () => {
     expect(
       db.get(db.ref(DbObjectKind.Chat, chatId(801)))?.pinnedMessageIds,
     ).toEqual([messageId(40)])
+  })
+
+  it("stays pinned when the answer is lost and the server's update came first", () => {
+    const db = makeDb()
+    const transaction = pinMessage({ peerId, messageId: messageId(10), unpin: false })
+    transaction.optimistic(db)
+    applyUpdates(db, [
+      Update.create({
+        seq: 5,
+        update: { oneofKind: "pinnedMessages", pinnedMessages: { peerId: peer, messageIds: [10n, 30n, 20n] } },
+      }),
+    ])
+    transaction.failed(new Error("connection lost"), db)
+    expect(db.get(db.ref(DbObjectKind.Chat, chatId(801)))?.pinnedMessageIds).toEqual([messageId(10), messageId(30), messageId(20)])
   })
 })

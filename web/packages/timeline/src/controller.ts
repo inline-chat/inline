@@ -9,15 +9,19 @@
 import type { MessageID, UserID } from "@inline/ids"
 import { batch, computed, signal, type ReadSignal } from "@inline/reactive"
 import {
+  FIRST_FRAME_ROWS,
+  GROW_ROWS,
   MIN_CORRECTION_PX,
   OFFSET_ROUNDING_TOLERANCE_PX,
+  REST_DELAY_MS,
+  REST_ROWS_PER_FRAME,
   SCROLL_IDLE_MS,
   UNREAD_SPINNER_DELAY_MS,
   UNREAD_FETCH_IDLE_GIVE_UP_MS,
   UNREAD_WINDOW_SIDE_ROWS,
 } from "./constants"
 import { indexKeys, resizeDelta, structuralDelta, survivingAnchor, type SizeCache } from "./compensation"
-import type { Activity, Clock, FrameSource, HostEvent, ItemKey, RowSize, TimelineHost } from "./host"
+import type { Activity, Clock, FrameSource, HostEvent, ItemKey, OffsetWrite, RowSize, TimelineHost } from "./host"
 import { UNREAD_LINE_KEY, type MessageItem, type TimelineItem } from "./items"
 import {
   atExactBottom,
@@ -32,9 +36,11 @@ import {
   jumpToLatestCount,
   landingOffset,
   planEdges,
+  planFirstFrame,
   planJump,
   planLanding,
   planTrim,
+  rowInViewOffset,
   withinFollowZone,
   type JumpPhase,
   type Range,
@@ -108,6 +114,8 @@ export type TimelineControllerOptions = {
   markRead?: (decision: Exclude<ReadDecision, { kind: "none" }>) => void
   /** Persist per chat; null clears it. */
   savePlace?: (place: SavedPlace | null) => void
+  /** The rendered range was cut down to the rows around the reader. The core can let go of the loaded rows outside it. */
+  trimmed?: () => void
 }
 
 export interface TimelineController {
@@ -134,6 +142,8 @@ export interface TimelineController {
   setReadState(state: ReadState): void
   jumpToMessage(messageId: MessageID, options?: { highlight?: boolean }): void
   jumpToLatest(): void
+  /** The arrow keys moved to a rendered row: bring it into view, at once. `travel` is the way they went. */
+  showRow(key: ItemKey, travel: "up" | "down"): void
   /** The user sent a message from this chat's composer. */
   userSent(): void
   /** The connection to the server was lost. */
@@ -155,6 +165,8 @@ export type TimelineDebug = {
   jump: "load" | "land" | null
   animating: boolean
   readFrontier: MessageID | undefined
+  /** Rows of the opening window that are still to come, above and below. */
+  rest: { older: number; newer: number }
   /** The offset the controller intends, the offset it last saw, and the sub-pixel phase it keeps. */
   offsets: { intended: number; last: number; phase: number }
 }
@@ -173,6 +185,8 @@ type PendingJump = {
   goal: Goal
   /** For a message not loaded yet. */
   messageId?: MessageID
+  /** A saved place: where the message goes, from the top, when the list opens there. */
+  offset?: number
   highlight: boolean
   travel: "up" | "down"
   sawLoading: boolean
@@ -285,7 +299,12 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
    */
   let abandonedJump: PendingJump | null = null
   let placement: Placement | null = null
+  /** Rows of the opening window that are not rendered yet, on each side (`setOpeningRange`). */
+  let rest = { older: 0, newer: 0 }
+  let cancelRest: (() => void) | undefined
   let unreadFetch: UnreadFetch | null = null
+  /** Stops the timers of a jump whose rows are loading. */
+  let endJumpWait: (() => void) | undefined
   let followNext = false
   let placeCaptureBlocked = false
   const inflight = { older: false, newer: false }
@@ -362,19 +381,19 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
    * and a run of corrections never adds up to more than that, under any
    * rounding.
    */
-  const writeOffset = (target: number, kind: "absolute" | "correction" = "absolute") => {
+  const writeOffset = (target: number, kind: OffsetWrite = "absolute") => {
     const g = geometry()
     const next = clamp(target, 0, g.max)
     intended = next
     const aim = kind === "correction" ? clamp(next - phase, 0, g.max) : next
     if (Math.abs(aim - g.offset) >= MIN_CORRECTION_PX) {
-      host.setScrollOffset(aim)
+      host.setScrollOffset(aim, kind)
       // An engine that floors or ceils to whole pixels leaves up to a pixel
       // off; the nearest whole pixel is representable under any policy.
       const landed = host.scrollOffset()
       if (Math.abs(landed - aim) > MIN_CORRECTION_PX) {
         const nearest = Math.round(aim)
-        if (Math.abs(nearest - aim) < Math.abs(landed - aim)) host.setScrollOffset(nearest)
+        if (Math.abs(nearest - aim) < Math.abs(landed - aim)) host.setScrollOffset(nearest, kind)
       }
     }
     lastOffset = host.scrollOffset()
@@ -499,21 +518,83 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     followsTail = end === items.length
   }
 
+  /**
+   * Opening: render the rows around the place first and keep the others of
+   * the window (`full`) for the frames after. `tryPlace` adds what the first
+   * frame lacks before it paints, `scheduleRest` the others.
+   */
+  const setOpeningRange = (full: Range, before: number, at: number, after: number) => {
+    setRange({ start: Math.max(full.start, at - before), end: Math.min(full.end, at + after) })
+    const { start, end } = range.peek()
+    rest = { older: start - full.start, newer: full.end - end }
+  }
+
+  /** What is still to come, of what is loaded now: rows can go and separators come along with the first row of a side. */
+  const restNow = () => {
+    const { start, end } = range.peek()
+    return { older: clamp(rest.older, 0, start), newer: clamp(rest.newer, 0, items.length - end) }
+  }
+
+  const openAtTail = () => setOpeningRange(tailRange(), FIRST_FRAME_ROWS, items.length, 0)
+  /** With the row at the top of the view: what is above it shows under the header only. */
+  const openBelow = (index: number, full: Range) => setOpeningRange(full, FIRST_FRAME_ROWS / 4, index, FIRST_FRAME_ROWS)
+  const openAround = (index: number, full: Range) => setOpeningRange(full, FIRST_FRAME_ROWS / 2, index, FIRST_FRAME_ROWS / 2)
+
+  const renderRest = (add: { older: number; newer: number }) => {
+    const { older, newer } = restNow()
+    const { start, end } = range.peek()
+    setRange({ start: start - Math.min(add.older, older), end: end + Math.min(add.newer, newer) })
+    const now = range.peek()
+    rest = { older: older - (start - now.start), newer: newer - (now.end - end) }
+  }
+
+  /** The rest of the opening window, some rows a frame, once the chat has been on screen for a moment. */
+  const scheduleRest = (wait = REST_DELAY_MS) => {
+    const { older, newer } = restNow()
+    if (cancelRest || (older === 0 && newer === 0)) return
+    cancelRest = clock.setTimeout(() => {
+      cancelRest = frames.request(guard(() => {
+        cancelRest = undefined
+        renderRest({ older: REST_ROWS_PER_FRAME, newer: REST_ROWS_PER_FRAME })
+        scheduleRest(0)
+      }))
+    }, wait)
+  }
+
+  const stopRest = () => {
+    cancelRest?.()
+    cancelRest = undefined
+  }
+
+  /** The user or a jump moves the list: what they come near is rendered as they go (`checkEdges`). */
+  const dropRest = () => {
+    stopRest()
+    rest = { older: 0, newer: 0 }
+  }
+
   /** Map the rendered range onto new items by the keys at its edges. */
   const carryRange = (previous: readonly TimelineItem[]): Range | null => {
     if (items.length === 0) return { start: 0, end: 0 }
     const current = range.peek()
     const locate = (from: number, step: 1 | -1): number | undefined => {
       for (let i = from; i >= 0 && i < previous.length; i += step) {
+        // A day's separator moves up when older messages of its day come in; `setRange` includes it.
+        if (previous[i]!.kind !== "message") continue
         const index = indexByKey.get(previous[i]!.key)
         if (index !== undefined) return index
       }
       return undefined
     }
-    const start = followsHead ? 0 : locate(current.start, 1)
-    const endIndex = followsTail ? items.length - 1 : locate(current.end - 1, -1)
-    if (start === undefined || endIndex === undefined || endIndex < start) return null
-    return { start, end: endIndex + 1 }
+    const first = locate(current.start, 1)
+    const last = locate(current.end - 1, -1)
+    // Past an end that was the list's own, the first of the new rows: the others come in as the reader nears them
+    // (`checkEdges`). One who follows the newest messages, or is on the way to them, gets them all.
+    const start = followsHead ? Math.max(0, (first ?? 0) - GROW_ROWS) : first
+    const goal = animation?.goal ?? (jump?.stage === "land" ? jump.goal : undefined)
+    const all = last === undefined || mode.peek() === "following" || goal?.kind === "latest"
+    const end = followsTail ? (all ? items.length : Math.min(items.length, last + 1 + GROW_ROWS)) : last === undefined ? undefined : last + 1
+    if (start === undefined || end === undefined || end <= start) return null
+    return { start, end }
   }
 
   // -------------------------------------------------------------------------
@@ -553,7 +634,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (previous !== "following" && next === "following" && !userScrolling) evaluateRead()
   }
 
-  const settledMode = (): TimelineMode => (inZone() ? "following" : "reading")
+  /** The end of a loaded part of history is not the newest message: whoever rests there reads on from it. */
+  const settledMode = (): TimelineMode => (inZone() && renderedAtLatest() ? "following" : "reading")
 
   const flash = (key: ItemKey) => highlight.set({ key, seq: ++highlightSeq })
 
@@ -675,6 +757,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       loadingOlder: inflight.older || win.loading === "older",
       loadingNewer: inflight.newer || win.loading === "newer",
       page: pageSize(),
+      ...(host.gestureReach !== undefined ? { gestureReach: host.gestureReach } : {}),
     })
     if (plan.range) setRange(plan.range)
     for (const request of plan.requests) {
@@ -711,7 +794,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       lastVisible: last ?? current.end - 1,
       following: mode.peek() === "following" && pinned,
     })
-    if (plan) setRange(plan)
+    if (!plan) return
+    setRange(plan)
+    send(() => options.trimmed?.())
   }
 
   // -------------------------------------------------------------------------
@@ -731,7 +816,39 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       refreshLatest()
       evaluateRead()
       fillIfShort()
+      scheduleRest()
     }))
+  }
+
+  /**
+   * Timers while a page loads: the spinner, when the list is hidden for it, and
+   * an end when nothing is loading any more (the answer may have changed
+   * nothing, its loading flip coalesced away). A slow network keeps waiting.
+   */
+  const waitForPage = (giveUp: () => void) => {
+    const cancelSpinner = clock.setTimeout(guard(() => {
+      if (hidden.peek()) spinner.set(true)
+    }), UNREAD_SPINNER_DELAY_MS)
+    let cancelGiveUp = () => {}
+    const armGiveUp = () => {
+      cancelGiveUp = clock.setTimeout(guard(() => {
+        if (disposed) return
+        if (win.loading !== "none") armGiveUp()
+        else giveUp()
+      }), UNREAD_FETCH_IDLE_GIVE_UP_MS)
+    }
+    armGiveUp()
+    return () => {
+      cancelSpinner()
+      cancelGiveUp()
+    }
+  }
+
+  const stopJumpWait = () => {
+    if (!endJumpWait) return
+    endJumpWait()
+    endJumpWait = undefined
+    spinner.set(false)
   }
 
   const endUnreadFetch = () => {
@@ -748,11 +865,32 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     else {
       evaluateRead()
       fillIfShort()
+      scheduleRest()
     }
     refreshLatest()
   }
 
   const domHas = (key: ItemKey | undefined) => key !== undefined && domIndex.has(key)
+
+  /**
+   * With the chat placed, would part of the view be empty? Then render more
+   * of the opening window and place it once those rows are in. The view
+   * commits them in the same task, so no frame shows the gap.
+   */
+  const lacksRows = (from: number, to: number): boolean => {
+    const { older, newer } = restNow()
+    if (older === 0 && newer === 0) return false
+    const { start, end } = range.peek()
+    // Rows asked for a moment ago are on their way.
+    if (!domHas(items[start]?.key) || !domHas(items[end - 1]?.key)) return true
+    const top = host.rowRect(items[start]!.key)?.top
+    const bottom = host.rowRect(items[end - 1]!.key)?.bottom
+    if (top === undefined || bottom === undefined) return false
+    const { offset, viewportHeight, contentHeight } = geometry()
+    const add = planFirstFrame({ offset, viewportHeight, contentHeight, rows: end - start, top, bottom, from, to, older, newer })
+    if (add) renderRest(add)
+    return add !== null
+  }
 
   const tryPlace = () => {
     const p = placement
@@ -763,6 +901,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       // Placed at the bottom of what is rendered; a newer window that arrives later stays pinned.
       const last = items[range.peek().end - 1]?.key
       if (last !== undefined && !domHas(last)) return
+      if (lacksRows(g.contentHeight - g.offset, g.viewportHeight)) return
       placement = null
       toBottom()
       setMode("following")
@@ -771,6 +910,15 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }
     const rect = host.rowRect(p.key)
     if (!rect || !domHas(p.key)) return
+    if (p.kind === "center") {
+      const uncovered = g.viewportHeight - insets.top - insets.bottom
+      if (
+        rect.bottom - rect.top > uncovered
+          ? lacksRows(rect.top, insets.top)
+          : lacksRows((rect.top + rect.bottom) / 2, insets.top + uncovered / 2)
+      )
+        return
+    } else if (lacksRows(rect.top, insets.top + p.offset)) return
     placement = null
     if (p.kind === "center") {
       writeOffset(
@@ -952,9 +1100,11 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       resetOffset(host.scrollOffset())
     }
     jump = null
+    stopJumpWait()
     abandonedJump = null
     hold = null
     followNext = false
+    dropRest()
     if (placement && placement.kind !== "unreadWait") placement = null
   }
 
@@ -971,7 +1121,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     cancelMotion()
     placement = { kind: "latest" }
     if (!win.atLatest) send(() => options.request?.("latest"))
-    else setRange(tailRange())
+    else openAtTail()
     setMode("following")
     tryPlace()
   }
@@ -1057,8 +1207,13 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
   const beginUserScroll = (held: boolean) => {
     userScrolling = true
     if (held) inputHeld = true
-    const wasMoving = mode.peek() === "target" || mode.peek() === "restoring"
     const loading = jump?.stage === "load" ? jump : null
+    // Nothing is shown yet: there is no place to scroll from, and the list waits for this jump to show.
+    if (loading && hidden.peek()) {
+      armIdle()
+      return
+    }
+    const wasMoving = mode.peek() === "target" || mode.peek() === "restoring"
     cancelMotion()
     if (loading) abandonedJump = loading
     if (placement && !hidden.peek()) placement = null
@@ -1076,9 +1231,10 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       if (mode.peek() === "following") setMode("reading")
     }
     captureAnchors()
-    // Rows that do not fill the viewport scroll nowhere, so no scroll event
-    // follows: the input itself asks for more.
-    checkEdges()
+    // With nothing left to scroll that way no scroll event follows: the input itself asks for more.
+    const { offset, distance } = geometry()
+    const ends = { up: offset <= 0, down: atExactBottom(distance) }
+    if (event.direction ? ends[event.direction] : ends.up || ends.down) checkEdges()
   }
 
   const acceptMove = (offset: number, byUser: boolean) => {
@@ -1211,6 +1367,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       }
     }
     captureAnchors()
+    scheduleRest()
   }
 
   function detach() {
@@ -1223,6 +1380,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (!placement && !hidden.peek()) captureAnchors()
     cancelIdle?.()
     cancelIdle = undefined
+    stopRest()
     userScrolling = false
     inputHeld = false
     unsubscribe?.()
@@ -1260,17 +1418,17 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       if (target.kind === "unread") {
         const line = indexByKey.get(UNREAD_LINE_KEY)
         if (line !== undefined) {
-          setRange(aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, page)))
+          openBelow(line, aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, page)))
           placement = { kind: "hold", key: UNREAD_LINE_KEY, offset: 0 }
           mode.set("restoring")
         } else if (win.atLatest && !win.hasOlder && win.loading === "none") {
           // Everything is loaded and nothing unread is shown: open at latest.
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "latest" }
           mode.set("following")
         } else {
           // Not cached: stay hidden while history around the line loads.
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "unreadWait" }
           mode.set("restoring")
           hidden.set(true)
@@ -1280,23 +1438,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
             headKey: firstMessageKey(items),
             cancelSpinner: () => {},
           }
-          const cancelSpinner = clock.setTimeout(() => {
-            if (unreadFetch === fetch) spinner.set(true)
-          }, UNREAD_SPINNER_DELAY_MS)
-          let cancelGiveUp = () => {}
-          const armGiveUp = () => {
-            cancelGiveUp = clock.setTimeout(() => {
-              if (unreadFetch !== fetch || disposed) return
-              // Still loading (a slow network): keep waiting.
-              if (win.loading !== "none") armGiveUp()
-              else fallbackToLatest()
-            }, UNREAD_FETCH_IDLE_GIVE_UP_MS)
-          }
-          armGiveUp()
-          fetch.cancelSpinner = () => {
-            cancelSpinner()
-            cancelGiveUp()
-          }
+          fetch.cancelSpinner = waitForPage(fallbackToLatest)
           unreadFetch = fetch
           const boundary = target.boundary
           send(() => options.request?.({ around: boundary }))
@@ -1304,27 +1446,27 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       } else if (target.kind === "place") {
         const found = indexOf(target.place.messageId)
         if (found) {
-          setRange(aroundRange(found.index, page, page))
+          openBelow(found.index, aroundRange(found.index, page, page))
           placement = { kind: "hold", key: found.key, offset: target.place.offset }
           mode.set("restoring")
         } else {
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "latest" }
           mode.set("following")
         }
       } else if (target.kind === "message") {
         const found = indexOf(target.messageId)
         if (found) {
-          setRange(aroundRange(found.index, page, page))
+          openAround(found.index, aroundRange(found.index, page, page))
           placement = { kind: "center", key: found.key, highlight: target.highlight ?? true }
           mode.set("target")
         } else {
-          setRange(tailRange())
+          openAtTail()
           placement = { kind: "latest" }
           mode.set("following")
         }
       } else {
-        setRange(tailRange())
+        openAtTail()
         placement = { kind: "latest" }
         mode.set("following")
       }
@@ -1347,6 +1489,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       placement = null
       hidden.set(true)
       jumpToMessage(target.place.messageId, { highlight: false })
+      if (jump) jump.offset = target.place.offset
       return
     }
     // A resident chat whose rows are already rendered places now.
@@ -1376,7 +1519,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (win.loading !== "none") fetch.sawLoading = true
     const line = indexByKey.get(UNREAD_LINE_KEY)
     if (line !== undefined) {
-      setRange(aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, pageSize())))
+      openBelow(line, aroundRange(line, UNREAD_WINDOW_SIDE_ROWS, Math.max(UNREAD_WINDOW_SIDE_ROWS, pageSize())))
       placement = { kind: "hold", key: UNREAD_LINE_KEY, offset: 0 }
       return
     }
@@ -1419,13 +1562,53 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (id === undefined) return
     const key = keyByMessageId.get(id)
     if (key !== undefined) {
-      setRange(aroundRange(indexByKey.get(key)!, pageSize(), pageSize()))
-      pending.goal = { kind: "message", key, highlight: pending.highlight }
-      pending.stage = "land"
+      landOn(pending, key, pending.highlight, pending.offset)
       return
     }
     const settled = win.loading === "none" && (pending.sawLoading || firstMessageKey(items) !== pending.headKey)
-    if (!settled) return
+    if (settled) settleJumpWithoutTarget(id)
+  }
+
+  /**
+   * The rows around a jump's target are loaded: travel there. A list that is
+   * not shown yet opens there instead, as at a message that was loaded.
+   */
+  const landOn = (pending: PendingJump, key: ItemKey, highlightTarget: boolean, offset?: number) => {
+    stopJumpWait()
+    const index = indexByKey.get(key)!
+    const around = aroundRange(index, pageSize(), pageSize())
+    if (!hidden.peek()) {
+      setRange(around)
+      pending.goal = { kind: "message", key, highlight: highlightTarget }
+      pending.stage = "land"
+      return
+    }
+    jump = null
+    if (offset === undefined) {
+      openAround(index, around)
+      placement = { kind: "center", key, highlight: highlightTarget }
+    } else {
+      openBelow(index, around)
+      placement = { kind: "hold", key, offset }
+    }
+  }
+
+  /** The rows a jump waited for are not coming: the message is gone, or could not be reached. */
+  const settleJumpWithoutTarget = (id: MessageID) => {
+    const pending = jump
+    if (!pending) return
+    if (placeBeyondLoaded(id)) {
+      // Not reached (no connection, or no answer): the reader stays where they are; a list not shown yet shows latest.
+      if (hidden.peek()) {
+        fallbackToLatest()
+        return
+      }
+      jump = null
+      stopJumpWait()
+      setMode(settledMode())
+      return
+    }
+    stopJumpWait()
     // The message is gone: land on the nearest message instead, without a highlight. Mac: `nearestDisplayedMessageID`.
     let nearest: ItemKey | undefined
     let nearestId: MessageID | undefined
@@ -1455,9 +1638,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       }
       return
     }
-    setRange(aroundRange(indexByKey.get(nearest)!, pageSize(), pageSize()))
-    pending.goal = { kind: "message", key: nearest, highlight: false }
-    pending.stage = "land"
+    landOn(pending, nearest, false)
   }
 
   const updateInflight = (previous: readonly TimelineItem[]) => {
@@ -1475,13 +1656,32 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }
   }
 
+  /**
+   * The first page of a chat, or a page above a reader who rests at the
+   * bottom: as when a chat opens, only what the view lacks is needed now.
+   */
+  const stageOlder = (previous: readonly TimelineItem[]) => {
+    if (mode.peek() !== "following" || !pinned || !canFollow() || jump || placement || hidden.peek()) return
+    const head = firstMessageKey(previous)
+    if (head === undefined) openAtTail()
+    else {
+      const { start: first, end } = range.peek()
+      const start = includeLeading(indexByKey.get(head) ?? 0)
+      if (start <= first) return
+      setRange({ start, end })
+      rest = { older: Math.min(start, pageSize()), newer: 0 }
+    }
+    placement = { kind: "latest" }
+  }
+
   const setItems: TimelineController["setItems"] = (next, window) => {
     if (disposed) return
+    const wasAtLatest = win.atLatest
+    const oldLast = lastMessageKey(items)
+    const newLast = lastMessageKey(next)
     batch(() => {
       const previous = items
       // New rows at the live end follow when the reader is in the follow zone and free to follow.
-      const oldLast = lastMessageKey(previous)
-      const newLast = lastMessageKey(next)
       const appended = oldLast !== undefined && newLast !== oldLast && next.some((item) => item.key === oldLast)
       if (appended && followsTail && mode.peek() === "following" && canFollow() && inZone()) followNext = true
 
@@ -1489,7 +1689,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       win = window
       updateInflight(previous)
       const carried = carryRange(previous)
+      if (!carried) dropRest()
       setRange(carried ?? tailRange())
+      stageOlder(previous)
       resumeAbandonedJump()
       handleUnreadFetchItems()
       handleJumpItems()
@@ -1500,6 +1702,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (placement) tryPlace()
     else if (jump?.stage === "land") tryLand()
     else {
+      // The loaded rows turned out to be all there are. Nothing moves, so no scroll says so: whoever rests at their end follows now.
+      if (!wasAtLatest && win.atLatest && newLast === oldLast && mode.peek() === "reading" && canFollow()) setMode(settledMode())
       maybeTrim()
       fillIfShort()
     }
@@ -1522,7 +1726,6 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
         animateTo({ kind: "message", key, highlight: highlightTarget })
         return
       }
-      setRange(aroundRange(index, pageSize(), pageSize()))
       jump = {
         stage: "land",
         goal: { kind: "message", key, highlight: highlightTarget },
@@ -1531,7 +1734,9 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
         sawLoading: false,
         headKey: firstMessageKey(items),
       }
-      tryLand()
+      landOn(jump, key, highlightTarget)
+      if (placement) tryPlace()
+      else tryLand()
       return
     }
     jump = {
@@ -1543,6 +1748,11 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       sawLoading: false,
       headKey: firstMessageKey(items),
     }
+    endJumpWait = waitForPage(() => {
+      batch(() => settleJumpWithoutTarget(messageId))
+      if (jump?.stage === "land") tryLand()
+      else if (placement) tryPlace()
+    })
     send(() => options.request?.({ around: messageId }))
   }
 
@@ -1586,6 +1796,29 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     send(() => options.request?.("latest"))
   }
 
+  /** The user's own movement, as a scroll key's is: it ends a jump and a hold, loads what is near and saves the place. */
+  const showRow = (key: ItemKey, travel: "up" | "down") => {
+    if (disposed || hidden.peek() || !host.rowRect(key)) return
+    onInput({ kind: "input", source: "key" })
+    const rect = host.rowRect(key)
+    if (!rect) return
+    const g = geometry()
+    const insets = host.insets()
+    const to = rowInViewOffset({
+      offset: g.offset,
+      rowTop: rect.top,
+      rowBottom: rect.bottom,
+      viewportHeight: g.viewportHeight,
+      contentHeight: g.contentHeight,
+      insetTop: insets.top,
+      insetBottom: insets.bottom,
+      travel,
+    })
+    if (Math.abs(to - g.offset) < MIN_CORRECTION_PX) return
+    host.setScrollOffset(to)
+    acceptMove(host.scrollOffset(), true)
+  }
+
   const controller: TimelineController = {
     mode,
     items: itemsSignal,
@@ -1606,6 +1839,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     }),
     jumpToMessage: guard(jumpToMessage),
     jumpToLatest: guard(jumpToLatest),
+    showRow: guard(showRow),
     userSent: guard(() => {
       if (unreadFetch) {
         fallbackToLatest()
@@ -1636,6 +1870,7 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
       jump: jump?.stage ?? null,
       animating: animation !== null,
       readFrontier,
+      rest: restNow(),
       offsets: { intended, last: lastOffset, phase },
     }),
   }

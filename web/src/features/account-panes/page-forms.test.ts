@@ -23,20 +23,21 @@ afterEach(() => {
   forms.dispose()
   h.dispose()
 })
-const answer = async (result: { status: "confirmed"; created?: object } | { status: "rejected"; reason: "server" }) => {
+const answer = async (result: { status: "confirmed"; created?: object } | { status: "rejected"; reason: "server"; message?: string }) => {
   await h.flush()
   h.core.publish([{ tx: h.core.intents.at(-1)!.tx, ...result }])
   await h.flush()
 }
 
 describe("New Thread's form", () => {
-  it("sends the people picked, keeps everything when refused, and is empty once the thread is made", async () => {
+  it("sends the people picked, keeps everything when refused and says why, and is empty once the thread is made", async () => {
     const form = forms.newThread
     form.title.set(" Launch ")
     form.people.toggle(userId("2"))
     const refused = form.submit()
-    await answer({ status: "rejected", reason: "server" })
+    await answer({ status: "rejected", reason: "server", message: "A thread with that name already exists." })
     expect(await refused).toBeUndefined()
+    expect(form.form.error.peek()).toBe("A thread with that name already exists.")
     expect([form.title.peek(), form.people.pickedIds.peek()]).toEqual([" Launch ", ["2"]])
 
     const made = form.submit()

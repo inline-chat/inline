@@ -1,0 +1,288 @@
+// @vitest-environment happy-dom
+import type { MessageRow } from "@inline/core-protocol"
+import type { ChatID, MessageID, UserID } from "@inline/ids"
+import { signal } from "@inline/reactive"
+import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
+import { afterEach, describe, expect, it } from "vitest"
+import { createContentEnv } from "./env"
+import { MessageContent } from "./MessageContent"
+import type { MediaSource, MediaSourceState } from "./sources"
+import { type VoiceNote, VoicePlayback } from "./voice-playback"
+
+/** An `<audio>` that does what the test says. */
+class FakeAudio extends EventTarget {
+  src = ""
+  currentTime = 0
+  duration = Number.NaN
+  paused = true
+  plays = 0
+  play(): Promise<void> {
+    this.plays += 1
+    this.paused = false
+    return Promise.resolve()
+  }
+  pause(): void {
+    if (this.paused) return
+    this.paused = true
+    this.dispatchEvent(new Event("pause"))
+  }
+  fire(type: string): void {
+    this.dispatchEvent(new Event(type))
+  }
+  at(seconds: number): void {
+    this.currentTime = seconds
+    this.fire("timeupdate")
+  }
+}
+
+const playbacks: VoicePlayback[] = []
+const setup = () => {
+  const audios: FakeAudio[] = []
+  const playback = new VoicePlayback({
+    createAudio: () => {
+      const audio = new FakeAudio()
+      audios.push(audio)
+      return audio as unknown as HTMLAudioElement
+    },
+  })
+  playbacks.push(playback)
+  return { playback, audios }
+}
+
+/** A file: where it is, how many hold it, and what a retry brings. */
+const file = (initial: MediaSourceState) => {
+  const state = signal<MediaSourceState>(initial)
+  const log = { held: 0, retries: 0 }
+  const source: MediaSource = {
+    state,
+    retry: () => void (log.retries += 1),
+    part: {
+      attach: () => {
+        log.held += 1
+        return () => void (log.held -= 1)
+      },
+    },
+  }
+  return { state, source, log }
+}
+const ready = (url: string): MediaSourceState => ({ status: "ready", url })
+const note = (key: string, source: MediaSource, extra: Partial<VoiceNote> = {}): VoiceNote => ({ key, source, duration: 12, ...extra })
+
+let mounted: Mounted | undefined
+afterEach(() => {
+  mounted?.unmount()
+  mounted = undefined
+  for (const playback of playbacks.splice(0)) playback.dispose()
+})
+
+describe("VoicePlayback", () => {
+  it("plays, says where it is, seeks, pauses and ends", () => {
+    const { playback, audios } = setup()
+    const { source, log } = file(ready("blob:a"))
+    const a = note("7:1", source)
+    expect(playback.statusOf(a.key)).toBe("idle")
+    expect(playback.durationOf(a)).toBe(12)
+
+    playback.toggle(a)
+    const audio = audios[0]!
+    expect([audio.src, audio.plays, playback.statusOf(a.key), log.held]).toEqual(["blob:a", 1, "loading", 1])
+    audio.fire("playing")
+    audio.duration = 16
+    audio.fire("loadedmetadata")
+    audio.at(4)
+    expect([playback.statusOf(a.key), playback.positionOf(a.key), playback.durationOf(a)]).toEqual(["playing", 4, 16])
+    playback.seek(a, 0.5)
+    expect([audio.currentTime, playback.positionOf(a.key)]).toEqual([8, 8])
+    // Another note's row shows nothing of it.
+    expect([playback.statusOf("7:2"), playback.positionOf("7:2")]).toEqual(["idle", 0])
+
+    playback.toggle(a)
+    expect([audio.paused, playback.statusOf(a.key), log.held]).toEqual([true, "paused", 1])
+    playback.toggle(a)
+    audio.fire("playing")
+    audio.fire("ended")
+    expect([playback.statusOf(a.key), playback.positionOf(a.key), log.held]).toEqual(["idle", 0, 0])
+    expect(log.retries).toBe(0)
+  })
+
+  it("follows the browser's own pause and play (media keys), and buffering", () => {
+    const { playback, audios } = setup()
+    const a = note("7:1", file(ready("blob:a")).source)
+    playback.play(a)
+    const audio = audios[0]!
+    audio.fire("playing")
+    audio.fire("waiting")
+    expect(playback.statusOf(a.key)).toBe("loading")
+    audio.fire("playing")
+    audio.pause()
+    expect(playback.statusOf(a.key)).toBe("paused")
+    audio.fire("playing")
+    expect(playback.statusOf(a.key)).toBe("playing")
+  })
+
+  it("asks for a note that is not on the device and plays it once it is", () => {
+    const { playback, audios } = setup()
+    const { state, source, log } = file({ status: "pending" })
+    const a = note("7:1", source)
+    playback.play(a)
+    expect([log.retries, playback.statusOf(a.key), audios[0]!.plays]).toEqual([1, "loading", 0])
+    state.set({ status: "pending", progress: 0.5 })
+    state.set(ready("blob:a"))
+    expect([audios[0]!.src, audios[0]!.plays]).toEqual(["blob:a", 1])
+
+    // Paused while it was still coming: it stays quiet, and is there for the next click.
+    const late = file({ status: "pending" })
+    const b = note("7:2", late.source)
+    playback.play(b)
+    playback.toggle(b)
+    late.state.set(ready("blob:b"))
+    expect([playback.statusOf(b.key), audios[1]!.plays]).toEqual(["paused", 0])
+    playback.toggle(b)
+    expect([audios[1]!.src, audios[1]!.plays]).toEqual(["blob:b", 1])
+  })
+
+  it("says when a file cannot be had, and tries again on a click", () => {
+    const { playback, audios } = setup()
+    const { state, source, log } = file({ status: "failed" })
+    const a = note("7:1", source)
+    playback.play(a)
+    // The media layer keeps its last answer until it has a new one.
+    expect([log.retries, playback.statusOf(a.key)]).toEqual([1, "failed"])
+    state.set({ status: "pending" })
+    expect(playback.statusOf(a.key)).toBe("loading")
+    state.set({ status: "failed" })
+    expect(playback.statusOf(a.key)).toBe("failed")
+    // It comes back on its own later (another row asked): nobody pressed play for it now.
+    state.set(ready("blob:a"))
+    expect(audios[0]!.plays).toBe(0)
+    playback.toggle(a)
+    expect([audios[0]!.plays, log.retries]).toEqual([1, 1])
+
+    // A source that has nothing to offer says so at once.
+    const none = note("7:2", { state: signal<MediaSourceState>({ status: "failed" }), retry: () => {} })
+    playback.play(none)
+    expect(playback.statusOf(none.key)).toBe("failed")
+  })
+
+  it("plays a new copy of bytes that would not play, after one click", () => {
+    const { playback, audios } = setup()
+    const { state, source, log } = file(ready("blob:old"))
+    const a = note("7:1", source)
+    playback.play(a)
+    const audio = audios[0]!
+    audio.fire("error")
+    expect(playback.statusOf(a.key)).toBe("failed")
+    playback.toggle(a)
+    expect([log.retries, audio.src]).toEqual([1, "blob:old"])
+    audio.fire("error")
+    state.set(ready("blob:new"))
+    expect([audio.src, playback.statusOf(a.key)]).toEqual(["blob:new", "loading"])
+    audio.fire("playing")
+    expect(playback.statusOf(a.key)).toBe("playing")
+  })
+
+  it("plays one note at a time, in any pane, and goes on from where each was left", () => {
+    const { playback, audios } = setup()
+    const other = setup()
+    const first = file(ready("blob:a"))
+    const a = note("7:1", first.source)
+    const b = note("7:2", file(ready("blob:b")).source)
+    playback.play(a)
+    audios[0]!.fire("playing")
+    audios[0]!.at(5)
+    playback.play(b)
+    expect([audios[0]!.paused, first.log.held]).toEqual([true, 0])
+    expect([playback.statusOf(a.key), playback.positionOf(a.key)]).toEqual(["idle", 5])
+    // A late event of the first element says nothing about the second.
+    audios[0]!.at(9)
+    expect([playback.positionOf(a.key), playback.positionOf(b.key)]).toEqual([5, 0])
+
+    audios[1]!.fire("playing")
+    other.playback.play(a)
+    expect(playback.statusOf(b.key)).toBe("paused")
+    other.audios[0]!.fire("playing")
+    playback.pauseAll()
+    expect(other.playback.statusOf(a.key)).toBe("paused")
+
+    playback.play(a)
+    expect(audios[2]!.currentTime).toBe(5)
+    playback.stop()
+    expect([playback.statusOf(a.key), playback.positionOf(a.key)]).toEqual(["idle", 5])
+    // Moved while it is not playing: it starts there.
+    playback.seek(a, 0.75)
+    playback.play(a)
+    expect(audios[3]!.currentTime).toBe(9)
+  })
+
+  it("stops when its message is deleted, and plays on when a send from this device completes", () => {
+    const { playback, audios } = setup()
+    const sent = file(ready("blob:local"))
+    const sending = note("7:r1", sent.source, { sending: true })
+    playback.play(sending)
+    audios[0]!.fire("playing")
+    sent.state.set({ status: "pending" })
+    expect([playback.statusOf(sending.key), audios[0]!.paused]).toEqual(["playing", false])
+
+    const received = file(ready("blob:a"))
+    const a = note("7:1", received.source)
+    playback.play(a)
+    audios[1]!.fire("playing")
+    received.state.set({ status: "pending" })
+    expect([playback.statusOf(a.key), audios[1]!.paused]).toEqual(["idle", true])
+  })
+
+  it("goes on with the server's copy when the send completed while it was paused", () => {
+    const { playback, audios } = setup()
+    const sent = file(ready("blob:local"))
+    playback.play(note("7:r1", sent.source, { sending: true }))
+    audios[0]!.fire("playing")
+    audios[0]!.at(5)
+    playback.pause()
+    sent.state.set({ status: "pending" })
+    const landed = note("7:r1", file(ready("blob:server")).source)
+    expect([playback.statusOf(landed.key), playback.positionOf(landed.key)]).toEqual(["paused", 5])
+    playback.toggle(landed)
+    expect([audios[1]?.src, audios[1]?.currentTime, audios[1]?.paused]).toEqual(["blob:server", 5, false])
+    audios[1]!.fire("playing")
+    expect([playback.statusOf(landed.key), sent.log.held]).toEqual(["playing", 0])
+  })
+})
+
+describe("a voice note's row", () => {
+  const message: MessageRow = {
+    kind: "message",
+    id: "7:m1",
+    chatId: "7" as ChatID,
+    messageId: "1" as MessageID,
+    fromId: "9" as UserID,
+    out: false,
+    date: 1,
+    text: "",
+    state: "sent",
+    media: { kind: "voice", voice: { id: "6" as never, duration: 12, size: 1, fileUniqueId: "f" } as never },
+  }
+  const button = () => mounted!.container.querySelector<HTMLButtonElement>("button[aria-label*='voice message']")!
+
+  it("goes away without stopping its note, and shows it playing when it is back", () => {
+    const { playback, audios } = setup()
+    const { state, source } = file({ status: "pending" })
+    const env = createContentEnv({ sources: { photo: () => source, video: () => source, voice: () => source }, playback })
+    const show = () => (mounted = mount(() => <MessageContent message={message} env={env} />))
+    show()
+    // Not downloaded: a click is how the user asks for it.
+    expect([button().getAttribute("aria-label"), button().disabled]).toEqual(["Play voice message", false])
+    update(() => button().click())
+    update(() => state.set(ready("blob:a")))
+    update(() => audios[0]!.fire("playing"))
+    expect(button().getAttribute("aria-label")).toBe("Pause voice message")
+
+    mounted!.unmount()
+    expect(audios[0]!.paused).toBe(false)
+    audios[0]!.at(6)
+    show()
+    expect(button().getAttribute("aria-label")).toBe("Pause voice message")
+    expect(mounted!.container.querySelector("[role=slider]")!.getAttribute("aria-valuenow")).toBe("6")
+    update(() => button().click())
+    expect(audios[0]!.paused).toBe(true)
+  })
+})

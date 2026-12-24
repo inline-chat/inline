@@ -89,11 +89,16 @@ function SigningOutFrame(props: { services: AppServices }) {
   )
 }
 
-function LoadFailed(props: { services: AppServices; retry: () => void }) {
+function LoadFailed(props: { services: AppServices; failed: () => boolean; load: () => Promise<unknown> }) {
+  const again = async () => {
+    await props.load()
+    // After a deploy the host has only the new build's files, and nothing here is lost with a reload.
+    if (props.failed() && navigator.onLine) props.services.reload()
+  }
   return (
     <div role="alert" {...stylex.attrs(styles.frame, styles.column)}>
       <p {...stylex.attrs(styles.frameText)}>Inline couldn't load. Check your connection and try again.</p>
-      <Button variant="primary" onClick={() => props.retry()}>
+      <Button variant="primary" onClick={() => void again()}>
         Try Again
       </Button>
     </div>
@@ -113,16 +118,13 @@ function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {
     props.services.runtime.metrics.markAfterPaint("signInPaint")
     props.services.warmup.painted()
   }
-  const retry = () => {
-    void props.services.views.signIn.load()
-    props.signIn.retry()
-  }
+  const load = () => Promise.all([props.services.views.signIn.load(), props.signIn.retry()])
   return (
     <Show
       when={Screen() && model() ? { Screen: Screen()!, model: model()! } : undefined}
       fallback={
         <Show when={failed()} fallback={<NeutralFrame label="Opening Inline" />}>
-          <LoadFailed services={props.services} retry={retry} />
+          <LoadFailed services={props.services} failed={failed} load={load} />
         </Show>
       }
     >
@@ -167,12 +169,13 @@ function SignInGate(props: { services: AppServices; signIn: LazySignIn }) {
 
 function ShellGate(props: { services: AppServices; session: AccountSession }) {
   const Shell = () => props.services.views.shell.value.get()
+  const failed = () => !!props.services.views.shell.error.get()
   return (
     <Show
       when={Shell()}
       fallback={
-        <Show when={props.services.views.shell.error.get()} fallback={<NeutralFrame label="Opening Inline" />}>
-          <LoadFailed services={props.services} retry={() => void props.services.views.shell.load()} />
+        <Show when={failed()} fallback={<NeutralFrame label="Opening Inline" />}>
+          <LoadFailed services={props.services} failed={failed} load={() => props.services.views.shell.load()} />
         </Show>
       }
     >

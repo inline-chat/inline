@@ -706,6 +706,17 @@ describe("keys", () => {
 })
 
 describe("autocomplete", () => {
+  it("offers a dismissed trigger's list again once it was deleted and typed again", () => {
+    const { controller } = setup()
+    controller.insertText("hi @m")
+    controller.dismissAutocomplete()
+    controller.deleteBackward()
+    expect(controller.autocomplete.peek()).toBeNull()
+    controller.deleteBackward()
+    controller.insertText("@")
+    expect(controller.autocomplete.peek()?.query).toBe("")
+  })
+
   it("accepts a mention as an atom", () => {
     const { controller } = setup()
     controller.insertText("hey @mo")

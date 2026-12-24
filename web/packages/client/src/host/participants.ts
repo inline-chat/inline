@@ -11,8 +11,8 @@
  * refused ("not a participant"), which settles `rejected` although the
  * person is gone (documented in the contract).
  *
- * A refusal marks the chat's roster incomplete and fetches it again, so the
- * list converges on the server's instead of guessing a rollback.
+ * A refusal marks the chat's roster incomplete, so it is fetched again where
+ * it is listed and converges on the server's instead of guessing a rollback.
  */
 import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
@@ -36,12 +36,12 @@ import {
   type RemoveChatParticipantContext,
 } from "../realtime/transactions/remove-chat-participant"
 import {
+  commitHostWork,
   hostRecordPayload,
   hostRecords,
-  hostSend,
-  newHostRecordId,
-  writeHostRecord,
+  sendHostWork,
   type HostRecordPayload,
+  type HostWork,
 } from "./durable"
 import { rejectionReason } from "./errors"
 
@@ -56,8 +56,6 @@ export type ParticipantAccount = {
   readonly db: Db
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
-  /** The server refused a change to this chat's roster: fetch it again. */
-  refreshRoster?(chatId: ChatID): void
   /** Evaluate `check` now and after every committed batch until it returns true. */
   watch?(check: () => boolean): () => void
 }
@@ -91,7 +89,7 @@ export const runParticipantIntent = async (
   const invalid = () => report({ tx, status: "rejected", reason: "invalid" })
   const chatId = intent.chatId
   const date = Math.floor(now / 1000)
-  const records: Array<{ kind: string; transaction: Transaction }> = []
+  const records: HostWork[] = []
   if (intent.kind === "addChatParticipants") {
     const userIds: unknown = intent.userIds ?? []
     const groupIds: unknown = intent.groupIds ?? []
@@ -124,7 +122,7 @@ export const runParticipantIntent = async (
     })
   }
 
-  const { db, auth, realtime } = account
+  const { db, realtime } = account
   // The same transaction committed by an earlier core (a re-post after a
   // restart or a handoff): follow its records instead of applying it again.
   const earlier = hostRecords(db).filter((record) => {
@@ -136,15 +134,9 @@ export const runParticipantIntent = async (
     report(await followEarlier(account, tx, earlier.map((record) => record.id), records))
     return
   }
-  const ids = records.map((record) => newHostRecordId(record.kind, now))
+  let ids: string[]
   try {
-    await db.commit(() => {
-      records.forEach((record, index) => {
-        record.transaction.prepare?.(db, auth)
-        writeHostRecord(db, ids[index]!, { kind: record.kind, tx, context: record.transaction.context }, now)
-        record.transaction.optimistic?.(db, auth)
-      })
-    })
+    ids = await commitHostWork(account, tx, records, now)
   } catch (error) {
     report({ tx, status: "rejected", reason: rejectionReason(error) })
     return
@@ -153,15 +145,12 @@ export const runParticipantIntent = async (
 
   const outcomes = await Promise.all(
     records.map((record, index) =>
-      realtime.execute(hostSend(record.transaction, ids[index]!)).then(
+      sendHostWork(realtime, record.transaction, ids[index]!).then(
         () => "ok" as const,
         (error: unknown) => failureKind(error),
       ),
     ),
   )
-  if (outcomes.some((outcome) => outcome === "rpc-error" || outcome === "invalid" || outcome === "dependency-failed")) {
-    account.refreshRoster?.(chatId)
-  }
   if (outcomes.every((outcome) => outcome === "ok")) {
     report({ tx, status: "confirmed" })
   } else if (outcomes.some((outcome) => outcome === "rpc-error")) {

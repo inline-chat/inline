@@ -2,8 +2,9 @@ import type { GetChatHistoryInput, InputPeer, RpcCall, RpcResult } from "@inline
 import {
   GetChatHistoryMode,
   Method,
+  Peer,
 } from "@inline-chat/protocol/core"
-import { chatId as makeChatId, type ChatID, type MessageID } from "@inline/ids"
+import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import {
   DbObjectKind,
@@ -14,7 +15,9 @@ import {
   provenRanges,
   type HistoryPageRequest,
 } from "../../database/history-coverage"
-import { dialogForPeer } from "./dialog-for-peer"
+import { syncBucketId } from "../sync/sync-types"
+import { lostSince, readFresh } from "./asked"
+import { chatIdForPeer } from "./dialog-for-peer"
 import { messageModel, upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
 import { toBigInt } from "./helpers"
@@ -37,9 +40,14 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   readonly context: GetChatHistoryContext
   private messageWindowIntents = new Map<ChatID, number>()
   /** The chat's newest known message when the request was made. */
-  private knownMaxId: MessageID | undefined
+  private knownMaxId: bigint | undefined
+  /** The page was read before a change this device already holds: nothing of it was stored. */
+  stale = false
 
-  constructor(context: GetChatHistoryContext) {
+  constructor(
+    context: GetChatHistoryContext,
+    private readonly acceptStale = false,
+  ) {
     this.context = context
   }
 
@@ -62,11 +70,11 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
 
   beforeExecute(db: Db) {
     this.messageWindowIntents = db.captureResidentMessageWindowIntents()
-    const chatId = this.chatId(db)
+    const chatId = chatIdForPeer(db, this.context.peerId)
     this.knownMaxId =
       chatId == null
         ? undefined
-        : db.get(db.ref(DbObjectKind.Chat, chatId))?.lastMsgId
+        : db.newestKnownMessage(chatId)
   }
 
   /**
@@ -75,16 +83,19 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
    * (invariant 5). A page that does not match its request stores its rows
    * but certifies nothing.
    */
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "getChatHistory") {
       throw new Error("invalid")
     }
+
+    this.stale = lostSince(db, this.context.peerId, asked) || (!this.acceptStale && this.isBehind(db, result.getChatHistory.seq))
+    if (this.stale) return
 
     db.batch(() => {
       for (const message of result.getChatHistory.messages) {
         upsertMessage(db, message)
       }
-      const chatId = this.chatId(db)
+      const chatId = chatIdForPeer(db, this.context.peerId)
       if (chatId == null) return
       const returned = result.getChatHistory.messages
       if (returned.some((message) => String(message.chatId) !== chatId)) {
@@ -104,13 +115,13 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
     })
   }
 
-  private chatId(db: Db): ChatID | undefined {
-    const peer = this.context.peerId
-    if (!peer) return undefined
-    if (peer.type.oneofKind === "chat") {
-      return makeChatId(peer.type.chat.chatId)
-    }
-    return dialogForPeer(db, peer)?.chatId
+  /** The server read the page at this chat sequence, and sync stored a later one since. */
+  private isBehind(db: Db, seq: bigint | undefined) {
+    const peer = this.context.peerId?.type
+    if (seq == null || (peer?.oneofKind !== "chat" && peer?.oneofKind !== "user")) return false
+    const bucket = syncBucketId({ kind: "chat", peer: Peer.create({ type: peer }) })
+    const cursor = db.get(db.ref(DbObjectKind.SyncBucketState, bucket))
+    return cursor != null && Number(seq) < cursor.seq
   }
 
   private pageRequest(): HistoryPageRequest {
@@ -138,7 +149,7 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
   }
 
   afterCommit(result: RpcResult["result"] | undefined, db: Db) {
-    if (!result || result.oneofKind !== "getChatHistory") return
+    if (!result || result.oneofKind !== "getChatHistory" || this.stale) return
     const keysByChat = new Map<ChatID, MessageKey[]>()
     for (const message of result.getChatHistory.messages) {
       const model = messageModel(message)
@@ -195,5 +206,15 @@ export class GetChatHistoryTransaction implements Transaction<GetChatHistoryCont
 }
 
 export const getChatHistory = (context: GetChatHistoryContext) => new GetChatHistoryTransaction(context)
+
+/** Read a page and store it. A message this device has a newer copy of stays (`upsertMessage`). */
+export const queryChatHistory = (
+  realtime: { query(transaction: Transaction): Promise<RpcResult["result"] | undefined> },
+  context: GetChatHistoryContext,
+) =>
+  readFresh(
+    (last) => new GetChatHistoryTransaction(context, last),
+    (page) => realtime.query(page),
+  )
 
 export { GetChatHistoryMode }

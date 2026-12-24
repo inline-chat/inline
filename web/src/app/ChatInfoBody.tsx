@@ -9,17 +9,18 @@
  * the same one the message lists use, so a thumbnail held by both is
  * fetched once; this chunk imports its factory, which the bundler shares
  * with the content chunk), open photos and videos in the app's viewer, and
- * save files as the message list does.
+ * save files through the downloads the message lists use.
  */
 
 import type { ChatID } from "@inline/ids"
+import { effect, untracked } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
-import { ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
+import { ChatInfoMissing, ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
 import { ThreadSettings } from "../features/account-panes"
 import type { ChatRow } from "@inline/core-protocol"
 import { createMemo, Show } from "solid-js"
-import { downloadMessageFile } from "../features/chat/download"
+import { FileDownloads } from "../features/chat/download"
 import { createCoreMediaSources } from "../features/media/sources"
 import { chatInfoOptions } from "./chat-info-pane"
 import type { AppServices } from "./services"
@@ -49,19 +50,7 @@ export function ChatInfoBody(props: {
         media: {
           sources: () => shell.mediaSources(() => createCoreMediaSources({ client: session.client })),
           ...(shell.mediaViewer ? { openMedia: (input, rows, sources) => void shell.mediaViewer?.open({ input, rows, sources }) } : {}),
-          download: ({ rowId, media }) =>
-            void downloadMessageFile(
-              {
-                client: session.client,
-                target: (id) => {
-                  const target = session.actions.target(id)
-                  return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
-                },
-                toast,
-              },
-              rowId,
-              media,
-            ),
+          downloads: shell.fileDownloads(FileDownloads),
           // App links open in the app, as in messages; others in a new tab through the platform's allowlist.
           openLink: (url) => {
             const destination = services.parseAppLink(url)
@@ -73,6 +62,15 @@ export function ChatInfoBody(props: {
     )
     return made
   })
+  // Rename Thread goes to the Settings tab: the title field is there, and takes focus once it is shown.
+  createModel(() => {
+    const { chatId, shell } = props
+    return {
+      dispose: effect(() => {
+        if (shell.renaming.get() === chatId) untracked(() => model.tabsController.select("settings"))
+      }),
+    }
+  })
   const session = () => props.shell.session
   const chat = () => session().client.store.row("chat", props.chatId).get() as ChatRow | undefined
   // A memo: the slot changes only when the chat becomes or stops being a thread, not on every chat row change.
@@ -80,14 +78,24 @@ export function ChatInfoBody(props: {
     const row = chat()
     return row !== undefined && row.peerUserId === undefined
   })
+  // Not here and not on its way: the account cannot see it, or it could not be asked for.
+  const missing = () => chat() === undefined && model.participants.status.get() === "failed"
   return (
-    <ChatInfoPane
-      model={model}
-      settingsExtra={
-        <Show when={isThread()}>
-          <ThreadSettings session={session()} chatId={props.chatId} title={chat()?.title ?? ""} emoji={chat()?.emoji} />
-        </Show>
-      }
-    />
+    <Show when={!missing()} fallback={<ChatInfoMissing />}>
+      <ChatInfoPane
+        model={model}
+        settingsExtra={
+          <Show when={isThread()}>
+            <ThreadSettings
+              session={session()}
+              chatId={props.chatId}
+              title={chat()?.title ?? ""}
+              emoji={chat()?.emoji}
+              renaming={props.shell.renaming}
+            />
+          </Show>
+        }
+      />
+    </Show>
   )
 }

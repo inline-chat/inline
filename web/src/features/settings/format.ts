@@ -123,13 +123,13 @@ export const sendKeyDescription = (sendKey: SendKey, os: OperatingSystem): strin
 // ---------------------------------------------------------------------------
 // Account
 
-/** What the confirmation says. Plain words: the local copy goes, the account stays. */
+/** What the confirmation says. Plain words: the local copy goes, the account stays. `pendingCount` is a lower bound (`unsent.ts`). */
 export const signOutWarning = (pendingCount: number): string => {
   const base =
     "You will be signed out of Inline in this browser. Messages, drafts and media stored on this device are erased from it. Your account and chats stay as they are."
   if (pendingCount <= 0) return base
   const messages = pendingCount === 1 ? "1 message has" : `${pendingCount} messages have`
-  return `${base} ${messages} not been sent yet and will be lost.`
+  return `${base} At least ${messages} not been sent yet and will be lost.`
 }
 
 // ---------------------------------------------------------------------------

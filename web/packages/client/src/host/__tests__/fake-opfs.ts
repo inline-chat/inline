@@ -10,6 +10,11 @@ const notFound = () => new DOMException("not found", "NotFoundError")
 export class FakeOpfs {
   /** Called before a write that makes a file longer. */
   grow: (() => void) | undefined
+  /**
+   * Called before every write and resize. A small commit fits in the space
+   * its files have, so `grow` alone may not see it.
+   */
+  write: (() => void) | undefined
   /** Thrown by `getDirectory()` while set. */
   refuse: Error | undefined
   /** Thrown when a sync access handle is asked for (the SAH pool) while set; other files still work. */
@@ -26,6 +31,26 @@ export class FakeOpfs {
         child instanceof FakeDirectory ? within(child) : Buffer.from(child.bytes).includes(text),
       )
     return within(this.root)
+  }
+
+  /** The same files on another disk. */
+  copy(): FakeOpfs {
+    const other = new FakeOpfs()
+    const into = (from: FakeDirectory, to: FakeDirectory) => {
+      for (const [name, child] of from.children) {
+        if (child instanceof FakeDirectory) {
+          const directory = new FakeDirectory(name, other)
+          to.children.set(name, directory)
+          into(child, directory)
+        } else {
+          const file = new FakeFile(name, other)
+          file.bytes = child.bytes.slice()
+          to.children.set(name, file)
+        }
+      }
+    }
+    into(this.root, other.root)
+    return other
   }
 
   /** Make it the global `navigator.storage`, with the interfaces the openers look for. */
@@ -57,6 +82,7 @@ class FakeFile {
       flush: () => undefined,
       close: () => undefined,
       truncate: (size: number) => {
+        this.fs.write?.()
         const next = new Uint8Array(size)
         next.set(this.bytes.subarray(0, size))
         this.bytes = next
@@ -68,6 +94,7 @@ class FakeFile {
       },
       write: (from: ArrayBufferView, { at = 0 } = {}) => {
         const end = at + from.byteLength
+        this.fs.write?.()
         if (end > this.bytes.length) {
           if (this.fs.short) return 0
           this.fs.grow?.()

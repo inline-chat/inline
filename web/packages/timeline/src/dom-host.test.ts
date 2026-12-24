@@ -199,6 +199,35 @@ describe("dom host: user input", () => {
     ])
   })
 
+  it("hears a touch out when the element it began on is gone: an agent's message changing under the finger", () => {
+    const { container, events, host } = setup()
+    const touch = (target: Element, type: string, ...ys: number[]) =>
+      target.dispatchEvent(new TouchEvent(type, { bubbles: true, touches: ys.map((clientY) => ({ clientY })) as unknown as Touch[] }))
+    const [word, other] = [document.createElement("span"), document.createElement("span")]
+    container.append(word, other)
+    touch(word, "touchstart", 100)
+    word.remove()
+    touch(word, "touchmove", 120)
+    // A second finger, which stays longer.
+    touch(other, "touchstart", 120, 50)
+    touch(word, "touchend", 50)
+    expect(events.at(-1)).toEqual({ kind: "input", source: "touch", held: true })
+    touch(other, "touchend")
+    expect(events).toEqual([
+      { kind: "input", source: "touch", held: true },
+      { kind: "input", source: "touch", direction: "up", held: true },
+      { kind: "input", source: "touch", held: true },
+      { kind: "inputEnd" },
+    ])
+    // Over: nothing listens any more, also after the host is gone in the middle of one.
+    touch(word, "touchend")
+    expect(events).toHaveLength(4)
+    touch(other, "touchstart", 10)
+    host.dispose()
+    touch(other, "touchend")
+    expect(events).toHaveLength(5)
+  })
+
   it("treats a scroll during a pointer press as scrollbar input, held until release", () => {
     const { container, events } = setup()
     container.dispatchEvent(new PointerEvent("pointerdown", { button: 0, pointerType: "mouse", bubbles: true }))

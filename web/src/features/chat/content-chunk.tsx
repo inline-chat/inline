@@ -14,8 +14,20 @@ import { serviceRowModel } from "@inline/chat-ui"
 export { createContentEnv }
 /** The real media layer over the core's `media` query (`features/media`), created once per session. */
 export { createCoreMediaSources } from "../media/sources"
+/** Saving files, one list per session. */
+export { FileDownloads } from "./download"
 /** What the content calls in the pane, and how it names people. */
 export { contentHandlers, contentNames } from "./content-handlers"
+/** What the title strip's and the pinned bar's menus offer. */
+export { ChatMenuDialogs, ChatMenus, pinnedEntries } from "./chat-menus"
+/** Selecting several messages, and the bar for them. */
+export { attachSelection, SelectionBar } from "./SelectionBar"
+/** Moving between messages with the keyboard, and saying new ones to a screen reader. */
+export { attachMessageReader } from "./message-reader"
+/** The unread mentions and reactions above jump-to-latest. */
+export { ActivityButtons } from "./ActivityButtons"
+/** The pane of a chat the account cannot reach. */
+export { NoAccess } from "./NoAccess"
 
 /** One content slot of a message row. `highlightRanges`: find matches in a rich-block message's text. */
 export function ContentSlotView(props: { message: MessageRow; slot: ContentSlot; env: ContentEnv; highlightRanges?: FindRanges }) {
@@ -45,5 +57,8 @@ export const isServiceRow = (message: MessageRow, env: ContentEnv): boolean => {
 export function ServiceRowView(props: { message: MessageRow; env: ContentEnv }): JSX.Element {
   return <ServiceRow message={props.message} env={props.env} />
 }
+
+/** Your chat with a person: what a mention opens, so nothing needs it before the content is here. */
+export { openPerson } from "../../app/open-person"
 
 export type ContentChunk = typeof import("./content-chunk")

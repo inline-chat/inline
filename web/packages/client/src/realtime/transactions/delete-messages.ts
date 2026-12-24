@@ -2,7 +2,9 @@ import type { DeleteMessagesInput, InputPeer, RpcCall, RpcResult } from "@inline
 import { Method } from "@inline-chat/protocol/core"
 import { protocolId, type ChatID, type MessageID } from "@inline/ids"
 import type { Db } from "../../database"
-import { applyUpdates } from "../updates"
+import { applyAnswer } from "../updates"
+import { lostSince } from "./asked"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type DeleteMessagesContext = {
@@ -22,6 +24,10 @@ export class DeleteMessagesTransaction implements Transaction<DeleteMessagesCont
     this.context = context
   }
 
+  get lane() {
+    return lanes.messages(this.context.chatId)
+  }
+
   input(context: DeleteMessagesContext) {
     const payload: DeleteMessagesInput = {
       messageIds: context.messageIds.map(protocolId),
@@ -32,12 +38,12 @@ export class DeleteMessagesTransaction implements Transaction<DeleteMessagesCont
     return input
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "deleteMessages") {
       throw new Error("invalid")
     }
 
-    applyUpdates(db, result.deleteMessages.updates)
+    if (!lostSince(db, this.context.peerId, asked)) applyAnswer(db, result.deleteMessages.updates)
   }
 }
 

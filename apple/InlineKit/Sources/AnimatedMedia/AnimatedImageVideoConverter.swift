@@ -119,8 +119,10 @@ private struct GIFFrameDescriptor {
 }
 
 public enum AnimatedImageVideoConverter {
+  /// The caller owns the new file, written to `destinationURL` or a temporary one.
   public static func convertGIF(
     at sourceURL: URL,
+    to destinationURL: URL? = nil,
     options: AnimatedImageVideoConversionOptions = .uploadDefault
   ) async throws -> AnimatedImageVideoConversionResult {
     let inputSize = fileSize(at: sourceURL)
@@ -154,8 +156,8 @@ public enum AnimatedImageVideoConverter {
     }
 
     let outputSize = targetSize(for: canvasSize, maxDimension: options.maxDimension)
-    let outputURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("animated-\(UUID().uuidString).mp4")
+    let outputURL = destinationURL
+      ?? FileManager.default.temporaryDirectory.appendingPathComponent("animated-\(UUID().uuidString).mp4")
     if FileManager.default.fileExists(atPath: outputURL.path) {
       try FileManager.default.removeItem(at: outputURL)
     }

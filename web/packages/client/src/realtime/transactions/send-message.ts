@@ -5,8 +5,10 @@ import type { Db } from "../../database"
 import { DbObjectKind, messageKey, MessageSendingStatus } from "../../database/models"
 import type { AuthStore } from "../../auth"
 import { applySentUpdates } from "../updates"
+import { lostSince } from "./asked"
 import { Mutation, type Transaction } from "./transaction"
-import { generateTempId, randomPositiveInt64, toBigInt } from "./helpers"
+import { generateTempId, inThread, randomPositiveInt64, toBigInt } from "./helpers"
+import type { OutgoingSend } from "./lanes"
 
 export type SendMessageContext = {
   text?: string
@@ -34,11 +36,14 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
   }
   readonly messageWindowIntent
   readonly context: SendMessageContext
+  readonly outgoing: OutgoingSend
 
   constructor(context: SendMessageContext) {
+    const randomId = context.randomId ?? randomPositiveInt64()
+    this.outgoing = { chatId: context.chatId, randomId }
     this.context = {
       ...context,
-      randomId: context.randomId ?? randomPositiveInt64(),
+      randomId,
       temporaryMessageId: context.temporaryMessageId ?? generateTempId(),
       temporarySendDate:
         context.temporarySendDate ?? Math.floor(Date.now() / 1000),
@@ -63,6 +68,10 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
 
     const input: RpcCall["input"] = { oneofKind: "sendMessage", sendMessage: payload }
     return input
+  }
+
+  inThread(chatId: ChatID) {
+    return new SendMessageTransaction(inThread(this.context, chatId))
   }
 
   optimistic(db: Db, auth: AuthStore) {
@@ -97,12 +106,18 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
     }
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "sendMessage") {
       throw new Error("invalid")
     }
 
-    applySentUpdates(db, result.sendMessage.updates)
+    if (!lostSince(db, this.context.peerId, asked)) applySentUpdates(db, result.sendMessage.updates)
+  }
+
+  /** Whether its message is still in the chat. */
+  isStored(db: Db) {
+    const messageId = this.context.temporaryMessageId
+    return messageId != null && db.get(db.ref(DbObjectKind.Message, messageKey(this.context.chatId, messageId))) != null
   }
 
   failed(_error: unknown, db: Db, _auth: AuthStore) {

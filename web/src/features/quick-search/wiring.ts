@@ -7,14 +7,14 @@
  * - Local results come from the session's rows: the dialogs of the sidebar
  *   (the visible list, plus `all` and `archived` lists this subscribes for
  *   the session's life so archived and closed chats are found too), their
- *   chats, peers and spaces, through `createRowLocalSource`.
- * - Commands are the session's registry.
+ *   chats and peers, and the account's spaces, through `createRowLocalSource`.
+ * - Commands are the session's registry; the thread on screen adds its own
+ *   (`registerChatCommands`).
  * - Usage (frecency and per-query picks) is kept per account in the injected
  *   storage under `quickSearchUsageStorageKey(userId)`. Every change of the
  *   visible chat is recorded as a switch, as the Mac app does.
  * - Message and server search are injected (`messages`, `remote`); without
- *   them those sections never appear. TODO(contract): the core has no
- *   message search query and no server user search yet.
+ *   them those sections never appear.
  */
 
 import { personPhoto, type PersonPhoto } from "@inline/chat-ui"
@@ -39,6 +39,7 @@ import {
   type QuickSearchRemoteSource,
   type QuickSearchRows,
 } from "@inline/view/quick-search"
+import { registerChatCommands } from "./chat-commands"
 
 /** Where an account's Quick Search usage is kept. Erase it with the account's other data on sign-out. */
 export const quickSearchUsageStorageKey = (userId: UserID): string => `inline:quick-search-usage:${userId}`
@@ -64,7 +65,7 @@ export type QuickSearchWiringOptions = {
    * `dialog` layer is pushed, so global shortcuts do not fire under it.
    */
   readonly keyboard?: KeyboardLayers
-  /** Local message search (the core's full-text query). TODO(contract): not in the core yet. */
+  /** Local message search (the core's full-text query): `createCoreMessageSource` (core-sources.ts). */
   readonly messages?: QuickSearchMessageSource
   /** Server people: `createCoreRemoteSource({ client: session.client })` (core-sources.ts). */
   readonly remote?: QuickSearchRemoteSource
@@ -73,17 +74,15 @@ export type QuickSearchWiringOptions = {
   /** Timing overrides (tests, labs). */
   readonly timing?: { readonly messageDebounceMs?: number; readonly remoteDelayMs?: number }
   /**
-   * Open the direct chat with a person who has none yet. Default: the
-   * person's page (`{ kind: "user" }`). TODO(contract): no intent creates a
-   * direct chat.
+   * Open the direct chat with a person who has none yet (the app makes one).
+   * Default: the person's page (`{ kind: "user" }`).
    */
   readonly openUser?: (userId: UserID, intent: OpenIntent) => void
   /** Select a space. Default: the space's members page. */
   readonly openSpace?: (spaceId: SpaceID) => void
   /**
-   * Start a thread titled `title` in a space. Default: the new-thread
-   * destination for the space (the title is dropped: TODO(contract), the
-   * destination has no title).
+   * Start a thread titled `title` in a space (the app makes it). Default:
+   * the new-thread destination for the space, which has no title.
    */
   readonly createThread?: (spaceId: SpaceID, title: string) => void
   /** Called after every performed outcome (labs and diagnostics). */
@@ -124,12 +123,14 @@ const isDialog = (row: unknown): row is DialogRow => (row as DialogRow | undefin
 
 /**
  * The rows Quick Search reads, from an account session: dialogs in sidebar
- * order with `all` then the visible list then `archived`, each chat once.
- * Lookups read through the store, so a candidate rebuilds when its row does.
+ * order with `all` then the visible list then `archived`, each chat once,
+ * and the account's `spaces`. Lookups read through the store, so a candidate
+ * rebuilds when its row does.
  */
 export const sessionQuickSearchRows = (
   session: Pick<AccountSession, "client" | "userId">,
   lists: readonly ReadSignal<readonly RowKey[]>[],
+  spaceKeys: ReadSignal<readonly RowKey[]>,
 ): ReadSignal<QuickSearchRows> => {
   const store = session.client.store
   const chat = (id: ChatID) => store.rowByKey(rowKey("chat", id)).get() as ChatRow | undefined
@@ -149,14 +150,9 @@ export const sessionQuickSearchRows = (
         dialogs.push(row)
       }
     }
-    // TODO(contract): no query lists spaces; the spaces of listed chats stand in.
     const spaces: SpaceRow[] = []
-    const seenSpaces = new Set<SpaceID>()
-    for (const dialog of dialogs) {
-      const spaceId = dialog.spaceId ?? chat(dialog.chatId)?.spaceId
-      if (spaceId === undefined || seenSpaces.has(spaceId)) continue
-      seenSpaces.add(spaceId)
-      const row = space(spaceId)
+    for (const key of spaceKeys.get()) {
+      const row = store.rowByKey(key).get() as SpaceRow | undefined
       if (row) spaces.push(row)
     }
     // TODO(contract): no query lists known people (members, contacts) without a direct chat.
@@ -193,7 +189,8 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
   const now = options.now ?? Date.now
   const platform = options.platform ?? detectPlatform({ ...(typeof navigator !== "undefined" ? { navigator } : {}), desktop: false })
 
-  // Lists: the visible sidebar always; `all` and `archived` for the session's life.
+  // Lists: the visible sidebar always; the spaces, `all` and `archived` for the session's life.
+  const spaces = session.client.subscribe({ kind: "spaces" })
   const handles: SubscriptionHandle[] = []
   if (options.includeAllChats ?? true) {
     handles.push(session.client.subscribe({ kind: "sidebar", mode: "all" }))
@@ -205,7 +202,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
     session.sidebar.items,
     ...(archivedHandle ? [archivedHandle.list] : []),
   ]
-  const rows = sessionQuickSearchRows(session, lists)
+  const rows = sessionQuickSearchRows(session, lists, spaces.list)
   const local = createRowLocalSource(rows)
 
   const chatRow = (chatId: ChatID) => store.rowByKey(rowKey("chat", chatId)).get() as ChatRow | undefined
@@ -260,6 +257,8 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
       })
     }),
   )
+
+  disposers.push(registerChatCommands(session))
 
   // A modal keyboard layer while open: global shortcuts stay quiet under the palette.
   if (options.keyboard) {
@@ -340,7 +339,7 @@ export const wireQuickSearch = (session: AccountSession, options: QuickSearchWir
       disposed = true
       model.dispose()
       for (const dispose of disposers.splice(0).reverse()) dispose()
-      for (const handle of handles) handle.unsubscribe()
+      for (const handle of [spaces, ...handles]) handle.unsubscribe()
       usage.dispose()
     },
   }

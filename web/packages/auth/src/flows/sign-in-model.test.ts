@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AuthStore } from "../core"
 import { MemoryAuthSessionPersistence } from "../persistence"
 import { createSignInApi, type DeviceFacts } from "./api"
+import { EMAIL_CODE_LIFETIME_MS, PENDING_CODE_STORAGE_KEY, PendingCodeStore } from "./pending-code"
 import { ProviderAttemptStore, codeChallengeFor } from "./provider"
 import { createSignInModel, type SignInModelOptions } from "./sign-in-model"
 import { signOut } from "./sign-out"
@@ -412,6 +413,141 @@ describe("resend", () => {
     expect(ctx.model.error.get()).toEqual({ kind: "rateLimited", retryAfterSeconds: 120 })
     expect(ctx.model.resendSeconds.get()).toBe(120)
     expect(ctx.model.step.get()).toBe("code")
+  })
+})
+
+describe("a reload while a code is awaited", () => {
+  /** A sign-in on this tab's storage, and what the page's next load makes of it. */
+  const tab = () => {
+    const storage = new MemoryStorage()
+    const ctx = setup({ pendingCodes: new PendingCodeStore(storage) })
+    const reload = () =>
+      createSignInModel({
+        api: ctx.api,
+        authStore: ctx.authStore,
+        clock: ctx.clock,
+        pendingCodes: new PendingCodeStore(storage),
+      })
+    return { ...ctx, storage, reload }
+  }
+
+  it("asks for the same code again, with its countdown still running", async () => {
+    const ctx = tab()
+    await toEmailCode(ctx)
+    await ctx.clock.advance(20_000)
+
+    const model = ctx.reload()
+    expect(model.step.get()).toBe("code")
+    expect(model.method.get()).toBe("email")
+    expect(model.contact.get()).toBe("ada@example.com")
+    expect(model.existingUser.get()).toBe(true)
+    expect(model.resendSeconds.get()).toBe(40)
+    await ctx.clock.advance(40_000)
+    expect(model.canResend.get()).toBe(true)
+
+    ctx.server.on("/verifyEmailCode", ok(loginResult()))
+    await model.submitCode("123456")
+    expect(ctx.server.to("/verifyEmailCode")[0]?.body).toMatchObject({
+      email: "ada@example.com",
+      code: "123456",
+      challengeToken: "chal-1",
+    })
+    expect(model.step.get()).toBe("done")
+    expect(ctx.storage.values.size).toBe(0)
+  })
+
+  it("goes by the newest code after a resend", async () => {
+    const ctx = tab()
+    await toEmailCode(ctx)
+    await ctx.clock.advance(EMAIL_CODE_LIFETIME_MS - 1_000)
+    ctx.server.on("/sendEmailCode", ok({ existingUser: true, needsInviteCode: false, challengeToken: "chal-2" }))
+    await ctx.model.resendCode()
+    await ctx.clock.advance(5_000)
+
+    const model = ctx.reload()
+    expect(model.step.get()).toBe("code")
+    expect(model.resendSeconds.get()).toBe(55)
+    ctx.server.on("/verifyEmailCode", apiError(400, "EMAIL_CODE_INVALID"), ok(loginResult()))
+    await model.submitCode("000000")
+    expect(model.error.get()).toEqual({ kind: "invalidCode" })
+    await model.submitCode("123456")
+    expect(ctx.server.to("/verifyEmailCode").at(-1)?.body).toMatchObject({ challengeToken: "chal-2" })
+  })
+
+  it("comes back to the invite it asked for, and never keeps the typed code", async () => {
+    const ctx = tab()
+    ctx.server.on(
+      "/sendSmsCode",
+      ok({ existingUser: false, needsInviteCode: false, phoneNumber: "+15551234567", formattedPhoneNumber: "+1 555 123 4567" }),
+    )
+    ctx.model.choosePhone()
+    await ctx.model.submitPhone("555 123 4567")
+    ctx.server.on("/verifySmsCode", apiError(400, "INVITE_CODE_REQUIRED"))
+    await ctx.model.submitCode("987654")
+    expect(ctx.model.step.get()).toBe("invite")
+    expect(JSON.stringify([...ctx.storage.values])).not.toContain("987654")
+
+    const atInvite = ctx.reload()
+    expect(atInvite.step.get()).toBe("invite")
+    ctx.server.on("/checkInviteCode", ok({ valid: true }))
+    await atInvite.submitInvite("ABCD1234")
+    expect(atInvite.step.get()).toBe("code")
+
+    const atCode = ctx.reload()
+    expect(atCode.step.get()).toBe("code")
+    expect(atCode.contact.get()).toBe("+1 555 123 4567")
+    ctx.server.on("/verifySmsCode", ok(loginResult()))
+    await atCode.submitCode("987654")
+    expect(ctx.server.to("/verifySmsCode").at(-1)?.body).toMatchObject({ phoneNumber: "+15551234567", inviteCode: "ABCD1234" })
+  })
+
+  it("walks back through the same steps", async () => {
+    const ctx = tab()
+    await toEmailCode(ctx, { existingUser: false, needsInviteCode: true })
+    ctx.server.on("/checkInviteCode", ok({ valid: true }))
+    await ctx.model.submitInvite("ABCD1234")
+
+    const model = ctx.reload()
+    const steps = [model.step.get()]
+    while (model.canGoBack.get()) {
+      await model.back()
+      steps.push(model.step.get())
+    }
+    expect(steps).toEqual(["code", "invite", "email", "welcome"])
+  })
+
+  it("starts over once the user went back, the code is too old, or the record is not ours", async () => {
+    const left = tab()
+    await toEmailCode(left)
+    await left.model.back()
+    expect(left.reload().step.get()).toBe("welcome")
+
+    const old = tab()
+    await toEmailCode(old)
+    await old.clock.advance(EMAIL_CODE_LIFETIME_MS)
+    expect(old.reload().step.get()).toBe("welcome")
+
+    for (const value of ["not json", "null", "{}", JSON.stringify({ version: 1, method: "email", step: "done" })]) {
+      const other = tab()
+      other.storage.setItem(PENDING_CODE_STORAGE_KEY, value)
+      expect(other.reload().step.get()).toBe("welcome")
+    }
+  })
+
+  it("does not come back after a sign-in in another tab", async () => {
+    const ctx = tab()
+    await toEmailCode(ctx)
+    await ctx.authStore.login({ token: SECRET_TOKEN, userId: "42" as never })
+    ctx.model.dispose()
+    expect(ctx.storage.values.size).toBe(0)
+  })
+
+  it("signs in without storage too", async () => {
+    const ctx = tab()
+    ctx.storage.failing = true
+    await toEmailCode(ctx)
+    expect(ctx.model.step.get()).toBe("code")
+    expect(ctx.reload().step.get()).toBe("welcome")
   })
 })
 

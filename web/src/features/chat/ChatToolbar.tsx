@@ -6,73 +6,48 @@
  */
 
 import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
-import type { ChatRow, DialogRow, Intent, MemberRow, UserRow } from "@inline/core-protocol"
-import { memberRowId } from "@inline/core-protocol"
-import type { SpaceID } from "@inline/ids"
-import { computed, type ReadSignal } from "@inline/reactive"
-import { createDerivedModel, createModel } from "@inline/reactive/solid"
+import type { DialogRow, MemberRow, UserRow } from "@inline/core-protocol"
+import { computed, untracked, type ReadSignal } from "@inline/reactive"
+import { createDerivedModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
 import { Avatar, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
-import { toAppUrl } from "@inline/view"
-import { actionHandle, chatTitle, type AccountSession, type ChatModel } from "@inline/view/features"
+import type { AccountSession, ChatModel } from "@inline/view/features"
 import * as stylex from "@stylexjs/stylex"
-import { createSignal, For, Show } from "solid-js"
-import { canClearHistory } from "./clear-history-rule"
-import { chatExit, type ChatExit } from "./chat-exit"
-import type { ChatTranslation } from "./chat-translation"
+import { For, Show } from "solid-js"
+import type { Loadable } from "../../app/views"
+import type { ChatMenuActions, ChatMenus } from "./chat-menus"
+import type { ContentChunk } from "./content-chunk"
+import { menuKitWith } from "./menu-kit"
+import { notificationMode, notificationModeLabel, type NotificationMode } from "./notification-modes"
 
-/** The Delete History dialog's code, loaded when it is first chosen. */
-type ClearHistoryChunk = typeof import("./ClearHistoryDialog")
-type ChatExitChunk = typeof import("./ChatExitDialog")
-
-type Mode = "default" | "all" | "mentions" | "none"
-
-const MODES: readonly { mode: Mode; label: string }[] = [
-  { mode: "default", label: "Default" },
-  { mode: "all", label: "All Messages" },
-  { mode: "mentions", label: "Mentions" },
-  { mode: "none", label: "None" },
-]
-
-/** The chat's people while its pane is open (a thread's roster; a direct chat has none to show). */
+/**
+ * The chat's people while its pane is open (a thread's roster; a direct chat has none to show), and the strip's two
+ * menus: the bell's and "…". What they offer comes with the content chunk; one asked for sooner waits for it.
+ */
 class ToolbarModel {
   readonly people: ReadSignal<{ readonly users: readonly UserRow[]; readonly count: number }>
   readonly dialog: ReadSignal<DialogRow | undefined>
-  readonly chat: ReadSignal<ChatRow | undefined>
-  readonly title: ReadSignal<string>
-  /** Whether "Delete History…" is offered (`canClearHistory`); a space thread knows once `ensureRole` has the viewer's role. */
-  readonly clearable: ReadSignal<boolean>
-  readonly #session: AccountSession
+  readonly notifications: LazyContextMenu
+  readonly more: LazyContextMenu
+  readonly #toolbar: ChatToolbarProps
+  #menus: ChatMenus | undefined
   readonly #stopChat: () => void
-  #stopSpace: (() => void) | undefined
 
-  constructor(session: AccountSession, chat: ChatModel, roster: boolean) {
+  constructor(session: AccountSession, chat: ChatModel, roster: boolean, toolbar: ChatToolbarProps) {
     const chatId = chat.chatId
-    this.#session = session
+    this.#toolbar = toolbar
     // The `chat` query brings the chat's dialog row and keeps it current, whatever the sidebar shows.
     const chatSub = session.client.subscribe({ kind: "chat", chatId })
     this.#stopChat = () => chatSub.unsubscribe()
     this.dialog = session.dialogFor(chatId)
     const store = session.client.store
-    this.chat = computed(() => {
-      const row = store.row("chat", chatId).get()
-      return row?.kind === "chat" ? (row as ChatRow) : undefined
-    })
-    this.title = computed(() => {
-      const chat = this.chat.get()
-      const peer = chat?.peerUserId === undefined ? undefined : store.row("user", chat.peerUserId).get()
-      return chatTitle(chat, peer?.kind === "user" ? (peer as UserRow) : undefined, chat?.peerUserId)
-    })
-    this.clearable = computed(() => {
-      const chat = this.chat.get()
-      const space = chat?.spaceId
-      const member = space === undefined ? undefined : store.row("member", memberRowId({ spaceId: space }, session.userId)).get()
-      return canClearHistory(chat, session.userId, member?.kind === "member" ? (member as MemberRow) : undefined)
-    })
+    const kit = menuKitWith(toolbar.content)
+    this.notifications = new LazyContextMenu({ label: "Notifications", kit, items: () => this.menus()?.notifications() ?? [] })
+    this.more = new LazyContextMenu({ label: "Chat actions", kit, items: () => this.menus()?.more() ?? [] })
     if (!roster) {
       this.people = computed(() => ({ users: [], count: 0 }))
       return
@@ -93,38 +68,34 @@ class ToolbarModel {
     })
   }
 
-  /** The viewer's role in the thread's space, for the menu (asked for when the menu opens, kept while the pane is). */
-  ensureRole(): void {
-    const chat = this.chat.peek()
-    if (this.#stopSpace || !chat?.spaceId || chat.peerUserId !== undefined) return
-    const space: SpaceID = chat.spaceId
-    const handle = this.#session.client.subscribe({ kind: "spaceMembers", spaceId: space })
-    this.#stopSpace = () => handle.unsubscribe()
+  /** The menus' lists and dialogs, once their code is here. */
+  menus(): ChatMenus | undefined {
+    const { chat, content, session } = this.#toolbar
+    const chunk = content.value.get()
+    return (this.#menus ??=
+      chunk && untracked(() => new chunk.ChatMenus({ session, chatId: chat.chatId, dialog: this.dialog, actions: this.#toolbar })))
   }
 
   dispose(): void {
     this.#stopChat()
-    this.#stopSpace?.()
+    this.notifications.dispose()
+    this.more.dispose()
+    this.#menus?.dispose()
   }
 }
 
-type ChatToolbarProps = {
+type ChatToolbarProps = ChatMenuActions & {
   session: AccountSession
   chat: ChatModel
   isDirect: boolean
-  onOpenPeople: () => void
-  /** Copy to the clipboard, with its toast. Without it the copy items are left out. */
-  copy?: (text: string, what: string) => void
-  /** A short confirmation ("History deleted"). */
-  toast?: (title: string) => void
-  /** The chat's translation, for "Translate Messages". */
-  translation?: Pick<ChatTranslation, "enabled" | "setEnabled">
+  /** The content chunk: what the menus offer is part of it. */
+  content: Loadable<ContentChunk>
 }
 
 export function ChatToolbar(props: ChatToolbarProps) {
   // Rebuilt when the chat turns out to be direct (or not) once its header loads; the menus and
   // dialogs are built again with it (keyed).
-  const model = createDerivedModel(() => new ToolbarModel(props.session, props.chat, !props.isDirect))
+  const model = createDerivedModel(() => new ToolbarModel(props.session, props.chat, !props.isDirect, props))
   return (
     <Show when={model()} keyed>
       {(current) => <ToolbarBody model={current} toolbar={props} />}
@@ -139,113 +110,7 @@ export function ChatToolbar(props: ChatToolbarProps) {
  */
 function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) {
   const model = props.model
-  const mode = (): Mode => model.dialog.get()?.notificationMode ?? "default"
-  const menu = createModel(() => {
-    const current = model
-    const session = props.toolbar.session
-    const chatId = props.toolbar.chat.chatId
-    return new LazyContextMenu({
-      label: "Notifications",
-      items: () => {
-        const selected: Mode = current.dialog.get()?.notificationMode ?? "default"
-        return MODES.map(({ mode: value, label }) => ({
-          type: "radio" as const,
-          id: value,
-          label,
-          checked: selected === value,
-          onSelect: () =>
-            void actionHandle(session.client.intent({ kind: "setDialogNotifications", chatId, mode: value }), "change the chat's notifications", {
-              store: session.client.store,
-              tracker: session.intents,
-            }),
-        }))
-      },
-    })
-  })
-  const modeLabel = () => MODES.find((entry) => entry.mode === mode())?.label ?? "Default"
-  // Delete History: its code loads when chosen; each choice mounts a fresh, open dialog.
-  const [clearing, setClearing] = createSignal<{ readonly chunk: ClearHistoryChunk } | undefined>(undefined)
-  // Delete or Leave Chat: its code loads when chosen, like Delete History.
-  const [exiting, setExiting] = createSignal<{ readonly chunk: ChatExitChunk; readonly exit: ChatExit } | undefined>(undefined)
-  const openExit = (exit: ChatExit) => void import("./ChatExitDialog").then((chunk) => setExiting({ chunk, exit }))
-  const openClearHistory = () => void import("./ClearHistoryDialog").then((chunk) => setClearing({ chunk }))
-  // "…": the Mac toolbar menu's everyday items. The callbacks (`props.toolbar.copy`, ...) are read when it opens.
-  const more = createModel(() => {
-    const current = model
-    const session = props.toolbar.session
-    const chatId = props.toolbar.chat.chatId
-    return new LazyContextMenu({
-      label: "Chat actions",
-      items: () => {
-        // Read with `get`: the menu keeps its entries in a computed, current while these change.
-        const row = current.dialog.get()
-        const archived = row?.archived === true
-        const unread = (row?.unreadCount ?? 0) > 0 || row?.unreadMark === true
-        const run = (intent: Intent, what: string) =>
-          void actionHandle(session.client.intent(intent), what, { store: session.client.store, tracker: session.intents })
-        const copy = props.toolbar.copy
-        const translation = props.toolbar.translation
-        return [
-          { type: "item" as const, id: "info", label: "Chat Info", onSelect: () => props.toolbar.onOpenPeople() },
-          ...(copy
-            ? [
-                { type: "separator" as const, id: "copy" },
-                {
-                  type: "item" as const,
-                  id: "link",
-                  label: "Copy Link",
-                  onSelect: () => copy(toAppUrl({ kind: "chat", chatId }, location.origin), "Link copied"),
-                },
-                { type: "item" as const, id: "id", label: "Copy Chat ID", onSelect: () => copy(String(chatId), "Chat ID copied") },
-              ]
-            : []),
-          ...(translation
-            ? [
-                { type: "separator" as const, id: "translation" },
-                {
-                  type: "checkbox" as const,
-                  id: "translate",
-                  label: "Translate Messages",
-                  checked: translation.enabled.get(),
-                  onCheckedChange: (checked: boolean) => void translation.setEnabled(checked),
-                },
-              ]
-            : []),
-          { type: "separator" as const, id: "state" },
-          unread
-            ? { type: "item" as const, id: "read", label: "Mark as Read", onSelect: () => run({ kind: "readAll", chatId }, "mark the chat read") }
-            : { type: "item" as const, id: "unread", label: "Mark as Unread", onSelect: () => run({ kind: "markUnread", chatId }, "mark the chat unread") },
-          {
-            type: "item" as const,
-            id: "archive",
-            label: archived ? "Unarchive" : "Archive",
-            onSelect: () => run({ kind: "setDialogArchived", chatId, archived: !archived }, archived ? "unarchive the chat" : "archive the chat"),
-          },
-          ...(() => {
-            // The Mac's last group: Delete History, then the way out of the thread.
-            const exit = chatExit(current.chat.get(), session.userId)
-            const danger = [
-              ...(current.clearable.get()
-                ? [{ type: "item" as const, id: "clearHistory", label: "Delete History…", destructive: true, onSelect: openClearHistory }]
-                : []),
-              ...(exit
-                ? [
-                    {
-                      type: "item" as const,
-                      id: "exit",
-                      label: exit === "delete" ? "Delete Chat…" : "Leave Chat…",
-                      destructive: true,
-                      onSelect: () => openExit(exit),
-                    },
-                  ]
-                : []),
-            ]
-            return danger.length > 0 ? [{ type: "separator" as const, id: "danger" }, ...danger] : []
-          })(),
-        ]
-      },
-    })
-  })
+  const mode = () => notificationMode(model.dialog.get())
   const people = () => model.people.get()
   return (
     <div {...stylex.attrs(styles.toolbar)}>
@@ -276,50 +141,29 @@ function ToolbarBody(props: { model: ToolbarModel; toolbar: ChatToolbarProps }) 
         </span>
       </Show>
       <IconButton
-        label={`Notifications: ${modeLabel()}`}
+        label={`Notifications: ${notificationModeLabel(mode())}`}
         icon={<BellIcon mode={mode()} />}
         size="small"
         aria-haspopup="menu"
         onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect()
-          menu.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
+          model.notifications.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
         }}
       />
-      <LazyMenuContent menu={menu} />
+      <LazyMenuContent menu={model.notifications} />
       <IconButton
         label="More"
         icon={<MoreIcon />}
         size="small"
         aria-haspopup="menu"
         onClick={(event) => {
-          model.ensureRole()
           const rect = event.currentTarget.getBoundingClientRect()
-          more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
+          model.more.openAt({ x: rect.left, y: rect.bottom, width: rect.width, height: 0 }, { keyboard: event.detail === 0 })
         }}
       />
-      <LazyMenuContent menu={more} />
-      {/* Keyed on the choice: each Delete History (or Leave) mounts a fresh dialog. */}
-      <Show when={clearing()} keyed>
-        {(choice) => (
-          <choice.chunk.ClearHistoryLauncher
-            session={props.toolbar.session}
-            chatId={props.toolbar.chat.chatId}
-            chatTitle={model.title.get()}
-            onDone={() => props.toolbar.toast?.("History deleted")}
-          />
-        )}
-      </Show>
-      <Show when={exiting()} keyed>
-        {(choice) => (
-          <choice.chunk.ChatExitLauncher
-            session={props.toolbar.session}
-            chatId={props.toolbar.chat.chatId}
-            viewerId={props.toolbar.session.userId}
-            exit={choice.exit}
-            chatTitle={model.title.get()}
-            onDone={(done) => props.toolbar.toast?.(done)}
-          />
-        )}
+      <LazyMenuContent menu={model.more} />
+      <Show when={props.toolbar.content.value.get()} keyed>
+        {(chunk) => <chunk.ChatMenuDialogs menus={model.menus()!} />}
       </Show>
     </div>
   )
@@ -336,7 +180,7 @@ function MoreIcon() {
 }
 
 /** The Mac's `bell`, `at` for mentions, `bell.slash` for none. */
-function BellIcon(props: { mode: Mode }) {
+function BellIcon(props: { mode: NotificationMode }) {
   return (
     <Show
       when={props.mode !== "mentions"}

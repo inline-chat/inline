@@ -12,8 +12,11 @@ import {
 } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind, type Chat } from "../../database/models"
-import { applyUpdates } from "../updates"
+import { applyAnswer } from "../updates"
+import { changedSince, changeRevision } from "../updates/account-context"
+import { lostSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type PinMessageContext = {
@@ -59,6 +62,7 @@ export class PinMessageTransaction
   readonly kind
   readonly persistence
   readonly context: PinMessageContext
+  private made: number | undefined
 
   constructor(context: PinMessageContext) {
     this.context = context
@@ -76,6 +80,10 @@ export class PinMessageTransaction
           replayPolicy: "idempotent" as const,
         }
       : undefined
+  }
+
+  get lane() {
+    return lanes.pins(this.context.peerId)
   }
 
   input(context: PinMessageContext) {
@@ -117,6 +125,7 @@ export class PinMessageTransaction
 
   optimistic(db: Db) {
     this.prepare(db)
+    this.made = changeRevision(db)
     if (this.context.previousPinnedMessageIds === null) return
     const chat = chatForPeer(db, this.context.peerId)
     if (!chat || !this.context.optimisticPinnedMessageIds) return
@@ -126,11 +135,11 @@ export class PinMessageTransaction
     })
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "pinMessage") {
       throw new Error("invalid")
     }
-    applyUpdates(db, result.pinMessage.updates)
+    if (!lostSince(db, this.context.peerId, asked)) applyAnswer(db, result.pinMessage.updates)
   }
 
   failed(_error: unknown, db: Db) {
@@ -147,6 +156,8 @@ export class PinMessageTransaction
     if (previous == null || !optimistic) return
     const chat = chatForPeer(db, this.context.peerId)
     if (!chat || !sameIds(chat.pinnedMessageIds, optimistic)) return
+    // An answer that got lost with the connection: the server's own update can have said so before.
+    if (changedSince(db, `pins:${chat.id}`, this.made)) return
     db.replace({ ...chat, pinnedMessageIds: [...previous] })
   }
 }

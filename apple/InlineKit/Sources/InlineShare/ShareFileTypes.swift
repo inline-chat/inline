@@ -35,6 +35,11 @@ enum ShareFileTypes {
     }
 
     let hasLink = first(.url) != nil
+    // So is a table. Next to a link it is only another way to say the link, as other text is.
+    if !hasLink, let table = first(.delimitedText) { return (table, .document) }
+    // Text named as what it is, such as "notes.txt", is that file. A title such as "About node.js"
+    // names something else.
+    if !hasLink, let named, named.conforms(to: .text), let text = first(named) { return (text, .document) }
     let hasText = first(.text) != nil
     let data = types.first { entry in
       entry.type.conforms(to: .data) &&

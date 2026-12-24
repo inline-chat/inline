@@ -118,6 +118,8 @@ describe("sync health", () => {
     await mh.start()
     await mh.until(() => mh.ui.core(1)?.connection === "connected", "caught up")
     expect(await messages(mh, 10)).toBe(2)
+    // The date waits for the check that nothing was missed.
+    await mh.time.advance(3_000)
     expect(await savedDate(mh)).toBeGreaterThan(before)
   })
 
@@ -131,7 +133,10 @@ describe("sync health", () => {
     mh.model.postMessage({ chatId: 10n, fromId: 2n, text: "missed" })
     await mh.time.advance(60_000)
     mh.ui.post({ kind: "signal", signal: { kind: "online", online: true } })
-    await mh.until(() => mh.ui.core(1)?.connection === "updating", "updating")
+    // Caught up once the message is here; the check that nothing was missed goes on unseen.
+    await mh.until(() => mh.ui.core(1)?.connection === "connected", "caught up", 1_500)
+    expect(await messages(mh, 10)).toBe(2)
+    expect(discoveries(mh) - asked).toBe(1)
     await mh.time.advance(30_000)
     expect(mh.ui.core(1)?.connection).toBe("connected")
     expect(discoveries(mh) - asked).toBe(2)

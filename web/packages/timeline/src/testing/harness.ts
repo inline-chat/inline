@@ -37,6 +37,8 @@ export const createHarness = (options: HarnessOptions = {}) => {
   const requests: WindowRequest[] = []
   const reads: Exclude<ReadDecision, { kind: "none" }>[] = []
   const places: (SavedPlace | null)[] = []
+  /** The rows rendered when the controller said it had cut its range down. */
+  const trims: (readonly TimelineItem[])[] = []
   const controller = createTimelineController({
     viewerId: ME,
     clock: fake.clock,
@@ -47,6 +49,7 @@ export const createHarness = (options: HarnessOptions = {}) => {
     },
     markRead: (decision) => reads.push(decision),
     savePlace: (place) => places.push(place),
+    trimmed: () => trims.push(controller.rendered.peek()),
   })
   controller.attach(fake.host)
 
@@ -68,11 +71,15 @@ export const createHarness = (options: HarnessOptions = {}) => {
 
   const heightFor = (item: TimelineItem) => heights.get(item.key) ?? heightOf(item)
 
+  /** The view's commit. What the controller changes on hearing of the new rows is committed in the same task. */
   const commit = () => {
-    const rendered = controller.rendered.peek()
-    if (rendered === committed) return
-    committed = rendered
-    fake.setRows(rendered.map((item) => ({ key: item.key, height: heightFor(item) })))
+    for (let pass = 0; ; pass++) {
+      const rendered = controller.rendered.peek()
+      if (rendered === committed) return
+      if (pass > 20) throw new Error("the rendered rows never settle")
+      committed = rendered
+      fake.setRows(rendered.map((item) => ({ key: item.key, height: heightFor(item) })))
+    }
   }
 
   const harness = {
@@ -81,6 +88,7 @@ export const createHarness = (options: HarnessOptions = {}) => {
     requests,
     reads,
     places,
+    trims,
     get items() {
       return items
     },
@@ -88,8 +96,15 @@ export const createHarness = (options: HarnessOptions = {}) => {
       return rows
     },
     commit,
-    /** Open a chat and commit its first frame. */
+    /** Open a chat, and run the frames that bring in the rest of its opening window. */
     open(target: OpenTarget, nextRows: MessageRow[], nextWindow: TimelineWindow = LIVE) {
+      harness.openFirstFrame(target, nextRows, nextWindow)
+      for (let { rest, placement } = controller.debug(); !placement && rest.older + rest.newer > 0; { rest, placement } = controller.debug()) {
+        harness.frame()
+      }
+    },
+    /** Open a chat and commit its first frame, as it paints. */
+    openFirstFrame(target: OpenTarget, nextRows: MessageRow[], nextWindow: TimelineWindow = LIVE) {
       rows = nextRows
       window = nextWindow
       unread = target.kind === "unread" ? { boundary: target.boundary, reachesHistoryStart: !nextWindow.hasOlder } : undefined

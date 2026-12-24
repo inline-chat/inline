@@ -82,6 +82,7 @@ private struct InlineSceneRoot: View {
     InlineRootView()
       .background(SceneNotificationWindowProbe { window in
         appDelegate.sceneRouterRegistry.attachWindow(window, sceneID: sceneID)
+        router.windowScene = window?.windowScene
       })
       .environment(\.auth, Auth.shared)
       .environment(\.transactions, Transactions.shared)

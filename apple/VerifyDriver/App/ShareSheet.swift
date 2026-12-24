@@ -1,10 +1,13 @@
 import Contacts
+import LinkPresentation
 import SwiftUI
 import UniformTypeIdentifiers
 
 /// Opens the system share sheet with what the launch arguments name, so a scenario can share any
 /// mix of things without driving another app: `share photos:12`, `share text:Hi url:https://…`,
-/// `share file:/host/path.pdf`, `share contact`. Shows "done completed=true" when it closes.
+/// `share file:/host/path.pdf`, or what only an item provider can describe (see `provider`).
+/// `titled:Name` is a text with that title, and `sharelink:Name` the same from a SwiftUI button,
+/// "Open". Shows "done completed=true" when it closes.
 struct ShareSheetHost: View {
   let arguments: [String]
   @State private var isPresented = false
@@ -12,6 +15,15 @@ struct ShareSheetHost: View {
 
   var body: some View {
     Text(result)
+    if let title = arguments.first?.wholeMatch(of: /sharelink:(.+)/)?.1 {
+      ShareLink("Open", item: titledText, subject: Text(title), preview: SharePreview(String(title)))
+    } else {
+      sheet
+    }
+  }
+
+  private var sheet: some View {
+    Color.clear
       .onAppear { isPresented = true }
       .sheet(isPresented: $isPresented) {
         ShareSheet(arguments: arguments) { completed, error in
@@ -23,18 +35,44 @@ struct ShareSheetHost: View {
   }
 }
 
+private let titledText = "Allow all"
+
+/// A text with a title, given in every way the share sheet asks for one.
+private final class TitledText: NSObject, UIActivityItemSource {
+  let title: String
+  init(title: String) { self.title = title }
+
+  func activityViewControllerPlaceholderItem(_: UIActivityViewController) -> Any { titledText }
+  func activityViewController(_: UIActivityViewController, itemForActivityType _: UIActivity.ActivityType?) -> Any? { titledText }
+  func activityViewController(_: UIActivityViewController, subjectForActivityType _: UIActivity.ActivityType?) -> String { title }
+  func activityViewControllerLinkMetadata(_: UIActivityViewController) -> LPLinkMetadata? {
+    let metadata = LPLinkMetadata()
+    metadata.title = title
+    return metadata
+  }
+}
+
 private struct ShareSheet: UIViewControllerRepresentable {
   let arguments: [String]
   let onDone: (Bool, Error?) -> Void
 
   func makeUIViewController(context: Context) -> UIActivityViewController {
-    let controller = if arguments == ["contact"] {
-      UIActivityViewController(activityItemsConfiguration: UIActivityItemsConfiguration(itemProviders: [Self.contact()]))
+    let providers = arguments.compactMap(Self.provider)
+    let controller = if !providers.isEmpty {
+      UIActivityViewController(activityItemsConfiguration: configuration(of: providers))
     } else {
       UIActivityViewController(activityItems: arguments.flatMap(Self.items), applicationActivities: nil)
     }
     controller.completionWithItemsHandler = { _, completed, _, error in onDone(completed, error) }
     return controller
+  }
+
+  /// `body:Text` goes along as the message to send with the items.
+  private func configuration(of providers: [NSItemProvider]) -> UIActivityItemsConfiguration {
+    let configuration = UIActivityItemsConfiguration(itemProviders: providers)
+    let body = arguments.first { $0.hasPrefix("body:") }?.dropFirst(5)
+    configuration.metadataProvider = { key in key == .messageBody ? body.map(String.init) : nil }
+    return configuration
   }
 
   func updateUIViewController(_: UIActivityViewController, context _: Context) {}
@@ -47,7 +85,35 @@ private struct ShareSheet: UIViewControllerRepresentable {
     case "file": return [URL(fileURLWithPath: value)]
     case "url": return URL(string: value).map { [$0] } ?? []
     case "text": return [value]
+    case "titled": return [TitledText(title: value)]
     default: return []
+    }
+  }
+
+  /// `contact`, `textfile:notes.txt` (offered as text only, without a link to the file), `table`
+  /// (CSV in a string, unnamed), `slowlink:130` (a link to a file, handed over after so many seconds).
+  private static func provider(_ argument: String) -> NSItemProvider? {
+    let parts = argument.split(separator: ":", maxSplits: 1).map(String.init)
+    let value = parts.count > 1 ? parts[1] : ""
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(parts[0] == "slowlink" ? "slow.txt" : value)
+    switch parts[0] {
+    case "contact": return contact()
+    case "textfile":
+      try? Data("One two\n".utf8).write(to: file)
+      let provider = NSItemProvider(contentsOf: file)
+      provider?.suggestedName = value
+      return provider
+    case "table": return NSItemProvider(item: "a,b\n1,2\n" as NSString, typeIdentifier: UTType.commaSeparatedText.identifier)
+    case "slowlink":
+      try? Data("Late\n".utf8).write(to: file)
+      let provider = NSItemProvider()
+      provider.suggestedName = file.lastPathComponent
+      provider.registerItem(forTypeIdentifier: UTType.fileURL.identifier) { completion, _, _ in
+        // Not a sleep: the handler can run on the main thread, which the share sheet needs.
+        DispatchQueue.global().asyncAfter(deadline: .now() + (Double(value) ?? 0)) { completion?(file as NSURL, nil) }
+      }
+      return provider
+    default: return nil
     }
   }
 

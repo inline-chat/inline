@@ -99,7 +99,7 @@ This lines up with the version-skew rule in `docs/architecture.md`: the newest b
 
 ## Sign-out
 
-The security guide's sign-out list includes the service worker caches. Call `clearServiceWorkerCaches(globalThis.caches)`, or `controller.clearCaches()`, from the `eraseAccountData` hook of `@inline/auth` `signOut`. It deletes every `inline-sw-*` cache from the page, whether or not a worker runs, and touches no other cache. The shell holds no account data, so the worker refills it on the next online navigation.
+The security guide's sign-out list includes the service worker caches. Call `clearServiceWorkerCaches(globalThis.caches)`, or `controller.clearCaches()`, from the `eraseAccountData` hook of `@inline/auth` `signOut`. It deletes every `inline-sw-*` cache from the page, whether or not a worker runs, and touches no other cache. The shell holds no account data, so the worker refills it on the next online navigation. In a tab older than the host's build these caches may be the only place its sign-in screen still is: the app loads that code first (`boot.ts`, for at most 5 s), and Try Again reloads the page when the code stays missing (`App.tsx`).
 
 ## Kill switch
 
@@ -181,7 +181,7 @@ The fakes (`testing/`) model one registration with installing, waiting and activ
 
 ## Must still be verified in real browsers
 
-- Cold offline launch from a deep link (Chromium, Firefox, Safari), including the core worker and the WASM coming from the cache: dedicated workers are controlled, and `instantiateStreaming` works on a cached response.
+- Cold offline launch from a deep link (Chromium, Firefox, Safari), including the core worker and the WASM coming from the cache: dedicated workers are controlled, and `instantiateStreaming` works on a cached response. Seen working in WebKit (macOS 27.2) with the production build and its headers, the web server stopped; not in Safari itself.
 - Update with an old tab open: apply in one tab while another, older tab lazy-loads offline; a hidden idle tab reloads; a visible tab shows the offer.
 - `navigator.serviceWorker.register` under the enforcing CSP with the `inline-script-url` policy, and failure without it.
 - Safari: registration, install of the roughly 900 kB WASM within storage limits, eviction behavior, and back-forward cache restores (`clients.matchAll` and bfcache pages).

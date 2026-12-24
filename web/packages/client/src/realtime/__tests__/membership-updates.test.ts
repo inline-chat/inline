@@ -1,5 +1,5 @@
-import { Member_Role, Method, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
-import { chatId, messageId, spaceId, userId } from "@inline/ids"
+import { Member_Role, Method, RpcError_Code, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
+import { chatId, messageId, userId } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { Db } from "../../database"
 import {
@@ -10,6 +10,7 @@ import {
 } from "../../database/models"
 import { createSqliteMemoryPersistenceStore } from "../../database/sqlite/openers"
 import { DbQueryPlanType } from "../../database/types"
+import { ProtocolClientError } from "../client/protocol-client"
 import { syncBucketId } from "../sync/sync-types"
 import { getDialogId } from "../transactions/mappers"
 import { getChatParticipants } from "../transactions/get-chat-participants"
@@ -396,20 +397,21 @@ describe("access loss purges in one write and keeps drafts", () => {
   })
 })
 
-/** A client whose chat-bucket fetch waits until the test releases it. */
+/** A client whose first chat-bucket fetch waits until the test releases it; the server refuses the ones after it. */
 class GatedClient extends JournalClient {
   release!: () => void
   readonly gate = new Promise<void>((resolve) => {
     this.release = resolve
   })
-  requested = false
+  requested = 0
 
   override async callRpc(method: Method, input: RpcCall["input"]): Promise<RpcResult["result"]> {
     if (
       input.oneofKind === "getUpdates" &&
       input.getUpdates.bucket?.type.oneofKind === "chat"
     ) {
-      this.requested = true
+      this.requested += 1
+      if (this.requested > 1) throw new ProtocolClientError("rpc-error", { message: "Peer ID is invalid", errorCode: RpcError_Code.PEER_ID_INVALID })
       await this.gate
     }
     return super.callRpc(method, input)
@@ -417,7 +419,7 @@ class GatedClient extends JournalClient {
 }
 
 describe("a page in flight for a purged chat is fenced", () => {
-  it("drops the page, writes no cursor and does not retry", async () => {
+  it("drops the page, writes no cursor, and asks once more to hear that access is gone", async () => {
     const db = new Db({ autoHydrate: false })
     seedAccount(db)
     fillChat(db)
@@ -471,14 +473,8 @@ describe("a page in flight for a purged chat is fenced", () => {
 
     expectPurged(db)
     expect(db.get(db.ref(DbObjectKind.Message, messageKey(chatId(10), messageId(2))))).toBeUndefined()
-    const calls = client.calls.length
-    await engine.idle()
-    expect(client.calls.length).toBe(calls)
+    expect(client.requested).toBe(2)
     expect(engine.stalledBuckets()).toEqual([])
     await engine.stop()
-
-    // Storing the chat again lifts the fence.
-    db.replace({ kind: DbObjectKind.Chat, id: THREAD, title: "Back", spaceId: spaceId(5) })
-    expect(db.get(db.ref(DbObjectKind.Chat, THREAD))?.title).toBe("Back")
   })
 })

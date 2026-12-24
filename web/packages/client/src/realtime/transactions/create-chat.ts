@@ -8,13 +8,9 @@ import {
 import type { AuthStore } from "../../auth"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
+import { upsertChat, upsertDialog } from "./mappers"
+import { claimReservedChatId, insertPendingThread, refusePendingThread } from "./pending-thread"
 import {
-  getDialogId,
-  upsertChat,
-  upsertDialog,
-} from "./mappers"
-import {
-  chatCreatedBlocker,
   Mutation,
   type Transaction,
   type TransactionKind,
@@ -81,63 +77,30 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     return input
   }
 
-  get satisfiedBlockersOnSuccess() {
-    return this.context.reservedChatId == null
-      ? []
-      : [chatCreatedBlocker(this.context.reservedChatId)]
-  }
-
   prepare(db: Db) {
-    const reservedChatId = this.context.reservedChatId
-    if (reservedChatId == null || this.context.reservationClaimed === true) {
-      return
-    }
-    const reservation = db.get(
-      db.ref(DbObjectKind.ReservedChatID, reservedChatId),
-    )
-    const nowSeconds = Math.floor(Date.now() / 1_000)
-    if (
-      !reservation ||
-      reservation.chatId !== reservedChatId ||
-      reservation.expiresAt <= nowSeconds
-    ) {
-      throw new Error("Reserved chat ID is unavailable or expired")
-    }
-    db.delete(db.ref(DbObjectKind.ReservedChatID, reservedChatId))
+    const { reservedChatId, reservationClaimed } = this.context
+    if (reservedChatId == null || reservationClaimed === true) return
+    claimReservedChatId(db, reservedChatId)
     this.context.reservationClaimed = true
   }
 
   optimistic(db: Db, auth: AuthStore) {
-    const reservedChatId = this.context.reservedChatId
+    const { reservedChatId, spaceId, description, emoji, isPublic } = this.context
     if (reservedChatId == null) return
     const title = this.context.title?.trim() || undefined
-    const currentUserId = auth.getState().currentUserId ?? undefined
-    db.replace({
-      kind: DbObjectKind.Chat,
+    insertPendingThread(db, {
       id: reservedChatId,
       title,
-      spaceId: this.context.spaceId,
-      description: this.context.description,
-      emoji: this.context.emoji,
-      isPublic: this.context.isPublic,
-      date: Math.floor(Date.now() / 1_000),
-      createdBy: currentUserId,
+      spaceId,
+      description,
+      emoji,
+      isPublic,
+      createdBy: auth.getState().currentUserId ?? undefined,
       untitled: title == null ? true : undefined,
-      createState: "pending",
-    })
-    const dialogId = getDialogId({ peerThreadId: reservedChatId })
-    if (db.get(db.ref(DbObjectKind.Dialog, dialogId))) return
-    db.insert({
-      kind: DbObjectKind.Dialog,
-      id: dialogId,
-      chatId: reservedChatId,
-      peerThreadId: reservedChatId,
-      spaceId: this.context.spaceId,
-      open: false,
     })
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "createChat") {
       throw new Error("invalid")
     }
@@ -165,7 +128,7 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
     }
 
     upsertChat(db, chat)
-    upsertDialog(db, dialog)
+    upsertDialog(db, dialog, chat, { asked })
     if (this.context.reservedChatId != null) {
       const stored = db.get(db.ref(DbObjectKind.Chat, exactChatId))
       if (!stored) throw new Error("invalid")
@@ -174,16 +137,8 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
   }
 
   failed(_error: unknown, db: Db) {
-    const reservedChatId = this.context.reservedChatId
-    if (
-      reservedChatId == null ||
-      this.context.reservationClaimed !== true
-    ) {
-      return
-    }
-    const existing = db.get(db.ref(DbObjectKind.Chat, reservedChatId))
-    if (!existing) return
-    db.replace({ ...existing, createState: "failed" })
+    const { reservedChatId, reservationClaimed } = this.context
+    if (reservedChatId != null && reservationClaimed === true) refusePendingThread(db, reservedChatId)
   }
 }
 

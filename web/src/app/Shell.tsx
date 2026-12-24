@@ -63,15 +63,15 @@ export function Shell(props: { services: AppServices; session: AccountSession })
         quickSearch: async () => {
           const chunk = await services.views.quickSearch.load()
           if (!chunk) throw new Error("Quick Search did not load")
-          // Local message search, and people from the server (`searchUsers`). The server's message
-          // search covers one chat, so it is find in chat's second source, not Quick Search's.
+          // Local message search, and people from the server (`searchUsers`).
           return (current) =>
             chunk.wireSessionQuickSearch(current, {
               clock: browserClock(),
               ...(services.runtime.storage ? { storage: services.runtime.storage } : {}),
               keyboard: services.runtime.app.keyboard,
+              refused: ({ title, text, tone }) => void opened.model?.toasts.show({ title, description: text, tone, duration: 6000 }),
               onPerform: (outcome) => {
-                if (outcome.kind === "openUser" || (outcome.kind === "open" && outcome.intent === "here")) {
+                if (outcome.kind === "openUser" || outcome.kind === "createThread" || (outcome.kind === "open" && outcome.intent === "here")) {
                   opened.model?.focusComposerWhenReady()
                 }
               },
@@ -94,10 +94,13 @@ export function Shell(props: { services: AppServices; session: AccountSession })
       warmers: shellWarmers({
         content: () => views.content.load(),
         layers: () => shell.messageActions.loadLayers(),
+        mentions: () => views.mentions.load(),
+        find: () => views.find.load(),
         quickSearch: () => shell.loadQuickSearch(),
         chatInfo: () => views.chatInfo.load(),
         settings: () => views.settings.load(),
         accountPanes: () => views.accountPanes.load(),
+        attachments: () => views.attachments.load(),
         ...(shell.emoji ? { emoji: shell.emoji } : {}),
       }),
     })

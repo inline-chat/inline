@@ -9,8 +9,6 @@ import {
   isClientKey,
   newClientKey,
   optimisticMessageRow,
-  localMedia,
-  mediaSendIntents,
   ATTACHMENT_PREVIEW_MAX_BYTES,
   type ResourceValue,
   rowKey,
@@ -26,6 +24,7 @@ import {
   type Row,
   type WindowResource,
 } from "./index"
+import { localMedia, mediaSendIntents } from "./media-sends"
 
 const chat = "5" as ChatID
 const user = "7" as UserID
@@ -322,7 +321,7 @@ describe("contract-2 additions (17 November)", () => {
 
 describe("albumGroupIds (Mac albumSendRuns)", () => {
   it("gives each run of two or more photos, videos and files one id, at most ten to a run; a voice note goes alone", async () => {
-    const { albumGroupIds } = await import("./data")
+    const { albumGroupIds } = await import("./media-sends")
     let next = 0n
     const random = () => ++next
     expect(albumGroupIds(["photo", "video", "voice", "photo", "document"], random)).toEqual(["1", "1", undefined, "2", "2"])

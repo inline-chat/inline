@@ -3,95 +3,12 @@
 // agree on it, and only that device gets media. Needs GRID_CALL_TRANSFER_ENABLED=true and a LiveKit
 // on the server (`livekit-server --dev` with LIVEKIT_SELF_HOSTED_URL=ws://127.0.0.1:7880,
 // LIVEKIT_SELF_HOSTED_API_KEY=devkey, LIVEKIT_SELF_HOSTED_API_SECRET=secret).
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
-import { join as pathJoin } from "node:path"
-import { Method, type GridCurrentCall, type RpcResult } from "../../../packages/protocol/src/core.ts"
-import { Actor, outboxCode, signIn, waitFor } from "../lib/actors.ts"
+import { Method, type GridCurrentCall } from "../../../packages/protocol/src/core.ts"
+import { Actor, signIn } from "../lib/actors.ts"
+import { anotherDevice, call, create, grid, home, join, leave, ownRoom, post, prepare, title } from "../lib/grid.ts"
 import type { Scenario } from "../lib/scenario.ts"
-import { apiBaseUrl, verifyHome } from "../lib/stack.ts"
 
 const rounds = Number(process.env.GRID_LAST_TAP_ROUNDS ?? 40)
-
-const post = async <T>(method: string, body: Record<string, unknown>, token?: string): Promise<T> => {
-  const res = await fetch(`${apiBaseUrl}/v1/${method}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
-  })
-  const json = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: T }
-  if (!json.ok) throw new Error(`${method} failed (${res.status}): ${JSON.stringify(json)}`)
-  return json.result as T
-}
-
-/** A second sign-in of the same person: another device, with its own session, kept for later runs. */
-const anotherDevice = async (email: string, clientType: string) => {
-  const file = pathJoin(verifyHome, "grid-last-tap-devices.json")
-  const saved = (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}) as Record<string, { userId: number; token: string }>
-  const known = saved[`${email} ${clientType}`]
-  if (known && (await post("getMe", {}, known.token).then(() => true, () => false))) return Actor.connect(known.token, known.userId)
-  const before = outboxCode(email)
-  // One code per address a minute: the first device may have just asked for one.
-  let sent: { challengeToken?: string } | undefined
-  for (let attempt = 0; !sent; attempt++) {
-    try {
-      sent = await post<{ challengeToken?: string }>("sendEmailCode", { email, clientType })
-    } catch (error) {
-      if (!(error instanceof Error && error.message.includes("FLOOD")) || attempt >= 8) throw error
-      await Bun.sleep(10_000)
-    }
-  }
-  const code = await waitFor(`sign-in code for ${email}`, () => {
-    const c = outboxCode(email)
-    return c && c !== before ? c : undefined
-  })
-  const v = await post<{ userId: number; token: string }>("verifyEmailCode", {
-    email, code, challengeToken: sent.challengeToken, clientType,
-  })
-  writeFileSync(file, JSON.stringify({ ...saved, [`${email} ${clientType}`]: { userId: v.userId, token: v.token } }, null, 2))
-  return Actor.connect(v.token, v.userId)
-}
-
-type Result = NonNullable<RpcResult["result"]>
-const call = (actor: Actor, method: Method, input: Record<string, unknown>) =>
-  actor.client.invokeUncheckedRaw(method, input as never) as Promise<Result>
-
-const join = async (actor: Actor, roomId: bigint, fence: string) => {
-  const r = await call(actor, Method.JOIN_GRID_ROOM, {
-    oneofKind: "joinGridRoom", joinGridRoom: { roomId, microphoneEnabled: false, expectedMembershipId: fence },
-  })
-  if (r.oneofKind !== "joinGridRoom") throw new Error(`join answered ${r.oneofKind}`)
-  return r.joinGridRoom
-}
-const create = async (actor: Actor, spaceId: bigint, fence: string) => {
-  const r = await call(actor, Method.CREATE_GRID_ROOM, {
-    oneofKind: "createGridRoom", createGridRoom: { spaceId, microphoneEnabled: false, expectedMembershipId: fence },
-  })
-  if (r.oneofKind !== "createGridRoom") throw new Error(`create answered ${r.oneofKind}`)
-  return r.createGridRoom
-}
-const home = async (actor: Actor) => {
-  const r = await call(actor, Method.GET_GRID_HOME, { oneofKind: "getGridHome", getGridHome: {} })
-  if (r.oneofKind !== "getGridHome") throw new Error(`home answered ${r.oneofKind}`)
-  return r.getGridHome
-}
-const grid = async (actor: Actor, spaceId: bigint) => {
-  const r = await call(actor, Method.GET_GRID, { oneofKind: "getGrid", getGrid: { spaceId } })
-  if (r.oneofKind !== "getGrid") throw new Error(`grid answered ${r.oneofKind}`)
-  return r.getGrid.grid!
-}
-const leave = (actor: Actor, roomId: bigint, fence: string) =>
-  call(actor, Method.LEAVE_GRID_ROOM, { oneofKind: "leaveGridRoom", leaveGridRoom: { expectedRoomId: roomId, expectedMembershipId: fence } })
-const prepare = async (actor: Actor, roomId: bigint, generation: number, fence: string) => {
-  const r = await call(actor, Method.PREPARE_GRID_CONNECTION, {
-    oneofKind: "prepareGridConnection", prepareGridConnection: { roomId, generation, expectedMembershipId: fence },
-  })
-  if (r.oneofKind !== "prepareGridConnection") throw new Error(`prepare answered ${r.oneofKind}`)
-  return r.prepareGridConnection
-}
-const title = (actor: Actor, roomId: bigint, text: string) =>
-  call(actor, Method.SET_GRID_ROOM_TITLE, { oneofKind: "setGridRoomTitle", setGridRoomTitle: { roomId, title: text } })
-const ownRoom = (grids: { rooms: { id: bigint; avatars: { ownedByCurrentSession: boolean }[] }[] }[]) =>
-  grids.flatMap((g) => g.rooms).find((r) => r.avatars.some((a) => a.ownedByCurrentSession))?.id
 
 type Tap = { ok: true; call?: GridCurrentCall } | { ok: false; error: string }
 const tap = async (actor: Actor, roomId: bigint, fence: string, delayMs: number): Promise<Tap> => {

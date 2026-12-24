@@ -26,7 +26,7 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   private var leavingReactionViews: [String: MessageReactionPillView] = [:]
   /// Forward header, reply, media, file or voice, by block id.
   private(set) var blockViews: [String: MessageBlockHostView] = [:]
-  private var acknowledgementView: MessageAcknowledgementView?
+  private(set) var acknowledgementView: MessageAcknowledgementView?
   private var uploadProgressView: PhotoUploadProgressView?
   private(set) var avatarView: UserAvatarLayerView?
   private lazy var textTap = UITapGestureRecognizer(target: self, action: #selector(handleTextTap(_:)))
@@ -480,7 +480,8 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
 
   private var acknowledgementSurface: MessageAcknowledgementView.Surface {
     if layout?.timePlacement == .overlay { return .overlay }
-    return content?.isOutgoing == true ? .outgoingBubble : .incomingBubble
+    guard let content, content.isOutgoing else { return .incomingBubble }
+    return .outgoingBubble(content.bubbleColor)
   }
 
   /// The Ack pill opens from the time when the time stays and the bubble grows past it, and from the bubble's edge when
@@ -862,7 +863,6 @@ final class MessageView: UIView, UIGestureRecognizerDelegate {
   private func makeAcknowledgementView() -> MessageAcknowledgementView {
     let view = MessageAcknowledgementView()
     view.onToggle = { [weak self] in self?.handleAcknowledgementTap() }
-    view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleAcknowledgementTap)))
     bubbleContentView.addSubview(view)
     return view
   }

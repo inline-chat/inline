@@ -77,7 +77,7 @@ describe("upload engine", () => {
   })
 
   it("uploads a multi-part file in 512 KB parts within the window and completes once", async () => {
-    const { clock, server, store, events, makeEngine } = setup()
+    const { clock, server, events, makeEngine } = setup()
     const bytes = testBytes(4 * PART_SIZE + 1234)
     const engine = makeEngine()
     await engine.open()
@@ -101,7 +101,6 @@ describe("upload engine", () => {
     expect(server.finalized).toHaveLength(1)
     expect(sameBytes(server.files.get(server.finalized[0]!)?.bytes, bytes)).toBe(true)
     expect(await engine.completion("job1")).toEqual({ fileUniqueId: server.finalized[0], media: { oneofKind: undefined } })
-    expect(await store.stat(`${ROOT}uploads/job1.body`)).toBeUndefined()
     const progress = events.filter((event) => event.type === "upload-progress").map((event) => event.type === "upload-progress" ? event.acceptedBytes : 0)
     expect(progress).toEqual([...progress].sort((a, b) => a - b))
     expect(progress.at(-1)).toBe(bytes.length)
@@ -454,6 +453,19 @@ describe("upload engine", () => {
     expect(await engine.collectOrphans()).toBe(1)
     expect(await store.stat(`${ROOT}uploads/orphan.body`)).toBeUndefined()
     expect(await store.stat(`${ROOT}uploads/kept.body`)).toBeDefined()
+  })
+
+  it("keeps the source of a completed upload until it is released", async () => {
+    const { clock, store, makeEngine } = setup()
+    const engine = makeEngine()
+    await engine.open()
+    await engine.start(doc(testBytes(10)))
+    await clock.runUntil(complete(engine))
+    await clock.advance(2 * 60 * 60 * 1_000)
+    expect(await engine.collectOrphans()).toBe(0)
+    expect(await store.stat(`${ROOT}uploads/job1.body`)).toBeDefined()
+    await engine.release("job1")
+    expect(await store.stat(`${ROOT}uploads/job1.body`)).toBeUndefined()
   })
 
   it("survives a restart with the job store kept in the byte store", async () => {

@@ -25,13 +25,14 @@ import {
   type DownloadHandle,
   type MediaAsset,
   type MediaCore,
+  MediaError,
   type MediaEvent,
   type UploadJobRecord,
 } from "../media"
 import { DbObjectKind, messageKey, type Message } from "../database/models"
-import { mediaContent } from "../queries/content"
+import { mediaContent, messageContent } from "../queries/content"
 import type { ReplicaView } from "../queries/view"
-import type { MediaContent, PhotoInfo } from "@inline/core-protocol"
+import type { ContentBlock, MediaContent, PhotoInfo } from "@inline/core-protocol"
 import type { ChatID } from "@inline/ids"
 
 type Claim = {
@@ -42,6 +43,8 @@ type Claim = {
   download?: DownloadHandle
   unpin?: () => void
   resource: MediaResource
+  /** The last failure may pass once the network is back. */
+  retryable?: boolean
   /** Bumped on every resolve, so a late read for an older state is dropped. */
   generation: number
 }
@@ -64,6 +67,47 @@ const largestPhotoSize = (photo: PhotoInfo) =>
     (best, size) => (!best || size.width * size.height > best.width * best.height ? size : best),
     undefined,
   )
+
+/** The photos in a message's blocks and link previews. */
+const embeddedPhotos = (message: Message): PhotoInfo[] => {
+  const photos: PhotoInfo[] = []
+  const walk = (blocks: readonly ContentBlock[]) => {
+    for (const block of blocks) {
+      if (block.kind === "image") {
+        if (block.image.photo) photos.push(block.image.photo)
+      } else if (block.kind === "album") {
+        for (const image of block.images) if (image.photo) photos.push(image.photo)
+      } else if (block.kind === "list") {
+        for (const item of block.items) walk(item.children)
+      } else if ("children" in block) walk(block.children)
+    }
+  }
+  const { fields } = messageContent(message)
+  walk(fields.blocks ?? [])
+  for (const attachment of fields.attachments ?? []) {
+    if (attachment.kind !== "urlPreview") continue
+    const { photo, authorPhoto, media } = attachment
+    const own =
+      media?.kind === "photo"
+        ? media.photo
+        : media?.kind === "video"
+          ? media.video.thumbnail
+          : media?.kind === "document"
+            ? media.document.thumbnail
+            : undefined
+    for (const candidate of [photo, own, authorPhoto]) if (candidate) photos.push(candidate)
+  }
+  return photos
+}
+
+/** The embedded photo (as a photo message's media) one of whose sizes is this file. */
+const embeddedPhoto = (message: Message, fileUniqueId: string): MediaContent | undefined => {
+  const photo = embeddedPhotos(message).find(
+    (candidate) =>
+      candidate.fileUniqueId === fileUniqueId || candidate.sizes.some((size) => size.fileUniqueId === fileUniqueId),
+  )
+  return photo && { kind: "photo", photo }
+}
 
 /** The cacheable file a message's media names for a reference. */
 export const assetForMessage = (
@@ -141,6 +185,39 @@ export const uploadKindFor = (kind: AttachmentInfo["kind"]): UploadKind => {
     default:
       return UploadKind.DOCUMENT
   }
+}
+
+const TYPES_BY_EXTENSION: Readonly<Record<string, string>> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  avif: "image/avif",
+  heic: "image/heic",
+  heif: "image/heif",
+  hif: "image/heif",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  "3gp": "video/3gpp",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+}
+
+/** A picked file's type. Browsers have none for some pictures and videos (an HEIC on Windows): those go by their name. */
+export const typeOf = (name: string, type: string): string =>
+  (type === "application/octet-stream" ? "" : type) || (TYPES_BY_EXTENSION[/\.(\w+)$/.exec(name)?.[1]?.toLowerCase() ?? ""] ?? "application/octet-stream")
+
+/**
+ * The name a photo or video is stored under: the server checks its
+ * extension, and a prepared photo is no longer what its file was called
+ * (`IMG_1.HEIC` is a JPEG now).
+ */
+export const nameForType = (name: string, kind: AttachmentInfo["kind"], mimeType: string): string => {
+  if (kind !== "photo" && kind !== "video") return name
+  const extensions = mimeType === "image/png" ? ["png"] : mimeType === "video/mp4" ? ["mp4"] : ["jpg", "jpeg"]
+  const [, base, extension] = /^(.*?)(?:\.([a-z0-9]{1,8}))?$/is.exec(name) ?? []
+  return extension && extensions.includes(extension.toLowerCase()) ? name : `${base || kind}.${extensions[0]!}`
 }
 
 export class HostMedia {
@@ -221,7 +298,13 @@ export class HostMedia {
   }
 
   setOnline(online: boolean) {
-    if (!this.closed) this.options.media.setOnline(online)
+    if (this.closed) return
+    this.options.media.setOnline(online)
+    if (!online) return
+    // What failed while the network was going away is asked for again; a file that cannot be had is not.
+    for (const [handle, claim] of this.claims) {
+      if (claim.retryable && claim.resource.state === "failed") void this.resolve(handle, claim)
+    }
   }
 
   /**
@@ -236,14 +319,17 @@ export class HostMedia {
       messageKey(String(location.chatId) as ChatID, String(location.messageId) as MessageID),
     )
     const media = message?.media != null ? mediaContent(message.media, message.isSticker === true) : undefined
+    const embedded = message && embeddedPhoto(message, asset.key.fileUniqueId)
     const ref: Extract<MediaRef, { kind: "message" }> = {
       kind: "message",
       chatId: String(location.chatId) as ChatID,
       messageId: String(location.messageId) as MessageID,
       ...(asset.key.variant !== "file" ? { size: asset.key.variant } : {}),
     }
-    const fresh = assetForMessage(media, ref) ?? assetForMessage(media, { ...ref, thumbnail: true })
-    return fresh?.url && fresh.url !== stale && fresh.key.fileUniqueId === asset.key.fileUniqueId ? fresh.url : undefined
+    for (const fresh of [assetForMessage(media, ref), assetForMessage(media, { ...ref, thumbnail: true }), assetForMessage(embedded, ref)]) {
+      if (fresh?.url && fresh.url !== stale && fresh.key.fileUniqueId === asset.key.fileUniqueId) return fresh.url
+    }
+    return undefined
   }
 
   async stop(options: { erase: boolean }) {
@@ -263,8 +349,10 @@ export class HostMedia {
       DbObjectKind.Message,
       messageKey(ref.chatId, ref.messageId),
     )
-    if (!message?.media) return undefined
+    if (!message) return undefined
     try {
+      if (ref.photoFile !== undefined) return assetForMessage(embeddedPhoto(message, ref.photoFile), ref)
+      if (!message.media) return undefined
       return assetForMessage(mediaContent(message.media, message.isSticker === true), ref)
     } catch {
       return undefined
@@ -293,7 +381,8 @@ export class HostMedia {
         this.set(handle, claim, { kind: "media", state: "absent" })
         return
       }
-      const blob = await local.source?.()
+      // An attachment's bytes never change: a progress event reads nothing again.
+      const blob = claim.resource.blob ?? (await local.source?.())
       if (!current()) return
       const upload = uploadProgress(local.job)
       this.set(handle, claim, {
@@ -355,6 +444,7 @@ export class HostMedia {
         if (!current()) return
         const code = (error as { code?: string } | undefined)?.code
         if (code === "canceled" || code === "closed") return
+        claim.retryable = !(error instanceof MediaError && error.terminal)
         this.set(handle, claim, { kind: "media", state: "failed", failure: code ?? "network" })
       },
     )

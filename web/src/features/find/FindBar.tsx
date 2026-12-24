@@ -73,15 +73,7 @@ function OpenFindBar(props: FindBarProps) {
       <div
         role="search"
         aria-label="Find in chat"
-        onKeyDown={(event) =>
-          // The controller reads composition through `nativeEvent` (its React-era shape); a Solid event is the native one.
-          controller.barKeyDown({
-            key: event.key,
-            defaultPrevented: event.defaultPrevented,
-            nativeEvent: event,
-            preventDefault: () => event.preventDefault(),
-          })
-        }
+        onKeyDown={(event) => controller.barKeyDown(event)}
         {...stylex.attrs(styles.bar)}
       >
         <Field controller={controller} placeholder={props.placeholder ?? "Search in Chat"} />

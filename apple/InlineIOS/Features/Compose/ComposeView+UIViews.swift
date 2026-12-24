@@ -215,6 +215,7 @@ extension ComposeView {
     config.baseForegroundColor = .white
     config.background.backgroundColor = ThemeManager.shared.selected.accent
     config.cornerStyle = .capsule
+    button.accessibilityLabel = String(localized: "Send")
 
     button.addTarget(self, action: #selector(buttonTouchDown), for: .touchDown)
     button.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)

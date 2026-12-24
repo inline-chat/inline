@@ -19,15 +19,14 @@
  *   layer the content uses.
  */
 
-import { type ButtonModel, personPhoto, type SafeLink, unavailableActionText, userDisplayName, userShortName } from "@inline/chat-ui"
-import { rowKey, type ActionAnswer, type ChatRow, type MediaContent, type MessageRowId, type UserRow } from "@inline/core-protocol"
+import { type ButtonModel, personPhoto, type SafeLink, unavailableActionText, userAvatarSeed, userDisplayName, userShortName } from "@inline/chat-ui"
+import { rowKey, type ActionAnswer, type ChatRow, type MessageRowId, type UserRow } from "@inline/core-protocol"
 import type { UserID } from "@inline/ids"
 import type { Destination } from "@inline/view"
 import type { ActionNotice } from "@inline/view/features"
 import type { ContentHandlers, ContentNames, MediaSources, OpenMediaInput } from "../content"
 // The files themselves, not the content index: the content chunk's boundary stays where it is.
 import { buttonDisclosure, disclosureText } from "../content/buttons"
-import { downloadFailedText, downloadMessageFile } from "./download"
 import type { ChatContentOptions, ContentToast } from "./chat-content"
 import { opensEntity } from "./open-entity"
 
@@ -54,7 +53,7 @@ export const contentNames = (peekRow: ChatContentOptions["peekRow"]): ContentNam
     user: (id) => {
       const row = user(id)
       if (!row) return undefined
-      return { name: userDisplayName(row), seed: id, ...personPhoto(row) }
+      return { name: userDisplayName(row), seed: userAvatarSeed(row), ...personPhoto(row) }
     },
     forwardTitle: (forward) => {
       const peer = forward.fromPeer
@@ -135,7 +134,7 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
     onMention: (target, event) => {
       if (target.kind !== "user") return
       event.preventDefault()
-      options.open({ kind: "user", userId: target.userId })
+      options.openPerson(target.userId)
     },
     onThreadRef: (target, event) => {
       if (target.kind !== "chat") return
@@ -206,20 +205,8 @@ export const contentHandlers = (options: ChatContentOptions, currentSources: () 
         }
       : {}),
     ...(options.compose ? { onCompose: options.compose } : {}),
-    ...(options.files
-      ? {
-          onDownload: ({ rowId, media }: { readonly rowId: MessageRowId; readonly media: MediaContent }) =>
-            void downloadRowFile(options, rowId, media),
-        }
-      : {}),
   }
 }
-
-/** A document's Download (`download.ts`), with the pane's files and toasts. */
-export const downloadRowFile = (options: Pick<ChatContentOptions, "files" | "toast">, rowId: MessageRowId, media: MediaContent): Promise<string | undefined> =>
-  options.files ? downloadMessageFile({ ...options.files, ...(options.toast ? { toast: options.toast } : {}) }, rowId, media) : Promise.resolve(undefined)
-
-export { downloadFailedText }
 
 /** A copy button's toast line: the start of the copied text, and its length when the start is not all of it. */
 export const copiedPreview = (button: ButtonModel): string | undefined => {

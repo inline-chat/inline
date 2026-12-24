@@ -1,5 +1,7 @@
-import { ConnectionError_Reason, type ConnectionInit, type RpcError, type RpcResult } from "@inline-chat/protocol/core"
+import { ConnectionError_Reason, Method, RpcError_Code, Update, type ConnectionInit, type RpcError, type RpcResult } from "@inline-chat/protocol/core"
 import {
+  chatId as toChatId,
+  messageId,
   parseInlineId,
   protocolId,
   type ChatID,
@@ -18,9 +20,10 @@ import {
 import {
   DbObjectKind,
   messageKey,
-  type Message,
+  type Chat,
   type PendingTransaction,
 } from "../database/models"
+import { readBeforeRemoval, removeLocalMessage } from "../database/local-message"
 import { DbQueryPlanType } from "../database/types"
 import { ProtocolClient } from "./client/protocol-client"
 import { ConnectionManager } from "./connection/connection-manager"
@@ -38,28 +41,40 @@ import { V3SessionUpgrader } from "./transport/v3-session-upgrade"
 import { V3Transport, v3RealtimeUrl } from "./transport/v3-transport"
 import type {
   LocalTransaction,
+  Readiness,
   Transaction,
-  TransactionBlocker,
-  TransactionBlockerState,
   TransactionError,
   TransactionWrapper,
 } from "./transactions"
 import {
   createChat,
+  CreateChatTransaction,
+  createSubthread,
+  CreateSubthreadTransaction,
   decodePendingTransaction,
+  getChat,
+  getMessages,
   SendMessageTransaction,
   Transactions,
   TransactionErrors,
   TransactionFailure,
 } from "./transactions"
-import { TransactionId as TransactionIdFactory } from "./transactions/transaction-id"
+import { chatOfContext } from "./transactions/helpers"
+import { TransactionId } from "./transactions/transaction-id"
 import {
   applyUpdates,
   DeferredMessageUpdateOwner,
+  forgetLiveMessageChanges,
   bindAccountUser,
+  changeRevision,
   deferredMessageKeysFromRpcResult,
   deferredMessageKeysFromUpdates,
+  hydrateDeletedMessages,
+  hydrateNamedMessages,
+  unsureMessages,
+  updatesOfAnswer,
 } from "./updates"
+import { peerOfChat } from "./updates/unread-count"
 import { SyncEngine } from "./sync"
 import {
   failedMessageResend,
@@ -70,6 +85,7 @@ import type {
   MessageActionAnswer,
 } from "./realtime-service"
 import { ReservedChatIDPool } from "./reserved-chat-id-pool"
+import type { OutgoingSend } from "./transactions/lanes"
 
 export type RealtimeClientOptions = {
   auth: AuthStore
@@ -91,6 +107,20 @@ export type RealtimeClientOptions = {
   sync?: SyncEngine | false
   /** How long a connected `query` waits for its answer. Default `QUERY_TIMEOUT_MS`. */
   queryTimeoutMs?: number
+  /**
+   * Messages the owner sends itself (media, which upload first) and accepted
+   * before this start, with when: they keep their places in their chats among
+   * the outbox's. Read once the pending transactions are loaded.
+   */
+  pendingSends?: () => Iterable<{ readonly send: OutgoingSend; readonly at: number }>
+  /**
+   * Transactions the owner keeps in records of its own, accepted before this
+   * start: they are restored with the outbox's, in the order all of them were
+   * accepted. Read once the pending transactions are loaded.
+   */
+  pendingWork?: () => Iterable<PendingWork>
+  /** What becomes of a reply thread made here (`replyThread`). Without it only the server makes them. */
+  threads?: ThreadOwner
   connection?: {
     authTimeoutMs?: number
     backgroundGraceMs?: number
@@ -109,12 +139,38 @@ export type RealtimeV3Options = {
   upgrade?: boolean
 }
 
+/**
+ * What the owner does when the server has a thread made here under another ID,
+ * or will not make it (`host/moved-threads.ts`).
+ */
+export type ThreadOwner = {
+  /** Read from the disk what `move` needs. */
+  read(from: ChatID): Promise<void>
+  /** In the commit that stores the server's answer: what was written in one goes to the other. */
+  move(from: ChatID, to: ChatID): void
+  /** That commit failed: nothing moved. */
+  undo(from: ChatID): void
+  /** The one a thread turned out to be. */
+  to(chatId: ChatID): ChatID | undefined
+  /** The server will not make this one. */
+  refused(chatId: ChatID, parentChatId: ChatID): void
+}
+
+/** What an earlier session accepted, and when (`admit`). */
+export type PendingWork = {
+  readonly id: TransactionId
+  readonly transaction: Transaction
+  readonly acceptedAt: number
+}
+
 export type ExecuteOptions = {
   /**
    * Called once the transaction and its optimistic rows are durably
    * committed on this device, before the request is answered.
    */
   onAccepted?: () => void
+  /** The ID it was accepted under (`admit`). Default a new one. */
+  id?: TransactionId
 }
 
 type TransactionContinuation = {
@@ -124,6 +180,11 @@ type TransactionContinuation = {
 
 /** A page takes a second at most; a slow connection may need several for a large one. */
 const QUERY_TIMEOUT_MS = 30_000
+/**
+ * Queued calls sent and not answered at once. Sync and probes need room beside
+ * them (the Mac's `maximumOutstandingTransactions`).
+ */
+const MAX_UNANSWERED = 32
 /** Local commits of one acknowledged result before it settles as uncertain. */
 export const MAX_RESULT_SETTLEMENT_ATTEMPTS = 8
 
@@ -144,6 +205,15 @@ type RealtimeLifecycleState =
   | "running"
   | "stopping"
   | "stopped"
+
+const sentUpdates = (result: RpcResult["result"]): Update[] => {
+  if (result.oneofKind === "sendMessage") return result.sendMessage.updates
+  return result.oneofKind === "forwardMessages" ? result.forwardMessages.updates : []
+}
+
+/** A thread made here that the server has under another ID. */
+const movedThread = (transaction: Transaction, result: RpcResult["result"]) =>
+  transaction instanceof CreateSubthreadTransaction ? transaction.movedBy(result) : undefined
 
 const isLocalTransaction = (transaction: Transaction): transaction is LocalTransaction =>
   (transaction as LocalTransaction).localOnly === true
@@ -208,6 +278,8 @@ export class RealtimeClient {
   private readonly transactions: Transactions
   private readonly deferredMessageUpdates: DeferredMessageUpdateOwner
   private readonly reservedChatIDPool: ReservedChatIDPool
+  /** Threads made here that the server has yet to answer for. */
+  private readonly creations = new Map<ChatID, Promise<ChatID>>()
   private readonly transactionContinuations = new Map<string, TransactionContinuation>()
   private readonly pendingResultSettlements = new Map<
     string,
@@ -230,7 +302,10 @@ export class RealtimeClient {
   private restoredTransactions = false
   private readonly identity: ClientIdentity | undefined
   private readonly v3KeyStore: InlineProtocolKeyStore | undefined
-  private lastPendingTransactionCreatedAt = 0
+  private readonly pendingSends: RealtimeClientOptions["pendingSends"]
+  private readonly pendingWork: RealtimeClientOptions["pendingWork"]
+  private readonly threads: ThreadOwner | undefined
+  private lastAcceptedAt = 0
 
   constructor(options: RealtimeClientOptions) {
     const baseLogger = options.logger ?? new Log("RealtimeV2", options.logLevel)
@@ -308,6 +383,9 @@ export class RealtimeClient {
     }
 
     this.queryTimeoutMs = options.queryTimeoutMs ?? QUERY_TIMEOUT_MS
+    this.pendingSends = options.pendingSends
+    this.pendingWork = options.pendingWork
+    this.threads = options.threads
     this.client = new ProtocolClient({
       transport: this.transport,
       getConnectionInit: () => this.getConnectionInit(),
@@ -331,7 +409,7 @@ export class RealtimeClient {
         : options.sync ??
           new SyncEngine({
             db: this.db,
-            client: this.client,
+            client: { callRpc: (...call) => this.client.callRpcInTurn(...call) },
             logger: baseLogger.withScope("Sync"),
           })
     this.transactions = new Transactions(baseLogger.withScope("Transactions"))
@@ -553,10 +631,10 @@ export class RealtimeClient {
     transaction: Transaction,
     options?: ExecuteOptions,
   ): Promise<RpcResult["result"] | undefined> {
-    return this.executeTransaction(transaction, options?.onAccepted)
+    return this.executeTransaction(transaction, options)
   }
 
-  async mutateAccepted(transaction: Transaction): Promise<void> {
+  async mutateAccepted(transaction: Transaction): Promise<{ readonly answer: Promise<RpcResult["result"] | undefined> }> {
     if (!transaction.persistence) {
       throw new TypeError(
         "Only durable Inline mutations expose local acceptance",
@@ -569,11 +647,12 @@ export class RealtimeClient {
       resolveAcceptance = resolve
       rejectAcceptance = reject
     })
-    const result = this.executeTransaction(transaction, () => {
+    const onAccepted = () => {
       accepted = true
       resolveAcceptance()
-    })
-    void result.catch((error: unknown) => {
+    }
+    const answer = this.executeTransaction(transaction, { onAccepted })
+    void answer.catch((error: unknown) => {
       if (!accepted) {
         rejectAcceptance(error)
       } else if (
@@ -590,9 +669,27 @@ export class RealtimeClient {
         })
       }
     })
-    return acceptance
+    await acceptance
+    return { answer }
   }
 
+  /**
+   * Resolves once the server has a thread made here (`createThread`), or when
+   * the connection ends before it could say so: its making goes on by itself.
+   * Rejects when the server will not make it.
+   */
+  threadMade(chatId: ChatID): Promise<void> {
+    const answer = this.creations.get(chatId)
+    if (!answer || this.connectionState !== "connected") return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const unsubscribe = this.onConnectionState((state) => {
+        if (state !== "connected") resolve()
+      })
+      answer.finally(unsubscribe).then(() => resolve(), reject)
+    })
+  }
+
+  /** The thread's ID as soon as it is in the outbox (`threadMade`); without a reserved one, once the server made it. */
   async createThread(input: CreateThreadInput): Promise<ChatID> {
     const validatedInput = validateCreateThreadInput(input)
     const context = {
@@ -608,13 +705,10 @@ export class RealtimeClient {
     try {
       const consumption = await this.reservedChatIDPool.consumeCached(
         async (reservation) => {
-          await this.mutateAccepted(
-            createChat({
-              ...context,
-              reservedChatId: reservation.chatId,
-            }),
-          )
-          return reservation.chatId
+          const { chatId } = reservation
+          const { answer } = await this.mutateAccepted(createChat({ ...context, reservedChatId: chatId }))
+          this.making(chatId, answer.then(() => chatId))
+          return chatId
         },
       )
       if (consumption.consumed) return consumption.value
@@ -644,9 +738,63 @@ export class RealtimeClient {
     return exactChatId
   }
 
+  /** The server is asked to make a thread that is here already. It resolves with the ID the server has it under. */
+  private making(chatId: ChatID, made: Promise<ChatID>) {
+    this.creations.set(chatId, made)
+    const settled = () => void this.creations.delete(chatId)
+    made.then(settled, settled)
+  }
+
+  /**
+   * The thread of a message, to open at once, connected or not: the one it
+   * has, or one made here under an ID reserved ahead. `made` is its ID once
+   * the server has it, which is another one when somebody else started the
+   * thread first (`ThreadOwner`); it rejects when the server will not make it.
+   * Undefined without a reserved ID: only the server can make it then.
+   */
+  async replyThread(thread: {
+    parentChatId: ChatID
+    parentMessageId: MessageID
+    title?: string
+  }): Promise<{ readonly chatId: ChatID; readonly made: Promise<ChatID> } | undefined> {
+    if (!this.threads) return undefined
+    const { parentChatId, parentMessageId } = thread
+    await this.db.hydrateObjects(DbObjectKind.Message, [messageKey(parentChatId, parentMessageId)])
+    let chatId = this.replyThreadOf(parentChatId, parentMessageId)
+    if (chatId === undefined) {
+      try {
+        const consumption = await this.reservedChatIDPool.consumeCached(async ({ chatId: reservedChatId }) => {
+          // Asked for twice, it is still one thread: the first made it while this one waited its turn.
+          const known = this.replyThreadOf(parentChatId, parentMessageId)
+          if (known !== undefined) return known
+          const transaction = createSubthread({ ...thread, reservedChatId })
+          const { answer } = await this.mutateAccepted(transaction)
+          this.making(reservedChatId, answer.then((result) => transaction.createdChatId(result)))
+          return reservedChatId
+        })
+        if (consumption.consumed) chatId = consumption.value
+      } catch (error) {
+        this.log.warn("transaction.create.reservation_fallback", { error })
+      }
+    }
+    return chatId === undefined ? undefined : { chatId, made: this.creations.get(chatId) ?? Promise.resolve(chatId) }
+  }
+
+  /** The thread this device knows a message to have, made here or not. One the server refused is none. */
+  private replyThreadOf(parentChatId: ChatID, parentMessageId: MessageID): ChatID | undefined {
+    const replies = this.db.get(this.db.ref(DbObjectKind.Message, messageKey(parentChatId, parentMessageId)))?.replies
+    if (replies) return toChatId(replies.chatId)
+    const threads = this.db.queryCollection<DbObjectKind.Chat, Chat, DbQueryPlanType.Objects>(
+      DbQueryPlanType.Objects,
+      DbObjectKind.Chat,
+      (chat) => chat.parentChatId === parentChatId && chat.parentMessageId === parentMessageId && chat.createState !== "failed",
+    )
+    return (threads.find((chat) => chat.createState === undefined) ?? threads[0])?.id
+  }
+
   private async executeTransaction(
     transaction: Transaction,
-    onAccepted?: () => void,
+    { onAccepted, id: transactionId = TransactionId.generate() }: ExecuteOptions = {},
   ): Promise<RpcResult["result"] | undefined> {
     const lifecycleGeneration = this.lifecycleGeneration
     if (!this.acceptsTransactions()) {
@@ -671,15 +819,11 @@ export class RealtimeClient {
       return undefined
     }
 
-    const transactionId = TransactionIdFactory.generate()
-    const transactionCreatedAt = Math.max(
-      Date.now(),
-      this.lastPendingTransactionCreatedAt + 1,
-    )
-    this.lastPendingTransactionCreatedAt = transactionCreatedAt
     try {
       if (transaction.persistence || transaction.optimistic) {
+        if (transaction.reads) await this.readFor(transaction)
         await this.db.commit(() => {
+          const acceptedAt = this.admit(transactionId, transaction)
           transaction.prepare?.(this.db, this.auth)
           if (transaction.persistence) {
             this.db.insert({
@@ -689,7 +833,7 @@ export class RealtimeClient {
               replayPolicy:
                 transaction.persistence.replayPolicy,
               context: transaction.context,
-              createdAt: transactionCreatedAt,
+              createdAt: acceptedAt,
               status: "pending",
             })
           }
@@ -697,6 +841,7 @@ export class RealtimeClient {
         })
       }
     } catch (error) {
+      this.settle(transactionId, transaction)
       await transaction.failed?.(
         TransactionErrors.invalid(),
         this.db,
@@ -726,6 +871,52 @@ export class RealtimeClient {
         void this.flushQueue()
       }
     })
+  }
+
+  private async readFor({ reads }: Transaction) {
+    if (reads?.length) await this.db.hydrateObjects(DbObjectKind.Message, [...reads])
+  }
+
+  /**
+   * A transaction is accepted, in the commit that stores it: it takes its
+   * place in its lane, and is executed under this ID after the commit. When,
+   * for the record.
+   */
+  admit(id: TransactionId, transaction: Transaction): number {
+    this.transactions.admit(id, transaction)
+    return this.acceptedNow()
+  }
+
+  /** An admitted transaction will not be executed: its commit failed. */
+  settle(id: TransactionId, transaction: Transaction) {
+    this.transactions.settle(id, transaction)
+  }
+
+  /** Take a message's place in its chat now; it is executed later (media, once uploaded). When, as for `admit`. */
+  admitSend(send: OutgoingSend): number {
+    this.transactions.admitSend(send)
+    return this.acceptedNow()
+  }
+
+  /** Now, but after everything accepted before, also in the same millisecond: a restart goes by it. */
+  private acceptedNow() {
+    this.lastAcceptedAt = Math.max(Date.now(), this.lastAcceptedAt + 1)
+    return this.lastAcceptedAt
+  }
+
+  /** An admitted message ended without being answered here: the next one in its chat may go. */
+  settleSend(send: OutgoingSend) {
+    this.transactions.settleSend(send)
+  }
+
+  /** Take back a message that waits its turn. False once the server may have it. */
+  cancelUnsent(send: OutgoingSend): boolean {
+    const wrapper = this.transactions.cancelUnsent(send)
+    if (!wrapper) return false
+    const continuation = this.transactionContinuations.get(wrapper.id)
+    this.transactionContinuations.delete(wrapper.id)
+    continuation?.reject(new TransactionFailure(TransactionErrors.stopped()))
+    return true
   }
 
   /**
@@ -828,11 +1019,14 @@ export class RealtimeClient {
     ) {
       throw new TypeError("Invalid Inline pending-message identity")
     }
+    // First, so nothing waits between finding the send and removing it.
+    await readBeforeRemoval(this.db, exactChatId, exactMessageId)
 
+    // While it waits, a message in a thread that turned out to be another one still names the old one (`runTransaction`).
     const queued = this.transactions.holdQueued(
       ({ transaction }) =>
         transaction instanceof SendMessageTransaction &&
-        transaction.context.chatId === exactChatId &&
+        (this.threads?.to(transaction.context.chatId) ?? transaction.context.chatId) === exactChatId &&
         transaction.context.temporaryMessageId === exactMessageId,
     )
     if (queued.length > 1) {
@@ -846,7 +1040,7 @@ export class RealtimeClient {
       try {
         await this.db.commit(() => {
           this.removePendingTransaction(wrapper.id, wrapper.transaction)
-          this.removeLocalMessageAndRepairChat(exactChatId, exactMessageId)
+          removeLocalMessage(this.db, exactChatId, exactMessageId)
         })
       } catch (error) {
         this.transactions.releaseHeldQueued([wrapper.id])
@@ -875,45 +1069,9 @@ export class RealtimeClient {
       this.db.delete(
         this.db.ref(DbObjectKind.PendingTransaction, failed.outbox.id),
       )
-      this.removeLocalMessageAndRepairChat(exactChatId, exactMessageId)
+      removeLocalMessage(this.db, exactChatId, exactMessageId)
     })
     return true
-  }
-
-  private removeLocalMessageAndRepairChat(
-    chatId: ChatID,
-    messageId: MessageID,
-  ) {
-    this.db.delete(
-      this.db.ref(
-        DbObjectKind.Message,
-        messageKey(chatId, messageId),
-      ),
-    )
-    const chatRef = this.db.ref(DbObjectKind.Chat, chatId)
-    const chat = this.db.get(chatRef)
-    if (chat?.lastMsgId !== messageId) return
-    const previous = this.db
-      .queryCollection<
-        DbObjectKind.Message,
-        Message,
-        DbQueryPlanType.Objects
-      >(
-        DbQueryPlanType.Objects,
-        DbObjectKind.Message,
-        (message) =>
-          message.chatId === chatId && message.messageId !== messageId,
-      )
-      .sort((left, right) => {
-        const date = (left.date ?? 0) - (right.date ?? 0)
-        return date || (BigInt(left.messageId) < BigInt(right.messageId) ? -1 : 1)
-      })
-      .at(-1)
-    this.db.update({
-      ...chat,
-      lastMsgId: previous?.messageId,
-      date: previous?.date,
-    })
   }
 
   cancelTransactions(predicate: (transaction: Transaction) => boolean) {
@@ -934,6 +1092,10 @@ export class RealtimeClient {
 
     ;(async () => {
       for await (const event of this.connection.events) {
+        if (event.type === "turn") {
+          event.came()
+          continue
+        }
         if (!this.isRealtimeActive()) continue
         const task = this.handleClientEvent(event)
         this.activeClientEventTasks.add(task)
@@ -974,6 +1136,7 @@ export class RealtimeClient {
         // What was in flight goes back to the queue before anyone hears of the connection:
         // a request they make on it would be put back too, and sent twice.
         const ambiguous = this.transactions.requeueAll()
+        forgetLiveMessageChanges(this.db)
         this.updateConnectionState("connected")
         await this.failAmbiguousTransactions(ambiguous)
         await this.flushQueue()
@@ -1060,11 +1223,10 @@ export class RealtimeClient {
   private async drainQueue() {
     while (
       this.isRealtimeActive() &&
-      this.connectionState === "connected"
+      this.connectionState === "connected" &&
+      this.transactions.unanswered < MAX_UNANSWERED
     ) {
-      const dequeued = this.transactions.dequeue((blocker) =>
-        this.resolveTransactionBlocker(blocker),
-      )
+      const dequeued = this.transactions.dequeue((transaction) => this.readiness(transaction))
       if (!dequeued) return
       if (dequeued.state === "failed") {
         await this.failBlockedTransaction(dequeued.wrapper)
@@ -1075,20 +1237,20 @@ export class RealtimeClient {
     }
   }
 
-  private resolveTransactionBlocker(
-    blocker: TransactionBlocker,
-  ): TransactionBlockerState {
-    switch (blocker.type) {
-      case "chatCreated": {
-        const chat = this.db.get(
-          this.db.ref(DbObjectKind.Chat, blocker.chatId),
-        )
-        if (!chat) return "failed"
-        if (chat.createState === "pending") return "blocked"
-        if (chat.createState === "failed") return "failed"
-        return "satisfied"
-      }
-    }
+  /**
+   * A thread made here opens before the server has made it (`createState`).
+   * The server works on a connection's calls side by side, so what is about
+   * the thread waits until it is there, and fails when it was refused.
+   */
+  private readiness(transaction: Transaction): Readiness {
+    // Asks whether it is there.
+    if (transaction.method === Method.GET_CHAT) return "ready"
+    const chatId = chatOfContext(transaction.context)
+    if (chatId === undefined) return "ready"
+    // It is another thread there: a message goes to that one (`runTransaction`), the rest was about this one.
+    if (this.threads?.to(chatId) !== undefined) return transaction.inThread ? "ready" : "failed"
+    const state = this.db.get(this.db.ref(DbObjectKind.Chat, chatId))?.createState
+    return state === undefined ? "ready" : state === "pending" ? "waiting" : "failed"
   }
 
   private async failBlockedTransaction(wrapper: {
@@ -1113,10 +1275,12 @@ export class RealtimeClient {
     continuation?.reject(new TransactionFailure(error))
   }
 
-  private async runTransaction(
-    wrapper: { id: string; transaction: Transaction },
-  ): Promise<"processed" | "paused"> {
+  private async runTransaction(wrapper: TransactionWrapper): Promise<"processed" | "paused"> {
+    const chatId = chatOfContext(wrapper.transaction.context)
+    const to = chatId === undefined ? undefined : this.threads?.to(chatId)
+    if (to !== undefined && wrapper.transaction.inThread) wrapper.transaction = wrapper.transaction.inThread(to)
     const transaction = wrapper.transaction
+    wrapper.asked = changeRevision(this.db)
     try {
       const msgId = await this.client.sendRpc(transaction.method, transaction.input(transaction.context))
       this.transactions.running(wrapper.id, msgId)
@@ -1218,16 +1382,31 @@ export class RealtimeClient {
     const continuation = this.transactionContinuations.get(wrapper.id)
 
     try {
+      await this.readFor(transaction)
+      const moved = movedThread(transaction, rpcResult)
+      if (moved) await this.threads?.read(moved.from)
       await this.db.hydrateDeferredUpdatesForMessageKeys(
         deferredMessageKeysFromRpcResult(rpcResult),
       )
-      await this.db.commit(() => {
-        transaction.apply(rpcResult, this.db)
+      await hydrateDeletedMessages(this.db, updatesOfAnswer(rpcResult))
+      const sent = sentUpdates(rpcResult)
+      await hydrateNamedMessages(this.db, sent)
+      let unsure: ReturnType<typeof unsureMessages> = []
+      const stored = this.db.commit(() => {
+        // Not before the reads above: a page of updates can apply meanwhile.
+        unsure = unsureMessages(this.db, sent)
+        transaction.apply(rpcResult, this.db, wrapper.asked)
+        if (moved) {
+          this.threads?.move(moved.from, moved.to)
+          this.transactions.joinSends(moved.from, moved.to)
+        }
         this.removePendingTransaction(
           wrapper.id,
           transaction,
         )
       })
+      if (moved) stored.catch(() => this.threads?.undo(moved.from))
+      await stored
       try {
         transaction.afterCommit?.(rpcResult, this.db)
       } catch (error) {
@@ -1236,9 +1415,18 @@ export class RealtimeClient {
           error,
         })
       }
-      this.transactions.satisfy(
-        transaction.satisfiedBlockersOnSuccess ?? [],
-      )
+      if (this.sync) {
+        this.trackOwnerTask(this.sync.processAnswer(rpcResult), (error) => {
+          this.log.error("sync.answer.failed", { method: transaction.method, error })
+        })
+        if (transaction.recordedIn !== undefined) this.sync.readChat(transaction.recordedIn)
+        if (transaction.stale && transaction.kind.kind === "mutation") this.sync.readAccount()
+      }
+      if (unsure.length > 0) {
+        this.trackOwnerTask(this.confirmSent(unsure[0]!.chatId, unsure.map(({ messageId }) => messageId)), (error) => {
+          this.log.debug("transaction.confirm_sent.failed", { method: transaction.method, error })
+        })
+      }
       this.clearPendingResultSettlement(wrapper.id)
       this.transactionContinuations.delete(wrapper.id)
       continuation?.resolve(rpcResult)
@@ -1273,6 +1461,23 @@ export class RealtimeClient {
       continuation?.reject(new TransactionFailure(txError))
       await this.flushQueue()
     }
+  }
+
+  /** These went out from here. Sync may have had them before the answer came, and seen them go again. */
+  private async confirmSent(chatId: ChatID, messageIds: MessageID[]) {
+    const result = await this.query(getMessages({ peerId: peerOfChat(this.db, chatId), messageIds, again: true }))
+    if (result?.oneofKind !== "getMessages") return
+    const found = new Set(result.getMessages.messages.map(({ id }) => messageId(id)))
+    const gone = messageIds.filter((id) => !found.has(id))
+    if (gone.length > 0) await this.dropMessages(chatId, gone)
+  }
+
+  /** The server has none of these any more, and said so ahead of the update that tells. */
+  async dropMessages(chatId: ChatID, messageIds: readonly MessageID[]) {
+    const deleteMessages = { peerId: peerOfChat(this.db, chatId), messageIds: messageIds.map(protocolId) }
+    const deleted = Update.create({ update: { oneofKind: "deleteMessages", deleteMessages } })
+    await hydrateDeletedMessages(this.db, [deleted])
+    await this.db.commit(() => void applyUpdates(this.db, [deleted]))
   }
 
   private scheduleResultSettlement(
@@ -1338,12 +1543,81 @@ export class RealtimeClient {
   private async failTransaction(msgId: bigint, rpcError: RpcError) {
     const wrapper = this.transactions.complete(msgId)
     if (!wrapper) return
+    const error = TransactionErrors.rpcError(rpcError.code, rpcError.message, rpcError.errorCode)
+    const { transaction } = wrapper
+    const made =
+      transaction instanceof CreateChatTransaction || transaction instanceof CreateSubthreadTransaction
+        ? transaction.context.reservedChatId
+        : undefined
+    if (made === undefined) return this.refuse(wrapper, error)
+    const settling =
+      transaction instanceof CreateSubthreadTransaction
+        ? this.settleRefusedReplyThread(wrapper, transaction, made, error)
+        : this.settleRefusedThread(wrapper, made, error)
+    // This loop brings the answer it waits for.
+    this.trackOwnerTask(settling, (cause) => {
+      this.log.error("transaction.create.settle_failed", { error: cause })
+    })
+  }
 
+  /**
+   * An ID is reserved for a week. Refused for that alone, the thread of a
+   * message can still be made, under another one: what was written here goes there.
+   */
+  private async settleRefusedReplyThread(
+    wrapper: TransactionWrapper,
+    { context }: CreateSubthreadTransaction,
+    chatId: ChatID,
+    error: TransactionError,
+  ) {
+    if (error.kind === "rpc-error" && error.errorCode === RpcError_Code.BAD_REQUEST) {
+      const { reservedChatId: _used, reservationClaimed: _claimed, ...thread } = context
+      try {
+        const result = await this.execute(createSubthread(thread))
+        if (result) return await this.settleTransactionResult(wrapper, result)
+      } catch (cause) {
+        // Stopped before it was told: the outbox still has it, and the next start asks again.
+        if (!(cause instanceof TransactionFailure) || cause.kind !== "rpc-error") return
+      }
+    }
+    this.threads?.refused(chatId, context.parentChatId)
+    await this.failWaiting(chatId)
+    return this.refuse(wrapper, error)
+  }
+
+  /** What waits for a thread the server will not make fails while the thread is still here to say so (`readiness`). */
+  private async failWaiting(chatId: ChatID) {
+    const waiting = this.transactions.cancelQueued(({ transaction }) => chatOfContext(transaction.context) === chatId)
+    for (const blocked of waiting) await this.failBlockedTransaction(blocked)
+  }
+
+  /**
+   * A thread is made once: the server refuses to make it again when only the
+   * answer was lost, with the connection. It has it, then, and gives it to
+   * its maker.
+   */
+  private async settleRefusedThread(wrapper: TransactionWrapper, chatId: ChatID, error: TransactionError) {
+    const { id, transaction } = wrapper
+    try {
+      await this.execute(getChat({ peerId: { type: { oneofKind: "chat", chat: { chatId: protocolId(chatId) } } } }))
+    } catch (cause) {
+      // Stopped before it was told: the outbox still has it, and the next start asks again.
+      if (!(cause instanceof TransactionFailure) || cause.kind !== "rpc-error") return
+      await this.failWaiting(chatId)
+      return this.refuse(wrapper, error)
+    }
+    await this.db.commit(() => this.removePendingTransaction(id, transaction))
+    const continuation = this.transactionContinuations.get(id)
+    this.transactionContinuations.delete(id)
+    continuation?.resolve(undefined)
+    await this.flushQueue()
+  }
+
+  private async refuse(wrapper: TransactionWrapper, error: TransactionError) {
     const transaction = wrapper.transaction
     const continuation = this.transactionContinuations.get(wrapper.id)
     this.transactionContinuations.delete(wrapper.id)
 
-    const error = TransactionErrors.rpcError(rpcError.code, rpcError.message, rpcError.errorCode)
     try {
       await this.commitTransactionFailure(
         wrapper.id,
@@ -1373,38 +1647,40 @@ export class RealtimeClient {
         DbObjectKind.PendingTransaction,
         (record) => record.status === "pending",
       )
-      .sort((left, right) => left.createdAt - right.createdAt)
-    this.lastPendingTransactionCreatedAt = Math.max(
-      this.lastPendingTransactionCreatedAt,
-      ...records.map((record) => record.createdAt),
-    )
 
-    const restored: Array<{
-      record: PendingTransaction
-      transaction: Transaction
-    }> = []
+    const restored: PendingWork[] = []
     try {
       for (const record of records) {
         const transaction = decodePendingTransaction(record)
-        if (!transaction) {
-          this.log.warn("outbox.restore.unsupported", {
-            type: record.type,
-          })
-          await this.db.commit(() => {
-            this.db.replace({ ...record, status: "failed" })
-          })
+        if (transaction) {
+          restored.push({ id: record.id, transaction, acceptedAt: record.createdAt })
           continue
         }
-        await this.db.commit(() => {
+        this.log.warn("outbox.restore.unsupported", {
+          type: record.type,
+        })
+        await this.commitAtStart(() => {
+          this.db.replace({ ...record, status: "failed" })
+        })
+      }
+      restored.push(...(this.pendingWork?.() ?? []))
+      restored.sort((left, right) => left.acceptedAt - right.acceptedAt)
+      for (const { transaction } of restored) {
+        await this.commitAtStart(() => {
           transaction.optimistic?.(this.db, this.auth)
         })
-        restored.push({ record, transaction })
       }
-      for (const { record, transaction } of restored) {
+      for (const { send, at } of this.pendingSends?.() ?? []) {
+        this.lastAcceptedAt = Math.max(this.lastAcceptedAt, at)
+        this.transactions.admitSend(send, at)
+      }
+      for (const { id, transaction, acceptedAt } of restored) {
+        this.lastAcceptedAt = Math.max(this.lastAcceptedAt, acceptedAt)
         this.prepareAcceptedMessageWindow(transaction)
         this.transactions.enqueue(transaction, {
-          id: record.id,
-          date: new Date(record.createdAt),
+          id,
+          date: new Date(acceptedAt),
+          acceptedAt,
         })
       }
       this.restoredTransactions = true
@@ -1412,6 +1688,15 @@ export class RealtimeClient {
       this.restoredTransactions = false
       this.log.error("outbox.restore.failed", { error })
       throw error
+    }
+  }
+
+  /** A write that a full disk may refuse: the app starts without it, and what waits goes out all the same. */
+  private async commitAtStart(write: () => void) {
+    try {
+      await this.db.commit(write)
+    } catch (error) {
+      this.log.warn("outbox.restore.write_failed", { error })
     }
   }
 
@@ -1423,7 +1708,11 @@ export class RealtimeClient {
     this.db.delete(this.db.ref(DbObjectKind.PendingTransaction, id))
   }
 
-  private markPendingTransactionFailedInRecipe(
+  /**
+   * A refused message stays in the outbox, to be sent again from there
+   * (`message-resend.ts`), as long as it is in its chat. Nothing else does.
+   */
+  private keepRefusedMessage(
     id: string,
     transaction: Transaction,
   ) {
@@ -1431,17 +1720,19 @@ export class RealtimeClient {
     const ref = this.db.ref(DbObjectKind.PendingTransaction, id)
     const record = this.db.get(ref)
     if (!record) return
-    this.db.replace({ ...record, status: "failed" })
+    if (transaction instanceof SendMessageTransaction && transaction.isStored(this.db)) this.db.replace({ ...record, status: "failed" })
+    else this.db.delete(ref)
   }
 
-  private commitTransactionFailure(
+  private async commitTransactionFailure(
     id: string,
     transaction: Transaction,
     error: TransactionError,
   ) {
+    if (transaction.reads) await this.readFor(transaction)
     return this.db.commit(() => {
       transaction.failed?.(error, this.db, this.auth)
-      this.markPendingTransactionFailedInRecipe(id, transaction)
+      this.keepRefusedMessage(id, transaction)
     })
   }
 

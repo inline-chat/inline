@@ -11,6 +11,10 @@
  * like a secondary click. Shift+F10 is also taken from `keydown`, because
  * some browsers (Chromium and Safari on macOS) fire no `contextmenu` for it;
  * where the platform fires one after our keydown, it is swallowed.
+ *
+ * Safari selects the word under a secondary click before it fires
+ * `contextmenu`, for its own menu. That is not a selection anybody made, so
+ * it is dropped before our menu asks what is selected.
  */
 
 import { activeElementOf, type Dispose, disposeAll, listen, type Rect, rectOf } from "../foundations/dom"
@@ -48,12 +52,29 @@ const focusedElement = (doc: Document): HTMLElement | null => {
   return active instanceof HTMLElement && active !== doc.body ? active : null
 }
 
+/** The selected range, or undefined with nothing selected. */
+const selectedRange = (doc: Document): Range | undefined => {
+  const selection = doc.getSelection()
+  return selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : undefined
+}
+
+const sameRange = (a: Range | undefined, b: Range | undefined): boolean =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.startContainer === b.startContainer &&
+    a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer &&
+    a.endOffset === b.endOffset)
+
 export class ContextMenuTrigger {
   readonly #options: ContextMenuTriggerOptions
   /** Set by a pointer press, cleared by a key press: tells pointer and keyboard requests apart. */
   #pointerPressed = false
   /** A keydown opened the menu; the platform's `contextmenu` for the same key is not a second request. */
   #keyboardOpened = false
+  /** What was selected at the pointer press. */
+  #selectionAtPress: Range | undefined
 
   constructor(options: ContextMenuTriggerOptions) {
     this.#options = options
@@ -77,6 +98,7 @@ export class ContextMenuTrigger {
           () => {
             this.#pointerPressed = true
             this.#keyboardOpened = false
+            this.#selectionAtPress = selectedRange(element.ownerDocument)
           },
           true,
         ),
@@ -109,8 +131,11 @@ export class ContextMenuTrigger {
           if (this.#options.shouldOpen && !this.#options.shouldOpen(event)) return
           event.preventDefault()
           const source = event.target instanceof Element ? event.target : element
-          if (fromKeyboard) invoke(source, true)
-          else invoke(source, false, { x: event.clientX, y: event.clientY })
+          if (fromKeyboard) return invoke(source, true)
+          const doc = element.ownerDocument
+          if (!sameRange(selectedRange(doc), this.#selectionAtPress)) doc.getSelection()?.removeAllRanges()
+          this.#selectionAtPress = undefined
+          invoke(source, false, { x: event.clientX, y: event.clientY })
         }),
       ]
       return () => disposeAll(disposers)

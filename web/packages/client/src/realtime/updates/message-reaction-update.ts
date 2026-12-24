@@ -35,6 +35,26 @@ export const reactionUpdateTargetKey = (
   }
 }
 
+/**
+ * The one thing a reaction update settles: whether this person's emoji is on
+ * this message. Two updates for the same one are not both needed, and they
+ * carry no sequence to order them by: the last to arrive counts.
+ */
+export const reactionUpdateSubject = (
+  update: Update,
+): string | undefined => {
+  const target = reactionUpdateTargetKey(update)
+  const about =
+    update.update.oneofKind === "updateReaction"
+      ? update.update.updateReaction.reaction
+      : update.update.oneofKind === "deleteReaction"
+        ? update.update.deleteReaction
+        : undefined
+  return target && about
+    ? `${target}|${about.userId}|${about.emoji}`
+    : undefined
+}
+
 /** Idempotent resident-cache recipe shared by live application and replay. */
 export const applyResidentReactionUpdate = (
   db: Db,

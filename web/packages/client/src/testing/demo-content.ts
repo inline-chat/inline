@@ -11,6 +11,7 @@ import {
   MessageMedia,
   Photo_Format,
   type Block,
+  type BlockImage,
   type BlockText,
   type Message,
   type MessageEntity,
@@ -257,7 +258,9 @@ export const mediaSpec = (
     }
     case "document": {
       const [fileName, mimeType] = random.pick(DOCUMENTS)
-      return { kind: "document", seed, fileName, mimeType, size: random.int(800, 60_000) }
+      // The archive takes several parts, so its download has a progress to see.
+      const size = mimeType === "application/zip" ? random.int(4_000_000, 12_000_000) : random.int(800, 60_000)
+      return { kind: "document", seed, fileName, mimeType, size }
     }
     case "voice":
       return { kind: "voice", seed, duration: random.int(2, 40) }
@@ -366,7 +369,7 @@ export const emojiOnly = (random: SeededRandom) =>
 
 // ---- Bot content ----------------------------------------------------------------
 
-export type DemoBotTemplate = "summary" | "buttons" | "form"
+export type DemoBotTemplate = "summary" | "buttons" | "form" | "images"
 
 class RangeText {
   text = ""
@@ -411,6 +414,20 @@ export const botMessage = (
           },
         },
         { kind: { oneofKind: "code", code: { text: code, language: "sh" } } },
+      ]
+      return { text: text.text, extras: { blockContent: { blocks } } }
+    }
+    // Delivered on request only: not among the seeded templates, so the seeded chats stay as they are.
+    case "images": {
+      const paragraph = text.line(`Screenshots from build ${build}`)
+      const image = (w: number, h: number): BlockImage => {
+        const seed = random.int(1, 1_000_000)
+        return { state: { oneofKind: "ready", ready: photoWire(BigInt(7_000_000 + seed), 1n, seed, w, h, PHOTO_BOXES) } }
+      }
+      const blocks: Block[] = [
+        { kind: { oneofKind: "paragraph", paragraph } },
+        { kind: { oneofKind: "image", image: image(1_600, 900) } },
+        { kind: { oneofKind: "album", album: { images: [image(1_200, 1_200), image(900, 1_400), image(1_600, 900)] } } },
       ]
       return { text: text.text, extras: { blockContent: { blocks } } }
     }

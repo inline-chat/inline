@@ -345,7 +345,7 @@ const styles = stylex.create({
     paddingInline: space.lg,
     fontFamily: chatText.messageFontFamily,
     fontSize: chatText.messageFontSize,
-    lineHeight: chatText.messageLineHeight,
+    lineHeight: `calc(${font.lineHeightTight} * ${chatText.messageLineSpacing})`,
   },
   bubble: {
     maxWidth: "75%",

@@ -14,10 +14,11 @@
  * quote as a `span` of its paragraphs, display math as `code`. The default
  * output is unchanged.
  *
- * `highlightRanges` marks find-in-chat matches (UTF-16 `[start, end)` into the
- * document's text) as `<mark data-kind="find">`, inside links and mentions,
- * across marks and lines, and inside code blocks. Unchanged ranges keep node
- * identity; changing them updates only the paragraphs they touch.
+ * Find-in-chat matches are in the document: pass it through
+ * `highlightTextDocument(document, ranges)` first (apart, so its code can load
+ * with find). They draw as `<mark data-kind="find">`, inside links and
+ * mentions, across marks and lines, and inside code blocks. Unchanged ranges
+ * keep node identity; changing them updates only the paragraphs they touch.
  *
  * Lists are keyed by node key and read each node through an accessor, so a
  * node replaced under the same key (streaming, highlights) updates its
@@ -27,12 +28,10 @@
 import type { JSX } from "@solidjs/web"
 import { createMemo, For, Match, Show, Switch } from "solid-js"
 import type { AppLink, MailLink, PhoneLink, WebLink } from "../links"
-import { highlightTextDocument } from "../text/highlight"
 import type {
   BlockNode,
   BotCommandNode,
-  CodeBlockNode,
-  HighlightRange,
+  FindSpan,
   InlineNode,
   LinkNode,
   Mark,
@@ -78,6 +77,8 @@ export type MessageTextClassKey =
   | "root"
   | "paragraph"
   | "codeBlock"
+  /** The `<code>` inside a code block's `<pre>`: without a font of its own it has the browser's. */
+  | "codeBlockText"
   | "quote"
   | "mathBlock"
   | "link"
@@ -94,8 +95,6 @@ export type MessageTextProps = MessageTextHandlers & {
   readonly classNames?: MessageTextClassNames
   /** Phrasing content only (`span`, `br`, `code`), for `summary`, `label`, table cells. Default false. */
   readonly inline?: boolean
-  /** Find-in-chat matches: UTF-16 `[start, end)` ranges into `document.text`. Malformed ranges are ignored. */
-  readonly highlightRanges?: readonly HighlightRange[]
 }
 
 /**
@@ -187,22 +186,31 @@ function Runs(props: { runs: readonly TextRun[]; ctx: Context }) {
 }
 
 /** Code text with its find matches as `<mark data-kind="find">`; plain text without any. */
-const codeText = (node: CodeBlockNode, ctx: Context, render: (text: string) => JSX.Element): JSX.Element => {
-  const find = node.find
-  if (!find || find.length === 0) return render(node.text)
+const codeText = (
+  text: string,
+  find: readonly FindSpan[] | undefined,
+  findClass: string | undefined,
+  render: (text: string) => JSX.Element,
+): JSX.Element => {
+  if (!find || find.length === 0) return render(text)
   const parts: JSX.Element[] = []
   let cursor = 0
   for (const span of find) {
-    if (span.start > cursor) parts.push(render(node.text.slice(cursor, span.start)))
+    if (span.start > cursor) parts.push(render(text.slice(cursor, span.start)))
     parts.push(
-      <mark class={ctx.classNames.find} data-kind="find">
-        {render(node.text.slice(span.start, span.end))}
+      <mark class={findClass} data-kind="find">
+        {render(text.slice(span.start, span.end))}
       </mark>,
     )
     cursor = span.end
   }
-  if (cursor < node.text.length) parts.push(render(node.text.slice(cursor)))
+  if (cursor < text.length) parts.push(render(text.slice(cursor)))
   return parts
+}
+
+/** A code block's text with its find matches marked, for a view that draws the block itself (`CodeBlock`). */
+export function CodeText(props: { text: string; find?: readonly FindSpan[] | undefined; findClass?: string | undefined }) {
+  return <>{codeText(props.text, props.find, props.findClass, plainText)}</>
 }
 
 /** Mentions, thread references and bot commands: a span, made a keyboard-reachable link when it has a handler. */
@@ -370,7 +378,7 @@ function InlineBlock(props: { node: BlockNode; ctx: Context }) {
       <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
         {(node) => (
           <code class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
-            {codeText(node(), props.ctx, withBreaks)}
+            {codeText(node().text, node().find, props.ctx.classNames.find, withBreaks)}
           </code>
         )}
       </Match>
@@ -411,7 +419,7 @@ function Block(props: { node: BlockNode; ctx: Context }) {
       <Match when={props.node.kind === "codeBlock" ? props.node : undefined}>
         {(node) => (
           <pre class={props.ctx.classNames.codeBlock} data-kind="codeBlock" data-language={node().language} dir="ltr">
-            <code>{codeText(node(), props.ctx, plainText)}</code>
+            <code class={props.ctx.classNames.codeBlockText}>{codeText(node().text, node().find, props.ctx.classNames.find, plainText)}</code>
           </pre>
         )}
       </Match>
@@ -465,23 +473,19 @@ export function MessageText(props: MessageTextProps) {
       return props.onExternalLink
     },
   }
-  const doc = createMemo(() => {
-    const ranges = props.highlightRanges
-    return ranges && ranges.length > 0 ? highlightTextDocument(props.document, ranges) : props.document
-  })
   return (
     <Show
       when={props.inline}
       fallback={
-        <div class={ctx.classNames.root} data-kind="messageText" dir={doc().dir ?? "auto"}>
-          <For each={doc().blocks} keyed={(block) => block.key}>
+        <div class={ctx.classNames.root} data-kind="messageText" dir={props.document.dir ?? "auto"}>
+          <For each={props.document.blocks} keyed={(block) => block.key}>
             {(block) => <Block node={block()} ctx={ctx} />}
           </For>
         </div>
       }
     >
-      <span class={ctx.classNames.root} data-kind="messageText" dir={doc().dir ?? "auto"}>
-        <For each={doc().blocks} keyed={(block) => block.key}>
+      <span class={ctx.classNames.root} data-kind="messageText" dir={props.document.dir ?? "auto"}>
+        <For each={props.document.blocks} keyed={(block) => block.key}>
           {(block, index) => (
             <>
               <Show when={index() > 0}>

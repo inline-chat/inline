@@ -26,7 +26,6 @@ import { MessageSendMode, type InputMedia, type UploadComplete } from "@inline-c
 import {
   ATTACHMENT_PREVIEW_MAX_BYTES,
   ATTACHMENT_THUMBNAIL_MAX_BYTES,
-  isAttachmentId,
   isClientKey,
   rowKey,
   sentMessageRowId,
@@ -37,15 +36,17 @@ import {
   type RowKey,
   type TxId,
 } from "@inline/core-protocol"
+import { isAttachmentId } from "@inline/core-protocol/media-sends"
 import { messageId as makeMessageId, type ChatID, type MessageID, type UserID } from "@inline/ids"
 import type { Log } from "@inline/log"
 import type { AuthStore } from "../auth"
 import type { Db } from "../database"
+import { readBeforeRemoval, removeLocalMessage } from "../database/local-message"
 import { DbObjectKind, messageKey, MessageSendingStatus, type Message, type PendingTransaction } from "../database/models"
-import { DbQueryPlanType } from "../database/types"
 import { decodeRecord, encodeRecord } from "../media/bytes"
 import type { ByteStore } from "../media/store/byte-store"
 import type { ImagePreparer } from "../media/image/prepare-image"
+import { withoutMetadata } from "../media/metadata"
 import type { MediaCore } from "../media"
 import { entitiesToProtocol, isValidEntityList } from "../queries/rows"
 import type { RealtimeClient } from "../realtime/realtime"
@@ -60,13 +61,13 @@ import { consumeDraft } from "./drafts"
 import { hasErrorNamed } from "./errors"
 import type { IntentReport, MediaSendIntents } from "./intents"
 import type { MessageIdentity } from "./message-identity"
-import { uploadKindFor } from "./media"
+import type { MovedThreads } from "./moved-threads"
+import type { OutgoingSend } from "../realtime/transactions/lanes"
+import { nameForType, typeOf, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
 
 /** An attachment no send names is discarded this long after a restart finds it. */
 export const UNSENT_ATTACHMENT_TTL_MS = 60 * 60 * 1000
-
-const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"])
 
 type StoredAttachment = { id: string; info: AttachmentInfo; createdAt: number }
 
@@ -78,13 +79,15 @@ type SendContext = Omit<SendMediaMessageContext, "media"> & {
 
 type SendState = { stage: "uploading" | "failed"; failure?: string }
 
-type SendRecord = { id: string; tx?: string; context: SendContext; state: SendState }
+/** `context` says where the message goes now: its thread may be another one than it was written in (`MovedThreads`). */
+type SendRecord = { id: string; tx?: string; readonly context: SendContext; state: SendState }
 
 export type AttachmentCoordinatorOptions = {
   db: Db
   auth: AuthStore
   realtime: RealtimeClient
   identity: MessageIdentity
+  threads: MovedThreads
   media: MediaCore
   store: ByteStore
   userId: UserID
@@ -93,9 +96,19 @@ export type AttachmentCoordinatorOptions = {
   /** An attachment's info or upload state changed (resources and rows). */
   onChange: (attachmentId: string, messageKeys: readonly string[]) => void
   track: <T>(task: Promise<T>) => Promise<T>
-  serialize: <T>(chain: string, task: () => Promise<T>) => Promise<T>
   log: Log
 }
+
+/** The media sends an earlier session accepted and did not finish, with when: they keep their places in their chats. */
+export function* pendingMediaSends(db: Db): Iterable<{ send: OutgoingSend; at: number }> {
+  for (const record of hostRecords(db)) {
+    const payload = hostRecordPayload(record)
+    if (payload?.kind !== "mediaSend" || (payload.state as SendState | undefined)?.stage === "failed") continue
+    yield { send: payload.context as SendContext, at: record.createdAt }
+  }
+}
+
+const rowOf = ({ context }: SendRecord) => messageKey(context.chatId, context.temporaryMessageId)
 
 const result = (tx: TxId, status: IntentResult["status"], extra: Partial<IntentResult> = {}): IntentResult => ({
   tx,
@@ -166,6 +179,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       }
     }
     for (const record of hostRecords(this.options.db)) this.remember(record)
+    await this.readRows()
     const named = new Set(Array.from(this.sends.values(), (send) => send.context.attachmentId))
     for (const job of media.uploads.list()) {
       if (named.has(job.id)) continue
@@ -179,6 +193,29 @@ export class AttachmentCoordinator implements MediaSendIntents {
     }
     for (const send of this.sends.values()) {
       if (send.state.stage === "uploading") this.drive(send.id)
+    }
+  }
+
+  /**
+   * The messages of the sends an earlier session left, so each can say how
+   * its send ends: the start reads only a chat's last one. A send without one
+   * lost its chat and goes too, with the place it took in that chat's line.
+   */
+  private async readRows() {
+    const { db, realtime, log } = this.options
+    const sends = Array.from(this.sends.values())
+    if (sends.length === 0) return
+    await db.hydrateObjects(DbObjectKind.Message, sends.map(rowOf))
+    for (const send of sends) {
+      if (this.hasRow(send)) continue
+      realtime.settleSend(send.context)
+      try {
+        await this.discard(send)
+      } catch (error) {
+        // A full disk: its record waits for the next start, and nothing goes out for it in this one.
+        log.warn("media.send.discard_failed", { error })
+        this.sends.delete(send.id)
+      }
     }
   }
 
@@ -268,34 +305,43 @@ export class AttachmentCoordinator implements MediaSendIntents {
       report(result(tx, "confirmed"))
       return
     }
-    const mimeType = intent.mimeType || "application/octet-stream"
+    const mimeType = typeOf(intent.fileName, intent.mimeType)
     let kind: AttachmentInfo["kind"] =
-      intent.as ?? (PHOTO_TYPES.has(mimeType) ? "photo" : mimeType.startsWith("video/") ? "video" : "document")
+      intent.as ?? (mimeType.startsWith("image/") ? "photo" : mimeType.startsWith("video/") ? "video" : "document")
+    // The server takes MP4 videos with a known size only; any other (a Mac's screen recording is a .mov) goes as a file.
+    if (kind === "video" && !(mimeType === "video/mp4" && intent.width && intent.height)) kind = "document"
     let source: Blob = file
     let uploadType = mimeType
-    let width = intent.width
-    let height = intent.height
-    let preview: Uint8Array | undefined
-    if (kind === "photo") {
-      const prepared = await this.options.imagePreparer?.prepareImage(file, "photo").catch(() => undefined)
-      if (prepared?.kind === "image") {
+    let { width, height, preview } = intent
+    // Pictures and videos never tell where, when or with what they were taken; a file that cannot be read does not go.
+    try {
+      if (kind === "photo" && this.options.imagePreparer) {
+        const prepared = await this.options.imagePreparer.prepareImage(file)
         source = prepared.blob
-        uploadType = prepared.mimeType
-        width = prepared.width
-        height = prepared.height
-        preview = prepared.tinyPreview
-      } else if (prepared?.kind === "document" || (!this.options.imagePreparer && mimeType !== "image/jpeg" && mimeType !== "image/png")) {
-        // The server takes JPEG and PNG photos only.
-        kind = "document"
+        if (prepared.kind === "photo") {
+          uploadType = prepared.mimeType
+          width = prepared.width
+          height = prepared.height
+          preview = prepared.tinyPreview ?? preview
+        } else {
+          kind = "document"
+          width = height = preview = undefined
+        }
+      } else if (kind === "photo" || mimeType.startsWith("video/")) {
+        source = await withoutMetadata(file)
+        // Without a preparer: the server takes JPEG and PNG photos only.
+        if (kind === "photo" && mimeType !== "image/jpeg" && mimeType !== "image/png") kind = "document"
       }
+    } catch (error) {
+      this.options.log.warn("attachment.unreadable", { error })
+      report(result(tx, "rejected", { reason: "invalid" }))
+      return
     }
     // The UI's poster frame (a video's) when the core made none; an oversized one is ignored.
-    if (!preview && intent.preview && intent.preview.length > 0 && intent.preview.length <= ATTACHMENT_PREVIEW_MAX_BYTES) {
-      preview = intent.preview.slice()
-    }
+    preview = preview && preview.length > 0 && preview.length <= ATTACHMENT_PREVIEW_MAX_BYTES ? preview.slice() : undefined
     const info: AttachmentInfo = {
       kind,
-      fileName: intent.fileName,
+      fileName: nameForType(intent.fileName, kind, uploadType),
       mimeType: uploadType,
       size: source.size,
       ...(width ? { width: Math.round(width) } : {}),
@@ -365,7 +411,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
   }
 
   private async send(tx: TxId, intent: Extract<Intent, { kind: "sendMedia" }>, report: IntentReport, now: number) {
-    const { db, auth, userId } = this.options
+    const { db, auth, realtime, userId } = this.options
     if (
       !isClientKey(intent.clientKey) ||
       !isAttachmentId(intent.attachmentId) ||
@@ -407,17 +453,19 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(intent.groupedId ? { groupedId: BigInt(intent.groupedId) } : {}),
       ...(intent.silent === true ? { silent: true } : {}),
     }
-    const record: SendRecord = { id: newHostRecordId("mediaSend", now), tx, context, state: { stage: "uploading" } }
+    const record = this.recordOf(newHostRecordId("mediaSend", now), tx, context, { stage: "uploading" })
     this.uploads.set(context.randomId.toString(), { attachmentId: context.attachmentId, attachment: context.info })
     this.txs.set(context.randomId.toString(), tx)
     try {
       await db.commit(() => {
-        writeHostRecord(db, record.id, { kind: "mediaSend", tx, context, state: record.state }, now)
+        const acceptedAt = realtime.admitSend(context)
+        writeHostRecord(db, record.id, { kind: "mediaSend", tx, context, state: record.state }, acceptedAt)
         this.insertOptimistic(db, context, auth.getState().currentUserId ?? userId)
         // The composer's draft goes with the send, in the same commit.
         if (intent.draftRevision != null) consumeDraft(db, intent.chatId, intent.draftRevision)
       })
     } catch (error) {
+      realtime.settleSend(context)
       this.uploads.delete(context.randomId.toString())
       this.txs.delete(context.randomId.toString())
       report(rejection(tx, error))
@@ -473,7 +521,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
   private async cancelRecord(record: SendRecord): Promise<"cancelled" | MessageID | "unknown"> {
     const running = this.running.get(record.id)
     const job = this.options.media.uploads.get(record.context.attachmentId)
-    if (running && job?.state === "complete") {
+    if (running && job?.state === "complete" && !this.options.realtime.cancelUnsent(record.context)) {
       // The message may be on the wire: let it land, then delete it there.
       const outcome = await running
       const landed = this.options.identity.serverKeyFor(record.context.clientKey)
@@ -481,16 +529,40 @@ export class AttachmentCoordinator implements MediaSendIntents {
       if (outcome !== "failed") return "unknown"
     }
     await this.options.media.cancelUpload(record.context.attachmentId).catch(() => undefined)
+    await this.discard(record)
+    return "cancelled"
+  }
+
+  /** Nothing is left of it: neither its message nor its bytes. */
+  private async discard(record: SendRecord) {
     const { db } = this.options
+    const { chatId, temporaryMessageId } = record.context
+    await readBeforeRemoval(db, chatId, temporaryMessageId)
     await db.commit(() => {
       deleteHostRecord(db, record.id)
-      this.removeOptimistic(db, record.context)
+      removeLocalMessage(db, chatId, temporaryMessageId)
     })
     this.sends.delete(record.id)
     this.uploads.delete(record.context.randomId.toString())
     this.txs.delete(record.context.randomId.toString())
     await this.forget(record.context.attachmentId)
-    return "cancelled"
+  }
+
+  private recordOf(id: string, tx: TxId | undefined, context: SendContext, state: SendState): SendRecord {
+    const { threads } = this.options
+    return {
+      id,
+      ...(tx ? { tx } : {}),
+      state,
+      get context() {
+        return threads.inPlace(context)
+      },
+    }
+  }
+
+  private hasRow(record: SendRecord) {
+    const { db } = this.options
+    return db.get(db.ref(DbObjectKind.Message, rowOf(record))) != null
   }
 
   private recordFor(chatId: ChatID, clientKey: string): SendRecord | undefined {
@@ -504,12 +576,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
     const payload = hostRecordPayload(record)
     if (payload?.kind !== "mediaSend") return
     const context = payload.context as SendContext
-    const send: SendRecord = {
-      id: record.id,
-      ...(payload.tx ? { tx: payload.tx } : {}),
-      context,
-      state: (payload.state as SendState | undefined) ?? { stage: "uploading" },
-    }
+    const send = this.recordOf(record.id, payload.tx, context, (payload.state as SendState | undefined) ?? { stage: "uploading" })
     this.sends.set(send.id, send)
     this.uploads.set(context.randomId.toString(), { attachmentId: context.attachmentId, attachment: context.info })
     if (payload.tx) this.txs.set(context.randomId.toString(), payload.tx)
@@ -517,9 +584,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
 
   private messageKeysFor(attachmentId: string): string[] {
     for (const send of this.sends.values()) {
-      if (send.context.attachmentId === attachmentId) {
-        return [messageKey(send.context.chatId, send.context.temporaryMessageId)]
-      }
+      if (send.context.attachmentId === attachmentId) return [rowOf(send)]
     }
     return []
   }
@@ -539,16 +604,19 @@ export class AttachmentCoordinator implements MediaSendIntents {
     return result(tx, "uncertain", { rows })
   }
 
-  /** Upload, then send, once; in acceptance order per chat. */
+  /** Upload, then send, once. The message keeps the place in its chat it has, or takes one (a retry) at the end. */
   private drive(recordId: string) {
     if (this.running.has(recordId)) return
     const record = this.sends.get(recordId)
     if (!record) return
-    const task = this.options.serialize(`media-send:${record.context.chatId}`, () => this.deliver(record))
-    const settled = task.catch((error: unknown): "stopped" => {
-      this.options.log.warn("media.send.failed", { error })
-      return "stopped"
-    })
+    const { realtime } = this.options
+    realtime.admitSend(record.context)
+    const settled = this.deliver(record)
+      .catch((error: unknown): "stopped" => {
+        this.options.log.warn("media.send.failed", { error })
+        return "stopped"
+      })
+      .finally(() => realtime.settleSend(record.context))
     this.running.set(recordId, settled)
     void this.options.track(settled.finally(() => this.running.delete(recordId)))
   }
@@ -563,16 +631,10 @@ export class AttachmentCoordinator implements MediaSendIntents {
       const code = (error as { code?: string } | undefined)?.code
       if (this.stopped || code === "closed") return "stopped"
       if (code === "canceled") return "stopped"
-      await this.setStage(record, { stage: "failed", failure: code ?? "upload" }, MessageSendingStatus.Failed).catch(
-        () => undefined,
-      )
-      return "failed"
+      return await this.fail(record, code ?? "upload")
     }
     const input = inputMediaFor(complete)
-    if (!input) {
-      await this.setStage(record, { stage: "failed", failure: "media" }, MessageSendingStatus.Failed).catch(() => undefined)
-      return "failed"
-    }
+    if (!input) return await this.fail(record, "media")
     if (this.stopped) return "stopped"
     const { clientKey, attachmentId, info: _info, ...context } = record.context
     const transaction = sendMediaMessage({ ...context, media: input })
@@ -597,14 +659,8 @@ export class AttachmentCoordinator implements MediaSendIntents {
       )
     } catch (error) {
       const kind = error instanceof TransactionFailure ? error.kind : "ambiguous-result"
-      if (kind === "rpc-error" || kind === "invalid") {
-        // The record is gone with the failure; keep it failed for a retry.
-        await this.setStage(record, { stage: "failed", failure: "server" }, MessageSendingStatus.Failed).catch(
-          () => undefined,
-        )
-        return "failed"
-      }
-      return "stopped"
+      // The record went with a refusal, of the message or of the thread it was for; `fail` keeps it for a retry.
+      return kind === "rpc-error" || kind === "invalid" || kind === "dependency-failed" ? await this.fail(record, "server") : "stopped"
     }
     // Sent: the record went with the result. Keep the bytes as the server's file, then let the upload go.
     this.sends.delete(record.id)
@@ -634,6 +690,15 @@ export class AttachmentCoordinator implements MediaSendIntents {
     if (complete.fileUniqueId) await this.options.media.cache.put({ fileUniqueId: complete.fileUniqueId, variant: "file" }, blob)
   }
 
+  /** Its message says so and can be sent again. Without one (its chat went meanwhile) there is nothing to send. */
+  private async fail(record: SendRecord, failure: string): Promise<"failed"> {
+    const kept = this.hasRow(record)
+      ? this.setStage(record, { stage: "failed", failure }, MessageSendingStatus.Failed)
+      : this.discard(record)
+    await kept.catch(() => undefined)
+    return "failed"
+  }
+
   private async setStage(record: SendRecord, state: SendState, status: MessageSendingStatus) {
     const { db } = this.options
     await db.commit(() => {
@@ -643,8 +708,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
         { kind: "mediaSend", ...(record.tx ? { tx: record.tx } : {}), context: record.context, state },
         db.get(db.ref(DbObjectKind.PendingTransaction, record.id))?.createdAt ?? this.options.now(),
       )
-      const ref = db.ref(DbObjectKind.Message, messageKey(record.context.chatId, record.context.temporaryMessageId))
-      const message = db.get(ref)
+      const message = db.get(db.ref(DbObjectKind.Message, rowOf(record)))
       if (message) db.update({ ...message, status })
     })
     record.state = state
@@ -670,21 +734,6 @@ export class AttachmentCoordinator implements MediaSendIntents {
     })
     const chat = db.get(db.ref(DbObjectKind.Chat, context.chatId))
     if (chat) db.update({ ...chat, lastMsgId: context.temporaryMessageId, date: context.temporarySendDate })
-  }
-
-  private removeOptimistic(db: Db, context: SendContext) {
-    db.delete(db.ref(DbObjectKind.Message, messageKey(context.chatId, context.temporaryMessageId)))
-    const chat = db.get(db.ref(DbObjectKind.Chat, context.chatId))
-    if (chat?.lastMsgId !== context.temporaryMessageId) return
-    const previous = db
-      .queryCollection<DbObjectKind.Message, Message, DbQueryPlanType.Objects>(
-        DbQueryPlanType.Objects,
-        DbObjectKind.Message,
-        (message) => message.chatId === context.chatId && message.messageId !== context.temporaryMessageId,
-      )
-      .sort((left, right) => (left.date ?? 0) - (right.date ?? 0))
-      .at(-1)
-    db.update({ ...chat, lastMsgId: previous?.messageId, date: previous?.date })
   }
 
   /** Forget an attachment: its upload (cancelled if unfinished), its bytes and its info. */

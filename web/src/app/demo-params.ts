@@ -1,14 +1,14 @@
 /** The development demo parameter, read without touching anything else (`boot.ts` uses it under `import.meta.env.DEV`). */
 
-export type DemoScale = "small" | "medium" | "large"
+export type DemoScale = "small" | "medium" | "large" | "team"
 
-/** `?demo=small|medium|large[&seed=N][&storage=opfs|memory]`, development builds only. */
+/** `?demo=small|medium|large|team[&seed=N][&storage=opfs|memory]`, development builds only. */
 export const readDemoParams = (
   search: string,
 ): { scale: DemoScale; seed?: number; storage?: "opfs" | "memory" } | undefined => {
   const params = new URLSearchParams(search)
   const scale = params.get("demo")
-  if (scale !== "small" && scale !== "medium" && scale !== "large") return undefined
+  if (scale !== "small" && scale !== "medium" && scale !== "large" && scale !== "team") return undefined
   const seed = Number(params.get("seed"))
   const storage = params.get("storage")
   return {

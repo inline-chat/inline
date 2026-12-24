@@ -43,7 +43,8 @@ final class StepRunner: XCTestCase {
   /// A query fails outright when the screen it is reading closes, as a share extension's does when
   /// it is done. That isn't a failed step: the next look finds what is there now.
   override func record(_ issue: XCTIssue) {
-    if issue.compactDescription.contains("Failed to resolve query") { return note("     \(issue.compactDescription.prefix(160))") }
+    let isClosing = ["Failed to resolve query", "Failed to determine hittability"].contains { issue.compactDescription.contains($0) }
+    if isClosing { return note("     \(issue.compactDescription.prefix(160))") }
     super.record(issue)
   }
 
@@ -68,7 +69,9 @@ final class StepRunner: XCTestCase {
       app = XCUIApplication(bundleIdentifier: bundle)
       app.activate()
     } else if let text = step["tap"] as? String {
-      let element = try find(text, in: target, timeout: timeout, index: step["index"] as? Int)
+      let element = try find(
+        text, in: target, timeout: timeout, index: step["index"] as? Int, exactly: step["exact"] as? Bool ?? false
+      )
       element.tap()
     } else if let text = step["press"] as? String {
       let element = try find(text, in: target, timeout: timeout, index: step["index"] as? Int)
@@ -141,12 +144,14 @@ final class StepRunner: XCTestCase {
 
   // MARK: Queries
 
-  private func find(_ text: String, in target: XCUIApplication, timeout: Double, index: Int? = nil) throws -> XCUIElement {
+  private func find(
+    _ text: String, in target: XCUIApplication, timeout: Double, index: Int? = nil, exactly: Bool = false
+  ) throws -> XCUIElement {
     let exact = NSPredicate(format: "identifier == %@ OR label == %@", text, text)
     let contains = NSPredicate(format: "label CONTAINS %@", text)
     let deadline = Date().addingTimeInterval(timeout)
     repeat {
-      for predicate in [exact, contains] {
+      for predicate in exactly ? [exact] : [exact, contains] {
         let matches = target.descendants(matching: .any).matching(predicate)
         let candidates = matches.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
         if let index, candidates.indices.contains(index) { return candidates[index] }

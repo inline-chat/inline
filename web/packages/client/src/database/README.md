@@ -61,7 +61,7 @@ Semantics follow InlineKit (`Updates.swift`, `Member.swift`):
 - A member event with an older generation, a removal of an older generation (or, without `memberId`, one dated before the stored join) and a space-bucket event at or below the last roster's sequence are ignored.
 - A grant whose chat is not local is not stored; one whose user or group is not local marks `Chat.participantRosterComplete = false`.
 - A dialog-, space- or chat-scoped update whose target is not stored changes nothing: the snapshot that later stores it carries the current value.
-- Access loss (`userRemovedFromChat`, `deleteChat`, the account's own `participantDelete`/`participantGroupDelete` on a private thread it no longer reaches, its own `spaceMemberDelete`, losing `canAccessPublicChats`) purges in the caller's write: messages, coverage, dialogs, grants, the chat, its cursor; for a space also its chats, members, groups and cursor. Drafts stay. A grant later in the same page cancels the purge. A page or repair in flight for a purged bucket is fenced (`SyncBucketAccessLost`) until the chat or space is stored again.
+- Access loss (`userRemovedFromChat`, `deleteChat`, the account's own `participantDelete`/`participantGroupDelete` on a private thread it no longer reaches, its own `spaceMemberDelete`, losing `canAccessPublicChats`) purges in the caller's write: messages, coverage, dialogs, grants, the chat, its cursor; for a space also its chats, members, groups and cursor. Drafts stay. A grant later in the same page cancels the purge. A page or repair in flight for a purged bucket is fenced (`SyncBucketAccessLost`) and asked for once more; what the server answers after the purge applies, and its refusal ends the bucket's work without a retry. A removal in a page of the chat's own history does not purge: the server answers only who can reach the chat. The user bucket's repair purges the spaces and chats that left the server's list. Messages waiting to be sent go with their chat.
 - An edit replaces `blockContent` (absent clears it); other message snapshots keep it; `via`, `subthread` and `replyQuote` are kept when omitted.
 
 Raw rows of these kinds written before version 4 replay into the models on the first sync connection (`replayProjectedDeferredUpdates`, oldest first, one commit per row; malformed rows stay).
@@ -73,7 +73,7 @@ Raw rows of these kinds written before version 4 replay into the models on the f
 ## Update kinds still stored raw (invariant 7)
 
 - `acknowledgement` (read receipts): no web model yet.
-- The six agent kinds (`agentSessionState`, `agentParticipation`, `agentGrant`, `agentRuntime`, `agentSettings`, `agentSessionControl`): out of this package's scope.
+- The six agent kinds (`agentSessionState`, `agentParticipation`, `agentGrant`, `agentRuntime`, `agentSettings`, `agentSessionControl`): out of this package's scope. Of a session's state only the last is kept; every step of an agent's turn sends one.
 - Any kind this build does not know, and any projected kind whose payload is malformed (for example `spaceMemberAdd` without a member).
 
 ## Schema (invariant 9)

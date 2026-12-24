@@ -16,7 +16,7 @@ import { userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import { rowKey, type ChatRow, type MemberRow, type UserRow } from "@inline/core-protocol"
 import type { ChatID, SpaceID, UserID } from "@inline/ids"
 import { pickFiles, writeClipboardText, type ClipboardDocument, type PickFilesDocument } from "@inline/platform"
-import { computed, type ReadSignal } from "@inline/reactive"
+import { computed, effect, untracked, type ReadSignal, type Signal } from "@inline/reactive"
 import { attach, createDerivedModel, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
 import { Avatar, Button, IconButton, LazyMenuContent, sx, TextField } from "@inline/ui/solid"
@@ -721,7 +721,10 @@ export function DeviceSessions(props: Common) {
 // ---------------------------------------------------------------------------
 // Thread settings (chat info): rename, emoji, delete
 
-export function ThreadSettings(props: Common & { chatId: ChatID; title: string; emoji?: string | undefined }) {
+/** `renaming`: the thread Rename Thread was picked for. Its title field takes focus, its text selected. */
+export function ThreadSettings(
+  props: Common & { chatId: ChatID; title: string; emoji?: string | undefined; renaming: Signal<ChatID | undefined> },
+) {
   const form = createModel(() => new ActionForm(props.session))
   const remove = createModel(() => new ActionForm(props.session))
   const busy = () => form.busy.get()
@@ -736,22 +739,26 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
     const emoji = value(element, "emoji").trim()
     await form.run({ kind: "updateChatInfo", chatId: props.chatId, title, emoji }, "rename the thread")
   }
+  const titleField = (input: HTMLInputElement) => {
+    const { chatId, renaming } = props
+    return effect(() => {
+      if (renaming.get() !== chatId) return
+      untracked(() => {
+        renaming.set(undefined)
+        input.focus()
+        input.select()
+      })
+    })
+  }
   const destroy = async () => {
     if (!confirming()) {
       setConfirming(true)
       return
     }
-    const outcome = await remove.run({ kind: "deleteChat", chatId: props.chatId }, "delete the thread")
-    setConfirming(false)
-    if (!outcome) return
-    // Every pane on the deleted thread (its chat, its info) goes back to nothing.
-    const workspace = props.session.workspace
-    for (const pane of workspace.panes.peek()) {
-      const destination = pane.entries[pane.index]?.destination
-      if (destination && "chatId" in destination && destination.chatId === props.chatId) {
-        workspace.replace({ kind: "empty" }, pane.id)
-      }
-    }
+    const { session, chatId } = props
+    const what = "delete the thread"
+    // The session closes the thread's panes, this one with them.
+    if (!(await remove.follow(() => session.exitChat(chatId, "delete", what), what))) setConfirming(false)
   }
   return (
     <>
@@ -760,6 +767,7 @@ export function ThreadSettings(props: Common & { chatId: ChatID; title: string; 
         <form onSubmit={(event) => void submit(event)} {...stylex.attrs(styles.form, styles.secondaryForm)}>
           <h3 {...stylex.attrs(styles.subtitle)}>Thread</h3>
           <TextField
+            ref={attach(titleField)}
             label="Title"
             name="title"
             defaultValue={props.title}
@@ -1505,6 +1513,14 @@ const styles = stylex.create({
     textAlign: "start",
     cursor: "pointer",
   },
-  memberName: { flexGrow: 1, minInlineSize: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  memberName: {
+    flexGrow: 1,
+    minInlineSize: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    // Next to its avatar in either script, as in the sidebar.
+    textAlign: stylex.firstThatWorks("match-parent", "-webkit-match-parent"),
+  },
   profile: { display: "flex", flexDirection: "column", alignItems: "center", gap: space.md, textAlign: "center" },
 })

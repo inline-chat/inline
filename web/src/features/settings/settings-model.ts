@@ -13,7 +13,7 @@
 
 import { computed, effect, signal, type ReadSignal } from "@inline/reactive"
 import { ListboxController, systemClock, type Clock, type Part, type PlatformKind, type TimerHandle } from "@inline/ui"
-import type { SettingsPage } from "@inline/view"
+import { isComposingEvent, type SettingsPage } from "@inline/view"
 import {
   findItem,
   resolvePage,
@@ -164,7 +164,7 @@ export class SettingsModel {
           else input.removeAttribute("aria-activedescendant")
         })
         const onKeyDown = (event: KeyboardEvent) => {
-          if (event.defaultPrevented || event.isComposing) return
+          if (event.defaultPrevented || isComposingEvent(event)) return
           if (this.handleSearchKey(event)) {
             event.preventDefault()
             if (event.key === "Escape") {

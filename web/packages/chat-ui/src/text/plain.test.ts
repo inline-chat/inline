@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { buildTextDocument } from "./build"
+import { copyText, documentPreview, documentText } from "./document-text"
 import { firstGrapheme, truncateGraphemes } from "./graphemes"
-import { copyText, documentPreview, documentText, previewText } from "./plain"
+import { previewText } from "./plain"
 import type { EntityInput } from "./types"
 
 const e = (type: EntityInput["type"], offset: number, length: number, extra: Partial<EntityInput> = {}): EntityInput =>

@@ -10,7 +10,7 @@
  *
  * Rich blocks are a projection of `text` (`MessageRow.blocks`), so content
  * with blocks replaces the row's own text. Stickers, and PNG photos without a
- * caption, are drawn without the bubble (chat-ui's `mediaModel().noBubble`).
+ * caption, are drawn without the bubble (chat-ui's `mediaFrame().noBubble`).
  *
  * The row never imports the content views: a caller hands it a
  * `MessageRowContent` (a plan function and a slot renderer) through
@@ -18,7 +18,7 @@
  */
 
 import type { MessageRow } from "@inline/core-protocol"
-import { mediaModel, repliesSummaryModel } from "@inline/chat-ui"
+import { mediaFrame, repliesSummaryModel } from "@inline/chat-ui"
 import type { FindRanges } from "./find"
 
 export type ContentSlot = "above" | "below" | "outside"
@@ -91,7 +91,7 @@ const hasReplies = (replies: MessageRow["replies"]): boolean => repliesSummaryMo
 const mediaWithoutBubble = (row: MessageRow): boolean => {
   const media = row.media
   if (!media || (media.kind !== "photo" && media.kind !== "video")) return false
-  const model = mediaModel(row)
+  const model = mediaFrame(row)
   return model !== undefined && "noBubble" in model && model.noBubble
 }
 

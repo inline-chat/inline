@@ -25,7 +25,8 @@ import type { BlockImageInfo, ContentBlock, DecisionState, MessageRow, PeerRef, 
 import { buttonsById, type ButtonModel } from "../attachments/buttons"
 import type { Direction } from "../direction"
 import type { SafeLinkOptions } from "../links"
-import { albumLayout, richImageBox, type Box } from "../media/layout"
+import type { Box } from "../media/layout"
+import { albumLayout, richImageBox } from "../media/rich-layout"
 import { strippedJpeg } from "../media/stripped"
 import { bestPhotoSize } from "../media/variants"
 import type { TextRenderOptions } from "../text/build"
@@ -288,7 +289,10 @@ const buildList = (ctx: Context, blocks: readonly ContentBlock[], path: string, 
     const claimedBefore = ctx.claimed.length
     const widgetBefore = ctx.widgetSeen
     try {
-      result.push(buildBlock(ctx, block, key, blockSlot, depth))
+      const built = buildBlock(ctx, block, key, blockSlot, depth)
+      const outcome = outcomeAfter(ctx, built, blocks[index + 1])
+      result.push(outcome ? { ...outcome.card, note: outcome.note } : built)
+      if (outcome) index += 1
     } catch {
       // `Fallback`, or a builder bug: either way this block shows its text.
       ctx.claimed.length = claimedBefore
@@ -298,6 +302,20 @@ const buildList = (ctx: Context, blocks: readonly ContentBlock[], path: string, 
     }
   }
   return result
+}
+
+/**
+ * What a decided approval or plan came to, in the words of its bridge: "Yes,
+ * and don't ask again (answered by Mo)". They come as a footer right after the
+ * card, for apps that read only the text; the card says them where its buttons
+ * were and the footer is left out, so they are read once (Mac `BlockDecisionNote`).
+ */
+const outcomeAfter = (ctx: Context, card: RichBlock, next: ContentBlock | undefined) => {
+  if ((card.kind !== "approval" && card.kind !== "planProposal") || next?.kind !== "footer") return undefined
+  if (card.state === undefined || card.state === "pending") return undefined
+  const span = rangeSpan(ctx.text, next.text)
+  const words = span && trimSpan(ctx.text, span)
+  return words ? { card, note: rich(ctx, words) } : undefined
 }
 
 const fallbackNode = (ctx: Context, key: string, span: Span): RichBlock | undefined => {
@@ -369,7 +387,7 @@ const decisionCard = (
   const buttons: readonly ButtonModel[] = open ? buttonsById(ctx.row.actions, actionIds, ctx.options.links) : []
   if (claims) for (const button of buttons) if (!ctx.claimed.includes(button.actionId)) ctx.claimed.push(button.actionId)
   const chip = state ? chips[kind][state] : undefined
-  const note = open ? undefined : state === "superseded" ? "Replaced by a newer request" : chip
+  const note = state === "superseded" ? "Replaced by a newer request" : undefined
   return { state, chip, note, buttons, showButtons: open && buttons.length > 0 }
 }
 
@@ -534,8 +552,7 @@ const buildBlock = (ctx: Context, block: ContentBlock, path: string, slot: Span,
         open,
         activity: block.activity === "agent" ? undefined : block.activity,
         status: block.status,
-        statusBadge:
-          block.status === "waiting" || block.status === "failed" || block.status === "cancelled" ? block.status : undefined,
+        statusBadge: block.status === "waiting" || block.status === "cancelled" ? block.status : undefined,
         shimmer: progress || block.status === "running",
         meta: richRange(ctx, block.meta),
         timer: progress ? { startedAt: block.startedAt ?? ctx.row.date } : undefined,

@@ -1661,6 +1661,33 @@ public extension AppDatabase {
       }
     }
 
+    migrator.registerMigration("per-message acknowledgements") { db in
+      try db.rename(table: "acknowledgement", to: "legacyAcknowledgement")
+      try db.create(table: "acknowledgement") { table in
+        table.column("chatId", .integer).notNull().references("chat", onDelete: .cascade)
+        table.column("maxId", .integer).notNull()
+        table.column("userId", .integer).notNull()
+        table.column("revision", .integer).notNull().defaults(to: 0)
+        table.column("cleared", .boolean).notNull().defaults(to: false)
+        table.primaryKey(["chatId", "maxId", "userId"])
+      }
+      try db.execute(sql: """
+        INSERT INTO acknowledgement (chatId, maxId, userId, revision, cleared)
+        SELECT chatId, maxId, userId, revision, cleared FROM legacyAcknowledgement
+        """)
+      try db.drop(table: "legacyAcknowledgement")
+
+      // ACK updates can precede their messages, so a required message FK
+      // would drop valid off-page updates. Clean up when a cached row goes.
+      try db.execute(sql: """
+        CREATE TRIGGER deleteMessageAcknowledgements AFTER DELETE ON message
+        WHEN OLD.messageId > 0 BEGIN
+          DELETE FROM acknowledgement
+          WHERE chatId = OLD.chatId AND maxId = OLD.messageId;
+        END
+        """)
+    }
+
     return migrator
   }
 }

@@ -17,7 +17,6 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 | `reply` | `ReplyPresentation?` | From `presentReply(...)` when `replyToMessageId` is set. Without it the line says "Original message". |
 | `highlight` | `number?` | Flash the row once. Pass a new number per flash (the timeline's `highlight.seq` when its `key` is this row); undefined for none. |
 | `itemKey` | `string?` | Written as `data-timeline-key`. |
-| `tabIndex` | `number?` | For the list's roving tab stop. Rows are not focusable by default. |
 
 `MessageRowSignalView` takes `row: ReadSignal<MessageRow \| undefined>` instead of `message` and reads it in its JSX, so a change to one message updates that row in place and a list change touches none. It renders nothing while the row is missing.
 
@@ -32,10 +31,10 @@ Lab: `web/lab-messages.html` (`src/lab/messages/`). `?theme=dark&dir=rtl&counts=
 | `actions` | `MessageActionsController?`. Without it, rows show no quick actions and have no menu. |
 | `content` | `MessageRowContentSource<JSX.Element>`: **the content slots** (see "Content slots"). Build it once with `slottedContent(render)` and keep it. |
 | `highlightRangesFor` | Optional `(rowId) => ReadSignal<FindRanges \| undefined> \| undefined`: find in chat. Pass `findHighlights.rangesFor` (see "Find in chat"). |
+| `highlightText` | Optional `() => HighlightText \| undefined`: marks those ranges in the text. chat-ui's `highlightTextDocument`, from find's chunk, so it is not in the first download. |
 | `emojiEngine` | Optional `ReadSignal<EmojiEngine \| undefined>`: the emoji feature's `services.loader.engine`. Chips are then named "thumbs up, 3, including you" (`reactionChipLabel`); before it loads, or without it, by the emoji ("👍, 3, including you"). Its one change (the data arriving) updates the chips' names, once. |
 | `reactorsFor` | Optional `(rowId, emoji) => Reactor[] \| undefined`: who reacted, in order, for the chip's tooltip ("Ada, You", `reactionTooltip`). Nothing supplies it yet: `ReactionSummary` has no reactor list (see "Needs"). Without it the tooltip says "You" when the viewer is the one reactor, and nothing otherwise. |
 | `viewerId` | Optional: the viewer's user ID, so the tooltip says "You". |
-| `renderContent` | Deprecated: the old single slot above the text, ignored when `content` is set. |
 
 ### Content slots
 
@@ -66,7 +65,7 @@ const context: MessageRowContext = { times, isDM, handlers, content }   // once 
 
 `FindHighlights` (framework-free) holds the persistent find highlight: `showRow(rowId, ranges)` for the active match, `show(map)` for several rows, `clear()`. `rangesFor(rowId)` is a cached per-row computed that compares ranges by value, so when the active match moves only the row it left and the row it reached update; a new array with the same ranges changes nothing. Ranges are UTF-16 `[start, end)` into `message.text`; `normalizeRanges` clips, sorts and merges them, `findOccurrences` is a simple case-insensitive matcher (the lab's stand-in for the find controller).
 
-The row passes its ranges to `MessageText` as `highlightRanges` (matched runs become `<mark data-kind="find">`, styled through `classNames.find`: solid orange with dark text in every bubble, theme and appearance, distinct from the translucent yellow `highlight` entity, and the system `Mark`/`MarkText` colors in forced colors). When the content replaces the text (rich blocks), the row passes them to the content instead, as `render(current, "above", { highlightRanges })`; every other slot call gets `{}`. The content side has to forward them to its blocks.
+The row marks its ranges in the text with `highlightText` (matched runs become `<mark data-kind="find">`, styled through `classNames.find`: solid orange with dark text in every bubble, theme and appearance, distinct from the translucent yellow `highlight` entity, and the system `Mark`/`MarkText` colors in forced colors). When the content replaces the text (rich blocks), the row passes them to the content instead, as `render(current, "above", { highlightRanges })`; every other slot call gets `{}`. The content side has to forward them to its blocks.
 
 What a row shows (Mac `MessageView`, `MessageSizeCalculator`): others' messages at the inline start in the secondary bubble, your own at the inline end in the accent bubble; outside DMs others' rows keep an avatar column, the name on the first message of a run, the avatar at the bottom of the last; the tail on the last message of a run; emoji-only text without a reply, content or unsupported content has no bubble and renders at 64, 42 or 18 px for one, up to three, or more emoji. Inside the bubble, in order: the reply line, the `above` slot, the unsupported-content line, the text with the time beside its last line when it fits (else below, at the end; the `below` slot sits between the text and the time), then the reactions; the `outside` slot follows the bubble. A content plan with `noBubble` draws the row like an emoji-only message: no background, no tail, the time under the content. The time shows "edited" before it when `editDate` is set, and own messages have a fixed 12 px state glyph slot after it: a clock (sending), a check (sent), a red triangle (failed), and a dotted ring (uncertain, "Not confirmed yet"), which reads as neither failed nor delivered.
 
@@ -128,7 +127,8 @@ None of the following can be checked in Node; the lab is the place:
 - No layout shift: hovering a row, the capsule appearing, a state glyph changing, a reaction toggling only changes the row it belongs to.
 - Render counts (lab "Render counts"): a reaction, a flash or a streaming update renders exactly one row; hovering renders the rows entering and leaving hover; toggling the theme or direction renders none.
 - The flash plays once per highlight, restarts on a second jump to the same row, and under reduced motion shows a tint that disappears without fading.
-- Keyboard: Tab into a message's link shows its quick actions; Tab reaches them; the context menu key and Shift+F10 open the menu with the first item highlighted; Escape returns focus.
+- Keyboard: from the list Up and Down go message by message and the one with focus has a ring and is read out (sender, text, time, state, reactions); Enter opens its menu with the first item highlighted and Escape returns to it; Down on the newest message goes to the composer. Tab into a message's name, link or chips shows its quick actions; Tab reaches them; the context menu key and Shift+F10 open the menu too.
+- Sender: a click on the name (a button) or the avatar opens their profile; a click on a mention opens your chat with them.
 - Secondary click on a link shows the browser's menu; elsewhere on a message, ours.
 - Text selection across several rows selects message text only (names, times, reactions and the capsule are not selectable).
 - Forced colors (Windows high contrast) and `prefers-contrast: more`: bubbles get outlines, the outgoing bubble darkens, the time gets stronger.

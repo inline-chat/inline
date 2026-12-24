@@ -17,7 +17,7 @@
  * A click on a row picks or unpicks it.
  */
 
-import { avatarPhoto, type AvatarPhotoProps, userDisplayName } from "@inline/chat-ui"
+import { avatarPhoto, type AvatarPhotoProps, userAvatarSeed, userDisplayName } from "@inline/chat-ui"
 import type { MemberRow, RowKey, UserRow } from "@inline/core-protocol"
 import type { SpaceID, UserID } from "@inline/ids"
 import { batch, computed, effect, plainEqual, signal, untracked, type Dispose, type ReadSignal, type StoreClient, type SubscriptionHandle } from "@inline/reactive"
@@ -139,7 +139,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
       userId,
       name,
       ...(username ? { username } : {}),
-      avatar: { name, seed: userId, ...avatarPhoto(user) },
+      avatar: { name, seed: userAvatarSeed(user), ...avatarPhoto(user) },
     }
     candidateCache.set(userId, next)
     return next
@@ -161,7 +161,7 @@ export const createAddPeople = (options: AddPeopleOptions) => {
               userId: user.id,
               name,
               ...(username ? { username } : {}),
-              avatar: { name, seed: user.id, ...avatarPhoto(user) },
+              avatar: { name, seed: userAvatarSeed(user), ...avatarPhoto(user) },
             }
           })
       }

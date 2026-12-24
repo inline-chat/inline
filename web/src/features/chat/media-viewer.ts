@@ -7,8 +7,9 @@
  *
  * What it shows comes from the media layer: the photo at its largest stored
  * size, asked with priority `opened` (`sources.open`) and held while shown
- * (`sources.hold`), so it is not dropped for being off the timeline. No zoom
- * yet; a video plays with the browser's controls.
+ * (`sources.hold`), so it is not dropped for being off the timeline. The
+ * photos on either side are held too, so a step shows them at once. A photo
+ * can be zoomed (`viewer-zoom.ts`); a video plays with the browser's controls.
  */
 
 import type { MessageRow, MessageRowId, PhotoInfo, VideoInfo } from "@inline/core-protocol"
@@ -16,6 +17,7 @@ import { computed, effect, signal, type Dispose, type ReadSignal } from "@inline
 import { DialogController } from "@inline/ui"
 import type { OpenMediaInput } from "../content/env"
 import type { MediaOwner, MediaSource, MediaSources } from "../content/sources"
+import { ViewerZoom } from "./viewer-zoom"
 
 export type ViewerItem = {
   readonly key: string
@@ -64,7 +66,7 @@ const itemOfRow = (row: MessageRow): ViewerItem | undefined => {
   return undefined
 }
 
-const itemOfInput = (input: OpenMediaInput): ViewerItem | undefined => {
+const itemOfInput = (input: OpenMediaInput, row: MessageRow | undefined): ViewerItem | undefined => {
   if (input.video) {
     const { width, height } = input.video
     return { key: `${input.rowId}:${input.key}`, rowId: input.rowId, kind: "video", video: input.video, width, height }
@@ -72,7 +74,14 @@ const itemOfInput = (input: OpenMediaInput): ViewerItem | undefined => {
   if (input.photo) {
     const size = largest(input.photo)
     if (!size) return undefined
-    return { key: `${input.rowId}:${input.key}`, rowId: input.rowId, kind: "photo", photo: input.photo, ...size }
+    return {
+      key: `${input.rowId}:${input.key}`,
+      rowId: input.rowId,
+      kind: "photo",
+      photo: input.photo,
+      ...(row ? { owner: { ...ownerOf(row), embedded: true } } : {}),
+      ...size,
+    }
   }
   return undefined
 }
@@ -94,7 +103,7 @@ export const viewerItems = (
   const ownMedia = input.kind === "photo" || input.kind === "video" || input.kind === "gif"
   const index = ownMedia ? items.findIndex((item) => item.rowId === input.rowId) : -1
   if (index >= 0) return { items, index }
-  const single = itemOfInput(input)
+  const single = itemOfInput(input, ownMedia ? undefined : rows.find((row) => row.id === input.rowId))
   return { items: single ? [single] : [], index: 0 }
 }
 
@@ -102,10 +111,40 @@ export type MediaViewerOptions = {
   readonly items: readonly ViewerItem[]
   readonly index: number
   readonly sources: ViewerSources
+  /** A message's row now (tracked): a photo opened while it was sending goes on as the sent message's. */
+  readonly row?: (rowId: MessageRowId) => MessageRow | undefined
   /** The dialog closed (Escape, the backdrop, the close button). */
   readonly onClosed?: () => void
   /** The dialog; tests without a DOM pass a stand-in. Default the kit's. */
   readonly dialog?: (onOpenChange: (open: boolean) => void) => Pick<DialogController, "open" | "close" | "isOpen">
+}
+
+/**
+ * Whether the browser can play a video, from its element: an error in its
+ * format or its decoding, or sound with no picture (a codec it lacks).
+ */
+export class VideoPlayback {
+  readonly #unplayable = signal(false)
+  readonly unplayable: ReadSignal<boolean> = this.#unplayable
+  /** For the `<video>`'s ref. */
+  readonly part = {
+    attach: (video: HTMLVideoElement): Dispose => {
+      const onError = () => {
+        // 3 is a decoding error, 4 a format it does not take; the others are not about the file.
+        if ((video.error?.code ?? 0) >= 3) this.#unplayable.set(true)
+      }
+      const onMetadata = () => {
+        if (video.videoWidth === 0) this.#unplayable.set(true)
+      }
+      video.addEventListener("error", onError)
+      video.addEventListener("loadedmetadata", onMetadata)
+      if (video.error) onError()
+      return () => {
+        video.removeEventListener("error", onError)
+        video.removeEventListener("loadedmetadata", onMetadata)
+      }
+    },
+  }
 }
 
 export class MediaViewerModel {
@@ -118,9 +157,12 @@ export class MediaViewerModel {
   readonly canNext: ReadSignal<boolean>
   /** "3 of 12", or undefined for one item. */
   readonly position: ReadSignal<string | undefined>
+  /** Zoom of the photo shown; each one starts as a whole. */
+  readonly zoom = new ViewerZoom(() => this.current.peek()?.width ?? 0)
   readonly dialog: Pick<DialogController, "open" | "close" | "isOpen"> & Partial<Pick<DialogController, "content" | "surface">>
   readonly #index: ReturnType<typeof signal<number>>
   readonly #stop: Dispose
+  readonly #stopBeside: Dispose
   #disposed = false
 
   constructor(options: MediaViewerOptions) {
@@ -128,7 +170,11 @@ export class MediaViewerModel {
     this.#index = signal(Math.max(0, Math.min(options.index, options.items.length - 1)))
     this.index = { get: () => this.#index.get(), peek: () => this.#index.peek() }
     const { sources } = options
-    this.current = computed(() => this.items[this.#index.get()])
+    this.current = computed(() => {
+      const item = this.items[this.#index.get()]
+      const row = item?.owner && !item.owner.embedded ? options.row?.(item.rowId) : undefined
+      return (row && itemOfRow(row)) ?? item
+    })
     this.source = computed(() => {
       const item = this.current.get()
       if (!item) return undefined
@@ -152,6 +198,18 @@ export class MediaViewerModel {
       sources.open?.(source)
       return sources.hold?.(source)
     })
+    this.#stopBeside = effect(() => {
+      const at = this.#index.get()
+      const releases = [at + 1, at - 1].flatMap((index) => {
+        const item = this.items[index]
+        if (item?.kind !== "photo" || !item.photo) return []
+        const release = sources.hold?.(sources.photo(item.photo, { width: item.width, height: item.height }, item.owner))
+        return release ? [release] : []
+      })
+      return () => {
+        for (const release of releases) release()
+      }
+    })
   }
 
   open(): void {
@@ -163,15 +221,21 @@ export class MediaViewerModel {
   }
 
   previous(): void {
-    if (this.canPrevious.peek()) this.#index.set(this.#index.peek() - 1)
+    if (this.canPrevious.peek()) this.#show(this.#index.peek() - 1)
   }
 
   next(): void {
-    if (this.canNext.peek()) this.#index.set(this.#index.peek() + 1)
+    if (this.canNext.peek()) this.#show(this.#index.peek() + 1)
   }
 
-  /** Left and right step (mirrored in right to left); returns whether the key was taken. */
+  #show(index: number): void {
+    this.zoom.reset()
+    this.#index.set(index)
+  }
+
+  /** Left and right step (mirrored in right to left), or move a photo that is zoomed in; returns whether the key was taken. */
   key(key: string, dir: "ltr" | "rtl" = "ltr"): boolean {
+    if (this.zoom.key(key)) return true
     const forward = dir === "rtl" ? "ArrowLeft" : "ArrowRight"
     const back = dir === "rtl" ? "ArrowRight" : "ArrowLeft"
     if (key === forward) {
@@ -189,6 +253,7 @@ export class MediaViewerModel {
     if (this.#disposed) return
     this.#disposed = true
     this.#stop()
+    this.#stopBeside()
     this.dialog.close("action")
   }
 }

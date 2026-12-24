@@ -17,6 +17,7 @@ struct ComposeHardwareReturnTests {
     let fixture = try makeFixture()
     defer { fixture.restore() }
     fixture.textView.traitOverrides.userInterfaceIdiom = idiom
+    fixture.textView.updateTraitsIfNeeded()
     #expect((command(in: fixture.textView, action: sendSelector) != nil) == (idiom == .pad))
     INUserSettings.current.compose.sendWithReturnOnIPad = false
     #expect(command(in: fixture.textView, action: sendSelector) == nil)
@@ -94,27 +95,21 @@ struct ComposeHardwareReturnTests {
   func autocompleteHasPriority() async throws {
     let fixture = try makeFixture(enabled: true)
     defer { fixture.restore() }
-    let host = UIViewController()
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
-    window.rootViewController = host
-    host.view.addSubview(fixture.textView)
-    fixture.textView.frame = CGRect(x: 20, y: 400, width: 400, height: 80)
-    window.isHidden = false
+    let host = try #require(fixture.compose.superview)
     defer {
       fixture.compose.autocompleteManager?.cleanup()
       fixture.compose.autocompleteManager = nil
       fixture.textView.resignFirstResponder()
-      window.isHidden = true
     }
     #expect(fixture.textView.becomeFirstResponder())
     let database = try AppDatabase(DatabaseQueue())
     let manager = ComposeAutocompleteManager(database: database, chatId: -21, peerId: .user(id: -21), spaceId: nil)
     fixture.compose.autocompleteManager = manager
-    manager.attachTo(textView: fixture.textView, anchorView: fixture.textView, parentView: host.view)
+    manager.attachTo(textView: fixture.textView, anchorView: fixture.textView, parentView: host)
     fixture.textView.text = ":smile"
     fixture.textView.selectedRange = NSRange(location: 6, length: 0)
     #expect(manager.handleTextChange(in: fixture.textView))
-    let menu = try #require(host.view.subviews.compactMap { $0 as? ComposeAutocompleteCompletionView }.first)
+    let menu = try #require(host.subviews.compactMap { $0 as? ComposeAutocompleteCompletionView }.first)
     for _ in 0..<100 where !menu.canSelectItems { await Task.yield() }
     #expect(menu.canSelectItems)
     let send = try #require(command(in: fixture.textView, action: sendSelector))
@@ -153,10 +148,27 @@ struct ComposeHardwareReturnTests {
       draftManager: DraftManager(debounceDelay: 2, persistence: persistence)
     )
     let textView = compose.textView
+    // On screen, as in a chat: a view outside a window keeps the phone's traits until asked to update.
+    let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let controller = UIViewController()
+    window.rootViewController = controller
+    window.isHidden = false
+    let root: UIView = controller.view
+    compose.translatesAutoresizingMaskIntoConstraints = false
+    root.addSubview(compose)
+    NSLayoutConstraint.activate([
+      compose.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      compose.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      compose.bottomAnchor.constraint(equalTo: root.safeAreaLayoutGuide.bottomAnchor),
+    ])
+    root.layoutIfNeeded()
     textView.traitOverrides.userInterfaceIdiom = .pad
+    textView.updateTraitsIfNeeded()
     let savedChatStates = UserDefaults.standard.object(forKey: "chatStates")
     return HardwareReturnFixture(compose: compose, textView: textView) {
       compose.removeObservers()
+      window.isHidden = true
       INUserSettings.current = previousSettings
       defaults.removePersistentDomain(forName: suiteName)
       if let savedChatStates {

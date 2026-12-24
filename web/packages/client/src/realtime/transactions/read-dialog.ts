@@ -1,8 +1,11 @@
 import { Method, type InputPeer, type RpcCall, type RpcResult } from "@inline-chat/protocol/core"
+import type { DialogID } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
-import { applyUpdates } from "../updates"
+import { markHere, noteDialogState, settleMark, type DialogState, type DialogStateField } from "../updates/dialog-state"
 import { dialogForPeer } from "./dialog-for-peer"
+import { applyReadAnswer } from "./read-messages"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 /** `keepActivity`: read to the end without reading mentions and reactions (a hand-set mark cleared at the live end). */
@@ -18,7 +21,14 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
   readonly method = Method.READ_MESSAGES
   readonly kind = Mutation({ retryAfterTransportLoss: true, retryAfterAck: true })
 
+  stale = false
+  private marked: DialogID | undefined
+
   constructor(readonly context: ReadDialogContext) {}
+
+  get lane() {
+    return lanes.readState(this.context.peerId)
+  }
 
   input(context: ReadDialogContext): RpcCall["input"] {
     return {
@@ -30,21 +40,30 @@ export class ReadDialogTransaction implements Transaction<ReadDialogContext> {
   optimistic(db: Db) {
     const dialog = dialogForPeer(db, this.context.peerId)
     if (!dialog) return
-    const chat = db.get(db.ref(DbObjectKind.Chat, dialog.chatId))
-    db.replace({
+    // Another device can have read past what has come here, and one that is still being sent has no ID to read to.
+    const last = db.get(db.ref(DbObjectKind.Chat, dialog.chatId))?.lastMsgId
+    const activity: DialogState = this.context.keepActivity
+      ? {}
+      : { unreadMentionsCount: 0, unreadReactionsCount: 0, unreadMentionIds: [], unreadReactionIds: [] }
+    noteDialogState(db, dialog, Object.keys(activity) as DialogStateField[])
+    const read = {
       ...dialog,
-      ...(chat?.lastMsgId != null ? { readMaxId: chat.lastMsgId } : {}),
+      ...(last != null && BigInt(last) > BigInt(dialog.readMaxId ?? 0) ? { readMaxId: last } : {}),
       unreadCount: 0,
-      unreadMark: false,
-      ...(this.context.keepActivity
-        ? {}
-        : { unreadMentionsCount: 0, unreadReactionsCount: 0, unreadMentionIds: [], unreadReactionIds: [] }),
-    })
+      ...activity,
+    }
+    this.marked = dialog.id
+    markHere(db, read, false, this)
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "readMessages") throw new Error("invalid")
-    applyUpdates(db, result.readMessages.updates)
+    const markedAgain = settleMark(db, this.marked, this)
+    this.stale = !applyReadAnswer(db, this.context.peerId, result.readMessages.updates, { asked, markedAgain })
+  }
+
+  failed(_error: unknown, db: Db) {
+    settleMark(db, this.marked, this)
   }
 }
 

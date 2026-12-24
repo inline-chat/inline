@@ -45,6 +45,10 @@ describe("URL previews", () => {
     expect(urlPreviewModel(preview({ url: "https://a.example", photo, layout: { hasLargeMedia: false, showLargeMedia: false } })).layout).toBe("compact")
     expect(urlPreviewModel(preview({ url: "https://a.example", photo, mediaType: "video" })).layout).toBe("large")
     expect(urlPreviewModel(preview({ url: "https://a.example", photo })).layout).toBe("compact")
+    // One of several video links: the server says it has a large card and asks not to show it.
+    expect(
+      urlPreviewModel(preview({ url: "https://a.example", photo, mediaType: "video", layout: { hasLargeMedia: true, showLargeMedia: false } })).layout,
+    ).toBe("compact")
     const large = urlPreviewModel(preview({ url: "https://a.example", photo, mediaType: "video" }))
     expect(large.media?.aspect).toBe(2)
     expect(large.media && largePreviewMediaHeight(large.media, 260)).toBe(130)

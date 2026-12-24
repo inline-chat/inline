@@ -31,7 +31,7 @@ import { GifPlaybackController } from "./gif-playback"
 import { PreviewUrls } from "./preview-urls"
 import { LoadedMedia, type RevealStatus } from "./reveal"
 import { cdnMediaSources, type MediaSources } from "./sources"
-import { PlaybackGroup } from "./voice-player"
+import { VoicePlayback } from "./voice-playback"
 
 export type OpenMediaInput = {
   readonly rowId: MessageRowId
@@ -47,8 +47,6 @@ export type OpenMediaInput = {
 export type ContentHandlers = MessageTextHandlers & {
   /** A photo, video, GIF or block image was activated (the media viewer is later work). */
   readonly onOpenMedia?: (input: OpenMediaInput) => void
-  /** The download affordance of a document row. */
-  readonly onDownload?: (input: { readonly rowId: MessageRowId; readonly media: MediaContent }) => void
   /** A form's one submit. Resolve when the server accepted it; reject to let the user try again. */
   readonly onSubmitForm?: (input: {
     readonly rowId: MessageRowId
@@ -74,6 +72,17 @@ export type ContentHandlers = MessageTextHandlers & {
   readonly onServiceLink?: (link: ServiceLink) => void
   /** Copy text (code blocks, monospace fields). The app writes the clipboard. */
   readonly onCopyText?: (text: string) => void
+}
+
+/** Bytes of a file so far, and in all (0 until they are known). */
+export type DownloadProgress = { readonly received: number; readonly total: number }
+
+/** Saving a row's file to the user's disk (the app's `FileDownloads`). */
+export type RowDownloads = {
+  /** How far the row's file is, while it is on its way. Tracked. */
+  progress(rowId: MessageRowId): DownloadProgress | undefined
+  start(rowId: MessageRowId, media: MediaContent): unknown
+  cancel(rowId: MessageRowId): void
 }
 
 export type PersonPresentation = { readonly name: string; readonly seed?: string } & PersonPhoto
@@ -108,9 +117,11 @@ export type ContentEnv = {
   readonly sources: MediaSources
   readonly previews: PreviewUrls
   readonly loaded: LoadedMedia
-  readonly playback: PlaybackGroup
+  readonly playback: VoicePlayback
   readonly gif: GifPlaybackController
   readonly handlers: ContentHandlers
+  /** Without it, Download is disabled. */
+  readonly downloads: RowDownloads | undefined
   readonly names: ContentNames
   /** The viewer, for the forward header. */
   readonly me: UserID | undefined
@@ -149,9 +160,10 @@ export const createContentEnv = (input: ContentEnvInput = {}): ContentEnv => {
     sources,
     previews: input.previews ?? new PreviewUrls(),
     loaded: input.loaded ?? loadedOf(sources),
-    playback: input.playback ?? new PlaybackGroup(),
+    playback: input.playback ?? new VoicePlayback(),
     gif: input.gif ?? new GifPlaybackController(),
     handlers: input.handlers ?? {},
+    downloads: input.downloads,
     names: input.names ?? {},
     me: input.me,
     canUse: input.canUse,

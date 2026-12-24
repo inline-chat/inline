@@ -1,4 +1,5 @@
 import Foundation
+import Logger
 
 /// Reads a chat's first message window off the main actor, so its view is built complete in the
 /// first frame. Navigation waits for the read before showing a chat, as Telegram waits for a chat
@@ -47,8 +48,42 @@ public final class ChatOpenPreparation {
   ) async throws -> InitialState {
     let saved = store.place(for: peer)
     let state = try await prepare(peer, saved)
-    // Only the place that was read is changed; one saved since then is kept.
-    guard let saved, store.place(for: peer) == saved else { return state }
+    updatePlace(saved, readAs: state, peer: peer, store: store)
+    return state
+  }
+
+  /// Reads the window a chat opens on at once, on the main actor, for a chat shown without waiting for a read:
+  /// an iPad sidebar selection, back and forward, a notification, a restored route. The list would read its
+  /// latest messages here anyway; this read also finds the unread line or the saved place. Call it where the
+  /// list is built, not where a SwiftUI view is initialized. Nil when the read failed.
+  public static func readNow(peer: Peer) -> InitialState? {
+    readNow(peer: peer, store: .shared) {
+      try MessagesProgressiveViewModel.initialStateNow(peer: $0, savedPlace: $1)
+    }
+  }
+
+  static func readNow(
+    peer: Peer,
+    store: ChatReadingPlaceStore,
+    read: (Peer, ChatReadingPlace?) throws -> InitialState
+  ) -> InitialState? {
+    let saved = store.place(for: peer)
+    do {
+      let state = try read(peer, saved)
+      updatePlace(saved, readAs: state, peer: peer, store: store)
+      return state
+    } catch {
+      Log.shared.error("Failed to read a chat's opening window", error: error)
+      return nil
+    }
+  }
+
+  /// Keeps the store true to what the read could show. Only the place that was read is changed; one saved
+  /// since then is kept.
+  private static func updatePlace(
+    _ saved: ChatReadingPlace?, readAs state: InitialState, peer: Peer, store: ChatReadingPlaceStore
+  ) {
+    guard let saved, store.place(for: peer) == saved else { return }
     switch state.openAnchor {
       case .saved(saved):
         break
@@ -58,7 +93,6 @@ public final class ChatOpenPreparation {
       case .unread, .latest:
         store.clear(for: peer)
     }
-    return state
   }
 
   /// The chat's window, read unless a fresh one exists or is being read. Nil when the read failed;

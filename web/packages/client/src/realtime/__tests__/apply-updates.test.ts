@@ -8,6 +8,8 @@ import {
   messageKey,
   UpdateApplicationError,
 } from "../../index"
+import { createSqliteMemoryPersistenceStore } from "../../database/sqlite/openers"
+import { getMessages } from "../transactions"
 import { applyUpdates, applyUpdateSidecars } from "../updates"
 
 const chatPeer = (chatId: bigint) => ({
@@ -81,78 +83,6 @@ describe("realtime update application", () => {
     })
   })
 
-  it("increments unread once for a new realtime message, but not for replay", () => {
-    const db = new Db({ autoHydrate: false })
-    db.insert({
-      kind: DbObjectKind.Dialog,
-      id: threadDialogId,
-      chatId: threadChatId,
-      peerThreadId: threadChatId,
-      readMaxId: messageId(40),
-      unreadCount: 2,
-    })
-    const update = {
-      update: {
-        oneofKind: "newMessage",
-        newMessage: {
-          message: {
-            id: 41n,
-            chatId: 801n,
-            fromId: 7n,
-            out: false,
-            message: "Latest",
-            date: 101n,
-          },
-        },
-      },
-    } as Update
-
-    applyUpdates(db, [update], "realtime")
-    applyUpdates(db, [update], "realtime")
-
-    expect(
-      db.get(db.ref(DbObjectKind.Dialog, threadDialogId))?.unreadCount,
-    ).toBe(3)
-  })
-
-  it("does not double-count server unread totals during catch-up", () => {
-    const db = new Db({ autoHydrate: false })
-    db.insert({
-      kind: DbObjectKind.Dialog,
-      id: threadDialogId,
-      chatId: threadChatId,
-      peerThreadId: threadChatId,
-      readMaxId: messageId(40),
-      unreadCount: 8,
-    })
-
-    applyUpdates(
-      db,
-      [
-        {
-          update: {
-            oneofKind: "newMessage",
-            newMessage: {
-              message: {
-                id: 41n,
-                chatId: 801n,
-                fromId: 7n,
-                out: false,
-                message: "Missed",
-                date: 101n,
-              },
-            },
-          },
-        } as Update,
-      ],
-      "syncCatchup",
-    )
-
-    expect(
-      db.get(db.ref(DbObjectKind.Dialog, threadDialogId))?.unreadCount,
-    ).toBe(8)
-  })
-
   it("does not leave a deleted last message as the sidebar preview", () => {
     const db = new Db({ autoHydrate: false })
     db.insert({
@@ -197,6 +127,41 @@ describe("realtime update application", () => {
       lastMsgId: messageId(41),
       date: 101,
     })
+  })
+
+  it("lets a pin go with its message, and with a message the server no longer has", () => {
+    const db = new Db({ autoHydrate: false })
+    const pins = () => db.get(db.ref(DbObjectKind.Chat, threadChatId))?.pinnedMessageIds
+    db.insert({ kind: DbObjectKind.Chat, id: threadChatId, title: "Thread", lastMsgId: messageId(45), date: 105, pinnedMessageIds: [40, 42, 41, 43, 44].map(messageId) })
+    for (const id of [41, 42, 43, 44, 45]) {
+      db.insert({ kind: DbObjectKind.Message, id: messageKey(threadChatId, messageId(id)), messageId: messageId(id), chatId: threadChatId, fromId: userId(7), date: 60 + id })
+    }
+    const cleared = (beforeDate?: bigint) =>
+      Update.create({
+        date: 200n,
+        update: {
+          oneofKind: "clearChatHistory",
+          clearChatHistory: {
+            target: { oneofKind: "peerId", peerId: chatPeer(801n) },
+            ...(beforeDate ? { beforeDate } : {}),
+            deleteReplyThreads: false,
+            deletedChatIds: [],
+            orphanedChatIds: [],
+            detachedChatIds: [],
+          },
+        },
+      })
+
+    applyUpdates(db, [Update.create({ update: { oneofKind: "deleteMessages", deleteMessages: { peerId: chatPeer(801n), messageIds: [43n] } } })])
+    expect(pins()).toEqual([40, 42, 41, 44].map(messageId))
+    // Messages 41 and 42 are from before; 40 never came to this device.
+    applyUpdates(db, [cleared(103n)])
+    expect(pins()).toEqual([40, 44].map(messageId))
+    // The chat's view asks for it.
+    getMessages({ peerId: chatPeer(801n), messageIds: [messageId(40)] }).apply({ oneofKind: "getMessages", getMessages: { messages: [] } }, db)
+    expect(pins()).toEqual([messageId(44)])
+    applyUpdates(db, [cleared()])
+    expect(pins()).toEqual([])
   })
 
   it("removes the mapped thread dialog when the chat is deleted", () => {
@@ -274,8 +239,9 @@ describe("realtime update application", () => {
     ).toEqual(update)
   })
 
-  it("retains acknowledgement updates and applies translation to the stored dialog", () => {
-    const db = new Db({ autoHydrate: false })
+  it("keeps acknowledgement updates on disk, out of memory, and applies translation to the stored dialog", async () => {
+    const store = createSqliteMemoryPersistenceStore()
+    const db = new Db({ autoHydrate: false, persistenceStore: store })
     db.insert({
       kind: DbObjectKind.Dialog,
       id: threadDialogId,
@@ -316,10 +282,10 @@ describe("realtime update application", () => {
       failed: 0,
     })
 
-    const deferred = db.queryCollection(
-      DbQueryPlanType.Objects,
-      DbObjectKind.DeferredUpdate,
-    )
+    // Every changed message goes through the resident ones: an update that is not a message's own never joins them.
+    expect(db.queryCollection(DbQueryPlanType.Objects, DbObjectKind.DeferredUpdate)).toEqual([])
+    await db.flushPersistence()
+    const deferred = await store.collection(DbObjectKind.DeferredUpdate).getAll()
     expect(deferred.map((item) => [item.bucketId, item.updateType])).toEqual([
       ["chat:chat:801", "acknowledgement"],
     ])

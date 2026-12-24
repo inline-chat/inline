@@ -9,6 +9,9 @@ import { chatId } from "@inline/ids"
 import type { Db } from "../../database"
 import { DbObjectKind } from "../../database/models"
 import { DbQueryPlanType } from "../../database/types"
+import { changeDialog } from "../updates/dialog-state"
+import { dialogHeardSince } from "./asked"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 import { upsertChat, upsertDialog } from "./mappers"
 
@@ -32,9 +35,14 @@ export class ShowInChatListTransaction
     replayPolicy: "idempotent" as const,
   }
   readonly context: ShowInChatListContext
+  stale = false
 
   constructor(context: ShowInChatListContext) {
     this.context = context
+  }
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
   }
 
   input(context: ShowInChatListContext) {
@@ -57,11 +65,11 @@ export class ShowInChatListTransaction
         dialog.peerThreadId === threadId || dialog.chatId === threadId,
     )
     for (const dialog of dialogs) {
-      db.replace({ ...dialog, chatListHidden: undefined })
+      changeDialog(db, dialog, { chatListHidden: undefined })
     }
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "showInChatList") {
       throw new Error("invalid")
     }
@@ -69,8 +77,10 @@ export class ShowInChatListTransaction
       throw new Error("invalid")
     }
 
+    this.stale = dialogHeardSince(db, this.context.peerId, asked, ["chatListHidden"])
+    if (this.stale) return
     upsertChat(db, result.showInChatList.chat)
-    upsertDialog(db, result.showInChatList.dialog)
+    upsertDialog(db, result.showInChatList.dialog, result.showInChatList.chat, { asked })
   }
 }
 

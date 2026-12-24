@@ -8,7 +8,7 @@ What was on screen, saved when the page hides, painted synchronously on the next
 | --- | --- |
 | `format.ts` | `BootSnapshot`, the constants (key, version, budget, how many rows), `parseBootSnapshot` (checks every structural field; never throws). |
 | `storage.ts` | `readBootSnapshot`, `writeBootSnapshot`, `eraseBootSnapshot`: synchronous, never throw; an unusable snapshot is removed when read. |
-| `capture.ts` | `captureBootSnapshot(session, options)`: what is on screen, cut to the budget. |
+| `capture.ts` | `captureBootSnapshot(session, options)`: what is on screen, cut to the budget. A chunk of its own (`snapshotCapture` in `../view-chunks.ts`), loaded on the idle lane after the first paint. |
 | `restore.ts` | `provisionalData(snapshot)`: the exported subscriptions with the chat window asked for again where the reader was. |
 | `deferred-endpoint.ts` | `DeferredEndpoint`: the core endpoint of a session painted from the snapshot, queueing until the auth store confirms. |
 | `hinted-auth.ts` | `hintedAuthStore`: the auth store as the app model sees it until the real one has read IndexedDB. |
@@ -66,6 +66,7 @@ The export selects rows before collecting them (`ExportOptions.select`), so a 2,
 - `visibilitychange` to hidden (the platform's `lifecycle.visible`) and `pagehide`: one write per hide (a tab close fires both); showing the page again re-arms it. `beforeunload` and `unload` are not used: browsers skip them on mobile, on bfcache and on crashes.
 - In the idle lane at most every 30 s (`SNAPSHOT_IDLE_INTERVAL_MS`) while something it shows changed (the store's revision, the focused destination, the sidebar mode), so a crash loses at most that.
 - Only while the core reports `phase: "ready"`: before that, what is stored is as new as anything in memory.
+- Only once `capture.ts` is here (`SaverOptions.capture`): a page hidden before that keeps what is stored, and still saves on `pagehide` if it has come by then. Erasing never waits for it.
 - Erased (and not saved) when the core reports `outdated`, `signedOut` (the replica was erased) or `storage: "memory"` (the replica is not kept; neither is the snapshot).
 
 ## Boot ordering

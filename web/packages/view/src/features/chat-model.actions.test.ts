@@ -296,31 +296,58 @@ describe("ChatModel actions", () => {
 })
 
 describe("ChatModel window discipline", () => {
-  it("forwards a trim with the window's sub and the kept range, once per range", async () => {
+  it.each([
+    // An end that keeps the last row known here is open: the core may already have newer (or older) ones.
+    { keep: [2, 3], sent: { from: mid(2), to: mid(3) } },
+    { keep: [1, 3], sent: { to: mid(3) } },
+    { keep: [2, 4], sent: { from: mid(2) } },
+    // Keeping the whole window releases nothing, and a reversed range is ignored.
+    { keep: [1, 4], sent: undefined },
+    { keep: [4, 2], sent: undefined },
+  ])("forwards a trim to $keep with the window's sub", async ({ keep, sent }) => {
     const s = setup()
     await s.openWindow()
+    expect(s.model.trimWindow({ from: mid(keep[0]!), to: mid(keep[1]!) })).toBe(sent !== undefined)
+    expect(s.posted).toEqual(sent ? [{ kind: "trimWindow", sub: s.windowSub, keep: sent }] : [])
+  })
+
+  it("lets go of trimmed rows at once, before the core's patch", async () => {
+    const s = setup()
+    await s.openWindow()
+    s.model.trimWindow({ from: mid(2), to: mid(3) })
+    // Local sends stay, as in the core.
+    const left = keys(...s.history.slice(1, 3), ...s.history.slice(4))
+    expect(s.model.rowKeys.peek()).toEqual(left)
+    expect(s.model.window.peek()).toMatchObject({ hasOlder: true, hasNewer: true, atLatest: false })
+    // The same range again, or one with rows just released, is not sent: going back to those asks the core for them.
+    s.posted.length = 0
+    expect(s.model.trimWindow({ from: mid(2), to: mid(3) })).toBe(false)
+    expect(s.model.trimWindow({ from: mid(4), to: mid(4) })).toBe(false)
+    expect(s.posted).toEqual([])
+
+    s.endpoint.patch({
+      lists: [{ sub: s.windowSub, op: "replace", keys: left }],
+      resources: [{ sub: s.windowSub, value: windowResource({ hasOlder: true, hasNewer: true, atLatest: false }) }],
+    })
+    await s.flush()
+    expect(s.model.rowKeys.peek()).toEqual(left)
+    expect(s.model.window.peek()).toMatchObject({ hasOlder: true, hasNewer: true, atLatest: false })
+    // Once older rows are back, the same range may release them again.
+    s.endpoint.patch({ lists: [{ sub: s.windowSub, op: "replace", keys: keys(...s.history.slice(0, 3)) }] })
+    await s.flush()
     expect(s.model.trimWindow({ from: mid(2), to: mid(3) })).toBe(true)
-    expect(s.posted).toEqual([{ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2), to: mid(3) } }])
-    s.posted.length = 0
-    // An end that keeps the last row known here is open: the core may already have newer (or older) ones.
-    expect(s.model.trimWindow({ from: mid(1), to: mid(3) })).toBe(true)
-    expect(s.model.trimWindow({ from: mid(2), to: mid(4) })).toBe(true)
-    expect(s.posted).toEqual([
-      { kind: "trimWindow", sub: s.windowSub, keep: { to: mid(3) } },
-      { kind: "trimWindow", sub: s.windowSub, keep: { from: mid(2) } },
-    ])
-    s.posted.length = 0
-    // The same range again is not sent.
-    expect(s.model.trimWindow({ from: mid(2), to: mid(4) })).toBe(false)
-    expect(s.posted).toHaveLength(0)
-    // A range keeping the whole window releases nothing.
-    expect(s.model.trimWindow({ from: mid(1), to: mid(4) })).toBe(false)
-    // A reversed range is ignored.
-    expect(s.model.trimWindow({ from: mid(4), to: mid(2) })).toBe(false)
-    // After the window moves, the same range may release rows again.
-    s.model.ensureOlder()
-    expect(s.model.trimWindow({ from: mid(2), to: mid(4) })).toBe(true)
-    expect(s.posted).toHaveLength(1)
+  })
+
+  it("believes the core again with its next word on the window", async () => {
+    const s = setup()
+    await s.openWindow()
+    s.model.trimWindow({ from: mid(1), to: mid(3) })
+    expect(s.model.window.peek().atLatest).toBe(false)
+    // The trim never got there (another tab's core took over): the window is as it was.
+    s.endpoint.patch({ resources: [{ sub: s.windowSub, value: windowResource({ certifiedThrough: mid(4) }) }] })
+    await s.flush()
+    expect(s.model.rowKeys.peek()).toEqual(keys(...s.history))
+    expect(s.model.window.peek().atLatest).toBe(true)
   })
 
   it("does not trim while the window is on its way to the newest messages", async () => {
@@ -340,6 +367,15 @@ describe("ChatModel window discipline", () => {
     expect(s.model.trimToRows(keys(...s.history.slice(2)))).toBe(true)
     expect(s.posted.at(-1)).toEqual({ kind: "trimWindow", sub: s.windowSub, keep: { from: mid(3) } })
     expect(s.model.trimToRows(keys(s.history[4]!))).toBe(false)
+  })
+
+  it("does not append a send to a window that just let go of its newest messages", async () => {
+    const s = setup()
+    await s.openWindow()
+    s.model.trimWindow({ from: mid(1), to: mid(2) })
+    s.model.send("hello")
+    expect(s.endpoint.commands("ensure")).toEqual([{ kind: "ensure", sub: s.windowSub, range: "latest" }])
+    expect(s.model.rowKeys.peek()).toEqual(keys(...s.history.slice(0, 2), ...s.history.slice(4)))
   })
 
   it("exposes certifiedThrough and never marks read past it", async () => {

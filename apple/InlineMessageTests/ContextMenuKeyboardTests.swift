@@ -804,7 +804,8 @@ struct ContextMenuKeyboardTests {
 
   @Test("Reply navigation supersedes menu keyboard restoration", arguments: [false, true])
   func navigationAfterMenuWithoutKeyboardTransition(hideKeyboard: Bool) async throws {
-    let fixture = try await Fixture()
+    // A jump goes straight to its message only when the history around it is known to be loaded.
+    let fixture = try await Fixture(historyIsLoaded: true)
     defer { fixture.close() }
     let list = fixture.list
     fixture.keyboard(height: 300)
@@ -856,7 +857,7 @@ struct ContextMenuKeyboardTests {
     let publisher: MessagesPublisher
     let peer = Peer.user(id: 9_017)
 
-    init(outgoing: Bool? = nil, repetitions: Int = 3) async throws {
+    init(outgoing: Bool? = nil, repetitions: Int = 3, historyIsLoaded: Bool = false) async throws {
       let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
       window = UIWindow(windowScene: scene)
       let controller = UIViewController()
@@ -880,7 +881,9 @@ struct ContextMenuKeyboardTests {
         peer: peer, reversed: true,
         initialState: .init(
           messages: rows,
-          loadedWindowMetadata: MessagesProgressiveViewModel.unknownLoadedWindowMetadata(for: rows)
+          loadedWindowMetadata: historyIsLoaded
+            ? .init(messages: rows, holes: [])
+            : MessagesProgressiveViewModel.unknownLoadedWindowMetadata(for: rows)
         ),
         database: database, publisher: publisher
       )

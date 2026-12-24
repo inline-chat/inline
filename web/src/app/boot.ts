@@ -66,6 +66,9 @@ export const AUTH_STORAGE_KEY = "inline-web-session"
 /** The server's sign-in codes are 6 digits; the screen submits as soon as they are typed. */
 const CODE_LENGTH = 6
 
+/** How long the end of an account waits for the sign-in screen's code before it clears the caches the code is in. */
+const SIGN_IN_WAIT_MS = 5_000
+
 /** Keys the notifications channel by server, as link keys its locks. */
 const notifyOrigin = (): string => {
   try {
@@ -151,6 +154,11 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       onError: (error) => log.warn("service worker", { error }),
     })
   })
+  // Reads the screen for the next start: nothing is saved before the first paint.
+  let snapshotCapture: typeof import("./boot-snapshot/capture") | undefined
+  warmup.add(async () => {
+    snapshotCapture = await chunkImporters.snapshotCapture()
+  })
   const clearServiceWorkerCaches = async () => {
     if (serviceWorker) return serviceWorker.clearCaches()
     const { clearServiceWorkerCaches: clear } = await chunkImporters.serviceWorker()
@@ -224,16 +232,16 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
         return flows.module.signOut({ authStore, api: flows.api, clock: flows.module.systemClock })
       }
 
+  // This tab's own storage: it survives a reload and goes with the tab.
+  const tabStorage = (() => {
+    try {
+      return sessionStorage
+    } catch {
+      return undefined
+    }
+  })()
   // The address bar, wrapped so entries from before a sign-out read as `/` (history-session.ts).
-  const history = createSessionHistory(createBrowserHistory(window), {
-    storage: (() => {
-      try {
-        return sessionStorage
-      } catch {
-        return undefined
-      }
-    })(),
-  })
+  const history = createSessionHistory(createBrowserHistory(window), { storage: tabStorage })
 
   const notificationPrompt = signal<PermissionPrompt | undefined>(undefined)
   const runtime = new AppRuntime<LazySignIn>({
@@ -248,6 +256,7 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
             clock: module.systemClock,
             signOut: deps.signOut,
             timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...(tabStorage ? { pendingCodes: new module.PendingCodeStore(tabStorage) } : {}),
             ...(admitAccount ? { admitAccount } : {}),
             ...(storage && globalThis.crypto?.subtle
               ? {
@@ -292,12 +301,18 @@ export const boot = async (options: BootOptions): Promise<AppServices> => {
       eraseAccountEmoji(browserStorage, userId)
       // The replica is erased by the core (session signOut); the workspace by the app model;
       // the layout and the boot snapshot by the runtime, before this runs.
+      // The caches hold no account data, but maybe the last copy of this build's sign-in screen: it is loaded first.
+      await Promise.race([
+        Promise.all(firstPaint.signedOut.map((name) => firstPaintLoads[name]?.())),
+        new Promise((resolve) => setTimeout(resolve, SIGN_IN_WAIT_MS)),
+      ])
       await clearServiceWorkerCaches()
     },
     signOut,
     bootSnapshot: {
       ...(snapshotRead.kind === "snapshot" ? { initial: snapshotRead.snapshot } : {}),
       scheduler,
+      capture: () => snapshotCapture?.captureBootSnapshot,
       elapsed: () => performance.now(),
     },
     opener: (destination) => {

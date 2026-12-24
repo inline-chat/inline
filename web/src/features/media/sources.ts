@@ -136,13 +136,18 @@ type Subscription = {
 
 type Entry = {
   readonly key: string
-  readonly ref: MediaRef
+  /** What the subscription asks for. */
+  ref: MediaRef
+  /** Every way to ask for this file that is not known to be gone: one per message carrying it. */
+  readonly refs: Map<string, MediaRef>
   holders: number
   /** Boxes attached, with how many times each is attached. */
   readonly elements: Map<Element, number>
   heldOnce: boolean
   active: boolean
   priority: "visible" | "opened"
+  /** What it is asked with before anyone opens or retries it. */
+  basePriority: "visible" | "opened"
   current: Subscription | undefined
   /** The subscription a retry or open replaced, kept until the new one answers. */
   previous: Subscription | undefined
@@ -170,6 +175,8 @@ type Handoff = {
   readonly server: Entry
   readonly source: MediaSource
   holders: number
+  /** Hold both copies, each as `take` does (a box attached, or held without one). */
+  hold(take: (entry: Entry) => () => void): () => void
 }
 
 const PENDING: MediaSourceState = { status: "pending" }
@@ -246,21 +253,32 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
   const localOfRow = new Map<string, string>()
   /** Sources that show a send's local image until its server copy is ready, by `localKey>serverKey`. */
   const handoffs = new Map<string, Handoff>()
+  const ofHandoff = new WeakMap<MediaSource, Handoff>()
 
   // -------------------------------------------------------------------------
   // Entries
 
   const entryFor = (target: MediaTarget): Entry => {
     const existing = entries.get(target.key)
-    if (existing) return existing
+    if (existing) {
+      const id = refId(target.ref)
+      if (!existing.refs.has(id)) existing.refs.set(id, target.ref)
+      if (target.always && existing.basePriority === "visible") {
+        existing.basePriority = "opened"
+        if (!existing.active) existing.priority = "opened"
+      }
+      return existing
+    }
     const entry: Entry = {
       key: target.key,
       ref: target.ref,
+      refs: new Map([[refId(target.ref), target.ref]]),
       holders: 0,
       elements: new Map(),
       heldOnce: false,
       active: false,
-      priority: "visible",
+      priority: target.always ? "opened" : "visible",
+      basePriority: target.always ? "opened" : "visible",
       current: undefined,
       previous: undefined,
       url: undefined,
@@ -308,6 +326,18 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
         arriving.get(element)?.delete(entry)
         for (const visibility of visibilities) visibility.unobserve(element, entry)
       }
+      release(entry)
+    }
+  }
+
+  /** Hold an entry with no box: it is asked for now. */
+  const holdEntry = (entry: Entry): (() => void) => {
+    retain(entry)
+    activate(entry)
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
       release(entry)
     }
   }
@@ -398,7 +428,7 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
     unsubscribe(entry)
     if (entries.get(entry.key) === entry) entries.delete(entry.key)
     entry.active = false
-    entry.priority = "visible"
+    entry.priority = entry.basePriority
     batch(() => {
       entry.state.set(PENDING)
       entry.detail.set(WAITING)
@@ -461,6 +491,16 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
 
   const onResource = (entry: Entry, value: ResourceValue | undefined) => {
     if (!value || value.kind !== "media") return
+    // The message it was asked through is gone; another one still carries the file. What shows stays meanwhile.
+    if (value.state === "absent" && entry.url !== undefined && entry.ref.kind === "message") {
+      entry.refs.delete(refId(entry.ref))
+      const [next] = entry.refs.values()
+      if (next) {
+        entry.ref = next
+        subscribe(entry)
+        return
+      }
+    }
     if (entry.previous) {
       // A retry or an upgrade: keep showing the old answer until the new one says something.
       if (value.state === "absent") return
@@ -481,7 +521,9 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
         opened: entry.priority === "opened",
       })
       if (resource.state === "ready" && resource.blob) {
-        if (entry.url === undefined || entry.urlBlob !== resource.blob || entry.freshUrl) {
+        // An attachment's bytes never change, but every upload event brings them as a new Blob object.
+        const sameBytes = entry.urlBlob === resource.blob || (entry.urlBlob !== undefined && entry.ref.kind === "attachment")
+        if (entry.url === undefined || !sameBytes || entry.freshUrl) {
           const old = entry.url
           entry.url = urls.create(safeBlob(resource.blob))
           entry.urlBlob = resource.blob
@@ -610,36 +652,35 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
       source: {
         state,
         retry: () => retry(server),
-        part: {
-          attach: (element) => {
-            if (disposed) return () => {}
-            const releaseLocal = attach(local, element)
-            const releaseServer = attach(server, element)
-            // A remount after a detach in the same task: known again.
-            if (!handoffs.has(key) && server.state.peek().status !== "ready") {
-              handoffs.set(key, handoff)
-              localOfRow.set(rowKey, local.key)
-            }
-            handoff.holders += 1
-            held.set(true)
-            let attached = true
-            return () => {
-              if (!attached) return
-              attached = false
-              releaseServer()
-              releaseLocal()
-              handoff.holders -= 1
-              if (handoff.holders === 0) {
-                held.set(false)
-                lastLocal = undefined
-                // From now on the row asks for the server copy alone.
-                forgetHandoff(handoff)
-              }
-            }
-          },
-        },
+        part: { attach: (element) => (disposed ? () => {} : handoff.hold((entry) => attach(entry, element))) },
+      },
+      hold: (take) => {
+        const releaseLocal = take(local)
+        const releaseServer = take(server)
+        // A remount after a detach in the same task: known again.
+        if (!handoffs.has(key) && server.state.peek().status !== "ready") {
+          handoffs.set(key, handoff)
+          localOfRow.set(rowKey, local.key)
+        }
+        handoff.holders += 1
+        held.set(true)
+        let taken = true
+        return () => {
+          if (!taken) return
+          taken = false
+          releaseServer()
+          releaseLocal()
+          handoff.holders -= 1
+          if (handoff.holders === 0) {
+            held.set(false)
+            lastLocal = undefined
+            // From now on the row asks for the server copy alone.
+            forgetHandoff(handoff)
+          }
+        }
       },
     }
+    ofHandoff.set(handoff.source, handoff)
     bySource.set(handoff.source, server)
     handoffs.set(key, handoff)
     return handoff
@@ -694,14 +735,7 @@ export const createCoreMediaSources = (options: CoreMediaSourcesOptions): CoreMe
     hold: (source) => {
       const entry = bySource.get(source)
       if (!entry || disposed) return () => {}
-      retain(entry)
-      activate(entry)
-      let held = true
-      return () => {
-        if (!held) return
-        held = false
-        release(entry)
-      }
+      return ofHandoff.get(source)?.hold(holdEntry) ?? holdEntry(entry)
     },
     open: (source) => {
       const entry = bySource.get(source)

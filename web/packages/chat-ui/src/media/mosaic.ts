@@ -14,8 +14,8 @@
  */
 
 import type { MessageRow } from "@inline/core-protocol"
+import { mediaFrame } from "./frame"
 import { mediaMetrics } from "./layout"
-import { mediaModel } from "./model"
 
 export type MosaicCorner = "topLeft" | "topRight" | "bottomLeft" | "bottomRight"
 
@@ -162,7 +162,7 @@ const place = (rows: readonly number[], ratios: readonly number[], m: Resolved, 
 
 /** Width over height of a row's photo or video; square when unknown. */
 const ratioOf = (row: Pick<MessageRow, "media" | "text">): number => {
-  const media = mediaModel(row)
+  const media = mediaFrame(row)
   return media && "box" in media && media.box.width > 0 && media.box.height > 0 ? media.box.width / media.box.height : 1
 }
 

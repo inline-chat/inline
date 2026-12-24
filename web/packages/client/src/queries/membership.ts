@@ -10,7 +10,6 @@ import {
   type MemberRow,
   type PrivacyRuleValue,
   type SettingsRow,
-  type SpaceRow,
   type UserGroupRow,
 } from "@inline/core-protocol"
 import { userId as makeUserId, type UserID } from "@inline/ids"
@@ -60,17 +59,6 @@ export const folderRow = (folder: DialogFolder): FolderRow => ({
   ...(folder.emoji ? { emoji: folder.emoji } : {}),
   order: folder.order,
   ...(folder.pinnedOrder ? { pinnedOrder: folder.pinnedOrder } : {}),
-})
-
-/** The space row with the fields the space list shows. */
-export const fullSpaceRow = (space: Space): SpaceRow => ({
-  kind: "space",
-  id: space.id,
-  name: space.name,
-  ...(space.isPublic ? { isPublic: true } : {}),
-  ...(space.handle ? { handle: space.handle } : {}),
-  ...(space.creator ? { creator: true } : {}),
-  ...(space.photoUrl ? { photoUrl: space.photoUrl } : {}),
 })
 
 const targets = (list: readonly PrivacyTarget[] | undefined): UserID[] =>

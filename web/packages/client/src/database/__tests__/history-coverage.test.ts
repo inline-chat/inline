@@ -108,6 +108,16 @@ describe("invariant 5: certified history is stored apart from cached rows", () =
     expect((await reload(store)).historyCoverage(chat)).toEqual(ranges)
   })
 
+  it("a send still on its way is in the window, not newer than it", () => {
+    const mine = -5n
+    // A new thread, all of whose history this device knows: nothing above its first message, and nothing below it.
+    expect(windowEdges({ ranges: [[1n, HISTORY_TOP]], lastMsgId: mine })).toEqual({ hasOlder: false, hasNewer: false, atLatest: true })
+    // What is not known stays open: a chat never asked for, and a part above the rows.
+    expect(windowEdges({ ranges: [], lastMsgId: mine })).toEqual({ hasOlder: true, hasNewer: false, atLatest: true })
+    expect(windowEdges({ ranges: [[5n, 9n]], lastMsgId: mine })).toMatchObject({ hasOlder: true, atLatest: false })
+    expect(windowEdges({ ranges: [[1n, 10n]], oldest: 1n, newest: 10n, lastMsgId: mine })).toMatchObject({ hasNewer: true, atLatest: false })
+  })
+
   it("invariant 5: an empty page certifies its range and removes rows the server no longer has", async () => {
     const { store } = createFaultableSqliteStore()
     const db = await setup(store)

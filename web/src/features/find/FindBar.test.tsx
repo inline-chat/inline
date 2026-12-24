@@ -115,4 +115,14 @@ describe("FindBar", () => {
     update(() => button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))
     expect(find.isOpen.peek()).toBe(false)
   })
+
+  it("stays open when Escape cancels an input method's word, also in Safari, where the key comes after it", () => {
+    const { find } = setup()
+    update(() => find.open())
+    const field = mounted!.container.querySelector("input")!
+    for (const init of [{ isComposing: true, keyCode: 229 }, { keyCode: 229 }]) {
+      update(() => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init })))
+      expect(find.isOpen.peek()).toBe(true)
+    }
+  })
 })

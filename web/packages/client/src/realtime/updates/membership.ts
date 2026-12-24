@@ -28,7 +28,7 @@ import {
 } from "../../database/models"
 import { DbQueryPlanType } from "../../database/types"
 import { syncBucketId } from "../sync/sync-types"
-import { accountUserId, markBucketPurged } from "./account-context"
+import { accountUserId, markBucketPurged, noteChange } from "./account-context"
 
 /*
  * Membership projections: space members, chat participants (direct and group
@@ -127,15 +127,19 @@ export const rosterCovers = (
 
 /**
  * Replace a space's roster with an authoritative `getSpaceMembers` snapshot
- * covering the space bucket through `seq`.
+ * covering the space bucket through `seq`. A space that is not here any more
+ * gets none.
  */
 export const applySpaceRoster = (
   db: Db,
   spaceId: SpaceID,
   members: readonly ProtocolMember[],
   seq: number | undefined,
+  complete = true,
 ) => {
   db.batch(() => {
+    const space = db.get(db.ref(DbObjectKind.Space, spaceId))
+    if (!space) return
     const kept = new Set<string>()
     for (const member of members) {
       if (String(member.spaceId) !== String(spaceId)) continue
@@ -149,20 +153,18 @@ export const applySpaceRoster = (
     )) {
       db.delete(db.ref(DbObjectKind.SpaceMember, stale.id))
     }
-    const space = db.get(db.ref(DbObjectKind.Space, spaceId))
-    if (space) {
-      db.replace({
-        ...space,
-        memberRosterComplete: true,
-        ...(seq != null && seq > 0
-          ? { memberRosterSeq: Math.max(space.memberRosterSeq ?? 0, seq) }
-          : {}),
-      })
-    }
+    db.replace({
+      ...space,
+      memberRosterComplete: complete,
+      ...(seq != null && seq > 0
+        ? { memberRosterSeq: Math.max(space.memberRosterSeq ?? 0, seq) }
+        : {}),
+    })
   })
 }
 
-const markRosterIncomplete = (db: Db, chatId: ChatID) => {
+/** The device's list of a chat's people is not the server's: where it is listed it is fetched again. */
+export const markRosterIncomplete = (db: Db, chatId: ChatID) => {
   const chat = db.get(db.ref(DbObjectKind.Chat, chatId))
   if (chat && chat.participantRosterComplete !== false) {
     db.replace({ ...chat, participantRosterComplete: false })
@@ -179,6 +181,7 @@ export const saveParticipant = (
   chatId: ChatID,
   participant: ProtocolChatParticipant,
 ) => {
+  noteChange(db, `people:${chatId}`)
   if (!db.get(db.ref(DbObjectKind.Chat, chatId))) return false
   const userId = makeUserId(participant.userId)
   if (!db.get(db.ref(DbObjectKind.User, userId))) {
@@ -201,6 +204,7 @@ export const saveParticipantGroup = (
   chatId: ChatID,
   group: ProtocolChatParticipantGroup,
 ) => {
+  noteChange(db, `people:${chatId}`)
   if (!db.get(db.ref(DbObjectKind.Chat, chatId))) return false
   const groupId: UserGroupID = inlineId(group.groupId)
   if (!db.get(db.ref(DbObjectKind.UserGroup, groupId))) {
@@ -253,6 +257,7 @@ export const applyChatRoster = (
 }
 
 export const deleteParticipant = (db: Db, chatId: ChatID, userId: UserID) => {
+  noteChange(db, `people:${chatId}`)
   const ref = db.ref(DbObjectKind.ChatParticipant, chatParticipantKey(chatId, userId))
   if (!db.get(ref)) return false
   db.delete(ref)
@@ -264,6 +269,7 @@ export const deleteParticipantGroup = (
   chatId: ChatID,
   groupId: UserGroupID,
 ) => {
+  noteChange(db, `people:${chatId}`)
   const ref = db.ref(
     DbObjectKind.ChatParticipantGroup,
     chatParticipantGroupKey(chatId, groupId),
@@ -284,13 +290,21 @@ export const spaceBucketId = (spaceId: SpaceID) =>
 
 /**
  * Access to a chat is gone: purge it and what hangs off it in the caller's
- * write (InlineKit `deleteLocalChatData`). Messages, coverage, dialogs, grant
- * edges, the chat and its bucket cursor go; drafts stay. A page or repair
- * still in flight for the chat is fenced (`markBucketPurged`).
+ * write (InlineKit `deleteLocalChatData`). Messages and what the outbox holds
+ * of them, coverage, dialogs, grant edges, the chat and its bucket cursor go;
+ * drafts stay. A page or repair still in flight for the chat is fenced
+ * (`markBucketPurged`).
  */
 export const purgeChat = (db: Db, chatId: ChatID) => {
   db.batch(() => {
     db.clearMessagesForChat(chatId)
+    for (const send of db.queryCollection(
+      DbQueryPlanType.Objects,
+      DbObjectKind.PendingTransaction,
+      (record) => record.type === "send_message" && (record.context as { chatId?: ChatID } | undefined)?.chatId === chatId,
+    )) {
+      db.delete(db.ref(DbObjectKind.PendingTransaction, send.id))
+    }
     for (const dialog of db.queryCollection(
       DbQueryPlanType.Objects,
       DbObjectKind.Dialog,

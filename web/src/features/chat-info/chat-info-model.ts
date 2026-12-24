@@ -21,7 +21,7 @@
  * Framework-free; the view (`ChatInfoPane.tsx`) renders it.
  */
 
-import type { ChatRow, DialogRow, Intent, MediaContent, MessageRowId, RowKey, UserRow } from "@inline/core-protocol"
+import type { ChatRow, DialogRow, Intent, RowKey, UserRow } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
 import {
   browserClock,
@@ -46,7 +46,7 @@ import {
 } from "@inline/ui"
 import type { ChatInfoTab } from "@inline/view"
 import { actionHandle, chatAvatar, chatTitle, type ActionNotice, type AvatarInput, type IntentTracker } from "@inline/view/features"
-import type { MediaSources, OpenMediaInput } from "../content"
+import type { MediaSources, OpenMediaInput, RowDownloads } from "../content"
 import type { MediaVisibility } from "../media/visibility"
 import { createAddPeople, type AddPeopleModel } from "./add-people"
 import { createChatMediaModel, type ChatMediaModel, type ChatMediaTabId } from "./chat-media-model"
@@ -63,8 +63,8 @@ export type ChatInfoMediaOptions = {
   readonly sources: MediaSources & { createVisibility?(): MediaVisibility<object> }
   /** A photo or video was opened (the app's media viewer). */
   readonly onOpenMedia?: (input: OpenMediaInput) => void
-  /** A file row's download (the content views' `onDownload`). */
-  readonly onDownload?: (input: { readonly rowId: MessageRowId; readonly media: MediaContent }) => void
+  /** A file row's Download (the content views' `downloads`). */
+  readonly downloads?: RowDownloads
   /** A link row (the content views' link handler); default: nothing (the row is a plain link). */
   readonly onOpenLink?: (url: string) => void
 }

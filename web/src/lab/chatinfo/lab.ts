@@ -325,7 +325,7 @@ export class ChatInfoLab {
       media: {
         sources: cdnMediaSources(),
         onOpenMedia: (input) => this.#mediaAction(`open ${input.kind} ${input.rowId}`),
-        onDownload: (input) => this.#mediaAction(`download ${input.rowId}`),
+        downloads: { progress: () => undefined, start: (rowId) => this.#mediaAction(`download ${rowId}`), cancel: () => {} },
         onOpenLink: (url) => this.#mediaAction(`link ${url}`),
       },
       onNotice: (notice) => this.notices.set([...this.notices.peek().slice(-9), `${notice.kind}: ${notice.title}. ${notice.text}`]),

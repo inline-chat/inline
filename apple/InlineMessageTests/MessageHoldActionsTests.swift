@@ -30,9 +30,11 @@ struct MessageHoldActionsTests {
     #expect(button.accessibilityLabel == "Message actions")
     let menu = try #require(cell.messageActionsMenuProvider?(cell))
     let titles = actionTitles(menu)
-    for title in ["Copy", "Reply", "Edit", "Forward", "Delete", "Reactions"] {
+    for title in ["Copy", "Reply", "Edit", "Forward", "Reactions"] {
       #expect(titles.contains(title))
     }
+    // Only someone signed in can delete, and the test app usually has nobody signed in.
+    #expect(titles.contains("Delete") == (Auth.shared.getCurrentUserId() != nil))
     #expect(ChatState.shared.getState(peer: fixture.peer).replyingMessageId == beforeReply)
     #expect(cell.message?.reactions == fixture.message.reactions)
 

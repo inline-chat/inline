@@ -184,7 +184,7 @@ final class ServiceMessageViewAppKit: NSView, MessageTableRenderableView, NSMenu
     self.dependencies = dependencies
   }
 
-  func updateTextAndSize(fullMessage: FullMessage, props _: MessageViewProps, animate _: Bool) {
+  func updateTextAndSize(fullMessage: FullMessage, props _: MessageViewProps, motion _: MessageRowMotion) {
     self.fullMessage = fullMessage
     updateText()
   }

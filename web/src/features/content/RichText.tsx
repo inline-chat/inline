@@ -13,6 +13,8 @@ import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { themeColor } from "@inline/ui/tokens/theme-color.stylex"
+import { codeBlockTextClass } from "../message/code-font"
+import { findMarkClass } from "../message/find-mark"
 import type { RowContent } from "./row-content"
 
 export function RichTextView(props: { text: RichText; ctx: RowContent }) {
@@ -29,6 +31,9 @@ export function RichTextView(props: { text: RichText; ctx: RowContent }) {
     />
   )
 }
+
+/** 12 px at the default text size, wherever it is nested. */
+const SMALL_TEXT = `calc(${chatText.messageFontSize} * 12 / 13)`
 
 const text = stylex.create({
   root: { minInlineSize: 0, overflowWrap: "anywhere" },
@@ -51,7 +56,7 @@ const text = stylex.create({
     borderRadius: radius.control,
     backgroundColor: `color-mix(in srgb, ${color.label} 6%, transparent)`,
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     lineHeight: 1.45,
     whiteSpace: "pre",
     overflowWrap: "normal",
@@ -70,7 +75,7 @@ const text = stylex.create({
     display: "block",
     marginBlockStart: { default: "0.5em", ":first-child": 0 },
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: SMALL_TEXT,
     whiteSpace: "pre-wrap",
   },
   link: {
@@ -129,6 +134,7 @@ const incomingClasses: MessageTextClassNames = {
   root: className(text.root),
   paragraph: className(text.paragraph),
   codeBlock: className(text.codeBlock),
+  codeBlockText: codeBlockTextClass,
   quote: className(text.quote),
   mathBlock: className(text.mathBlock),
   link: className(text.link),
@@ -138,6 +144,7 @@ const incomingClasses: MessageTextClassNames = {
   math: className(text.math),
   code: className(text.code),
   highlight: className(text.highlight),
+  find: findMarkClass,
 }
 
 const outgoingClasses: MessageTextClassNames = {
@@ -157,11 +164,11 @@ export const contentText = stylex.create({
   body: {
     fontFamily: chatText.messageFontFamily,
     fontSize: chatText.messageFontSize,
-    lineHeight: chatText.messageLineHeight,
+    lineHeight: `calc(${font.lineHeightTight} * ${chatText.messageLineSpacing})`,
   },
   secondary: { color: color.secondaryLabel },
   secondaryOutgoing: { color: `color-mix(in srgb, ${color.onAccent} 75%, transparent)` },
-  caption: { fontSize: font.sizeCallout, lineHeight: font.lineHeightTight },
-  mono: { fontFamily: font.familyMono, fontSize: font.sizeCallout },
+  caption: { fontSize: SMALL_TEXT },
+  mono: { fontFamily: font.familyMono, fontSize: SMALL_TEXT },
   ellipsis: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minInlineSize: 0 },
 })

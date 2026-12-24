@@ -1,95 +1,133 @@
 import { describe, expect, it } from "vitest"
-import { createImagePreparer, planImage, type DecodedImage, type ImageCodec } from "./prepare-image"
+import { PART_SIZE } from "../constants"
+import { ascii, chunk, exif, jpeg, png, type Bytes } from "../testing/pictures"
+import { createImagePreparer, sendsAsFile, type ImageCodec } from "./prepare-image"
 
-/**
- * A fake codec: a "file" is a JSON header with its dimensions, padded to a
- * size. Encoding returns a blob whose size follows pixels and quality, and
- * whose type can be forced, as WebKit does when it cannot encode a type.
- */
-const image = (width: number, height: number, type: string, size: number) =>
-  new Blob([JSON.stringify({ width, height }).padEnd(size, " ")], { type })
+const camera = jpeg(exif({ make: "Apple" }))
+const picture = (type: string, bytes: Bytes = type === "image/jpeg" ? jpeg() : type === "image/png" ? png() : [1, 2, 3]) => new Blob([Uint8Array.from(bytes)], { type })
 
-const fakeCodec = (options: { returnType?: (requested: string) => string; bytesPerPixel?: number; undecodable?: boolean } = {}) => {
-  const closed: number[] = []
-  const encodes: { width: number; height: number; type: string; quality?: number }[] = []
-  let opened = 0
+/** A codec for a picture of this size. A copy's bytes follow its pixels and quality. */
+const codecFor = (
+  image: { width: number; height: number } | undefined,
+  options: { transparent?: boolean; bytesPerPixel?: number; encodesAs?: string } = {},
+) => {
+  const encodes: { width: number; height: number; type: string; quality: number | undefined }[] = []
+  let open = 0
   const codec: ImageCodec = {
-    async decode(blob) {
-      if (options.undecodable) return undefined
-      const header = JSON.parse((await blob.text()).trim()) as { width: number; height: number }
-      const id = (opened += 1)
-      const decoded: DecodedImage = { ...header, close: () => closed.push(id) }
-      return decoded
+    async decode() {
+      if (!image) throw new Error("not a picture")
+      open += 1
+      return { ...image, close: () => void (open -= 1) }
     },
-    async encode(_image, target) {
-      encodes.push(target)
-      const size = Math.max(1, Math.round(target.width * target.height * (options.bytesPerPixel ?? 0.1) * (target.quality ?? 1)))
-      return new Blob([new Uint8Array(size)], { type: options.returnType?.(target.type) ?? target.type })
-    },
+    draw: (_image, width, height) => ({
+      isTransparent: () => options.transparent ?? false,
+      async encode(type, quality) {
+        encodes.push({ width, height, type, quality })
+        return new Blob([new Uint8Array(Math.ceil(width * height * (options.bytesPerPixel ?? 0.01) * (quality ?? 1)))], { type: options.encodesAs ?? type })
+      },
+    }),
   }
-  return { codec, closed, encodes, opened: () => opened }
+  const prepare = (file: Blob) => createImagePreparer(codec).prepareImage(file)
+  return { prepare, photos: () => encodes.filter(({ width, height }) => Math.max(width, height) > 40), encodes, open: () => open }
 }
 
-describe("image preparation", () => {
-  it("resizes a JPEG to 1600 px at quality 0.87", async () => {
-    const fake = fakeCodec()
-    const result = await createImagePreparer(fake.codec).prepareImage(image(4000, 3000, "image/jpeg", 3_000_000), "photo")
-    expect(result).toMatchObject({ kind: "image", mimeType: "image/jpeg", width: 1600, height: 1200, reencoded: true })
-    expect(fake.encodes.find((target) => target.width === 1600)).toEqual({ width: 1600, height: 1200, type: "image/jpeg", quality: 0.87 })
-    expect(fake.closed).toEqual([1])
+describe("a photo", () => {
+  it("goes at 1600 px when a camera took it, and at 2560 px when it is anything else", async () => {
+    const fake = codecFor({ width: 4000, height: 3000 })
+    expect(await fake.prepare(picture("image/jpeg", camera))).toMatchObject({ kind: "photo", mimeType: "image/jpeg", width: 1600, height: 1200 })
+    expect(await fake.prepare(picture("image/jpeg"))).toMatchObject({ kind: "photo", mimeType: "image/jpeg", width: 2560, height: 1920 })
+    expect(fake.photos()).toEqual([
+      { width: 1600, height: 1200, type: "image/jpeg", quality: 0.8 },
+      { width: 2560, height: 1920, type: "image/jpeg", quality: 0.8 },
+    ])
+    expect(fake.open()).toBe(0)
   })
 
-  it("keeps PNG as PNG within 1280 px", async () => {
-    const fake = fakeCodec()
-    const result = await createImagePreparer(fake.codec).prepareImage(image(1000, 2560, "image/png", 5_000_000), "photo")
-    expect(result).toMatchObject({ kind: "image", mimeType: "image/png", width: 500, height: 1280 })
+  it("is never enlarged", async () => {
+    expect(await codecFor({ width: 800, height: 600 }).prepare(picture("image/webp"))).toMatchObject({ width: 800, height: 600 })
   })
 
-  it("sends the original when compression does not pay (ratio over 0.8)", async () => {
-    const fake = fakeCodec({ bytesPerPixel: 1 })
-    const source = image(1000, 1000, "image/jpeg", 900_000)
-    const result = await createImagePreparer(fake.codec).prepareImage(source, "photo")
-    expect(result).toMatchObject({ kind: "image", reencoded: false, width: 1000, height: 1000 })
-    if (result.kind === "image") expect(result.blob).toBe(source)
-  })
-
-  it("checks the encoded type: a canvas that returns PNG for JPEG does not pass as JPEG", async () => {
-    const webkitLike = fakeCodec({ returnType: (requested) => (requested === "image/jpeg" ? "image/png" : requested) })
-    const jpeg = await createImagePreparer(webkitLike.codec).prepareImage(image(3000, 2000, "image/jpeg", 2_000_000), "photo")
-    expect(jpeg).toMatchObject({ kind: "image", mimeType: "image/jpeg", reencoded: false })
-    if (jpeg.kind === "image") expect(jpeg.tinyPreview).toBeUndefined()
-    const heic = await createImagePreparer(webkitLike.codec).prepareImage(image(3000, 2000, "image/heic", 2_000_000), "photo")
-    expect(heic).toEqual({ kind: "document", reason: "unsupported" })
-  })
-
-  it("re-encodes types the server does not take as photos to JPEG", async () => {
-    const fake = fakeCodec()
-    const result = await createImagePreparer(fake.codec).prepareImage(image(800, 600, "image/webp", 100_000), "photo")
-    expect(result).toMatchObject({ kind: "image", mimeType: "image/jpeg", width: 800, height: 600, reencoded: true })
-  })
-
-  it("sends animated and undecodable images as documents", async () => {
-    expect(await createImagePreparer(fakeCodec().codec).prepareImage(image(10, 10, "image/gif", 100), "photo"))
-      .toEqual({ kind: "document", reason: "animated" })
-    expect(await createImagePreparer(fakeCodec({ undecodable: true }).codec).prepareImage(image(10, 10, "image/jpeg", 100), "photo"))
-      .toEqual({ kind: "document", reason: "undecodable" })
-  })
-
-  it("makes a tiny JPEG preview within 40 px and keeps the original for a file send", async () => {
-    const fake = fakeCodec()
-    const source = image(4000, 1000, "image/png", 1_000_000)
-    const result = await createImagePreparer(fake.codec).prepareImage(source, "original")
-    expect(fake.encodes).toEqual([{ width: 40, height: 10, type: "image/jpeg", quality: 0.5 }])
-    expect(result).toMatchObject({ kind: "image", width: 4000, height: 1000, reencoded: false })
-    if (result.kind === "image") {
-      expect(result.blob).toBe(source)
-      expect(result.tinyPreview?.length).toBeGreaterThan(0)
+  it("is a JPEG, and a PNG only when some of it is see-through", async () => {
+    const size = { width: 3000, height: 1000 }
+    for (const type of ["image/png", "image/webp", "image/avif", "image/heic"]) {
+      expect(await codecFor(size).prepare(picture(type))).toMatchObject({ kind: "photo", mimeType: "image/jpeg", width: 2560 })
+      const seeThrough = codecFor(size, { transparent: true })
+      expect(await seeThrough.prepare(picture(type))).toMatchObject({ kind: "photo", mimeType: "image/png", width: 2560 })
+      expect(seeThrough.photos()).toEqual([{ width: 2560, height: 853, type: "image/png", quality: undefined }])
     }
   })
 
-  it("plans from the Mac client's limits", () => {
-    expect(planImage("image/jpeg", 1000, 800)).toMatchObject({ width: 1000, height: 800, type: "image/jpeg", minimumRatio: 0.8 })
-    expect(planImage("image/png", 2560, 2560)).toMatchObject({ width: 1280, height: 1280, type: "image/png", minimumRatio: 0.9 })
-    expect(planImage("image/avif", 3200, 100)).toMatchObject({ width: 1600, height: 50, originalUsable: false })
+  it("from a camera gives up a little quality to go in one part, and none when that does not help", async () => {
+    const size = { width: 1600, height: 1200 }
+    const qualities = async (bytesAtFullQuality: number, file = picture("image/jpeg", camera)) => {
+      const fake = codecFor(size, { bytesPerPixel: bytesAtFullQuality / (1600 * 1200) })
+      const photo = await fake.prepare(file)
+      return { tried: fake.photos().map(({ quality }) => quality), sent: photo.blob.size }
+    }
+    expect(await qualities(PART_SIZE / 0.8)).toEqual({ tried: [0.8], sent: PART_SIZE })
+    expect((await qualities(PART_SIZE / 0.73)).tried).toEqual([0.8, 0.72])
+    const least = await qualities(PART_SIZE / 0.69)
+    expect(least.tried).toEqual([0.8, 0.72, 0.68])
+    expect(least.sent).toBeLessThanOrEqual(PART_SIZE)
+    const big = await qualities(PART_SIZE * 2)
+    expect(big).toEqual({ tried: [0.8, 0.72, 0.68], sent: Math.ceil(PART_SIZE * 2 * 0.8) })
+    // A screenshot's text comes first.
+    expect((await qualities(PART_SIZE / 0.73, picture("image/jpeg"))).tried).toEqual([0.8])
+  })
+
+  it("is the file itself when a copy would not be smaller and there is nothing to take out", async () => {
+    const size = { width: 1000, height: 1000 }
+    for (const type of ["image/jpeg", "image/png"]) {
+      const file = picture(type)
+      expect(await codecFor(size).prepare(file)).toMatchObject({ kind: "photo", blob: file, mimeType: type, width: 1000, height: 1000 })
+      // The copy is smaller, or smaller on every side.
+      expect((await codecFor(size, { bytesPerPixel: 0 }).prepare(file)).blob).not.toBe(file)
+      expect((await codecFor({ width: 3000, height: 3000 }).prepare(file)).blob).not.toBe(file)
+    }
+    for (const file of [picture("image/jpeg", camera), picture("image/png", png(chunk("tEXt", ascii("Author\0Ada")))), picture("image/webp")]) {
+      expect((await codecFor(size).prepare(file)).blob).not.toBe(file)
+    }
+  })
+
+  it("comes with a tiny JPEG, unless the browser cannot make one", async () => {
+    const fake = codecFor({ width: 4000, height: 1000 })
+    const photo = await fake.prepare(picture("image/png"))
+    expect(fake.encodes.at(-1)).toEqual({ width: 40, height: 10, type: "image/jpeg", quality: 0.5 })
+    expect(photo.kind === "photo" && photo.tinyPreview?.length).toBeGreaterThan(0)
+  })
+})
+
+describe("an image that is not shown as a photo", () => {
+  it("is too thin or too tiny (the Mac's rule)", () => {
+    expect([[49, 49], [2100, 100], [100, 2001]].map(([width, height]) => sendsAsFile(width!, height!))).toEqual([true, true, true])
+    expect([[50, 49], [2000, 100], [50, 50]].map(([width, height]) => sendsAsFile(width!, height!))).toEqual([false, false, false])
+  })
+
+  it("goes as its own file, without what says where, when and with what it was taken", async () => {
+    const cases = [
+      codecFor({ width: 4200, height: 200 }),
+      codecFor({ width: 40, height: 30 }),
+      // Nothing this browser draws, as Chrome with an HEIC.
+      codecFor(undefined),
+      // An engine that encodes another type than asked.
+      codecFor({ width: 800, height: 600 }, { encodesAs: "image/bmp" }),
+    ]
+    for (const fake of cases) {
+      const prepared = await fake.prepare(picture("image/jpeg", camera))
+      expect(prepared.kind).toBe("file")
+      expect(Array.from(new Uint8Array(await prepared.blob.arrayBuffer()))).toEqual(jpeg())
+      expect(prepared.blob.type).toBe("image/jpeg")
+      const plain = picture("image/jpeg")
+      expect(await fake.prepare(plain)).toEqual({ kind: "file", blob: plain })
+      expect(fake.open()).toBe(0)
+    }
+  })
+
+  it("is one that would stop moving", async () => {
+    const frames = png(chunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0]))
+    const webp = [...ascii("RIFF"), 22, 0, 0, 0, ...ascii("WEBPVP8X"), 10, 0, 0, 0, 0x02, ...Array<number>(9).fill(0)]
+    for (const moving of [picture("image/gif", ascii("GIF89a")), picture("image/png", frames), picture("image/webp", webp)]) {
+      expect(await codecFor({ width: 800, height: 600 }).prepare(moving)).toEqual({ kind: "file", blob: moving })
+    }
   })
 })

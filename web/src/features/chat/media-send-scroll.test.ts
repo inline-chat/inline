@@ -2,6 +2,7 @@
 import type { ChatID, UserID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
+import { DraftSaves } from "@inline/view/features"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { scriptedCore } from "../media/test-support"
@@ -40,6 +41,7 @@ const setup = (extra: Partial<ChatComposerDeps> = {}) => {
   const chat = {
     chatId,
     disposed: false,
+    drafts: new DraftSaves({} as never),
     model: { draft: signal(undefined), draftKnown: signal(true), messageRow: () => undefined, draftSent: () => {}, takeUnfinishedEdit: () => undefined, windowSub: 1, window: signal({ atLatest: true }) },
     timeline: { userSent: () => log.push("to latest") },
     initialDraft: () => undefined,

@@ -29,7 +29,7 @@ const setup = (options: { window?: boolean; proven?: [number, number] } = {}) =>
     db.replaceResidentMessageWindow(chat, ids(41, 60).map((id) => messageKey(chat, messageId(id))), true)
   }
   const latest = (from: number, newest: number) =>
-    db.admitHistoryPage(chat, [[BigInt(from), (1n << 63n) - 1n]], ids(from, newest).map(messageId), messageId(newest))
+    db.admitHistoryPage(chat, [[BigInt(from), (1n << 63n) - 1n]], ids(from, newest).map(messageId), BigInt(newest))
   if (options.window && options.proven) latest(...options.proven)
   return {
     db,
@@ -87,7 +87,7 @@ describe("history nobody sent is never claimed", () => {
   it("when a chat with nothing proven is opened at an old place before its sync arrives", () => {
     const s = setup()
     s.ahead(65)
-    s.db.admitHistoryPage(chat, [[1n, 22n]], ids(1, 22).map(messageId), messageId(65))
+    s.db.admitHistoryPage(chat, [[1n, 22n]], ids(1, 22).map(messageId), 65n)
     s.sync(...ids(61, 65))
     expect(s.claims(61, 65)).toBe(true)
     expect(s.claims(23, 60)).toBe(false)
@@ -96,8 +96,8 @@ describe("history nobody sent is never claimed", () => {
   it("when a page of the newest and one of an old place leave the middle unread", () => {
     const s = setup()
     s.ahead(200)
-    s.db.admitHistoryPage(chat, [[1n, 22n]], ids(1, 22).map(messageId), messageId(200))
-    s.db.admitHistoryPage(chat, [[151n, (1n << 63n) - 1n]], ids(151, 200).map(messageId), messageId(200))
+    s.db.admitHistoryPage(chat, [[1n, 22n]], ids(1, 22).map(messageId), 200n)
+    s.db.admitHistoryPage(chat, [[151n, (1n << 63n) - 1n]], ids(151, 200).map(messageId), 200n)
     s.sync(...ids(61, 110))
     expect(s.claims(61, 110)).toBe(true)
     expect(s.claims(23, 60)).toBe(false)

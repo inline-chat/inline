@@ -38,6 +38,7 @@ export type DemoDeliverContent =
   | "blocks"
   | "buttons"
   | "form"
+  | "images"
 
 export const DEMO_DELIVER_CONTENT: readonly DemoDeliverContent[] = [
   "text",
@@ -59,6 +60,7 @@ export const DEMO_DELIVER_CONTENT: readonly DemoDeliverContent[] = [
   "blocks",
   "buttons",
   "form",
+  "images",
 ]
 
 /** Compose actions other members can show (`UpdateComposeAction`). */
@@ -86,7 +88,9 @@ const COMPOSE_NAMES: readonly string[] = [
  */
 export type DemoActivityLevel = "off" | "low" | "normal" | "busy"
 
-export const DEMO_ACTIVITY_PRESETS: Record<"small" | "medium" | "large", DemoActivityLevel> = {
+export const DEMO_ACTIVITY_PRESETS: Record<DemoConfig["scale"], DemoActivityLevel> = {
+  // Written by hand and looked at: nobody says anything out of turn.
+  team: "off",
   small: "low",
   medium: "normal",
   large: "normal",
@@ -277,7 +281,7 @@ export type DemoResult = {
 export type DemoEvent = DemoStatus | DemoResult
 
 export type DemoConfig = {
-  scale: "small" | "medium" | "large"
+  scale: "small" | "medium" | "large" | "team"
   seed: number
   storage: DemoStorageKind
 }
@@ -297,7 +301,8 @@ export const parseDemoConfig = (value: unknown, defaults: DemoConfig = DEFAULT_D
   const seed = typeof record.seed === "string" ? Number(record.seed) : record.seed
   const storage = record.storage
   return {
-    scale: scale === "small" || scale === "medium" || scale === "large" ? scale : defaults.scale,
+    scale:
+      scale === "small" || scale === "medium" || scale === "large" || scale === "team" ? scale : defaults.scale,
     seed: typeof seed === "number" && Number.isSafeInteger(seed) && seed >= 0 ? seed >>> 0 : defaults.seed,
     storage: storage === "opfs" || storage === "memory" ? storage : defaults.storage,
   }

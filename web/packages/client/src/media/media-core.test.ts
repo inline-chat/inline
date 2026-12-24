@@ -54,6 +54,19 @@ describe("media core", () => {
     expect(server.callsOf(Method.GET_FILE_PART)).toHaveLength(2)
   })
 
+  it("removes sources a crash left without a job, an hour after they were written", async () => {
+    const { clock, store, open } = setup()
+    const left = "accounts/acct1/media/uploads/left.body"
+    await store.write(left, testBytes(10))
+    await open("acct1")
+    await clock.advance(0)
+    expect(await store.stat(left)).toBeDefined()
+    await clock.advance(60 * 60 * 1_000)
+    await open("acct1")
+    await clock.advance(0)
+    expect(await store.stat(left)).toBeUndefined()
+  })
+
   it("resumes an unfinished upload when the account core opens again", async () => {
     const { clock, server, open } = setup()
     server.fault({ method: Method.FINISH_UPLOAD, kind: "hold-after" })

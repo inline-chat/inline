@@ -55,6 +55,7 @@ export function SidebarColumn(props: { services: AppServices; shell: ShellModel 
           density={props.services.appearance.sidebarItemSize.get()}
           unreadStyle={props.services.appearance.unreadBadgeStyle.get() === "numbered" ? "count" : "dot"}
           onOpened={(event) => props.shell.openedFromSidebar(event)}
+          onMove={props.shell.session.actions.moveInSidebar}
         />
       </div>
       <SidebarStatus shell={props.shell} />

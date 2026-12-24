@@ -10,15 +10,8 @@
  * Framework-free; the composer view draws it (`ComposerView.tsx`).
  */
 
-import {
-  mediaSendIntents,
-  newAttachmentId,
-  newClientKey,
-  optimisticMediaRow,
-  type AttachmentInfo,
-  type IntentResult,
-  type MessageRow,
-} from "@inline/core-protocol"
+import { newClientKey, type AttachmentInfo, type IntentResult, type MessageRow } from "@inline/core-protocol"
+import { mediaSendIntents, newAttachmentId, optimisticMediaRow } from "@inline/core-protocol/media-sends"
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { MAX_VOICE_MS, pageVoiceEnv, VoiceRecorder, type VoiceRecorderEnv, type VoiceRecording } from "@inline/platform"
 import { signal, type ReadSignal, type StoreClient } from "@inline/reactive"
@@ -35,6 +28,8 @@ export type VoiceMessageOptions = {
   readonly silent?: () => boolean
   /** Where the optimistic row goes (`appendTo` the chat window), as for other sends. */
   readonly placeRow?: (row: MessageRow) => { row: MessageRow; appendTo?: number[] }
+  /** The microphone is about to listen: what plays should stop. */
+  readonly onStart?: () => void
   /** Seconds since the epoch. */
   readonly now?: () => number
 }
@@ -65,6 +60,7 @@ export class VoiceMessage {
   async start(): Promise<void> {
     this.#error.set(null)
     this.#cancelled = false
+    this.#options.onStart?.()
     try {
       await this.recorder.start(() => void this.send())
     } catch (error) {

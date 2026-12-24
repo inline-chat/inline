@@ -13,6 +13,7 @@ import type { ComposerClassNames } from "@inline/composer"
 import { attach, createModel } from "@inline/reactive/solid"
 import { LazyContextMenu } from "@inline/ui"
 import { CloseIcon, IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
+import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -395,7 +396,10 @@ const styles = stylex.create({
     scrollPaddingBlock: composerSize.textPaddingBlock,
     paddingInlineStart: composerSize.textPaddingInline,
     paddingInlineEnd: space.sm,
-    lineHeight: composerSize.lineHeight,
+    // A draft reads like the message it becomes.
+    fontFamily: chatText.messageFontFamily,
+    fontSize: chatText.messageFontSize,
+    lineHeight: `calc(${composerSize.lineHeight} * ${chatText.messageLineSpacing})`,
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
     textAlign: "start",
@@ -414,7 +418,9 @@ const styles = stylex.create({
     paddingBlock: composerSize.textPaddingBlock,
     paddingInlineStart: composerSize.textPaddingInline,
     paddingInlineEnd: space.sm,
-    lineHeight: composerSize.lineHeight,
+    fontFamily: chatText.messageFontFamily,
+    fontSize: chatText.messageFontSize,
+    lineHeight: `calc(${composerSize.lineHeight} * ${chatText.messageLineSpacing})`,
     color: color.placeholderText,
     pointerEvents: "none",
     userSelect: "none",

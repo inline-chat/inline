@@ -5,10 +5,9 @@ export type {
   MutationConfig,
   LocalTransaction,
   LocalTransactionContext,
-  TransactionBlocker,
-  TransactionBlockerState,
+  Readiness,
 } from "./transaction"
-export { Query, Mutation, chatCreatedBlocker } from "./transaction"
+export { Query, Mutation } from "./transaction"
 export type { TransactionError } from "./transaction-errors"
 export { TransactionErrors, TransactionFailure } from "./transaction-errors"
 export { messageModel } from "./mappers"
@@ -48,7 +47,7 @@ export { GetChatTransaction, getChat } from "./get-chat"
 export {
   GetChatHistoryMode,
   GetChatHistoryTransaction,
-  getChatHistory,
+  getChatHistory, queryChatHistory,
   type GetChatHistoryContext,
 } from "./get-chat-history"
 export { GetMessagesTransaction, getMessages } from "./get-messages"

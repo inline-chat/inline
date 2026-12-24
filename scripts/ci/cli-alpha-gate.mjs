@@ -17,7 +17,10 @@ const STABLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export const MIN_ALPHA_INTERVAL_MS = 3 * 60 * 60 * 1000
 /** An unpublished alpha older than this is abandoned: a newer green change gets the next alpha. */
 export const MAX_ALPHA_RESUME_MS = 12 * 60 * 60 * 1000
-const MAIN_COMMIT_WINDOW = 50
+// Main is read a page at a time, back to the last tagged commit. The page limit only ends the
+// walk when that commit is not in main's recent history (no CLI tag yet, or one from a branch).
+const MAIN_COMMIT_PAGE = 100
+const MAIN_COMMIT_PAGES = 10
 const CI_WORKFLOW = "integrations.yml"
 // Path-filtered to CLI inputs on main pushes, so its run marks a CLI change.
 const CLI_CHANGE_WORKFLOW = "cli-update-qualification.yml"
@@ -81,6 +84,18 @@ function latestMainPushRuns(api, workflow) {
   return runs
 }
 
+/** Main's commits, newest first, down to the last tagged commit (not included). */
+function* mainCommitsSince(api, tagged) {
+  for (let page = 1; page <= MAIN_COMMIT_PAGES; page++) {
+    const commits = api(`commits?sha=main&per_page=${MAIN_COMMIT_PAGE}&page=${page}`)
+    for (const { sha } of commits) {
+      if (!SHA.test(sha) || sha === tagged) return
+      yield sha
+    }
+    if (commits.length < MAIN_COMMIT_PAGE) return
+  }
+}
+
 export function committedVersion(api, sha) {
   const file = api(`contents/Cargo.toml?ref=${sha}`)
   const contents = Buffer.from(file.content, file.encoding === "base64" ? "base64" : "utf8").toString("utf8")
@@ -125,9 +140,9 @@ export function selectCliAlpha({ api = github, event = "workflow_dispatch", now 
   const changes = latestMainPushRuns(api, CLI_CHANGE_WORKFLOW)
 
   let running = null, candidate = null
-  for (const commit of api(`commits?sha=main&per_page=${MAIN_COMMIT_WINDOW}`)) {
-    const sha = commit.sha
-    if (!SHA.test(sha) || sha === published?.sha) break
+  // Every commit since the last tag is a candidate, however many landed on top of it: a fixed
+  // window lost the only green change under three stacked pushes (56 commits, December 2026).
+  for (const sha of mainCommitsSince(api, published?.sha)) {
     const change = changes.get(sha)
     if (!change) continue
     const build = ci.get(sha)

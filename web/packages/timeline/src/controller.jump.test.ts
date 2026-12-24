@@ -134,6 +134,31 @@ describe("jump to a message outside the window", () => {
     expect(h.controller.highlight.peek()).toBeNull()
   })
 
+  it("stays where the reader is when the target cannot be reached", () => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(150, 200), LATEST_PAGE)
+    h.scrollAndSettle(-300)
+    const offset = h.fake.offset()
+    h.act(() => h.controller.jumpToMessage(mid(60)))
+    h.update(history(150, 200), { ...LATEST_PAGE, loading: "initial" })
+    h.advance(2000)
+    expect(h.controller.spinner.peek()).toBe(false)
+    h.update(history(150, 200), LATEST_PAGE)
+    h.advance(450)
+    expect(h.fake.offset()).toBe(offset)
+    expect(h.controller.mode.peek()).toBe("reading")
+    expect(h.controller.debug().jump).toBeNull()
+  })
+
+  it("ends when the core has nothing new to say", () => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(150, 200), LATEST_PAGE)
+    h.act(() => h.controller.jumpToMessage(mid(60)))
+    h.advance(5000)
+    expect(h.controller.debug().jump).toBeNull()
+    expect(h.controller.mode.peek()).toBe("following")
+  })
+
   it("is abandoned when the user scrolls before the rows arrive", () => {
     const h = createHarness()
     h.open({ kind: "latest" }, history(150, 200), LATEST_PAGE)
@@ -173,6 +198,28 @@ describe("jump to latest", () => {
     expect(h.controller.mode.peek()).toBe("following")
     atBottom(h)
     expect(h.controller.latestButton.peek().visible).toBe(false)
+  })
+
+  it.each([
+    ["near", 185],
+    ["far", 50],
+  ])("from %s, it ends at the newest message however many come meanwhile", (_from, id) => {
+    const h = createHarness()
+    h.open({ kind: "latest" }, history(1, 200))
+    h.act(() => h.controller.jumpToMessage(mid(id)))
+    h.advance(1_000)
+    h.act(() => h.controller.jumpToLatest())
+    h.update(history(1, 220), { ...LIVE })
+    h.advance(100)
+    h.update(history(1, 240), { ...LIVE })
+    h.advance(1_500)
+    expect(h.fake.keys().at(-1)).toBe(key(240))
+    expect(h.controller.mode.peek()).toBe("following")
+    atBottom(h)
+    h.update(history(1, 241), { ...LIVE })
+    h.advance(500)
+    expect(h.fake.keys().at(-1)).toBe(key(241))
+    atBottom(h)
   })
 
   it("loads latest when the window is in history, then lands at the bottom", () => {

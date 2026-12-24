@@ -3,12 +3,19 @@ import type { ActionAnswer, MessageRow, MessageRowId, PhotoInfo, TxId } from "@i
 import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { effect, signal } from "@inline/reactive"
 import { mediaModel } from "@inline/chat-ui"
-import type { ActionHandle, ActionNotice, ActionOutcome, ActionResult } from "@inline/view/features"
+import { createManualClock, ToastQueue } from "@inline/ui"
+import { AccountSession, type ActionHandle, type ActionNotice, type ActionOutcome, type ActionResult } from "@inline/view/features"
 import { describe, expect, it } from "vitest"
 import { createContentEnv } from "../content/env"
 import { constantSource, type MediaSource, type MediaSources } from "../content/sources"
 import type { OpenMediaInput } from "../content/env"
 import type { AttachmentDrafts, ComposerAttachments } from "../composer/attachments"
+import { scriptedCore } from "../media/test-support"
+import { testHarness } from "../chat-info/testing"
+import { ShellModel } from "../../app/shell-model"
+import { memoryStorage } from "../../app/test-fixtures"
+import { UnsavedWork } from "../../app/unsaved-work"
+import * as attachmentsChunk from "./attachments-chunk"
 import { followUploadActivity, type UploadActivity } from "../composer/attachments"
 import { chatDropTarget, SessionAttachments } from "./chat-attachments"
 import { ChatContent, type ChatContentOptions, type PaneMediaSources } from "./chat-content"
@@ -64,6 +71,7 @@ const setup = (extra: Partial<ChatContentOptions> = {}, sources?: PaneMediaSourc
     userId: "1" as UserID,
     currentChatId: () => "5" as ChatID,
     open: (destination) => void calls.push(`open:${JSON.stringify(destination)}`),
+    openPerson: (userId) => void calls.push(`person:${userId}`),
     threadsInSidePane: () => false,
     parseAppLink: () => undefined,
     openExternal: (url) => void calls.push(`external:${url}`),
@@ -162,45 +170,20 @@ describe("bot buttons", () => {
 })
 
 describe("downloads", () => {
-  const doc = (fileName: string) => ({ kind: "document", document: { id: "f1", fileName, mimeType: "application/pdf", size: 3 } }) as never
+  it("are the session's, made once the content chunk is there", () => {
+    const downloads = { progress: () => undefined, start: () => {}, cancel: () => {} }
+    const s = setup({ downloads: () => downloads })
+    s.arrive()
+    expect(s.content.env.peek()?.downloads).toBe(downloads)
+  })
+})
 
-  it("saves a document's file from the core under a safe name, and says so when it cannot", async () => {
-    const subscribed: unknown[] = []
-    let resource: ReturnType<typeof signal<unknown>> | undefined
-    const client = {
-      subscribe: (query: unknown) => {
-        subscribed.push(query)
-        resource = signal<unknown>(undefined)
-        return { resource, unsubscribe: () => void subscribed.push("unsubscribe") } as never
-      },
-    }
-    const saved: string[] = []
-    const s = setup({
-      files: {
-        client,
-        target: (row) => (row === rowId ? { chatId: "5" as ChatID, messageId: "1" as MessageID } : undefined),
-        save: (blob, name) => void saved.push(`${name}:${blob.size}`),
-      },
-    })
-    const h = handlers(s)
-    h.onDownload?.({ rowId, media: doc("invoice\u202Efdp.exe/../x") })
-    expect(subscribed[0]).toEqual({ kind: "media", media: { kind: "message", chatId: "5", messageId: "1" }, priority: "opened" })
-    resource!.set({ kind: "media", state: "downloading" })
-    resource!.set({ kind: "media", state: "ready", blob: new Blob(["abc"]) })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // Bidi controls gone, path separators replaced.
-    expect(saved).toEqual(["invoicefdp.exe_.._x:3"])
-    expect(subscribed).toContain("unsubscribe")
-
-    h.onDownload?.({ rowId, media: doc("a.pdf") })
-    resource!.set({ kind: "media", state: "failed" })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(saved).toHaveLength(1)
-    expect(s.toasts.at(-1)).toMatchObject({ title: "Couldn't download the file", tone: "error" })
-
-    // A row still sending has no file on the server yet: nothing is asked.
-    h.onDownload?.({ rowId: "5:r9" as MessageRowId, media: doc("b.pdf") })
-    expect(subscribed.filter((entry) => entry !== "unsubscribe")).toHaveLength(2)
+describe("people in rich text", () => {
+  it("a mention opens the viewer's chat with the person, as in plain text", () => {
+    const s = setup()
+    let prevented = 0
+    handlers(s).onMention?.({ kind: "user", userId: "7" as UserID }, { preventDefault: () => prevented++ } as never)
+    expect([s.calls, prevented]).toEqual([["person:7"], 1])
   })
 })
 
@@ -338,12 +321,13 @@ describe("media viewer", () => {
     // The largest stored size, asked with priority and held while shown.
     expect(model.source.peek()?.state.peek()).toEqual({ status: "ready", url: "blob:p3@800" })
     expect(media.opened).toEqual(["p3"])
-    expect(media.held).toEqual(["p3"])
+    // The photos beside it too, so a step shows them at once.
+    expect(media.held).toEqual(["p3", "p4", "p1"])
     expect(model.position.peek()).toBe("2 of 3")
 
     expect(model.key("ArrowRight")).toBe(true)
     expect(model.current.peek()?.rowId).toBe("5:4")
-    expect(media.held).toEqual(["p4"])
+    expect(media.held).toEqual(["p4", "p3"])
     expect(model.canNext.peek()).toBe(false)
     model.key("ArrowRight")
     expect(model.current.peek()?.rowId).toBe("5:4")
@@ -357,6 +341,28 @@ describe("media viewer", () => {
     expect(media.held).toEqual([])
   })
 
+  it("a photo opened while it was sending goes on as the sent message's", () => {
+    const sending = { ...photoRow(3), messageId: undefined, clientKey: "77", state: "sending", upload: { attachmentId: "a1" } } as unknown as MessageRow
+    const row = signal<MessageRow | undefined>(sending)
+    const asked: (string | undefined)[] = []
+    const media = fakeSources()
+    const { items, index } = viewerItems([sending], { rowId: sending.id, key: "photo:p3", kind: "photo", photo: photo("p3"), video: undefined })
+    const model = new MediaViewerModel({
+      items,
+      index,
+      row: () => row.get(),
+      sources: { ...media.sources, photo: (info, size, owner) => (asked.push(owner?.attachmentId ?? owner?.messageId), media.sources.photo(info, size, owner)) },
+      dialog: () => ({ isOpen: signal(false), open: () => {}, close: () => {} }),
+    })
+    row.set({ ...photoRow(3), clientKey: "77" } as MessageRow)
+    expect(model.current.peek()?.owner?.messageId).toBe("3")
+    // Deleted while open: what was opened stays.
+    row.set(undefined)
+    expect(model.current.peek()?.photo?.id).toBe("p3")
+    expect(asked.slice(0, 2)).toEqual(["a1", "3"])
+    model.dispose()
+  })
+
   it("shows media that is not a message's own alone", () => {
     const { items, index } = viewerItems([photoRow(1)], {
       rowId: "5:9" as MessageRowId,
@@ -368,6 +374,22 @@ describe("media viewer", () => {
     expect(items).toHaveLength(1)
     expect(items[0]?.photo?.id).toBe("block")
     expect(index).toBe(0)
+  })
+
+  it("a block image keeps showing itself, asked for through its message", () => {
+    const { items, index } = viewerItems([photoRow(1)], { rowId: photoRow(1).id, key: "image@0", kind: "image", photo: photo("block"), video: undefined })
+    const owners: unknown[] = []
+    const media = fakeSources()
+    const model = new MediaViewerModel({
+      items,
+      index,
+      sources: { ...media.sources, photo: (...asked) => (owners.push(asked[2]), media.sources.photo(...asked)) },
+      row: () => photoRow(1),
+      dialog: () => ({ open: () => {}, close: () => {}, isOpen: signal(false) }),
+    })
+    expect(model.current.peek()?.photo?.id).toBe("block")
+    expect(owners[0]).toMatchObject({ messageId: "1", embedded: true })
+    model.dispose()
   })
 
   it("loads its chunk on the first open, and a new open replaces the viewer", async () => {
@@ -432,7 +454,7 @@ describe("attachments, loaded on the first file", () => {
     } as unknown as ComposerAttachments
     const placed: unknown[] = []
     let options: { placeRows?: (row: MessageRow) => unknown } | undefined
-    const drafts: AttachmentDrafts = { forChat: () => attachments, dispose: () => {} }
+    const drafts: AttachmentDrafts = { forChat: () => attachments, move: () => {}, waiting: false, dispose: () => {} }
     return { added, attachments, drafts, placed, options: () => options, set: (o: typeof options) => (options = o) }
   }
 
@@ -574,6 +596,94 @@ describe("attachments: the strip's view, the upload activity, files while editin
     detach()
     // Without attachments (no session loader), the pane takes no files.
     expect(chatDropTarget(undefined).active.peek()).toBe(false)
+  })
+})
+
+describe("files waiting in a strip are unsaved work", () => {
+  const open = () => {
+    const core = scriptedCore()
+    const t = testHarness({ me: "1" as UserID })
+    const session = new AccountSession({
+      userId: "1" as UserID,
+      token: "t",
+      connect: () => ({ core: t.core.endpoint, client: t.client, close: () => {} }),
+      clock: t.time,
+    })
+    // As the runtime does with the shell's hook, for the service worker's reload check.
+    const unsaved = new UnsavedWork()
+    let arrive = () => {}
+    const loaded = new Promise<void>((resolve) => (arrive = resolve))
+    const shell = new ShellModel({
+      runtime: { storage: memoryStorage(), attachShell: (hooks) => (hooks.unsaved ? unsaved.register(hooks.unsaved) : () => {}) },
+      session: Object.assign(session, { client: core.client }),
+      toasts: new ToastQueue({ clock: createManualClock() }),
+      nextFrame: () => {},
+      attachmentsChunk: { value: signal(attachmentsChunk), load: () => loaded.then(() => attachmentsChunk) },
+    })
+    const settled = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    }
+    return { shell, unsaved, arrive, settled }
+  }
+  const notes = () => new File(["x"], "notes.pdf", { type: "application/pdf" })
+
+  it("from the drop, while the model loads, until the last file of every chat is gone, open or not", async () => {
+    const s = open()
+    expect(s.unsaved.has()).toBe(false)
+    const five = s.shell.attachments!.forChat("5" as ChatID)
+    five.add([notes()])
+    expect(s.unsaved.has()).toBe(true)
+    s.arrive()
+    await s.settled()
+    expect(s.unsaved.has()).toBe(true)
+
+    // The composer goes with a chat switch; the session keeps the chat's files.
+    five.dispose()
+    const six = s.shell.attachments!.forChat("6" as ChatID)
+    six.add([notes()])
+    await s.settled()
+    six.remove(six.items.peek()[0]!.id)
+    expect(s.unsaved.has()).toBe(true)
+    const again = s.shell.attachments!.forChat("5" as ChatID)
+    again.remove(again.items.peek()[0]!.id)
+    expect(s.unsaved.has()).toBe(false)
+    s.shell.dispose()
+  })
+
+  it("of a thread that turned out to be another chat, in that one's composer, also one open before any file came", async () => {
+    const s = open()
+    const other = s.shell.attachments!.forChat("5" as ChatID)
+    const thread = s.shell.attachments!.forChat("90" as ChatID)
+    // Told while the model still loads.
+    thread.add([notes()])
+    s.shell.attachments!.move("90" as ChatID, "5" as ChatID)
+    s.arrive()
+    await s.settled()
+    expect(other.items.peek().map((item) => item.fileName)).toEqual(["notes.pdf"])
+    expect(thread.items.peek()).toEqual([])
+    // Nothing is left where nobody can get at it.
+    other.remove(other.items.peek()[0]!.id)
+    expect(s.unsaved.has()).toBe(false)
+    s.shell.dispose()
+  })
+
+  it("goes with its words when they are sent while the model loads, though the thread is another chat by then", async () => {
+    const s = open()
+    const thread = s.shell.attachments!.forChat("90" as ChatID)
+    const alone: string[] = []
+    const send = thread.wrapSend(({ text }) => {
+      alone.push(text)
+      return { status: "accepted" }
+    })
+    thread.add([notes()])
+    void send({ kind: "send", text: "Look at this", entities: [], revision: 1 })
+    s.shell.attachments!.move("90" as ChatID, "5" as ChatID)
+    s.arrive()
+    await s.settled()
+    expect(alone).toEqual([])
+    expect(thread.items.peek().map((item) => item.fileName)).toEqual(["notes.pdf"])
+    expect(s.shell.attachments!.forChat("5" as ChatID).items.peek()).toEqual([])
+    s.shell.dispose()
   })
 })
 

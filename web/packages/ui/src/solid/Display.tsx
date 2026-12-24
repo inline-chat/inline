@@ -1,9 +1,9 @@
-/** Small display primitives: Kbd, Badge, Avatar, Progress, Separator, ScrollArea. */
+/** Small display primitives: Badge, Avatar, Progress, Separator, ScrollArea. */
 
 import * as stylex from "@stylexjs/stylex"
 import { sx } from "./styles"
 import type { JSX } from "@solidjs/web"
-import { For, Show } from "solid-js"
+import { Show } from "solid-js"
 import { avatarStyle, initials } from "../avatar/avatar"
 import { AvatarPhoto } from "./AvatarPhoto"
 import { color } from "../tokens/color.stylex"
@@ -12,17 +12,6 @@ import { motion } from "../tokens/motion.stylex"
 import { radius } from "../tokens/radius.stylex"
 import { size } from "../tokens/size.stylex"
 import { space } from "../tokens/space.stylex"
-
-/** A key or chord, e.g. <Kbd keys={["⌘", "K"]} />. */
-export function Kbd(props: { keys: readonly string[]; label?: string }) {
-  return (
-    <kbd aria-label={props.label} {...stylex.attrs(styles.kbdGroup)}>
-      <For each={props.keys} keyed={false}>
-        {(key) => <kbd {...stylex.attrs(styles.kbd)}>{key()}</kbd>}
-      </For>
-    </kbd>
-  )
-}
 
 export type BadgeTone = "neutral" | "accent" | "success" | "warning" | "danger"
 
@@ -137,22 +126,6 @@ const slide = stylex.keyframes({
 })
 
 const styles = stylex.create({
-  kbdGroup: { display: "inline-flex", gap: space.xxs, fontFamily: "inherit" },
-  kbd: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    minWidth: "18px",
-    height: "18px",
-    paddingInline: space.xs,
-    boxSizing: "border-box",
-    fontFamily: font.familySystem,
-    fontSize: font.sizeSubheadline,
-    color: color.secondaryLabel,
-    backgroundColor: color.controlHover,
-    borderRadius: radius.small,
-    boxShadow: `inset 0 -1px 0 ${color.separator}`,
-  },
   badge: {
     display: "inline-flex",
     alignItems: "center",

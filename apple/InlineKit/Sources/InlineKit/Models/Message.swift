@@ -224,7 +224,7 @@ public struct Message: FetchableRecord, Identifiable, Codable, Hashable, Persist
   /// Filtered to the authenticated actor by FullMessage.queryRequest.
   public static let currentUserAcknowledgement = hasOne(
     Acknowledgement.self,
-    using: ForeignKey(["chatId"], to: ["chatId"])
+    using: ForeignKey(["chatId", "maxId"], to: ["chatId", "messageId"])
   )
 
   public static let chat = belongsTo(Chat.self)
@@ -2182,6 +2182,9 @@ public extension Message {
       let chunk = Array(messageIds[start ..< min(start + 500, messageIds.count)])
       try Message.filter(Column("chatId") == chatId)
         .filter(chunk.contains(Column("messageId"))).deleteAll(db)
+      // A server deletion can target a message outside the local cache.
+      try Acknowledgement.filter(Acknowledgement.Columns.chatId == chatId)
+        .filter(chunk.contains(Acknowledgement.Columns.maxId)).deleteAll(db)
     }
     if promotesLast {
       try promoteLastMessage(db, chatId: chatId)

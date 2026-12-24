@@ -13,9 +13,11 @@ import * as stylex from "@stylexjs/stylex"
 import type { MessageRow, MessageRowId, ReactionSummary } from "@inline/core-protocol"
 import type { MessageID, UserID } from "@inline/ids"
 import { type ReadSignal, signal } from "@inline/reactive"
+import type { TextDocument } from "@inline/chat-ui"
 import { type MessageTextClassNames, type MessageTextHandlers, MessageText } from "@inline/chat-ui/solid"
 import { Avatar, sx } from "@inline/ui/solid"
 import { PIN_ATTRIBUTE } from "../timeline/sticky-attributes"
+import { chatText } from "@inline/ui/tokens/chat-text.stylex"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { radius } from "@inline/ui/tokens/radius.stylex"
@@ -25,7 +27,9 @@ import type { JSX } from "@solidjs/web"
 import { createMemo, For, Show } from "solid-js"
 import type { MessageActionsController } from "./actions"
 import type { ContentRenderOptions, MessageRowContentSource } from "./content-slots"
-import type { FindRanges } from "./find"
+import type { FindRanges, HighlightText } from "./find"
+import { codeBlockTextClass } from "./code-font"
+import { findMarkClass } from "./find-mark"
 import { StateIcon } from "./icons"
 import { type BubbleKind, rowLayout } from "./layout"
 import type { MessageTimes, ReplyPresentation, SenderPresentation } from "./presentation"
@@ -44,7 +48,7 @@ export type MessageRowHandlers = MessageTextHandlers & {
   readonly onReplyClick?: (rowId: MessageRowId, messageId: MessageID) => void
   /** A reaction chip was activated. `reaction.mine` says whether this removes or adds. */
   readonly onReactionClick?: (rowId: MessageRowId, reaction: ReactionSummary) => void
-  /** The sender's name was clicked. */
+  /** The sender's name or avatar was clicked. */
   readonly onSenderClick?: (userId: UserID) => void
 }
 
@@ -86,6 +90,8 @@ export type MessageRowContext = {
    * undefined and do not update when the active match moves.
    */
   readonly highlightRangesFor?: (rowId: MessageRowId) => ReadSignal<FindRanges | undefined> | undefined
+  /** Marks those ranges in the text: chat-ui's `highlightTextDocument`, which loads with find. */
+  readonly highlightText?: () => HighlightText | undefined
   /**
    * Emoji names for the reaction chips' accessible names ("thumbs up, 3,
    * including you"): the emoji feature's `services.loader.engine`. Until it
@@ -101,11 +107,6 @@ export type MessageRowContext = {
   readonly reactorsFor?: (rowId: MessageRowId, emoji: string) => readonly Reactor[] | undefined
   /** The viewer's user ID, so the tooltip says "You". */
   readonly viewerId?: string
-  /**
-   * @deprecated The first, single slot (inside the bubble above the text).
-   * Use `content`; kept so existing callers compile. Ignored when `content` is set.
-   */
-  readonly renderContent?: (message: MessageRow) => JSX.Element
 }
 
 export type MessageRowViewProps = {
@@ -123,12 +124,6 @@ export type MessageRowViewProps = {
   readonly highlight?: number
   /** The timeline item key, written as `data-timeline-key`. */
   readonly itemKey?: string
-  /**
-   * Set by the list's keyboard navigation (0 on the row holding the roving
-   * tab stop, -1 on the others). Rows are not focusable by default, so a
-   * click never focuses (or scrolls to) a row.
-   */
-  readonly tabIndex?: number
 }
 
 const noOptions: ContentRenderOptions = {}
@@ -152,6 +147,10 @@ export function MessageRowView(props: MessageRowViewProps) {
     return actions ? actions.isActive(props.message.id).get() : false
   }
   const findRanges = () => props.context.highlightRangesFor?.(props.message.id)?.get()
+  const marked = (document: TextDocument): TextDocument => {
+    const ranges = findRanges()
+    return ranges ? (props.context.highlightText?.()?.(document, ranges) ?? document) : document
+  }
 
   // Interned: the same object while the row's content shape is the same.
   const plan = createMemo(() => props.context.content?.plan(props.message) ?? null)
@@ -163,10 +162,6 @@ export function MessageRowView(props: MessageRowViewProps) {
     const content = text()
     return content !== null && content.document.blocks.length > 0
   }
-  const legacy = createMemo(() => {
-    const context = props.context
-    return !context.content && context.renderContent ? present(context.renderContent(props.message)) : null
-  })
   const layout = createMemo(() => {
     const content = text()
     const shape = plan()
@@ -176,7 +171,7 @@ export function MessageRowView(props: MessageRowViewProps) {
       firstInGroup: props.firstInGroup,
       lastInGroup: props.lastInGroup,
       emoji: content?.emoji ?? "none",
-      hasExtras: hasReply() || shape !== null || legacy() !== null || unsupported(),
+      hasExtras: hasReply() || shape !== null || unsupported(),
       noBubble: shape?.noBubble === true,
       textDir: content?.document.dir,
       interfaceDir: props.context.interfaceDir,
@@ -191,7 +186,7 @@ export function MessageRowView(props: MessageRowViewProps) {
   const above = createMemo(() => {
     const source = props.context.content
     const shape = plan()
-    if (!source || !shape?.above) return legacy()
+    if (!source || !shape?.above) return null
     // Rich blocks draw the text, so they get the find ranges; otherwise the row's text does.
     const ranges = shape.replacesText ? findRanges() : undefined
     return present(source.render(current, "above", ranges ? { highlightRanges: ranges } : noOptions))
@@ -214,7 +209,7 @@ export function MessageRowView(props: MessageRowViewProps) {
       data-timeline-key={props.itemKey}
       dir={layout().rowDir}
       data-state={props.message.state}
-      tabindex={props.tabIndex}
+      role="article"
       {...sx(styles.row, props.firstInGroup && styles.rowFirst, flash())}
     >
       <Show when={layout().reserveAvatar}>
@@ -222,7 +217,12 @@ export function MessageRowView(props: MessageRowViewProps) {
           <Show when={layout().showAvatar ? props.sender : undefined}>
             {(sender) => (
               // The timeline keeps it in sight while the rest of its group is (`timeline/sticky.ts`).
-              <div {...{ [PIN_ATTRIBUTE]: "" }} {...stylex.attrs(styles.avatarPin)}>
+              // Its click is the name's, which the keyboard and a screen reader reach.
+              <div
+                {...{ [PIN_ATTRIBUTE]: "" }}
+                onClick={() => props.context.handlers.onSenderClick?.(sender().userId)}
+                {...sx(styles.avatarPin, !!props.context.handlers.onSenderClick && styles.clickable)}
+              >
                 <Avatar name={sender().fullName} seed={sender().seed} src={sender().photoUrl} transparent={sender().photoTransparent} size="regular" />
               </div>
             )}
@@ -265,8 +265,7 @@ export function MessageRowView(props: MessageRowViewProps) {
                 // avatar, name, bubble, time and reactions follow the interface.
                 <div dir={layout().textDir} {...sx(styles.text, emojiStyles[layout().emoji])}>
                   <MessageText
-                    document={content().document}
-                    highlightRanges={findRanges()}
+                    document={marked(content().document)}
                     classNames={bubble() === "outgoing" ? outgoingTextClasses : textClasses}
                     onMention={props.context.handlers.onMention}
                     onThreadRef={props.context.handlers.onThreadRef}
@@ -323,7 +322,6 @@ export function MessageRowSignalView(
           reply={props.reply}
           highlight={props.highlight}
           itemKey={props.itemKey}
-          tabIndex={props.tabIndex}
         />
       )}
     </Show>
@@ -335,13 +333,15 @@ export function MessageRowSignalView(
 
 function SenderName(props: { sender: SenderPresentation; onClick: ((userId: UserID) => void) | undefined }) {
   return (
-    <span
-      {...sx(styles.name, dynamic.nameColor(props.sender.color), !!props.onClick && styles.nameClickable)}
+    <button
+      type="button"
+      disabled={!props.onClick}
       onClick={() => props.onClick?.(props.sender.userId)}
+      {...sx(styles.name, dynamic.nameColor(props.sender.color))}
     >
       {/* The name keeps its own glyph order; its place follows the interface. */}
       <bdi>{props.sender.name}</bdi>
-    </span>
+    </button>
   )
 }
 
@@ -552,17 +552,26 @@ const styles = stylex.create({
     display: "block",
     maxInlineSize: "100%",
     blockSize: "16px",
+    paddingBlock: 0,
     paddingInlineStart: "5px",
+    paddingInlineEnd: 0,
     boxSizing: "border-box",
+    borderStyle: "none",
+    borderRadius: "3px",
+    backgroundColor: "transparent",
+    fontFamily: "inherit",
     fontSize: font.sizeCallout,
     fontWeight: font.weightSemibold,
     lineHeight: "16px",
+    textAlign: "start",
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",
     userSelect: "none",
+    cursor: { default: "pointer", ":disabled": "default" },
+    outline: { default: "none", ":focus-visible": `2px solid ${color.focusRing}` },
   },
-  nameClickable: { cursor: "pointer" },
+  clickable: { cursor: "pointer" },
   bubble: {
     position: "relative",
     // Holds the tail's negative z-index: above the bubble's background, under its content.
@@ -608,11 +617,15 @@ const styles = stylex.create({
     minInlineSize: 0,
   },
   bodyPlain: { flexDirection: "column", alignItems: "flex-end" },
+  // What Settings › Message Text changes; the name, the time and the chips keep their sizes.
   text: {
     flexGrow: 1,
     flexShrink: 1,
     flexBasis: "auto",
     minInlineSize: 0,
+    fontFamily: chatText.messageFontFamily,
+    fontSize: chatText.messageFontSize,
+    lineHeight: `calc(${font.lineHeightBody} * ${chatText.messageLineSpacing})`,
   },
   meta: {
     display: "inline-flex",
@@ -741,7 +754,7 @@ const styles = stylex.create({
   },
   tailStart: {
     insetInlineStart: "-6px",
-    transform: { default: "scaleX(-1)", ":dir(rtl)": null },
+    transform: { default: "scaleX(-1)", ":dir(rtl)": "none" },
   },
   tailIncoming: { color: color.secondaryBubble },
   tailOutgoing: { color: { default: color.bubble, "@media (prefers-contrast: more)": color.selectedContentBackground } },
@@ -778,10 +791,9 @@ const metaTones = stylex.create({
 
 const emojiStyles = stylex.create({
   none: {},
-  // MessageTextTypography.fontSize: 64, 42 and 18 pt.
-  single: { fontSize: "64px", lineHeight: 1.15 },
-  few: { fontSize: "42px", lineHeight: 1.15 },
-  many: { fontSize: "18px", lineHeight: 1.3 },
+  single: { fontSize: chatText.emojiLarge, lineHeight: 1.15 },
+  few: { fontSize: chatText.emojiMedium, lineHeight: 1.15 },
+  many: { fontSize: chatText.emojiSmall, lineHeight: 1.3 },
 })
 
 const dynamic = stylex.create({
@@ -817,7 +829,7 @@ const text = stylex.create({
     borderRadius: radius.control,
     backgroundColor: "light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07))",
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: "calc(12em / 13)",
     lineHeight: 1.45,
     whiteSpace: "pre",
     overflowWrap: "normal",
@@ -836,7 +848,7 @@ const text = stylex.create({
     display: "block",
     marginBlockStart: { default: "0.5em", ":first-child": 0 },
     fontFamily: font.familyMono,
-    fontSize: font.sizeCallout,
+    fontSize: "calc(12em / 13)",
     whiteSpace: "pre-wrap",
   },
   link: {
@@ -876,19 +888,6 @@ const text = stylex.create({
     borderRadius: "2px",
     backgroundColor: `color-mix(in srgb, ${color.yellow} 45%, transparent)`,
   },
-  // Find in chat: solid orange with dark text, so it reads the same on every
-  // bubble, theme and appearance, and differs from the translucent yellow of
-  // the `highlight` entity. Forced colors use the system's Mark colors.
-  find: {
-    color: { default: "#1d1d1f", "@media (forced-colors: active)": "MarkText" },
-    backgroundColor: { default: color.orange, "@media (forced-colors: active)": "Mark" },
-    borderRadius: "3px",
-    boxShadow: `0 0 0 1px ${color.orange}`,
-    outline: { default: null, "@media (forced-colors: active)": "1px solid MarkText" },
-    forcedColorAdjust: "none",
-    boxDecorationBreak: "clone",
-    WebkitBoxDecorationBreak: "clone",
-  },
 })
 
 const outgoingText = stylex.create({
@@ -908,6 +907,7 @@ const textClasses: MessageTextClassNames = {
   root: className(text.root),
   paragraph: className(text.paragraph),
   codeBlock: className(text.codeBlock),
+  codeBlockText: codeBlockTextClass,
   quote: className(text.quote),
   mathBlock: className(text.mathBlock),
   link: className(text.link),
@@ -917,7 +917,7 @@ const textClasses: MessageTextClassNames = {
   math: className(text.math),
   code: className(text.code),
   highlight: className(text.highlight),
-  find: className(text.find),
+  find: findMarkClass,
 }
 
 const outgoingTextClasses: MessageTextClassNames = {

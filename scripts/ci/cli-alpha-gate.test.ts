@@ -67,7 +67,11 @@ function fakeApi(options: Options) {
     }
     const jobs = /^actions\/runs\/(\d+)\/jobs/.exec(resource)
     if (jobs) return jobsFor(Number(jobs[1]))
-    if (resource.startsWith("commits?sha=main")) return options.main.map((value) => ({ sha: value }))
+    const commits = /^commits\?sha=main&per_page=(\d+)(?:&page=(\d+))?$/.exec(resource)
+    if (commits) {
+      const size = Number(commits[1]), page = Number(commits[2] ?? 1)
+      return options.main.slice((page - 1) * size, page * size).map((value) => ({ sha: value }))
+    }
     const compare = /^compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40}|main)$/.exec(resource)
     if (compare) return { status: options.compare?.[`${compare[1]}...${compare[2]}`] ?? "ahead" }
     if (resource.startsWith("contents/Cargo.toml")) {
@@ -121,6 +125,32 @@ describe("CLI alpha selection", () => {
   test("skips red CLI changes and never walks past the last tagged commit", () => {
     const { api } = fakeApi({ tags: tagged(), main: [sha("c"), sha("1"), sha("0")], ci: { [sha("c")]: { id: 3, status: "completed", conclusion: "failure" }, [sha("0")]: green(1) }, cli: { [sha("c")]: green(13), [sha("0")]: green(10) } })
     expect(selectCliAlpha({ api, event: "schedule", now: NOW })).toMatchObject({ outcome: CURRENT })
+  })
+
+  test("finds the green CLI change under any number of later commits, back to the last tag", () => {
+    // Three stacked pushes put 56 commits on the only green change; the heads above it had no green Mac job.
+    const later = Array.from({ length: 56 }, (_, index) => (index + 256).toString(16).padStart(40, "0"))
+    const [waiting, cancelled] = [later[0], later[45]]
+    const options = { tags: tagged(), main: [...later, sha("b"), sha("1"), sha("0")],
+      ci: { [waiting]: green(5), [cancelled]: green(4), [sha("b")]: green(2), [sha("0")]: green(1) },
+      cli: { [waiting]: { id: 15, status: "queued" }, [cancelled]: { id: 14, status: "completed", conclusion: "cancelled" },
+        [sha("b")]: green(12), [sha("0")]: green(11) } }
+    expect(selectCliAlpha({ api: fakeApi(options).api, event: "schedule", now: NOW })).toMatchObject({
+      outcome: RELEASE, sha: sha("b"), tag: "cli-v0.7.22-alpha.5",
+    })
+    // Still nothing below the tag, with the tag on a later page than the newest commits.
+    const many = Array.from({ length: 250 }, (_, index) => (index + 4096).toString(16).padStart(40, "0"))
+    const { api, calls } = fakeApi({ ...options, main: [...many, sha("1"), sha("0")], ci: { [sha("0")]: green(1) }, cli: { [sha("0")]: green(11) } })
+    expect(selectCliAlpha({ api, event: "schedule", now: NOW })).toMatchObject({ outcome: CURRENT })
+    expect(calls.filter((call) => call.resource.startsWith("commits?sha=main")).map((call) => call.resource)).toEqual(
+      [1, 2, 3].map((page) => `commits?sha=main&per_page=100&page=${page}`))
+  })
+
+  test("stops reading main after ten pages when the last tag is not in its recent history", () => {
+    const main = Array.from({ length: 1100 }, (_, index) => (index + 65536).toString(16).padStart(40, "0"))
+    const { api, calls } = fakeApi({ tags: tagged(), main: [...main, sha("1")], ci: { [main[1050]]: green(2) }, cli: { [main[1050]]: green(12) } })
+    expect(selectCliAlpha({ api, event: "schedule", now: NOW })).toMatchObject({ outcome: CURRENT })
+    expect(calls.filter((call) => call.resource.startsWith("commits?sha=main"))).toHaveLength(10)
   })
 
   test("is already current when no CLI change landed since the last tag", () => {

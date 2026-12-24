@@ -33,6 +33,8 @@ protocol ChatMessageListController: NSViewController {
   func updateInsetForCompose(_ height: CGFloat, animate: Bool)
   /// The composer's height on screen changed (each frame of its own height animation).
   func composerHeightDidChange(_ height: CGFloat)
+  /// The reader typed (not a draft loading), before the composer's height follows: a held opening place is let go.
+  func readerUsedComposer()
   /// The composer is sending a message typed as `text`: the list starts the sent message's arrival there. `ghost`, a
   /// picture of that text (`text.frame`), stands in for it in `composer` until the message shows. True when the list
   /// takes the send: the composer then keeps its height until the list calls `land` (in the frame the message shows,
@@ -55,6 +57,8 @@ extension ChatMessageListController {
   /// The composer's height on screen changed (each frame of its own height animation). A list that follows it frame by
   /// frame (the timeline list) overrides this.
   func composerHeightDidChange(_ height: CGFloat) {}
+
+  func readerUsedComposer() {}
 
   func prepareOutgoingArrival(
     text: OutgoingTextGeometry, ghost: NSImage?, over composer: NSView?, land: @escaping @MainActor () -> Void

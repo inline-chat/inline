@@ -67,7 +67,7 @@ public struct GetMessagesTransaction: Transaction2 {
     let peerId = context.peer
 
     do {
-      _ = try await AppDatabase.shared.dbWriter.write { db in
+      try await AppDatabase.shared.dbWriter.write { db in
         try Self.apply(response, context: context, db: db)
       }
 
@@ -101,6 +101,11 @@ public struct GetMessagesTransaction: Transaction2 {
     try HistoryPageReducer.validateMessages(response.messages, chatId: chatID, peer: context.peer, descending: false)
     // The newest one may come back after a delete that failed.
     try Chat.updateLastMsgIds(db, messages: HistoryPageReducer.save(response.messages, db: db))
+    if response.hasMessageAcks {
+      try Acknowledgement.savePage(
+        db, page: response.messageAcks, chatId: chatID, messageIds: Set(response.messages.map(\.id)), seq: response.seq
+      )
+    }
     try HistoryPageReducer.reconcileExactAbsences(
       requested: requested, returned: Set(response.messages.map(\.id)), chatId: chatID, token: token, db: db
     )

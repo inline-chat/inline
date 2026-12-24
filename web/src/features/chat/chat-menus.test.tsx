@@ -1,0 +1,123 @@
+// @vitest-environment happy-dom
+/** The title strip's and the pinned bar's menus: what they offer for which chat, and what choosing does. */
+import type { ChatRow, QueryDescriptor } from "@inline/core-protocol"
+import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type MessageID } from "@inline/ids"
+import { computed, signal } from "@inline/reactive"
+import type { MenuEntry, MenuKitCore } from "@inline/ui"
+import { AccountSession } from "@inline/view/features"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import type { Loadable } from "../../app/views"
+import { testHarness, type TestHarness } from "../chat-info/testing"
+import { ChatMenus, pinnedEntries, type ChatMenuActions } from "./chat-menus"
+import type { ContentChunk } from "./content-chunk"
+import { menuKitWith } from "./menu-kit"
+
+const me = toUserId("1")
+const other = toUserId("2")
+const chatId = toChatId("100")
+const spaceId = toSpaceId("9")
+
+let h: TestHarness | undefined
+afterEach(() => {
+  h?.dispose()
+  h = undefined
+})
+
+const setup = async (chat: Partial<ChatRow>, actions: Partial<ChatMenuActions> = {}) => {
+  h = testHarness({ me })
+  const t = h
+  t.core.setChat({ kind: "chat", id: chatId, title: "Launch", ...chat })
+  t.client.subscribe({ kind: "chat", chatId })
+  const session = new AccountSession({
+    userId: me,
+    token: "t",
+    connect: () => ({ core: t.core.endpoint, client: t.client, close: () => {} }),
+    clock: t.time,
+  })
+  await t.flush()
+  const menus = new ChatMenus({ session, chatId, dialog: session.dialogFor(chatId), actions: { onOpenPeople: () => {}, ...actions } })
+  return { t, menus }
+}
+
+const labels = (entries: readonly MenuEntry[]) => entries.map((entry) => (entry.type === "separator" ? "-" : entry.label))
+const asked = (t: TestHarness, kind: QueryDescriptor["kind"]) =>
+  t.core.scripted.posted.filter((command) => command.kind === "subscribe" && command.query.kind === kind).length
+
+describe("the chat's menu", () => {
+  it("offers a direct chat its everyday items and Delete History", async () => {
+    const { menus } = await setup({ peerUserId: other }, { copy: () => {}, translation: { enabled: signal(true), setEnabled: vi.fn() } })
+    expect(labels(menus.more())).toEqual([
+      "Chat Info",
+      "-",
+      "Copy Link",
+      "Copy Chat ID",
+      "-",
+      "Translate Messages",
+      "-",
+      "Mark as Unread",
+      "Archive",
+      "-",
+      "Delete History…",
+    ])
+    expect(menus.more().find((entry) => entry.type === "checkbox")).toMatchObject({ checked: true })
+  })
+
+  it("leaves out what the viewer may not do, and says how to get out of a thread", async () => {
+    const { menus } = await setup({ createdBy: other, spaceId, isPublic: false })
+    expect(labels(menus.more())).toEqual(["Chat Info", "-", "Mark as Unread", "Archive", "-", "Leave Chat…"])
+  })
+
+  it("asks once for the viewer's role in the space, with the first menu, and lets it go with the strip", async () => {
+    const { t, menus } = await setup({ createdBy: me, spaceId })
+    expect(asked(t, "spaceMembers")).toBe(0)
+    // The menu keeps its entries in a computed.
+    const entries = computed(() => menus.more())
+    entries.get()
+    menus.more()
+    expect(asked(t, "spaceMembers")).toBe(1)
+    const before = t.core.scripted.posted.length
+    menus.dispose()
+    expect(t.core.scripted.posted.slice(before).map((command) => command.kind)).toEqual(["unsubscribe"])
+  })
+})
+
+describe("the pinned bar's menu", () => {
+  const id = (n: number) => String(n) as MessageID
+
+  it("goes to its pin and unpins it, or all of them after asking", () => {
+    const actions = { onOpen: vi.fn(), unpin: vi.fn(), ask: vi.fn() }
+    expect(pinnedEntries({ messageIds: [], shown: undefined }, actions)).toEqual([])
+    expect(labels(pinnedEntries({ messageIds: [id(1)], shown: id(1) }, actions))).toEqual(["Go to Message", "Unpin"])
+    const entries = pinnedEntries({ messageIds: [id(1), id(2)], shown: id(2) }, actions)
+    expect(labels(entries)).toEqual(["Go to Message", "Unpin", "Unpin All 2 Messages…"])
+    const choose = (label: string) => entries.forEach((entry) => entry.type === "item" && entry.label === label && entry.onSelect?.())
+    choose("Unpin")
+    expect(actions.unpin).toHaveBeenCalledWith([id(2)])
+    choose("Unpin All 2 Messages…")
+    expect(actions.unpin).toHaveBeenCalledTimes(1)
+    actions.ask.mock.calls[0]![0].run()
+    expect(actions.unpin).toHaveBeenLastCalledWith([id(1), id(2)])
+  })
+})
+
+describe("a menu whose entries come with the content", () => {
+  it("waits for them, and says so when they cannot load", async () => {
+    const value = signal<ContentChunk | undefined>(undefined)
+    let arrive = (_: ContentChunk | undefined) => {}
+    const content: Pick<Loadable<ContentChunk>, "value" | "load"> = { value, load: () => new Promise((resolve) => (arrive = resolve)) }
+    const kit = menuKitWith(content)
+    expect(kit.peek()).toBeUndefined()
+    let loaded: MenuKitCore | undefined
+    const opening = kit.load().then((core) => (loaded = core))
+    await vi.dynamicImportSettled()
+    expect(loaded).toBeUndefined()
+    const chunk = {} as ContentChunk
+    value.set(chunk)
+    arrive(chunk)
+    await opening
+    expect(kit.peek()).toBe(loaded)
+    const failing = kit.load()
+    arrive(undefined)
+    await expect(failing).rejects.toThrow()
+  })
+})

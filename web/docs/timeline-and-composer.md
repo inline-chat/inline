@@ -17,7 +17,7 @@ Two terms used below. A chat is **resident** when its window of rows is held in 
 
 ### Window
 
-- Start values: an initial window of about one and a half screens of rows (the Mac client uses `screenHeight / 24 + 30` rows); grow by pages while scrolling; trim to about 200 rows around the viewport once the window passes about 300.
+- Start values: an initial window of about one and a half screens of rows (the Mac client uses `screenHeight / 24 + 30` rows), of which the first frame has a screenful and the others follow, without moving anything; load by pages while scrolling and draw them a few rows a frame; trim to about 200 rows around the viewport once the window passes about 300.
 - Trim only rows far from the viewport, never while the user is scrolling, and compensate the offset in the same frame.
 - Load older when the top of the window is within one viewport of the scroll position, and newer within one viewport of the end, and only in response to user movement.
 - While connected, a window shows only contiguous certified history (see `core.md`). Never stitch cached rows across a hole; an earlier version did and showed a gap in the middle of a conversation.
@@ -54,6 +54,7 @@ One owner. Only the timeline controller writes the scroll offset.
 - After a programmatic correction, ignore the scroll event it causes. Sub-pixel offsets make that event unreliable as a signal of user intent.
 - Ignore zero-size entries from hidden elements.
 - The browser's own scroll anchoring (`overflow-anchor`) is not available in every engine and fights a manual owner. Turn it off on the timeline container and do the work ourselves.
+- Safari on iPhone and iPad undoes a scroll position that is set during a drag or a fling, its own anchoring included. Corrections made meanwhile are held as a margin on the content and become the position when the list rests (`packages/timeline/src/gesture-offset.ts`).
 - Media reserves its box from metadata before it loads. A row never changes height because an image arrived.
 - Budget: no visible drift on prepend, resize and media load. That means under 1 px after any single operation and nothing that accumulates over repeated ones (sub-pixel corrections are skipped on purpose). Earlier work reached 0 to 0.1 px with this model; the failures came from two owners correcting at once and from index-based anchors.
 

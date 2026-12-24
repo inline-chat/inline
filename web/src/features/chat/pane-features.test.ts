@@ -215,6 +215,96 @@ describe("find in chat in the pane", () => {
     expect(s.session.registry.isEnabled(findCommandIds.find)).toBe(false)
   })
 
+  describe("while its code loads", () => {
+    /** Find for the thread, with a chunk that arrives on demand and typing held by a stand-in. */
+    const loadingFind = async () => {
+      const s = await setup()
+      const chat = await s.open(thread.id)
+      const value = signal<FindChunk | undefined>(undefined)
+      let arrive!: (chunk: FindChunk | undefined) => void
+      const chunk = {
+        value,
+        load: () =>
+          new Promise<FindChunk | undefined>((resolve) => {
+            arrive = (loaded) => {
+              value.set(loaded)
+              resolve(loaded)
+            }
+          }),
+      }
+      const holds: { typed: string; released: boolean; cancel: () => void }[] = []
+      const failures: string[] = []
+      const find = new ChatFind({
+        chatId: chat.chatId,
+        chunk,
+        client: s.session.client,
+        clock: s.h.time,
+        jumpTo: () => {},
+        peekMessage: () => undefined,
+        holdTyping: (cancel) => {
+          const hold = { typed: "", released: false, cancel }
+          holds.push(hold)
+          return {
+            release: () => {
+              hold.released = true
+              return hold.typed
+            },
+          }
+        },
+        onUnavailable: () => failures.push("find"),
+      })
+      const answer = async (loaded: FindChunk | undefined) => {
+        arrive(loaded)
+        await flushAll(s.h)
+      }
+      const arrived = await findChunk().load()
+      return { ...s, find, holds, failures, arrive: () => answer(arrived), fail: () => answer(undefined) }
+    }
+
+    it("searches for what was typed since Mod+F, with the caret after it", async () => {
+      const s = await loadingFind()
+      s.find.open({ seed: "selected text" })
+      s.holds[0]!.typed = "depl"
+      // Mod+F again while it loads: the same open, still holding.
+      s.find.open()
+      expect(s.holds).toHaveLength(1)
+      await s.arrive()
+      const model = s.find.model.peek()!
+      expect(model.text.peek()).toBe("depl")
+      expect(model.focusSelectsText).toBe(false)
+      expect(s.holds[0]!.released).toBe(true)
+      // From here on it is an ordinary open: the selection seeds, and focus selects.
+      s.find.open({ seed: "launch" })
+      expect(model.text.peek()).toBe("launch")
+      expect(model.focusSelectsText).toBe(true)
+      s.find.dispose()
+    })
+
+    it("does not open once the reader moved on, and opens again when asked", async () => {
+      const s = await loadingFind()
+      s.find.open()
+      s.holds[0]!.cancel()
+      await s.arrive()
+      expect(s.find.isOpen.peek()).toBe(false)
+      s.find.open()
+      expect(s.find.isOpen.peek()).toBe(true)
+      s.find.dispose()
+    })
+
+    it("stops holding and says so when the code does not load, or when the chat closes", async () => {
+      const s = await loadingFind()
+      s.find.open()
+      await s.fail()
+      expect(s.holds[0]!.released).toBe(true)
+      expect(s.failures).toEqual(["find"])
+      s.find.open()
+      s.find.dispose()
+      expect(s.holds[1]!.released).toBe(true)
+      await s.arrive()
+      expect(s.find.model.peek()).toBeUndefined()
+    })
+  })
+
   it("puts the active match's ranges on its row, clipped to its text, and clears them on close", async () => {
     const s = await setup()
     const chat = await s.open(thread.id)

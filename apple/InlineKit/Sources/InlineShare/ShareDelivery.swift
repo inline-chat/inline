@@ -309,7 +309,7 @@ actor ShareDelivery {
       try await beginUpload(cost)
       defer { endUpload(cost) }
       if let data = file.thumbnail {
-        thumbnail = Task { [self] in try await uploadThumbnail(data, id: id, gate: gate) }
+        thumbnail = Task { [self] in try await uploadThumbnail(data, of: file, id: id, gate: gate) }
       }
       let running = thumbnail
       var thumbnailID: String?
@@ -347,8 +347,11 @@ actor ShareDelivery {
     }
   }
 
-  private nonisolated func uploadThumbnail(_ data: Data, id: String, gate: NativeUploadFinishGate) async throws -> String? {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("inline-share-thumbnail-\(UUID().uuidString)")
+  private nonisolated func uploadThumbnail(
+    _ data: Data, of file: PreparedShareFile, id: String, gate: NativeUploadFinishGate
+  ) async throws -> String? {
+    // Next to the file, in the share's folder.
+    let url = file.url.deletingLastPathComponent().appendingPathComponent("thumbnail-\(UUID().uuidString)")
     try data.write(to: url, options: .atomic)
     defer { try? FileManager.default.removeItem(at: url) }
     let mimeType = MediaSendPreparation.preparedFormat(at: url)?.toMimeType() ?? "image/jpeg"

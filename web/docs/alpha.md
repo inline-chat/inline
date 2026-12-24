@@ -10,11 +10,12 @@ Sign-in (email, phone, Google, Apple), the sidebar (inbox, all, archived), chats
 
 ## Known limits
 
-- Message search (Cmd/Ctrl+K) covers messages already on this device; searching all history on the server waits on a protocol decision.
-- No chat folders, and the sidebar cannot be reordered by hand.
+- Message search (Cmd/Ctrl+K) covers messages already on this device. The server's search over all history (`SEARCH_MESSAGES_GLOBAL`) answers only on the V3 connection, and the web uses V2 (`core.md`, "V2 by default").
+- No chat folders. Chats are moved in the sidebar with the mouse only (no keyboard way, and not by touch).
 - Notifications arrive only while an Inline tab is open (no Web Push yet).
 - No calls.
-- Qualified on Chrome and Edge. Safari and Firefox mostly work but are not qualified.
-- The first paint loads about 208 kB of compressed JavaScript, over the 200 kB target (CI holds it at 208).
+- Qualified on Chrome and Edge. Safari's engine went through the main paths on a Mac (sign-in, chats, two windows, photos, voice messages, input methods, offline start), but not Safari itself. On an iPhone only the simulator's Safari was tried: opening a chat, flinging through its history and jumping back. Firefox was not tried.
+- The first paint loads about 206 kB of compressed JavaScript, over the 200 kB target (CI holds it at 208).
+- Videos other than MP4 are sent as files, and a video the browser cannot play offers a download instead.
 
 Report problems in the Inline team chat with the build ID from Settings → About.

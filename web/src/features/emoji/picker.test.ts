@@ -258,6 +258,8 @@ describe("full picker: search and keys (EmojiPickerPopover2.swift lines 548-567,
     const { services } = makeServices()
     const { controller } = picker(services)
     expect(controller.handleKey(key("Enter", { isComposing: true }), "search")).toBe(false)
+    // Safari sends the key that ends a word after the word.
+    expect(controller.handleKey(key("Enter", { keyCode: 229 }), "search")).toBe(false)
     expect(controller.handleKey(key("Tab"), "grid")).toBe(false)
   })
 

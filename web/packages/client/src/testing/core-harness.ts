@@ -5,7 +5,9 @@ import { Db } from "../database"
 import {
   DbObjectKind,
   type Chat,
+  type ChatParticipant,
   type DeferredUpdate,
+  type Space,
   type SpaceMember,
   type Dialog,
   type Message,
@@ -69,6 +71,8 @@ export type CoreHarnessOptions = {
   backoffMs?: number
   /** Wrap the sync storage, for instance to plant a bug. */
   wrapSyncStorage?: (storage: SyncStorage) => SyncStorage
+  /** Answer the calls that are here at the same time last first (`ModelServerEndpointOptions.sideBySide`). */
+  sideBySide?: boolean
   /** Keep the last N core log records for failure reports. Default 400. */
   logLimit?: number
 }
@@ -81,7 +85,9 @@ export type ReplicaSnapshot = {
   pendingTransactions: PendingTransaction[]
   buckets: SyncBucketState[]
   deferredUpdates: DeferredUpdate[]
+  spaces: Space[]
   spaceMembers: SpaceMember[]
+  participants: ChatParticipant[]
   globalState?: SyncGlobalState
   /** Rows resident in the live Db's memory. */
   residentMessages: Message[]
@@ -159,7 +165,7 @@ export class CoreHarness {
     await this.settleUntil(db.ready)
     const auth = new AuthStore()
     const transport = new ScriptedTransport({ connectPolicy: options.connectPolicy ?? "accept" })
-    const endpoint = new ModelServerEndpoint(this.model, transport)
+    const endpoint = new ModelServerEndpoint(this.model, transport, { sideBySide: this.options.sideBySide ?? false })
     let realtime: RealtimeClient | undefined
     const baseStorage: SyncStorage = new DbSyncStorage(db)
     const sync = new SyncEngine({
@@ -204,7 +210,7 @@ export class CoreHarness {
         for (const chat of model.chats.values()) {
           upsertChat(db, encodeChat(chat))
           const dialog = model.dialogs.get(chat.id)
-          if (dialog) upsertDialog(db, encodeDialog(chat, dialog, model.unreadCount(chat.id)))
+          if (dialog) upsertDialog(db, encodeDialog(chat, dialog, model.unreadCount(chat.id)), model.encodeChat(chat))
           for (const message of chat.messages.values()) {
             upsertMessage(db, encodeMessage(message, model.selfUserId))
           }
@@ -395,7 +401,7 @@ export class CoreHarness {
     }
     const read = <K extends DbObjectKind>(kind: K) =>
       this.settleUntil(store.collection(kind).getAll())
-    const [messages, chats, dialogs, pendingTransactions, buckets, deferredUpdates, global, spaceMembers] =
+    const [messages, chats, dialogs, pendingTransactions, buckets, deferredUpdates, global, spaces, spaceMembers, participants] =
       await Promise.all([
         read(DbObjectKind.Message),
         read(DbObjectKind.Chat),
@@ -404,7 +410,9 @@ export class CoreHarness {
         read(DbObjectKind.SyncBucketState),
         read(DbObjectKind.DeferredUpdate),
         read(DbObjectKind.SyncGlobalState),
+        read(DbObjectKind.Space),
         read(DbObjectKind.SpaceMember),
+        read(DbObjectKind.ChatParticipant),
       ])
     return {
       messages,
@@ -413,7 +421,9 @@ export class CoreHarness {
       pendingTransactions,
       buckets,
       deferredUpdates,
+      spaces,
       spaceMembers,
+      participants,
       ...(global[0] ? { globalState: global[0] } : {}),
       residentMessages: db.queryCollection<
         DbObjectKind.Message,

@@ -41,8 +41,18 @@ enum SendMessageAnimationActions {
     return result
   }
 
-  static func removeAnimationsRecursively(from view: UIView) {
-    view.layer.removeAllAnimations()
-    view.subviews.forEach { removeAnimationsRecursively(from: $0) }
+  static func removeAnimationsRecursively(
+    from view: UIView, excluding preserved: UIView? = nil, keeping animations: (layer: CALayer, prefix: String)? = nil
+  ) {
+    guard view !== preserved else { return }
+    if let animations, view.layer === animations.layer,
+       let keys = view.layer.animationKeys(), keys.contains(where: { $0.hasPrefix(animations.prefix) }) {
+      for key in keys where !key.hasPrefix(animations.prefix) {
+        view.layer.removeAnimation(forKey: key)
+      }
+    } else {
+      view.layer.removeAllAnimations()
+    }
+    view.subviews.forEach { removeAnimationsRecursively(from: $0, excluding: preserved, keeping: animations) }
   }
 }

@@ -1,6 +1,7 @@
 import type { ChatID, MessageID } from "@inline/ids"
 import { signal } from "@inline/reactive"
 import type { PaneId } from "@inline/view"
+import { DraftSaves } from "@inline/view/features"
 import { describe, expect, it, vi } from "vitest"
 import { UnsavedWork } from "../../app/unsaved-work"
 import { createChatComposer } from "./chat-composer"
@@ -24,12 +25,14 @@ const setup = () => {
   const settle: ((outcome: Outcome) => void)[] = []
   const unsaved = new UnsavedWork()
   let left: unknown
+  const drafts = new DraftSaves({} as never)
   const model = {
     draft: signal(undefined),
     draftKnown: signal(true),
     messageRow: () => undefined,
     draftSent: (revision: number) => log.push(`sent ${revision}`),
     keepUnfinishedEdit: (edit: unknown) => void (left = edit),
+    keepLeftReply: (messageId: MessageID) => void drafts.leftReplies.set("5" as ChatID, messageId),
     takeUnfinishedEdit: () => {
       const edit = left
       left = undefined
@@ -40,6 +43,7 @@ const setup = () => {
     const chat = {
       chatId: "5" as ChatID,
       model,
+      drafts,
       initialDraft: () => undefined,
       saveDraft: (text: string, _entities: unknown, revision: number) => log.push(`draft ${revision} ${text}`),
       send: (request: { text: string }) => {
@@ -61,7 +65,7 @@ const setup = () => {
     settle.shift()!(outcome)
     for (let i = 0; i < 10; i++) await Promise.resolve()
   }
-  return { log, unsaved, open, answer }
+  return { log, unsaved, drafts, open, answer }
 }
 
 describe("a chat's composer", () => {
@@ -100,6 +104,88 @@ describe("a chat's composer", () => {
     await s.answer({ status: "rejected", reason: "storageFull" })
     expect(second.model.composer.doc.peek().text).toBe("unsent")
     expect(second.model.composer.reply.peek()).toEqual({ messageId: "9" })
+  })
+
+  describe("a reply left by going to another chat", () => {
+    const nine = { messageId: "9" as MessageID }
+
+    it("is there again and goes with the send, and is not brought back once sent or cancelled", async () => {
+      chunk.arrive()
+      const s = setup()
+      const first = s.open()
+      first.model.composer.setReply(nine)
+      first.dispose()
+      expect(s.drafts.unsaved).toBe(true)
+      const second = s.open()
+      expect(second.model.composer.reply.peek()).toEqual(nine)
+      expect(s.drafts.unsaved).toBe(false)
+      second.model.composer.insertText("an answer")
+      void second.model.composer.send()
+      second.dispose()
+      await s.answer({ status: "accepted" })
+      const third = s.open()
+      expect(third.model.composer.reply.peek()).toBeNull()
+
+      third.model.composer.setReply(nine)
+      third.model.dismissBanner()
+      third.dispose()
+      expect(s.open().model.composer.reply.peek()).toBeNull()
+    })
+
+    it("comes back with a message that was refused after the chat was left", async () => {
+      chunk.arrive()
+      const s = setup()
+      const first = s.open()
+      first.model.composer.setReply(nine)
+      first.model.composer.insertText("unsent")
+      void first.model.composer.send()
+      first.dispose()
+      await s.answer({ status: "rejected", reason: "storageFull" })
+      expect(s.open().model.composer.reply.peek()).toEqual(nine)
+    })
+
+    it("waits behind an unfinished edit", () => {
+      const s = setup()
+      const first = s.open()
+      first.model.composer.startEdit({ messageId: "4" as MessageID }, { text: "old words" })
+      first.model.composer.setReply(nine)
+      first.dispose()
+      const { model } = s.open()
+      expect(model.banner.peek()).toMatchObject({ kind: "edit", messageId: "4" })
+      model.composer.cancelEdit()
+      expect(model.banner.peek()).toMatchObject({ kind: "reply", messageId: "9" })
+    })
+
+    it("with the chat in two panes, outlives the other pane, until that one sends", async () => {
+      chunk.arrive()
+      const s = setup()
+      const other = s.open()
+      const left = s.open()
+      left.model.composer.setReply(nine)
+      left.dispose()
+      expect(other.model.composer.reply.peek()).toBeNull()
+      const back = s.open()
+      expect(back.model.composer.reply.peek()).toEqual(nine)
+      back.dispose()
+      other.model.composer.insertText("sent from here")
+      void other.model.composer.send()
+      await s.answer({ status: "accepted" })
+      expect(s.open().model.composer.reply.peek()).toBeNull()
+    })
+  })
+
+  it("keeps Send as Silent for the chat, in every composer that shows it", () => {
+    const s = setup()
+    const first = s.open()
+    const beside = s.open()
+    first.model.silent!.set(true)
+    expect(beside.model.silent!.value.peek()).toBe(true)
+    first.dispose()
+    beside.dispose()
+    expect(s.open().model.silent!.value.peek()).toBe(true)
+    expect(s.drafts.silent("6" as ChatID).peek()).toBe(false)
+    // Losing it is not losing work: it does not hold an update back.
+    expect(s.drafts.unsaved).toBe(false)
   })
 
   describe("an edit left unfinished by going to another chat", () => {

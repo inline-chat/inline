@@ -1,15 +1,18 @@
 import Foundation
 import InlineKit
 import SwiftUI
+import UIKit
 
 /// Asks the composer open on `peer` to edit a message. The composer keeps the edit itself: it is never shared
-/// or saved, so it ends with that composer, and no later visit can send it.
+/// or saved, so it ends with that composer, and no other window or later visit can send it.
 @MainActor
 struct ComposeEditRequest {
   static let notification = Notification.Name("ChatStateSetEditingCalled")
 
   let peer: Peer
   let messageId: Int64
+  /// The window it was asked for in. Nil reaches every composer on screen for the chat.
+  weak var scene: UIWindowScene?
 }
 
 @MainActor
@@ -79,12 +82,12 @@ final class ChatState: ObservableObject {
     )
   }
 
-  /// Starts editing a message in the composer that is on screen for the chat.
-  func editMessage(peer: Peer, id: Int64) {
+  /// Starts editing a message in the chat's composer in `scene`'s window.
+  func editMessage(peer: Peer, id: Int64, in scene: UIWindowScene?) {
     clearForwarding(peer: peer)
     NotificationCenter.default.post(
       name: ComposeEditRequest.notification,
-      object: ComposeEditRequest(peer: peer, messageId: id)
+      object: ComposeEditRequest(peer: peer, messageId: id, scene: scene)
     )
   }
 
@@ -99,11 +102,13 @@ final class ChatState: ObservableObject {
     }
   }
 
+  /// Holds messages to forward for `peer`'s composer. `scene` is the window they were picked in.
   func setForwardingMessages(
     peer: Peer,
     fromPeerId: Peer,
     sourceChatId: Int64,
-    messageIds: [Int64]
+    messageIds: [Int64],
+    in scene: UIWindowScene?
   ) {
     clearReplyingMessageId(peer: peer)
     var state = getState(peer: peer)
@@ -116,7 +121,7 @@ final class ChatState: ObservableObject {
 
     NotificationCenter.default.post(
       name: .init("ChatStateSetForwardCalled"),
-      object: nil,
+      object: scene,
       userInfo: ["peer": peer, "messageIds": messageIds]
     )
 

@@ -306,7 +306,40 @@ describe("deferred update persistence", () => {
     ).toEqual([])
   })
 
-  it("replays a deferred add over a fresh protocol snapshot inside its commit", async () => {
+  it("keeps one stored update for a person's emoji: the last to arrive, whichever it was", async () => {
+    const store = createSqliteMemoryPersistenceStore()
+    const first = new Db({ autoHydrate: false, persistenceStore: store })
+    first.storeNonResidentObject(messageModel())
+    // As the server pushes them: without a sequence or a date to order them by.
+    const pushed = (options: Parameters<typeof reactionUpdate>[0]) => {
+      const update = reactionUpdate(options)
+      delete update.seq
+      delete update.date
+      return update
+    }
+    applyUpdates(first, [
+      pushed({ seq: 1, emoji: "👍" }),
+      pushed({ seq: 2, emoji: "👍", deleted: true }),
+      pushed({ seq: 3, emoji: "🎉", deleted: true }),
+      pushed({ seq: 4, emoji: "🎉" }),
+      pushed({ seq: 5, emoji: "🎉", user: 8n }),
+    ])
+    await first.flushPersistence()
+
+    const reloaded = new Db({ autoHydrate: false, persistenceStore: store })
+    await reloaded.hydrateDeferredUpdatesForMessageKeys([targetKey])
+    expect(reloaded.queryCollection(DbQueryPlanType.Objects, DbObjectKind.DeferredUpdate)).toHaveLength(3)
+    new DeferredMessageUpdateOwner(reloaded)
+    await reloaded.hydrateMessageWindow(targetChatId, { limit: 50 })
+    expect(
+      reloaded
+        .get(reloaded.ref(DbObjectKind.Message, targetKey))
+        ?.reactions?.reactions.map(({ emoji, userId: from }) => `${emoji} ${from}`)
+        .sort(),
+    ).toEqual(["🎉 7", "🎉 8"])
+  })
+
+  it("uses up a stored add with a fresh read, which already has it or its removal", async () => {
     const store = createSqliteMemoryPersistenceStore()
     const first = new Db({
       autoHydrate: false,
@@ -336,8 +369,8 @@ describe("deferred update persistence", () => {
     expect(
       reloaded.get(
         reloaded.ref(DbObjectKind.Message, targetKey),
-      )?.reactions?.reactions,
-    ).toMatchObject([{ emoji: "🔥", userId: 7n }])
+      ),
+    ).toMatchObject({ message: "Fresh snapshot", reactions: undefined })
     expect(
       reloaded.queryCollection(
         DbQueryPlanType.Objects,

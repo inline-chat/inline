@@ -8,6 +8,7 @@ import {
 } from "@inline-chat/protocol/core"
 import type { ChatID } from "@inline/ids"
 import type { Db } from "../../database"
+import { lostSince } from "./asked"
 import { upsertMessage } from "./mappers"
 import { Query, type Transaction } from "./transaction"
 
@@ -54,10 +55,10 @@ export class SearchMessagesTransaction implements Transaction<SearchMessagesCont
     }
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "searchMessages") throw new Error("invalid")
     this.result = result.searchMessages
-    if (!this.context.store) return
+    if (!this.context.store || lostSince(db, this.context.peerId, asked)) return
     const chatId = BigInt(this.context.chatId)
     db.batch(() => {
       for (const message of result.searchMessages.messages) {

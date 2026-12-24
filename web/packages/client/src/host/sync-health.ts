@@ -12,25 +12,20 @@
  *   tell a live arrival from a row loaded by history paging or a repair
  *   (which never pass through here).
  */
-import type { Method, RpcCall, RpcResult, Update } from "@inline-chat/protocol/core"
+import type { Update } from "@inline-chat/protocol/core"
 import type { SyncStall } from "@inline/core-protocol"
 import { spaceId as makeSpaceId, userId as makeUserId, chatId as makeChatId } from "@inline/ids"
 import type { Log } from "@inline/log"
 import type { Db } from "../database"
 import { DbObjectKind } from "../database/models"
 import type { ReplicaView } from "../queries/view"
+import type { ProtocolClient } from "../realtime/client/protocol-client"
 import { SyncEngine, type SyncBucketStall } from "../realtime/sync"
 
 export type HostSyncEngineOptions = {
   db: Db
   /** The realtime client's RPC client, resolved late (it is built after this). */
-  client: () => {
-    callRpc(
-      method: Method,
-      input: RpcCall["input"],
-      options?: { timeoutMs?: number },
-    ): Promise<RpcResult["result"]>
-  }
+  client: () => Pick<ProtocolClient, "callRpcInTurn">
   logger: Log
   onDelivered: (updates: readonly Update[]) => void
   /** The stalled buckets, or whether the engine is catching up (`catchingUp`), changed. */
@@ -45,7 +40,7 @@ export class HostSyncEngine extends SyncEngine {
       db: options.db,
       client: {
         callRpc: async (method, input, rpcOptions) => {
-          const result = await options.client().callRpc(method, input, rpcOptions)
+          const result = await options.client().callRpcInTurn(method, input, rpcOptions)
           if (result.oneofKind === "getUpdates") {
             options.onDelivered(result.getUpdates.updates)
           }

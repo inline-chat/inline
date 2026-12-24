@@ -22,10 +22,11 @@
  *   changes on this device until the server answers. Edits of one message
  *   are sent one at a time, in order (invariant 4).
  */
-import type {
-  MessageActionResponseUi,
-  MessageFormValue,
-  RpcResult,
+import {
+  RpcError_Code,
+  type MessageActionResponseUi,
+  type MessageFormValue,
+  type RpcResult,
 } from "@inline-chat/protocol/core"
 import {
   ACTION_ANSWER_TIMEOUT_MS,
@@ -83,6 +84,7 @@ import { runSettingsIntent, SETTINGS_INTENTS, type SettingsIntent } from "./sett
 import { ACCOUNT_ACTION_INTENTS, runAccountAction, type AccountActionIntent } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
+import type { MovedThreads } from "./moved-threads"
 import type { PendingOverlay } from "./overlay"
 import { inputPeerForChat } from "./peers"
 
@@ -91,16 +93,14 @@ export type IntentAccount = {
   readonly db: Db
   readonly realtime: RealtimeClient
   readonly identity: MessageIdentity
+  readonly threads: MovedThreads
   readonly userId: UserID
   readonly overlay: PendingOverlay
   /** Queries reading these messages must recompute (an overlay changed). */
   displayChanged(keys: readonly string[]): void
   /** Evaluate `check` now and after every committed batch until it returns true. */
   watch(check: () => boolean): () => void
-  serialize<T>(chain: string, task: () => Promise<T>): Promise<T>
   retrySync(): void
-  /** The server refused a participant change: fetch the chat's roster again. */
-  refreshRoster?(chatId: ChatID): void
   /** Fetch the chat catalog again (after joining or leaving a space). */
   refreshCatalog?(): void
   /**
@@ -212,9 +212,9 @@ const onApply = (
   hook: (rpcResult: RpcResult["result"] | undefined) => void,
 ) => {
   const apply = transaction.apply.bind(transaction)
-  transaction.apply = (rpcResult, db) => {
+  transaction.apply = (rpcResult, db, asked) => {
     hook(rpcResult)
-    apply(rpcResult, db)
+    apply(rpcResult, db, asked)
   }
 }
 
@@ -263,13 +263,23 @@ const COMPOSE_ACTIONS = new Set<string>([
  * Never throws: every failure is reported as a result.
  */
 export const runIntent = async (options: RunIntentOptions): Promise<void> => {
-  const { account, tx, intent, report } = options
-  if (intent == null || typeof intent !== "object") {
+  const { account, tx, report } = options
+  if (options.intent == null || typeof options.intent !== "object") {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
+  const intent = account.threads.redirect(options.intent)
   if (!SUPPORTED.has(intent.kind)) {
     report(result(tx, "rejected", { reason: "unsupported" }))
+    return
+  }
+  if (account.threads.tooLate(intent)) {
+    report(result(tx, "rejected", { reason: "server" }))
+    return
+  }
+  const here = account.threads.runHere(intent)
+  if (here) {
+    report(await here.then(() => result(tx, "confirmed"), (error: unknown) => settledResult(tx, error, undefined)))
     return
   }
   if (intent.kind === "retrySync") {
@@ -580,17 +590,14 @@ const runEdit = async (
   account.displayChanged([key])
   report(result(tx, "accepted", { rows }))
   try {
-    // One edit of a message on the wire at a time, in the order they were made.
-    await account.serialize(`edit:${key}`, () =>
-      account.realtime.execute(
-        editMessage({
-          chatId,
-          messageId,
-          peerId: inputPeerForChat(account.db, chatId),
-          text: intent.text,
-          ...(entities ? { entities } : {}),
-        }),
-      ),
+    await account.realtime.execute(
+      editMessage({
+        chatId,
+        messageId,
+        peerId: inputPeerForChat(account.db, chatId),
+        text: intent.text,
+        ...(entities ? { entities } : {}),
+      }),
     )
     // The server's update has committed (the result resolves after its
     // commit), so the base already shows this text when the overlay goes.
@@ -832,10 +839,10 @@ const runDelete = async (
   report(result(tx, "accepted", { rows }))
 
   let uncertain = false
+  const toDelete = targets.flatMap((target) =>
+    target.kind === "server" ? [target.messageId] : [],
+  )
   try {
-    const toDelete = targets.flatMap((target) =>
-      target.kind === "server" ? [target.messageId] : [],
-    )
     for (const target of targets) {
       if (target.kind === "media") {
         const landed = await target.outcome
@@ -848,14 +855,18 @@ const runDelete = async (
       if (landed === "unknown") uncertain = true
       else if (landed !== "cancelled") toDelete.push(landed)
     }
+    await account.threads.emptied(chatId)
     if (toDelete.length > 0) {
-      await account.realtime.execute(
-        deleteMessages({
-          chatId,
-          messageIds: toDelete,
-          peerId: inputPeerForChat(account.db, chatId),
-        }),
-      )
+      const call = deleteMessages({
+        chatId,
+        messageIds: toDelete,
+        peerId: inputPeerForChat(account.db, chatId),
+      })
+      await account.realtime.execute(call).catch((error: unknown) => {
+        // Refused so when it has none of them: somebody else was first.
+        if (!(error instanceof TransactionFailure) || error.errorCode !== RpcError_Code.MESSAGE_ID_INVALID) throw error
+        return account.realtime.dropMessages(chatId, toDelete)
+      })
     }
     report(result(tx, uncertain ? "uncertain" : "confirmed", { rows }))
   } catch (error) {

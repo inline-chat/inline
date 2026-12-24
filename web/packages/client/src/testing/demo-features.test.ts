@@ -411,7 +411,8 @@ describe("demo dialog actions", () => {
     expect(archived.updates[0]?.update.oneofKind).toBe("dialogArchived")
     expect(archived.updates[0]?.seq).toBeUndefined()
     const pinned = rpc({ oneofKind: "updateDialogOrder", updateDialogOrder: { peerId, pinned: true } }, "updateDialogOrder")
-    expect(pinned.dialog).toMatchObject({ pinned: true, archived: true })
+    // Pinning brings an archived chat back, as on the server.
+    expect(pinned.dialog).toMatchObject({ pinned: true, archived: false })
     expect(pinned.dialog?.pinnedOrder).toBeTruthy()
     rpc({ oneofKind: "markAsUnread", markAsUnread: { peerId } }, "markAsUnread")
     rpc(
@@ -446,7 +447,7 @@ describe("demo dialog actions", () => {
       "updateReadMaxId",
     ])
     expect(replay.sidecars?.dialogs.find((dialog) => dialog.chatId === chat.id)).toMatchObject({
-      archived: true,
+      archived: false,
       pinned: true,
       unreadMark: false,
       notificationSettings: { mode: DialogNotificationSettings_Mode.NONE },
@@ -474,6 +475,105 @@ describe("demo dialog actions", () => {
     )
     expect(pinned.updates[0]?.update).toMatchObject({ oneofKind: "pinnedMessages", pinnedMessages: { messageIds: [latest] } })
     expect(rpc({ oneofKind: "getChat", getChat: GetChatInput.create({ peerId: chatInputPeer(chat.id) }) }, "getChat").pinnedMessageIds).toEqual([latest])
+  })
+
+  it("renames a thread for everyone in it, and not a direct message", () => {
+    const { account, pushes, rpc, error } = setup()
+    const change = (chatId: bigint, info: { title?: string; emoji?: string }) => ({ oneofKind: "updateChatInfo" as const, updateChatInfo: { chatId, ...info } })
+    const thread = account.chats.find((plan) => plan.peerUserId == null)!
+    expect(rpc(change(thread.id, { title: "Launch plan", emoji: "🚀" }), "updateChatInfo").chat).toMatchObject({ title: "Launch plan", emoji: "🚀" })
+    expect(pushedUpdates(pushes).at(-1)?.update).toEqual({ oneofKind: "chatInfo", chatInfo: { chatId: thread.id, title: "Launch plan", emoji: "🚀" } })
+    // An empty emoji takes it away; the title stays.
+    const chat = rpc(change(thread.id, { emoji: "" }), "updateChatInfo").chat
+    expect([chat?.title, chat?.emoji]).toEqual(["Launch plan", undefined])
+    expect(error(change(account.chats.find((plan) => plan.peerUserId != null)!.id, { title: "x" })).code).toBe(RpcError_Code.CHAT_ID_INVALID)
+  })
+})
+
+describe("demo threads", () => {
+  const replyTo = (parentChatId: bigint, parentMessageId: bigint) => ({
+    oneofKind: "createSubthread" as const,
+    createSubthread: { parentChatId, parentMessageId, participants: [] },
+  })
+
+  it("answers a message in a thread of its own, in a direct message too, and finds it again", () => {
+    const { account, server, rpc, error } = setup()
+    for (const parent of [account.chats.find((plan) => plan.peerUserId != null)!, account.chats.find((plan) => plan.spaceId != null)!]) {
+      const message = server.lazy(parent.id)!.latest()!
+      const made = rpc(replyTo(parent.id, message.id), "createSubthread")
+      const id = made.chat!.id
+      expect(account.chats.some((plan) => plan.id === id)).toBe(false)
+      expect(made.chat).toMatchObject({ parentChatId: parent.id, parentMessageId: message.id })
+      expect(made.chat!.spaceId).toBe(parent.spaceId)
+      expect(made.anchorMessage).toMatchObject({ id: message.id, chatId: parent.id, replies: { chatId: id, replyCount: 0 } })
+      expect(new Set(server.participantsOf(id).map((entry) => entry.userId))).toEqual(new Set(server.participantsOf(parent.id).map((entry) => entry.userId)))
+      expect(history(rpc, id)).toEqual([])
+      expect(rpc(replyTo(parent.id, message.id), "createSubthread").chat!.id).toBe(id)
+    }
+    expect(error(replyTo(account.chats[0]!.id, 9_999_999n)).code).toBe(RpcError_Code.MESSAGE_ID_INVALID)
+    expect(error(replyTo(9_999_999n, 1n)).code).toBe(RpcError_Code.CHAT_ID_INVALID)
+  })
+
+  it("makes a thread under an ID handed out ahead, once, and refuses a name its space has", () => {
+    const { account, server, rpc, error } = setup()
+    const ids = rpc({ oneofKind: "reserveChatIds", reserveChatIds: { count: 3 } }, "reserveChatIds").reservations.map((entry) => entry.chatId)
+    expect(new Set([...ids, ...server.chats.keys()]).size).toBe(3 + server.chats.size)
+    const space = account.spaces[0]!.id
+    const create = (title: string, reservedChatId: bigint, spaceId?: bigint) => ({
+      oneofKind: "createChat" as const,
+      createChat: { title, isPublic: spaceId != null, participants: [], reservedChatId, ...(spaceId != null ? { spaceId } : {}) },
+    })
+    expect(rpc(create("Launch plan", ids[0]!, space), "createChat").chat!.id).toBe(ids[0])
+    expect(error(create("Launch plan", ids[0]!)).code).toBe(RpcError_Code.BAD_REQUEST)
+    expect(error(create("launch plan ", ids[1]!, space)).message).toBe("A thread with that name already exists")
+    expect(rpc(create("Launch plan", ids[1]!), "createChat").chat!.id).toBe(ids[1])
+  })
+
+  it("makes a reply thread under an ID handed out ahead, unless the message has one", () => {
+    const { account, server, rpc, error } = setup()
+    const ids = rpc({ oneofKind: "reserveChatIds", reserveChatIds: { count: 2 } }, "reserveChatIds").reservations.map((entry) => entry.chatId)
+    const parent = account.chats.find((plan) => plan.peerUserId != null)!
+    const say = (text: string) => server.postMessage({ chatId: parent.id, fromId: parent.peerUserId!, text }).id
+    const reply = (parentMessageId: bigint, reservedChatId: bigint) => ({
+      oneofKind: "createSubthread" as const,
+      createSubthread: { parentChatId: parent.id, parentMessageId, participants: [], reservedChatId },
+    })
+    const first = say(`  ${"word ".repeat(20)}`)
+    const made = rpc(reply(first, ids[0]!), "createSubthread").chat!
+    expect(made.id).toBe(ids[0])
+    expect(made.title).toBe("word ".repeat(12).trim())
+    // Somebody was first: theirs, and the ID is still free.
+    expect(rpc(reply(first, ids[1]!), "createSubthread").chat!.id).toBe(ids[0])
+    const second = say("")
+    expect(error(reply(second, ids[0]!)).code).toBe(RpcError_Code.BAD_REQUEST)
+    expect(rpc(reply(second, ids[1]!), "createSubthread").chat).toMatchObject({ id: ids[1], title: "Message" })
+  })
+
+  it("makes a thread with a title, an emoji and people, which takes messages and stays after a restart", () => {
+    const { account, server, rpc } = setup()
+    const space = account.spaces[0]!
+    const made = rpc(
+      {
+        oneofKind: "createChat",
+        createChat: { title: "Launch plan", emoji: "🚀", spaceId: space.id, isPublic: false, participants: [{ userId: account.users[0]!.id }] },
+      },
+      "createChat",
+    )
+    const id = made.chat!.id
+    expect(made.chat).toMatchObject({ title: "Launch plan", emoji: "🚀", spaceId: space.id, isPublic: false })
+    expect(server.participantsOf(id).map((entry) => entry.userId)).toEqual([server.selfUserId, account.users[0]!.id])
+    const answer = server.postMessage({ chatId: id, fromId: account.users[0]!.id, text: "Hello" })
+    const reply = rpc(replyTo(id, answer.id), "createSubthread").chat!.id
+
+    const state = JSON.parse(JSON.stringify(server.persistedState(), (_key, value) => (typeof value === "bigint" ? String(value) : value))) as unknown
+    expect(isDemoPersistedState(state)).toBe(true)
+    const second = setup()
+    second.server.restore(state as never)
+    expect(history(second.rpc, id).map((message) => message.message)).toEqual(["Hello"])
+    const peer = (chatId: bigint) => ({ oneofKind: "getChat" as const, getChat: GetChatInput.create({ peerId: chatInputPeer(chatId) }) })
+    expect(second.rpc(peer(id), "getChat").chat).toMatchObject({ title: "Launch plan", emoji: "🚀", spaceId: space.id })
+    expect(second.rpc(peer(reply), "getChat").chat).toMatchObject({ parentChatId: id, parentMessageId: answer.id, title: "Hello" })
+    expect(second.rpc(replyTo(id, answer.id), "createSubthread").chat!.id).toBe(reply)
   })
 })
 
@@ -567,15 +667,16 @@ describe("demo bot actions", () => {
 })
 
 describe("demo persistence", () => {
-  it("keeps dialog changes, pins, participants, sent media, reactions and settings across a restart", () => {
+  it("keeps dialog changes, pins, titles, participants, sent media, reactions and settings across a restart", () => {
     const first = setup()
     const { account, server, rpc } = first
     const chat = account.chats.find((plan) => plan.isPublic === false && plan.count > 3)!
     const peerId = chatInputPeer(chat.id)
-    rpc({ oneofKind: "updateDialogArchived", updateDialogArchived: { peerId, archived: true } }, "updateDialogArchived")
     rpc({ oneofKind: "updateDialogOrder", updateDialogOrder: { peerId, pinned: true } }, "updateDialogOrder")
+    rpc({ oneofKind: "updateDialogArchived", updateDialogArchived: { peerId, archived: true } }, "updateDialogArchived")
     const latest = server.lazy(chat.id)!.latest()!.id
     rpc({ oneofKind: "pinMessage", pinMessage: { peerId, messageId: latest, unpin: false } }, "pinMessage")
+    rpc({ oneofKind: "updateChatInfo", updateChatInfo: { chatId: chat.id, title: "Launch plan" } }, "updateChatInfo")
     rpc({ oneofKind: "addReaction", addReaction: { peerId, messageId: latest, emoji: "🎯" } }, "addReaction")
     const inside = new Set(server.participantsOf(chat.id).map((entry) => entry.userId))
     const outsider = server.spaceMembersOf(chat.spaceId).find((id) => !inside.has(id))!
@@ -597,6 +698,7 @@ describe("demo persistence", () => {
     const dialog = second.rpc({ oneofKind: "getChat", getChat: GetChatInput.create({ peerId }) }, "getChat")
     expect(dialog.dialog).toMatchObject({ archived: true, pinned: true })
     expect(dialog.pinnedMessageIds).toEqual([latest])
+    expect(dialog.chat?.title).toBe("Launch plan")
     expect(second.server.participantsOf(chat.id).map((entry) => entry.userId)).toContain(outsider)
     const page = history(second.rpc, chat.id, 3)
     expect(page.find((message) => message.id === sent.id)?.media?.media.oneofKind).toBe("photo")

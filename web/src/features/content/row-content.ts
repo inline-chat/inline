@@ -20,12 +20,32 @@ export class RowContent {
   readonly disclosures = new DisclosureState()
   readonly runner = new ActionRunner()
   #owner: MediaOwner | undefined
+  #embedded: MediaOwner | undefined
 
   constructor(
     readonly env: ContentEnv,
     readonly rowId: MessageRowId,
     readonly tone: ContentTone,
+    /** The row's message now (tracked). */
+    readonly message?: () => MessageRow,
   ) {}
+
+  /** Who the photos in the row's blocks and link previews belong to. One object per message. Tracked. */
+  embeddedOwner(): MediaOwner | undefined {
+    const message = this.message?.()
+    if (message?.messageId === undefined) return undefined
+    if (this.#embedded?.messageId !== message.messageId || this.#embedded.chatId !== message.chatId) {
+      this.#embedded = {
+        chatId: message.chatId,
+        messageId: message.messageId,
+        attachmentId: undefined,
+        clientKey: undefined,
+        state: "sent",
+        embedded: true,
+      }
+    }
+    return this.#embedded
+  }
 
   /**
    * Who the row's media belongs to, for the media layer. The same object while

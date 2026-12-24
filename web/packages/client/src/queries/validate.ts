@@ -1,5 +1,6 @@
 import type { QueryDescriptor } from "@inline/core-protocol"
-import { isAttachmentId, type MediaRef } from "@inline/core-protocol"
+import type { MediaRef } from "@inline/core-protocol"
+import { isAttachmentId } from "@inline/core-protocol/media-sends"
 import { parseInlineId } from "@inline/ids"
 import { CHAT_MEDIA_FILTERS } from "./chat-media"
 
@@ -82,6 +83,7 @@ export const isMediaRef = (value: unknown): value is MediaRef => {
     positive(ref.chatId) &&
     positive(ref.messageId) &&
     (ref.size == null || (typeof ref.size === "string" && /^[a-z]{1,4}$/i.test(ref.size))) &&
-    (ref.thumbnail == null || typeof ref.thumbnail === "boolean")
+    (ref.thumbnail == null || typeof ref.thumbnail === "boolean") &&
+    (ref.photoFile == null || (typeof ref.photoFile === "string" && ref.photoFile.length > 0 && ref.photoFile.length <= 256))
   )
 }

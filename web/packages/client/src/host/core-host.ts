@@ -117,6 +117,9 @@ type IntentEntry = {
 /** How many settled intents the host remembers for idempotent retries. */
 const INTENT_MEMORY = 1024
 
+/** Between two patches of a catch-up's changes: more often than this, nobody sees a difference. */
+const CATCH_UP_PATCH_MS = 50
+
 let nextContextId = 1
 
 /** One UI context's endpoint on the host. */
@@ -205,8 +208,15 @@ export class CoreHost implements CoreEndpoint {
   private pendingChanges: DbResidentChange[] = []
   private recomputeAll = false
   private flushScheduled = false
+  /** On after a patch while the account catches up, and whether a background change waits for its end. */
+  private patchPause: { waiting: boolean } | undefined
   private readonly tasks = new Set<Promise<unknown>>()
   private readonly leases = new Map<string, WindowLease>()
+  /**
+   * The last `ensure` of a window that was not open yet, by lease key: the
+   * first frame shows rows, and can be scrolled, before the core is ready.
+   */
+  private readonly wanted = new Map<string, EnsureRange>()
   private readonly intents = new Map<TxId, IntentEntry>()
   /** Handled subscriptions (media, search): lease key to handle, and handle to owner. */
   private readonly handles = new Map<string, number>()
@@ -508,7 +518,7 @@ export class CoreHost implements CoreEndpoint {
         onChanges: (batch) => {
           if (generation !== this.generation || !this.account) return
           this.pendingChanges.push(...batch.changes)
-          this.scheduleFlush()
+          this.scheduleFlush({ background: true })
         },
         onWindowChange: (chatId) => {
           if (generation !== this.generation) return
@@ -532,7 +542,7 @@ export class CoreHost implements CoreEndpoint {
               context.queries.invalidate((query) => query.kind === "newMessages")
             }
           }
-          this.scheduleFlush()
+          this.scheduleFlush({ background: !change.messageKeys })
         },
         onRosterChange: (scope, id) => {
           if (generation !== this.generation) return
@@ -779,8 +789,10 @@ export class CoreHost implements CoreEndpoint {
       context.queries.setReady(sub, true, { since: account.feed.cursor })
       return
     }
-    if (account && query.kind === "chatParticipants") account.ensureRoster("chat", query.chatId)
-    if (account && query.kind === "spaceMembers") account.ensureRoster("space", query.spaceId)
+    // Opening it tries again what could not be had before.
+    if (account && query.kind === "chat") account.retryChat(query.chatId)
+    if (account && query.kind === "chatParticipants") account.retryRoster("chat", query.chatId)
+    if (account && query.kind === "spaceMembers") account.retryRoster("space", query.spaceId)
     if (account && query.kind === "userSettings") account.ensureSettings()
     if (account && handledQuery(query)) {
       const handle = this.nextHandle++
@@ -828,6 +840,10 @@ export class CoreHost implements CoreEndpoint {
         }
         context.queries.setReady(sub, true, facts)
         this.scheduleFlush()
+        const key = this.leaseKey(context, sub)
+        const wanted = this.wanted.get(key)
+        this.wanted.delete(key)
+        if (wanted !== undefined) this.ensure(context, sub, wanted)
       })().catch((error: unknown) => {
         this.log.error("window.open.failed", { error })
         if (!lease.cancelled) {
@@ -844,6 +860,7 @@ export class CoreHost implements CoreEndpoint {
 
   private releaseLease(context: HostContext, sub: SubId) {
     const key = this.leaseKey(context, sub)
+    this.wanted.delete(key)
     const handle = this.handles.get(key)
     if (handle != null) {
       this.handles.delete(key)
@@ -878,8 +895,7 @@ export class CoreHost implements CoreEndpoint {
       if (range === "older" && handle != null) account.chatMedia.older(handle)
       return
     }
-    if (query?.kind !== "chatWindow" || !account || this.phase !== "ready") return
-    if (!this.leases.get(this.leaseKey(context, sub))?.opened) return
+    if (query?.kind !== "chatWindow") return
     const valid =
       range === "older" ||
       range === "newer" ||
@@ -888,6 +904,13 @@ export class CoreHost implements CoreEndpoint {
         typeof range === "object" &&
         isPositiveId((range as { around?: unknown }).around))
     if (!valid) return
+    const key = this.leaseKey(context, sub)
+    if (!account || this.phase !== "ready" || !this.leases.get(key)?.opened) {
+      this.wanted.set(key, range as EnsureRange)
+      return
+    }
+    context.queries.keep(sub, undefined)
+    this.scheduleFlush()
     void this.track(
       account.windows.ensure(query.chatId, range as EnsureRange).catch((error: unknown) => {
         this.log.warn("window.ensure.failed", { error })
@@ -904,10 +927,15 @@ export class CoreHost implements CoreEndpoint {
     if (!range) return
     const { from, to } = range
     if ((from !== undefined && !isPositiveId(from)) || (to !== undefined && !isPositiveId(to))) return
-    account.windows.trim(query.chatId, {
+    const bounds = {
       ...(from !== undefined ? { from: from as MessageID } : {}),
       ...(to !== undefined ? { to: to as MessageID } : {}),
-    })
+    }
+    // Another window's reader may be among the rows this one lets go of.
+    if (account.windows.shared(query.chatId)) {
+      context.queries.keep(sub, bounds)
+      this.scheduleFlush()
+    } else account.windows.trim(query.chatId, bounds)
   }
 
   // -------------------------------------------------------------------------
@@ -1011,8 +1039,18 @@ export class CoreHost implements CoreEndpoint {
   /**
    * Publish once the current task's changes are in, so several commits in one
    * task share a patch. Everything read is committed (see queries/view.ts).
+   *
+   * An account that catches up commits one chat at a time, a large one a
+   * thousand in a row, and every patch works out the whole sidebar. Changes
+   * nobody here asked for (`background`) therefore share a patch every
+   * `CATCH_UP_PATCH_MS`. What a page asked for or did is published at once,
+   * with everything that waited.
    */
-  private scheduleFlush() {
+  private scheduleFlush({ background = false } = {}) {
+    if (background && this.patchPause) {
+      this.patchPause.waiting = true
+      return
+    }
     if (this.flushScheduled) return
     this.flushScheduled = true
     void this.track(
@@ -1039,8 +1077,24 @@ export class CoreHost implements CoreEndpoint {
     for (const context of this.contexts) {
       context.queries.publish(env, changes, everything)
     }
+    if (this.connection === "updating") this.pausePatches()
     // The first ready result is out: background indexing may begin.
     if (env.account && this.account) this.account.search?.startSoon()
+  }
+
+  private pausePatches() {
+    if (this.patchPause) return
+    const pause = { waiting: false }
+    this.patchPause = pause
+    void this.track(
+      new Promise<void>((resolve) => {
+        setTimeout(() => {
+          this.patchPause = undefined
+          if (pause.waiting) this.scheduleFlush()
+          resolve()
+        }, CATCH_UP_PATCH_MS)
+      }),
+    )
   }
 
   private track<T>(task: Promise<T>): Promise<T> {

@@ -20,7 +20,7 @@ import * as stylex from "@stylexjs/stylex"
 import { For, Show } from "solid-js"
 import { displayFileName } from "../content/file-name"
 import type { AttachmentStatus, ComposerAttachments, PendingAttachment } from "./attachments"
-import { FileIcon, RetryIcon } from "./icons"
+import { FileIcon, RetryIcon } from "./attachment-icons"
 
 const CHIP = 64
 

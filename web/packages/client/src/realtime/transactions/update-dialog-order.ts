@@ -6,10 +6,12 @@ import type {
 } from "@inline-chat/protocol/core"
 import { Method } from "@inline-chat/protocol/core"
 import type { Db } from "../../database"
+import { dialogHeardSince } from "./asked"
 import { dialogForPeer } from "./dialog-for-peer"
 import {
   applyDialogIntentResult,
   failDialogIntent,
+  leaveDialogIntentResult,
   nextDialogIntentId,
   registerDialogIntent,
   snapshotDialogIntent,
@@ -17,6 +19,7 @@ import {
   type DialogIntentSnapshot,
 } from "./dialog-intent"
 import { upsertChat, upsertDialog, upsertUser } from "./mappers"
+import { lanes } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
 export type UpdateDialogOrderContext = {
@@ -45,6 +48,7 @@ export class UpdateDialogOrderTransaction
     replayPolicy: "idempotent" as const,
   }
   readonly context: UpdateDialogOrderContext
+  stale = false
 
   constructor(context: UpdateDialogOrderContext) {
     this.context = {
@@ -85,9 +89,16 @@ export class UpdateDialogOrderTransaction
                   archived: false,
                   chatListHidden: undefined,
                 }
-              : {}),
+              : // Put among the chats that are not pinned: in the sidebar, as the server does it.
+                this.context.order != null
+                ? { open: true, archived: false, chatListHidden: undefined }
+                : {}),
           }),
     }
+  }
+
+  get lane() {
+    return lanes.dialog(this.context.peerId)
   }
 
   input(context: UpdateDialogOrderContext) {
@@ -140,12 +151,17 @@ export class UpdateDialogOrderTransaction
     db.replace(this.optimisticDialog(dialog))
   }
 
-  apply(result: RpcResult["result"] | undefined, db: Db) {
+  apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {
     if (!result || result.oneofKind !== "updateDialogOrder") {
       throw new Error("invalid")
     }
     const response = result.updateDialogOrder
     if (!response.chat || !response.dialog) throw new Error("invalid")
+    this.stale = dialogHeardSince(db, this.context.peerId, asked, this.intentFields())
+    if (this.stale) {
+      leaveDialogIntentResult(db, this.context.peerId, this.context.intentId!, this.intentFields())
+      return
+    }
     if (response.user) upsertUser(db, response.user)
     upsertChat(db, response.chat)
     applyDialogIntentResult(
@@ -153,7 +169,7 @@ export class UpdateDialogOrderTransaction
       this.context.peerId,
       this.context.intentId!,
       this.intentFields(),
-      () => upsertDialog(db, response.dialog!),
+      () => upsertDialog(db, response.dialog!, response.chat, { asked }),
     )
   }
 

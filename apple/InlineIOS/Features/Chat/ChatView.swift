@@ -129,12 +129,12 @@ struct ChatView: View {
   private enum InitialMessages {
     /// A read for this chat is still running; the list waits for it off the main thread.
     case pending
-    /// Nil when nothing was read ahead or the read failed; the list then reads its window itself.
+    /// Nil when nothing was read ahead or the read failed; the window is then read as the list is built.
     case ready(MessagesProgressiveViewModel.InitialState?)
 
     /// Built in the first frame: from a window read before navigation, or, when nothing read
-    /// ahead (notifications, deep links, restoration, previews), by the list reading it
-    /// synchronously rather than showing an empty chat.
+    /// ahead (an iPad sidebar selection, notifications, deep links, restoration, previews), by reading it
+    /// synchronously as the list is built (`ChatViewUIKit`) rather than showing an empty chat.
     @MainActor
     static func firstFrame(for peer: Peer) -> InitialMessages {
       let preparation = ChatOpenPreparation.shared
@@ -435,7 +435,7 @@ struct ChatView: View {
       NotificationCenter.default
         .publisher(for: Notification.Name("NavigateToForwardDestination"))
     ) { notification in
-      guard canHandleGlobalNavigation else { return }
+      guard canHandleGlobalNavigation, isFromThisWindow(notification) else { return }
       let targetPeer: Peer? = if let userId = notification.userInfo?["peerUserId"] as? Int64 {
         .user(id: userId)
       } else if let threadId = notification.userInfo?["peerThreadId"] as? Int64 {
@@ -486,6 +486,13 @@ struct ChatView: View {
     }
     .environmentObject(fullChatViewModel)
     .environment(router)
+  }
+
+  /// Whether navigation asked for in a message is for this window. The ones that don't say which window they
+  /// came from reach every window.
+  private func isFromThisWindow(_ notification: Notification) -> Bool {
+    guard let scene = notification.object as? UIWindowScene, let ownScene = router.windowScene else { return true }
+    return scene === ownScene
   }
 
   private var canHandleGlobalNavigation: Bool {
@@ -611,7 +618,7 @@ struct ChatView: View {
   }
 
   private func handleNavigateToForwardedMessage(_ notification: Notification) {
-    guard canHandleGlobalNavigation else { return }
+    guard canHandleGlobalNavigation, isFromThisWindow(notification) else { return }
     guard let messageId = notification.userInfo?["messageId"] as? Int64 else { return }
 
     let targetPeer: Peer? = if let userId = notification.userInfo?["peerUserId"] as? Int64 {

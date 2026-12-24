@@ -35,16 +35,8 @@ export { HoverIntent, type HoverIntentOptions, isPointInPolygon, type Point, saf
 export { childId, createId } from "./foundations/id"
 export { Lazy } from "./foundations/lazy"
 export { ariaKeyShortcuts, ariaKeyShortcutsFromHint, type ShortcutCombo } from "./foundations/shortcuts"
-export {
-  type AnchorSource,
-  hideLayer,
-  LAYER_ATTRIBUTE,
-  type PlaceOptions,
-  placeLayer,
-  raiseLayer,
-  showLayer,
-  trackLayer,
-} from "./foundations/layer"
+export { type AnchorSource, type PlaceOptions, placeLayer, trackLayer } from "./foundations/layer"
+export { hideLayer, LAYER_ATTRIBUTE, raiseLayer, showLayer } from "./foundations/top-layer"
 export { combineParts, type Part } from "./foundations/parts"
 export { createModalityTracker, type Modality, type ModalityTracker, acquireModality } from "./foundations/modality"
 export { detectPlatform, hasCommandModifier, type PlatformKind } from "./foundations/platform"
@@ -58,7 +50,8 @@ export {
   type PositionResult,
   type Side,
 } from "./foundations/position"
-export { findTypeaheadMatch, normalizeText, Typeahead, type TypeaheadItem } from "./foundations/typeahead"
+export { normalizeText } from "./foundations/normalize-text"
+export { findTypeaheadMatch, Typeahead, type TypeaheadItem } from "./foundations/typeahead"
 
 // Controllers
 export { type AvatarStyle, avatarPalette, avatarPaletteIndex, avatarSeed, avatarStyle, initials } from "./avatar/avatar"

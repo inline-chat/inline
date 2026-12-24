@@ -9,6 +9,7 @@ import {
   DbObjectKind,
   messageKey,
   type DeferredUpdate,
+  type Message,
 } from "../../database/models"
 import { DbQueryPlanType } from "../../database/types"
 import {
@@ -19,6 +20,7 @@ import {
   applyResidentMessageAttachmentUpdate,
   messageAttachmentUpdateTargetKey,
 } from "./message-attachment-update"
+import { liveMessageChanges } from "./live-message-changes"
 
 export type DeferredMessageReplayReport = {
   applied: number
@@ -79,9 +81,15 @@ export const deferredMessageKeysFromRpcResult = (
       return result.getChatHistory.messages.map(protocolMessageKey)
     case "getMessages":
       return result.getMessages.messages.map(protocolMessageKey)
+    case "searchMessages":
+      return result.searchMessages.messages.map(protocolMessageKey)
     case "getChat":
       return result.getChat.anchorMessage
         ? [protocolMessageKey(result.getChat.anchorMessage)]
+        : []
+    case "createSubthread":
+      return result.createSubthread.anchorMessage
+        ? [protocolMessageKey(result.createSubthread.anchorMessage)]
         : []
     case "addReaction":
       return deferredMessageKeysFromUpdates(
@@ -120,6 +128,11 @@ export const deferredMessageKeysFromRpcResult = (
   }
 }
 
+const applyMessageChange = (db: Db, update: Update) =>
+  update.update.oneofKind === "messageAttachment"
+    ? applyResidentMessageAttachmentUpdate(db, update)
+    : applyResidentReactionUpdate(db, update)
+
 /**
  * Consume only valid, target-matching message payloads. Malformed and future
  * update kinds remain losslessly persisted for a later owner or migration.
@@ -156,11 +169,7 @@ export const replayDeferredMessageUpdates = (
       report.retained += 1
       continue
     }
-    const disposition =
-      update.update.oneofKind === "messageAttachment"
-        ? applyResidentMessageAttachmentUpdate(db, update)
-        : applyResidentReactionUpdate(db, update)
-    if (disposition !== "applied") {
+    if (applyMessageChange(db, update) !== "applied") {
       report.retained += 1
       continue
     }
@@ -170,6 +179,43 @@ export const replayDeferredMessageUpdates = (
     report.applied += 1
   }
   return report
+}
+
+/**
+ * A server read of a message was just stored. Changes that waited for the
+ * message are older than the read, which has them already: they are used up,
+ * and what the read says stays, or they could bring back what was undone
+ * since. What this connection said while the read was on its way goes on top.
+ */
+export const settleReadMessage = (
+  db: Db,
+  read: Message,
+  options: { attachments: boolean },
+) => {
+  const waited = replayDeferredMessageUpdates(db, read.id)
+  const stored = db.get(db.ref(DbObjectKind.Message, read.id))
+  if (waited.applied > 0 && stored) {
+    db.replace({
+      ...stored,
+      reactions: read.reactions,
+      ...(options.attachments ? { attachments: read.attachments } : {}),
+    })
+  }
+  applyLiveMessageChanges(db, read.id)
+}
+
+/**
+ * An update just stored a message. Its copy is as old as a read's: it waited
+ * for the updates before it, or came in a catch-up page. What this connection
+ * said since goes on top, or a reaction is lost, or one taken back returns.
+ */
+export const settleUpdatedMessage = (db: Db, key: string) => {
+  replayDeferredMessageUpdates(db, key)
+  applyLiveMessageChanges(db, key)
+}
+
+const applyLiveMessageChanges = (db: Db, key: string) => {
+  for (const update of liveMessageChanges(db, key)) applyMessageChange(db, update)
 }
 
 export class DeferredMessageUpdateOwner {
@@ -186,7 +232,8 @@ export class DeferredMessageUpdateOwner {
           keys.add(change.object.id)
         }
       }
-      if (keys.size === 0) return
+      // While it closes they stay on disk, for the next time the message is read.
+      if (keys.size === 0 || !db.acceptsWrites) return
       db.batch(() => {
         for (const key of keys) {
           replayDeferredMessageUpdates(db, key)

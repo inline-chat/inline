@@ -27,11 +27,11 @@ The shell maps `{ kind: "settings", page? }` to a pane that renders:
   platform={platform}                         // createWebPlatform(...)
   preferences={preferences}                   // the app's one PreferencesStore
   account={{ me: session.me, deviceName: device.deviceName, signOut: () => app.signOut() }}
-  pendingCount={unsentCount}                  // optional, default 0
+  pendingCount={unsent.count.get()}           // UnsentMessages(session.client); optional, default 0
   shortcuts={buildShortcutReference(app.registry, detectPlatform({ navigator, desktop: false }))}
   notificationPrompt={notifications.prompt}   // from attachNotifications; optional
   buildId={BUILD_ID}
-  onClearCachedMedia={() => media.clearCache()} // optional; disabled with a reason without it
+  onClearCachedMedia={() => media.clearCache()} // optional; without it the row is hidden, also from search
 />
 ```
 
@@ -82,7 +82,7 @@ Which would move: `notificationSounds`, once the protocol carries it (the Mac ke
 - Keyboard: search field, then the page list (one tab stop; arrows move the selection and the page, Home/End, typeahead, Enter opens), then the page's controls in reading order. From the search field Down moves to the list; while searching, arrows move through the results (`aria-activedescendant`, APG combobox with an always-visible listbox), Enter jumps to the active result, Escape clears.
 - Search: every query word must prefix-match a word of a row's title, keywords, section or page title (case, accents and width ignored); ranked title prefix > title word > keyword > context, as the Mac. Rows of unlisted pages never match. Jumping opens the page, scrolls the row to the center, focuses its first control and highlights the row for 1.2 s.
 - Narrow (below 600px of the region): one column. A click or Enter on a page shows it; arrows only move through the list. The back control returns to the list and focuses it. A navigation from outside (Back, a link) shows what it opened; `/settings` shows the list.
-- Account: avatar, name, username, email, this device's name, and Sign Out behind an alert dialog that says local data on this device is erased and how many unsent messages will be lost.
+- Account: avatar, name, username, email, this device's name, and Sign Out behind an alert dialog that says local data on this device is erased and that at least so many unsent messages will be lost (`unsent.ts`: chats whose newest message is not sent).
 - Notifications: the permission in plain words; "Turn On Notifications" passes `userGesture(event.nativeEvent)` from the click; when blocked, says to change it in the browser's site settings (system settings in Electron).
 - Data & Storage: the usage estimate (refreshed each time the page shows), persistence and what it means, Clear Cached Media (one run at a time, then a fresh estimate).
 - Keyboard Shortcuts: the registry's reference for this platform, commands with a key only, grouped by category, key caps in `Kbd` with a spoken label, filtered by name, category or key.

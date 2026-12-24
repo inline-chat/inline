@@ -3,17 +3,22 @@
  * or at once on keyboard focus. Never on touch, never on pointer focus.
  * Escape hides it. Tooltips in one delay group open instantly while another
  * one was just showing, the way toolbar tooltips behave on macOS.
+ *
+ * Every icon button has one, and none is on the first frame: putting it on
+ * screen (`show.ts`) comes with the menu kit chunk. One wanted before that is
+ * here shows when it arrives, if it is still wanted.
  */
 
 import { effect, type ReadSignal, type Signal, signal, untracked } from "@inline/reactive"
+import { type MenuKit, menuKit } from "../context-menu/kit"
 import { type Clock, systemClock, Timer } from "../foundations/clock"
-import { type DismissLayer, pushDismissLayer } from "../foundations/dismiss"
 import { type Dispose, disposeAll, listen, setAttr } from "../foundations/dom"
 import { createId } from "../foundations/id"
-import { hideLayer, LAYER_ATTRIBUTE, showLayer, trackLayer } from "../foundations/layer"
+import type { Lazy } from "../foundations/lazy"
 import { acquireModality } from "../foundations/modality"
 import type { Placement } from "../foundations/position"
 import type { Part } from "../foundations/parts"
+import { LAYER_ATTRIBUTE } from "../foundations/top-layer"
 
 export type TooltipGroupOptions = {
   clock?: Clock
@@ -62,6 +67,8 @@ export type TooltipOptions = {
   placement?: Placement
   offset?: number
   arrowSize?: number
+  /** What puts it on screen (tests). Default the menu kit chunk, loaded on first need. */
+  kit?: Pick<Lazy<Pick<MenuKit, "showTooltip">>, "value" | "load">
 }
 
 export class TooltipController {
@@ -71,7 +78,6 @@ export class TooltipController {
   readonly #timer: Timer
   readonly #isOpen: Signal<boolean> = signal(false)
   #trigger: HTMLElement | null = null
-  #layer: DismissLayer | null = null
 
   readonly isOpen: ReadSignal<boolean> = this.#isOpen
 
@@ -93,22 +99,12 @@ export class TooltipController {
     this.#timer.stop()
     if (this.#isOpen.peek()) return
     this.#group.opened(this)
-    const doc = this.#trigger?.ownerDocument ?? (typeof document === "undefined" ? null : document)
-    if (doc) {
-      this.#layer = pushDismissLayer(doc, {
-        elements: () => [],
-        outsidePress: false,
-        onDismiss: () => this.close(),
-      })
-    }
     this.#isOpen.set(true)
   }
 
   close(): void {
     this.#timer.stop()
     if (!this.#isOpen.peek()) return
-    this.#layer?.dispose()
-    this.#layer = null
     this.#isOpen.set(false)
     this.#group.closed(this)
   }
@@ -145,30 +141,21 @@ export class TooltipController {
       element.setAttribute("role", "tooltip")
       element.setAttribute(LAYER_ATTRIBUTE, "")
       if (!element.hasAttribute("popover")) element.setAttribute("popover", "manual")
-      let stopTracking: Dispose | null = null
+      let hide: Dispose | undefined
       const dispose = effect(() => {
+        const { kit = menuKit, placement, offset, arrowSize } = this.#options
         const open = this.#isOpen.get()
+        const loaded = open ? kit.value.get() : undefined
         untracked(() => {
-          stopTracking?.()
-          stopTracking = null
-          if (!open) {
-            hideLayer(element)
-            return
-          }
-          showLayer(element)
-          stopTracking = trackLayer(element, {
-            anchor: () => this.#trigger,
-            placement: this.#options.placement ?? "top",
-            offset: this.#options.offset ?? 6,
-            padding: 6,
-            arrow: this.#options.arrowSize ? { size: this.#options.arrowSize } : undefined,
-          })
+          hide?.()
+          hide = loaded?.showTooltip(element, { anchor: () => this.#trigger, placement, offset, arrowSize, onDismiss: () => this.close() })
+          // One that cannot load is not worth a word: its text is the button's name too.
+          if (open && !loaded) kit.load().catch(() => {})
         })
       })
       return () => {
-        stopTracking?.()
         dispose()
-        hideLayer(element)
+        hide?.()
       }
     },
   }

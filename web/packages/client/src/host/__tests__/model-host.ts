@@ -7,7 +7,14 @@
  * itself (edit, delete, reactions, logout) by applying its own events and
  * returning the updates they produce, as the server does.
  */
-import { Method, RpcError_Code, type RpcCall, type Update } from "@inline-chat/protocol/core"
+import {
+  Method,
+  RpcError_Code,
+  type RpcCall,
+  type RpcResult,
+  type ServerProtocolMessage,
+  type Update,
+} from "@inline-chat/protocol/core"
 import type { Intent, IntentResult, TxId } from "@inline/core-protocol"
 import { userId as makeUserId, type UserID } from "@inline/ids"
 import { Log } from "@inline/log"
@@ -111,7 +118,7 @@ export class ModelHost {
         for (const chat of model.chats.values()) {
           upsertChat(db, encodeChat(chat))
           const dialog = model.dialogs.get(chat.id)
-          if (dialog) upsertDialog(db, encodeDialog(chat, dialog, model.unreadCount(chat.id)))
+          if (dialog) upsertDialog(db, encodeDialog(chat, dialog, model.unreadCount(chat.id)), model.encodeChat(chat))
           for (const message of chat.messages.values()) {
             upsertMessage(db, encodeMessage(message, model.selfUserId))
           }
@@ -132,8 +139,8 @@ export class ModelHost {
     await this.settleUntil(db.closePersistence())
   }
 
-  /** Start a host on the disk, signed in, with a UI context (offline: without a network). */
-  async start(options: { online?: boolean } = {}) {
+  /** Start a host on the disk, signed in, with a UI context (offline: without a network). `sideBySide`: see the endpoint. */
+  async start(options: { online?: boolean; sideBySide?: boolean } = {}) {
     const online = options.online ?? true
     // Pongs are answered a tick after the ping, not inside its `send`: the
     // ping-pong service registers a ping only after `send` resolves, so an
@@ -147,7 +154,7 @@ export class ModelHost {
       }, 1)
     })
     this.transport = transport
-    this.endpoint = new ModelServerEndpoint(this.model, this.transport)
+    this.endpoint = new ModelServerEndpoint(this.model, this.transport, { sideBySide: options.sideBySide ?? false })
     this.host = new CoreHost({
     sessionCatalog: false,
       buildId: "2026-11-17T00:00:00Z-model",
@@ -210,6 +217,25 @@ export class ModelHost {
     await this.settleUntil(this.endpoint.idle())
     await this.settleUntil(this.host.idle())
     await this.time.settle()
+  }
+
+  /** The connection drops and comes back. What the server recorded past this device's cursors is read again. */
+  async reconnect() {
+    await this.transport.disconnect("blip")
+    await this.until(() => this.ui.core(1)?.connection === "connected", "connected")
+    await this.synced()
+  }
+
+  /** Hold the next answer of a kind back, the first that `is` it. `arrive` hands it over, after whatever came since. */
+  late(kind: RpcResult["result"]["oneofKind"], is: (result: RpcResult["result"]) => boolean = () => true) {
+    let answer: ServerProtocolMessage | undefined
+    this.endpoint.interceptor = ({ message }) => {
+      const { body } = message
+      if (answer || body.oneofKind !== "rpcResult" || body.rpcResult.result.oneofKind !== kind || !is(body.rpcResult.result)) return "deliver"
+      answer = message
+      return "drop"
+    }
+    return { held: () => answer != null, arrive: () => this.transport.deliver(answer!) }
   }
 
   intent(tx: TxId, intent: Intent) {
@@ -281,6 +307,10 @@ export class ModelHost {
       case "deleteMessages": {
         const chatId = inputPeerChatId(input.deleteMessages.peerId)
         if (chatId == null) return undefined
+        const stored = new Set(this.model.chatState(chatId).messages.map(({ id }) => id))
+        if (!input.deleteMessages.messageIds.some((id) => stored.has(id))) {
+          return { error: { code: RpcError_Code.MESSAGE_ID_INVALID, message: "message" } }
+        }
         const updates = this.capture(() =>
           this.model.deleteMessages(chatId, input.deleteMessages.messageIds),
         )

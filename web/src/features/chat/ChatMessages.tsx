@@ -13,13 +13,13 @@
  * slot keeps its final box, and other slots stay empty.
  */
 
-import { albumGridMosaic, createTimeFormatter, mediaModel, type TimeFormatter } from "@inline/chat-ui"
+import { albumGridMosaic, createTimeFormatter, mediaFrame, type TimeFormatter } from "@inline/chat-ui"
 import type { DaySeparatorItem, MessageItem, TimelineItem } from "@inline/timeline"
 import { attach } from "@inline/reactive/solid"
 import type { Destination } from "@inline/view"
 import { signal, type ReadSignal, type ViewStore } from "@inline/reactive"
 import { receivedMessageRowId, type MessageRow, type MessageRowId, type ReactionSummary, type UserRow } from "@inline/core-protocol"
-import type { MessageID } from "@inline/ids"
+import type { MessageID, UserID } from "@inline/ids"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
@@ -91,6 +91,8 @@ export type RenderItemOptions = {
   /** An in-app link in a message: where it goes, or undefined to let the browser follow it. */
   readonly parseAppLink: (href: string) => Destination | undefined
   readonly openDestination: (destination: Destination) => void
+  /** Open the viewer's chat with a person. */
+  readonly openPerson: (userId: UserID) => void
   /** The pane's message content (media, blocks, buttons, service rows). Without it rows draw text only. */
   readonly content?: ChatContent
   /** The reply line was activated: go to the replied message. */
@@ -101,6 +103,7 @@ export type RenderItemOptions = {
   readonly actions?: MessageActionsController
   /** Find in chat: the active match's ranges per row (`FindHighlights.rangesFor`). */
   readonly highlightRangesFor?: MessageRowContext["highlightRangesFor"]
+  readonly highlightText?: MessageRowContext["highlightText"]
   /** The emoji table once loaded: reaction chips are named by it ("thumbs up, 3, including you"). */
   readonly emojiEngine?: MessageRowContext["emojiEngine"]
   /** The viewer, so a chip's tooltip says "You". */
@@ -161,8 +164,10 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
       onMention: (target, event) => {
         if (target.kind !== "user") return
         event.preventDefault()
-        options.openDestination({ kind: "user", userId: target.userId })
+        options.openPerson(target.userId)
       },
+      // A sender's name or avatar opens who they are.
+      onSenderClick: (userId) => options.openDestination({ kind: "user", userId }),
       onThreadRef: (target, event) => {
         if (target.kind !== "chat") return
         event.preventDefault()
@@ -174,6 +179,7 @@ export const createRenderItem = (options: RenderItemOptions): ((item: Accessor<T
     },
     ...(options.actions ? { actions: options.actions } : {}),
     ...(options.highlightRangesFor ? { highlightRangesFor: options.highlightRangesFor } : {}),
+    ...(options.highlightText ? { highlightText: options.highlightText } : {}),
     ...(options.emojiEngine ? { emojiEngine: options.emojiEngine } : {}),
     ...(options.viewerId !== undefined ? { viewerId: options.viewerId } : {}),
     ...(chatContent
@@ -375,6 +381,9 @@ const translatedRow = (row: MessageRow, shown: ShownTranslation): MessageRow => 
   if (cached?.shown === shown) return cached.row
   const translated: MessageRow = { ...row, text: shown.text, entities: [...shown.entities] }
   translatedRows.set(row, { shown, row: translated })
+  // It is still the bubble of its album.
+  const album = albumOfBubble.get(row)
+  if (album) albumOfBubble.set(translated, album)
   return translated
 }
 const noEnv = noChunk
@@ -426,12 +435,12 @@ function AlbumPlaceholder(props: { rows: readonly MessageRow[] }) {
 
 /**
  * A photo's or video's box with its blurred preview, from the row alone
- * (`mediaModel`, as the content view sizes and paints it), so the first
+ * (`mediaFrame`, as the content view sizes and paints it), so the first
  * frame a row is on shows the preview whether or not the content chunk is
  * there yet; the preview's object URL is the one the content view reuses.
  */
 function MediaPlaceholder(props: { message: MessageRow; previews: ChatContent["previews"] }) {
-  const model = createMemo(() => mediaModel(props.message))
+  const model = createMemo(() => mediaFrame(props.message))
   const media = () => {
     const current = model()
     return current && (current.kind === "photo" || current.kind === "video" || current.kind === "gif") ? current : undefined

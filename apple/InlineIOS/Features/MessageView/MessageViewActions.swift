@@ -140,8 +140,8 @@ enum MessageViewActions {
   }
 
   /// Opens where a forwarded message came from: the original message, or the sender's chat
-  /// when the original is private.
-  static func openForwardSource(of fullMessage: FullMessage) {
+  /// when the original is private. `scene` is the window it was tapped in, which is the one that moves.
+  static func openForwardSource(of fullMessage: FullMessage, in scene: UIWindowScene?) {
     let message = fullMessage.message
     guard let forwardedMessageId = message.forwardFromMessageId else { return }
 
@@ -164,7 +164,7 @@ enum MessageViewActions {
     {
       NotificationCenter.default.post(
         name: Notification.Name("NavigateToForwardDestination"),
-        object: nil,
+        object: scene,
         userInfo: ["peerUserId": userId]
       )
       return
@@ -191,7 +191,7 @@ enum MessageViewActions {
       }
       NotificationCenter.default.post(
         name: Notification.Name("NavigateToForwardedMessage"),
-        object: nil,
+        object: scene,
         userInfo: userInfo
       )
     }

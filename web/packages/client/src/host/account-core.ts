@@ -18,6 +18,7 @@ import {
   type Message,
   type MessageKey,
   type PendingTransaction,
+  type Space,
 } from "../database/models"
 import { DbQueryPlanType } from "../database/types"
 import type { InlinePersistenceStore } from "../database/persistence"
@@ -25,14 +26,26 @@ import { isInlineSqliteSchemaTooNew } from "../database/sqlite/schema"
 import type { QueryAccount } from "../queries/compute"
 import { CommittedView, VIEW_KINDS, type ReplicaView } from "../queries/view"
 import { RealtimeClient, type RealtimeClientOptions } from "../realtime/realtime"
+import { isRefused } from "../realtime/refused"
 import type { SyncEngine } from "../realtime/sync"
 import { logOutOnServer } from "../realtime/transactions/log-out-rpc"
-import { getChat, getChatParticipants, getChats, getMe, getSpaceMembers, getUserSettings } from "../realtime/transactions"
+import { changeRevision, wasPurgedSince } from "../realtime/updates/account-context"
+import { chatBucketId, spaceBucketId } from "../realtime/updates/membership"
+import {
+  getChat,
+  GetChatParticipantsTransaction,
+  getChats,
+  getMe,
+  GetSpaceMembersTransaction,
+  getUserSettings,
+} from "../realtime/transactions"
+import { readFresh } from "../realtime/transactions/asked"
+import { getDialogId } from "../realtime/transactions/mappers"
 import {
   deleteHostRecord,
   hostRecordPayload,
   hostRecords,
-  resumeHostRecords,
+  pendingHostWork,
   SEND_TX_RECORD,
 } from "./durable"
 import { decodeSettingsRecord } from "./settings-intents"
@@ -53,17 +66,19 @@ import {
   MediaCore,
   MediaError,
   type ByteStore,
+  browserImagePreparer,
   type ImagePreparer,
   type MediaAsset,
   type MediaClock,
   type MediaFetch,
   type MediaRpcCall,
   type MediaSettings,
+  withoutMetadata,
 } from "../media"
-import { AttachmentCoordinator } from "./attachments"
+import { AttachmentCoordinator, pendingMediaSends } from "./attachments"
 import { defaultByteStore } from "./erase"
 import { ComposeActivityStore } from "./compose"
-import { HostMedia } from "./media"
+import { HostMedia, nameForType } from "./media"
 import { HostSearch } from "./search"
 import { sendComposeAction } from "../realtime/transactions/send-compose-action"
 import { getMessages } from "../realtime/transactions"
@@ -71,6 +86,7 @@ import { inputPeerForChat } from "./peers"
 import type { Transport } from "../realtime/transport/transport"
 import { draftFor } from "./drafts"
 import { MessageIdentity } from "./message-identity"
+import { MovedThreads } from "./moved-threads"
 import { NewMessageFeed } from "./new-messages"
 import { OverlayView, PendingOverlay } from "./overlay"
 import { HostSyncEngine, stalledSync } from "./sync-health"
@@ -84,6 +100,8 @@ const INACTIVE_CHAT_PRUNE_AFTER = 100
 const INACTIVE_CHAT_KEEP = 50
 /** Tries of the chat catalog on one connection before the first load counts as failed. */
 const MAX_CATALOG_ATTEMPTS = 4
+/** Missing messages asked for in one `GET_MESSAGES`. */
+const MESSAGES_PER_REQUEST = 50
 
 /** The account's storage, opened by whoever knows the platform (worker, Node test). */
 export type HostStorage = {
@@ -112,7 +130,9 @@ export type BrowserFacts = { online: boolean; visible: boolean }
 
 /**
  * The account's media core. Defaults: an OPFS byte store where the platform
- * has one, else memory; `globalThis.fetch`; RPCs over the realtime socket.
+ * has one, else memory; `globalThis.fetch`; RPCs over the realtime socket;
+ * photos prepared where the platform can draw, else sent as they are but for
+ * what `withoutMetadata` takes out.
  */
 export type HostMediaConfig = {
   /** Byte store for an account (all of it lives under `accounts/<accountKey>/media/`). */
@@ -182,6 +202,8 @@ export class AccountCore implements QueryAccount {
   readonly db: Db
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
+  /** Reply threads made here that are other ones on the server. */
+  readonly threads: MovedThreads
   readonly windows: ChatWindows
   private readonly prefetch: HistoryPrefetch
   readonly storage: HostStorage
@@ -203,11 +225,9 @@ export class AccountCore implements QueryAccount {
   private leaving = false
   private readonly detach: Array<() => void> = []
   private readonly watchers = new Set<() => boolean>()
-  /** Roster fetches of this session, by `${scope}:${id}`. */
-  private readonly rosters = new Map<string, { loading: boolean; failed: boolean }>()
+  /** Lists of people asked for in this session, by `${scope}:${id}` (`wantRoster`). */
+  private readonly rosters = new Map<string, { state: "loading" | "whole" | "partial" | "failed" }>()
   private settingsRequested = false
-  /** Per-message chains that keep non-replayable mutations in order. */
-  readonly chains = new Map<string, Promise<unknown>>()
 
   private constructor(private readonly options: AccountCoreOptions) {
     this.userId = options.session.userId
@@ -233,6 +253,7 @@ export class AccountCore implements QueryAccount {
       logger: options.logger.withScope("Database"),
     })
     this.auth = new AuthStore({ persistence: "memory" })
+    this.threads = new MovedThreads(this.db, now)
     const injectedSync = options.realtime?.sync
     this.hostSync =
       injectedSync === undefined
@@ -260,6 +281,9 @@ export class AccountCore implements QueryAccount {
       auth: this.auth,
       db: this.db,
       logger: options.logger.withScope("Realtime"),
+      pendingSends: () => pendingMediaSends(this.db),
+      pendingWork: () => pendingHostWork(this.db, (payload) => decodeSettingsRecord(payload) ?? decodeParticipantRecord(payload)),
+      threads: this.threads,
       ...(options.transport ? { transport: options.transport } : {}),
     })
     this.compose = new ComposeActivityStore({
@@ -297,7 +321,10 @@ export class AccountCore implements QueryAccount {
       realtime: this.realtime,
       pageSize: options.pageSize,
       logger: options.logger.withScope("Windows"),
+      offline: () => !this.realtime.connection.constraints.networkAvailable,
+      instead: (chatId) => this.threads.instead(chatId),
       onChange: options.onWindowChange,
+      readChat: (chatId) => this.readChat(chatId),
       track: options.track,
     })
     this.prefetch = new HistoryPrefetch({
@@ -339,6 +366,8 @@ export class AccountCore implements QueryAccount {
         this.countInactiveChatMessages(batch)
         options.onChanges(batch)
         this.feed.admit(inserted, this.committed)
+        this.wantDirectChats(batch, inserted)
+        this.wantRejoinedSpaces(batch)
         if (this.media) {
           const messages = new Set<string>()
           for (const change of batch.changes) {
@@ -376,7 +405,7 @@ export class AccountCore implements QueryAccount {
         if (state === "connected") {
           this.catalogAttempts = 0
           this.ensureCatalog()
-          this.windows.retryFailed()
+          this.windows.reconnected()
           this.drainWaitingFetches()
           // A new account's name may still be on its way (see followPendingSetup).
           if (this.catalogState === "done") this.followPendingSetup()
@@ -397,15 +426,6 @@ export class AccountCore implements QueryAccount {
     if (!options.facts.online) await realtime.connection.setNetworkAvailable(false)
     if (!options.facts.visible) await realtime.connection.setAppActive(false)
     await realtime.startSession(options.session)
-    // Host-owned durable intents the realtime outbox cannot restore.
-    await resumeHostRecords({
-      db,
-      auth: this.auth,
-      realtime,
-      decode: (payload) => decodeSettingsRecord(payload) ?? decodeParticipantRecord(payload),
-      skip: (payload) => payload.kind === "mediaSend" || payload.kind === SEND_TX_RECORD,
-      onError: (error) => options.logger.warn("host.record.resume.failed", { error }),
-    })
     await this.sends?.resume()
     // The outbox is restored: keep the transaction IDs of sends still in it.
     for (const record of hostRecords(db)) {
@@ -480,16 +500,6 @@ export class AccountCore implements QueryAccount {
     this.remoteSearch.close(handle)
   }
 
-  /**
-   * The server refused a change to this chat's participants: mark the roster
-   * incomplete (done by the transaction) and fetch it again now.
-   */
-  refreshRoster(chatId: ChatID) {
-    if (this.stopping) return
-    this.rosters.delete(`chat:${chatId}`)
-    this.ensureRoster("chat", chatId, { force: true })
-  }
-
   private async openMedia() {
     const config = this.options.media
     if (config === false) return
@@ -517,6 +527,7 @@ export class AccountCore implements QueryAccount {
             },
           )
         }))
+    const imagePreparer = config?.imagePreparer ?? (typeof OffscreenCanvas === "function" ? browserImagePreparer : undefined)
     const core = await MediaCore.open({
       accountKey: config?.accountKey?.(this.userId) ?? `u${this.userId}`,
       rpc,
@@ -524,7 +535,7 @@ export class AccountCore implements QueryAccount {
       store,
       ...(config?.clock ? { clock: config.clock } : {}),
       ...(config?.settings ? { settings: config.settings } : {}),
-      ...(config?.imagePreparer ? { imagePreparer: config.imagePreparer } : {}),
+      ...(imagePreparer ? { imagePreparer } : {}),
       refreshUrl: (asset, stale) => this.refreshMediaUrl(asset, stale),
       log: this.options.logger.withScope("Media"),
     })
@@ -535,14 +546,14 @@ export class AccountCore implements QueryAccount {
       auth: this.auth,
       realtime: this.realtime,
       identity: this.identity,
+      threads: this.threads,
       media: core,
       store,
       userId: this.userId,
-      ...(config?.imagePreparer ? { imagePreparer: config.imagePreparer } : {}),
+      ...(imagePreparer ? { imagePreparer } : {}),
       now: this.options.now ?? Date.now,
       onChange: (attachmentId) => this.media?.attachmentChanged(attachmentId),
       track: this.options.track,
-      serialize: (chain, task) => this.serialize(chain, task),
       log: this.options.logger.withScope("Attachments"),
     })
     this.media = new HostMedia({
@@ -598,47 +609,72 @@ export class AccountCore implements QueryAccount {
     return this.sends?.localUpload(message)
   }
 
-  /** Fetch state of a roster in this session. */
+  /** What a list of people says about its fetch. */
   roster(scope: "chat" | "space", id: string) {
-    return this.rosters.get(`${scope}:${id}`) ?? { loading: false, failed: false }
+    const state = this.rosters.get(`${scope}:${id}`)?.state
+    if (state) return { loading: state === "loading", failed: state === "failed" }
+    // Not asked for: the list is whole, or its chat is not here (it may be on its way).
+    const loading = scope === "chat" && this.chatReads.get(id as ChatID)?.waiting === true
+    return { loading, failed: !loading && this.rosterComplete(scope, id) == null }
+  }
+
+  /** Whether the replica holds the whole list; undefined without its chat or space. */
+  private rosterComplete(scope: "chat" | "space", id: string): boolean | undefined {
+    const row =
+      scope === "chat"
+        ? this.committed.get(DbObjectKind.Chat, id)
+        : this.committed.get(DbObjectKind.Space, id)
+    if (!row) return undefined
+    return (row.kind === DbObjectKind.Chat ? row.participantRosterComplete : row.memberRosterComplete) === true
   }
 
   /**
-   * Fetch a chat's participants or a space's members once per session when
-   * the replica does not hold a complete list (first subscribe). The result
-   * commits into the replica; the subscription follows it from there.
+   * A chat's participants or a space's members are listed: fetch them when
+   * the replica does not hold the whole list. It asks once, and again when
+   * the list was whole and no longer is: the account lost the chat and has it
+   * back, somebody the device does not know joined, a change was refused.
+   * What the server did not give is asked for on the next connection.
    */
-  ensureRoster(scope: "chat" | "space", id: string, options: { force?: boolean } = {}) {
+  wantRoster(scope: "chat" | "space", id: string) {
+    if (this.stopping) return
     const key = `${scope}:${id}`
+    const complete = this.rosterComplete(scope, id)
+    // There is nothing to keep a list with: the query asks again once there is.
+    if (complete == null) return void this.rosters.delete(key)
     const known = this.rosters.get(key)
-    // Once per session; a failed fetch is tried again by the next subscribe.
-    if ((known && !known.failed) || this.stopping) return
-    const complete =
-      scope === "chat"
-        ? this.committed.get(DbObjectKind.Chat, id)?.participantRosterComplete === true
-        : this.committed.get(DbObjectKind.Space, id)?.memberRosterComplete === true
-    if (complete && !options.force) return
-    const state = { loading: true, failed: false }
-    this.rosters.set(key, state)
-    this.options.onRosterChange?.(scope, id)
-    const transaction =
-      scope === "chat"
-        ? getChatParticipants({ chatId: id as ChatID })
-        : getSpaceMembers({ spaceId: id as SpaceID })
+    if (known?.state === "loading") return
+    if (complete) return void this.rosters.set(key, { state: "whole" })
+    if (known && known.state !== "whole") return
+    const read: { state: "loading" | "whole" | "partial" | "failed" } = { state: "loading" }
+    this.rosters.set(key, read)
     void this.options.track(
-      this.realtime.execute(transaction).then(
+      readFresh(
+        (last) =>
+          scope === "chat"
+            ? new GetChatParticipantsTransaction({ chatId: id as ChatID }, last)
+            : new GetSpaceMembersTransaction({ spaceId: id as SpaceID }, last),
+        (transaction) => this.realtime.execute(transaction),
+      ).then(
         () => {
-          state.loading = false
+          read.state = this.rosterComplete(scope, id) ? "whole" : "partial"
           this.options.onRosterChange?.(scope, id)
         },
         (error: unknown) => {
-          state.loading = false
-          state.failed = true
-          this.options.logger.warn("roster.fetch.failed", { scope, error })
+          read.state = "failed"
+          if (!isRefused(error)) this.options.logger.warn("roster.fetch.failed", { scope, error })
           this.options.onRosterChange?.(scope, id)
         },
       ),
     )
+  }
+
+  /** Forget that a list could not be had, so that whoever lists it asks again. */
+  retryRoster(scope: "chat" | "space", id: string) {
+    const key = `${scope}:${id}`
+    const state = this.rosters.get(key)?.state
+    if (state !== "failed" && state !== "partial") return
+    this.rosters.delete(key)
+    this.options.onRosterChange?.(scope, id)
   }
 
   /** Once caught up and with the chat list here (the host syncs and fetches its own catalog). */
@@ -651,6 +687,8 @@ export class AccountCore implements QueryAccount {
   /** The replica held no chats when this session started. */
   private startedEmpty = false
   private catalogAttempts = 0
+  /** The changes there were when the catalog was last asked for (`changeRevision`). */
+  private catalogAsked = 0
 
   /**
    * The chat catalog (`getChats`) once per session after the first
@@ -662,6 +700,7 @@ export class AccountCore implements QueryAccount {
     if (this.catalogState !== "idle" || this.stopping || this.options.sessionCatalog === false) return
     this.catalogState = "loading"
     this.catalogAttempts += 1
+    this.catalogAsked = changeRevision(this.db)
     void this.options.track(
       Promise.all([this.realtime.execute(getChats({ fill: true })), this.realtime.execute(getMe())]).then(
         () => {
@@ -824,7 +863,6 @@ export class AccountCore implements QueryAccount {
 
   private mediaCore: MediaCore | undefined
 
-  /** Upload a profile photo through the media core; resolves with its file unique ID. */
   /**
    * Upload a profile photo through the media core; resolves with its file
    * unique ID, or undefined without a media core. The job is released (or
@@ -833,16 +871,12 @@ export class AccountCore implements QueryAccount {
   async uploadPhoto(file: Blob, fileName: string, mimeType: string): Promise<string | undefined> {
     const core = this.mediaCore
     if (!core) return undefined
-    // The server takes JPEG and PNG photos only: anything else (WebP, HEIC, GIF) is drawn into a JPEG first.
-    let source = file
-    let type = mimeType
-    if (type !== "image/jpeg" && type !== "image/png") {
-      const prepared = await core.prepareImage(file, "photo").catch(() => undefined)
-      if (prepared?.kind !== "image") return undefined
-      source = prepared.blob
-      type = prepared.mimeType
-    }
-    const job = await core.uploads.start({ source, fileName, mimeType: type, kind: UploadKind.PHOTO })
+    // Prepared as any photo: camera and location data gone, and a JPEG or PNG, the only types the server takes.
+    const prepared = await core.prepareImage(file).catch(() => undefined)
+    const source = prepared?.blob ?? (await withoutMetadata(file))
+    const type = prepared?.kind === "photo" ? prepared.mimeType : mimeType
+    if (type !== "image/jpeg" && type !== "image/png") return undefined
+    const job = await core.uploads.start({ source, fileName: nameForType(fileName, "photo", type), mimeType: type, kind: UploadKind.PHOTO })
     let finished = false
     try {
       const complete = await core.uploads.completion(job.id)
@@ -854,25 +888,98 @@ export class AccountCore implements QueryAccount {
     }
   }
 
-  private readonly refreshedChats = new Set<string>()
+  /** The chats read in this session: the purges at that time, and whether the device has the chat since. */
+  private readonly chatReads = new Map<ChatID, { readonly purges: number; waiting: boolean; stored: boolean }>()
+
+  private storesChat(chatId: ChatID) {
+    return this.db.get(this.db.ref(DbObjectKind.Chat, chatId)) != null
+  }
 
   /**
-   * A chat is open: read it from the server once per session (`GET_CHAT`, as
-   * the Mac does when a chat opens), which brings its pinned messages.
-   * Offline it is tried again the next time a query asks.
+   * A chat is open, stored or not: read it from the server once per session,
+   * and once more when it is here after the account could not reach it, or
+   * lost it (its pins went with it). Not one made here that the server does not have.
    */
   wantChat(chatId: ChatID) {
-    if (this.refreshedChats.has(chatId) || this.stopping || this.options.sessionCatalog === false) return
+    if (this.threads.instead(chatId) !== undefined) return
+    if (this.db.get(this.db.ref(DbObjectKind.Chat, chatId))?.createState !== undefined) return
+    const read = this.chatReads.get(chatId)
+    if (!read) return this.readChat(chatId)
+    if (read.waiting || !this.storesChat(chatId)) return
+    if (!read.stored || wasPurgedSince(this.db, chatBucketId(chatId), read.purges)) this.readChat(chatId)
+  }
+
+  /**
+   * A direct chat started on another device of the account comes as its first
+   * message, or as a chat with no dialog, which is its place in the sidebar:
+   * ask for it. The server has the dialog by then, so this opens nothing that
+   * was closed. InlineKit asks too (`MissingDialogFetcher`), when the other
+   * side wrote. A thread is listed as it comes (`listNewThread`).
+   */
+  private wantDirectChats(batch: DbResidentChangeBatch, arrived: readonly MessageKey[]) {
+    const chats = new Map<ChatID, UserID | undefined>()
+    for (const key of arrived) {
+      const message = this.committed.get(DbObjectKind.Message, key)
+      if (message) chats.set(message.chatId, message.peerUserId)
+    }
+    for (const change of batch.changes) {
+      if (change.kind !== DbObjectKind.Chat || !change.object) continue
+      const chat = change.object as Chat
+      chats.set(chat.id, chat.peerUserId)
+    }
+    for (const [chatId, peerUserId] of chats) {
+      if (peerUserId != null && !this.committed.get(DbObjectKind.Dialog, getDialogId({ peerUserId }))) this.wantChat(chatId)
+    }
+  }
+
+  /**
+   * The account left a space and joined it again, now or in the history a new
+   * device replays: the space is back without the chats that went with it.
+   * Updates name some of them, the catalog all.
+   */
+  private wantRejoinedSpaces(batch: DbResidentChangeBatch) {
+    const rejoined = batch.changes.some(
+      ({ kind, object }) =>
+        kind === DbObjectKind.Space && object != null && wasPurgedSince(this.db, spaceBucketId((object as Space).id), this.catalogAsked),
+    )
+    if (rejoined) this.refreshCatalog()
+  }
+
+  /** Forget that a chat could not be had, so that opening it asks again. */
+  retryChat(chatId: ChatID) {
+    const read = this.chatReads.get(chatId)
+    if (read && !read.waiting && !read.stored) this.chatReads.delete(chatId)
+  }
+
+  /**
+   * `GET_CHAT`, as the Mac does when a chat opens. It brings the pinned
+   * messages, and the chat itself when the device does not have it: a reply
+   * thread is not in the account's list. What the server could not answer is
+   * asked for on the next connection.
+   */
+  private readChat(chatId: ChatID) {
+    if (this.stopping || this.options.sessionCatalog === false || this.chatReads.get(chatId)?.waiting) return
     if (this.realtime.connectionState !== "connected") {
       this.chatsAwaitingConnection.add(chatId)
       return
     }
-    this.refreshedChats.add(chatId)
+    const read = { purges: changeRevision(this.db), waiting: true, stored: false }
+    this.chatReads.set(chatId, read)
+    const settled = () => {
+      read.waiting = false
+      read.stored = this.storesChat(chatId)
+      if (!read.stored) this.options.onRosterChange?.("chat", chatId)
+    }
     void this.options.track(
-      this.realtime.execute(getChat({ peerId: inputPeerForChat(this.db, chatId) })).catch((error: unknown) => {
-        this.refreshedChats.delete(chatId)
-        this.options.logger.warn("chat.refresh.failed", { error })
-      }),
+      this.realtime.execute(getChat({ peerId: inputPeerForChat(this.db, chatId) })).then(
+        settled,
+        (error: unknown) => {
+          settled()
+          if (isRefused(error)) return
+          this.chatsAwaitingConnection.add(chatId)
+          this.options.logger.warn("chat.refresh.failed", { error })
+        },
+      ),
     )
   }
 
@@ -884,11 +991,18 @@ export class AccountCore implements QueryAccount {
   private readonly messagesAwaitingConnection = new Set<MessageKey>()
   private readonly chatsAwaitingConnection = new Set<ChatID>()
 
-  /** What was asked for while offline is asked for once the connection opens. */
+  /** What was asked for while offline, or not answered, is asked for once the connection opens. */
   private drainWaitingFetches() {
+    for (const key of this.rosters.keys()) {
+      const [scope, id] = key.split(":") as ["chat" | "space", string]
+      this.retryRoster(scope, id)
+    }
     const chats = [...this.chatsAwaitingConnection]
     this.chatsAwaitingConnection.clear()
-    for (const chatId of chats) this.wantChat(chatId)
+    for (const chatId of chats) {
+      this.readChat(chatId)
+      this.options.onRosterChange?.("chat", chatId)
+    }
     const keys = [...this.messagesAwaitingConnection]
     this.messagesAwaitingConnection.clear()
     if (keys.length > 0) void this.options.track(this.fetchMissingMessages(keys))
@@ -913,7 +1027,11 @@ export class AccountCore implements QueryAccount {
       const chatId = chat as ChatID
       if (!this.committed.get(DbObjectKind.Chat, chatId)) continue
       try {
-        await this.realtime.execute(getMessages({ peerId: inputPeerForChat(this.db, chatId), messageIds: messageIds.slice(0, 50) }))
+        for (let start = 0; start < messageIds.length && !this.stopping; start += MESSAGES_PER_REQUEST) {
+          await this.realtime.execute(
+            getMessages({ peerId: inputPeerForChat(this.db, chatId), messageIds: messageIds.slice(start, start + MESSAGES_PER_REQUEST) }),
+          )
+        }
       } catch (error) {
         this.options.logger.warn("messages.fetch.failed", { error })
       }
@@ -941,18 +1059,6 @@ export class AccountCore implements QueryAccount {
         this.options.logger.error("watch.failed", { error })
       }
     }
-  }
-
-  /** Run `task` after every earlier task on the same chain has settled. */
-  serialize<T>(chain: string, task: () => Promise<T>): Promise<T> {
-    const previous = this.chains.get(chain) ?? Promise.resolve()
-    const next = previous.then(task, task)
-    const settled = next.catch(() => undefined)
-    this.chains.set(chain, settled)
-    void settled.then(() => {
-      if (this.chains.get(chain) === settled) this.chains.delete(chain)
-    })
-    return next
   }
 
   newMessages(since: number): readonly string[] {

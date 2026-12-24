@@ -4,8 +4,13 @@ import Logger
 
 typealias MessageAvatarSwipeProvider = (NSView) -> NSView?
 
+/// When the timeline animates frames itself, the Ack can still pop inside the row.
+enum MessageRowMotion {
+  case none, acknowledgementOnly, standard
+}
+
 protocol MessageTableRenderableView: AnyObject {
-  func updateTextAndSize(fullMessage: FullMessage, props: MessageViewProps, animate: Bool)
+  func updateTextAndSize(fullMessage: FullMessage, props: MessageViewProps, motion: MessageRowMotion)
   func updateSize(props: MessageViewProps)
   func reflectBoundsChange(fraction: CGFloat)
   func setScrollState(_ state: MessageListScrollState)
@@ -202,6 +207,10 @@ class MessageTableCell: NSView {
   }
 
   func configure(with message: FullMessage, props: MessageViewProps, animate: Bool = true) {
+    configure(with: message, props: props, motion: animate ? .standard : .none)
+  }
+
+  func configure(with message: FullMessage, props: MessageViewProps, motion: MessageRowMotion) {
     defer { wasTranslated = message.isTranslated }
 
     if message == currentContent?.message,
@@ -280,9 +289,9 @@ class MessageTableCell: NSView {
       log.trace("transforming cell from \(currentContent.message.message.id) to \(message.message.id)")
       #endif
       self.currentContent = (message, props)
-      // Only animate if same message
-      let animateForReal = animate && currentContent.message.message.id == message.message.id
-      updateTextAndSize(animate: animateForReal)
+      messageView?.updateTextAndSize(
+        fullMessage: message, props: props, motion: currentContent.message.message.id == message.message.id ? motion : .none
+      )
 
       return
     }
@@ -381,13 +390,6 @@ class MessageTableCell: NSView {
     return r.joined(separator: "_")
   }
   #endif
-
-  func updateTextAndSize(animate: Bool = true) {
-    guard let content = currentContent else { return }
-    guard let messageView else { return }
-
-    messageView.updateTextAndSize(fullMessage: content.0, props: content.1, animate: animate)
-  }
 
   func updateSizeWithProps(props: MessageViewProps) {
     guard let messageView else { return }
