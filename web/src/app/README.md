@@ -196,6 +196,7 @@ What the signed-in shell needs for its first paint loads first (the entry and th
 | Boot sweep (`storageSweep`) | Warmup (not in the demo) | Nothing to show |
 | What the boot snapshot saves (`snapshotCapture`, `boot-snapshot/capture.ts`) | Warmup | Nothing to show; a page hidden before it is here keeps the snapshot of the time before |
 | Menu kit (`menus`: `@inline/ui/menu-kit`, the shared `menuKit`), with what puts a tooltip on screen | Warmup; or the first secondary click, context menu key or Shift+F10 on a row; or the first tooltip | Nothing: the browser's menu is prevented at once and the menu opens where it would have when the chunk arrives; a tooltip shows then too, if it is still wanted |
+| Dragging chats in the sidebar (`sidebarReorder`: `features/sidebar/reorder.ts`) | Warmup; or the first press on a row | Nothing: the drag starts with the first move after it arrives |
 | Composer autocomplete (`composerAutocomplete`) | Warmup (through `loadAutocompleteChunk`); or the first `@`, `:` or `/` | No popup; rows appear with the chunk; keys keep their plain meaning meanwhile |
 | Composer HTML paste (`composerPaste`) | Warmup; or the first HTML paste | Plain text and the composer's own payloads paste at once; an HTML paste is parsed when it arrives, where the caret was |
 | Emoji light half (`emoji`) and pickers (`emojiPickers`) | Warmup; or the first Add Reaction, emoji button or `:` | The reaction picker is the eight common emoji; the emoji button is a stand-in of the same size that loads them; the `:` list is empty until the table arrives |

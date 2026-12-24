@@ -54,6 +54,8 @@ export type SidebarViewProps = {
   typingFor?: SidebarTypingSource
   /** After a row opened its chat. Focus stays in the list unless this moves it. */
   onOpened?: (event: SidebarOpenEvent) => void
+  /** Put a chat somewhere else: its row was dragged there. False when refused. Without it rows cannot be dragged. */
+  onMove?: SidebarCallbacks["onMove"]
   /** Replace the modifier-to-intent map (`openIntentFor`). */
   openIntent?: OpenIntentMap
   /** For "focus sidebar" and similar commands. Keep it stable. */
@@ -82,6 +84,9 @@ export function SidebarView(props: SidebarViewProps) {
     },
     get openIntent() {
       return untrack(() => props.openIntent)
+    },
+    get onMove() {
+      return untrack(() => props.onMove)
     },
   }
   // A memo: the app reads it from one of our signals, which the factory below does not track.

@@ -33,7 +33,7 @@ import type { ChatModel } from "./chat-model"
 import { actionHandle, type ActionHandle, type ActionNotice, type IntentTracker } from "./intent-outcome"
 import { compareMessageIds } from "./helpers"
 import { messageAbilities, type MessageAbilities } from "./message-abilities"
-import type { SidebarItem } from "./sidebar-model"
+import type { SidebarItem, SidebarPlace } from "./sidebar-model"
 
 export const messageCommandIds = {
   reply: "message.reply",
@@ -649,6 +649,10 @@ export class SessionActions {
     }
     return more.length > 0 ? [...actions, { kind: "separator", id: "link" }, ...more] : actions
   }
+
+  /** Put a chat somewhere else in the sidebar (its row was dragged there). False when it cannot go there. */
+  moveInSidebar = async (item: SidebarItem, place: SidebarPlace): Promise<boolean> =>
+    (await this.#dialogIntent({ kind: "moveDialog", chatId: item.chatId, ...place }, "move the chat")).status === "accepted"
 
   /** Follow a thread, or stop. */
   followThread(chatId: ChatID, follow: boolean): ActionHandle {

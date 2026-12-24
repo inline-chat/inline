@@ -89,7 +89,10 @@ export class UpdateDialogOrderTransaction
                   archived: false,
                   chatListHidden: undefined,
                 }
-              : {}),
+              : // Put among the chats that are not pinned: in the sidebar, as the server does it.
+                this.context.order != null
+                ? { open: true, archived: false, chatListHidden: undefined }
+                : {}),
           }),
     }
   }

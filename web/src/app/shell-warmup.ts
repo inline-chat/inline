@@ -31,6 +31,7 @@
 import { loadMenuKit } from "@inline/ui"
 import { loadAutocompleteChunk } from "../features/composer/autocomplete"
 import { attachmentStripChunk } from "../features/composer/strip-chunk"
+import { sidebarReorder } from "../features/sidebar/sidebar-controller"
 import { afterFirstPaint, bootWarmed, chunkImporters } from "./view-chunks"
 
 type AfterPaintName = (typeof afterFirstPaint)[number]
@@ -88,6 +89,7 @@ export const shellWarmers = (sources: ShellWarmSources): ShellWarmers => ({
   content: sources.content,
   layers: sources.layers,
   menus: () => loadMenuKit(),
+  sidebarReorder: () => sidebarReorder.load(),
   composerAutocomplete: () => loadAutocompleteChunk(),
   composerPaste: () => chunkImporters.composerPaste(),
   mentions: sources.mentions,

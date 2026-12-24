@@ -411,7 +411,8 @@ describe("demo dialog actions", () => {
     expect(archived.updates[0]?.update.oneofKind).toBe("dialogArchived")
     expect(archived.updates[0]?.seq).toBeUndefined()
     const pinned = rpc({ oneofKind: "updateDialogOrder", updateDialogOrder: { peerId, pinned: true } }, "updateDialogOrder")
-    expect(pinned.dialog).toMatchObject({ pinned: true, archived: true })
+    // Pinning brings an archived chat back, as on the server.
+    expect(pinned.dialog).toMatchObject({ pinned: true, archived: false })
     expect(pinned.dialog?.pinnedOrder).toBeTruthy()
     rpc({ oneofKind: "markAsUnread", markAsUnread: { peerId } }, "markAsUnread")
     rpc(
@@ -446,7 +447,7 @@ describe("demo dialog actions", () => {
       "updateReadMaxId",
     ])
     expect(replay.sidecars?.dialogs.find((dialog) => dialog.chatId === chat.id)).toMatchObject({
-      archived: true,
+      archived: false,
       pinned: true,
       unreadMark: false,
       notificationSettings: { mode: DialogNotificationSettings_Mode.NONE },
@@ -671,8 +672,8 @@ describe("demo persistence", () => {
     const { account, server, rpc } = first
     const chat = account.chats.find((plan) => plan.isPublic === false && plan.count > 3)!
     const peerId = chatInputPeer(chat.id)
-    rpc({ oneofKind: "updateDialogArchived", updateDialogArchived: { peerId, archived: true } }, "updateDialogArchived")
     rpc({ oneofKind: "updateDialogOrder", updateDialogOrder: { peerId, pinned: true } }, "updateDialogOrder")
+    rpc({ oneofKind: "updateDialogArchived", updateDialogArchived: { peerId, archived: true } }, "updateDialogArchived")
     const latest = server.lazy(chat.id)!.latest()!.id
     rpc({ oneofKind: "pinMessage", pinMessage: { peerId, messageId: latest, unpin: false } }, "pinMessage")
     rpc({ oneofKind: "updateChatInfo", updateChatInfo: { chatId: chat.id, title: "Launch plan" } }, "updateChatInfo")

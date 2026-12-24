@@ -759,6 +759,14 @@ export type Intent =
   | { kind: "setDialogFollow"; chatId: ChatID; mode: "relevance" | "following" | "unfollowed" }
   /** Durable. */
   | { kind: "setDialogPinned"; chatId: ChatID; pinned: boolean }
+  /**
+   * Put a chat somewhere else in the sidebar's own order (dragging its row):
+   * below `after` and above `before`, the one that is not there left out,
+   * among the pinned chats or the others. That also pins or unpins it, and
+   * keeps a chat the list only showed because it is selected. `invalid` when
+   * a neighbor is gone or its order is still on its way. Durable.
+   */
+  | { kind: "moveDialog"; chatId: ChatID; pinned: boolean; after?: ChatID; before?: ChatID }
   /** Durable. */
   | { kind: "setDialogArchived"; chatId: ChatID; archived: boolean }
   /** Translate the chat's messages for this account (synced to its other sessions). Durable. */

@@ -33,6 +33,7 @@ import {
 } from "@inline/reactive"
 import {
   combineParts,
+  Lazy,
   LazyContextMenu,
   systemClock,
   Timer,
@@ -42,7 +43,7 @@ import {
   type Part,
 } from "@inline/ui"
 import { detectOS, type OpenIntent, type OS } from "@inline/view"
-import type { SidebarItem, SidebarMode, SidebarModel } from "@inline/view/features"
+import type { SidebarItem, SidebarMode, SidebarModel, SidebarPlace } from "@inline/view/features"
 import { toMenuEntries, type SidebarActions } from "./actions"
 import { sameActivityStatus, type SidebarActivityStatus, type SidebarTypingSource } from "./activity"
 import {
@@ -73,6 +74,7 @@ import {
   type OpenIntentMap,
 } from "./keyboard"
 import { LIST_LABEL } from "./labels"
+import type { Arrangement } from "./reorder"
 import { assignSlots, enteringKeys, type SlotKeys } from "./slots"
 import { TitleTypeahead } from "./typeahead"
 
@@ -99,7 +101,12 @@ export type SidebarCallbacks = {
   readonly typingFor?: SidebarTypingSource
   readonly onOpened?: (event: SidebarOpenEvent) => void
   readonly openIntent?: OpenIntentMap
+  /** Put a chat somewhere else (its row was dragged there); false when refused. Without it rows cannot be dragged. */
+  readonly onMove?: (item: SidebarItem, place: SidebarPlace) => Promise<boolean>
 }
+
+/** Dragging rows: its code comes at the first press on one, or earlier when warmed. */
+export const sidebarReorder = new Lazy(() => import("./reorder"))
 
 export type SidebarControllerOptions = {
   readonly model: SidebarSource
@@ -230,6 +237,10 @@ export class SidebarController {
   #fillFrame: number | undefined
   readonly #contextSignals = new Map<RowKey, ReadSignal<boolean>>()
   readonly #disposers: Dispose[] = []
+  /** The keys as the model has them, and how a drag shows them (`reorder.ts`). */
+  readonly #listed: ReadSignal<readonly RowKey[]>
+  readonly #arranged = signal<Arrangement | undefined>(undefined)
+  #endDrag: Dispose | undefined
   #scroller: HTMLElement | null = null
   #listbox: HTMLElement | null = null
   #pendingFocus: RowKey | undefined
@@ -260,14 +271,15 @@ export class SidebarController {
     // A mode switch empties the model's list until the core answers; keep the
     // previous list on screen meanwhile instead of flashing empty.
     let held: readonly RowKey[] = this.model.items.peek()
+    this.#listed = computed(() => {
+      const keys = this.model.items.get()
+      if (keys.length > 0 || this.#ready.get()) held = keys
+      return held
+    })
     this.displayKeys = computed(
       () => {
-        const keys = this.model.items.get()
-        if (keys.length > 0 || this.#ready.get()) {
-          held = keys
-          return keys
-        }
-        return held
+        const keys = this.#listed.get()
+        return this.#arranged.get()?.order(keys) ?? keys
       },
       { equals: sameKeys },
     )
@@ -835,7 +847,11 @@ export class SidebarController {
       delete element.dataset.sidebarKey
       return
     }
-    element.style.transform = `translateY(${rowTop(position, this.metrics.rowHeight)}px)`
+    const arranged = this.#arranged.peek()
+    const lifted = arranged?.lifted === key
+    // Rows make room for a dragged one, which is under the pointer; an element that starts to show another chat is simply there.
+    element.style.transition = arranged && !lifted && element.dataset.sidebarKey === key ? arranged.glide : ""
+    if (!lifted) element.style.transform = `translateY(${rowTop(position, this.metrics.rowHeight)}px)`
     element.id = `${this.listId}-${key}`
     element.dataset.sidebarKey = key
     element.setAttribute("aria-posinset", String(position + 1))
@@ -1023,6 +1039,35 @@ export class SidebarController {
       this.focusKey(key)
       this.activate(key, "here", "pointer")
     }
+    let lastPress: PointerEvent | undefined
+    const onPointerDown = (event: PointerEvent) => {
+      this.#endDrag?.()
+      lastPress = event
+      const move = this.#callbacks.onMove
+      const key = this.#keyFromTarget(event.target)
+      const row = key !== undefined && this.#elementOf(key)
+      const scroller = this.#scroller
+      // Only the open chats have an order of their own.
+      if (!move || !row || !scroller || this.mode.peek() !== "inbox" || onCloseButton(event)) return
+      // Now: the press opens the chat, which can move its row.
+      const grab = event.clientY - row.getBoundingClientRect().top
+      const host = {
+        keys: this.#listed,
+        item: (key: RowKey) => this.model.item(key).peek(),
+        rowHeight: this.metrics.rowHeight,
+        scroller,
+        listbox: element,
+        element: (key: RowKey) => this.#elementOf(key),
+        arrange: (arrangement: Arrangement | undefined) => this.#arranged.set(arrangement),
+        move,
+      }
+      void sidebarReorder.load().then(
+        (code) => {
+          if (this.#listbox === element && lastPress === event) this.#endDrag = code.dragRow(host, key, event, grab)
+        },
+        () => {},
+      )
+    }
     let resting: RowKey | undefined
     const restOn = (key: RowKey | undefined) => {
       if (key === resting) return
@@ -1058,6 +1103,7 @@ export class SidebarController {
     element.addEventListener("click", onClick)
     element.addEventListener("auxclick", onClick)
     element.addEventListener("mousedown", onMouseDown)
+    element.addEventListener("pointerdown", onPointerDown)
     element.addEventListener("pointerover", onPointerOver)
     element.addEventListener("pointerleave", onPointerLeave)
     element.addEventListener("focusin", onFocusIn)
@@ -1068,6 +1114,8 @@ export class SidebarController {
       element.removeEventListener("click", onClick)
       element.removeEventListener("auxclick", onClick)
       element.removeEventListener("mousedown", onMouseDown)
+      element.removeEventListener("pointerdown", onPointerDown)
+      this.#endDrag?.()
       restOn(undefined)
       element.removeEventListener("pointerover", onPointerOver)
       element.removeEventListener("pointerleave", onPointerLeave)

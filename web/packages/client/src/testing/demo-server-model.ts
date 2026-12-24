@@ -596,7 +596,9 @@ export class DemoServerModel extends ServerModel {
         this.internals.journal("user", (seq, date) => Update.create({ seq, date: BigInt(date), update: payload })),
       )
     }
-    if (change.archived !== undefined) {
+    const opens =
+      change.pinned !== undefined || change.pinnedOrder !== undefined || change.open !== undefined || change.order !== undefined
+    if (change.archived !== undefined && !opens) {
       journal(() => ({ oneofKind: "dialogArchived", dialogArchived: { peerId, archived: change.archived! } }))
     }
     if (change.unreadMark !== undefined) {
@@ -619,13 +621,8 @@ export class DemoServerModel extends ServerModel {
         dialogFollowMode: { peerId, ...(mode != null ? { followMode: mode as DialogFollowMode } : {}) },
       }))
     }
-    if (
-      change.pinned !== undefined ||
-      change.pinnedOrder !== undefined ||
-      change.open !== undefined ||
-      change.order !== undefined
-    ) {
-      // The open projection carries the dialog as it is now (`userChatOpen`).
+    if (opens) {
+      // The open projection carries the dialog as it is now (`userChatOpen`), also that it left the archive.
       const open = { chat: this.encodeDemoChat(chat), dialog: this.encodeDemoDialog(chat) }
       journal(() => ({ oneofKind: "chatOpen", chatOpen: open }))
     }
@@ -1157,6 +1154,10 @@ export class DemoServerModel extends ServerModel {
             change.pinnedOrder = value.pinnedOrder
           }
           if (value.order != null) change.order = value.order
+          if (value.pinned === true || (value.pinned === false && value.order != null)) {
+            change.open = true
+            change.archived = false
+          }
         } else if (input.oneofKind === "updateDialogOpen") {
           change.open = input.updateDialogOpen.open
           if (input.updateDialogOpen.open) {
