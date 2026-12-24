@@ -1229,7 +1229,7 @@ extension AppDelegate {
       await NotificationButtonRunner.press(buttonID: buttonID, target: target, account: account, notice: notice) { open, pressedAt in
         // An app link asks first, in a dialog.
         if !open.isWeb { NSApp.activate(ignoringOtherApps: true) }
-        let window = NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
+        let window = NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain }
         MessageActionPerformer.openResponseURL(open, pressedAt: pressedAt, in: window)
       }
     }
