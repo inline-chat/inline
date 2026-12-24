@@ -1762,19 +1762,25 @@ struct NextMessageViewDeviceTests {
           projections: [.replace(ack)], animated: true, peer: fixture.peer
         )))
       }
+      func wait(until state: () -> Bool) async throws {
+        for _ in 0 ..< 200 where !state() { try await fixture.settle(milliseconds: 50) }
+      }
+      // Slow motion: ten updates on a busy Mac can outlast a half-second flash.
+      fixture.window.layer.speed = 0.02
       for index in rows.indices { try publish(index) }
-      try await fixture.settle(milliseconds: 100)
+      try await wait { (3 ... 5).allSatisfy { pill($0) != nil } }
       let first = try #require(pill(3))
       let third = try #require(pill(5))
-      let flash = try #require(first.layer.animation(forKey: "ack.highlight"))
+      let flash = try #require(first.layer.animation(forKey: "ack.highlight"), "\(implementation)")
       #expect(fixture.model.messages.filter { !$0.acknowledgementActors.isEmpty }.count == 10)
       #expect(pill(4) != nil)
       try publish(4, clear: true)
-      try await fixture.settle(milliseconds: 80)
+      try await wait { pill(4)?.isLeaving != false }
       #expect(pill(3) === first)
       #expect(pill(5) === third)
-      #expect(first.layer.animation(forKey: "ack.highlight")?.beginTime == flash.beginTime)
-      try await fixture.settle(milliseconds: 480)
+      #expect(first.layer.animation(forKey: "ack.highlight")?.beginTime == flash.beginTime, "\(implementation)")
+      fixture.window.layer.speed = 1
+      try await wait { pill(4) == nil }
       #expect(fixture.model.messages.filter { !$0.acknowledgementActors.isEmpty }.count == 9)
       #expect(pill(4) == nil)
       #expect(pill(3) === first && pill(5) === third)
