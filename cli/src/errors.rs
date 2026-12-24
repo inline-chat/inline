@@ -1584,6 +1584,7 @@ mod tests {
             error_name: "PEER_ID_INVALID".to_string(),
             message: String::new(),
             friendly: String::new(),
+            retry_after_seconds: None,
         };
         assert!(is_invalid_peer(&v2));
         assert!(is_invalid_peer(&v3(5)));
