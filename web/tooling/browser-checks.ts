@@ -32,6 +32,13 @@ const run = (label: string, command: string[], cwd = web) =>
     child.on("exit", (code) => resolve(code === 0))
   })
 
+const answers = () => fetch(base).then((response) => response.ok, () => false)
+// Another checkout's server on this port would be checked in place of this one.
+if (!given && (await answers())) {
+  console.error(`A server already answers on ${base}. Pass another --port, or check that server with --base ${base}.`)
+  process.exit(1)
+}
+
 const server = given
   ? undefined
   : spawn("bunx", ["vite", "dev", "--port", String(port), "--strictPort"], {
@@ -55,12 +62,8 @@ const stop = () => {
 let ok = false
 try {
   const started = Date.now()
-  for (;;) {
-    try {
-      if ((await fetch(base)).ok) break
-    } catch {
-      // Not listening yet.
-    }
+  while (!(await answers())) {
+    if (server && server.exitCode !== null) throw new Error("The development server stopped before it answered.")
     if (Date.now() - started > 60_000) throw new Error(`The development server did not answer on ${base} within 60 s.`)
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
