@@ -285,16 +285,27 @@ enum LostDatabaseKeyRecovery {
     let wipePending = defaults.bool(forKey: wipePendingKey)
     let inPlace = { FileManager.default.fileExists(atPath: databaseFile(in: directory).path) }
     let key = inPlace() ? loadKey() : getOrCreateKey()
-    guard case let .available(value) = key, !wipePending, !copies(of: directory).isEmpty else {
+    guard case let .available(value) = key, !wipePending else {
+      return Launch(key: key, putBack: nil, mayCreateDatabase: true)
+    }
+    let found: [URL]
+    do {
+      found = try listCopies(of: directory)
+    } catch {
+      // A folder that may open could be there: like an error that may pass, no new database this launch.
+      log.error("Could not list renamed databases at launch", error: error)
+      return Launch(key: key, putBack: nil, mayCreateDatabase: inPlace())
+    }
+    guard !found.isEmpty else {
       return Launch(key: key, putBack: nil, mayCreateDatabase: true)
     }
     let result = putBack(directory: directory, key: key, now: now, move: move)
-    let mayCreate = inPlace() || copies(of: directory).allSatisfy {
+    let mayCreate = inPlace() || ((try? listCopies(of: directory))?.allSatisfy {
       switch readability(of: $0, with: value) {
         case .rejected, .damaged, .missing: true
         case .opens, .failed: false
       }
-    }
+    } ?? false)
     return Launch(key: key, putBack: result, mayCreateDatabase: mayCreate)
   }
 
