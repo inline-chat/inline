@@ -586,4 +586,175 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(try fixture.names() == ["Database", moved.lastPathComponent])
     #expect(try fixture.note(in: moved) == "kept")
   }
+
+  // MARK: - Launch step
+
+  @Test("without a key, a renamed folder allows a database only under a key the launch adds itself")
+  func launchWithoutKeyCreatesNothing() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    // Killed between the two moves of a put-back: the rejected database went aside, the old one did not come back.
+    let old = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    try FileManager.default.moveItem(at: fixture.directory, to: old)
+    try Self.makeDatabase(in: LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60), key: "new-key")
+
+    let expected: [(DatabaseKeyAvailability, LostDatabaseKeyRecovery.NewDatabase)] = [
+      (.notFound, .onlyUnderAddedKey), (.locked, .refused), (.error(status: -25308), .refused),
+    ]
+    for (key, newDatabase) in expected {
+      let step = LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: key, version: "1", remembered: nil)
+      #expect(step == .init(putBack: nil, newDatabase: newDatabase))
+    }
+    #expect(!FileManager.default.fileExists(atPath: fixture.directory.path))
+
+    // The next launch reads the key and finishes the put-back.
+    let step = LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 120
+    )
+    #expect(step == .init(putBack: .restored, newDatabase: .allowed))
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+  }
+
+  @Test("with nothing renamed, or nothing a found key opens, a new database may be created")
+  func launchMayCreateWhenNothingCouldOpen() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    #expect(LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: .notFound, version: "1", remembered: nil)
+      == .init(putBack: nil, newDatabase: .allowed))
+
+    try FileManager.default.moveItem(
+      at: fixture.directory,
+      to: LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_000))
+    )
+    // Recovery's normal state: the old key is gone and a new one is in the keychain.
+    #expect(LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "new-key"), version: "1", remembered: nil
+    ) == .init(putBack: nil, newDatabase: .allowed))
+  }
+
+  @Test("a renamed folder that fails to open for another reason refuses a new database")
+  func copyThatFailsOtherwiseRefuses() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    try FileManager.default.moveItem(at: fixture.directory, to: LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now))
+    // A folder where the file should be: SQLite cannot open it, which says nothing about the key.
+    let odd = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60)
+    try FileManager.default.createDirectory(at: odd.appendingPathComponent("db.sqlite"), withIntermediateDirectories: true)
+    #expect(LostDatabaseKeyRecovery.readability(of: odd, with: "new-key") == .failed)
+
+    #expect(LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "new-key"), version: "1", remembered: nil
+    ) == .init(putBack: nil, newDatabase: .refused))
+    try FileManager.default.removeItem(at: odd)
+    #expect(LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "new-key"), version: "1", remembered: nil
+    ) == .init(putBack: nil, newDatabase: .allowed))
+  }
+
+  @Test("a rejected database in place is swapped for the renamed one the key opens")
+  func rejectedDatabaseIsSwappedOut() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let old = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    try FileManager.default.moveItem(at: fixture.directory, to: old)
+    try Self.makeDatabase(in: fixture.directory, key: "new-key")
+
+    let step = LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 60
+    )
+    #expect(step == .init(putBack: .restored, newDatabase: .allowed))
+    let aside = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60)
+    #expect(try fixture.names() == ["Database", aside.lastPathComponent])
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+    #expect(LostDatabaseKeyRecovery.readability(of: aside, with: "new-key") == .opens)
+  }
+
+  @Test("a second move that fails puts the database in place back and creates nothing")
+  func failedSecondMoveRestoresThePlace() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let old = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    try FileManager.default.moveItem(at: fixture.directory, to: old)
+    try Self.makeDatabase(in: fixture.directory, key: "new-key")
+
+    var moves = 0
+    let step = LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 60
+    ) { from, to in
+      moves += 1
+      if moves == 2 { throw CocoaError(.fileWriteOutOfSpace) }
+      try FileManager.default.moveItem(at: from, to: to)
+    }
+    #expect(step == .init(putBack: .failed, newDatabase: .refused))
+    #expect(moves == 3)
+    #expect(try fixture.names() == ["Database", old.lastPathComponent])
+    #expect(LostDatabaseKeyRecovery.readability(of: fixture.directory, with: "new-key") == .opens)
+    #expect(try fixture.note(in: old) == "kept")
+  }
+
+  @Test("leftover WAL files without a database go aside, and the restored database is whole")
+  func leftoverWalFilesMoveAside() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let old = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    try FileManager.default.moveItem(at: fixture.directory, to: old)
+    try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+    try Data("stray".utf8).write(to: fixture.directory.appendingPathComponent("db.sqlite-wal"))
+    try Data("stray".utf8).write(to: fixture.directory.appendingPathComponent("db.sqlite-shm"))
+
+    let step = LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 60
+    )
+    #expect(step == .init(putBack: .restored, newDatabase: .allowed))
+    let aside = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: aside.path).sorted() == ["db.sqlite-shm", "db.sqlite-wal"])
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+    #expect(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("db.sqlite-sidecar").path))
+  }
+
+  @Test("both open is checked once per app version")
+  func bothOpenIsRememberedPerVersion() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let moved = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_000))
+    try FileManager.default.moveItem(at: fixture.directory, to: moved)
+    try Self.makeDatabase(in: fixture.directory, key: "old-key")
+
+    let first = LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "old-key"), version: "100", remembered: nil
+    )
+    #expect(first.putBack == .bothOpen)
+    let remembered = try #require(first.rememberBothOpen)
+
+    // A key that opens nothing shows whether anything was opened: remembered, it is not even tried.
+    let wrong = DatabaseKeyAvailability.available(key: "other-key")
+    #expect(LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: wrong, version: "100", remembered: remembered)
+      == .init(putBack: .bothOpen, newDatabase: .allowed))
+    #expect(LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: wrong, version: "101", remembered: remembered)
+      == .init(putBack: nil, newDatabase: .allowed))
+    // Without the database in place it always checks, so a renamed folder can come back.
+    try FileManager.default.removeItem(at: fixture.directory)
+    #expect(LostDatabaseKeyRecovery.launchStep(
+      directory: fixture.directory, key: .available(key: "old-key"), version: "100", remembered: remembered
+    ).putBack == .restored)
+  }
+
+  @Test("signing out removes every renamed folder, even one that opens")
+  func signOutRemovesRenamedFolders() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let moved = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_000))
+    try FileManager.default.moveItem(at: fixture.directory, to: moved)
+    try Self.makeDatabase(in: fixture.directory, key: "old-key")
+    try Self.makeDatabase(in: LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_060)), key: "new-key")
+
+    LostDatabaseKeyRecovery.removeAllCopies(of: fixture.directory)
+    #expect(try fixture.names() == ["Database"])
+    #expect(LostDatabaseKeyRecovery.readability(of: fixture.directory, with: "old-key") == .opens)
+  }
 }

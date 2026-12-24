@@ -217,7 +217,12 @@ enum LostDatabaseKeyRecovery {
   /// Only a database in place that the key cannot open, or that has no file, makes room: it is moved aside like any
   /// other renamed folder, and cleanup deletes it later. When the key opens it too, nothing moves; any other error
   /// moves nothing either. Stopped between the moves, the next launch finds no database in place and finishes.
-  static func putBack(directory: URL, key: DatabaseKeyAvailability, now: Date = Date()) -> PutBack? {
+  static func putBack(
+    directory: URL,
+    key: DatabaseKeyAvailability,
+    now: Date = Date(),
+    move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
+  ) -> PutBack? {
     let candidates = copies(of: directory)
     guard !candidates.isEmpty, case let .available(key) = key else { return nil }
     guard let copy = candidates.first(where: { readability(of: $0, with: key) == .opens }) else { return nil }
@@ -231,7 +236,7 @@ enum LostDatabaseKeyRecovery {
         if fileManager.fileExists(atPath: directory.path) {
           let aside = copyURL(for: directory, at: now)
           do {
-            try fileManager.moveItem(at: directory, to: aside)
+            try move(directory, aside)
             movedAside = aside
           } catch {
             log.error("Could not move the database in place aside to put the old one back", error: error)
@@ -243,16 +248,89 @@ enum LostDatabaseKeyRecovery {
     }
 
     do {
-      try fileManager.moveItem(at: copy, to: directory)
+      try move(copy, directory)
     } catch {
       log.error("Could not put the old database back", error: error)
       // Leave things as they were rather than with no database in place, which would start a new one.
-      if let movedAside { try? fileManager.moveItem(at: movedAside, to: directory) }
+      if let movedAside { try? move(movedAside, directory) }
       return .failed
     }
     var restored = directory
     setExcludedFromBackup(false, on: &restored)
     return .restored
+  }
+
+  /// Whether a database may be created when none is in place.
+  enum NewDatabase: Equatable {
+    case allowed
+    /// Renamed folders and no key: a key this launch adds itself opens none of them, so a database under it is
+    /// safe. That is the state a stop between the moving and the key in `replaceDatabase` leaves. When the add
+    /// finds a key already there, the read missed it, and that key may open a renamed folder.
+    case onlyUnderAddedKey
+    /// A renamed folder may still open: it could not be put back, or the keychain could not be read. A new
+    /// empty database then could sit beside it under the same key, and both would open.
+    case refused
+  }
+
+  /// What the launch step decided, before the database opens.
+  struct LaunchStep: Equatable {
+    var putBack: PutBack?
+    var newDatabase: NewDatabase
+    /// Set after "both open": skip the same check on later launches of this version (it derives a key each time).
+    var rememberBothOpen: String?
+  }
+
+  /// At launch, before the database opens, with the one key read this launch uses for everything.
+  ///
+  /// `remembered` is the value an earlier launch returned in `rememberBothOpen`. When it matches this version and
+  /// the same renamed folders, and the database is in place, nothing is opened again.
+  static func launchStep(
+    directory: URL,
+    key: DatabaseKeyAvailability,
+    version: String,
+    remembered: String?,
+    now: Date = Date(),
+    move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
+  ) -> LaunchStep {
+    let candidates = copies(of: directory)
+    guard !candidates.isEmpty else { return LaunchStep(putBack: nil, newDatabase: .allowed) }
+    let signature = ([version] + candidates.map(\.lastPathComponent)).joined(separator: "|")
+    let inPlace = FileManager.default.fileExists(atPath: databaseFile(in: directory).path)
+    if inPlace, remembered == signature { return LaunchStep(putBack: .bothOpen, newDatabase: .allowed) }
+
+    let result = putBack(directory: directory, key: key, now: now, move: move)
+    switch result {
+      case .restored:
+        return LaunchStep(putBack: result, newDatabase: .allowed)
+      case .bothOpen:
+        return LaunchStep(putBack: result, newDatabase: .allowed, rememberBothOpen: signature)
+      case .failed:
+        return LaunchStep(putBack: result, newDatabase: .refused)
+      case nil:
+        switch key {
+          case let .available(value):
+            // Only matters with nothing in place. Every folder must be proven unreadable: one that failed to open for
+            // another reason (busy, I/O) may still be the database.
+            guard !inPlace else { return LaunchStep(putBack: nil, newDatabase: .allowed) }
+            let allUnreadable = copies(of: directory).allSatisfy { isUnreadable($0, with: value) }
+            return LaunchStep(putBack: nil, newDatabase: allUnreadable ? .allowed : .refused)
+          case .notFound:
+            return LaunchStep(putBack: nil, newDatabase: .onlyUnderAddedKey)
+          case .locked, .error:
+            return LaunchStep(putBack: nil, newDatabase: .refused)
+        }
+    }
+  }
+
+  /// On sign-out, like the database itself: deletes every renamed folder, readable or not.
+  static func removeAllCopies(of directory: URL) {
+    for copy in copies(of: directory) {
+      do {
+        try FileManager.default.removeItem(at: copy)
+      } catch {
+        log.error("Could not delete a renamed database at sign-out", error: error)
+      }
+    }
   }
 
   /// Once a database has opened while signed in, by any kind of sign-in: deletes every renamed folder the current
@@ -359,15 +437,17 @@ extension LostDatabaseKeyRecovery {
   private static let reportLock = NSLock()
   private nonisolated(unsafe) static var reported: Set<String> = []
 
-  static let live = Environment(
-    loadKey: { DatabaseKeyStore.load() },
-    createKey: { DatabaseKeyStore.createIfAbsent() },
-    isLoginProvenAbsent: { Auth.isStoredLoginProvenAbsent() },
-    isAccountTransitionPending: { Auth.shared.getHasPendingAccountTransition() },
-    savedDeviceModel: { DatabaseDeviceModel.saved() },
-    currentDeviceModel: { DatabaseDeviceModel.current() },
-    report: { report($0, level: $1) }
-  )
+  static var live: Environment {
+    Environment(
+      loadKey: { DatabaseKeyStore.load() },
+      createKey: { DatabaseKeyStore.createIfAbsent() },
+      isLoginProvenAbsent: { Auth.isStoredLoginProvenAbsent() },
+      isAccountTransitionPending: { Auth.shared.getHasPendingAccountTransition() },
+      savedDeviceModel: { DatabaseDeviceModel.saved() },
+      currentDeviceModel: { DatabaseDeviceModel.current() },
+      report: { report($0, level: $1) }
+    )
+  }
 
   @MainActor
   static func currentAppState() -> AppState {
@@ -377,12 +457,25 @@ extension LostDatabaseKeyRecovery {
     )
   }
 
-  /// Before the database opens. Costs one directory listing when there is nothing to put back.
-  static func putBackAtLaunch(directory: URL) {
-    guard !copies(of: directory).isEmpty, let result = putBack(directory: directory, key: DatabaseKeyStore.load())
-    else { return }
-    log.info("Lost database key put back: \(result.rawValue)")
-    report(result.rawValue, level: result == .restored ? .warning : .error)
+  private static let bothOpenDefaultsKey = "lostDatabaseKeyBothOpen"
+
+  /// Before the database opens, with the key read the caller then opens with. Costs one directory listing when
+  /// nothing was renamed.
+  static func launchStepAtStart(directory: URL, key: DatabaseKeyAvailability) -> LaunchStep {
+    let defaults = UserDefaults.standard
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+    let step = launchStep(
+      directory: directory,
+      key: key,
+      version: version,
+      remembered: defaults.string(forKey: bothOpenDefaultsKey)
+    )
+    if let remember = step.rememberBothOpen { defaults.set(remember, forKey: bothOpenDefaultsKey) }
+    if let result = step.putBack, step.rememberBothOpen != nil || result != .bothOpen {
+      log.info("Lost database key put back: \(result.rawValue)")
+      report(result.rawValue, level: result == .restored ? .warning : .error)
+    }
+    return step
   }
 
   static func databaseDidOpen(directory: URL) {
