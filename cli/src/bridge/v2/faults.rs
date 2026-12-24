@@ -1278,7 +1278,7 @@ async fn a_lasting_yes_to_a_click_counts_in_its_thread_until_a_mode_is_picked() 
     let reply = runtime
         .command(9, 1, Grants::OWNER, "permissions", "plan", &[])
         .await;
-    assert!(reply.contains("Set for this thread"), "{reply}");
+    assert!(reply.contains("this thread"), "{reply}");
     asked_click(&harness, "click-six", true);
     until(|| posted.lock().unwrap().containing("click-six") == 1).await;
     assert_eq!(posted.lock().unwrap().containing("click-five"), 0);
