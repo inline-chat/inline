@@ -4,6 +4,7 @@ import type { DbChat } from "@in/server/db/schema"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
 import type { UpdateGroup } from "@in/server/modules/updates"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { and, eq, inArray } from "drizzle-orm"
@@ -47,6 +48,8 @@ export const unarchiveIfNeeded = async (input: UnarchiveIfNeededInput): Promise<
   }))
 
   const stored = await db.transaction(async (tx) => {
+    // People before their dialogs, like reading.
+    await lockUsersInOrder(tx, targets.map((target) => target.userId))
     await tx
       .update(dialogs)
       .set({ archived: false })
