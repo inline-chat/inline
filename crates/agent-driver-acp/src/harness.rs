@@ -779,15 +779,16 @@ impl AcpSession {
         };
         let picked = match (approval, question, &response) {
             (Some(approval), _, InteractionResponse::Decision { decision, .. }) => {
-                let index: usize = decision
-                    .as_str()
-                    .strip_prefix("option:")
-                    .and_then(|index| index.parse().ok())
-                    .filter(|index| *index < approval.options.len())
+                let option = approval
+                    .options
+                    .iter()
+                    .enumerate()
+                    .find(|(index, option)| option_id(*index, option) == decision.as_str())
+                    .map(|(_, option)| option)
                     .ok_or_else(|| {
                         OpError::InvalidResponse(format!("decision {decision} was not offered"))
                     })?;
-                let native = approval_decision(&approval.options[index]);
+                let native = approval_decision(option);
                 self.inner
                     .driver
                     .resolve_approval(&id, native)
@@ -861,7 +862,9 @@ fn question_answer(answer: &FieldAnswer) -> QuestionAnswer {
 
 fn approval_decision(option: &ApprovalOption) -> ApprovalDecision {
     match option {
-        ApprovalOption::ApproveOnce => ApprovalDecision::ApproveOnce,
+        ApprovalOption::ApproveOnce | ApprovalOption::ApproveInThread => {
+            ApprovalDecision::ApproveOnce
+        }
         ApprovalOption::ApproveForSession => ApprovalDecision::ApproveForSession,
         ApprovalOption::Reject => ApprovalDecision::Reject,
         ApprovalOption::CancelTurn => ApprovalDecision::CancelTurn,
@@ -871,8 +874,17 @@ fn approval_decision(option: &ApprovalOption) -> ApprovalDecision {
     }
 }
 
+fn option_id(index: usize, option: &ApprovalOption) -> String {
+    match option {
+        ApprovalOption::ApproveInThread => Decision::ALLOW_IN_THREAD.to_owned(),
+        _ => format!("option:{index}"),
+    }
+}
+
 fn decision(index: usize, option: &ApprovalOption) -> Option<Decision> {
+    let native = serde_json::to_value(option).unwrap_or(Value::Null);
     let (label, kind) = match option {
+        ApprovalOption::ApproveInThread => return Some(Decision::allow_in_thread(native)),
         ApprovalOption::ApproveOnce => ("Allow once".to_string(), DecisionKind::Accept),
         ApprovalOption::ApproveForSession => {
             ("Always allow".to_string(), DecisionKind::AcceptForSession)
@@ -893,12 +905,12 @@ fn decision(index: usize, option: &ApprovalOption) -> Option<Decision> {
         ),
     };
     Some(Decision {
-        id: DecisionId::new(format!("option:{index}")).ok()?,
+        id: DecisionId::new(option_id(index, option)).ok()?,
         label,
         kind,
         description: None,
         accepts_message: false,
-        native: serde_json::to_value(option).unwrap_or(Value::Null),
+        native,
     })
 }
 

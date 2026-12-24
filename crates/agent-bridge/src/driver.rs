@@ -561,6 +561,9 @@ pub enum ApprovalOption {
     ApproveOnce,
     /// Allow the operation for the remainder of the provider session.
     ApproveForSession,
+    /// Allow it for the Inline thread: the bridge remembers, and the provider
+    /// hears [`ApprovalDecision::ApproveOnce`].
+    ApproveInThread,
     /// Reject the pending operation without necessarily ending the turn.
     Reject,
     /// Reject the pending operation and cancel its turn.

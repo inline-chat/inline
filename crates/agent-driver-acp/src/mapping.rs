@@ -155,6 +155,15 @@ pub(crate) fn permission_options(options: &[PermissionOption]) -> Vec<ApprovalOp
     mapped
 }
 
+/// The MCP tool a permission is about, as `<server>__<tool>`. Only Grok Build
+/// says so, in metadata of its own; `rawInput` alone can be the model's words.
+pub(crate) fn permission_mcp_tool(request: &RequestPermissionRequest) -> Option<&str> {
+    let call = &request.tool_call;
+    let native = call.meta.as_ref()?.get("x.ai/tool")?;
+    (native.get("name")? == "use_tool").then_some(())?;
+    call.fields.raw_input.as_ref()?.get("tool_name")?.as_str()
+}
+
 fn requires_provider_choice(options: &[PermissionOption], option: &PermissionOption) -> bool {
     match option.kind {
         PermissionOptionKind::AllowOnce => {
