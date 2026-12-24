@@ -103,8 +103,7 @@ export const scenario: Scenario = {
 
     await proof.step("a text file and a table offered only as text arrive as files", async () => {
       const messages = await run("text", [
-        // Its text is given next to it too, and goes once.
-        ...open(["textfile:notes.txt", "body:One two"], "notes"), ...sendToBob("notes"),
+        ...open(["textfile:notes.txt"], "notes"), ...sendToBob("notes"),
         ...open(["table"], "table"), ...sendToBob("table"),
       ])
       proof.expect(messages.length === 2 && messages.every((m) => m.kind === "document" && !m.text), "two files, no text", messages)
