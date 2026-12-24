@@ -5554,6 +5554,14 @@ pub(crate) fn button_rows(
     })
 }
 
+/// An id from what the button does, not from its place. In a list whose pages
+/// replace each other, a late tap then never gets what took that place.
+pub(crate) fn action_id(data: &ActionData) -> String {
+    let data = serde_json::to_string(data).unwrap_or_default();
+    let id = crate::bridge::helpers::interaction_random_id("v2-action", &data);
+    format!("v2-{:x}", id.get())
+}
+
 /// Buttons under fixed ids, one per row, for blocks that name them in their
 /// `action_ids`.
 pub(crate) fn named_buttons(

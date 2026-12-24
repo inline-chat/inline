@@ -766,7 +766,6 @@ pub(crate) fn picker(
                 &ActionData::OpenSession {
                     s: session.key.session.to_string(),
                 },
-                index,
             )],
         });
     }
@@ -778,7 +777,6 @@ pub(crate) fn picker(
                     o: page.offset + page.sessions.len(),
                     q: page.search.map(str::to_owned),
                 },
-                page.sessions.len(),
             )],
         });
         if page.search.is_none() {
@@ -796,9 +794,9 @@ pub(crate) fn search_words(arguments: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.chars().take(SEARCH_CHARS).collect())
 }
 
-fn callback(label: &str, data: &ActionData, index: usize) -> proto::MessageAction {
+fn callback(label: &str, data: &ActionData) -> proto::MessageAction {
     proto::MessageAction {
-        action_id: format!("v2-s{index}"),
+        action_id: super::work::action_id(data),
         text: super::work::button_text(label),
         action: Some(proto::message_action::Action::Callback(
             proto::MessageActionCallback {
@@ -1193,6 +1191,18 @@ mod tests {
         assert_eq!(data.len(), 3, "the session already here has no button");
         assert!(matches!(&data[2],
             ActionData::MoreSessions { o: 11, q: Some(q) } if q == "ship"));
+        // The next page replaces this one in the message, so a button is named
+        // by its session, not by its row.
+        let next = PickerPage {
+            sessions: &sessions[2..],
+            ..page
+        };
+        let (_, next) = picker(Vocabulary::Claude, &next, 4_600);
+        let id = |actions: &proto::MessageActions, row: usize| {
+            actions.rows[row].actions[0].action_id.clone()
+        };
+        assert_eq!(id(&actions, 1), id(&next, 0));
+        assert_ne!(id(&actions, 0), id(&next, 0));
         // A button from before searches still opens the next page.
         assert!(matches!(
             serde_json::from_str(r#"{"t":"sm","o":8}"#),

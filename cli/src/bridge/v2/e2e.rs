@@ -2829,7 +2829,8 @@ async fn codex_opens_a_session_from_the_machine() {
         .cloned()
         .unwrap();
     assert!(picker_text.contains("E2E_OUTSIDE_PROMPT"), "{picker_text}");
-    invoke_action(&owner, dm_chat_id, picker, "v2-s0")
+    let open = super::work::action_id(&super::work::ActionData::OpenSession { s: thread.clone() });
+    invoke_action(&owner, dm_chat_id, picker, &open)
         .await
         .unwrap();
     let texts = wait_for(
