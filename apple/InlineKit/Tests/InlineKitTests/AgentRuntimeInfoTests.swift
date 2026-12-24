@@ -154,4 +154,14 @@ struct AgentRuntimeInfoTests {
     #expect(store.offlineBotUserIDs.contains(7))
     #expect(store.runtimeInfo(botUserID: 7) == nil)
   }
+
+  @Test("which bridges go back to their defaults", arguments: [
+    (nil, false), ("0.7.9", false), ("0.7.26", false), ("0.7.27-alpha.5", false), ("0.7.27-alpha.48", false),
+    ("0.7.27-alpha.49", true), ("0.7.27-alpha.100", true), ("0.7.27", true), ("0.7.28-alpha.1", true),
+    ("0.8.0", true), ("0.10.0", true),
+  ] as [(String?, Bool)])
+  func returnsToDefaults(bridgeVersion: String?, expected: Bool) {
+    let info = AgentRuntimeInfo(providerRawValue: 1, status: .online, bridgeVersion: bridgeVersion)
+    #expect(info.returnsToDefaults == expected)
+  }
 }

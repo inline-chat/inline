@@ -88,6 +88,14 @@ public struct AgentRuntimeInfo: Codable, Equatable, Sendable {
     }
   }
 
+  /// Whether a thread with nothing picked runs the model and level the bridge
+  /// lists as the default, also when its session was on others before.
+  public var returnsToDefaults: Bool {
+    guard let bridgeVersion else { return false }
+    return bridgeVersion == "0.7.27"
+      || bridgeVersion.compare("0.7.27-alpha.49", options: .numeric) != .orderedAscending
+  }
+
   /// "Codex 0.52.0", or whichever half is known.
   public var runtimeTitle: String? {
     switch (providerName, executableVersion) {
