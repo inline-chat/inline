@@ -1790,6 +1790,8 @@ async fn codex_round_trip_through_inline() {
             .send_text(agent_mention(format!("hop {hop}")))
             .await
             .unwrap();
+        // A person doesn't send these all at once either.
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
     let texts = wait_for(
         &model,
