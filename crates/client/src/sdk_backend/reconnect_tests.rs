@@ -7,6 +7,7 @@
 use super::*;
 use crate::{ClientStatus, InlineClient, ReconnectPolicy, SqliteStore};
 use futures_util::{SinkExt, StreamExt};
+use prost::Message as _;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
