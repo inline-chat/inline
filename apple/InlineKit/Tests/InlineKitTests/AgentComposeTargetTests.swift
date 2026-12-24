@@ -177,6 +177,23 @@ struct AgentComposeTargetTests {
     #expect(store.state(peer: destination.peer, botUserID: Self.bot)?.revision == 7)
   }
 
+  @Test("Stop controls the target's running work, else any running; paused work has no button")
+  @MainActor
+  func stopControlsRunningWork() {
+    func work(_ botUserID: Int64, _ runState: AgentWorkRunState) -> AgentWorkState {
+      AgentWorkState(
+        key: .init(peer: .thread(id: 1), botUserID: botUserID), sessionID: botUserID, runState: runState, revision: 1
+      )
+    }
+    func stops(_ states: [AgentWorkState], target: Int64?) -> Int64? {
+      ComposeAgentChainModel.runWork(in: states, targetBotUserID: target)?.key.botUserID
+    }
+    #expect(stops([work(1, .working), work(2, .waiting(.approval))], target: 2) == 2)
+    #expect(stops([work(1, .working), work(2, .paused)], target: 2) == 1)
+    #expect(stops([work(1, .working), work(2, .idle)], target: nil) == 1)
+    #expect(stops([work(1, .paused), work(2, .idle)], target: 1) == nil)
+  }
+
   @Test("grant requirements: owner always qualifies, access needs any grant")
   func grantRequirements() {
     let owner = AgentGrantAccess(botUserID: Self.bot, ownerUserID: 1, viewerUserID: 1, operations: [], revision: 1)
