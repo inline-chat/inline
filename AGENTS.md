@@ -30,6 +30,16 @@
 - Useful for big long feature work, or quick fixes in a dirty workspace that must reach main ASAP. Most changes can happen in the main worktree safely.
 - After creating a worktree, copy config files like `apple/Local.xcconfig` alongside it.
 
+### Landing
+
+- When your work is on its own branch, you may push that branch and open a draft PR in this repository without asking me.
+- Low-risk work lands without my yes once its checks pass and one independent review, by an agent that didn't write it, has nothing left to fix. The automatic tester builds and alphas that follow don't need a separate yes.
+- These always need my yes, before you build them where possible: visible changes, protocol changes, database changes (schema, migrations, stored data), security (such as sign-in, permissions, keys and encryption), deploys and other releases. If you're not sure a change is low-risk, ask.
+- Keep at most four pieces of work open at once across all sessions. Land or park one before starting another.
+- One session lands work on `main`, including commits made in the main worktree. Message it only when your work is ready (commit, what passed, who reviewed) or when you're stuck. Don't relay progress between sessions.
+- Add the `apple-ci` label to an Apple PR once, when it's ready to land. `main` reuses those results when the code is the same.
+- Keep `main` open while a CLI alpha goes out. An alpha is built from its tag, so later commits can't change it.
+
 ### Operational Effectiveness Hints
 
 - Don't run Docker locally unless explicitly approved.
