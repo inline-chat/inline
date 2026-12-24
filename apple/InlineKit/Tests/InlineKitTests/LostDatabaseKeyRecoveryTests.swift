@@ -795,6 +795,7 @@ struct LostDatabaseKeyRecoveryTests {
     let wal = try FileManager.default.attributesOfItem(atPath: copy.appendingPathComponent("db.sqlite-wal").path)
     #expect((wal[.size] as? Int ?? 0) > 0)
     #expect(LostDatabaseKeyRecovery.readability(of: copy, with: "old-key") == .opens)
+    #expect(LostDatabaseKeyRecovery.readability(of: copy, with: "other-key") == .rejected)
 
     let launch = Self.launch(fixture.directory, FakeKeychain(stored: "old-key"))
     #expect(launch == .init(key: .available(key: "old-key"), putBack: .restored, mayCreateDatabase: true))
@@ -819,6 +820,14 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(defaults.bool(forKey: LostDatabaseKeyRecovery.wipePendingKey))
     #expect(LostDatabaseKeyRecovery.copies(of: fixture.directory).count == 2)
 
+    // A launch while they still cannot go puts nothing back, even with nothing in place and the key that opens one.
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: fixture.root.path)
+    let stuck = Self.launch(fixture.directory, FakeKeychain(stored: "old-key"), defaults: defaults)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.root.path)
+    #expect(stuck == .init(key: .available(key: "old-key"), putBack: nil, mayCreateDatabase: true))
+    #expect(defaults.bool(forKey: LostDatabaseKeyRecovery.wipePendingKey))
+    #expect(LostDatabaseKeyRecovery.copies(of: fixture.directory).count == 2)
+
     // The next launch removes them before anything could be put back, then starts over.
     let launch = Self.launch(fixture.directory, FakeKeychain(stored: "old-key"), defaults: defaults)
     #expect(launch == .init(key: .available(key: "old-key"), putBack: nil, mayCreateDatabase: true))
@@ -829,6 +838,31 @@ struct LostDatabaseKeyRecoveryTests {
     try Self.makeDatabase(in: LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 120), key: "old-key")
     LostDatabaseKeyRecovery.wipeCopies(of: fixture.directory, defaults: defaults)
     #expect(try fixture.names() == [])
+    #expect(!defaults.bool(forKey: LostDatabaseKeyRecovery.wipePendingKey))
+  }
+
+  @Test("a wipe that cannot list the folders keeps it pending; a missing parent folder means there are none")
+  func wipeThatCannotListStaysPending() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let defaults = Self.testDefaults()
+    try FileManager.default.moveItem(
+      at: fixture.directory,
+      to: LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_000))
+    )
+
+    // No permission to read the folder that holds them.
+    try FileManager.default.setAttributes([.posixPermissions: 0o333], ofItemAtPath: fixture.root.path)
+    #expect(throws: (any Error).self) { try LostDatabaseKeyRecovery.listCopies(of: fixture.directory) }
+    LostDatabaseKeyRecovery.wipeCopies(of: fixture.directory, defaults: defaults)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.root.path)
+    #expect(defaults.bool(forKey: LostDatabaseKeyRecovery.wipePendingKey))
+    #expect(LostDatabaseKeyRecovery.copies(of: fixture.directory).count == 1)
+
+    // A parent folder that does not exist holds nothing, so the wipe is done.
+    let nowhere = fixture.root.appendingPathComponent("missing/Database", isDirectory: true)
+    #expect(try LostDatabaseKeyRecovery.listCopies(of: nowhere) == [])
+    LostDatabaseKeyRecovery.wipeCopies(of: nowhere, defaults: defaults)
     #expect(!defaults.bool(forKey: LostDatabaseKeyRecovery.wipePendingKey))
   }
 }

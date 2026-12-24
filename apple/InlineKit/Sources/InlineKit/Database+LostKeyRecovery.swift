@@ -279,11 +279,13 @@ enum LostDatabaseKeyRecovery {
     now: Date = Date(),
     move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
   ) -> Launch {
-    // A wipe that could not finish goes first, so an earlier account's folder is never put back.
+    // A wipe that could not finish goes first, so an earlier account's folder is never put back. While it still
+    // cannot finish, nothing is put back: what is left belongs to data that was wiped.
     if defaults.bool(forKey: wipePendingKey) { wipeCopies(of: directory, defaults: defaults) }
+    let wipePending = defaults.bool(forKey: wipePendingKey)
     let inPlace = { FileManager.default.fileExists(atPath: databaseFile(in: directory).path) }
     let key = inPlace() ? loadKey() : getOrCreateKey()
-    guard case let .available(value) = key, !copies(of: directory).isEmpty else {
+    guard case let .available(value) = key, !wipePending, !copies(of: directory).isEmpty else {
       return Launch(key: key, putBack: nil, mayCreateDatabase: true)
     }
     let result = putBack(directory: directory, key: key, now: now, move: move)
@@ -300,8 +302,16 @@ enum LostDatabaseKeyRecovery {
   /// not, like the data in place. One that cannot be deleted is tried again at the next launch, before anything else.
   static func wipeCopies(of directory: URL, defaults: UserDefaults) {
     defaults.set(true, forKey: wipePendingKey)
+    let found: [URL]
+    do {
+      found = try listCopies(of: directory)
+    } catch {
+      // Not knowing which folders are there is not the same as there being none.
+      log.error("Could not list renamed databases to delete with the local data", error: error)
+      return
+    }
     var failed = false
-    for copy in copies(of: directory) {
+    for copy in found {
       do {
         try FileManager.default.removeItem(at: copy)
       } catch {
@@ -413,11 +423,21 @@ enum LostDatabaseKeyRecovery {
     }
   }
 
-  /// Renamed folders, newest first.
+  /// Renamed folders, newest first; none when the listing fails.
   static func copies(of directory: URL) -> [URL] {
+    (try? listCopies(of: directory)) ?? []
+  }
+
+  /// Renamed folders, newest first. Throws when the folder that holds them exists but cannot be listed.
+  static func listCopies(of directory: URL) throws -> [URL] {
     let parent = directory.deletingLastPathComponent()
     let prefix = copyPrefix(for: directory)
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+    let names: [String]
+    do {
+      names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
+    } catch CocoaError.fileReadNoSuchFile {
+      names = []
+    }
     return names
       .compactMap { name -> (URL, Int)? in
         guard name.hasPrefix(prefix), let stamp = Int(name.dropFirst(prefix.count)) else { return nil }
