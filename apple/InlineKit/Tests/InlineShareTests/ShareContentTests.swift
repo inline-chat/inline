@@ -240,16 +240,18 @@ struct ShareContentTests {
     #expect(prepared.map(\.mimeType) == ["text/plain", "text/csv", "text/plain"])
   }
 
-  @Test("a text file's text, also given next to the file, goes once", arguments: [true, false])
-  func textGivenTwice(asString: Bool) async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let notes = root.appendingPathComponent("notes.txt")
+  @Test("a text file's text, also given next to the file, goes once", arguments: ["string", "data", "file"])
+  func textGivenTwice(as kind: String) async throws {
+    let notes = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString).txt")
+    defer { try? FileManager.default.removeItem(at: notes) }
     try Data("one\ntwo\n".utf8).write(to: notes)
-    let file = asString
-      ? NSItemProvider(item: "one\ntwo\n" as NSString, typeIdentifier: UTType.plainText.identifier)
-      : try #require(NSItemProvider(contentsOf: notes))
+    let type = UTType.plainText.identifier
+    let file = kind == "string" ? NSItemProvider(item: "one\ntwo\n" as NSString, typeIdentifier: type) : NSItemProvider()
+    if kind == "data" {
+      file.registerDataRepresentation(forTypeIdentifier: type, visibility: .all) { $0(Data("one\ntwo\n".utf8), nil); return nil }
+    } else if kind == "file" {
+      file.registerFileRepresentation(forTypeIdentifier: type, visibility: .all) { $0(notes, false, nil); return nil }
+    }
     file.suggestedName = "notes.txt"
 
     let same = await ShareContentReader.read([.init(text: "one\ntwo", attachments: [file])]).content
