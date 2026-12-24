@@ -57,6 +57,7 @@ public final class MessageActionInteractionState {
     let toastText: String?
     let alert: MessageActionAlertContent?
     let openURL: BotResponseOpenURL?
+    let fromCatchUp: Bool
   }
 
   private var loading: Set<LoadingKey> = []
@@ -115,13 +116,17 @@ public final class MessageActionInteractionState {
         openURL: pendingFinish.openURL
       )
     }
+    dropUnclaimedCatchUp()
   }
 
+  /// Catch-up also brings answers to old presses and to presses on other devices. Those are
+  /// ignored: with `fromCatchUp`, an answer counts only for a press this device waits for.
   public func finish(
     interactionId: Int64,
     toastText: String? = nil,
     alert: MessageActionAlertContent? = nil,
-    openURL: BotResponseOpenURL? = nil
+    openURL: BotResponseOpenURL? = nil,
+    fromCatchUp: Bool = false
   ) {
     guard interactionId > 0 else {
       return
@@ -132,7 +137,11 @@ public final class MessageActionInteractionState {
       return
     }
     guard let key = keyByInteraction[interactionId] else {
-      bufferFinish(interactionId, PendingFinish(toastText: toastText, alert: alert, openURL: openURL))
+      if fromCatchUp, !awaitsInteractionId || pendingFinishByInteraction[interactionId] != nil { return }
+      bufferFinish(
+        interactionId,
+        PendingFinish(toastText: toastText, alert: alert, openURL: openURL, fromCatchUp: fromCatchUp)
+      )
       log.trace("Buffered finish for interaction \(interactionId) before mapping was attached")
       return
     }
@@ -167,6 +176,18 @@ public final class MessageActionInteractionState {
     }
   }
 
+  /// A press is on its way and the server hasn't said yet which interaction it is.
+  private var awaitsInteractionId: Bool {
+    loading.contains { interactionByKey[$0] == nil }
+  }
+
+  /// Numbers repeat between bots, so an answer from catch-up must not stay for a later press.
+  private func dropUnclaimedCatchUp() {
+    guard !awaitsInteractionId else { return }
+    pendingFinishByInteraction = pendingFinishByInteraction.filter { !$0.value.fromCatchUp }
+    pendingFinishOrder.removeAll { pendingFinishByInteraction[$0] == nil }
+  }
+
   public func fail(key: LoadingKey) {
     if let interactionId = interactionByKey.removeValue(forKey: key) {
       keyByInteraction.removeValue(forKey: interactionId)
@@ -177,6 +198,7 @@ public final class MessageActionInteractionState {
     if loading.remove(key) != nil {
       loadingPublisher.send(loading)
     }
+    dropUnclaimedCatchUp()
   }
 
   public func isLoading(key: LoadingKey) -> Bool {
