@@ -103,13 +103,24 @@ export const scenario: Scenario = {
 
     await proof.step("a text file and a table offered only as text arrive as files", async () => {
       const messages = await run("text", [
-        ...open(["textfile:notes.txt"], "notes"), ...sendToBob("notes"),
+        // Its text is given next to it too, and goes once.
+        ...open(["textfile:notes.txt", "body:One\nTwo"], "notes"), ...sendToBob("notes"),
         ...open(["table"], "table"), ...sendToBob("table"),
       ])
       proof.expect(messages.length === 2 && messages.every((m) => m.kind === "document" && !m.text), "two files, no text", messages)
       proof.expect(messages[0]!.fileName === "notes.txt" && messages[1]!.fileName?.endsWith(".csv") === true, "a .txt and a .csv", messages)
       const contents = await Promise.all(messages.map(async (m) => (await fetch(m.url!)).text()))
       proof.expect(JSON.stringify(contents) === JSON.stringify(["One\nTwo\n", "a,b\n1,2\n"]), "the text itself", contents)
+    })
+
+    await proof.step("a text with a title like a file name stays a text", async () => {
+      const messages = await run("titled", [
+        ...open(["titled:Fix robots.txt"], "titled"), ...sendToBob("titled"),
+        // From a SwiftUI button, which doesn't tell when the share is done.
+        ...open(["sharelink:Fix robots.txt"], "sharelink").toSpliced(1, 0, { tap: "Open", timeout: 10 }),
+        { tap: "Bob" }, { tap: "Send", timeout: 5 }, { waitGone: "Send to", timeout: 60 }, { sleep: 2 },
+      ])
+      proof.expect(messages.length === 2 && messages.every((m) => !m.kind && m.text.includes("Allow all")), "two texts", messages)
     })
 
     await proof.step("Cancel sends nothing and leaves no upload behind", async () => {
