@@ -307,6 +307,84 @@ struct GridLostAnswerTests {
     await fixture.close()
   }
 
+  @Test(
+    "a tap older than its lifetime is never sent: back online later, the call stays on the iPhone",
+    arguments: [true, false]
+  )
+  func staleTapIsDropped(pastLifetime: Bool) async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(
+      control: control, unansweredTapLifetime: pastLifetime ? .milliseconds(300) : .seconds(30)
+    )
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+
+      // The Mac taps room 8 and loses its connection before the answer.
+      fixture.service.join(roomID: 8)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
+      control.loseReply(0)
+      // Meanwhile the iPhone takes the call in room 7.
+      let phone = onAnotherDevice(fixture, membershipID: "membership-phone")
+      serve(phone, on: control)
+      try await Task.sleep(for: .milliseconds(400))
+
+      try await fixture.goOnline()
+      if pastLifetime {
+        // Back after the tap's lifetime: nothing goes out, and the Mac shows the iPhone's call.
+        try await eventually(fixture, control, "the iPhone's call shows") {
+          GridLocalCall(store: fixture.service) == .elsewhere(phone.currentCall!)
+            && ownedRoomID(fixture.service) == nil
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(control.submissions.count == 1)
+        #expect(fixture.service.lastError == nil)
+      } else {
+        // Within it, the old tap goes out again and would take the call: what the limit stops.
+        try await eventually(fixture, control, "sent again") { control.submissions.count == 2 }
+        #expect(control.submissions[1].method == .joinGridRoom)
+      }
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
+  @Test("a Leave older than its lifetime is not sent again either: the server's lease ends the stay")
+  func staleLeaveIsDropped() async throws {
+    let control = GridAuthorityMembershipControl()
+    let fixture = GridAuthorityTestFixture(control: control, unansweredTapLifetime: .milliseconds(300))
+    do {
+      try await fixture.seedAccount()
+      try await fixture.admit(extraRoomIDs: [8])
+      try await fixture.enableTransferForPublicActions()
+
+      fixture.service.leaveCurrentRoom(spaceID: 42)
+      try await eventuallyGridAuthority { control.submissions.count == 1 }
+      await fixture.service.handle(GridRoomLifecycleEvent.realtimeConnection(.connecting))
+      control.loseReply(0)
+      // The server still lists this device until its lease runs out.
+      serve(fixture.claimResult(membershipID: "membership-a", extraRoomIDs: [8]), on: control)
+      try await Task.sleep(for: .milliseconds(400))
+
+      try await fixture.goOnline()
+      try await eventually(fixture, control, "the listed call shows paused") {
+        if case .paused = GridLocalCall(store: fixture.service) { true } else { false }
+      }
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(control.submissions.count == 1)
+      #expect(!fixture.service.hasLocalAdmission)
+      #expect(fixture.service.lastError == nil)
+    } catch {
+      await fixture.close()
+      throw error
+    }
+    await fixture.close()
+  }
+
   @Test("a refused tap is final: it comes off the screen and is not sent again")
   func refusedTapIsFinal() async throws {
     let control = GridAuthorityMembershipControl()
