@@ -179,6 +179,8 @@ pub(crate) struct Agent {
     /// replaced. The first claim wins, so a second press, or a press while
     /// the first one's edit is still landing, never acts twice.
     pub decisions: std::sync::Mutex<HashSet<(i64, i64)>>,
+    /// Messages from before this start that never ran, by their input id.
+    pub left: std::sync::Mutex<HashSet<String>>,
 }
 
 impl Agent {
@@ -2284,12 +2286,21 @@ impl Actor {
     /// The saved session is gone: Claude Code deletes old ones, and a person
     /// can. The message that waits starts a new one here, which first reads
     /// what the thread said before. When Inline doesn't give that, the message
-    /// goes on waiting, and the next one tries again.
+    /// goes on waiting, and the next one tries again. Messages from before
+    /// this start wait too until someone writes here: their sender may have
+    /// gone on elsewhere since.
     async fn open_anew(&mut self) -> Result<(), OpenFailure> {
-        let mut waiting = self.held.iter().filter_map(|id| self.inputs.get(id));
-        let first = waiting
-            .find(|(input, _, _)| !matches!(input.delivery, Delivery::Passive))
-            .map(|(_, _, message_id)| *message_id);
+        let first = {
+            let left = self.agent.left.lock();
+            let left = left.unwrap_or_else(|error| error.into_inner());
+            let waiting = || {
+                let inputs = self.held.iter().filter_map(|id| self.inputs.get(id));
+                inputs.filter(|(input, _, _)| !matches!(input.delivery, Delivery::Passive))
+            };
+            let someone_wrote = waiting().any(|(input, _, _)| !left.contains(input.id.as_str()));
+            let first = waiting().next().filter(|_| someone_wrote);
+            first.map(|(_, _, message_id)| *message_id)
+        };
         let Some(first) = first else {
             return Err(OpenFailure::Other(
                 "its old session is gone. The next message starts a new one here".to_owned(),

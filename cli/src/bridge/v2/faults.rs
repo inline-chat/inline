@@ -6299,6 +6299,60 @@ async fn a_thread_in_plan_mode_stays_in_it_when_its_session_is_gone() {
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
+/// Messages that waited in a thread whose session is gone don't run just
+/// because the bridge starts again: their sender may have gone on elsewhere.
+/// They run, in order, once someone writes there.
+#[tokio::test]
+async fn what_waits_for_a_gone_session_runs_once_someone_writes() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    harness.missing.lock().unwrap().push("gone-session".into());
+    let said = [(31, "Fix the sign-in page"), (40, "one"), (41, "two")];
+    for (id, text) in said {
+        backend.insert_message(dm_message(id, text));
+    }
+    let waiting = [40, 41].map(|message| {
+        let (id, _) = input(&runtime, message);
+        runtime.agent.ledger.set(&id, InputState::Pending).unwrap();
+        id
+    });
+    for start in 1..=2 {
+        if start > 1 {
+            stop_bridge(runtime, &mut cleanup);
+            runtime = runtime_on(&mut cleanup, harness.clone(), backend.clone());
+        }
+        Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(OneSession::default());
+        runtime.agent.names.remember(1, "Owner".into()).await;
+        connect(&runtime).await;
+        runtime.recover().await;
+        let (chat, found) = runtime.lookup_rx.as_mut().unwrap().recv().await.unwrap();
+        runtime.take_held(chat, found).await.unwrap();
+        until(|| opened_modes(&harness).len() >= start).await;
+        let told = "The next message starts a new one here";
+        until(|| posted.lock().unwrap().containing(told) >= start).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        for id in &waiting {
+            assert_eq!(state(&runtime, id), Some(InputState::Pending));
+        }
+        assert!(!opened_modes(&harness).contains(&"start".to_owned()));
+        assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    }
+    let next = dm_message(42, "three");
+    backend.insert_message(next.clone());
+    runtime.on_message(&next).await.unwrap();
+    until(|| harness.session.received.lock().unwrap().len() == 3).await;
+    assert_eq!(opened_modes(&harness).last().unwrap(), "start");
+    let received = harness.session.received.lock().unwrap();
+    let texts: Vec<_> = received.iter().map(|it| it.content.text.as_str()).collect();
+    assert_eq!(texts, ["one", "two", "three"]);
+    let before = context_of(&received[0]);
+    assert!(before.contains("Fix the sign-in page"), "{before}");
+    assert!(!before.contains("two"), "{before}");
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
 /// Without what the thread said before, a new session would answer blindly:
 /// the chat says so, and the message waits for the next one.
 #[tokio::test]

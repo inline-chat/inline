@@ -732,6 +732,7 @@ impl Runtime {
             bound_projects: std::sync::Mutex::new(HashMap::new()),
             known_folders: std::sync::Mutex::new(Vec::new()),
             decisions: std::sync::Mutex::new(HashSet::new()),
+            left: std::sync::Mutex::new(HashSet::new()),
         });
         Ok(Self {
             config,
@@ -1234,6 +1235,10 @@ impl Runtime {
             let _ = ledger.set(&direct, InputState::Discarded);
             return true;
         };
+        let left = &self.agent.left;
+        left.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(direct.clone());
         let taken = match ledger.forget(&direct, &id("command")) {
             Ok(()) => self.on_message(message).await,
             Err(error) => Err(error.into()),
