@@ -1331,10 +1331,15 @@ final class RealtimeSendTests {
     withExtendedLifetime(realtime) {}
   }
 
-  @Test("limited RPC errors retry two times before failing")
-  func testLimitedRpcErrorsRetryTwoTimesBeforeFailing() async throws {
-    await LimitedRpcRetryRecorder.shared.reset()
-
+  @Test("a refused request is sent again only when repeating it is safe", arguments: [
+    (LimitedRpcRetryTransaction(type: .query()), 3),
+    (LimitedRpcRetryTransaction(type: .mutation(MutationConfig()), reconnectReplayPolicy: .replaySafe), 3),
+    (LimitedRpcRetryTransaction(type: .mutation(MutationConfig())), 1),
+  ])
+  fileprivate func testRefusedRequestIsRepeatedOnlyWhenSafe(
+    transaction: LimitedRpcRetryTransaction,
+    expectedDispatches: Int
+  ) async throws {
     let auth = Auth.mocked(authenticated: true)
     let transport = LimitedRpcErrorTransport()
     let storage = SendTestSyncStorage()
@@ -1354,11 +1359,10 @@ final class RealtimeSendTests {
     }
     #expect(connected)
 
-    let id = UUID()
     do {
       try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask {
-          _ = try await realtime.send(LimitedRpcRetryTransaction(id: id))
+          _ = try await realtime.send(transaction)
           return ()
         }
         group.addTask {
@@ -1368,7 +1372,7 @@ final class RealtimeSendTests {
         _ = try await group.next()
         group.cancelAll()
       }
-      Issue.record("Expected limited RPC error transaction to fail after retries")
+      Issue.record("Expected the refused request to fail")
     } catch let error as TransactionError {
       if case let .rpcError(rpcError) = error {
         #expect(rpcError.errorCode == .peerIDInvalid)
@@ -1376,13 +1380,13 @@ final class RealtimeSendTests {
         Issue.record("Unexpected TransactionError: \(error)")
       }
     } catch SendTestTimeoutError.timedOut {
-      Issue.record("Timed out waiting for limited RPC error retries")
+      Issue.record("Timed out waiting for the refused request to fail")
     } catch {
       Issue.record("Unexpected error: \(error)")
     }
 
-    #expect(await transport.rpcDispatchCount() == 3)
-    #expect(await LimitedRpcRetryRecorder.shared.didFail(id))
+    #expect(await transport.rpcDispatchCount() == expectedDispatches)
+    #expect(await LimitedRpcRetryRecorder.shared.didFail(transaction.context.id))
 
     withExtendedLifetime(realtime) {}
   }
@@ -3527,10 +3531,6 @@ private actor LimitedRpcRetryRecorder {
 
   private var failed: Set<UUID> = []
 
-  func reset() {
-    failed.removeAll()
-  }
-
   func markFailed(_ id: UUID) {
     failed.insert(id)
   }
@@ -3551,10 +3551,13 @@ private struct LimitedRpcRetryTransaction: Transaction, Codable {
 
   var method: InlineProtocol.Method = limitedRpcRetryMethod
   var type: TransactionKindType = .query()
+  var reconnectReplayPolicy: TransactionReconnectPolicy?
   var context: Context
 
-  init(id: UUID) {
-    context = Context(id: id)
+  init(type: TransactionKindType, reconnectReplayPolicy: TransactionReconnectPolicy? = nil) {
+    self.type = type
+    self.reconnectReplayPolicy = reconnectReplayPolicy
+    context = Context(id: UUID())
   }
 
   func input(from context: Context) -> InlineProtocol.RpcCall.OneOf_Input? {
