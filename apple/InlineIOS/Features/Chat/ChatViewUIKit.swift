@@ -825,7 +825,7 @@ public class ChatContainerView: UIView {
 
         composeEdgeView.topAnchor.constraint(
           equalTo: composeView.topAnchor,
-          constant: -composeEdgeView.tuning.fadeHeight
+          constant: composeEdgeView.tuning.fadeInset - composeEdgeView.tuning.fadeHeight
         ),
         composeEdgeView.leadingAnchor.constraint(equalTo: leadingAnchor),
         composeEdgeView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1640,18 +1640,25 @@ struct ChatViewUIKit: UIViewRepresentable {
 /// the composer glass. Plain gradients only (no blur), so it costs two layers and no offscreen pass.
 /// The timeline list is not a UIScrollView, so UIKit's own `bottomEdgeEffect` cannot draw it.
 ///
-/// It runs from `fadeHeight` above the composer to a safe-area inset below the composer's bottom: at
-/// rest that is the screen's bottom; with the keyboard up it ends under the keyboard, so its height
-/// does not change as the keyboard comes and goes. Both gradients are views laid out by
-/// constraints, so a composer that grows or a keyboard that moves carries them inside the same
-/// animation, with no gradient stops to recompute.
+/// The fade from clear is `fadeHeight` tall and starts behind the composer, `fadeInset` below its
+/// top, so only the rest reaches over the chat. It eases in, flat where it starts and where it
+/// meets the part behind the composer, so neither end shows as a line across a photo. The edge
+/// ends a safe-area inset below the composer's bottom: at rest that is the screen's bottom; with
+/// the keyboard up it ends under the keyboard, so its height does not change as the keyboard comes
+/// and goes. Both gradients are views laid out by constraints, so a composer that grows or a
+/// keyboard that moves carries them inside the same animation, with no gradient stops to recompute.
 final class ComposeBottomEdgeView: UIView {
   struct Tuning: Equatable {
-    /// How far above the composer's top the fade starts.
-    var fadeHeight: CGFloat = 24
-    /// Canvas alpha at the composer's top and at the edge's bottom.
-    var composerTopAlpha: CGFloat = 0.5
-    var bottomAlpha: CGFloat = 0.8
+    /// How tall the fade from clear is.
+    var fadeHeight: CGFloat = 48
+    /// How much of the fade sits behind the composer, below its top.
+    var fadeInset: CGFloat = 32
+    /// Canvas alpha where the fade ends and at the edge's bottom, in light mode.
+    var fadeEndAlpha: CGFloat = 0.25
+    var bottomAlpha: CGFloat = 0.55
+    /// The same in dark mode, stronger so a draft stays legible over bright photos.
+    var darkFadeEndAlpha: CGFloat = 0.4
+    var darkBottomAlpha: CGFloat = 0.7
   }
 
   /// Read once per view; the timeline harness sets it to compare variants.
@@ -1663,9 +1670,9 @@ final class ComposeBottomEdgeView: UIView {
     didSet { updateColors() }
   }
 
-  /// From clear to `composerTopAlpha`, `fadeHeight` tall, above the composer.
+  /// From clear to `fadeEndAlpha`, `fadeHeight` tall, `fadeInset` of it behind the composer.
   private let topFade = GradientView()
-  /// From `composerTopAlpha` to `bottomAlpha`, behind the composer and below it.
+  /// From `fadeEndAlpha` to `bottomAlpha`, the rest of the way down.
   private let bodyFade = GradientView()
 
   init(canvas: UIColor) {
@@ -1703,12 +1710,23 @@ final class ComposeBottomEdgeView: UIView {
 
   private func updateColors() {
     let color = canvas.resolvedColor(with: traitCollection)
-    let top = tuning.composerTopAlpha
+    let dark = traitCollection.userInterfaceStyle == .dark
+    let end = dark ? tuning.darkFadeEndAlpha : tuning.fadeEndAlpha
+    let bottom = dark ? tuning.darkBottomAlpha : tuning.bottomAlpha
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    topFade.gradient.colors = [0, top].map { color.withAlphaComponent($0).cgColor }
-    bodyFade.gradient.colors = [top, tuning.bottomAlpha].map { color.withAlphaComponent($0).cgColor }
+    // Evenly spaced stops (no locations), each layer's own; a taller composer only stretches them.
+    // Smoothstep for the fade, then an ease-in that starts as flat as the fade ends.
+    topFade.gradient.colors = Self.stops { $0 * $0 * (3 - 2 * $0) }
+      .map { color.withAlphaComponent(end * $0).cgColor }
+    bodyFade.gradient.colors = Self.stops { $0 * $0 }
+      .map { color.withAlphaComponent(end + (bottom - end) * $0).cgColor }
     CATransaction.commit()
+  }
+
+  private static func stops(_ curve: (CGFloat) -> CGFloat) -> [CGFloat] {
+    let count = 12
+    return (0 ..< count).map { curve(CGFloat($0) / CGFloat(count - 1)) }
   }
 
   private final class GradientView: UIView {

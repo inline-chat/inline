@@ -349,19 +349,25 @@ private struct TimelineHarnessChat: UIViewRepresentable {
   }
 
   /// Bottom scroll-edge variants for side-by-side shots: `--timeline-harness-edge
-  /// <fade pt>,<alpha at the composer>,<alpha at the bottom>`, or `off` for no edge.
+  /// <fade pt above the composer>,<alpha at the composer>,<alpha at the bottom>`, the same in light
+  /// and dark, or `off` for no edge.
   private static func applyEdgeTuning() {
     guard let raw = TimelineHarnessRootView.argument("--timeline-harness-edge") else { return }
     var tuning = ComposeBottomEdgeView.Tuning()
     if raw == "off" {
-      tuning.composerTopAlpha = 0
+      tuning.fadeEndAlpha = 0
       tuning.bottomAlpha = 0
+      tuning.darkFadeEndAlpha = 0
+      tuning.darkBottomAlpha = 0
     } else {
       let values = raw.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
       guard values.count == 3 else { return }
       tuning.fadeHeight = values[0]
-      tuning.composerTopAlpha = values[1]
+      tuning.fadeInset = 0
+      tuning.fadeEndAlpha = values[1]
       tuning.bottomAlpha = values[2]
+      tuning.darkFadeEndAlpha = values[1]
+      tuning.darkBottomAlpha = values[2]
     }
     ComposeBottomEdgeView.tuning = tuning
   }
