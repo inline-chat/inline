@@ -122,6 +122,10 @@ public final class GridRoomService {
   @ObservationIgnored private var unanswered: GridUnansweredChange?
   @ObservationIgnored private var resendTask: Task<Void, Never>?
   @ObservationIgnored private var unansweredSends: (wish: GridMembershipIntent, count: Int)?
+  /// When the user last tapped Join, Create, Move here or Leave. A change that got no
+  /// answer is sent again only while that tap is recent.
+  @ObservationIgnored private var lastTapAt: ContinuousClock.Instant?
+  private let unansweredTapLifetime: Duration
   /// The read that finds what to leave after a lost or refused claim. Kept apart from
   /// `resendTask`, which a reconnect replaces.
   @ObservationIgnored private var leaveReadTask: Task<Void, Never>?
@@ -163,6 +167,7 @@ public final class GridRoomService {
     sendGridTransaction: GridRoomAPI.Send? = nil,
     holdsAudioWhileInRoom: Bool = GridMediaCoordinator.platformHoldsAudioWhileInRoom,
     membershipReplyDeadline: Duration = .seconds(10),
+    unansweredTapLifetime: Duration = .seconds(30),
     health: GridHealth? = nil
   ) {
     self.realtime = realtime
@@ -173,6 +178,7 @@ public final class GridRoomService {
     self.api = api
     avatarStateSync = GridAvatarStateSync(api: api)
     self.membershipReplyDeadline = membershipReplyDeadline
+    self.unansweredTapLifetime = unansweredTapLifetime
     let membershipSync = GridMembershipSync(api: api, auth: auth, replyDeadline: membershipReplyDeadline)
     self.membershipSync = membershipSync
     let networkMonitor = GridNetworkMonitor()
@@ -563,6 +569,7 @@ public final class GridRoomService {
   public func createAndJoin(spaceID: Int64) {
     mayResumeAfterRestart = false
     unansweredSends = nil
+    lastTapAt = .now
     if membershipMutationInFlight {
       queueMembership(.create(spaceID: spaceID))
       return
@@ -606,6 +613,7 @@ public final class GridRoomService {
   public func join(roomID: Int64) {
     mayResumeAfterRestart = false
     unansweredSends = nil
+    lastTapAt = .now
     if membershipMutationInFlight {
       queueMembership(.join(roomID: roomID))
       return
@@ -660,6 +668,7 @@ public final class GridRoomService {
   public func moveCallHere() {
     mayResumeAfterRestart = false
     unansweredSends = nil
+    lastTapAt = .now
     // Never dropped: while another change is at the server the move waits
     // its turn like any other pick.
     if membershipMutationInFlight {
@@ -720,6 +729,7 @@ public final class GridRoomService {
   public func leaveCurrentRoom(spaceID: Int64) {
     mayResumeAfterRestart = false
     unansweredSends = nil
+    lastTapAt = .now
     // A hanging claim must never make Leave or Cancel unable to stop locally.
     if membershipMutationInFlight {
       if case .leave = submittedMembership {} else {
@@ -1982,7 +1992,19 @@ public final class GridRoomService {
     cancelPendingMembershipClaim = false
     let display = change.displayRevision.flatMap { pendingMembershipMutations.removeValue(forKey: $0) }
     let revisionBefore = membershipMutationRevision
-    if let queued = queuedMembership {
+    if let lastTapAt, lastTapAt.duration(to: .now) > unansweredTapLifetime {
+      // Too old to act on: a tap from minutes ago never moves or ends a call. Nothing goes
+      // out, and what the server says shows, with no error.
+      if let queued = queuedMembership {
+        queuedMembership = nil
+        if let revision = queued.displayRevision, let held = pendingMembershipMutations.removeValue(forKey: revision) {
+          undoMembershipMutation(held)
+        }
+      }
+      if let display, !userLeft { undoMembershipMutation(display) }
+      health.joinFailed(.unreachable)
+      log.warning("GRID_TRACE phase=membership_resend_expired wish=\(change.wish.logDescription)")
+    } else if let queued = queuedMembership {
       // A tap made since is the newest wish: wherever the lost change put the call, it moves it.
       if let display { undoMembershipMutation(display) }
       queuedMembership = nil
@@ -2011,7 +2033,14 @@ public final class GridRoomService {
       if pendingMembershipMutations.isEmpty {
         membershipRollbackBaseline.clear()
       }
-      Task { [weak self] in await self?.refreshHome() }
+      let spaceID = change.operation.spaceID
+      let accessCurrent = change.operation.accessRevision == spaceAccessRevisions[spaceID, default: 0]
+      Task { [weak self] in
+        await self?.refreshHome()
+        if accessCurrent {
+          try? await self?.reloadGrid(spaceID: spaceID)
+        }
+      }
     }
   }
 

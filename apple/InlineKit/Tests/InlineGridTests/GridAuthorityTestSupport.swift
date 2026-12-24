@@ -29,6 +29,7 @@ final class GridAuthorityTestFixture {
     defaultsValues: [String: Bool] = [:],
     holdsAudioWhileInRoom: Bool = false,
     membershipReplyDeadline: Duration = .seconds(10),
+    unansweredTapLifetime: Duration = .seconds(30),
     health: GridHealth? = nil
   ) {
     self.control = control
@@ -61,7 +62,8 @@ final class GridAuthorityTestFixture {
     service = GridRoomService(
       realtime: realtime, userDefaults: defaults, engine: engine, auth: auth,
       sendGridTransaction: send, holdsAudioWhileInRoom: holdsAudioWhileInRoom,
-      membershipReplyDeadline: membershipReplyDeadline, health: health
+      membershipReplyDeadline: membershipReplyDeadline, unansweredTapLifetime: unansweredTapLifetime,
+      health: health
     )
   }
 
