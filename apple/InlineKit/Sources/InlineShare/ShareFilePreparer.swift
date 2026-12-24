@@ -274,7 +274,7 @@ struct ShareFilePreparer: ShareFilePreparing {
       // Always a new file: remuxed when already small H.264, otherwise re-encoded for its content.
       // Either way it carries no location or device details. A failure fails the share.
       do {
-        let options = await VideoCompressionOptions.upload(for: VideoCompressor.content(of: file.url))
+        let options = await VideoCompressionOptions.upload(for: VideoCompressor.content(of: file.url), savesMemory: true)
         output = try await VideoCompressor.shared.compressVideo(at: file.url, options: options).url
       } catch {
         try Task.checkCancellation()

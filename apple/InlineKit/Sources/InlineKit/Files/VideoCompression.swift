@@ -31,6 +31,9 @@ public struct VideoCompressionOptions: Sendable, Equatable {
   /// A larger source is re-encoded however it was made. The upload refuses anything over its limit,
   /// and the check when attaching expects a re-encode of it.
   public let maxPassthroughBytes: Int64
+  /// Re-encodes a 4K video with about 40 MB instead of 100, for an extension: pictures arrive from
+  /// the decoder at the output size, and a turned video stays turned by its header.
+  public let savesMemory: Bool
 
   /// Nil `maxPassthroughBytes`: the video upload limit.
   public init(
@@ -38,22 +41,28 @@ public struct VideoCompressionOptions: Sendable, Equatable {
     videoBitrateKbps: Int,
     audioBitrateKbps: Int = 128,
     forceTranscode: Bool = false,
-    maxPassthroughBytes: Int64? = nil
+    maxPassthroughBytes: Int64? = nil,
+    savesMemory: Bool = false
   ) {
     self.maxDimension = maxDimension
     self.videoBitrateKbps = videoBitrateKbps
     self.audioBitrateKbps = audioBitrateKbps
     self.forceTranscode = forceTranscode
     self.maxPassthroughBytes = maxPassthroughBytes ?? Int64(MediaUploadLimits.maximumByteCount(for: .video) ?? Int.max)
+    self.savesMemory = savesMemory
   }
 
-  public static func upload(for content: VideoContent, forceTranscode: Bool = false) -> VideoCompressionOptions {
-    switch content {
-    case .camera:
-      VideoCompressionOptions(maxDimension: 1_280, videoBitrateKbps: 3_000, forceTranscode: forceTranscode)
-    case .screenRecording:
-      VideoCompressionOptions(maxDimension: 1_920, videoBitrateKbps: 5_000, forceTranscode: forceTranscode)
+  public static func upload(
+    for content: VideoContent, forceTranscode: Bool = false, savesMemory: Bool = false
+  ) -> VideoCompressionOptions {
+    let (maxDimension, videoBitrateKbps) = switch content {
+    case .camera: (1_280, 3_000)
+    case .screenRecording: (1_920, 5_000)
     }
+    return VideoCompressionOptions(
+      maxDimension: maxDimension, videoBitrateKbps: videoBitrateKbps,
+      forceTranscode: forceTranscode, savesMemory: savesMemory
+    )
   }
 
   /// A source at or under this total bitrate is sent without re-encoding.
@@ -493,7 +502,14 @@ public actor VideoCompressor {
       throw VideoCompressionError.invalidAsset
     }
 
-    let outputSize = Self.targetRenderSize(for: sourceDisplaySize, maxDimension: options.maxDimension)
+    // Nil: each picture is drawn into the frame, which works for every video.
+    let formats = try await sourceVideoTrack.load(.formatDescriptions)
+    let turn = options.savesMemory
+      ? Self.plainTurn(size: naturalSize, transform: preferredTransform, formats: formats)
+      : nil
+    let outputSize = Self.targetRenderSize(
+      for: turn == nil ? sourceDisplaySize : naturalSize, maxDimension: options.maxDimension
+    )
     let sourceFrameRate = try await sourceVideoTrack.load(.nominalFrameRate)
     let frameRate = sourceFrameRate > 0
       ? Int32(max(1, min(Float(Self.maximumFrameRate), sourceFrameRate.rounded(.up))))
@@ -528,43 +544,30 @@ public actor VideoCompressor {
       }
     }
 
-    let videoComposition = AVMutableVideoComposition()
-    videoComposition.renderSize = outputSize
-    videoComposition.frameDuration = CMTime(value: 1, timescale: frameRate)
-    // Every picture at its own time. On a fixed grid, pictures timed in milliseconds fall between
-    // its points and are lost (a third of a 30 fps video's). A faster video is evened out to 60.
-    if sourceFrameRate <= Float(Self.maximumFrameRate) + 1 {
-      videoComposition.sourceTrackIDForFrameTiming = compositionVideoTrack.trackID
-    }
-
-    let instruction = AVMutableVideoCompositionInstruction()
-    instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
-
-    let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideoTrack)
-    // Each side scaled on its own, so the picture fills the frame: rounding to even sides changes
-    // the shape by under a pixel, where one scale for both left bars at the edges.
-    var transform = preferredTransform.concatenating(CGAffineTransform(
-      scaleX: outputSize.width / sourceDisplaySize.width,
-      y: outputSize.height / sourceDisplaySize.height
-    ))
-    let scaledRect = CGRect(origin: .zero, size: naturalSize).applying(transform)
-    let xOffset = (outputSize.width - abs(scaledRect.width)) / 2.0 - scaledRect.minX
-    let yOffset = (outputSize.height - abs(scaledRect.height)) / 2.0 - scaledRect.minY
-    transform = transform.concatenating(CGAffineTransform(translationX: xOffset, y: yOffset))
-    layerInstruction.setTransform(transform, at: .zero)
-
-    instruction.layerInstructions = [layerInstruction]
-    videoComposition.instructions = [instruction]
-
     let reader = try AVAssetReader(asset: composition)
     let writer = try AVAssetWriter(outputURL: destinationURL, fileType: .mp4)
     writer.shouldOptimizeForNetworkUse = !streaming
 
-    let videoOutput = AVAssetReaderVideoCompositionOutput(
-      videoTracks: [compositionVideoTrack],
-      videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
-    )
-    videoOutput.videoComposition = videoComposition
+    let isFasterThanSent = sourceFrameRate > Float(Self.maximumFrameRate) + 1
+    let videoOutput: AVAssetReaderOutput
+    if turn == nil {
+      let drawn = AVAssetReaderVideoCompositionOutput(
+        videoTracks: [compositionVideoTrack],
+        videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+      )
+      drawn.videoComposition = videoComposition(
+        track: compositionVideoTrack, duration: duration, naturalSize: naturalSize, preferredTransform: preferredTransform,
+        outputSize: outputSize, frameRate: frameRate, keepsTimes: !isFasterThanSent
+      )
+      videoOutput = drawn
+    } else {
+      videoOutput = AVAssetReaderTrackOutput(track: compositionVideoTrack, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferWidthKey as String: Int(outputSize.width),
+        kCVPixelBufferHeightKey as String: Int(outputSize.height),
+        AVVideoColorPropertiesKey: Self.sentColor,
+      ])
+    }
     videoOutput.alwaysCopiesSampleData = false
     guard reader.canAdd(videoOutput) else {
       throw VideoCompressionError.exportFailed
@@ -580,6 +583,12 @@ public actor VideoCompressor {
       )
     )
     videoInput.expectsMediaDataInRealTime = false
+    if var turn {
+      let turned = CGRect(origin: .zero, size: outputSize).applying(turn)
+      turn.tx = -turned.minX
+      turn.ty = -turned.minY
+      videoInput.transform = turn
+    }
     guard writer.canAdd(videoInput) else {
       throw VideoCompressionError.exportFailed
     }
@@ -628,6 +637,7 @@ public actor VideoCompressor {
         input: videoInputBox,
         reader: readerBox,
         writer: writerBox,
+        pictures: turn == nil ? nil : PictureFilter(maximumFrameRate: isFasterThanSent ? Self.maximumFrameRate : nil),
         queue: DispatchQueue(label: "inline.video.compress.video"),
         failureState: failureState,
         cancellation: cancellationBox,
@@ -677,11 +687,68 @@ public actor VideoCompressor {
     }
   }
 
+  /// Draws every picture of `track` turned and scaled into a frame of `outputSize`.
+  private func videoComposition(
+    track: AVCompositionTrack,
+    duration: CMTime,
+    naturalSize: CGSize,
+    preferredTransform: CGAffineTransform,
+    outputSize: CGSize,
+    frameRate: Int32,
+    keepsTimes: Bool
+  ) -> AVVideoComposition {
+    let videoComposition = AVMutableVideoComposition()
+    videoComposition.renderSize = outputSize
+    videoComposition.frameDuration = CMTime(value: 1, timescale: frameRate)
+    // Every picture at its own time. On a fixed grid, pictures timed in milliseconds fall between
+    // its points and are lost (a third of a 30 fps video's). A faster video is evened out to 60.
+    if keepsTimes {
+      videoComposition.sourceTrackIDForFrameTiming = track.trackID
+    }
+
+    let instruction = AVMutableVideoCompositionInstruction()
+    instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+
+    let displayed = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+    let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+    // Each side scaled on its own, so the picture fills the frame: rounding to even sides changes
+    // the shape by under a pixel, where one scale for both left bars at the edges.
+    var transform = preferredTransform.concatenating(CGAffineTransform(
+      scaleX: outputSize.width / abs(displayed.width),
+      y: outputSize.height / abs(displayed.height)
+    ))
+    let scaledRect = CGRect(origin: .zero, size: naturalSize).applying(transform)
+    let xOffset = (outputSize.width - abs(scaledRect.width)) / 2.0 - scaledRect.minX
+    let yOffset = (outputSize.height - abs(scaledRect.height)) / 2.0 - scaledRect.minY
+    transform = transform.concatenating(CGAffineTransform(translationX: xOffset, y: yOffset))
+    layerInstruction.setTransform(transform, at: .zero)
+
+    instruction.layerInstructions = [layerInstruction]
+    videoComposition.instructions = [instruction]
+    return videoComposition
+  }
+
+  /// How a player turns a track's pictures, if that is all they need: square pixels, shown whole,
+  /// turned by quarters or mirrored. Nil for anything else.
+  private static func plainTurn(
+    size: CGSize, transform: CGAffineTransform, formats: [CMFormatDescription]
+  ) -> CGAffineTransform? {
+    let turn = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
+    let isUpright = abs(turn.a) == 1 && abs(turn.d) == 1 && turn.b == 0 && turn.c == 0
+    let isSideways = abs(turn.b) == 1 && abs(turn.c) == 1 && turn.a == 0 && turn.d == 0
+    guard isUpright || isSideways, formats.count == 1 else { return nil }
+    let stored = CMVideoFormatDescriptionGetDimensions(formats[0])
+    let shown = CMVideoFormatDescriptionGetPresentationDimensions(formats[0], usePixelAspectRatio: true, useCleanAperture: true)
+    let isWhole = shown == size && shown == CGSize(width: Int(stored.width), height: Int(stored.height))
+    return isWhole ? turn : nil
+  }
+
   private func processSamples(
     output: AssetReaderOutputBox,
     input: AssetWriterInputBox,
     reader: AssetReaderBox,
     writer: AssetWriterBox,
+    pictures: PictureFilter? = nil,
     queue: DispatchQueue,
     failureState: TranscodeFailureState,
     cancellation: TranscodeCancellationBox,
@@ -725,6 +792,8 @@ public actor VideoCompressor {
           return
         }
 
+        if let pictures, !pictures.keeps(sampleBuffer) { continue }
+
         if !input.input.append(sampleBuffer) {
           failureState.setError(writer.writer.error ?? reader.reader.error ?? VideoCompressionError.exportFailed)
           reader.reader.cancelReading()
@@ -752,13 +821,16 @@ public actor VideoCompressor {
       AVVideoCompressionPropertiesKey: compressionProperties,
       AVVideoWidthKey: Int(dimensions.width),
       AVVideoHeightKey: Int(dimensions.height),
-      AVVideoColorPropertiesKey: [
-        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
-      ]
+      AVVideoColorPropertiesKey: Self.sentColor,
     ]
   }
+
+  /// SDR, which every recipient can show.
+  private static let sentColor = [
+    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+  ]
 
   private func makeAudioSettings(bitrateKbps: Int) -> [String: Any]? {
     guard bitrateKbps > 0 else { return nil }
@@ -1010,6 +1082,31 @@ private final class TranscodeCancellationBox: @unchecked Sendable {
       completions.append(callback)
       lock.unlock()
     }
+  }
+}
+
+/// Picks the pictures to send when they come straight from the track. Used on one queue.
+private final class PictureFilter: @unchecked Sendable {
+  private let interval: Double?
+  private var next: Double?
+
+  /// `maximumFrameRate`: evens a faster video out to it.
+  init(maximumFrameRate: Int32?) {
+    interval = maximumFrameRate.map { 1 / Double($0) }
+  }
+
+  func keeps(_ sample: CMSampleBuffer) -> Bool {
+    // A gap in the track arrives as a sample without a picture.
+    guard CMSampleBufferGetImageBuffer(sample) != nil else { return false }
+    guard let interval else { return true }
+    let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+    guard let next else {
+      self.next = time + interval
+      return true
+    }
+    guard time >= next - 0.001 else { return false }
+    self.next = max(next + interval, time)
+    return true
   }
 }
 
