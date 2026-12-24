@@ -6568,9 +6568,7 @@ async fn send_message(
         peer_id: Some(peer.clone()),
         include_recent_messages: false,
     };
-    if realtime.call(open).await.is_err() {
-        return Err(error);
-    }
+    realtime.call(open).await?;
     realtime.call(input).await
 }
 

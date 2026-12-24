@@ -846,8 +846,11 @@ pub(crate) fn is_invalid_peer(error: &(dyn std::error::Error + 'static)) -> bool
 /// What to try next, for server errors that name a wrong or missing chat.
 fn rpc_error_hint(api_error: &str) -> Option<String> {
     let hint = match api_error {
-        "PEER_ID_INVALID" | "CHAT_ID_INVALID" => {
-            "Check the id. `inline chats list` and `inline users list` show the ones you can use. A first direct chat opens with `inline chats create-dm`."
+        "PEER_ID_INVALID" => {
+            "Check the id. `inline chats list` and `inline users list` show the ones you can use. For a person you have no direct chat with yet, open one with `inline chats create-dm`."
+        }
+        "CHAT_ID_INVALID" => {
+            "Check the id. `inline chats list` and `inline users list` show the ones you can use."
         }
         _ => return None,
     };
