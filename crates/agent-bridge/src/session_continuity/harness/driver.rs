@@ -35,6 +35,11 @@ pub trait HarnessDriver: Send + Sync {
     /// agents, skills).
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog>;
 
+    /// The catalog's models alone, for a harness whose whole catalog is slow.
+    fn models<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
+        Box::pin(async move { Ok(self.catalog(scope).await?.models) })
+    }
+
     /// Native sessions per folder or project, with who holds each.
     fn sessions<'a>(&'a self, query: SessionQuery) -> DriverFuture<'a, SessionPage>;
 

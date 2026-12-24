@@ -618,47 +618,59 @@ impl HarnessDriver for CodexHarness {
         self.info.lock().expect("runtime info poisoned").clone()
     }
 
-    fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
+    fn models<'a>(&'a self, _scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
         Box::pin(async move {
             let connection = self.connection().await.map_err(open_to_driver)?;
-            let mut catalog = Catalog::default();
-            let models = connection
+            let listed = connection
                 .request(Request {
                     method: "model/list",
                     params: json!({"limit": 100, "includeHidden": false}),
                 })
                 .await
                 .map_err(peer_to_driver)?;
-            if let Ok(models) = serde_json::from_value::<crate::protocol::ModelListResponse>(models)
-            {
-                catalog.models = models
-                    .data
-                    .into_iter()
-                    .filter(|model| !model.hidden)
-                    .map(|model| DriverModelOption {
-                        label: if model.display_name.is_empty() {
-                            model.model.clone()
-                        } else {
-                            model.display_name
-                        },
-                        value: model.model,
-                        description: (!model.description.is_empty()).then_some(model.description),
-                        reasoning: model
-                            .supported_reasoning_efforts
-                            .into_iter()
-                            .map(|effort| DriverSettingOption {
-                                label: effort.reasoning_effort.clone(),
-                                value: effort.reasoning_effort,
-                                description: Some(effort.description),
-                                disabled: false,
-                            })
-                            .collect(),
-                        default_reasoning: (!model.default_reasoning_effort.is_empty())
-                            .then_some(model.default_reasoning_effort),
-                        is_default: model.is_default,
-                    })
-                    .collect();
-            }
+            let Ok(listed) = serde_json::from_value::<crate::protocol::ModelListResponse>(listed)
+            else {
+                return Ok(Vec::new());
+            };
+            let models = listed
+                .data
+                .into_iter()
+                .filter(|model| !model.hidden)
+                .map(|model| DriverModelOption {
+                    label: if model.display_name.is_empty() {
+                        model.model.clone()
+                    } else {
+                        model.display_name
+                    },
+                    value: model.model,
+                    description: (!model.description.is_empty()).then_some(model.description),
+                    reasoning: model
+                        .supported_reasoning_efforts
+                        .into_iter()
+                        .map(|effort| DriverSettingOption {
+                            label: effort.reasoning_effort.clone(),
+                            value: effort.reasoning_effort,
+                            description: Some(effort.description),
+                            disabled: false,
+                        })
+                        .collect(),
+                    default_reasoning: (!model.default_reasoning_effort.is_empty())
+                        .then_some(model.default_reasoning_effort),
+                    is_default: model.is_default,
+                })
+                .collect();
+            Ok(models)
+        })
+    }
+
+    fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
+        Box::pin(async move {
+            let models = self.models(scope.clone()).await?;
+            let connection = self.connection().await.map_err(open_to_driver)?;
+            let mut catalog = Catalog {
+                models,
+                ..Catalog::default()
+            };
             if let Ok(profiles) = connection
                 .request(Request {
                     method: "permissionProfile/list",
