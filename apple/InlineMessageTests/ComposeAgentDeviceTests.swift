@@ -259,8 +259,8 @@ struct ComposeAgentDeviceTests {
     Attachment.record(Array(try #require(sheet.pngData())), named: "agent-compose-\(style == .dark ? "dark" : "light").png")
   }
 
-  @Test("Model and reasoning open native menus")
-  func rowMenus() async throws {
+  @Test("The model and reasoning chip opens the settings sheet")
+  func rowSettings() async throws {
     let agent = try await Self.agent()
     guard !agent.isFriendly else { return }
     let host = try Host()
@@ -269,18 +269,18 @@ struct ComposeAgentDeviceTests {
     let compose = host.makeCompose(peer: .user(id: agent.id))
     try await settle()
     Attachment.record(Self.dumpHierarchy(compose.agentRowView), named: "row-hierarchy.txt")
-    let controls = Self.menuControls(in: compose.agentRowView)
-    #expect(controls.count >= 2, "menu controls in the row: \(controls.count)")
-    var report: [String] = []
-    for (index, control) in controls.enumerated() {
-      control.performPrimaryAction()
-      try await settle()
-      report.append("control \(index) ax=\(control.accessibilityLabel ?? "-") menu shown=\(host.showsContextMenu())")
-      Attachment.record(host.screenPNG(), named: "row-menu-\(index).png")
-      control.contextMenuInteraction?.dismissMenu()
-      try await settle()
-    }
-    Attachment.record(report.joined(separator: "\n"), named: "row-menus.txt")
+    let row = compose.agentRowView.convert(compose.agentRowView.bounds, to: nil)
+    // What a tap on the chip calls, with the chip's place in the row.
+    compose.presentAgentSettings(from: CGRect(x: row.minX + 38, y: row.minY, width: 160, height: row.height))
+    try await settle()
+    let presented = try #require(host.window.rootViewController?.presentedViewController)
+    Attachment.record(host.screenPNG(), named: "row-settings.png")
+    #expect(presented is UIHostingController<ComposeAgentSettingsSheet>)
+    // A sheet where the width is compact, a popover from the row where there is room.
+    let hasRoom = compose.traitCollection.horizontalSizeClass == .regular
+    #expect((presented.presentationController is UIPopoverPresentationController) == hasRoom)
+    presented.dismiss(animated: false)
+    try await settle()
     #expect(compose.isAgentLayout)
   }
 

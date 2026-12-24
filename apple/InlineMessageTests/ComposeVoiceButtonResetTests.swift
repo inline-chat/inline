@@ -85,6 +85,8 @@ struct ComposeVoiceButtonResetTests {
     compose.peerId = .user(id: 9_100_917)
     compose.chatId = 9_100_917
     compose.layoutIfNeeded()
+    // A new composer hides Send without turning it off; its first update does that.
+    compose.updateSendButtonVisibility()
     expectMicrophone(in: compose)
     return compose
   }

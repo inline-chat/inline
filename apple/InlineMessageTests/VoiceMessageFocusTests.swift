@@ -11,7 +11,7 @@ import UIKit
 struct VoiceMessageFocusTests {
   @Test("a loading source chat is replaced or reused without a duplicate push",
         arguments: ["ordinary", "voice", "coordinate", "different", "root"])
-  func sourceRouteDeduplication(kind: String) {
+  func sourceRouteDeduplication(kind: String) async throws {
     let peer = Peer.user(id: 9_007)
     let router = Router(initialTab: .chats, persistence: .externallyManaged, restoresPersistedState: false)
     let destination = Destination.voiceMessage(peer: peer, messageID: 123)
@@ -25,6 +25,11 @@ struct VoiceMessageFocusTests {
     router[.chats] = original.map { [$0] } ?? []
     let initialRevision = router.persistenceRevision
     VoicePlaybackNavigation.routeToSource(peer: peer, messageID: 123, router: router)
+    // A chat that isn't open yet is read first, then shown.
+    for _ in 0 ..< 300 where router.pendingPreparedDestination != nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(router.pendingPreparedDestination == nil)
     if kind == "different", let original {
       #expect(router.selectedTabPath == [original, destination])
     } else {

@@ -2023,7 +2023,7 @@ struct NextMessageViewDeviceTests {
       let fixture = try await ListFixture(rows: chunk.map(\.1))
       defer { fixture.close() }
       try await fixture.settle(milliseconds: 600)
-      func state() -> [Int64: [ObjectIdentifier: (kind: String, frame: CGRect)]] {
+      func state() -> [Int64: [ObjectIdentifier: PlacedView]] {
         Dictionary(fixture.visibleCells.map { ($0.message?.id ?? 0, Self.frames(in: $0)) }, uniquingKeysWith: { a, _ in a })
       }
       func image() -> UIImage {
@@ -2174,9 +2174,17 @@ struct NextMessageViewDeviceTests {
     return view.window != nil
   }
 
+  /// Where a view is. It keeps the view alive: the row drops and rebuilds some, such as faces, and a new view
+  /// at a dropped one's address would pass for it.
+  struct PlacedView {
+    let view: UIView
+    let kind: String
+    let frame: CGRect
+  }
+
   /// Every view's frame in the cell's space, keyed by identity.
-  static func frames(in cell: UIView) -> [ObjectIdentifier: (kind: String, frame: CGRect)] {
-    var result: [ObjectIdentifier: (kind: String, frame: CGRect)] = [:]
+  static func frames(in cell: UIView) -> [ObjectIdentifier: PlacedView] {
+    var result: [ObjectIdentifier: PlacedView] = [:]
     for view in cell.subviews(of: UIView.self) where view.window != nil && !view.isHidden {
       // UIKit's own pieces, such as scroll indicators, come and go on their own schedule.
       let ancestors = sequence(first: view, next: \.superview).prefix(while: { $0 !== cell })
@@ -2187,7 +2195,9 @@ struct NextMessageViewDeviceTests {
         chain.append(String(describing: type(of: next)))
         current = next.superview
       }
-      result[ObjectIdentifier(view)] = (chain.joined(separator: " < "), view.convert(view.bounds, to: cell))
+      result[ObjectIdentifier(view)] = PlacedView(
+        view: view, kind: chain.joined(separator: " < "), frame: view.convert(view.bounds, to: cell)
+      )
     }
     return result
   }
