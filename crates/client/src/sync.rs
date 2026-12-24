@@ -366,15 +366,21 @@ impl SyncManager {
             }
             *slot = Some(engine);
         }
-        let Some(engine) = slot.as_mut() else {
+        // Out of its slot while it runs. A run that is dropped or fails can
+        // leave a store step unanswered, and that chat would then wait for it
+        // forever: the next call rebuilds the engine from the store instead.
+        let Some(mut engine) = slot.take() else {
             unreachable!("engine was just built");
         };
-        for input in inputs(engine) {
+        for input in inputs(&mut engine) {
             engine.input(input);
         }
-        let outcome = self.run(host, engine, &mut deliveries).await;
+        let outcome = self.run(host, &mut engine, &mut deliveries).await;
         self.catching_up
             .store(engine.sync.is_catching_up(), Ordering::Release);
+        if outcome.is_ok() {
+            *slot = Some(engine);
+        }
         match outcome {
             Ok(false) => Ok(deliveries),
             // Discovery could not reach the server: report it like a broken
@@ -385,9 +391,6 @@ impl SyncManager {
                 "update discovery failed",
             )),
             Err(error) => {
-                // Unanswered work would wedge the engine: rebuild it from the
-                // store next time.
-                *slot = None;
                 self.set_deadline(None);
                 self.catching_up.store(false, Ordering::Release);
                 Err(error)
