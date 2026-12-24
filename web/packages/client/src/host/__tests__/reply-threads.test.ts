@@ -96,6 +96,8 @@ describe("a reply thread the server is still making", () => {
     write(mh, chatId, "102", "Second")
     await mh.until(() => mh.ui.list(6).length === 2, "both messages in the window")
     expect(shown(mh)).toEqual([["Hello", "sending"], ["Second", "sending"]])
+    // Nothing is missing around them: a page to load would show as a gap under the message, and as "Jump to latest".
+    expect(mh.ui.window(6)).toMatchObject({ hasOlder: false, hasNewer: false, atLatest: true })
     expect(mh.model.chats.has(BigInt(chatId))).toBe(false)
 
     expect(await mh.final(tx("reply"))).toMatchObject({ status: "confirmed", created: { chatId } })

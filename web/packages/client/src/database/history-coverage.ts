@@ -127,6 +127,8 @@ export type WindowEdges = {
  *   once the chat has any coverage, the range above it to be certified.
  *   A chat with no coverage yet (an older replica, or offline before any
  *   page) trusts its local rows for this, as before.
+ * - A last message that is this device's own send, not on the server yet (its
+ *   ID is not positive), is in the window: neither edge has it to load.
  */
 export const windowEdges = (input: {
   ranges: readonly HistoryRange[]
@@ -135,7 +137,8 @@ export const windowEdges = (input: {
   lastMsgId?: bigint
   olderExhausted?: boolean
 }): WindowEdges => {
-  const { ranges, oldest, newest, lastMsgId } = input
+  const { ranges, oldest, newest } = input
+  const lastMsgId = input.lastMsgId != null && input.lastMsgId > 0n ? input.lastMsgId : undefined
   const known = ranges.length > 0
   const hasOlder =
     oldest == null
