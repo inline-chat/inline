@@ -56,8 +56,11 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
     // Inline's note arrived since the agent last spoke: the next words are
     // Inline's delivery.
     let mut inline_note = false;
+    // The open turn holds only what Claude Code put in itself.
+    let mut injected = false;
     for entry in entries {
         if entry.assistant {
+            injected = false;
             let turn = match turns.last_mut() {
                 Some(turn) => turn,
                 None => {
@@ -80,7 +83,7 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
                 } else if let Some(turn) = turns.last_mut() {
                     turn.from_inline = true;
                 }
-                inline_note = false;
+                (inline_note, injected) = (false, false);
             }
             UserInput::Injected => {
                 // Claude Code's own input (a finished task, a hook) starts
@@ -89,6 +92,7 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
                 let inherited = turns.last().is_some_and(|turn| turn.from_inline);
                 if turns.last().is_none_or(Turn::has_replies) {
                     turns.push(Turn::new(entry, inherited));
+                    injected = true;
                 }
             }
             UserInput::Words(text) => {
@@ -98,9 +102,12 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
                 let open = turns.last().is_some_and(|turn| !turn.has_replies());
                 if !open {
                     turns.push(Turn::new(entry, from_inline));
-                } else if from_inline && let Some(turn) = turns.last_mut() {
-                    turn.from_inline = true;
+                } else if let Some(turn) = turns.last_mut() {
+                    // With only Claude Code's own input before them, the words
+                    // say whose turn it is.
+                    turn.from_inline = from_inline || (turn.from_inline && !injected);
                 }
+                injected = false;
                 let turn = turns.last_mut().expect("a turn is open");
                 turn.touch(entry);
                 turn.entries.push(HistoryEntry {
@@ -676,6 +683,34 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert!(turns[1].from_inline);
         assert_eq!(turns[1].entries.len(), 1);
+    }
+
+    /// Stopping a command from Inline leaves Claude Code's note about it before
+    /// the next prompt, which can be one typed in a terminal.
+    #[test]
+    fn words_after_claude_codes_own_input_are_their_authors() {
+        let stopped = |id| {
+            let text = "<task-notification><status>stopped</status></task-notification>";
+            user(id, json!(text))
+        };
+        let reply =
+            |id, text: &str| assistant(id, json!([{"type": "text", "text": text}]), "end_turn");
+        let note = "<inline-message from_user_id=\"1\" role=\"owner\"/>";
+        let turns = turns(&[
+            meta("n1", note),
+            user("u1", json!("run it")),
+            reply("a1", "started"),
+            stopped("t1"),
+            user("u2", json!("typed in a terminal")),
+            reply("a2", "sure"),
+            stopped("t2"),
+            meta("n3", note),
+            user("u3", json!("from Inline again")),
+            reply("a3", "done"),
+        ]);
+        let from_inline: Vec<bool> = turns.iter().map(|turn| turn.from_inline).collect();
+        assert_eq!(from_inline, [true, false, true]);
+        assert_eq!(turns[1].entries[0].text, "typed in a terminal");
     }
 
     #[test]
