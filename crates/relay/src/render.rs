@@ -73,8 +73,8 @@ pub fn lane_header(chat_title: Option<&str>) -> String {
         .map(|title| format!("“{title}”"))
         .unwrap_or_else(|| "a chat".to_owned());
     format!(
-        "💬 Inline: {place}. Messages from that chat come in this thread. Answer them here, \
-         in this thread. Don't answer this message."
+        "💬 Inline: {place}. Messages from that chat come in this thread. Answer each one here \
+         by replying to it, also when a result comes later. Don't answer this message."
     )
 }
 
