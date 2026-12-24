@@ -603,14 +603,14 @@ struct LostDatabaseKeyRecoveryTests {
       (.notFound, .onlyUnderAddedKey), (.locked, .refused), (.error(status: -25308), .refused),
     ]
     for (key, newDatabase) in expected {
-      let step = LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: key, version: "1", remembered: nil)
+      let step = LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: key)
       #expect(step == .init(putBack: nil, newDatabase: newDatabase))
     }
     #expect(!FileManager.default.fileExists(atPath: fixture.directory.path))
 
     // The next launch reads the key and finishes the put-back.
     let step = LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 120
+      directory: fixture.directory, key: .available(key: "old-key"), now: now + 120
     )
     #expect(step == .init(putBack: .restored, newDatabase: .allowed))
     #expect(try fixture.note(in: fixture.directory) == "kept")
@@ -620,7 +620,7 @@ struct LostDatabaseKeyRecoveryTests {
   func launchMayCreateWhenNothingCouldOpen() throws {
     let fixture = try Fixture()
     defer { fixture.remove() }
-    #expect(LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: .notFound, version: "1", remembered: nil)
+    #expect(LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: .notFound)
       == .init(putBack: nil, newDatabase: .allowed))
 
     try FileManager.default.moveItem(
@@ -629,7 +629,7 @@ struct LostDatabaseKeyRecoveryTests {
     )
     // Recovery's normal state: the old key is gone and a new one is in the keychain.
     #expect(LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "new-key"), version: "1", remembered: nil
+      directory: fixture.directory, key: .available(key: "new-key")
     ) == .init(putBack: nil, newDatabase: .allowed))
   }
 
@@ -645,11 +645,11 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(LostDatabaseKeyRecovery.readability(of: odd, with: "new-key") == .failed)
 
     #expect(LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "new-key"), version: "1", remembered: nil
+      directory: fixture.directory, key: .available(key: "new-key")
     ) == .init(putBack: nil, newDatabase: .refused))
     try FileManager.default.removeItem(at: odd)
     #expect(LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "new-key"), version: "1", remembered: nil
+      directory: fixture.directory, key: .available(key: "new-key")
     ) == .init(putBack: nil, newDatabase: .allowed))
   }
 
@@ -663,7 +663,7 @@ struct LostDatabaseKeyRecoveryTests {
     try Self.makeDatabase(in: fixture.directory, key: "new-key")
 
     let step = LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 60
+      directory: fixture.directory, key: .available(key: "old-key"), now: now + 60
     )
     #expect(step == .init(putBack: .restored, newDatabase: .allowed))
     let aside = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60)
@@ -683,7 +683,7 @@ struct LostDatabaseKeyRecoveryTests {
 
     var moves = 0
     let step = LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 60
+      directory: fixture.directory, key: .available(key: "old-key"), now: now + 60
     ) { from, to in
       moves += 1
       if moves == 2 { throw CocoaError(.fileWriteOutOfSpace) }
@@ -708,40 +708,13 @@ struct LostDatabaseKeyRecoveryTests {
     try Data("stray".utf8).write(to: fixture.directory.appendingPathComponent("db.sqlite-shm"))
 
     let step = LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "old-key"), version: "1", remembered: nil, now: now + 60
+      directory: fixture.directory, key: .available(key: "old-key"), now: now + 60
     )
     #expect(step == .init(putBack: .restored, newDatabase: .allowed))
     let aside = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60)
     #expect(try FileManager.default.contentsOfDirectory(atPath: aside.path).sorted() == ["db.sqlite-shm", "db.sqlite-wal"])
     #expect(try fixture.note(in: fixture.directory) == "kept")
     #expect(FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("db.sqlite-sidecar").path))
-  }
-
-  @Test("both open is checked once per app version")
-  func bothOpenIsRememberedPerVersion() throws {
-    let fixture = try Fixture()
-    defer { fixture.remove() }
-    let moved = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_000))
-    try FileManager.default.moveItem(at: fixture.directory, to: moved)
-    try Self.makeDatabase(in: fixture.directory, key: "old-key")
-
-    let first = LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "old-key"), version: "100", remembered: nil
-    )
-    #expect(first.putBack == .bothOpen)
-    let remembered = try #require(first.rememberBothOpen)
-
-    // A key that opens nothing shows whether anything was opened: remembered, it is not even tried.
-    let wrong = DatabaseKeyAvailability.available(key: "other-key")
-    #expect(LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: wrong, version: "100", remembered: remembered)
-      == .init(putBack: .bothOpen, newDatabase: .allowed))
-    #expect(LostDatabaseKeyRecovery.launchStep(directory: fixture.directory, key: wrong, version: "101", remembered: remembered)
-      == .init(putBack: nil, newDatabase: .allowed))
-    // Without the database in place it always checks, so a renamed folder can come back.
-    try FileManager.default.removeItem(at: fixture.directory)
-    #expect(LostDatabaseKeyRecovery.launchStep(
-      directory: fixture.directory, key: .available(key: "old-key"), version: "100", remembered: remembered
-    ).putBack == .restored)
   }
 
   @Test("signing out removes every renamed folder, even one that opens")
