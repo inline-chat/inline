@@ -4040,11 +4040,22 @@ async fn a_default_the_agent_did_not_take_is_tried_again_with_the_next_message()
     assert_eq!(say(&runtime, 100).await, InputState::Accepted);
     assert_eq!(last(&harness).as_deref(), Some("sol"));
     assert_eq!(told(), 1);
+    // A slow list doesn't hold a message up for long.
+    runtime.bound_settings(9, Some("luna".into()), None).await;
+    let slow = Arc::new(tokio::sync::Semaphore::new(0));
+    *harness.catalog_gate.lock().unwrap() = Some(slow);
+    runtime.bound_settings(9, None, None).await;
+    assert_eq!(say(&runtime, 102).await, InputState::Accepted);
+    assert_eq!(last(&harness).as_deref(), Some("luna"));
+    until(|| told() == 2).await;
+    *harness.catalog_gate.lock().unwrap() = None;
+    assert_eq!(say(&runtime, 103).await, InputState::Accepted);
+    assert_eq!(last(&harness).as_deref(), Some("sol"));
     // A pick it doesn't take is told the same way.
     harness.session.settings_fail.store(true, Ordering::SeqCst);
     runtime.bound_settings(9, Some("luna".into()), None).await;
     assert_eq!(say(&runtime, 101).await, InputState::Accepted);
-    until(|| told() == 2).await;
+    until(|| told() == 3).await;
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 

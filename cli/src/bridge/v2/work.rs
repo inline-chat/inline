@@ -2533,19 +2533,14 @@ impl Actor {
     /// it doesn't list that one.
     async fn settings_by_name(&self, back: bool) -> Option<SettingsChange> {
         let picked = settings::effective(&self.settings);
-        let harness = self.agent.harness.clone();
         let half = picked.model.is_some() != picked.effort.is_some();
-        let by_name = back || half && harness.settings_go_together();
+        let by_name = back || half && self.agent.harness.settings_go_together();
         if !by_name {
             return Some(self.settings.clone());
         }
-        let scope = CatalogScope {
-            folder: Some(self.folder()),
-            session: None,
-        };
-        // On its own task: giving up on a slow list doesn't break it off.
-        let listing = tokio::spawn(async move { harness.models(scope).await });
-        let models = match tokio::time::timeout(MODELS_WAIT, listing).await {
+        // Going back can wait for a later message, a pick is sent whole.
+        let wait = if back { BACK_WAIT } else { MODELS_WAIT };
+        let models = match tokio::time::timeout(wait, self.list_models()).await {
             Ok(Ok(Ok(models))) => models,
             failed => {
                 log::warn!(target: "inline::bridge::v2", "chat={} models not listed: {failed:?}", self.chat_id);
@@ -2553,6 +2548,17 @@ impl Actor {
             }
         };
         settings::named(&self.settings, &models)
+    }
+
+    /// Reads the harness's models, on its own task: giving up on a slow list
+    /// doesn't break it off, and the next message is likely to find it read.
+    fn list_models(&self) -> tokio::task::JoinHandle<ModelListing> {
+        let harness = self.agent.harness.clone();
+        let scope = CatalogScope {
+            folder: Some(self.folder()),
+            session: None,
+        };
+        tokio::spawn(async move { harness.models(scope).await })
     }
 
     async fn open_session(&mut self, mode: OpenMode) -> Result<Arc<dyn Session>, OpenFailure> {
@@ -3349,11 +3355,15 @@ impl Actor {
                     self.settings_told = false;
                 }
                 let mut mode = self.sync_permission().await;
-                // Going back needs the agent's list, which can take a while.
-                // The next message waits for it, so Stop never does.
-                let later = self.held_session().is_none() || settings::taken_back(&self.settings);
+                // Going back needs the agent's list, which can take a while: it
+                // is read from now on, and the next message waits for it.
+                let back = settings::taken_back(&self.settings);
+                if back && !rest.is_empty() && self.native.is_some() {
+                    drop(self.list_models());
+                }
+                let later = self.held_session().is_none() || back;
                 let mut told = None;
-                if self.settings_pending && !later {
+                if self.settings_pending && !later && (mode.is_err() || !rest.is_empty()) {
                     told = self.sync_settings().await;
                     // It may take the mode with the model picked since.
                     if mode.is_err() {
@@ -5142,6 +5152,9 @@ impl std::fmt::Display for OpenFailure {
 
 const NOT_FOUND: &str = "the native session was not found";
 const MODELS_WAIT: Duration = Duration::from_secs(15);
+/// The same where the running model answers until the list is there.
+const BACK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
+type ModelListing = inline_agent_bridge::DriverResult<Vec<inline_agent_bridge::DriverModelOption>>;
 
 async fn next_envelope(events: &mut Option<std::sync::Mutex<EventStream>>) -> Option<Envelope> {
     match events {

@@ -373,6 +373,15 @@ impl ClaudeHarness {
         parse_permission_modes(&self.help())
     }
 
+    /// A session running in `folder` that answered initialize and can still be
+    /// asked.
+    fn live_in(&self, folder: &Path) -> Option<Arc<SessionInner>> {
+        let state = self.state();
+        let live = state.sessions.values().filter_map(Weak::upgrade);
+        let mut live = live.filter(|session| !session.client.is_closed());
+        live.find(|session| session.cwd == folder && session.initialize.is_some())
+    }
+
     /// Marks and names the model that runs without a pick in `catalog`.
     async fn name_default(
         &self,
@@ -577,6 +586,21 @@ impl HarnessDriver for ClaudeHarness {
         }
     }
 
+    /// A live session's answer needs neither the version check nor the plan
+    /// usage, which can take a while.
+    fn models<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
+        Box::pin(async move {
+            if let Some(session) = scope.folder.as_ref().and_then(|at| self.live_in(at))
+                && let Some(init) = session.initialize.as_ref()
+            {
+                let mut catalog = catalog_from(init, &[]);
+                self.name_default(&session.client, init, &mut catalog).await;
+                return Ok(catalog.models);
+            }
+            Ok(self.catalog(scope).await?.models)
+        })
+    }
+
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
         Box::pin(async move {
             let folder = scope
@@ -605,13 +629,7 @@ impl HarnessDriver for ClaudeHarness {
             // live session in this folder already answered initialize: its
             // listing is the folder's, and it reads the plan usage without a
             // new Claude Code process (hooks, MCP servers) starting for it.
-            let live = self
-                .state()
-                .sessions
-                .values()
-                .filter_map(Weak::upgrade)
-                .find(|session| session.cwd == folder && session.initialize.is_some());
-            if let Some(session) = live
+            if let Some(session) = self.live_in(&folder)
                 && let Some(init) = session.initialize.as_ref()
             {
                 let mut catalog = catalog_from(init, &self.permission_modes());
