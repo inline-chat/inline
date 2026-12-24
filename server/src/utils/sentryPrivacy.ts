@@ -1,6 +1,6 @@
 import type { Event } from "@sentry/bun"
 import { redactString, redactValue } from "./log"
-import { redactCredentialPath } from "./httpPrivacy"
+import { isHostedBillingUrl, redactCredentialPath } from "./httpPrivacy"
 
 type SpanJSON = NonNullable<Event["spans"]>[number]
 
@@ -41,6 +41,9 @@ export const beforeSendEvent = <T extends Event>(event: T): T => ({
 
 const safeRequestPath = (url: string | undefined): string | undefined => {
   if (!url) return undefined
-  try { return redactCredentialPath(new URL(url, "http://diagnostic.invalid").pathname) }
+  try {
+    const parsed = new URL(url, "http://diagnostic.invalid")
+    return isHostedBillingUrl(parsed.href) ? "<redacted>" : redactCredentialPath(parsed.pathname)
+  }
   catch { return "<redacted>" }
 }
