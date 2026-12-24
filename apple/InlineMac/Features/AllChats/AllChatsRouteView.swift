@@ -275,15 +275,10 @@ struct AllChatsRouteView: View {
 
   private var rowLayoutMenu: some View {
     Menu {
-      Button {
-        rowLayout = rowLayout == .twoLine ? .titlePreviewLine : .twoLine
-      } label: {
-        if rowLayout == .titlePreviewLine {
-          Label("Title and Preview on One Line", systemImage: "checkmark")
-        } else {
-          Text("Title and Preview on One Line")
-        }
-      }
+      Toggle("Title and Preview on One Line", isOn: Binding(
+        get: { rowLayout == .titlePreviewLine },
+        set: { rowLayout = $0 ? .titlePreviewLine : .twoLine }
+      ))
     } label: {
       Label("View Options", systemImage: "line.3.horizontal.decrease")
     }
@@ -436,15 +431,10 @@ private struct AllChatsViewOptionsMenu: View {
 
         Menu {
           ForEach(spaces) { space in
-            Button {
-              onToggleHomeSpaceExclusion(space.id)
-            } label: {
-              if homeSpaceExclusions.contains(space.id) {
-                Label(space.name, systemImage: "checkmark")
-              } else {
-                Text(space.name)
-              }
-            }
+            Toggle(space.name, isOn: Binding(
+              get: { homeSpaceExclusions.contains(space.id) },
+              set: { _ in onToggleHomeSpaceExclusion(space.id) }
+            ))
           }
         } label: {
           Label("Exclude Spaces from Home", systemImage: "eye.slash")
