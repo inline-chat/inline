@@ -83,8 +83,7 @@ public final class MessageActionInteractionState {
   /// Oldest first, so the buffer of answers nothing claimed stays bounded.
   private var pendingFinishOrder: [Int64] = []
   private static let maximumPendingFinishes = 64
-  /// Answers to presses with no message button to show them: agent controls (Stop, Resume) and
-  /// buttons on a notification.
+  /// Answers to presses with no message button to show them: Stop and buttons on a notification.
   private var controlHandlers: [Int64: ControlHandler] = [:]
   /// How long a notification's button waits for its answer. Numbers repeat between bots, so a
   /// later answer under the same one is likely another bot's.
@@ -211,9 +210,9 @@ public final class MessageActionInteractionState {
     return isAnswer(from: pending.caughtUpFrom, before: pressedAt) ? nil : pending
   }
 
-  /// Shows the bot's answer to an agent control (Stop, Resume) or a notification's button through
-  /// `handler`: the reply can arrive before or after the call returns its interaction. With
-  /// `window`, answers from before the press or later than that after it are left out.
+  /// Shows the bot's answer to Stop or a notification's button through `handler`: the reply can
+  /// arrive before or after the call returns its interaction. With `window`, answers from before
+  /// the press or later than that after it are left out.
   public func expectControlAnswer(
     _ interactionId: Int64,
     pressedAt: Date = Date(),
