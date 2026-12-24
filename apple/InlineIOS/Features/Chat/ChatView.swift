@@ -129,12 +129,12 @@ struct ChatView: View {
   private enum InitialMessages {
     /// A read for this chat is still running; the list waits for it off the main thread.
     case pending
-    /// Nil when nothing was read ahead or the read failed; the list then reads its window itself.
+    /// Nil when nothing was read ahead or the read failed; the window is then read as the list is built.
     case ready(MessagesProgressiveViewModel.InitialState?)
 
     /// Built in the first frame: from a window read before navigation, or, when nothing read
-    /// ahead (notifications, deep links, restoration, previews), by the list reading it
-    /// synchronously rather than showing an empty chat.
+    /// ahead (an iPad sidebar selection, notifications, deep links, restoration, previews), by reading it
+    /// synchronously as the list is built (`ChatViewUIKit`) rather than showing an empty chat.
     @MainActor
     static func firstFrame(for peer: Peer) -> InitialMessages {
       let preparation = ChatOpenPreparation.shared

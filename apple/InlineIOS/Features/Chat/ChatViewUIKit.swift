@@ -1583,12 +1583,17 @@ struct ChatViewUIKit: UIViewRepresentable {
   var usesTimeline = TimelineFeature.isEnabled(allowsOverride: SettingsBuildAudience.showsDebugTools)
 
   func makeUIView(context _: Context) -> ChatContainerView {
+    // A preview opens at the latest messages, and so does a chat opened for one message: it goes to that
+    // message, which is usually among them.
+    let opensAtPlace = !isPreview && focusMessageID == nil
     let view = ChatContainerView(
       peerId: peerId,
       chatId: chatId,
       spaceId: spaceId,
       collapsedMaxId: collapsedMaxId,
-      initialMessages: initialMessages,
+      // Nothing read ahead: read here, once per chat shown, so it still opens at its unread line or saved
+      // place in the first frame.
+      initialMessages: initialMessages ?? (opensAtPlace ? ChatOpenPreparation.readNow(peer: peerId) : nil),
       isPreview: isPreview,
       theme: theme,
       usesTimeline: usesTimeline
