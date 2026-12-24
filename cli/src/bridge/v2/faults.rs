@@ -107,6 +107,8 @@ struct FakeSession {
     lets_go_later: std::sync::atomic::AtomicBool,
     /// With `lets_go_later`: the test says when it has.
     still_closing: std::sync::atomic::AtomicBool,
+    /// It refuses to end its turn.
+    stop_refused: std::sync::atomic::AtomicBool,
     /// Input it took into the running turn and drops unread when that turn is
     /// interrupted, as Codex does.
     unread: Mutex<Vec<InputId>>,
@@ -214,6 +216,16 @@ impl Session for FakeSession {
             self.settings.lock().unwrap().push(change.clone());
         }
         match &op {
+            // As Codex, which keeps its queue after a stop.
+            Op::Interrupt {
+                cancel_queued: true,
+            } => {
+                let refused = OpError::Unavailable(self.availability().op(op.kind()));
+                return Box::pin(async move { Err(refused) });
+            }
+            Op::Interrupt { .. } if self.stop_refused.load(Ordering::SeqCst) => {
+                return Box::pin(async { Err(OpError::Rejected("the server is busy".into())) });
+            }
             Op::Interrupt { .. } => {
                 self.stops.lock().unwrap().push("interrupt".to_owned());
                 let unread = std::mem::take(&mut *self.unread.lock().unwrap());
@@ -694,6 +706,7 @@ fn session_fixture_on(
         last_words: Mutex::new(None),
         lets_go_later: Default::default(),
         still_closing: Default::default(),
+        stop_refused: Default::default(),
         unread: Mutex::new(Vec::new()),
         follow_up: Mutex::new(None),
     });
@@ -2909,6 +2922,33 @@ async fn a_release_during_a_turn_stops_it_and_shows_how_to_continue() {
         assert_eq!(posted.containing("Releasing Fault."), 0, "{shown:?}");
         assert!(!posted.has_buttons(), "{shown:?}");
     }
+}
+
+/// An agent whose turn goes on never closes the session, so the chat says
+/// that it was not released, and the session stays open here.
+#[tokio::test]
+async fn a_release_whose_stop_is_refused_says_so() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    let tx = spawn_work(&runtime, &mut cleanup);
+    working_turn(&runtime, &harness, &tx, &posted).await;
+    *harness.session.last_words.lock().unwrap() = Some("Half an answer".to_owned());
+    harness.session.stop_refused.store(true, Ordering::SeqCst);
+    assert_eq!(release(&tx).await, None);
+    let refused =
+        "Fault was not released, because its turn could not be stopped: the server is busy";
+    {
+        let posted = posted.lock().unwrap();
+        let shown = &posted.messages;
+        assert_eq!(posted.containing(refused), 1, "{shown:?}");
+        assert_eq!(posted.containing("Releasing Fault."), 0, "{shown:?}");
+        assert_eq!(posted.containing("--resume"), 0, "{shown:?}");
+    }
+    assert!(live(&harness));
+    harness.session.stop_refused.store(false, Ordering::SeqCst);
+    assert_eq!(release(&tx).await, None);
+    until(|| posted.lock().unwrap().containing("Fault is released.") == 1).await;
 }
 
 /// Left waiting, a message would take the session back from the terminal
