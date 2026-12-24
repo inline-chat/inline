@@ -9,6 +9,7 @@ import {
 } from "@inline-chat/protocol/core"
 import { ChatModel } from "@in/server/db/models/chats"
 import { FileModel } from "@in/server/db/models/files"
+import { ModelError } from "@in/server/db/models/_errors"
 import { MessageModel } from "@in/server/db/models/messages"
 import { db } from "@in/server/db"
 import { urlPreview } from "@in/server/db/schema/attachments"
@@ -286,24 +287,22 @@ const forwardInOrder = async (
               sources.map(({ globalId }) => globalId),
             ),
           )
-  const cardGlobalIds = new Set(cards.map(({ globalId }) => globalId))
-  const sourceGlobalIds = new Map(sources.map(({ messageId, globalId }) => [messageId, globalId]))
-  for (const messageId of input.messageIds) {
-    const globalId = sourceGlobalIds.get(Number(messageId))
-    if (globalId === undefined) throw RealtimeRpcError.MessageIdInvalid()
-    if (cardGlobalIds.has(globalId)) throw RealtimeRpcError.BadRequest()
-  }
+  if (cards.length > 0) throw RealtimeRpcError.BadRequest()
+  // A message deleted since it was picked is skipped and the rest go on, as in the Bot API.
+  const existingIds = new Set(sources.map(({ messageId }) => messageId))
 
   // Album members forwarded together stay one album in the destination, under a new id.
   const forwardedGroupedIds = forwardedAlbumIds(sources)
 
   for (const messageId of input.messageIds) {
+    if (!existingIds.has(Number(messageId))) continue
     let sourceMessage: Awaited<ReturnType<typeof MessageModel.getMessage>>
     try {
       sourceMessage = await MessageModel.getMessage(Number(messageId), sourceChat.id)
     } catch (error) {
+      if (error instanceof ModelError && error.code === ModelError.Codes.MESSAGE_INVALID) continue
       log.error("forwardMessages failed to fetch source message", { messageId, sourceChatId: sourceChat.id, error })
-      throw RealtimeRpcError.MessageIdInvalid()
+      throw error
     }
 
     if (await isSubthreadParentMessage(sourceMessage.globalId)) {
@@ -422,6 +421,8 @@ const forwardInOrder = async (
     }
     messageIds.push(Number(sentMessageId.updateMessageId.messageId))
   }
+
+  if (messageIds.length === 0) throw RealtimeRpcError.MessageIdInvalid()
 
   log.debug("forwardMessages complete", { updateCount: updates.length, currentUserId })
 
