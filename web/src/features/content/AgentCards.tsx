@@ -16,6 +16,7 @@ import {
   type PromptSuggestionsBlock,
   type ReviewBlock,
   type RichBlock,
+  type RichText,
   type TaskSuggestionBlock,
 } from "@inline/chat-ui"
 import type { DecisionState } from "@inline/core-protocol"
@@ -109,11 +110,27 @@ function Decision(props: {
       </Match>
       <Match when={props.block.note || extra()}>
         <div {...stylex.attrs(styles.footer)}>
-          {props.block.note && <p {...stylex.attrs(styles.note)}>{props.block.note}</p>}
+          <Show when={props.block.note}>
+            {(note) => (
+              <div {...stylex.attrs(styles.note)}>
+                <Note words={note()} ctx={props.ctx} />
+              </div>
+            )}
+          </Show>
           {extra()}
         </div>
       </Match>
     </Switch>
+  )
+}
+
+/** What it came to: the bridge's words like any text of the message, the app's own as they are. */
+function Note(props: { words: RichText | string; ctx: RowContent }) {
+  const text = () => (typeof props.words === "string" ? undefined : props.words)
+  return (
+    <Show when={text()} fallback={<>{props.words as string}</>}>
+      {(shown) => <RichTextView text={shown()} ctx={props.ctx} />}
+    </Show>
   )
 }
 

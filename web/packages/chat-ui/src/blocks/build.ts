@@ -313,8 +313,9 @@ const buildList = (ctx: Context, blocks: readonly ContentBlock[], path: string, 
 const outcomeAfter = (ctx: Context, card: RichBlock, next: ContentBlock | undefined) => {
   if ((card.kind !== "approval" && card.kind !== "planProposal") || next?.kind !== "footer") return undefined
   if (card.state === undefined || card.state === "pending") return undefined
-  const note = plain(ctx, next.text)?.trim()
-  return note ? { card, note } : undefined
+  const span = rangeSpan(ctx.text, next.text)
+  const words = span && trimSpan(ctx.text, span)
+  return words ? { card, note: rich(ctx, words) } : undefined
 }
 
 const fallbackNode = (ctx: Context, key: string, span: Span): RichBlock | undefined => {

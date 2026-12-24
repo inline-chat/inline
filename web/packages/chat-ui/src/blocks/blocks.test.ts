@@ -401,7 +401,10 @@ describe("agent cards", () => {
     const approval = (state: "pending" | "accepted" | "declined"): ContentBlock => ({ kind: "approval", title, children: [], state, actionIds: [] })
     const plan: ContentBlock = { kind: "planProposal", title, children: [], state: "declined", actionIds: [] }
     const told = (blocks: ContentBlock[]) =>
-      tree(text, blocks).blocks.map((block) => ("note" in block ? `${block.kind}: ${block.note}` : block.kind))
+      tree(text, blocks).blocks.map((block) => {
+        if (!("note" in block)) return block.kind
+        return `${block.kind}: ${typeof block.note === "object" ? block.note.document.text : block.note}`
+      })
     const words = "Yes, and don't ask again (answered by Mo)"
 
     expect(told([approval("accepted"), outcome, after])).toEqual([`approval: ${words}`, "paragraph"])

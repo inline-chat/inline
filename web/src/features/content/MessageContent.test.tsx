@@ -120,6 +120,22 @@ describe("MessageContent", () => {
     expect(mounted.container.querySelector("pre")?.textContent).toBe("inline deploy --build 3327")
   })
 
+  it("draws what a decided card came to like any text: what find matched is marked, and it runs in its own direction", () => {
+    const title = "حذف الملفات"
+    const outcome = "No, keep them (answered by Ada)"
+    const text = `${title}\n${outcome}`
+    const blocks: MessageRow["blocks"] = [
+      { kind: "approval", title: { offset: 0, length: title.length }, state: "declined", actionIds: [], children: [] },
+      { kind: "footer", text: { offset: title.length + 1, length: outcome.length } },
+    ]
+    const message = row({ text, blocks, media: undefined, forward: undefined, via: undefined })
+    const from = text.indexOf("answered")
+    mounted = mount(() => <MessageContent message={message} env={env} highlightRanges={[[from, from + 8]]} />)
+    const mark = mounted.container.querySelector("[data-card='approval'] mark[data-kind='find']")
+    expect(mark?.textContent).toBe("answered")
+    expect(mark?.closest("[dir]")?.textContent).toBe(outcome)
+  })
+
   it("draws nothing for a row without content, and appears when content arrives", () => {
     const source = signal(row({ media: undefined, forward: undefined, via: undefined }))
     mounted = mount(() => <View source={source} />)

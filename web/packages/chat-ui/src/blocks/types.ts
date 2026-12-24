@@ -279,8 +279,8 @@ export type DecisionCard = {
   readonly state: DecisionState | undefined
   /** "Awaiting approval", "Approved", ... (Mac wording). */
   readonly chip: string | undefined
-  /** Where the buttons were, once decided and when there is more to say than the chip does: the outcome in the bridge's words, "Replaced by a newer request". */
-  readonly note: string | undefined
+  /** Where the buttons were, once decided and when there is more to say than the chip does: the outcome in the bridge's words, or "Replaced by a newer request". */
+  readonly note: RichText | string | undefined
   /** Buttons are drawn only while pending (or unspecified). */
   readonly buttons: readonly ButtonModel[]
   readonly showButtons: boolean
