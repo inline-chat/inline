@@ -481,7 +481,10 @@ final class AllChatsNewThreadComposeModel: ObservableObject {
 
   func selectModel(_ id: String?) {
     // Picking the default clears the choice, so new threads go on following it.
-    let id = id == agentCatalog?.defaultModelID ? nil : id
+    // An older bridge may run another model then, so it gets the name.
+    let botUserID = selectedAgentChoice?.bot.id
+    let byName = AgentWorkStateStore.shared.needsDefaultsByName(botUserID: botUserID)
+    let id = id == agentCatalog?.defaultModelID && !byName ? nil : id
     let nextModelID = id ?? agentCatalog?.defaultModelID
     if nextModelID != effectiveModelID,
        let reasoning = selectedReasoningID,
