@@ -53,6 +53,15 @@ export function ChatInfoPane(props: {
   )
 }
 
+/** Chat info of a chat that is not on the device and could not be had: one the account cannot see. */
+export function ChatInfoMissing() {
+  return (
+    <p role="status" {...stylex.attrs(styles.missing)}>
+      This chat isn't available.
+    </p>
+  )
+}
+
 function Header(props: { model: ChatInfoModel }) {
   const header = () => props.model.header.get()
   const avatar = () => header().avatar
@@ -529,6 +538,17 @@ const styles = stylex.create({
   addActions: { display: "flex", justifyContent: "flex-end", gap: space.sm },
   check: { color: color.accent, flexShrink: 0 },
   note: { margin: 0, paddingBlock: space.huge, textAlign: "center", color: color.secondaryLabel },
+  missing: {
+    display: "grid",
+    placeItems: "center",
+    boxSizing: "border-box",
+    blockSize: "100%",
+    margin: 0,
+    padding: space.xxl,
+    color: color.secondaryLabel,
+    fontFamily: font.familySystem,
+    fontSize: font.sizeBody,
+  },
   listStatus: { margin: 0, minBlockSize: "1.2em", color: color.secondaryLabel, fontSize: font.sizeCallout },
   list: {
     display: "flex",

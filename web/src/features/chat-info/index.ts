@@ -22,5 +22,5 @@ export {
   type ControlState,
   type NotificationChoice,
 } from "./chat-info-model"
-export { AddPeopleBody, ChatInfoPane } from "./ChatInfoPane"
+export { AddPeopleBody, ChatInfoMissing, ChatInfoPane } from "./ChatInfoPane"
 export { createAddPeople, type AddPeopleModel, type AddCandidate } from "./add-people"

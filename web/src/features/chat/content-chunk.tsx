@@ -26,6 +26,8 @@ export { attachSelection, SelectionBar } from "./SelectionBar"
 export { attachMessageReader } from "./message-reader"
 /** The unread mentions and reactions above jump-to-latest. */
 export { ActivityButtons } from "./ActivityButtons"
+/** The pane of a chat the account cannot reach. */
+export { NoAccess } from "./NoAccess"
 
 /** One content slot of a message row. `highlightRanges`: find matches in a rich-block message's text. */
 export function ContentSlotView(props: { message: MessageRow; slot: ContentSlot; env: ContentEnv; highlightRanges?: FindRanges }) {

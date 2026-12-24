@@ -159,7 +159,16 @@ export function ChatPane(props: ChatPaneProps) {
   // Keyed by the chat: a switch disposes every per-chat model with the old view and builds the new chat's.
   return (
     <Show when={pane.current.get()} keyed fallback={<TitleStrip leading={props.leading} />}>
-      {(chat) => <ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} chat={chat} content={content} openPerson={openPerson} />}
+      {(chat) => (
+        <Show
+          when={chat.model.window.get().noAccess}
+          fallback={<ChatView services={services} shell={shell} paneId={paneId} leading={props.leading} chat={chat} content={content} openPerson={openPerson} />}
+        >
+          <Show when={content.chunk.get()} keyed fallback={<TitleStrip leading={props.leading} />}>
+            {(chunk) => <chunk.NoAccess chat={chat.model} leading={props.leading} />}
+          </Show>
+        </Show>
+      )}
     </Show>
   )
 }

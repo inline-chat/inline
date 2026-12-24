@@ -5,7 +5,7 @@
  * another chat in the same pane builds the new chat's view and disposes the
  * old one's (its subscriptions end).
  */
-import type { ChatRow, QueryDescriptor, ResourceValue, UserRow } from "@inline/core-protocol"
+import type { ChatRow, QueryDescriptor, ResourceValue, UserRow, WindowResource } from "@inline/core-protocol"
 import { chatId as toChatId, userId as toUserId, type ChatID, type MessageID } from "@inline/ids"
 import { signal, type ReadSignal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
@@ -73,7 +73,7 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const setup = async () => {
+const setup = async (content: unknown = undefined) => {
   h = testHarness({ me })
   const t = h
   t.core.setUsers(users)
@@ -104,7 +104,7 @@ const setup = async () => {
       openChats,
       app: { keyboard: { platform: "mac" } },
     },
-    views: { content: idle(), find: idle(), mentions: idle(), attachments: idle(), mediaViewer: idle() },
+    views: { content: { ...idle(), value: signal(content) }, find: idle(), mentions: idle(), attachments: idle(), mediaViewer: idle() },
     preferences: {
       spellCheck: signal(true),
       sendKey: signal("enter"),
@@ -163,6 +163,43 @@ describe("ChatPane", () => {
     s.session.workspace.open(link)
     await flushAll(s.h)
     expect(jump).toHaveBeenCalledTimes(2)
+  })
+
+  it("shows a chat the account cannot reach as a private thread, until it can", async () => {
+    const s = await setup(await import("./content-chunk"))
+    const text = () => s.container.textContent ?? ""
+    const composer = () => s.container.querySelector(".composerInset")
+    await s.open(thread.id)
+    expect(composer()).not.toBeNull()
+    const window = s.h.core.scripted.posted.find((command) => command.kind === "subscribe" && command.query.kind === "chatWindow")
+    if (window?.kind !== "subscribe") throw new Error("no window")
+    const answer = async (value: Partial<WindowResource>) => {
+      s.h.core.scripted.patch({
+        resources: [{ sub: window.sub, value: { kind: "window", hasOlder: false, hasNewer: false, atLatest: true, loading: "none", ...value } }],
+      })
+      await flushAll(s.h)
+    }
+    await answer({ noAccess: true })
+    expect(title(s.container)).toBe("Private Thread")
+    expect(text()).toContain("You don't have access to this thread.")
+    // Nothing that acts on the chat is left.
+    expect(composer()).toBeNull()
+    expect(s.container.querySelector("[data-timeline-scroller]")).toBeNull()
+
+    const check = [...s.container.querySelectorAll("button")].find((button) => button.textContent === "Check Again")!
+    const asked = () => s.h.core.ensures.length
+    const before = asked()
+    check.click()
+    expect(asked()).toBe(before + 1)
+    await answer({ noAccess: true, loading: "initial" })
+    expect(check.getAttribute("aria-busy")).toBe("true")
+    check.click()
+    expect(asked()).toBe(before + 1)
+
+    await answer({})
+    expect(title(s.container)).toBe("Launch")
+    expect(composer()).not.toBeNull()
+    expect(s.container.querySelectorAll("[data-timeline-scroller]").length).toBe(1)
   })
 
   it("keeps the messages and the composer in one column while Centered Chats is on", async () => {

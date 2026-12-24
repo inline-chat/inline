@@ -16,7 +16,7 @@ import type { ChatID } from "@inline/ids"
 import { effect, untracked } from "@inline/reactive"
 import { createModel } from "@inline/reactive/solid"
 import type { ChatInfoTab, PaneId } from "@inline/view"
-import { ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
+import { ChatInfoMissing, ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../features/chat-info"
 import { ThreadSettings } from "../features/account-panes"
 import type { ChatRow } from "@inline/core-protocol"
 import { createMemo, Show } from "solid-js"
@@ -78,20 +78,24 @@ export function ChatInfoBody(props: {
     const row = chat()
     return row !== undefined && row.peerUserId === undefined
   })
+  // Not here and not on its way: the account cannot see it, or it could not be asked for.
+  const missing = () => chat() === undefined && model.participants.status.get() === "failed"
   return (
-    <ChatInfoPane
-      model={model}
-      settingsExtra={
-        <Show when={isThread()}>
-          <ThreadSettings
-            session={session()}
-            chatId={props.chatId}
-            title={chat()?.title ?? ""}
-            emoji={chat()?.emoji}
-            renaming={props.shell.renaming}
-          />
-        </Show>
-      }
-    />
+    <Show when={!missing()} fallback={<ChatInfoMissing />}>
+      <ChatInfoPane
+        model={model}
+        settingsExtra={
+          <Show when={isThread()}>
+            <ThreadSettings
+              session={session()}
+              chatId={props.chatId}
+              title={chat()?.title ?? ""}
+              emoji={chat()?.emoji}
+              renaming={props.shell.renaming}
+            />
+          </Show>
+        }
+      />
+    </Show>
   )
 }
