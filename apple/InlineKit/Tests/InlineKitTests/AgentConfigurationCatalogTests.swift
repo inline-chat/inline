@@ -234,6 +234,46 @@ struct AgentConfigurationCatalogTests {
     #expect(titles(modelID: "sonnet", reasoningID: "high") == ["Sonnet 5.6", "High", "High"])
   }
 
+  @Test("picking the default clears the choice, whatever ID the agent gives its default", arguments: [
+    "default", "gpt-6.1-sol",
+  ])
+  @MainActor
+  func pickingTheDefaultClears(defaultID: String) throws {
+    let database = AppDatabase.shared
+    try #require(!database.isPersistent)
+    let botUserID: Int64 = 56_003
+    let catalog = InlineProtocol.AgentConfigurationCatalog.with {
+      $0.models = .with {
+        $0.options = [
+          .with { $0.id = defaultID; $0.label = "The default" },
+          .with { $0.id = "other"; $0.label = "Another" },
+        ]
+        $0.defaultModelID = defaultID
+      }
+    }
+    let payload = try catalog.serializedData()
+    try database.dbWriter.write { db in
+      try StoredAgentConfigurationCatalog(botUserId: botUserID, payload: payload, fetchedAt: Date()).save(db)
+    }
+    let context = InlineProtocol.AgentThreadContext.with {
+      $0.botUserID = botUserID
+      $0.configuration.modelID = "other"
+    }
+    let chat = Chat(
+      id: 56_004, date: Date(), type: .thread, title: "Agent", spaceId: nil,
+      agentContext: Chat.serializedAgentContext(context)
+    )
+    let model = AgentThreadToolbarModel(peer: .thread(id: 56_004))
+    model.apply(.init(chat: chat, bot: User(id: botUserID, email: nil, firstName: "Agent")))
+    model.canEdit = true
+    defer { model.cancel() }
+
+    #expect(model.modelTitle == "Another")
+    #expect(model.contextSelectingModel("other")?.configuration.modelID == "other")
+    #expect(model.contextSelectingModel(defaultID)?.hasConfiguration == false)
+    #expect(model.contextSelectingModel(nil)?.hasConfiguration == false)
+  }
+
   @Test("default IDs must resolve to compatible typed choices")
   func rejectsInvalidDefaults() {
     let missingProject = InlineProtocol.AgentConfigurationCatalog.with {
