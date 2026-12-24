@@ -1676,11 +1676,12 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
 
   const setItems: TimelineController["setItems"] = (next, window) => {
     if (disposed) return
+    const wasAtLatest = win.atLatest
+    const oldLast = lastMessageKey(items)
+    const newLast = lastMessageKey(next)
     batch(() => {
       const previous = items
       // New rows at the live end follow when the reader is in the follow zone and free to follow.
-      const oldLast = lastMessageKey(previous)
-      const newLast = lastMessageKey(next)
       const appended = oldLast !== undefined && newLast !== oldLast && next.some((item) => item.key === oldLast)
       if (appended && followsTail && mode.peek() === "following" && canFollow() && inZone()) followNext = true
 
@@ -1701,6 +1702,8 @@ export const createTimelineController = (options: TimelineControllerOptions): Ti
     if (placement) tryPlace()
     else if (jump?.stage === "land") tryLand()
     else {
+      // The loaded rows turned out to be all there are. Nothing moves, so no scroll says so: whoever rests at their end follows now.
+      if (!wasAtLatest && win.atLatest && newLast === oldLast && mode.peek() === "reading" && canFollow()) setMode(settledMode())
       maybeTrim()
       fillIfShort()
     }
