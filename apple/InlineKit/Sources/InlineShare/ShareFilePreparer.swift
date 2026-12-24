@@ -100,7 +100,7 @@ struct ShareFilePreparer: ShareFilePreparing {
         let result = Result { () throws -> Loaded in
           guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
           let copy = try loaded(from: url, for: file)
-          if UTType(typeIdentifier)?.conforms(to: .text) == true, let text = Self.archivedString(at: copy.url) {
+          if UTType(typeIdentifier)?.conforms(to: .text) == true, let text = Self.archivedText(at: copy.url) {
             try Data(text.utf8).write(to: copy.url)
           }
           return copy
@@ -158,7 +158,7 @@ struct ShareFilePreparer: ShareFilePreparing {
       // A screenshot shared straight from its editor is an image in memory, not a file.
       data = try MediaSendPreparation.preparePhoto(.platformImage(image)).data
     }
-    if data == nil, let text = item as? String, typeIdentifier.flatMap({ UTType($0) })?.conforms(to: .text) == true {
+    if data == nil, let text = Self.text(from: item), typeIdentifier.flatMap({ UTType($0) })?.conforms(to: .text) == true {
       data = Data(text.utf8)
     }
     guard let data else { throw ShareError.unreadable(name: file.name) }
@@ -179,10 +179,16 @@ struct ShareFilePreparer: ShareFilePreparing {
     )
   }
 
-  /// The string in a file the system made of one: it writes an archive of it, not its text.
-  private static func archivedString(at url: URL) -> String? {
+  /// The text in a file the system made of a string, plain or formatted: it writes an archive of
+  /// it, not its text.
+  private static func archivedText(at url: URL) -> String? {
     guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.starts(with: Data("bplist00".utf8)) else { return nil }
-    return try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSString.self, from: data) as String?
+    let item = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: [NSString.self, NSAttributedString.self], from: data)
+    return text(from: item)
+  }
+
+  private static func text(from item: Any?) -> String? {
+    item as? String ?? (item as? NSAttributedString)?.string
   }
 
   /// The file an item payload names: a URL, or its text as a string or bytes.
@@ -244,10 +250,10 @@ struct ShareFilePreparer: ShareFilePreparing {
 
   private func prepareGIF(_ file: Loaded) async throws -> PreparedShareFile {
     do {
-      let gif = try await AnimatedImageVideoConverter.convertGIF(at: file.url)
       let name = ShareFileNames.replacingExtension(of: file.name, with: "mp4", fallback: "animation")
-      return try PreparedShareFile(
-        url: workspace.adopt(gif.url, name: name),
+      let gif = try await AnimatedImageVideoConverter.convertGIF(at: file.url, to: workspace.newURL(name: name))
+      return PreparedShareFile(
+        url: gif.url,
         name: name,
         mimeType: "video/mp4",
         kind: .video,
@@ -264,13 +270,14 @@ struct ShareFilePreparer: ShareFilePreparing {
 
   private func prepareVideo(_ file: Loaded) async throws -> PreparedShareFile {
     let name = ShareFileNames.replacingExtension(of: file.name, with: "mp4", fallback: "video")
-    let output: URL
+    let url = workspace.newURL(name: name)
     if VideoCompressor.systemCannotOpen(file.url) {
       // WebM is converted here. One that can't be, or is too large for the little memory an
       // extension gets, goes as a file, and so do MKV, FLV and WMV.
       do {
-        output = try await VideoCompressor.shared.convertWebM(
+        _ = try await VideoCompressor.shared.convertWebM(
           at: file.url,
+          to: url,
           maxSourcePixels: Self.maximumWebMPixels,
           maximumBytes: MediaUploadLimits.maximumByteCount(for: .video)
         )
@@ -285,14 +292,13 @@ struct ShareFilePreparer: ShareFilePreparing {
       // Either way it carries no location or device details. A failure fails the share.
       do {
         let options = await VideoCompressionOptions.upload(for: VideoCompressor.content(of: file.url), savesMemory: true)
-        output = try await VideoCompressor.shared.compressVideo(at: file.url, options: options).url
+        _ = try await VideoCompressor.shared.compressVideo(at: file.url, to: url, options: options)
       } catch {
         try Task.checkCancellation()
         Self.log.warning("Couldn't prepare a video: \(error)")
         throw ShareError.videoFailed(name: file.name)
       }
     }
-    let url = try workspace.adopt(output, name: name)
     // The original is no longer needed, and it can be large.
     try? FileManager.default.removeItem(at: file.url)
     let (video, thumbnail) = try await Self.details(ofVideoAt: url, name: file.name)
