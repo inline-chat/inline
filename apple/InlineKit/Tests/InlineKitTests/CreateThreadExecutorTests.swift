@@ -1,3 +1,4 @@
+import RealtimeV2
 import Testing
 
 @testable import InlineKit
@@ -148,6 +149,12 @@ struct CreateThreadExecutorTests {
 
     #expect(await recorder.didRunDirect() == false)
     #expect(await recorder.reservedChatIds() == [778])
+  }
+
+  @Test("adding someone and renaming wait for a thread that is still being created")
+  func changesWaitForCreation() {
+    #expect(AddChatParticipantTransaction(chatID: 44, userID: 7).blockers == [.chatCreated(chatId: 44)])
+    #expect(UpdateChatInfoTransaction(chatID: 44, title: "Launch", emoji: nil).blockers == [.chatCreated(chatId: 44)])
   }
 }
 

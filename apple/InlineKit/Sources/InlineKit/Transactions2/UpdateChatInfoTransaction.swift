@@ -57,6 +57,11 @@ public struct UpdateChatInfoTransaction: Transaction2 {
     case context
   }
 
+  /// A thread that is still being created: the server would refuse this as "not found".
+  public var blockers: [TransactionBlocker] {
+    [.chatCreated(chatId: context.chatID)]
+  }
+
   public func optimistic() async throws(TransactionExecutionError) {
     log.trace("Updating chat info optimistically")
 
