@@ -25,7 +25,7 @@ const open = (limit = 100) => {
       return { status: "accepted" as const }
     },
   } as unknown as ComposerAttachments
-  const drafts = { forChat: () => inner, waiting: false, dispose: () => {} } satisfies AttachmentDrafts
+  const drafts = { forChat: () => inner, move: () => {}, waiting: false, dispose: () => {} } satisfies AttachmentDrafts
   const value = signal<AttachmentsChunk | undefined>(undefined)
   let settle: (chunk: AttachmentsChunk | undefined) => void = () => {}
   const failed: number[] = []

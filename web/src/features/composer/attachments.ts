@@ -163,8 +163,8 @@ export type ComposerAttachments = {
    * so other implementations (the chat feature's lazy one) can forward it.
    */
   readonly activity?: ReadSignal<UploadActivity | null>
-  /** Files pasted, dropped or picked. Refused ones are named in `notice`. */
-  add(files: readonly Blob[]): void
+  /** Files pasted, dropped or picked, while there are fewer than `maxCount`. Refused ones are named in `notice`. */
+  add(files: readonly Blob[], maxCount?: number): void
   /** The strip's remove control: forget it here and in the core. */
   remove(id: AttachmentId): void
   /** A failed attachment: hand its file to the core again. */
@@ -178,6 +178,12 @@ export type ComposerAttachments = {
   dispose(): void
   /** Discard every attachment in the core too (the user cleared the composer, or left the chat for good). */
   discardAll(): void
+}
+
+/** One chat's among the session's (`AttachmentDrafts`). */
+export type DraftAttachments = ComposerAttachments & {
+  /** Let the files that wait here go to `take`. Those being sent stay for the answer, and go only if the core refused them. */
+  handOver(take: (files: readonly Blob[]) => void): void
 }
 
 /** Words for the reasons `send` rejects with that the composer's own `sendErrorText` does not know. */
@@ -298,7 +304,7 @@ export const followUploadActivity = (
 
 const accepted = (result: IntentResult | undefined) => result?.status === "accepted" || result?.status === "confirmed"
 
-export const createComposerAttachments = (options: ComposerAttachmentsOptions): ComposerAttachments => {
+export const createComposerAttachments = (options: ComposerAttachmentsOptions): DraftAttachments => {
   const { client, chatId } = options
   const urls = options.urls ?? browserBlobUrls
   const clock = options.clock ?? {
@@ -486,7 +492,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
   // -------------------------------------------------------------------------
   // Commands
 
-  const add = (files: readonly Blob[]) => {
+  const add = (files: readonly Blob[], maxCount = limits.maxCount) => {
     if (disposed || files.length === 0) return
     // The strip's view loads with the first file (a no-op once it is here).
     loadView?.()
@@ -499,7 +505,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       const name = fileNameOf(file)
       if (file.size === 0) empty.push(name)
       else if (file.size > limits.maxBytes) tooLarge.push(name)
-      else if (current + added.length >= limits.maxCount) overCount += 1
+      else if (current + added.length >= maxCount) overCount += 1
       else added.push(start(file, makeId()))
     }
     const notes: string[] = []
@@ -507,7 +513,7 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     else if (tooLarge.length > 1) notes.push(`${tooLarge.length} files are too large. The upload limit is ${megabytes(limits.maxBytes)}.`)
     if (empty.length === 1) notes.push(`${quoted(empty[0]!)} is empty.`)
     else if (empty.length > 1) notes.push(`${empty.length} files are empty.`)
-    if (overCount > 0) notes.push(`You can attach up to ${limits.maxCount} files at a time.`)
+    if (overCount > 0) notes.push(`You can attach up to ${maxCount} files at a time.`)
     batch(() => {
       notice.set(notes.length > 0 ? notes.join(" ") : null)
       if (added.length > 0) items.set([...items.peek(), ...added])
@@ -558,7 +564,17 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       )
     })
 
-  const send = async (request: AttachmentSendRequest): Promise<SendOutcome> => {
+  /** The send on its way, until its answer. */
+  let sending: Promise<SendOutcome> | undefined
+
+  const send = (request: AttachmentSendRequest): Promise<SendOutcome> => {
+    const sent = sendNow(request).finally(() => {
+      if (sending === sent) sending = undefined
+    })
+    return (sending = sent)
+  }
+
+  const sendNow = async (request: AttachmentSendRequest): Promise<SendOutcome> => {
     const batchItems = [...items.peek()]
     if (batchItems.length === 0) return { status: "rejected", reason: "invalid" }
     if (batchItems.some((item) => item.attach === "failed")) return { status: "rejected", reason: "attachmentFailed" }
@@ -630,6 +646,12 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
     return { status: "rejected", reason: first?.status === "uncertain" ? "uncertain" : (first?.reason ?? "unavailable") }
   }
 
+  const discardAll = () => {
+    const list = items.peek()
+    items.set([])
+    for (const item of list) release(item, true)
+  }
+
   const activity = computed<UploadActivity | null>(() => {
     let best: UploadActivity | null = null
     for (const item of uploading.get()) {
@@ -660,10 +682,15 @@ export const createComposerAttachments = (options: ComposerAttachmentsOptions): 
       for (const item of uploading.peek()) release(item, false)
       uploading.set([])
     },
-    discardAll: () => {
-      const list = items.peek()
-      items.set([])
-      for (const item of list) release(item, true)
+    discardAll,
+    handOver: (take) => {
+      const give = () => {
+        const files = items.peek().map((item) => item.file)
+        discardAll()
+        if (files.length > 0) take(files)
+      }
+      if (sending) void sending.then(give, give)
+      else give()
     },
   }
 }
@@ -696,6 +723,8 @@ export const withAttachments = (options: ComposerModelOptions, attachments: Comp
 export type AttachmentDrafts = {
   /** The chat's attachments; the same object for the session, so they survive the composer being recreated. */
   forChat(chatId: ChatID): ComposerAttachments
+  /** The files that wait in one chat wait in another now, after those already there. One being sent is not among them, unless it comes back. */
+  move(from: ChatID, to: ChatID): void
   /** Whether some chat has files that were not sent, also one no composer shows now. */
   readonly waiting: boolean
   /** Release every chat's (sign-out, session end). The core erases its own staging on sign-out. */
@@ -709,17 +738,22 @@ export type AttachmentDrafts = {
  * when the chat does.
  */
 export const createAttachmentDrafts = (options: Omit<ComposerAttachmentsOptions, "chatId">): AttachmentDrafts => {
-  const byChat = new Map<ChatID, ComposerAttachments>()
+  const byChat = new Map<ChatID, DraftAttachments>()
   let disposed = false
+  const forChat = (chatId: ChatID) => {
+    let attachments = byChat.get(chatId)
+    if (!attachments) {
+      attachments = createComposerAttachments({ ...options, chatId })
+      if (!disposed) byChat.set(chatId, attachments)
+      else attachments.dispose()
+    }
+    return attachments
+  }
   return {
-    forChat: (chatId) => {
-      let attachments = byChat.get(chatId)
-      if (!attachments) {
-        attachments = createComposerAttachments({ ...options, chatId })
-        if (!disposed) byChat.set(chatId, attachments)
-        else attachments.dispose()
-      }
-      return attachments
+    forChat,
+    move: (from, to) => {
+      // They were taken here already: none is over the count there.
+      byChat.get(from)?.handOver((files) => forChat(to).add(files, Infinity))
     },
     get waiting() {
       for (const attachments of byChat.values()) if (attachments.hasAttachments.peek()) return true

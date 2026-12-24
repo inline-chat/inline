@@ -38,6 +38,7 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
   const session = new AccountSession({ userId: me, token: "t", connect: () => core.connection, clock: time })
   const paneId = session.workspace.focusedPaneId.peek()
   const events: string[] = []
+  const moved: [ChatID, ChatID][] = []
   const options: ChatPaneOptions = {
     session,
     timeZone: "UTC",
@@ -46,6 +47,7 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
     hooks: {
       onSwitch: () => events.push("switch"),
       onRowsShown: () => events.push("rows"),
+      onReplaced: (from, to) => void moved.push([from, to]),
     },
     ...extra,
   }
@@ -63,7 +65,7 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
     await flush()
   }
   const open = (chat: number) => session.workspace.open({ kind: "chat", chatId: cid(chat) })
-  return { time, core, session, options, pane, events, answer, open, flush, isWindow }
+  return { time, core, session, options, pane, events, moved, answer, open, flush, isWindow }
 }
 
 describe("ChatPaneModel", () => {
@@ -173,6 +175,7 @@ describe("ChatPaneModel", () => {
       await s.replaced(90, 91)
       expect(s.shown()).toEqual({ on: s.thread(91), behind: [parent] })
       expect(s.pane.current.peek()?.chatId).toBe(cid(91))
+      expect(s.moved).toEqual([[cid(90), cid(91)]])
 
       // Opened from the sidebar, or by a link to a message in it.
       s.open(92)
@@ -190,6 +193,7 @@ describe("ChatPaneModel", () => {
       await s.replaced(90, 5)
       expect(s.shown()).toEqual({ on: parent, behind: [] })
       expect(s.back).toHaveBeenCalledTimes(1)
+      expect(s.moved).toEqual([[cid(90), cid(5)]])
 
       // Forward to it: back again.
       s.workspace.forward(s.paneId)

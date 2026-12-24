@@ -488,7 +488,7 @@ describe("attachments, loaded on the first file", () => {
     } as unknown as ComposerAttachments
     const placed: unknown[] = []
     let options: { placeRows?: (row: MessageRow) => unknown } | undefined
-    const drafts: AttachmentDrafts = { forChat: () => attachments, waiting: false, dispose: () => {} }
+    const drafts: AttachmentDrafts = { forChat: () => attachments, move: () => {}, waiting: false, dispose: () => {} }
     return { added, attachments, drafts, placed, options: () => options, set: (o: typeof options) => (options = o) }
   }
 
@@ -681,6 +681,42 @@ describe("files waiting in a strip are unsaved work", () => {
     const again = s.shell.attachments!.forChat("5" as ChatID)
     again.remove(again.items.peek()[0]!.id)
     expect(s.unsaved.has()).toBe(false)
+    s.shell.dispose()
+  })
+
+  it("of a thread that turned out to be another chat, in that one's composer, also one open before any file came", async () => {
+    const s = open()
+    const other = s.shell.attachments!.forChat("5" as ChatID)
+    const thread = s.shell.attachments!.forChat("90" as ChatID)
+    // Told while the model still loads.
+    thread.add([notes()])
+    s.shell.attachments!.move("90" as ChatID, "5" as ChatID)
+    s.arrive()
+    await s.settled()
+    expect(other.items.peek().map((item) => item.fileName)).toEqual(["notes.pdf"])
+    expect(thread.items.peek()).toEqual([])
+    // Nothing is left where nobody can get at it.
+    other.remove(other.items.peek()[0]!.id)
+    expect(s.unsaved.has()).toBe(false)
+    s.shell.dispose()
+  })
+
+  it("goes with its words when they are sent while the model loads, though the thread is another chat by then", async () => {
+    const s = open()
+    const thread = s.shell.attachments!.forChat("90" as ChatID)
+    const alone: string[] = []
+    const send = thread.wrapSend(({ text }) => {
+      alone.push(text)
+      return { status: "accepted" }
+    })
+    thread.add([notes()])
+    void send({ kind: "send", text: "Look at this", entities: [], revision: 1 })
+    s.shell.attachments!.move("90" as ChatID, "5" as ChatID)
+    s.arrive()
+    await s.settled()
+    expect(alone).toEqual([])
+    expect(thread.items.peek().map((item) => item.fileName)).toEqual(["notes.pdf"])
+    expect(s.shell.attachments!.forChat("5" as ChatID).items.peek()).toEqual([])
     s.shell.dispose()
   })
 })

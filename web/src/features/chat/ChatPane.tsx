@@ -107,6 +107,7 @@ export function ChatPane(props: ChatPaneProps) {
           if (chat) services.runtime.openChats.set(paneId, chat)
           else services.runtime.openChats.delete(paneId)
         },
+        onReplaced: (from, to) => shell.attachments?.move(from, to),
       },
     })
     model.follow(paneDestination(shell.session.workspace, paneId))

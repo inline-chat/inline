@@ -9,7 +9,9 @@
  *   the end of the chat's window in the same frame when the window is at
  *   the latest message (`placeRows`, from the chat models the panes
  *   register). The strips do not survive a reload, so files waiting in any
- *   chat are unsaved work (`unsaved`, through the shell's hook).
+ *   chat are unsaved work (`unsaved`, through the shell's hook). A reply
+ *   thread that turned out to be another chat, or none, gives its files to
+ *   the one the pane goes to (`move`).
  *   `dispose()` on sign-out.
  * - `LazyAttachments` (one per composer) is the chat's `ComposerAttachments`
  *   before and after the chunk: empty until a file arrives, then the
@@ -111,6 +113,13 @@ export class SessionAttachments {
     return new LazyAttachments(chatId, this)
   }
 
+  /** The files waiting in one chat go to another, also those handed over while the model loads. */
+  move(from: ChatID, to: ChatID): void {
+    // After a send that waits for the same files has begun: they go with its words.
+    if (this.#loading) void this.#loading.then((drafts) => queueMicrotask(() => drafts?.move(from, to)))
+    else this.#drafts.peek()?.move(from, to)
+  }
+
   /**
    * Report a chat's uploads through its compose reporter ("sending photo")
    * with the composer's `followUploadActivity`, from when the model's chunk
@@ -169,10 +178,9 @@ export class LazyAttachments implements ComposerAttachments {
   readonly notice: ReadSignal<string | null>
   /** The strongest upload of a sent attachment still running (`followUploadActivity` reports it), or null. */
   readonly activity: ReadSignal<UploadActivity | null>
-  /** The drafts' object for this chat, once the model is there and this chat has used it. */
+  /** The drafts' object for this chat, once the model is there: with what was attached here earlier, or came from another chat. */
   readonly inner: ReadSignal<ComposerAttachments | undefined>
   readonly #session: SessionAttachments
-  readonly #inner = signal<ComposerAttachments | undefined>(undefined)
   /** The last files handed over while the model loads: true once they are in the strip. */
   #arrival: Promise<boolean> | undefined
   readonly #arriving = signal(false)
@@ -180,30 +188,23 @@ export class LazyAttachments implements ComposerAttachments {
   constructor(chatId: ChatID, session: SessionAttachments) {
     this.chatId = chatId
     this.#session = session
-    this.inner = { get: () => this.#inner.get(), peek: () => this.#inner.peek() }
-    // Attachments added earlier in this chat (another composer, before a switch) come back.
-    const drafts = session.drafts.peek()
-    if (drafts) this.#inner.set(drafts.forChat(chatId))
-    this.items = computed(() => this.#inner.get()?.items.get() ?? noItems)
-    this.hasAttachments = computed(() => this.#arriving.get() || (this.#inner.get()?.hasAttachments.get() ?? false))
-    this.notice = computed(() => this.#inner.get()?.notice.get() ?? null)
-    this.activity = computed(() => this.#inner.get()?.activity?.get() ?? null)
+    this.inner = computed(() => session.drafts.get()?.forChat(chatId))
+    this.items = computed(() => this.inner.get()?.items.get() ?? noItems)
+    this.hasAttachments = computed(() => this.#arriving.get() || (this.inner.get()?.hasAttachments.get() ?? false))
+    this.notice = computed(() => this.inner.get()?.notice.get() ?? null)
+    this.activity = computed(() => this.inner.get()?.activity?.get() ?? null)
   }
 
   add(files: readonly Blob[]): void {
     if (files.length === 0) return
-    const inner = this.#inner.peek()
+    const inner = this.inner.peek()
     if (inner) {
       inner.add(files)
       return
     }
     const arrival: Promise<boolean> = this.#session.load().then((drafts) => {
       batch(() => {
-        if (drafts) {
-          const attachments = this.#inner.peek() ?? drafts.forChat(this.chatId)
-          this.#inner.set(attachments)
-          attachments.add(files)
-        }
+        drafts?.forChat(this.chatId).add(files)
         if (this.#arrival === arrival) {
           this.#arrival = undefined
           this.#arriving.set(false)
@@ -211,26 +212,26 @@ export class LazyAttachments implements ComposerAttachments {
       })
       if (!drafts) this.#session.loadFailed(files)
       // None of them taken (too large, empty): the strip's notice says why, and the message stays.
-      return (this.#inner.peek()?.items.peek().length ?? 0) > 0
+      return this.items.peek().length > 0
     })
     this.#arrival = arrival
     this.#arriving.set(true)
   }
 
   remove(id: Parameters<ComposerAttachments["remove"]>[0]): void {
-    this.#inner.peek()?.remove(id)
+    this.inner.peek()?.remove(id)
   }
 
   retry(id: Parameters<ComposerAttachments["retry"]>[0]): void {
-    this.#inner.peek()?.retry(id)
+    this.inner.peek()?.retry(id)
   }
 
   dismissNotice(): void {
-    this.#inner.peek()?.dismissNotice()
+    this.inner.peek()?.dismissNotice()
   }
 
   send(request: Parameters<ComposerAttachments["send"]>[0]): ReturnType<ComposerAttachments["send"]> {
-    const inner = this.#inner.peek()
+    const inner = this.inner.peek()
     if (inner) return inner.send(request)
     return Promise.resolve({ status: "rejected", reason: "invalid" })
   }
@@ -238,7 +239,7 @@ export class LazyAttachments implements ComposerAttachments {
   wrapSend(textSend: Parameters<ComposerAttachments["wrapSend"]>[0]): ReturnType<ComposerAttachments["wrapSend"]> {
     let wrapped: { inner: ComposerAttachments; send: ReturnType<ComposerAttachments["wrapSend"]> } | undefined
     const send: ReturnType<ComposerAttachments["wrapSend"]> = (request) => {
-      const inner = this.#inner.peek()
+      const inner = this.inner.peek()
       if (!inner) return Promise.resolve(textSend(request))
       if (wrapped?.inner !== inner) wrapped = { inner, send: inner.wrapSend(textSend) }
       return wrapped.send(request)
@@ -255,7 +256,7 @@ export class LazyAttachments implements ComposerAttachments {
   dispose(): void {}
 
   discardAll(): void {
-    this.#inner.peek()?.discardAll()
+    this.inner.peek()?.discardAll()
   }
 }
 

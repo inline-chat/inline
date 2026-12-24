@@ -114,6 +114,8 @@ export type ChatPaneHooks = {
   readonly onSwitch?: () => void
   /** The pane shows another chat (undefined: none, or the pane closed). */
   readonly onChat?: (chat: OpenChat | undefined) => void
+  /** The pane leaves a reply thread that is no more, for this chat (`followReplaced`). */
+  readonly onReplaced?: (from: ChatID, to: ChatID) => void
 }
 
 export type ChatPaneOptions = {
@@ -458,6 +460,7 @@ export class ChatPaneModel {
       // After this effect, which reads what leaving changes, and before the next paint.
       queueMicrotask(() => {
         if (this.#current.peek() !== chat) return
+        this.#options.hooks?.onReplaced?.(chat.chatId, replacedBy)
         const shows = (destination: Destination = emptyDestination) => chatPaneTarget(destination)?.chatId === replacedBy
         const [behind] = workspace.backEntries(paneId, 1)
         if (shows(behind?.destination)) {
