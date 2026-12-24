@@ -1,11 +1,12 @@
 import Foundation
 import InlineProtocol
+import RealtimeV2
 import Testing
 @preconcurrency import UserNotifications
 
 @testable import InlineKit
 
-@Suite("Replying from a notification")
+@Suite("Replying and pressing buttons on a notification")
 struct NotificationReplyTests {
   @Test("a reply goes to the notification's chat, as a reply to its message")
   func repliesInPlace() throws {
@@ -55,20 +56,46 @@ struct NotificationReplyTests {
       "userId": Int64(42), "isThread": true, "threadId": Int64(19), "chatId": "19", "messageId": "456",
       "recipientUserId": "1", "threadEmoji": "x",
     ]
-    let notice = NotificationButtonRunner.FailureNotice(
+    let notice = NotificationButtonRunner.Notice(
       unsent: "see you at 7", original: original, requestIdentifier: "chat_19_message_456"
     )
     #expect(notice.title == "off-time")
     #expect(notice.subtitle == "Noor")
     #expect(notice.body.contains("see you at 7"))
-    #expect(notice.requestIdentifier == "chat_19_message_456.failed")
-    #expect(NotificationButtonRunner.isFailureNotice(notice.userInfo))
-    #expect(!NotificationButtonRunner.isFailureNotice(original.userInfo))
+    #expect(notice.requestIdentifier == "chat_19_message_456.notice")
+    #expect(NotificationButtonRunner.isNotice(notice.userInfo))
+    #expect(!NotificationButtonRunner.isNotice(original.userInfo))
     let target = try #require(MessageNotificationTarget(
       userInfo: notice.userInfo, threadIdentifier: notice.threadIdentifier
     ))
     #expect(target.peer == .thread(id: 19))
     #expect(target.chatID == 19)
+    // Reading the chat on another device clears notifications by message, and this is the only
+    // copy of the text.
+    #expect(target.messageID == nil)
+
+    let answer = notice.saying("This request is no longer pending.")
+    #expect(answer.body == "This request is no longer pending.")
+    #expect(answer.userInfo == notice.userInfo)
+    #expect(answer.requestIdentifier == notice.requestIdentifier)
+  }
+
+  @Test("a press nobody will answer counts as unsent")
+  func pressWithoutABot() {
+    #expect(NotificationButtonRunner.pressResult(interactionID: 0) == .notSent)
+    #expect(NotificationButtonRunner.pressResult(interactionID: 7) == .sent(interactionID: 7))
+  }
+
+  @Test("a press reads as unsent only when the bot can't have it")
+  func pressErrors() {
+    let refused = TransactionError2.rpcError(.with { $0.errorCode = .badRequest })
+    #expect(NotificationButtonRunner.pressResult(after: refused, left: true) == .notSent)
+    #expect(NotificationButtonRunner.pressResult(after: TransactionError2.rejectedBeforeExecution, left: true) == .notSent)
+    // Never connected.
+    #expect(NotificationButtonRunner.pressResult(after: RealtimeDirectRpcError.timeout, left: false) == .notSent)
+    // The connection dropped after the press left.
+    #expect(NotificationButtonRunner.pressResult(after: RealtimeDirectRpcError.timeout, left: true) == .unknown)
+    #expect(NotificationButtonRunner.pressResult(after: CancellationError(), left: true) == .unknown)
   }
 
   @Test("a failed send shows while the app is in front, except in the chat it failed in")

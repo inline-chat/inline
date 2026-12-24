@@ -67,8 +67,19 @@ public final class MessageActionInteractionState {
   /// Oldest first, so the buffer of answers nothing claimed stays bounded.
   private var pendingFinishOrder: [Int64] = []
   private static let maximumPendingFinishes = 64
-  /// Answers to agent controls (Stop, Resume), which have no message button to show them.
-  private var controlHandlers: [Int64: @MainActor (String?, MessageActionAlertContent?) -> Void] = [:]
+  /// Answers to presses with no message button to show them: agent controls (Stop, Resume) and
+  /// buttons on a notification.
+  private var controlHandlers: [Int64: ControlHandler] = [:]
+
+  private struct ControlHandler {
+    let openURL: (@MainActor (BotResponseOpenURL) -> Void)?
+    let answer: @MainActor (String?, MessageActionAlertContent?) -> Void
+
+    @MainActor func callAsFunction(_ finish: PendingFinish) {
+      answer(finish.toastText, finish.alert)
+      if let open = finish.openURL { openURL?(open) }
+    }
+  }
 
   init() {}
 
@@ -128,7 +139,7 @@ public final class MessageActionInteractionState {
     }
 
     if let handler = controlHandlers.removeValue(forKey: interactionId) {
-      handler(toastText, alert)
+      handler(PendingFinish(toastText: toastText, alert: alert, openURL: openURL))
       return
     }
     guard let key = keyByInteraction[interactionId] else {
@@ -140,16 +151,18 @@ public final class MessageActionInteractionState {
     complete(interactionId: interactionId, key: key, toastText: toastText, alert: alert, openURL: openURL)
   }
 
-  /// Shows the bot's answer to an agent control (Stop, Resume) through `handler`: the reply can
-  /// arrive before or after the control call returns its interaction.
+  /// Shows the bot's answer to an agent control (Stop, Resume) or a notification's button through
+  /// `handler`: the reply can arrive before or after the call returns its interaction.
   public func expectControlAnswer(
     _ interactionId: Int64,
+    openURL: (@MainActor (BotResponseOpenURL) -> Void)? = nil,
     handler: @escaping @MainActor (String?, MessageActionAlertContent?) -> Void
   ) {
     guard interactionId > 0 else { return }
+    let handler = ControlHandler(openURL: openURL, answer: handler)
     if let pending = pendingFinishByInteraction.removeValue(forKey: interactionId) {
       pendingFinishOrder.removeAll { $0 == interactionId }
-      handler(pending.toastText, pending.alert)
+      handler(pending)
       return
     }
     controlHandlers[interactionId] = handler

@@ -64,6 +64,18 @@ struct MessageActionInteractionStateTests {
     #expect(heard.count == 2)
   }
 
+  @Test("a link answer reaches a press that has no message on screen, whichever comes first")
+  func controlAnswersOpenLinks() throws {
+    let state = MessageActionInteractionState()
+    let link = BotResponseOpenURL(url: try #require(URL(string: "https://inline.chat")), isSensitive: false)
+    var opened: [BotResponseOpenURL] = []
+    state.expectControlAnswer(7, openURL: { opened.append($0) }) { _, _ in }
+    state.finish(interactionId: 7, openURL: link)
+    state.finish(interactionId: 8, openURL: link)
+    state.expectControlAnswer(8, openURL: { opened.append($0) }) { _, _ in }
+    #expect(opened == [link, link])
+  }
+
   @Test("answers nothing claims are not kept forever")
   func unclaimedAnswersStayBounded() {
     let state = MessageActionInteractionState()

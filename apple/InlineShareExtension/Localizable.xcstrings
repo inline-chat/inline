@@ -44096,6 +44096,71 @@
         }
       }
     },
+    "Your answer may not have been sent. Open the chat to check." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ربما لم تُرسل إجابتك. افتح الدردشة للتحقق."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Antwort wurde möglicherweise nicht gesendet. Öffne den Chat, um nachzusehen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que tu respuesta no se haya enviado. Abre el chat para comprobarlo."
+          }
+        },
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ممکن است پاسخ شما ارسال نشده باشد. برای بررسی گفتگو را باز کنید."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre réponse n’a peut-être pas été envoyée. Ouvrez la discussion pour vérifier."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答が送信されていない可能性があります。チャットを開いてご確認ください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "답변이 전송되지 않았을 수 있어요. 채팅을 열어 확인해 주세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Talvez sua resposta não tenha sido enviada. Abra o chat para conferir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的回答可能未发送。请打开聊天查看。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的回答可能未傳送。請打開聊天查看。"
+          }
+        }
+      }
+    },
     "Your session has expired. Sign in again." : {
       "extractionState" : "manual",
       "localizations" : {
