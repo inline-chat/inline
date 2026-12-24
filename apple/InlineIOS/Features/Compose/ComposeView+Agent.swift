@@ -11,9 +11,9 @@ import UIKit
 /// shows the Agent's avatar and one chip for its model and reasoning (a tap
 /// opens the settings sheet), the permissions shield and context. Chats with
 /// people, Friendly mode and hidden controls keep the bar. While a turn runs,
-/// Stop (or Resume) is its own circle just left of send, in both layouts:
-/// send never moves or changes. The shared `ComposeAgentChainModel` decides
-/// all of it, as on the Mac.
+/// Stop is its own circle just left of send, in both layouts: send never moves
+/// or changes. The shared `ComposeAgentChainModel` decides all of it, as on the
+/// Mac.
 extension ComposeView {
   /// Height the agent row adds under the text.
   static let agentRowExtraHeight: CGFloat = 34
