@@ -668,6 +668,7 @@ public final class ComposeAgentChainModel: ObservableObject {
     guard let work = runWork, !isControlling, work.runState != .stopping else { return }
     let op: InlineProtocol.AgentSessionControl = work.runState == .paused ? .resume : .stop
     isControlling = true
+    let pressedAt = Date()
     Task { @MainActor [weak self] in
       defer { self?.isControlling = false }
       do {
@@ -680,7 +681,7 @@ public final class ComposeAgentChainModel: ObservableObject {
         )
         // The bot answers the control like a button: show what it said.
         if case let .controlAgentSession(control)? = result {
-          MessageActionInteractionState.shared.expectControlAnswer(control.interactionID) { toast, alert in
+          MessageActionInteractionState.shared.expectControlAnswer(control.interactionID, pressedAt: pressedAt) { toast, alert in
             let text = toast ?? alert.map { [$0.title, $0.text].compactMap { $0 }.joined(separator: " ") }
             if let text, !text.isEmpty { AgentControlErrors.notice(text) }
           }
