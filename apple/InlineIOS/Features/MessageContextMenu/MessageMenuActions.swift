@@ -700,6 +700,7 @@ final class MessageMenuActions: NSObject {
       Log.shared.error("Forward failed: empty message ids")
       return
     }
+    var report = ForwardReport()
     for destination in destinations {
       let destinationPeer = destination.peerId
       do {
@@ -708,12 +709,18 @@ final class MessageMenuActions: NSObject {
           toPeerId: destinationPeer,
           messageIds: selection.messageIds
         ))
+        report.arrived()
         if case let .forwardMessages(response) = result, response.updates.isEmpty {
           _ = await Api.realtime.sendQueued(.getChatHistory(peer: destinationPeer))
         }
       } catch {
         Log.shared.error("Forward failed", error: error)
+        report.failed(error)
       }
+    }
+    if let problem = report.problem {
+      ToastManager.shared.showToast(problem, type: .error, systemImage: "exclamationmark.triangle.fill")
+      return
     }
     ToastManager.shared.showToast(
       String(localized: "Forwarded to \(destinations.count) chats"), type: .success, systemImage: "arrowshape.turn.up.right"
