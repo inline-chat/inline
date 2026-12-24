@@ -13,9 +13,10 @@ Helper scripts and contract tests for `.github/workflows`.
 
 - Five lanes: `contracts`, `swift-main`, `swift-utilities`, `macos-app`, `ios-app`
   (`validation-gates.mjs select-apple`).
-- Each lane hashes its own inputs; a lane whose inputs already passed is skipped. Main
-  needs a full (Debug + Release) marker; PRs accept either and build apps in Debug only.
-  Manual dispatch runs every lane.
+- Each lane hashes its own inputs; a lane whose inputs already passed is skipped, so main
+  reuses what a pull request built. Apps build in Debug here. The tester builds (macOS Tip,
+  iOS Early Testers) are the first to compile Release, before anyone gets them. Manual
+  dispatch runs every lane and builds both.
 - A marker is a small workflow artifact, kept 14 days, that `main` and pull requests both
   read. It counts only when it came from this workflow on a branch of this repository and
   the lane's job succeeded there; markers from forks never count. If the lookup fails, the

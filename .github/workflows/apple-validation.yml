@@ -38,9 +38,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       # Each lane hashes its own inputs (dependency closure from Package.swift and
-      # the app targets). A lane whose inputs already passed is skipped: main
-      # needs a full (Debug + Release) marker, a pull request accepts either.
-      # Any doubt about a marker runs the lane.
+      # the app targets). A lane whose inputs already passed, on a pull request or on
+      # main, is skipped. Any doubt about a marker runs the lane.
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,7 +128,7 @@ jobs:
   macos-app:
     needs: changes
     if: needs.changes.outputs.run == 'true' && contains(fromJSON(needs.changes.outputs.selected), 'macos-app')
-    name: macOS app (Debug; Release on main)
+    name: macOS app (Debug; Release on manual runs)
     runs-on: xcode-27
     timeout-minutes: 75
     steps:
@@ -137,7 +136,7 @@ jobs:
       - name: Build unsigned macOS app
         env:
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/macos-app-reports
-          APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}
+          APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'workflow_dispatch' && 'Debug Release' || 'Debug' }}
         run: bash scripts/apple/build-ci-app.sh macos
       - uses: actions/upload-artifact@v4
         if: always()
@@ -150,7 +149,7 @@ jobs:
   ios-app:
     needs: changes
     if: needs.changes.outputs.run == 'true' && contains(fromJSON(needs.changes.outputs.selected), 'ios-app')
-    name: iOS device app (Debug; Release on main)
+    name: iOS device app (Debug; Release on manual runs)
     runs-on: xcode-27
     timeout-minutes: 75
     steps:
@@ -158,7 +157,7 @@ jobs:
       - name: Build unsigned generic iOS device app
         env:
           APPLE_CI_REPORT_DIR: ${{ runner.temp }}/ios-app-reports
-          APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}
+          APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'workflow_dispatch' && 'Debug Release' || 'Debug' }}
         run: bash scripts/apple/build-ci-app.sh ios
       - uses: actions/upload-artifact@v4
         if: always()

@@ -60,7 +60,8 @@ describe("public CI contracts", () => {
     // Only the selector may read other runs, and nothing in this workflow may write.
     expect(apple.permissions).toEqual({ contents: "read" })
     expect(Object.entries(apple.jobs).flatMap(([job, { permissions }]) => permissions ? [[job, permissions]] : [])).toEqual([["changes", { contents: "read", actions: "read" }]])
-    expect(source).toContain("APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'pull_request' && 'Debug' || 'Debug Release' }}")
+    // Both app lanes build what appleBuildMode says: Debug, and Release too on manual runs.
+    expect(source.match(/APPLE_CI_CONFIGURATIONS: .*/g)).toEqual(Array(2).fill("APPLE_CI_CONFIGURATIONS: ${{ github.event_name == 'workflow_dispatch' && 'Debug Release' || 'Debug' }}"))
     const integrations = workflow("integrations.yml")
     for (const job of ["rust-workspace", "rust-lint", "shared-packages", "candidate-packages", "packed-consumers", "workflow-and-release-contracts"]) {
       expect(integrations.jobs[job], job).toBeDefined()

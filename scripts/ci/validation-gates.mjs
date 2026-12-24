@@ -87,11 +87,13 @@ export function digestTreeLines(lines) {
   return hash.digest("hex").slice(0, 32)
 }
 
-// App lanes build Debug only on pull requests; main and manual runs also build the
-// shipping Release configuration. Package and contract lanes are the same everywhere.
+// App lanes build Debug on pull requests and on main, so main can reuse a pull request's
+// build. The tester builds (macOS Tip, iOS Early Testers) are the first to compile the
+// shipping Release configuration; a manual run builds both here. Package and contract
+// lanes are the same everywhere.
 export const appleAppLanes = ["macos-app", "ios-app"]
 export function appleBuildMode(eventName, lane) {
-  return appleAppLanes.includes(lane) && eventName === "pull_request" ? "debug" : "full"
+  return appleAppLanes.includes(lane) && eventName !== "workflow_dispatch" ? "debug" : "full"
 }
 
 // Agent branches validate locally with `bun run check` and land on main, where Apple
@@ -104,17 +106,12 @@ export function isUnlabelledAgentPullRequest({ headRef = "", labels = [] } = {})
 
 /**
  * Lanes still to run. A lane is skipped when a previous run already validated the
- * same inputs: on main that needs a full marker, on a pull request either kind.
- * Manual runs always qualify every lane.
+ * same inputs. Manual runs always qualify every lane.
  */
 export function selectAppleLanes(eventName, markers, pullRequest = {}) {
   if (eventName === "workflow_dispatch") return validationJobs.apple
   if (eventName === "pull_request" && isUnlabelledAgentPullRequest(pullRequest)) return []
-  return validationJobs.apple.filter((lane) => {
-    const marker = markers?.[lane] ?? ""
-    if (!marker) return true
-    return appleBuildMode(eventName, lane) === "full" ? !marker.endsWith("-full") : false
-  })
+  return validationJobs.apple.filter((lane) => !markers?.[lane])
 }
 
 // A marker records that a lane passed on exactly these inputs. It is an artifact named
@@ -129,8 +126,8 @@ export const appleLaneJobNames = {
   contracts: "Apple source, scripts, and Swift protocol",
   "swift-main": "Swift packages (main)",
   "swift-utilities": "Swift packages (utilities)",
-  "macos-app": "macOS app (Debug; Release on main)",
-  "ios-app": "iOS device app (Debug; Release on main)",
+  "macos-app": "macOS app (Debug; Release on manual runs)",
+  "ios-app": "iOS device app (Debug; Release on manual runs)",
 }
 const appleMarkerEvents = ["push", "pull_request", "workflow_dispatch"]
 
