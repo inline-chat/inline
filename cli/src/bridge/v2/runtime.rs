@@ -1686,15 +1686,10 @@ impl Runtime {
                     .iter()
                     .find(|(_, work)| work.agent_session_id() == Some(agent_session_id.get()))
                     .map(|(chat, _)| *chat);
-                let control = match proto::AgentSessionControl::try_from(*op) {
-                    Ok(proto::AgentSessionControl::Stop) => Some(Control::Stop),
-                    Ok(proto::AgentSessionControl::Pause) => Some(Control::Pause),
-                    Ok(proto::AgentSessionControl::Resume) => Some(Control::Resume),
-                    _ => None,
-                };
+                let control = app_control(*op);
                 // Only someone who may stop the work stops its voice holds;
                 // the work checks its own controls.
-                if let (Some(chat), Some(Control::Stop)) = (chat, control)
+                if let (Some(chat), Ok(Control::Stop)) = (chat, control)
                     && self
                         .access
                         .grants(actor_user_id.get())
@@ -1705,7 +1700,8 @@ impl Runtime {
                     self.cancel_downloads(chat);
                 }
                 let answer = match (chat, control) {
-                    (Some(chat), Some(control)) => {
+                    (_, Err(answer)) => Err(answer.to_owned()),
+                    (Some(chat), Ok(control)) => {
                         self.put(chat, |reply| Command::Control {
                             control,
                             actor: actor_user_id.get(),
@@ -1714,7 +1710,6 @@ impl Runtime {
                         .await
                     }
                     (None, _) => Err("This work is not running on its machine.".to_owned()),
-                    (_, None) => Err("That control is not supported.".to_owned()),
                 };
                 self.tell_presser(chat_id.get(), *interaction_id, answer);
                 Ok(())
@@ -3295,6 +3290,8 @@ impl Runtime {
                 self.allowlist(actor, &format!("remove {arguments}"), mentions)
                     .await
             }
+            "pause" => PAUSE_IS_GONE.to_owned(),
+            "resume" => RESUME_IS_GONE.to_owned(),
             other => format!(
                 "/{other} isn't available with {}. Send /help for what is.",
                 self.config.agent_name
@@ -3360,7 +3357,6 @@ impl Runtime {
             None | Some(WorkPhase::None) => "Nothing has run in this thread yet.",
             Some(WorkPhase::Idle) => "Idle.",
             Some(WorkPhase::Running) => "Working.",
-            Some(WorkPhase::Paused) => "Paused. Mention the agent or send /resume to go on.",
         };
         let catalog = self.catalog_for_chat(chat_id).await;
         let settings = self
@@ -4063,8 +4059,6 @@ impl Runtime {
             Some("fork") => return self.new_thread(group, grants, participation, true).await,
             Some("sessions") => return self.sessions_picker(group).await,
             Some("stop") => Some(Control::Stop),
-            Some("pause") => Some(Control::Pause),
-            Some("resume") => Some(Control::Resume),
             // `/close` is the v1 name, kept so habits and old menus still work.
             Some("release" | "close") => Some(Control::Release(ReleaseCause::Asked)),
             Some("terminal") if !self.config.acp => Some(Control::Release(ReleaseCause::Asked)),
@@ -5036,7 +5030,7 @@ impl Runtime {
         let gone = self.thread_folder(chat_id);
         if !missing_folder::is_gone(&gone) {
             // It may be back while messages still wait for an answer.
-            let control = Control::Resume;
+            let control = Control::RunWaiting;
             self.ask(chat_id, |reply| Command::Control {
                 control,
                 actor,
@@ -6572,7 +6566,6 @@ impl Runtime {
                     WorkPhase::None => "starting",
                     WorkPhase::Idle => "idle",
                     WorkPhase::Running => "working",
-                    WorkPhase::Paused => "paused",
                 })
         };
         let children = self
@@ -6895,6 +6888,20 @@ fn mentioned_users(message: &GroupMessage) -> Vec<i64> {
         })
         .collect()
 }
+
+/// What a control in the apps does here, or the answer when it does nothing.
+fn app_control(op: i32) -> Result<Control, &'static str> {
+    match proto::AgentSessionControl::try_from(op) {
+        Ok(proto::AgentSessionControl::Stop) => Ok(Control::Stop),
+        // Older apps still show Resume where a thread was paused.
+        Ok(proto::AgentSessionControl::Resume) => Err("Send a message to go on."),
+        _ => Err("That control is not supported."),
+    }
+}
+
+/// What someone who still types `/pause` or `/resume` reads.
+const PAUSE_IS_GONE: &str = "There is no /pause any more. Use /stop, then send a message to go on.";
+const RESUME_IS_GONE: &str = "There is no /resume any more. Send a message to go on.";
 
 /// Commands Inline answers itself; the harness's own commands with these
 /// names are not forwarded.
@@ -7385,7 +7392,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         )
     {
         return format!(
-            "{agent_name} commands:\n/status · current model and folder\n/model, /reasoning, /permissions · settings for this thread\n/stop · stop the current turn; /pause and /resume\n/new <task> · a new thread with a fresh session\n/follow, /unfollow · choose which messages to answer\n/share @name, /unshare @name · who may use me (owner)\n/release · close this session while preserving its history\nThe agent's advertised commands and installed skills work as you type them."
+            "{agent_name} commands:\n/status · current model and folder\n/model, /reasoning, /permissions · settings for this thread\n/stop · stop the current turn\n/new <task> · a new thread with a fresh session\n/follow, /unfollow · choose which messages to answer\n/share @name, /unshare @name · who may use me (owner)\n/release · close this session while preserving its history\nThe agent's advertised commands and installed skills work as you type them."
         );
     }
     let native = match vocabulary {
@@ -7412,7 +7419,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
         "{agent_name} commands:\n\
          /status · what I'm doing, my model and folder\n\
          /model, /reasoning, /permissions · change them for this thread\n\
-         /stop · stop the current turn; /pause and /resume\n\
+         /stop · stop the current turn\n\
          /queue <message> · run it after the current turn\n\
          /compact, /clear · shrink or reset the session's context\n\
          /new <task> · a new thread with a fresh session\n\
@@ -7464,19 +7471,23 @@ async fn settle_left_sessions(bot: InlineClient, bot_user_id: i64, revision: i64
         }
     };
     for session in sessions {
-        // OpenCode's own service goes on without the bridge. A pause, a usage
-        // limit or a session open elsewhere can still be true.
-        let ran = session.state.as_ref().is_some_and(|state| {
-            session.provider() != proto::AgentSessionProvider::OpenCode
-                && state.waiting_reason() != proto::AgentWaitingReason::Limit
-                && matches!(
-                    state.run_state(),
-                    proto::AgentRunState::Working
-                        | proto::AgentRunState::Waiting
-                        | proto::AgentRunState::Stopping
-                        | proto::AgentRunState::Releasing
-                )
-        });
+        // OpenCode's own service goes on without the bridge. A usage limit or a
+        // session open elsewhere can still be true. Only an older version could
+        // pause, and that ended with it.
+        let ran = session
+            .state
+            .as_ref()
+            .is_some_and(|state| match state.run_state() {
+                proto::AgentRunState::Paused => true,
+                proto::AgentRunState::Working
+                | proto::AgentRunState::Waiting
+                | proto::AgentRunState::Stopping
+                | proto::AgentRunState::Releasing => {
+                    session.provider() != proto::AgentSessionProvider::OpenCode
+                        && state.waiting_reason() != proto::AgentWaitingReason::Limit
+                }
+                _ => false,
+            });
         if session.bot_user_id != bot_user_id || !ran {
             continue;
         }
@@ -7711,6 +7722,10 @@ mod tests {
         let claude = help_text("Claude", Vocabulary::Claude, false);
         assert!(claude.contains("/undo") && claude.contains("skills"));
         assert!(claude.contains("/share") && claude.contains("/follow"));
+        for help in [codex, claude] {
+            assert!(help.contains("/stop"));
+            assert!(!help.contains("/pause") && !help.contains("/resume"));
+        }
     }
 
     #[test]

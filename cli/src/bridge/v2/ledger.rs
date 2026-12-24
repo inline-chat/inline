@@ -23,7 +23,7 @@ use uuid::Uuid;
 pub(crate) enum InputState {
     /// Recorded; not yet written to the harness.
     Received,
-    /// Held in Inline: paused, acquiring, released or moved out of the queue.
+    /// Held in Inline: acquiring, released or moved out of the queue.
     Pending,
     /// Written; the agent has not shown reading it. It can still be lost with
     /// the turn or the process it went to.

@@ -214,7 +214,7 @@ impl OpKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum QueueOp {
-    /// Start draining (Codex `thread/queue/start`), used on resume after pause.
+    /// Start draining (Codex `thread/queue/start`).
     Start,
     /// Remove one entry.
     Remove {

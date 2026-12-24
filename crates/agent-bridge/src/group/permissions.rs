@@ -4,7 +4,7 @@
 //! | Operation | Needs |
 //! | --- | --- |
 //! | start work | INVOKE |
-//! | steer, queue, stop, pause, resume | STEER |
+//! | steer, queue, stop | STEER |
 //! | approve | APPROVE (owner + delegates) |
 //! | answer a question | any grant |
 //! | participation mode, output-mode override, agent settings | CONFIGURE |
@@ -22,11 +22,12 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
     StartWork,
+    /// Input saved to disk for a paused thread, by a version that could still
+    /// pause, reads as this.
+    #[serde(alias = "resume")]
     Steer,
     Queue,
     Stop,
-    Pause,
-    Resume,
     Approve,
     Answer,
     Configure,
@@ -82,11 +83,7 @@ impl Grants {
         }
         match operation {
             Operation::StartWork => self.invoke,
-            Operation::Steer
-            | Operation::Queue
-            | Operation::Stop
-            | Operation::Pause
-            | Operation::Resume => self.steer,
+            Operation::Steer | Operation::Queue | Operation::Stop => self.steer,
             Operation::Approve => self.approve,
             Operation::Answer => self.any(),
             Operation::Configure => self.configure,
@@ -147,13 +144,11 @@ pub const fn admit(grants: Grants, operation: Operation) -> Admission {
 mod tests {
     use super::*;
 
-    const ALL: [Operation; 9] = [
+    const ALL: [Operation; 7] = [
         Operation::StartWork,
         Operation::Steer,
         Operation::Queue,
         Operation::Stop,
-        Operation::Pause,
-        Operation::Resume,
         Operation::Approve,
         Operation::Answer,
         Operation::Configure,
@@ -188,8 +183,6 @@ mod tests {
                 Operation::Steer,
                 Operation::Queue,
                 Operation::Stop,
-                Operation::Pause,
-                Operation::Resume,
                 Operation::Answer
             ]
         );
@@ -261,7 +254,7 @@ mod tests {
     fn migrated_allowlist_entries_invoke_and_steer_but_never_approve() {
         let grants = Grants::MIGRATED_ALLOWLIST;
         assert!(grants.permits(Operation::StartWork));
-        assert!(grants.permits(Operation::Pause));
+        assert!(grants.permits(Operation::Stop));
         assert!(!grants.permits(Operation::Approve));
         assert!(!grants.permits(Operation::Configure));
     }
