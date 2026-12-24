@@ -274,8 +274,24 @@ impl OwnerControl {
         Ok(self.client().get_agent_session(request).await?)
     }
 
+    /// Marks everything in a chat read by the owner.
+    pub(super) async fn read(
+        &self,
+        chat_id: i64,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self
+            .client()
+            .read(inline_client::ReadRequest {
+                chat_id: InlineId::new(chat_id),
+                max_message_id: None,
+            })
+            .await?)
+    }
+
     pub(super) async fn shutdown(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.client().shutdown().await?;
+        // A client stuck on its store must not keep the process, and with it
+        // the account's lock, from the next one.
+        tokio::time::timeout(Duration::from_secs(3), self.client().shutdown()).await??;
         let Some(drain) = self.drain.lock().await.take() else {
             return Ok(());
         };
@@ -468,6 +484,31 @@ mod tests {
         assert_eq!(ends.recv().await, Some(OwnerConnectionEnd::Lost));
         server.abort();
         let _ = server.await;
+    }
+
+    /// A bridge that never ends keeps the account's lock, and every next one
+    /// waits behind it.
+    #[tokio::test(start_paused = true)]
+    async fn a_store_that_never_answers_does_not_keep_the_bridge_running() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        // A sync step that never ends holds the store.
+        store
+            .save_pending_sync_batch(inline_client::PendingSyncBatch {
+                key: inline_client::SyncBucketKey::User,
+                committed_state: inline_client::SyncBucketState::default(),
+                payload: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let backend = SdkBackend::builder().store(store.clone()).build().unwrap();
+        let client = InlineClient::builder().backend(backend).build().spawn();
+        let control = OwnerControl::for_test(client, store);
+        let stopped = tokio::time::timeout(Duration::from_secs(10), control.shutdown()).await;
+        assert!(
+            stopped
+                .expect("the owner connection's stop never ended")
+                .is_err()
+        );
     }
 
     #[tokio::test]

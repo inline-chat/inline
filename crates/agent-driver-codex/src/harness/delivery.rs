@@ -77,8 +77,13 @@ pub(crate) fn open_request(spec: &OpenSpec, dynamic_tools: Option<Value>) -> Req
         // this per thread when it loads.
         ("thread_unload_delay_secs".to_owned(), json!(0)),
     ]);
-    // `thread/start` and `thread/resume` take no effort of their own.
-    if let Some(effort) = &spec.settings.effort {
+    // `thread/start` and `thread/resume` take no effort of their own. Resumed
+    // with one and no model, a thread would lose its own model; the bridge
+    // sends its settings again once it is open.
+    let starts = matches!(spec.mode, OpenMode::Start);
+    if let Some(effort) = &spec.settings.effort
+        && (starts || spec.settings.model.is_some())
+    {
         config.insert("model_reasoning_effort".to_owned(), json!(effort));
     }
     let mut params = json!({
@@ -308,6 +313,8 @@ pub(crate) struct TurnFacts<'a> {
     pub last_finished: Option<&'a TurnId>,
     /// The turn running in the sub-agent an operation names.
     pub child: Option<&'a TurnId>,
+    /// The collaboration mode the thread is in, when Codex named one.
+    pub mode: Option<&'a str>,
 }
 
 /// Why Codex offers no file undo.
@@ -371,6 +378,15 @@ pub(crate) fn op_request(
                     }
                 }
                 SettingsScope::Thread => {
+                    // Codex keeps the last level when none is named. A mode
+                    // carries both, and without one the model's own applies.
+                    if let (Some(model), None, Some(_)) = (&change.model, &change.effort, effort) {
+                        let mode = turns.mode.unwrap_or("default");
+                        params.insert(
+                            "collaborationMode".to_owned(),
+                            json!({"mode": mode, "settings": {"model": model}}),
+                        );
+                    }
                     if let Some(mode) = &change.permission_mode {
                         insert_permissions(&mut params, mode);
                     }
@@ -616,6 +632,37 @@ mod tests {
         }
     }
 
+    /// Codex resumes a thread on its default model when it is given a level
+    /// and no model.
+    #[test]
+    fn a_level_alone_does_not_cost_a_resumed_thread_its_model() {
+        use inline_agent_bridge::ProviderSessionId;
+        use inline_agent_bridge::harness::{OutputMode, SettingsChange};
+
+        let level = |mode, model: Option<&str>| {
+            let spec = OpenSpec {
+                mode,
+                folder: "/tmp/project".into(),
+                settings: SettingsChange {
+                    model: model.map(str::to_owned),
+                    effort: Some("high".to_owned()),
+                    ..SettingsChange::default()
+                },
+                instructions: None,
+                title: None,
+                after: None,
+                output_mode: OutputMode::Detailed,
+            };
+            open_request(&spec, None).params["config"]["model_reasoning_effort"].clone()
+        };
+        let resume = || OpenMode::Resume {
+            session: ProviderSessionId::new("thread-1").expect("id"),
+        };
+        assert_eq!(level(resume(), None), Value::Null);
+        assert_eq!(level(resume(), Some("gpt-6-sol")), "high");
+        assert_eq!(level(OpenMode::Start, None), "high");
+    }
+
     #[test]
     fn the_sender_is_application_context_and_the_conversation_untrusted() {
         let mut agent = input(
@@ -692,6 +739,7 @@ mod tests {
                 active: Some(&turn),
                 last_finished: None,
                 child: None,
+                mode: None,
             },
             None,
             None,
@@ -709,6 +757,7 @@ mod tests {
                     active: None,
                     last_finished: None,
                     child: None,
+                    mode: None,
                 },
                 None,
                 None,
@@ -725,6 +774,7 @@ mod tests {
                     active: None,
                     last_finished: None,
                     child: None,
+                    mode: None,
                 },
                 None,
                 None,
@@ -743,6 +793,7 @@ mod tests {
                     active: None,
                     last_finished: None,
                     child: None,
+                    mode: None,
                 },
                 None,
                 None,
@@ -756,6 +807,7 @@ mod tests {
                 active: None,
                 last_finished: None,
                 child: None,
+                mode: None,
             },
             None,
             None,
@@ -799,6 +851,48 @@ mod tests {
         );
     }
 
+    /// As Codex 0.176 answers: `model` alone keeps the thread's level, and a
+    /// mode without one clears it.
+    #[test]
+    fn a_model_without_a_level_leaves_the_last_ones_behind() {
+        use inline_agent_bridge::harness::SettingsChange;
+        let settings = |change: SettingsChange, mode, effort| {
+            let turns = TurnFacts {
+                mode,
+                ..TurnFacts::default()
+            };
+            let op = Op::Settings {
+                change,
+                scope: SettingsScope::Thread,
+            };
+            op_request("t1", turns, Some("gpt-5"), effort, &op)
+                .expect("settings")
+                .params
+        };
+        let model = SettingsChange {
+            model: Some("typed".to_owned()),
+            ..SettingsChange::default()
+        };
+        assert_eq!(
+            settings(model.clone(), Some("plan"), Some("high")),
+            json!({"threadId": "t1", "model": "typed",
+                "collaborationMode": {"mode": "plan", "settings": {"model": "typed"}}})
+        );
+        // Nothing to leave behind, or a level of its own.
+        assert_eq!(
+            settings(model.clone(), None, None),
+            json!({"threadId": "t1", "model": "typed"})
+        );
+        let both = SettingsChange {
+            effort: Some("low".to_owned()),
+            ..model
+        };
+        assert_eq!(
+            settings(both, None, Some("high")),
+            json!({"threadId": "t1", "model": "typed", "effort": "low"})
+        );
+    }
+
     #[test]
     fn sample_names_the_finished_turn_and_undo_and_subagent_stop_say_why() {
         let finished = TurnId::new("turn-9").expect("turn");
@@ -811,6 +905,7 @@ mod tests {
                 active: None,
                 last_finished: Some(&finished),
                 child: None,
+                mode: None,
             },
             None,
             None,
@@ -829,6 +924,7 @@ mod tests {
                     active: Some(&finished),
                     last_finished: Some(&finished),
                     child: None,
+                    mode: None,
                 },
                 None,
                 None,
@@ -1016,11 +1112,13 @@ mod tests {
             active: Some(&turn),
             last_finished: Some(&turn),
             child: None,
+            mode: None,
         };
         let idle = TurnFacts {
             active: None,
             last_finished: Some(&turn),
             child: None,
+            mode: None,
         };
         let ops = [
             (

@@ -19,7 +19,7 @@ import {
   inlineProtocolAuthChallenges,
 } from "@in/server/db/schema"
 import { encodeUser } from "@in/server/realtime/encoders/encodeUser"
-import { getOrCreateUserByEmailForSignup } from "@in/server/modules/auth/signupInvites"
+import { getOrCreateUserByEmailForSignup, getSignupMode } from "@in/server/modules/auth/signupInvites"
 import { getOrCreateUserByPhoneForSignup } from "@in/server/modules/auth/signupInvites"
 import { lockGridMutations } from "@in/server/modules/grid/roomLifecycle"
 import { normalizeEmail } from "@in/server/utils/normalize"
@@ -430,6 +430,7 @@ export class InlineProtocolAuthOperations {
       ))
 
     const client = challenge.client
+    const signupMode = await getSignupMode()
     let completed
     try {
       completed = await db.transaction(async (tx) => {
@@ -444,8 +445,8 @@ export class InlineProtocolAuthOperations {
         if (consumed.length !== 1) throw new InlineError(InlineError.ApiError.EMAIL_CODE_INVALID)
 
         const user = isSmsChallenge(challengeDelivery)
-          ? (await getOrCreateUserByPhoneForSignup(identifier, request.inviteCode, tx)).user
-          : (await getOrCreateUserByEmailForSignup(identifier, request.inviteCode, tx)).user
+          ? (await getOrCreateUserByPhoneForSignup(identifier, request.inviteCode, tx, signupMode)).user
+          : (await getOrCreateUserByEmailForSignup(identifier, request.inviteCode, tx, signupMode)).user
         const { accountSessionId, replacement } = await authorizeInlineProtocolKey({
           tx,
           authKeyId,

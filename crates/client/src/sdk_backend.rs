@@ -10,6 +10,8 @@ mod contract_tests;
 mod directory;
 mod lost;
 #[cfg(test)]
+mod reconnect_tests;
+#[cfg(test)]
 mod review_tests;
 
 use std::{

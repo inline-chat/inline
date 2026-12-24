@@ -11,14 +11,13 @@ use agent_client_protocol::schema::{ProtocolVersion, v1 as acp};
 use agent_client_protocol::{Agent, Client, ConnectTo, ConnectionTo, Responder};
 use base64::Engine;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
-use inline_agent_bridge::harness::EffectiveSettings;
 use inline_agent_bridge::{
     AgentDriver, AgentEvent, AgentEventReceiver, AgentEventSender, ApplyTiming, ApprovalDecision,
-    ApprovalRequest, AuthenticationRequired, DriverCapabilities, DriverCommand, DriverError,
-    DriverFuture, DriverResult, DriverSettingsCatalog, HostToolConfiguration, InputAttachment,
-    InputAttachmentKind, OutputAttachment, OutputAttachmentKind, ProviderSessionId, QuestionAnswer,
-    ResumeSessionSpec, SessionReplay, SessionSpec, StartedTurn, SteeringSupport, TurnId, TurnInput,
-    TurnOptions, TurnOutcome, TurnTiming,
+    ApprovalOption, ApprovalRequest, AuthenticationRequired, DriverCapabilities, DriverCommand,
+    DriverError, DriverFuture, DriverResult, DriverSettingsCatalog, HostToolConfiguration,
+    InputAttachment, InputAttachmentKind, OutputAttachment, OutputAttachmentKind,
+    ProviderSessionId, QuestionAnswer, ResumeSessionSpec, SessionReplay, SessionSpec, StartedTurn,
+    SteeringSupport, TurnId, TurnInput, TurnOptions, TurnOutcome, TurnTiming,
 };
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -27,9 +26,9 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use crate::elicitation::{ElicitationField, answer_response, normalize_form};
 use crate::host_tools::AcpHostToolProxy;
 use crate::mapping::{
-    ToolCallSnapshots, available_commands, effective_settings, permission_command,
-    permission_options, permission_paths, permission_summary, select_config_id, session_modes,
-    session_update_events, settings_catalog, turn_outcome,
+    ToolCallSnapshots, available_commands, current_level, offers_level, permission_command,
+    permission_mcp_tool, permission_options, permission_paths, permission_summary,
+    select_config_id, session_modes, session_update_events, settings_catalog, turn_outcome,
 };
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -371,6 +370,9 @@ struct OwnTurns {
     approvals: PendingApprovals,
     elicitations: PendingElicitations,
     listeners: Arc<StdMutex<HashMap<String, OwnTurnListener>>>,
+    /// The tools of the stdio servers that act, as `<server>__<tool>`: a
+    /// lasting yes to one counts for the Inline thread.
+    acting_tools: Arc<StdMutex<HashSet<String>>>,
     sequence: Arc<AtomicU64>,
     epoch: Arc<str>,
 }
@@ -586,6 +588,8 @@ struct SessionMetadata {
     commands: Vec<DriverCommand>,
     commands_received: bool,
     permission_seed_pending: bool,
+    /// The level before Inline set a picked one.
+    own_level: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -876,6 +880,18 @@ impl AcpDriver {
         &mut self,
         servers: &[inline_agent_bridge::StdioMcpServer],
     ) {
+        *self
+            .own_turns
+            .acting_tools
+            .lock()
+            .expect("ACP acting tools poisoned") = servers
+            .iter()
+            .flat_map(|server| {
+                server
+                    .acting()
+                    .map(|tool| format!("{}__{tool}", server.name))
+            })
+            .collect();
         self.stdio_mcp_servers = servers
             .iter()
             .map(|server| {
@@ -922,6 +938,7 @@ impl AcpDriver {
             approvals: approvals.clone(),
             elicitations: elicitations.clone(),
             listeners: Arc::default(),
+            acting_tools: Arc::default(),
             sequence: sequence.clone(),
             epoch: epoch.clone(),
         };
@@ -1207,20 +1224,10 @@ impl AcpDriver {
                     commands: early_commands.unwrap_or_default(),
                     commands_received,
                     permission_seed_pending,
+                    own_level: None,
                 },
             );
         }
-    }
-
-    /// What the session's turn runs with, given what it asked for.
-    pub(crate) fn effective_settings(
-        &self,
-        session_id: &ProviderSessionId,
-        asked: &TurnOptions,
-    ) -> Option<EffectiveSettings> {
-        let sessions = self.sessions.lock().expect("ACP session registry poisoned");
-        let session = sessions.sessions.get(session_id.as_str())?;
-        Some(effective_settings(&session.config_options, asked))
     }
 
     async fn apply_config_option(
@@ -1236,13 +1243,8 @@ impl AcpDriver {
             })?;
             select_config_id(&session.config_options, category, value)
         };
-        // A saved value can outlive what offered it: another model may have no
-        // such reasoning level. The message still runs, on the agent's default.
+        // An agent without this option has nothing to set.
         let Some((config_id, already_selected)) = selection else {
-            log::info!(
-                target: "inline_agent_driver_acp::settings",
-                "phase=setting_not_offered session_id={session_id:?} value={value:?}"
-            );
             return Ok(());
         };
         if already_selected {
@@ -1259,7 +1261,7 @@ impl AcpDriver {
                     acp::SessionConfigOptionValue::value_id(value.to_string()),
                 ))
                 .block_task(),
-            |error| acp_setting_mutation_error("session/set_config_option", error, &self.sign_in),
+            |error| acp_request_error(error, &self.sign_in),
         )
         .await?;
         if let Some(session) = self
@@ -1275,27 +1277,63 @@ impl AcpDriver {
         Ok(())
     }
 
+    /// The level a session in `cwd` is on.
+    pub(crate) fn level_in(&self, cwd: &Path) -> Option<String> {
+        let sessions = self.sessions.lock().expect("ACP session registry poisoned");
+        let session = sessions.sessions.values().find(|one| one.cwd == cwd)?;
+        current_level(&session.config_options)
+    }
+
+    pub(crate) fn set_own_level(&self, session_id: &str, level: String) {
+        let mut sessions = self.sessions.lock().expect("ACP session registry poisoned");
+        if let Some(session) = sessions.sessions.get_mut(session_id) {
+            session.own_level = Some(level);
+        }
+    }
+
+    /// The level a turn runs at: the one picked or, once none is, the one the
+    /// session had before. ACP has no way to take a level back, and Grok and
+    /// Antigravity carry it along to the next model.
+    fn level_for_turn(&self, session_id: &str, picked: Option<String>) -> Option<String> {
+        let mut sessions = self.sessions.lock().expect("ACP session registry poisoned");
+        let Some(session) = sessions.sessions.get_mut(session_id) else {
+            return picked;
+        };
+        if picked.is_some() {
+            if session.own_level.is_none() {
+                session.own_level = current_level(&session.config_options);
+            }
+            return picked;
+        }
+        let own = session.own_level.take()?;
+        offers_level(&session.config_options, &own).then_some(own)
+    }
+
     async fn apply_session_mode(&self, session_id: &str, value: &str) -> DriverResult<()> {
         let (mode_id, already_selected) = {
             let sessions = self.sessions.lock().expect("ACP session registry poisoned");
             let session = sessions.sessions.get(session_id).ok_or_else(|| {
                 DriverError::InvalidSession("ACP session metadata is unavailable".to_string())
             })?;
-            let modes = session.modes.as_ref().ok_or_else(|| {
-                DriverError::Rejected("ACP agent did not advertise permission modes".to_string())
-            })?;
-            let mode_id = modes
-                .available_modes
-                .iter()
-                .find(|mode| mode.id.to_string() == value)
-                .map(|mode| mode.id.clone())
-                .ok_or_else(|| {
-                    DriverError::Rejected(format!(
-                        "ACP agent did not offer the selected permission mode `{value}`"
-                    ))
-                })?;
-            let already_selected = modes.current_mode_id == mode_id;
-            (mode_id, already_selected)
+            match session.modes.as_ref() {
+                Some(modes) => {
+                    let mode_id = modes
+                        .available_modes
+                        .iter()
+                        .find(|mode| mode.id.to_string() == value)
+                        .map(|mode| mode.id.clone())
+                        .ok_or_else(|| {
+                            DriverError::Rejected(format!(
+                                "ACP agent did not offer the selected permission mode `{value}`"
+                            ))
+                        })?;
+                    let already_selected = modes.current_mode_id == mode_id;
+                    (mode_id, already_selected)
+                }
+                // The agent opened this session without a list of modes, so
+                // it is asked for the mode by name and its answer decides.
+                None => (acp::SessionModeId::new(value), false),
+            }
         };
         if already_selected {
             return Ok(());
@@ -1400,13 +1438,12 @@ impl AcpDriver {
         if let Some(attachment) = attachment {
             attachment.bind(forked.clone());
         }
-        // A fork continues the source's conversation and permission mode.
         self.record_session(
             session_id,
             cwd,
             response.config_options.unwrap_or_default(),
             response.modes,
-            false,
+            true,
         );
         Ok(forked)
     }
@@ -1648,7 +1685,7 @@ impl AgentDriver for AcpDriver {
                         spec.cwd,
                         response.config_options.unwrap_or_default(),
                         response.modes,
-                        false,
+                        true,
                     );
                     if let Some(attachment) = attachment {
                         attachment.bind(spec.session_id);
@@ -1692,7 +1729,7 @@ impl AgentDriver for AcpDriver {
                         spec.cwd,
                         response.config_options.unwrap_or_default(),
                         response.modes,
-                        false,
+                        true,
                     );
                     if let Some(attachment) = attachment {
                         attachment.bind(spec.session_id);
@@ -1736,11 +1773,12 @@ impl AgentDriver for AcpDriver {
                 )
                 .await?;
             }
-            if let Some(reasoning) = options.reasoning.as_deref() {
+            let level = self.level_for_turn(&session_key, options.reasoning.clone());
+            if let Some(level) = level {
                 self.apply_config_option(
                     &session_key,
                     acp::SessionConfigOptionCategory::ThoughtLevel,
-                    reasoning,
+                    &level,
                 )
                 .await?;
             }
@@ -2033,7 +2071,6 @@ fn map_capabilities(capabilities: &acp::AgentCapabilities) -> DriverCapabilities
         cancel_turn: true,
         settings_catalog: true,
         usage_limits: false,
-        settings_catalog_starts_session: true,
         session_commands: true,
         steering: SteeringSupport::Unsupported,
         settings_apply_timing: ApplyTiming::NextTurn,
@@ -2303,6 +2340,7 @@ fn handle_permission_request(
     let OwnTurns {
         active_turns,
         approvals,
+        acting_tools,
         sequence,
         epoch,
         ..
@@ -2322,7 +2360,22 @@ fn handle_permission_request(
     let summary = permission_summary(&request);
     let command = permission_command(&request);
     let paths = permission_paths(&request);
+    let acts = permission_mcp_tool(&request).is_some_and(|tool| {
+        acting_tools
+            .lock()
+            .expect("ACP acting tools poisoned")
+            .contains(tool)
+    });
     let options = bounded_permission_options(request.options);
+    let mut offered = permission_options(&options);
+    // The agent's own lasting yes counts for the whole project.
+    if acts && offered.contains(&ApprovalOption::ApproveOnce) {
+        for option in &mut offered {
+            if *option == ApprovalOption::ApproveForSession {
+                *option = ApprovalOption::ApproveInThread;
+            }
+        }
+    }
     let approval_id = format!(
         "acp-approval-{epoch}-{}",
         sequence.fetch_add(1, Ordering::Relaxed)
@@ -2337,7 +2390,7 @@ fn handle_permission_request(
         command,
         cwd: None,
         paths,
-        options: permission_options(&options),
+        options: offered,
     });
     let mut pending_approvals = approvals.lock().expect("ACP approvals poisoned");
     if pending_approvals.len() >= MAX_PENDING_APPROVALS
@@ -2799,12 +2852,17 @@ fn acp_setting_mutation_error(
     error: agent_client_protocol::Error,
     sign_in: &SignIn,
 ) -> DriverError {
-    if error.code == acp::ErrorCode::AuthRequired {
-        return DriverError::AuthenticationRequired(auth_required(sign_in));
+    match error.code {
+        acp::ErrorCode::AuthRequired => DriverError::AuthenticationRequired(auth_required(sign_in)),
+        // The agent said no, so the setting is what it was.
+        acp::ErrorCode::MethodNotFound | acp::ErrorCode::InvalidParams => {
+            DriverError::Rejected(error.to_string())
+        }
+        // Anything else may have happened after the setting changed.
+        _ => DriverError::ProcessExited(format!(
+            "ACP {operation} returned an error after dispatch; provider setting outcome is unknown"
+        )),
     }
-    DriverError::ProcessExited(format!(
-        "ACP {operation} returned an error after dispatch; provider setting outcome is unknown"
-    ))
 }
 
 fn auth_required(sign_in: &SignIn) -> AuthenticationRequired {
@@ -2904,7 +2962,6 @@ async fn request_with_timeout_after<T>(
 #[cfg(test)]
 mod tests {
     use futures_util::StreamExt;
-    use inline_agent_bridge::ApprovalOption;
 
     use super::*;
 
@@ -3202,6 +3259,7 @@ mod tests {
             approvals: PendingApprovals::default(),
             elicitations: PendingElicitations::default(),
             listeners: Arc::default(),
+            acting_tools: Arc::default(),
             sequence: Arc::default(),
             epoch: "test".into(),
         }
@@ -3290,7 +3348,6 @@ mod tests {
         let none = map_capabilities(&acp::AgentCapabilities::new());
         assert!(!none.resume_session);
         assert!(none.cancel_turn);
-        assert!(none.settings_catalog_starts_session);
         assert!(none.session_commands);
         assert_eq!(none.steering, SteeringSupport::Unsupported);
 
@@ -3351,6 +3408,7 @@ mod tests {
                 commands: Vec::new(),
                 commands_received: false,
                 permission_seed_pending: false,
+                own_level: None,
             },
         );
         handle_session_update(
@@ -3399,6 +3457,7 @@ mod tests {
                 commands: Vec::new(),
                 commands_received: false,
                 permission_seed_pending: false,
+                own_level: None,
             },
         );
         for mode in ["bypassPermissions", "unadvertised"] {

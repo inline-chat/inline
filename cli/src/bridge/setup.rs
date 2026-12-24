@@ -233,6 +233,10 @@ pub(super) fn canonical_owner_dm_chat_id(
     Ok(chat.id)
 }
 
+/// How far a message's own date may trail the server's time (the server's
+/// `CLIENT_SEND_DATE_MAX_PAST_MS`): it is the sender's clock, which may be slow.
+const CLIENT_SEND_DATE_MAX_PAST_SECONDS: i64 = 2 * 60;
+
 pub(super) async fn provision_dev_bot(
     config: &Config,
     owner: &mut crate::owner_session::OwnerSession,
@@ -348,6 +352,9 @@ pub(super) async fn provision_dev_bot(
         .unwrap_or_else(|| {
             provider_bot_username(provider.provider_id, me.id, &account.host_installation_id)
         });
+    // Taken before the bot is looked up or created: it can be written to from
+    // then on, and setup still has several calls to make.
+    let setup_started_at = inline_sdk::inline_protocol_estimated_server_unix_seconds();
     let bots = owner
         .call(proto::ListBotsInput {
             include_managed: None,
@@ -398,6 +405,13 @@ pub(super) async fn provision_dev_bot(
             })?;
             (bot, Some(result.token))
         }
+    };
+    let created_now = created_token.is_some();
+    // A bot made just now has no earlier messages to leave out.
+    let accept_messages_after = if created_now {
+        setup_started_at - CLIENT_SEND_DATE_MAX_PAST_SECONDS
+    } else {
+        setup_started_at
     };
     // Keep provider/workspace/session state under the same installation, but a
     // replacement bot must start with a new DM and a fresh realtime cursor.
@@ -586,8 +600,10 @@ pub(super) async fn provision_dev_bot(
         accept_messages_after: retained_bot_state
             .map(|saved| saved.accept_messages_after)
             .filter(|timestamp| *timestamp > 0)
-            .unwrap_or_else(now_seconds),
-        initial_cursor_seeded: retained_bot_state.is_some_and(|saved| saved.initial_cursor_seeded),
+            .unwrap_or(accept_messages_after),
+        // Nothing a bot made just now finds at its first start is history.
+        initial_cursor_seeded: created_now
+            || retained_bot_state.is_some_and(|saved| saved.initial_cursor_seeded),
         display_name: bot
             .first_name
             .as_deref()
@@ -712,44 +728,62 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
         })
         .collect();
     }
+    // Only what the bridge answers (`help_text` in `v2/runtime.rs`); the
+    // agent's own commands work as typed, and its skills are added after.
+    let native = matches!(provider_id, "codex" | "claude" | "opencode");
     let mut commands = vec![
-        ("help", "Show agent commands"),
-        ("status", "Show bridge and session status"),
-        ("new", "Start a fresh agent session"),
-        ("clear", "Start fresh without reverting files"),
-        ("compact", "Compact the current session"),
-        ("folder", "Show or choose a project folder"),
-        ("projects", "Show or choose a project"),
-        ("follow", "Follow this chat"),
-        ("unfollow", "Stop following this chat"),
-        ("queue", "Queue work after the active turn"),
-        (
-            "stop",
+        ("help", "Show what I answer to"),
+        ("status", "Show what I'm doing, my model and folder"),
+    ];
+    if matches!(provider_id, "codex" | "claude") {
+        commands.push((
+            "sessions",
             if provider_id == "codex" {
-                "Stop and release a linked Codex session"
+                "Open a Codex session from this computer here"
             } else {
-                "Stop the active turn"
+                "Open a Claude session from this computer here"
             },
-        ),
+        ));
+    }
+    commands.push(("new", "Start a new thread with a fresh session"));
+    if native {
+        commands.push(("fork", "Continue this conversation in a new thread"));
+    }
+    commands.extend([
+        ("stop", "Stop the current turn"),
+        ("pause", "Pause until you resume"),
+        ("resume", "Go on after a pause"),
+        ("queue", "Run a message after the current turn"),
         ("model", "Show or choose the model"),
         ("reasoning", "Show or choose reasoning effort"),
-        ("permissions", "Show or choose permission mode"),
-        ("verbose", "Toggle detailed agent activity"),
-        ("threads", "Configure Inline reply-thread routing"),
+        ("permissions", "Show or choose the permission mode"),
+        ("compact", "Shrink this session's context"),
+        ("clear", "Start fresh here without reverting files"),
+    ]);
+    match provider_id {
+        "codex" => commands.extend([
+            ("plan", "Codex plan mode; /plan off to leave"),
+            ("review", "Have Codex review your changes"),
+        ]),
+        "claude" => commands.extend([
+            ("plan", "Claude plan mode"),
+            ("undo", "Undo the last turn's file changes"),
+        ]),
+        "opencode" => commands.extend([
+            ("plan", "OpenCode's plan agent; /plan off to leave"),
+            ("undo", "Undo the last turn, files and conversation"),
+        ]),
+        _ => {}
+    }
+    commands.extend([
+        ("follow", "Answer every message in this thread"),
+        ("unfollow", "Answer only mentions and replies here"),
         ("share", "Let someone else use this agent"),
-    ];
-    if provider_id == "codex" {
-        commands.splice(
-            2..2,
-            [
-                ("sessions", "Browse Codex sessions"),
-                ("open", "Browse Codex sessions"),
-                ("resume", "Resume this linked Codex session"),
-                ("release", "Close this session, keeping its history"),
-            ],
-        );
-    } else if provider_id == "claude" {
-        commands.splice(2..2, [("history", "Import recent local Claude history")]);
+        ("unshare", "Stop sharing this agent with someone"),
+        ("release", "Close this session, keeping its history"),
+    ]);
+    if native {
+        commands.push(("terminal", "Continue this session in a terminal"));
     }
     commands
         .into_iter()
@@ -767,14 +801,16 @@ pub(super) fn agent_command_catalog(provider_id: &str) -> Vec<proto::BotCommand>
 /// rather than sending it bare; `[…]` is optional. Commands without one send on selection.
 fn agent_command_args_hint(command: &str) -> Option<&'static str> {
     Some(match command {
+        "sessions" => "[words in its title]",
+        "new" => "[task]",
+        "fork" => "[message]",
         "queue" => "<instruction>",
-        "folder" => "[path]",
-        "projects" => "[project]",
         "model" => "[model]",
         "reasoning" => "[effort]",
         "permissions" => "[mode]",
-        "threads" => "[auto|on|off|reset]",
-        "share" => "[@person]",
+        "plan" => "[off]",
+        "review" => "[branch]",
+        "share" | "unshare" => "[@person]",
         _ => return None,
     })
 }
@@ -804,6 +840,11 @@ async fn sync_agent_command_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use futures_util::{SinkExt, StreamExt};
+    use prost::Message as _;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
 
     #[test]
     fn new_bots_are_named_for_their_machine() {
@@ -861,6 +902,379 @@ mod tests {
 
         assert!(selected.is_none());
         assert!(replaces_saved_bot);
+    }
+
+    fn inline_time() -> i64 {
+        inline_sdk::inline_protocol_estimated_server_unix_seconds()
+    }
+
+    /// Stands in for Inline while setup runs. Someone writes to the bot as
+    /// soon as it is there, at the time noted in `written_at`, and the last
+    /// call is answered at least a second after that.
+    async fn inline_with_someone_waiting(
+        listener: tokio::net::TcpListener,
+        written_at: Arc<AtomicI64>,
+    ) {
+        use proto::{client_message, rpc_call, rpc_result, server_protocol_message as server};
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut made: Option<proto::User> = None;
+        let mut answers = 0;
+        while let Some(Ok(frame)) = socket.next().await {
+            let WsMessage::Binary(bytes) = frame else {
+                continue;
+            };
+            let request = proto::ClientMessage::decode(&*bytes).unwrap();
+            let body = match request.body {
+                Some(client_message::Body::ConnectionInit(_)) => {
+                    server::Body::ConnectionOpen(proto::ConnectionOpen::default())
+                }
+                Some(client_message::Body::RpcCall(call)) => {
+                    let result = match call.input.unwrap() {
+                        rpc_call::Input::ListBots(_) => {
+                            if made.is_some() {
+                                written_at.store(inline_time(), Ordering::SeqCst);
+                            }
+                            rpc_result::Result::ListBots(proto::ListBotsResult {
+                                bots: made.iter().cloned().collect(),
+                            })
+                        }
+                        rpc_call::Input::CreateBot(input) => {
+                            made = Some(proto::User {
+                                first_name: Some(input.name),
+                                // It has a picture, so setup uploads none.
+                                profile_photo: Some(proto::UserProfilePhoto {
+                                    file_unique_id: Some("picture".to_owned()),
+                                    ..Default::default()
+                                }),
+                                ..bot(42, &input.username)
+                            });
+                            written_at.store(inline_time(), Ordering::SeqCst);
+                            rpc_result::Result::CreateBot(proto::CreateBotResult {
+                                bot: made.clone(),
+                                token: "bot-token".to_owned(),
+                            })
+                        }
+                        rpc_call::Input::SetBotCommands(input) => {
+                            rpc_result::Result::SetBotCommands(proto::SetBotCommandsResult {
+                                commands: input.commands,
+                            })
+                        }
+                        rpc_call::Input::RevealBotToken(_) => {
+                            rpc_result::Result::RevealBotToken(proto::RevealBotTokenResult {
+                                token: "bot-token".to_owned(),
+                            })
+                        }
+                        rpc_call::Input::GetChat(_) => {
+                            while inline_time() <= written_at.load(Ordering::SeqCst) {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                            let peer = Some(proto::Peer {
+                                r#type: Some(proto::peer::Type::User(proto::PeerUser {
+                                    user_id: 42,
+                                })),
+                            });
+                            rpc_result::Result::GetChat(proto::GetChatResult {
+                                chat: Some(proto::Chat {
+                                    id: 706,
+                                    peer_id: peer.clone(),
+                                    ..Default::default()
+                                }),
+                                dialog: Some(proto::Dialog {
+                                    chat_id: Some(706),
+                                    peer,
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            })
+                        }
+                        other => panic!("setup made a call this test doesn't answer: {other:?}"),
+                    };
+                    server::Body::RpcResult(proto::RpcResult {
+                        req_msg_id: request.id,
+                        result: Some(result),
+                    })
+                }
+                _ => continue,
+            };
+            answers += 1;
+            let answer = proto::ServerProtocolMessage {
+                id: answers,
+                body: Some(body),
+            };
+            socket
+                .send(WsMessage::Binary(answer.encode_to_vec().into()))
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Stands in for Inline when a bot connects. Its one chat holds messages
+    /// with these `dates`. The chat is named right after the sign-in, before
+    /// the bot's first question is answered, and the answer names none.
+    async fn inline_with_a_chat(listener: tokio::net::TcpListener, dates: Vec<i64>) {
+        use proto::{client_message, rpc_call, rpc_result, server_protocol_message as server};
+
+        let peer = Some(proto::Peer {
+            r#type: Some(proto::peer::Type::Chat(proto::PeerChat { chat_id: 706 })),
+        });
+        let written: Vec<proto::Update> = (1_i32..)
+            .zip(dates)
+            .map(|(seq, date)| proto::Update {
+                seq: Some(seq),
+                date: Some(date),
+                update: Some(proto::update::Update::NewMessage(proto::UpdateNewMessage {
+                    message: Some(proto::Message {
+                        id: i64::from(seq),
+                        from_id: 7,
+                        chat_id: 706,
+                        peer_id: peer.clone(),
+                        message: Some("hi".to_owned()),
+                        date,
+                        ..Default::default()
+                    }),
+                })),
+            })
+            .collect();
+        let named = proto::Update {
+            update: Some(proto::update::Update::ChatHasNewUpdates(
+                proto::UpdateChatHasNewUpdates {
+                    chat_id: 706,
+                    update_seq: written.len() as i32,
+                    peer_id: peer,
+                },
+            )),
+            ..Default::default()
+        };
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut answers = 0;
+        while let Some(Ok(frame)) = socket.next().await {
+            let WsMessage::Binary(bytes) = frame else {
+                continue;
+            };
+            let request = proto::ClientMessage::decode(&*bytes).unwrap();
+            let bodies = match request.body {
+                Some(client_message::Body::ConnectionInit(_)) => vec![
+                    server::Body::ConnectionOpen(proto::ConnectionOpen::default()),
+                    server::Body::Message(proto::ServerMessage {
+                        payload: Some(proto::server_message::Payload::Update(
+                            proto::UpdatesPayload {
+                                updates: vec![named.clone()],
+                            },
+                        )),
+                    }),
+                ],
+                Some(client_message::Body::RpcCall(call)) => {
+                    let result = match call.input.unwrap() {
+                        rpc_call::Input::GetUpdatesState(_) => {
+                            rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+                                date: inline_time(),
+                                updates_found: Some(false),
+                                seq: Some(0),
+                            })
+                        }
+                        rpc_call::Input::GetUpdates(input) => {
+                            let start = input.start_seq as usize;
+                            let of_the_chat = matches!(
+                                input.bucket.and_then(|bucket| bucket.r#type),
+                                Some(proto::update_bucket::Type::Chat(_))
+                            );
+                            let (updates, seq) = if of_the_chat {
+                                (written[start..].to_vec(), written.len() as i64)
+                            } else {
+                                (Vec::new(), 0)
+                            };
+                            let result_type = if updates.is_empty() {
+                                proto::get_updates_result::ResultType::Empty
+                            } else {
+                                proto::get_updates_result::ResultType::Slice
+                            };
+                            rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+                                updates,
+                                seq,
+                                date: inline_time(),
+                                r#final: Some(true),
+                                result_type: result_type as i32,
+                                ..Default::default()
+                            })
+                        }
+                        _ => rpc_result::Result::GetMe(proto::GetMeResult::default()),
+                    };
+                    vec![server::Body::RpcResult(proto::RpcResult {
+                        req_msg_id: request.id,
+                        result: Some(result),
+                    })]
+                }
+                _ => continue,
+            };
+            for body in bodies {
+                answers += 1;
+                let answer = proto::ServerProtocolMessage {
+                    id: answers,
+                    body: Some(body),
+                };
+                socket
+                    .send(WsMessage::Binary(answer.encode_to_vec().into()))
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    /// The dates of the messages the agent is handed at this bot's first
+    /// start, out of those in its chat. Nobody writes again. It connects and
+    /// leaves out older messages as the bridge does.
+    async fn handed_on_at_first_start(
+        installation: &ProviderInstallationConfig,
+        dates: Vec<i64>,
+    ) -> Vec<i64> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = SdkBackend::builder()
+            .api_base_url("http://127.0.0.1:1/v1")
+            .realtime_url(format!("ws://{}/realtime", listener.local_addr().unwrap()))
+            .store(SqliteStore::open_in_memory().unwrap())
+            .build()
+            .unwrap();
+        let inline = tokio::spawn(inline_with_a_chat(listener, dates));
+        let bot = InlineClient::builder().backend(backend).build().spawn();
+        let mut events = bot.take_lossless_events().unwrap();
+        let mut request = ConnectRequest::new(AuthCredential::AccessToken {
+            token: AuthToken::try_new("bot-token").unwrap(),
+        })
+        .with_account_namespace("bot");
+        if !installation.initial_cursor_seeded {
+            request = request.start_after_current();
+        }
+        bot.connect(request).await.unwrap();
+
+        let mut handed_on = Vec::new();
+        while let Ok(Some(delivery)) =
+            tokio::time::timeout(Duration::from_secs(2), events.recv_delivery()).await
+        {
+            if let ClientEvent::MessageStored { message } = delivery.event()
+                && message.timestamp >= installation.accept_messages_after
+            {
+                handed_on.push(message.timestamp);
+            }
+            delivery.ack().await.unwrap();
+        }
+        bot.shutdown().await.unwrap();
+        inline.abort();
+        handed_on
+    }
+
+    #[tokio::test]
+    async fn a_message_written_while_setup_runs_is_accepted() {
+        // Setup also writes the person's own settings, in their home folder.
+        // So the test runs itself again with an empty folder as the home.
+        const OWN_HOME: &str = "INLINE_SETUP_TEST_HOME";
+        let Some(home) = env::var_os(OWN_HOME) else {
+            let home = tempfile::tempdir().unwrap();
+            let run = Command::new(env::current_exe().unwrap())
+                .arg("a_message_written_while_setup_runs_is_accepted")
+                .env("HOME", home.path())
+                .env(OWN_HOME, home.path())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+            assert!(home.path().join(".inline/config.toml").is_file());
+            return;
+        };
+
+        // This computer's clock is ten minutes ahead of Inline's.
+        inline_sdk::set_inline_protocol_server_time_offset_millis(Some(-10 * 60 * 1000));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let workspace = fs::canonicalize(home).unwrap();
+        let config = Config {
+            api_base_url: "http://127.0.0.1:1/v1".to_owned(),
+            realtime_url: format!("ws://{}/realtime", listener.local_addr().unwrap()),
+            data_dir: workspace.join("data"),
+            secrets_path: workspace.join("secrets.json"),
+            state_path: workspace.join("state.json"),
+            release_manifest_url: None,
+            release_install_url: None,
+        };
+        let provider = ProviderProbe {
+            provider_id: "claude",
+            display_name: "Claude",
+            executable: workspace.join("claude"),
+            provider_runtime: None,
+            version: "1".to_owned(),
+        };
+        let written_at = Arc::new(AtomicI64::new(0));
+        let inline = tokio::spawn(inline_with_someone_waiting(listener, written_at.clone()));
+        let mut owner = crate::owner_session::OwnerSession::connect(
+            &config,
+            AuthCredential::AccessToken {
+                token: AuthToken::try_new("person-token").unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+        let mut set_up = async || {
+            let me = proto::User {
+                id: 7,
+                ..Default::default()
+            };
+            provision_dev_bot(&config, &mut owner, me, &provider, &workspace, None)
+                .await
+                .unwrap()
+        };
+
+        // A bot setup makes. Its first message may come from a phone whose
+        // clock is a minute slow.
+        let started_at = inline_time();
+        let made = set_up().await;
+        let accepted_from = made.installation.accept_messages_after;
+        assert!(accepted_from <= written_at.load(Ordering::SeqCst));
+        assert!(accepted_from <= started_at - 60);
+        assert!(accepted_from >= started_at - 120);
+        let hi = written_at.load(Ordering::SeqCst);
+        assert_eq!(
+            handed_on_at_first_start(&made.installation, vec![hi]).await,
+            [hi]
+        );
+
+        // A bot that was there already, with no time saved for it. What was
+        // written to it before setup stays out.
+        let mut account = made.account;
+        account.providers[0].accept_messages_after = 0;
+        write_private_json(&made.paths.config, &account).unwrap();
+        let started_at = inline_time();
+        let found = set_up().await;
+        let accepted_from = found.installation.accept_messages_after;
+        assert_eq!(found.installation.bot_user_id, 42);
+        assert!(accepted_from <= written_at.load(Ordering::SeqCst));
+        assert!(accepted_from >= started_at);
+        assert!(found.installation.initial_cursor_seeded);
+
+        // A saved time stays as it is.
+        let again = set_up().await;
+        assert_eq!(again.installation.accept_messages_after, accepted_from);
+
+        // A bot found by its name after the saved one is gone. What was
+        // written to it before setup isn't handed on.
+        let (mut account, mut secrets) = (again.account, again.secrets);
+        account.providers[0].bot_user_id = 41;
+        secrets.providers[0].bot_user_id = 41;
+        write_private_json(&again.paths.config, &account).unwrap();
+        write_private_json(&again.paths.secrets, &secrets).unwrap();
+        let earlier = inline_time() - 60;
+        let found = set_up().await;
+        assert_eq!(found.installation.bot_user_id, 42);
+        assert!(!found.installation.initial_cursor_seeded);
+        let handed_on = handed_on_at_first_start(&found.installation, vec![earlier]).await;
+        assert!(handed_on.is_empty(), "{handed_on:?}");
+        let again = set_up().await;
+        assert!(!again.installation.initial_cursor_seeded);
+
+        drop(owner);
+        inline.await.unwrap();
     }
 
     #[test]
@@ -923,28 +1337,31 @@ mod tests {
     }
 
     #[test]
-    fn codex_command_catalog_exposes_session_continuity() {
-        let commands = agent_command_catalog("codex")
-            .into_iter()
-            .map(|command| command.command)
-            .collect::<Vec<_>>();
-        for required in ["projects", "sessions", "open", "release"] {
-            assert!(commands.iter().any(|command| command == required));
-        }
-        assert!(!commands.iter().any(|command| command == "history"));
-    }
-
-    #[test]
-    fn claude_command_catalog_exposes_projects_and_honest_history_import() {
-        let commands = agent_command_catalog("claude")
-            .into_iter()
-            .map(|command| command.command)
-            .collect::<Vec<_>>();
-        for required in ["projects", "history"] {
-            assert!(commands.iter().any(|command| command == required));
-        }
-        for unsupported in ["sessions", "open", "close", "release"] {
-            assert!(!commands.iter().any(|command| command == unsupported));
+    fn the_menu_offers_only_commands_the_bridge_answers() {
+        for provider in [
+            "codex",
+            "claude",
+            "opencode",
+            "amp",
+            "antigravity",
+            "pi",
+            "grok",
+        ] {
+            let names = agent_command_catalog(provider)
+                .into_iter()
+                .map(|command| command.command)
+                .collect::<Vec<_>>();
+            for name in &names {
+                assert!(
+                    super::super::v2::runtime::INLINE_COMMANDS.contains(&name.as_str()),
+                    "{provider} offers /{name}"
+                );
+            }
+            assert_eq!(
+                names.iter().any(|name| name == "sessions"),
+                matches!(provider, "codex" | "claude"),
+                "{provider}"
+            );
         }
     }
 }

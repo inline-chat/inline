@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use inline_agent_bridge::harness::{
-    AvailabilityMatrix, Catalog, CatalogFolder, CatalogMode, CatalogScope, ChildKind, ChildRef,
-    CompatTier, DEFAULT_HUB_CAPACITY, Delivery, EffectiveSettings, Event, EventHub, EventStream,
+    AvailabilityMatrix, Catalog, CatalogFolder, CatalogMode, CatalogScope, ChildKind, CompatTier,
+    DEFAULT_HUB_CAPACITY, Delivery, EffectiveSettings, Event, EventHub, EventStream,
     ExecutableInfo, ExecutableSource, HarnessDriver, HarnessFuture, Input, InputDisposition,
     InputReceipt, LiveWork, ModeId, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
     QueueEntryId, QueueOp, QueuedInput, ReleaseOutcome, Released, RunState, RuntimeHealth,
@@ -236,9 +236,8 @@ impl CodexHarness {
             effort: text(response.get("reasoningEffort")),
             speed: text(response.get("serviceTier")),
             permission_mode: super::mapper::permission_mode(&response),
-            mode: None,
+            mode: text(response.pointer("/collaborationMode/mode")),
             folder: text(response.get("cwd")).map(PathBuf::from),
-            ..EffectiveSettings::default()
         };
         let inner = match early {
             Some(inner) if inner.thread == thread => inner,
@@ -255,6 +254,7 @@ impl CodexHarness {
         *inner.model.lock().expect("model poisoned") =
             settings.model.as_ref().map(|model| model.value.clone());
         *inner.effort.lock().expect("effort poisoned") = settings.effort.clone();
+        *inner.mode.lock().expect("mode poisoned") = settings.mode.clone();
         inner.hub.emit(Event::Settings {
             effective: settings,
         });
@@ -339,7 +339,7 @@ impl CodexHarness {
                 let _ = control.shutdown().await;
                 // It stopped instead of answering, and usually says why: a
                 // Codex from npm can't start where `node` isn't found.
-                if matches!(error, PeerError::Closed)
+                if matches!(error, PeerError::Closed | PeerError::Io(_))
                     && let Some(reason) = errors.last().await
                 {
                     return Err(OpenError::Driver(DriverError::ProcessExited(reason)));
@@ -584,6 +584,27 @@ fn permission_modes(
     modes
 }
 
+/// Marks what a thread starts on without a pick: the model and level in the
+/// person's Codex settings, which its model list leaves out.
+fn mark_own(models: &mut Vec<DriverModelOption>, config: &Value) {
+    let set = |at| text(config.pointer(at)).filter(|value| !value.trim().is_empty());
+    if let Some(own) = set("/config/model") {
+        for model in models.iter_mut() {
+            model.is_default = model.value == own;
+        }
+        if !models.iter().any(|model| model.is_default) {
+            models.push(DriverModelOption::unlisted_default(&own, models));
+        }
+    }
+    // Inline takes a level only if the model lists it.
+    if let Some(level) = set("/config/model_reasoning_effort")
+        && let Some(own) = models.iter_mut().find(|model| model.is_default)
+        && own.reasoning.iter().any(|listed| listed.value == level)
+    {
+        own.default_reasoning = Some(level);
+    }
+}
+
 fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
     let mut seen = std::collections::HashSet::new();
     response
@@ -619,47 +640,72 @@ impl HarnessDriver for CodexHarness {
         self.info.lock().expect("runtime info poisoned").clone()
     }
 
-    fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
+    fn models<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
         Box::pin(async move {
             let connection = self.connection().await.map_err(open_to_driver)?;
-            let mut catalog = Catalog::default();
-            let models = connection
+            let listed = connection
                 .request(Request {
                     method: "model/list",
                     params: json!({"limit": 100, "includeHidden": false}),
                 })
                 .await
                 .map_err(peer_to_driver)?;
-            if let Ok(models) = serde_json::from_value::<crate::protocol::ModelListResponse>(models)
+            let Ok(listed) = serde_json::from_value::<crate::protocol::ModelListResponse>(listed)
+            else {
+                return Ok(Vec::new());
+            };
+            let mut models = listed
+                .data
+                .into_iter()
+                .filter(|model| !model.hidden)
+                .map(|model| DriverModelOption {
+                    label: if model.display_name.is_empty() {
+                        model.model.clone()
+                    } else {
+                        model.display_name
+                    },
+                    value: model.model,
+                    description: (!model.description.is_empty()).then_some(model.description),
+                    reasoning: model
+                        .supported_reasoning_efforts
+                        .into_iter()
+                        .map(|effort| DriverSettingOption {
+                            label: effort.reasoning_effort.clone(),
+                            value: effort.reasoning_effort,
+                            description: Some(effort.description),
+                            disabled: false,
+                        })
+                        .collect(),
+                    default_reasoning: (!model.default_reasoning_effort.is_empty())
+                        .then_some(model.default_reasoning_effort),
+                    is_default: model.is_default,
+                })
+                .collect();
+            if let Some(folder) = &scope.folder
+                && let Ok(config) = connection
+                    .request(super::delivery::config_request(folder))
+                    .await
             {
-                catalog.models = models
-                    .data
-                    .into_iter()
-                    .filter(|model| !model.hidden)
-                    .map(|model| DriverModelOption {
-                        label: if model.display_name.is_empty() {
-                            model.model.clone()
-                        } else {
-                            model.display_name
-                        },
-                        value: model.model,
-                        description: (!model.description.is_empty()).then_some(model.description),
-                        reasoning: model
-                            .supported_reasoning_efforts
-                            .into_iter()
-                            .map(|effort| DriverSettingOption {
-                                label: effort.reasoning_effort.clone(),
-                                value: effort.reasoning_effort,
-                                description: Some(effort.description),
-                                disabled: false,
-                            })
-                            .collect(),
-                        default_reasoning: (!model.default_reasoning_effort.is_empty())
-                            .then_some(model.default_reasoning_effort),
-                        is_default: model.is_default,
-                    })
-                    .collect();
+                mark_own(&mut models, &config);
             }
+            Ok(models)
+        })
+    }
+
+    /// A model alone would keep the last one's effort, or take the one in the
+    /// person's settings.
+    fn settings_go_together(&self) -> bool {
+        true
+    }
+
+    fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
+        Box::pin(async move {
+            let models = self.models(scope.clone()).await?;
+            let connection = self.connection().await.map_err(open_to_driver)?;
+            let mut catalog = Catalog {
+                models,
+                ..Catalog::default()
+            };
             if let Ok(profiles) = connection
                 .request(Request {
                     method: "permissionProfile/list",
@@ -743,6 +789,9 @@ impl HarnessDriver for CodexHarness {
             }
             if let Some(cursor) = &query.cursor {
                 params["cursor"] = json!(cursor.as_str());
+            }
+            if let Some(search) = &query.search {
+                params["searchTerm"] = json!(search);
             }
             let response = connection
                 .request(Request {
@@ -959,6 +1008,7 @@ struct SessionInner {
     /// The thread's reasoning effort, from its latest settings (`None`: the
     /// model's default).
     effort: StdMutex<Option<String>>,
+    mode: StdMutex<Option<String>>,
     queue: StdMutex<Vec<QueuedInput>>,
     /// Background terminals still running, from `thread/backgroundTerminals/list`.
     terminals: StdMutex<Vec<inline_agent_bridge::harness::ChildRef>>,
@@ -990,6 +1040,7 @@ impl SessionInner {
             thread,
             model: StdMutex::new(None),
             effort: StdMutex::new(None),
+            mode: StdMutex::new(None),
             queue: StdMutex::new(Vec::new()),
             terminals: StdMutex::new(Vec::new()),
             connection: Arc::downgrade(connection),
@@ -1050,6 +1101,7 @@ impl SessionInner {
                 // Each settings event is the whole thread's: no effort is
                 // the model's default.
                 *self.effort.lock().expect("effort poisoned") = effective.effort.clone();
+                *self.mode.lock().expect("mode poisoned") = effective.mode.clone();
             }
             if let Event::Queue { entries } = &event {
                 *self.queue.lock().expect("queue poisoned") = entries.clone();
@@ -1535,13 +1587,21 @@ impl Session for CodexSession {
                     self.inner.emit_all(lost);
                     InputDisposition::Started { turn }
                 }
-                Delivery::Steer { expected_turn, .. } => InputDisposition::Steered {
-                    turn: response
+                Delivery::Steer { expected_turn, .. } => {
+                    let turn = response
                         .get("turnId")
                         .and_then(Value::as_str)
                         .and_then(|turn| TurnId::new(turn).ok())
-                        .unwrap_or_else(|| expected_turn.clone()),
-                },
+                        .unwrap_or_else(|| expected_turn.clone());
+                    let unread = self
+                        .inner
+                        .mapper
+                        .lock()
+                        .expect("mapper poisoned")
+                        .steered(turn.clone(), input.id.clone());
+                    self.inner.emit_all(unread);
+                    InputDisposition::Steered { turn }
+                }
                 Delivery::Queue => InputDisposition::Queued {
                     entry: response
                         .pointer("/queuedSubmission/id")
@@ -1635,12 +1695,14 @@ impl Session for CodexSession {
             }
             let model = self.inner.model.lock().expect("model poisoned").clone();
             let effort = self.inner.effort.lock().expect("effort poisoned").clone();
+            let mode = self.inner.mode.lock().expect("mode poisoned").clone();
             let request = op_request(
                 &self.inner.thread,
                 TurnFacts {
                     active: active.as_ref(),
                     last_finished: last_finished.as_ref(),
                     child: child.as_ref(),
+                    mode: mode.as_deref(),
                 },
                 model.as_deref(),
                 effort.as_deref(),
@@ -1742,13 +1804,6 @@ impl Session for CodexSession {
                 .lock()
                 .expect("mapper poisoned")
                 .cancel_all();
-            let cancelled = events
-                .iter()
-                .filter_map(|event| match event {
-                    Event::InteractionClosed { id, .. } => Some(id.clone()),
-                    _ => None,
-                })
-                .collect();
             self.inner.emit_all(events);
             // The thread stays loaded through Codex's grace period; the stream
             // reports `Released` when `thread/closed` arrives.
@@ -1758,10 +1813,6 @@ impl Session for CodexSession {
             Ok(Released {
                 key: self.inner.key.clone(),
                 outcome: ReleaseOutcome::Unsubscribed,
-                cancelled_interactions: cancelled,
-                // Codex keeps its own queue across unload; nothing is held by Inline.
-                pending_inputs: Vec::new(),
-                stopped_children: Vec::<ChildRef>::new(),
             })
         })
     }
@@ -2041,10 +2092,14 @@ fn open_to_driver(error: OpenError) -> DriverError {
 fn open_error(error: PeerError) -> OpenError {
     if let PeerError::Remote(remote) = &error {
         let message = remote.message.to_ascii_lowercase();
-        if message.contains("conflict") || message.contains("live local writer") {
+        // "thread … already has an active writer": another Codex has it open.
+        if ["active writer", "live local writer", "conflict"]
+            .iter()
+            .any(|held| message.contains(held))
+        {
             return OpenError::HeldElsewhere(inline_agent_bridge::harness::HeldBy {
                 surface: inline_agent_bridge::harness::HeldSurface::Unknown,
-                detail: Some(remote.message.clone()),
+                detail: None,
             });
         }
         if message.contains("not found") || message.contains("no rollout") {
@@ -2333,6 +2388,58 @@ done
             .shutdown()
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn the_default_is_the_model_and_level_set_for_codex() {
+        let model = |value: &str, is_default| DriverModelOption {
+            value: value.to_owned(),
+            label: value.to_owned(),
+            description: None,
+            reasoning: ["low", "ultra"]
+                .map(|level| DriverSettingOption {
+                    value: level.to_owned(),
+                    label: level.to_owned(),
+                    description: None,
+                    disabled: false,
+                })
+                .to_vec(),
+            default_reasoning: Some("low".to_owned()),
+            is_default,
+        };
+        for (config, own, level) in [
+            (serde_json::json!({}), "astra", Some("low")),
+            (
+                serde_json::json!({"model": null, "model_reasoning_effort": "ultra"}),
+                "astra",
+                Some("ultra"),
+            ),
+            (
+                serde_json::json!({"model": "sol", "model_reasoning_effort": "ultra"}),
+                "sol",
+                Some("ultra"),
+            ),
+            // One that Codex doesn't list, and a level it lists nowhere.
+            (
+                serde_json::json!({"model": "mine", "model_reasoning_effort": "ultra"}),
+                "mine",
+                Some("ultra"),
+            ),
+            (
+                serde_json::json!({"model": "mine", "model_reasoning_effort": "odd"}),
+                "mine",
+                None,
+            ),
+        ] {
+            let mut models = vec![model("astra", true), model("sol", false)];
+            mark_own(&mut models, &serde_json::json!({ "config": config }));
+            let mut defaults = models.iter().filter(|model| model.is_default);
+            let default = defaults.next().unwrap();
+            assert_eq!(default.value, own);
+            assert_eq!(default.default_reasoning.as_deref(), level);
+            assert_eq!(default.reasoning, model("any", false).reasoning);
+            assert!(defaults.next().is_none());
+        }
     }
 
     #[test]
@@ -3112,5 +3219,15 @@ done
             profile(":danger-full-access", None),
         ]);
         assert!(modes.iter().all(|mode| mode.value != "auto"));
+    }
+
+    /// What Codex answers when the thread is open in its terminal or app.
+    #[test]
+    fn a_thread_another_codex_writes_is_open_elsewhere() {
+        let error = open_error(PeerError::Remote(crate::peer::RemoteError {
+            code: Some(-32600),
+            message: "thread 01a2a4f7 already has an active writer".to_owned(),
+        }));
+        assert!(matches!(error, OpenError::HeldElsewhere(_)), "{error}");
     }
 }

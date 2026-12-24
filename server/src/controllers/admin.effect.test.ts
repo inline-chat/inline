@@ -33,6 +33,7 @@ import {
 import {
   assertValidOpenApiDocument,
 } from "../core/http/openApiValidation"
+import { httpRequestBodyCaps, limitHttpRequestBody } from "../core/http/requestBodyLimit"
 import {
   SessionId,
   UserId,
@@ -402,6 +403,25 @@ const adminRequest = (
   })
 
 describe("AdminRouteGroup", () => {
+  it("reads a larger body for a signed-in admin", async () => {
+    const send = (kernel: ReturnType<typeof makeKernel>, path: string, size: number) => {
+      const request = adminRequest(path, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ count: 1 }).padEnd(size),
+      })
+      const limited = limitHttpRequestBody(request, ...httpRequestBodyCaps(request))
+      if (limited instanceof Response) throw new Error("Unexpected preflight failure")
+      return Promise.race([kernel.handler(limited.request), limited.limitReached])
+    }
+    await withKernel(async (kernel) => {
+      expect((await send(kernel, "/admin/invites/generate", 100_000)).status).toBe(200)
+      expect((await send(kernel, "/admin/auth/login", 100_000)).status).toBe(413)
+    })
+    await withKernel(async (kernel) => {
+      expect((await send(kernel, "/admin/invites/generate", 100_000)).status).toBe(401)
+    }, { probe: { calls: [], sessionTokens: [], session: null } })
+  })
+
   it("documents the complete current Admin route and method surface", () => {
     const spec = OpenApi.fromApi(
       makePlatformApiBase(

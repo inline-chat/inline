@@ -7,9 +7,10 @@
 
 mod delivery;
 mod mapper;
+mod prompt_notes;
 mod session;
 
-pub use delivery::{OpPlan, input_messages, op_plan, user_message};
+pub use delivery::{OpPlan, Outgoing, op_plan, outgoing, user_message};
 pub use mapper::{ALLOW, AnswerPlan, ClaudeMapper, DENY, RequestMapped};
 pub use session::{
     ClaudeHarness, ClaudeHarnessConfig, ClaudeSession, availability, parse_permission_modes,

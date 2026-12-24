@@ -35,6 +35,8 @@ import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { and, eq, inArray, isNotNull, isNull, max, sql } from "drizzle-orm"
 
+type Query = Pick<Transaction, "select" | "_query">
+
 const MAX_IMPORT_USERS = 256
 
 const nextRevision = () => sql`nextval('agent_grant_revision')`
@@ -134,17 +136,18 @@ export async function resolveAgentAccess(
   bot: DbUser,
   userId: number,
   actor?: DbUser,
+  query: Query = db,
 ): Promise<AgentAccess> {
   const ownerUserId = activeBotOwner(bot)
   if (ownerUserId === userId) {
     return { botUserId: bot.id, ownerUserId, isOwner: true, operations: 0 }
   }
-  const actorUser = actor?.id === userId ? actor : await UsersModel.getUserById(userId)
+  const actorUser = actor?.id === userId ? actor : await UsersModel.getUserById(userId, query)
   const actingFor = actingForUserId(actorUser)
   const viaOwner = actingFor !== null && actingFor !== userId && actingFor !== bot.id ? actingFor : null
   const isBot = actorUser?.bot === true
 
-  const rows = await db
+  const rows = await query
     .select({
       subjectUserId: agentGrants.subjectUserId,
       subjectSpaceId: agentGrants.subjectSpaceId,
@@ -156,7 +159,7 @@ export async function resolveAgentAccess(
 
   // Space and group grants reach people only; a bot gets them through its owner.
   const people = [...(isBot ? [] : [userId]), ...(viaOwner === null ? [] : [viaOwner])]
-  const memberships = await spaceAndGroupMemberships(people, rows)
+  const memberships = await spaceAndGroupMemberships(people, rows, query)
   const opsFor = (subject: number) =>
     rows.reduce((mask, row) => {
       const applies =
@@ -179,6 +182,7 @@ export async function resolveAgentAccess(
 async function spaceAndGroupMemberships(
   people: number[],
   rows: Array<{ subjectSpaceId: number | null; subjectGroupId: number | null }>,
+  query: Query,
 ): Promise<{ spaces: Map<number, Set<number>>; groups: Map<number, Set<number>> }> {
   const spaceIds = [...new Set(rows.flatMap((row) => row.subjectSpaceId === null ? [] : [row.subjectSpaceId]))]
   const groupIds = [...new Set(rows.flatMap((row) => row.subjectGroupId === null ? [] : [row.subjectGroupId]))]
@@ -190,7 +194,7 @@ async function spaceAndGroupMemberships(
     map.set(userId, set)
   }
   if (spaceIds.length > 0) {
-    const inSpaces = await db
+    const inSpaces = await query
       .select({ userId: members.userId, spaceId: members.spaceId })
       .from(members)
       .innerJoin(spaces, and(eq(spaces.id, members.spaceId), isNull(spaces.deleted)))
@@ -198,7 +202,7 @@ async function spaceAndGroupMemberships(
     for (const row of inSpaces) add(result.spaces, row.userId, row.spaceId)
   }
   if (groupIds.length > 0) {
-    const inGroups = await db
+    const inGroups = await query
       .select({ userId: userGroupMembers.userId, groupId: userGroupMembers.groupId })
       .from(userGroupMembers)
       .innerJoin(userGroups, eq(userGroups.id, userGroupMembers.groupId))

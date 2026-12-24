@@ -748,10 +748,8 @@ async fn prewarms_settings_and_applies_supported_selections() {
                 client_message_id: None,
             },
             TurnOptions {
-                // The model is selected already and has no such level, as when
-                // a saved level outlives a model change: the turn still runs.
                 model: Some("model-b".to_string()),
-                reasoning: Some("extreme".to_string()),
+                reasoning: Some("high".to_string()),
                 permissions: Some("plan".to_string()),
                 ..TurnOptions::default()
             },
@@ -772,7 +770,7 @@ async fn prewarms_settings_and_applies_supported_selections() {
     assert_eq!(
         selections.lock().expect("selection capture poisoned").len(),
         2,
-        "a selected or unoffered setting is not sent"
+        "a selected setting is not sent again"
     );
     driver.shutdown().await.expect("shutdown settings fixture");
 }

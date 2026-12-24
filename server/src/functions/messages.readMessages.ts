@@ -236,9 +236,9 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
       },
     ]
   } else if (didClearUnreadMark) {
+    // No sequence on the live copy: see markAsUnread.
     updates = [
       {
-        ...sequence,
         update: {
           oneofKind: "markAsUnread",
           markAsUnread: { peerId: outputPeer, unreadMark: false },

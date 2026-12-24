@@ -22,7 +22,11 @@ export async function ensureCanCreateSpaceThread(input: {
   return privacy
 }
 
-export async function ensureCanManageChatParticipants(chat: DbChat, userId: number): Promise<void> {
+export async function ensureCanManageChatParticipants(
+  chat: DbChat,
+  userId: number,
+  query?: Pick<Transaction, "select">,
+): Promise<void> {
   if (chat.spaceId == null) {
     if (chat.createdBy !== userId) {
       throw RealtimeRpcError.PeerIdInvalid()
@@ -30,7 +34,7 @@ export async function ensureCanManageChatParticipants(chat: DbChat, userId: numb
     return
   }
 
-  const privacy = await getSpacePrivacyContext(chat.spaceId, userId)
+  const privacy = await getSpacePrivacyContext(chat.spaceId, userId, { tx: query })
   if (chat.createdBy === userId || privacy.canManageMembers) {
     return
   }
@@ -52,15 +56,19 @@ export async function ensureCanAddChatParticipants(
     return
   }
 
-  await ensureCanManageChatParticipants(chat, userId)
+  await ensureCanManageChatParticipants(chat, userId, query)
 }
 
-export async function ensureUserCanParticipateInChat(chat: DbChat, userId: number): Promise<void> {
+export async function ensureUserCanParticipateInChat(
+  chat: DbChat,
+  userId: number,
+  query: Pick<Transaction, "select"> = db,
+): Promise<void> {
   if (chat.spaceId == null) {
     return
   }
 
-  const [row] = await db
+  const [row] = await query
     .select({ member: members })
     .from(members)
     .innerJoin(users, eq(members.userId, users.id))

@@ -12,7 +12,7 @@ use serde_json::{Number, Value};
 
 use super::{
     ChildRef, DecisionId, FieldId, InputId, InteractionId, ItemId, QueueEntryId, RunState,
-    SessionKey, SettingsChange, UserId,
+    SessionKey, UserId,
 };
 use crate::{
     AgentMessagePhase, DriverSettingOption, DriverUsageWindow, PlanStep, SessionCheckpoint, TurnId,
@@ -89,12 +89,6 @@ pub enum Event {
         /// The update.
         update: ChildUpdate,
     },
-    /// Another client took the session (`Some`) or let it go (`None`).
-    Held {
-        /// The holder, or `None` when free.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        by: Option<HeldBy>,
-    },
     /// The native session was renamed (Codex `thread/name/updated`).
     Renamed {
         /// New title.
@@ -132,7 +126,6 @@ impl Event {
             | Self::Turn { .. }
             | Self::Input { .. }
             | Self::State { .. }
-            | Self::Held { .. }
             | Self::Gap { .. } => true,
             Self::Item(item) => !matches!(item.update, ItemUpdate::Delta { .. }),
             _ => false,
@@ -572,6 +565,15 @@ pub struct Interaction {
     pub native: Value,
 }
 
+impl Interaction {
+    /// Whether a yes that counts for the thread answers it: it offers
+    /// [`Decision::ALLOW_IN_THREAD`].
+    pub fn takes_thread_yes(&self) -> bool {
+        matches!(&self.kind, InteractionKind::Approval { decisions, .. }
+            if decisions.iter().any(|decision| decision.id.as_str() == Decision::ALLOW_IN_THREAD))
+    }
+}
+
 /// What an interaction asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -682,6 +684,27 @@ pub struct Decision {
     /// Native decision value sent back verbatim.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub native: Value,
+}
+
+impl Decision {
+    /// Id of the lasting yes that counts for one Inline thread.
+    pub const ALLOW_IN_THREAD: &'static str = "allow_in_thread";
+
+    /// The lasting yes for a tool of a [`StdioMcpServer`](crate::StdioMcpServer)
+    /// that acts. It takes the place of the harness's own, which would count
+    /// for the whole project. The harness hears a plain yes (`native`) and
+    /// remembers nothing; the bridge keeps the choice with the thread and
+    /// gives this answer from then on.
+    pub fn allow_in_thread(native: Value) -> Self {
+        Self {
+            id: DecisionId::new(Self::ALLOW_IN_THREAD).expect("static decision id"),
+            label: "Yes, and don't ask again in this thread".to_owned(),
+            kind: DecisionKind::AcceptAndRemember,
+            description: None,
+            accepts_message: false,
+            native,
+        }
+    }
 }
 
 /// Decision category.
@@ -829,6 +852,9 @@ pub enum InputFact {
     },
     /// The harness dropped or cancelled it (Claude `cancelQueued`, queue delete).
     Cancelled,
+    /// The harness dropped it with the turn it was steered into, which was
+    /// cut off before the agent read it (Codex). It never ran.
+    Unread,
     /// The harness rejected it.
     Rejected {
         /// Native reason.
@@ -869,10 +895,6 @@ pub struct EffectiveSettings {
     /// Working folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
-    /// What the turn asked for and the harness does not offer now: it runs
-    /// on `model` and `effort` instead.
-    #[serde(default, skip_serializing_if = "SettingsChange::is_empty")]
-    pub not_offered: SettingsChange,
 }
 
 /// Token, context and account usage.

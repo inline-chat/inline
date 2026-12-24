@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { and, eq } from "drizzle-orm"
 import { db } from "@in/server/db"
-import { dialogs } from "@in/server/db/schema"
+import { chats, dialogs } from "@in/server/db/schema"
 import { UpdateBucket, updates } from "@in/server/db/schema/updates"
 import { updateDialogTranslation } from "@in/server/functions/messages.updateDialogTranslation"
 import { Sync } from "@in/server/modules/updates/sync"
@@ -134,6 +134,27 @@ describe("messages.updateDialogTranslation", () => {
     const [dialog] = await db.select().from(dialogs)
       .where(and(eq(dialogs.chatId, chat.id), eq(dialogs.userId, owner.id)))
     expect(dialog?.translationEnabled).toBe(false)
+  })
+
+  // A send holds the chat and then needs its people. Switching holds the person, so waiting for the chat would
+  // be a deadlock, and one of the two would fail.
+  test("switching doesn't wait for a message that is being sent in the chat", async () => {
+    const owner = await testUtils.createUser("translation-during-send@example.com")
+    const chat = await testUtils.createChat(null, "Busy", "thread", false, owner.id)
+    if (!chat) throw new Error("Chat not created")
+    await testUtils.addParticipant(chat.id, owner.id)
+    const peerId = { type: { oneofKind: "chat" as const, chat: { chatId: BigInt(chat.id) } } }
+    const context = testUtils.functionContext({ userId: owner.id, sessionId: 1 })
+    await updateDialogTranslation({ peerId, enabled: true }, context)
+
+    let switching: ReturnType<typeof updateDialogTranslation> | undefined
+    const first = await db.transaction(async (tx) => {
+      await tx.select({ id: chats.id }).from(chats).where(eq(chats.id, chat.id)).for("update")
+      switching = updateDialogTranslation({ peerId, enabled: false }, context)
+      return Promise.race([switching.then(() => "switched"), Bun.sleep(1_000).then(() => "waiting")])
+    })
+    await switching
+    expect(first).toBe("switched")
   })
 
   test("a disabled legacy value cannot be imported", async () => {

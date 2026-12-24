@@ -10,10 +10,12 @@
 //! Provenance (spec §5.1 rule 1), as Claude Code reads it over stdin:
 //!
 //! - The owner's words go as typed input with `origin: human`, unchanged.
-//!   Inline's note on them (the `<inline-message/>` envelope and any thread
-//!   context) goes just before, as its own `isSynthetic` message with
-//!   `shouldQuery: false`; Claude stores that as meta input its own apps hide,
-//!   and folds it into the next query.
+//!   Inline's note on them (the `<inline-message/>` envelope) is added to the
+//!   prompt by the `UserPromptSubmit` hook (`prompt_notes`). Thread context
+//!   goes just before, as its own `isSynthetic` message with
+//!   `shouldQuery: false`: Claude stores that as meta input its own apps hide,
+//!   folds it into the next query, and marks it as not the user's, which it
+//!   is not. Where the hook does not run, the note goes with the context.
 //! - Anyone else's words go as one `isSynthetic` message with `origin` unset,
 //!   which Claude frames to the model as a non-user source (Claude Code's
 //!   documented way to relay text the user did not write; stdin `channel` and
@@ -41,19 +43,43 @@ use crate::input::{Origin, Priority, UserContent, UserMessage};
 /// Largest attachment inlined as a content block; larger media are described.
 const MAX_INLINE_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 
-/// The stdin messages for one input: Inline's note when it travels apart from
-/// the text, then the input itself. The input id is the input message's uuid,
-/// so `command_lifecycle`, interrupt receipts and `user_message_uuids` name it
-/// directly; the note gets its own uuid.
-pub fn input_messages(session_id: &str, input: &Input) -> (Option<UserMessage>, UserMessage) {
+/// What one input writes to stdin.
+pub struct Outgoing {
+    /// Thread context, and Inline's note where no hook hands it over: a
+    /// message of its own with its own uuid, written first.
+    pub before: Option<UserMessage>,
+    /// Inline's note for the prompt hook.
+    pub prompt_note: Option<String>,
+    /// The input. Its uuid is the input id, so `command_lifecycle`, interrupt
+    /// receipts and `user_message_uuids` name it directly.
+    pub message: UserMessage,
+}
+
+/// The stdin messages for one input. `prompt_hook` says whether this session
+/// runs the `UserPromptSubmit` hook.
+pub fn outgoing(session_id: &str, input: &Input, prompt_hook: bool) -> Outgoing {
     let owner_voice = matches!(input.origin, ContractOrigin::Owner { .. })
         || (input.content.native_command
             && matches!(
                 input.origin,
                 ContractOrigin::Teammate { .. } | ContractOrigin::Agent { .. }
             ));
-    let note = owner_voice
-        .then(|| note_blocks(input))
+    // A command may run without a prompt of its own, and passive context
+    // starts none: neither reaches the hook.
+    let prompt_note = (prompt_hook
+        && matches!(input.origin, ContractOrigin::Owner { .. })
+        && !input.content.native_command
+        && !matches!(input.delivery, Delivery::Passive))
+    .then(|| input.sender_note());
+    let before = owner_voice
+        .then(|| {
+            let note = prompt_note
+                .is_none()
+                .then(|| UserContent::text_block(&input.sender_note()));
+            note.into_iter()
+                .chain(conversation_block(input))
+                .collect::<Vec<_>>()
+        })
         .filter(|blocks| !blocks.is_empty())
         .map(|blocks| {
             let mut note = UserMessage::new(UserContent::Blocks(blocks)).passive();
@@ -86,18 +112,22 @@ pub fn input_messages(session_id: &str, input: &Input) -> (Option<UserMessage>, 
         Delivery::Queue => message.priority = Some(Priority::Later),
         Delivery::Passive => message.should_query = Some(false),
     }
-    // The note waits in the same place as its message, so a queued message's
-    // note is not folded into the running turn.
-    let note = note.map(|mut note| {
-        note.priority = message.priority;
-        note
+    // It waits in the same place as its message, so what belongs to a queued
+    // message is not folded into the running turn.
+    let before = before.map(|mut before| {
+        before.priority = message.priority;
+        before
     });
-    (note, message)
+    Outgoing {
+        before,
+        prompt_note,
+        message,
+    }
 }
 
-/// The input message alone, as [`input_messages`] builds it.
+/// The input message alone, as [`outgoing`] builds it.
 pub fn user_message(session_id: &str, input: &Input) -> UserMessage {
-    input_messages(session_id, input).1
+    outgoing(session_id, input, true).message
 }
 
 /// Text the user did not write: one non-user message (`isSynthetic`, origin
@@ -117,13 +147,6 @@ fn relayed(input: &Input) -> UserMessage {
     message.is_synthetic = true;
     message.client_composed = true;
     message
-}
-
-/// Inline's note for the owner's words: the envelope, then any thread context.
-fn note_blocks(input: &Input) -> Vec<Value> {
-    let mut blocks = vec![UserContent::text_block(&input.sender_note())];
-    blocks.extend(conversation_block(input));
-    blocks
 }
 
 fn conversation_block(input: &Input) -> Option<Value> {
@@ -218,12 +241,13 @@ pub enum OpPlan {
 
 /// The plan for one operation. `rewind_input` resolves an input id to the
 /// user message uuid (they are the same for inputs Inline sent).
-pub fn op_plan(op: &Op) -> OpPlan {
+/// `level_picked`: the session runs on a level picked in Inline.
+pub fn op_plan(op: &Op, level_picked: bool) -> OpPlan {
     match op {
         Op::Interrupt { cancel_queued } => {
             OpPlan::Control(vec![request::interrupt(*cancel_queued)])
         }
-        Op::Settings { change, .. } => settings_requests(change),
+        Op::Settings { change, .. } => settings_requests(change, level_picked),
         Op::Compact => OpPlan::SlashCommand("/compact".into()),
         Op::Clear => OpPlan::SlashCommand("/clear".into()),
         Op::Rename { .. } | Op::Answer { .. } | Op::Sample { .. } => OpPlan::Session,
@@ -264,7 +288,7 @@ pub fn op_plan(op: &Op) -> OpPlan {
     }
 }
 
-fn settings_requests(change: &SettingsChange) -> OpPlan {
+fn settings_requests(change: &SettingsChange, level_picked: bool) -> OpPlan {
     if change.folder.is_some() {
         return OpPlan::Unavailable(
             "a Claude session keeps its folder; start new work to change it".into(),
@@ -280,8 +304,11 @@ fn settings_requests(change: &SettingsChange) -> OpPlan {
     if let Some(mode) = &change.permission_mode {
         requests.push(request::set_permission_mode(mode));
     }
-    if let Some(effort) = &change.effort {
-        requests.push(request::apply_flag_settings(json!({"effortLevel": effort})));
+    // Claude keeps a picked level for the next model; null takes it back.
+    if change.effort.is_some() || change.model.is_some() && level_picked {
+        requests.push(request::apply_flag_settings(
+            json!({"effortLevel": change.effort}),
+        ));
     }
     OpPlan::Control(requests)
 }
@@ -329,6 +356,33 @@ mod tests {
             .join("|")
     }
 
+    /// A session keeps the level picked for the last model.
+    #[test]
+    fn a_model_without_a_level_goes_to_its_usual_one() {
+        let requests = |model: Option<&str>, effort: Option<&str>, picked: bool| {
+            let change = SettingsChange {
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+                ..SettingsChange::default()
+            };
+            settings_requests(&change, picked)
+        };
+        let level = |level: Value| request::apply_flag_settings(json!({ "effortLevel": level }));
+        assert_eq!(
+            requests(Some("sonnet"), None, true),
+            OpPlan::Control(vec![request::set_model(Some("sonnet")), level(Value::Null)])
+        );
+        // The person's own level, from their Claude settings, stays.
+        assert_eq!(
+            requests(Some("sonnet"), None, false),
+            OpPlan::Control(vec![request::set_model(Some("sonnet"))])
+        );
+        assert_eq!(
+            requests(None, Some("high"), false),
+            OpPlan::Control(vec![level(json!("high"))])
+        );
+    }
+
     #[test]
     fn steer_and_queue_set_native_priorities() {
         let input = input(
@@ -343,20 +397,42 @@ mod tests {
     }
 
     #[test]
-    fn the_owners_words_stay_as_typed_and_the_note_goes_before() {
-        let (note, message) = input_messages(
+    fn the_owners_words_stay_as_typed_and_the_note_goes_through_the_prompt_hook() {
+        let sent = outgoing(
             "s",
             &input(
                 ContractOrigin::Owner { user: UserId(7) },
                 Delivery::Turn,
                 true,
             ),
+            true,
         );
-        let message = message.to_value();
+        let message = sent.message.to_value();
         assert_eq!(message["origin"], json!({"kind": "human"}));
         assert_eq!(text_of(&message), "Then write the changelog");
         assert!(message.get("isSynthetic").is_none());
-        let note = note.expect("note").to_value();
+        let note = sent.prompt_note.expect("note");
+        assert!(note.starts_with("<inline-message chat_id=\"9\""));
+        assert!(note.contains("role=\"owner\""));
+        // Nothing the user did not write stands before their words.
+        let before = sent.before.map(|before| text_of(&before.to_value()));
+        assert!(!before.unwrap_or_default().contains("<inline-message"));
+    }
+
+    #[test]
+    fn without_the_hook_the_note_goes_before_as_its_own_message() {
+        let sent = outgoing(
+            "s",
+            &input(
+                ContractOrigin::Owner { user: UserId(7) },
+                Delivery::Turn,
+                true,
+            ),
+            false,
+        );
+        assert!(sent.prompt_note.is_none());
+        let message = sent.message.to_value();
+        let note = sent.before.expect("note").to_value();
         assert_eq!(note["isSynthetic"], json!(true));
         assert_eq!(note["shouldQuery"], json!(false));
         assert_eq!(note["client_composed"], json!(true));
@@ -378,9 +454,10 @@ mod tests {
                 },
             },
         ] {
-            let (note, message) = input_messages("s", &input(origin, Delivery::Turn, true));
-            assert!(note.is_none());
-            let message = message.to_value();
+            let sent = outgoing("s", &input(origin, Delivery::Turn, true), true);
+            assert!(sent.before.is_none());
+            assert!(sent.prompt_note.is_none());
+            let message = sent.message.to_value();
             assert_eq!(message["isSynthetic"], json!(true));
             assert_eq!(message["client_composed"], json!(true));
             assert!(message.get("origin").is_none());
@@ -402,9 +479,10 @@ mod tests {
         );
         command.content.text = "/review the diff".into();
         command.content.native_command = true;
-        let (note, message) = input_messages("s", &command);
-        assert!(text_of(&note.expect("note").to_value()).contains("role=\"teammate\""));
-        let message = message.to_value();
+        let sent = outgoing("s", &command, true);
+        assert!(sent.prompt_note.is_none());
+        assert!(text_of(&sent.before.expect("note").to_value()).contains("role=\"teammate\""));
+        let message = sent.message.to_value();
         assert_eq!(text_of(&message), "/review the diff");
         assert!(message.get("isSynthetic").is_none());
         assert!(message.get("client_composed").is_none());

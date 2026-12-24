@@ -22,24 +22,6 @@
       },
       "native": [
         {
-          "client_composed": true,
-          "isSynthetic": true,
-          "message": {
-            "content": [
-              {
-                "text": "<inline-message from_user_id=\"101\" role=\"owner\"/>",
-                "type": "text"
-              }
-            ],
-            "role": "user"
-          },
-          "parent_tool_use_id": null,
-          "session_id": "5b1f8c1e-7d1a-4c55-9a0e-2f3c4d5e6f70",
-          "shouldQuery": false,
-          "type": "user",
-          "uuid": "<note>"
-        },
-        {
           "message": {
             "content": [
               {
@@ -57,7 +39,8 @@
           "type": "user",
           "uuid": "0d6a7c1e-1111-4a00-8000-000000000001"
         }
-      ]
+      ],
+      "prompt_note": "<inline-message from_user_id=\"101\" role=\"owner\"/>"
     },
     {
       "name": "teammate starts a turn",
@@ -152,25 +135,6 @@
       },
       "native": [
         {
-          "client_composed": true,
-          "isSynthetic": true,
-          "message": {
-            "content": [
-              {
-                "text": "<inline-message from_user_id=\"101\" role=\"owner\"/>",
-                "type": "text"
-              }
-            ],
-            "role": "user"
-          },
-          "parent_tool_use_id": null,
-          "priority": "now",
-          "session_id": "5b1f8c1e-7d1a-4c55-9a0e-2f3c4d5e6f70",
-          "shouldQuery": false,
-          "type": "user",
-          "uuid": "<note>"
-        },
-        {
           "message": {
             "content": [
               {
@@ -189,7 +153,8 @@
           "type": "user",
           "uuid": "0d6a7c1e-1111-4a00-8000-000000000004"
         }
-      ]
+      ],
+      "prompt_note": "<inline-message from_user_id=\"101\" role=\"owner\"/>"
     },
     {
       "name": "steer next is the default while the agent works",
@@ -210,25 +175,6 @@
       },
       "native": [
         {
-          "client_composed": true,
-          "isSynthetic": true,
-          "message": {
-            "content": [
-              {
-                "text": "<inline-message from_user_id=\"101\" role=\"owner\"/>",
-                "type": "text"
-              }
-            ],
-            "role": "user"
-          },
-          "parent_tool_use_id": null,
-          "priority": "next",
-          "session_id": "5b1f8c1e-7d1a-4c55-9a0e-2f3c4d5e6f70",
-          "shouldQuery": false,
-          "type": "user",
-          "uuid": "<note>"
-        },
-        {
           "message": {
             "content": [
               {
@@ -247,7 +193,8 @@
           "type": "user",
           "uuid": "0d6a7c1e-1111-4a00-8000-000000000005"
         }
-      ]
+      ],
+      "prompt_note": "<inline-message from_user_id=\"101\" role=\"owner\"/>"
     },
     {
       "name": "/queue waits for the current work",
@@ -265,25 +212,6 @@
         }
       },
       "native": [
-        {
-          "client_composed": true,
-          "isSynthetic": true,
-          "message": {
-            "content": [
-              {
-                "text": "<inline-message from_user_id=\"101\" role=\"owner\"/>",
-                "type": "text"
-              }
-            ],
-            "role": "user"
-          },
-          "parent_tool_use_id": null,
-          "priority": "later",
-          "session_id": "5b1f8c1e-7d1a-4c55-9a0e-2f3c4d5e6f70",
-          "shouldQuery": false,
-          "type": "user",
-          "uuid": "<note>"
-        },
         {
           "message": {
             "content": [
@@ -303,7 +231,8 @@
           "type": "user",
           "uuid": "0d6a7c1e-1111-4a00-8000-000000000006"
         }
-      ]
+      ],
+      "prompt_note": "<inline-message from_user_id=\"101\" role=\"owner\"/>"
     },
     {
       "name": "ambient conversation is passive context",
@@ -392,6 +321,16 @@
           "request": {
             "subtype": "set_model",
             "model": "sonnet"
+          }
+        },
+        {
+          "type": "control_request",
+          "request_id": "<any>",
+          "request": {
+            "subtype": "apply_flag_settings",
+            "settings": {
+              "effortLevel": null
+            }
           }
         }
       ]

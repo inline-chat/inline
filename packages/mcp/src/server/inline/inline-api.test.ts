@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ChatListKind, ChatListOrder, ChatListScope, CreateSubthreadResult, ForwardMessagesResult, GetChatParticipantsResult, MessageSendMode, Method, RpcResult, Update } from "@inline-chat/protocol/core"
 import type { Chat, GetChatsResult, GetSpaceMembersResult, Message, Space, User } from "@inline-chat/protocol/core"
+import { ProtocolClientError } from "@inline-chat/realtime-sdk"
 import { createInlineApi, resetSpaceLabelsForTests } from "./inline-api"
 
 const realtimeSdk = vi.hoisted(() => {
@@ -21,7 +22,8 @@ const realtimeSdk = vi.hoisted(() => {
   }
 })
 
-vi.mock("@inline-chat/realtime-sdk", () => ({
+vi.mock("@inline-chat/realtime-sdk", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@inline-chat/realtime-sdk")>(),
   InlineSdkClient: realtimeSdk.InlineSdkClient,
 }))
 
@@ -1287,6 +1289,159 @@ describe("createInlineApi", () => {
     } finally { await api.close() }
   })
 
+  describe("threads under direct messages", () => {
+    const thread = (id: bigint, title: string, parentChatId?: bigint): Chat =>
+      ({ id, title, date: 1n, lastMsgId: 1n, ...(parentChatId != null ? { parentChatId } : {}), peerId: { type: { oneofKind: "chat", chat: { chatId: id } } } })
+    const dm: Chat = { id: 20n, title: "Dena", date: 1n, lastMsgId: 1n, peerId: { type: { oneofKind: "user", user: { userId: 2n } } } }
+    const underDm = thread(21n, "Plan under Dena", 20n)
+    const deeper = thread(22n, "Plan deeper", 21n)
+    const home = thread(30n, "Plan home")
+    const underHome = thread(31n, "Plan under home", 30n)
+    // Its parent is a chat this user can't open.
+    const unknown = thread(41n, "Plan unknown", 40n)
+    const all = [dm, underDm, deeper, home, underHome, unknown]
+
+    const fixture = (grant: { allowDms: boolean; allowHomeThreads: boolean }, listed = all) => {
+      realtimeSdk.client.invoke.mockImplementation(async (method: Method, input: any) => {
+        if (method === Method.GET_CHATS) {
+          return { getChats: { chats: listed, dialogs: listed.map((chat) => ({ chatId: chat.id, unreadCount: 1 })), users: [], spaces: [], messages: [], folders: [] } }
+        }
+        if (method === Method.GET_CHAT) {
+          const chat = all.find((candidate) => candidate.id === input.getChat.peerId.type.chat.chatId)
+          if (!chat) throw new ProtocolClientError("rpc-error", { code: 400, message: "Chat ID is invalid" })
+          return { getChat: { chat } }
+        }
+        if (method === Method.GET_CHAT_HISTORY) return { getChatHistory: { messages: [message(1n, input.getChatHistory.peerId.type.chat.chatId, 2n, "plan")] } }
+        if (method === Method.GET_MESSAGES) return { getMessages: { messages: [] } }
+        if (method === Method.SEARCH_MESSAGES) return { searchMessages: { messages: [] } }
+        if (method === Method.GET_USERS) return { oneofKind: "getUsers", getUsers: { users: [] } }
+        if (method === Method.GET_CHAT_PARTICIPANTS) return { getChatParticipants: GetChatParticipantsResult.create() }
+        if (method === Method.SEND_MESSAGE) return { oneofKind: "sendMessage", sendMessage: { updates: [{ update: { oneofKind: "updateMessageId", updateMessageId: { messageId: 300n, randomId: 1n } } }] } }
+        throw new Error(`unexpected method ${Method[method]}`)
+      })
+      return createInlineApi({ baseUrl: "https://api.inline.test", token: "test-token", allowed: { allowedSpaceIds: [], ...grant } })
+    }
+    const lookedUp = () => realtimeSdk.client.invoke.mock.calls
+      .filter(([method]) => method === Method.GET_CHAT)
+      .map(([, input]) => input.getChat.peerId.type.chat.chatId)
+
+    it("leaves them out of lists, title search and unread when direct messages are off", async () => {
+      const api = fixture({ allowDms: false, allowHomeThreads: true })
+      try {
+        expect((await api.getEligibleChats()).map((chat) => chat.chatId).sort()).toEqual([30n, 31n])
+        expect((await api.resolveConversation("plan", 20)).candidates.map((chat) => chat.chatId).sort()).toEqual([30n, 31n])
+        expect((await api.unreadMessages({})).items.map((item) => item.chat.chatId).sort()).toEqual([30n, 31n])
+        // Listed parents need no lookup; only the unlisted one is read.
+        expect(lookedUp()).toEqual([40n])
+      } finally { await api.close() }
+    })
+
+    it("leaves them out of archive pages and keeps the server's cursor", async () => {
+      const api = fixture({ allowDms: false, allowHomeThreads: true }, [underDm, deeper, home, underHome, unknown])
+      const invoke = realtimeSdk.client.invoke.getMockImplementation()!
+      realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+        const result = await invoke(method, input)
+        return method === Method.GET_CHATS ? { getChats: { ...result.getChats, nextOffset: { chatId: 41n } } } : result
+      })
+      try {
+        const page = await api.listChats!({ includeSubthreads: true, limit: 5 })
+        expect(page.chats.map((chat) => chat.chatId)).toEqual([30n, 31n])
+        expect(page.nextAfterChatId).toBe(41n)
+        expect(lookedUp().sort()).toEqual([20n, 40n])
+      } finally { await api.close() }
+    })
+
+    const uses = (api: ReturnType<typeof createInlineApi>, chatId: bigint): Record<string, () => Promise<unknown>> => ({
+      get: () => api.getConversation({ chatId }),
+      open: () => api.openConversation!({ chatId }),
+      history: () => api.recentMessages({ chatId }),
+      context: () => api.messageContext({ chatId, anchorMessageId: 1n }),
+      messages: () => api.getMessages({ chatId, messageIds: [1n] }),
+      search: () => api.searchMessages({ chatId, query: "plan" }),
+      send: () => api.sendMessage({ chatId, text: "hi", sendMode: "normal", parseMarkdown: true }),
+      media: () => api.sendMediaMessage({ chatId, media: { kind: "photo", id: 5n }, sendMode: "normal", parseMarkdown: true }),
+      forwardFrom: () => api.forwardMessages({ sourceChatId: chatId, destinationChatId: 30n, messageIds: [1n] }),
+      forwardTo: () => api.forwardMessages({ sourceChatId: 30n, destinationChatId: chatId, messageIds: [1n] }),
+      subthread: () => api.createSubthread({ parentChatId: chatId }),
+    })
+
+    it.each([[21n, "under a direct message"], [22n, "deeper under one"], [41n, "under a chat this user can't open"]])("refuses to read, search or write chat %s, %s", async (chatId) => {
+      for (const use of Object.keys(uses(fixture({ allowDms: false, allowHomeThreads: true }), chatId))) {
+        const api = fixture({ allowDms: false, allowHomeThreads: true })
+        realtimeSdk.client.invoke.mockClear()
+        await expect(uses(api, chatId)[use]!(), use).rejects.toThrow("not in an allowed context")
+        // Refused on the chat itself, before any message or write.
+        expect(realtimeSdk.client.invoke.mock.calls.every(([method]) => method === Method.GET_CHAT), use).toBe(true)
+        await api.close()
+      }
+    })
+
+    it("still opens home threads and threads under them", async () => {
+      const api = fixture({ allowDms: false, allowHomeThreads: true })
+      try {
+        expect((await api.recentMessages({ chatId: 31n })).messages).toHaveLength(1)
+        expect((await api.recentMessages({ chatId: 30n })).messages).toHaveLength(1)
+        expect((await api.sendMessage({ chatId: 31n, text: "hi", sendMode: "normal", parseMarkdown: true })).messageId).toBe(300n)
+      } finally { await api.close() }
+    })
+
+    it("reports a failed parent lookup instead of deciding without it, and asks again next time", async () => {
+      const api = fixture({ allowDms: false, allowHomeThreads: true })
+      const invoke = realtimeSdk.client.invoke.getMockImplementation()!
+      let fail = true
+      realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+        if (fail && method === Method.GET_CHAT && input.getChat.peerId.type.chat.chatId === 30n) {
+          fail = false
+          throw new ProtocolClientError("timeout")
+        }
+        return invoke(method, input)
+      })
+      try {
+        await expect(api.recentMessages({ chatId: 31n })).rejects.toThrow("timeout")
+        expect((await api.recentMessages({ chatId: 31n })).messages).toHaveLength(1)
+      } finally { await api.close() }
+    })
+
+    it("reports a failed parent lookup in a list too", async () => {
+      const api = fixture({ allowDms: false, allowHomeThreads: true }, [home, underDm])
+      const invoke = realtimeSdk.client.invoke.getMockImplementation()!
+      realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+        if (method === Method.GET_CHAT) throw new ProtocolClientError("rpc-error", { code: 429, message: "Too many requests" })
+        return invoke(method, input)
+      })
+      try {
+        await expect(api.listChats!({ includeSubthreads: true, limit: 5 })).rejects.toThrow("Too many requests")
+      } finally { await api.close() }
+    })
+
+    it("follows a parent into a space, and closes threads whose parents form a loop", async () => {
+      const inSpace: Chat = { ...thread(50n, "Plan in a space"), spaceId: 9n }
+      const underSpace = thread(51n, "Plan under a space thread", 50n)
+      const loopA = thread(60n, "Plan loop", 61n)
+      const loopB = thread(61n, "Plan loop back", 60n)
+      const many = Array.from({ length: 20 }, (_, index) => thread(BigInt(100 + index), "Plan many", index % 2 ? 20n : 30n))
+      const api = fixture({ allowDms: false, allowHomeThreads: true }, [...all, inSpace, underSpace, loopA, loopB, ...many])
+      try {
+        const open = (await api.getEligibleChats()).map((chat) => chat.chatId)
+        expect(open.sort()).toEqual([30n, 31n, 51n, ...many.filter((chat) => chat.parentChatId === 30n).map((chat) => chat.id)].sort())
+      } finally { await api.close() }
+    })
+
+    it("changes nothing for the other choices, and looks nothing up", async () => {
+      const both = fixture({ allowDms: true, allowHomeThreads: true })
+      expect((await both.getEligibleChats()).map((chat) => chat.chatId).sort()).toEqual([20n, 21n, 22n, 30n, 31n, 41n])
+      await both.recentMessages({ chatId: 22n })
+      expect(lookedUp()).toEqual([22n])
+      await both.close()
+      realtimeSdk.client.invoke.mockClear()
+      const onlyDms = fixture({ allowDms: true, allowHomeThreads: false })
+      expect((await onlyDms.getEligibleChats()).map((chat) => chat.chatId)).toEqual([20n])
+      await expect(onlyDms.recentMessages({ chatId: 21n })).rejects.toThrow("not in an allowed context")
+      expect(lookedUp()).toEqual([21n])
+      await onlyDms.close()
+    })
+  })
+
   it("maps ordered forwarding receipts from protobuf updates, preserving repeated source IDs", async () => {
     const { api } = fixtureApi()
     const invokeContext = realtimeSdk.client.invoke.getMockImplementation()!
@@ -1300,6 +1455,22 @@ describe("createInlineApi", () => {
     } finally { await api.close() }
   })
 
+  it("names the forwarded messages that are gone and maps the rest", async () => {
+    const { api } = fixtureApi()
+    const invokeContext = realtimeSdk.client.invoke.getMockImplementation()!
+    const updates = [501n, 502n].map((messageId) => Update.create({ update: { oneofKind: "updateMessageId", updateMessageId: { messageId, randomId: 0n } } }))
+    realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+      if (method === Method.FORWARD_MESSAGES) return { forwardMessages: ForwardMessagesResult.create({ updates }) }
+      if (method === Method.GET_MESSAGES) return { getMessages: { messages: [{ id: 100n }] } }
+      return invokeContext(method, input)
+    })
+    try {
+      const result = await api.forwardMessages({ sourceChatId: 7n, destinationChatId: 8n, messageIds: [100n, 90n, 100n] })
+      expect(result.messages).toEqual([{ sourceMessageId: 100n, destinationMessageId: 501n }, { sourceMessageId: 100n, destinationMessageId: 502n }])
+      expect(result.missingMessageIds).toEqual([90n])
+    } finally { await api.close() }
+  })
+
   it.each(["source", "destination"])("checks %s forwarding context before invoking a mutation", async (disallowed) => {
     const { api, chats } = fixtureApi()
     chats[disallowed === "source" ? 0 : 1]!.spaceId = 20n
@@ -1309,12 +1480,16 @@ describe("createInlineApi", () => {
     } finally { await api.close() }
   })
 
-  it.each(["rpc error", "incomplete receipts"])("reports possible partial delivery after %s", async (failure) => {
+  it.each(["rpc error", "incomplete receipts", "a count that does not add up"])("reports possible partial delivery after %s", async (failure) => {
     const { api } = fixtureApi()
     const invokeContext = realtimeSdk.client.invoke.getMockImplementation()!
     realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+      if (method === Method.GET_MESSAGES) return { getMessages: { messages: [{ id: 100n }, { id: 99n }] } }
       if (method !== Method.FORWARD_MESSAGES) return invokeContext(method, input)
       if (failure === "rpc error") throw new Error("MESSAGE_ID_INVALID")
+      if (failure === "a count that does not add up") {
+        return { forwardMessages: ForwardMessagesResult.create({ updates: [Update.create({ update: { oneofKind: "updateMessageId", updateMessageId: { messageId: 501n, randomId: 0n } } })] }) }
+      }
       return { forwardMessages: ForwardMessagesResult.create({ updates: [] }) }
     })
     try {

@@ -4,7 +4,8 @@
 //   It is free again once that process is gone.
 // - A process is named by its pid and the time it started. The pid alone is not enough: after
 //   a waiter is killed, another program can get its pid, and a ticket that only names the pid
-//   would hold up the line for as long as that program runs.
+//   would hold up the line for as long as that program runs. Only a known, different start
+//   says so: when `ps` can't tell (it fails on a Mac out of memory), a live pid still counts.
 // - Waiters line up as ticket files in `queue/`, named by the time they joined. Only the
 //   oldest ticket whose process is alive may take the lock, so a waiter that polls more
 //   often can't pass one that came first. Tickets of dead processes are deleted.
@@ -42,10 +43,21 @@ export function isAlive(pid: number) {
   }
 }
 
-/** When each running process started, by pid. All of them in one look: asking `ps` for a list of pids fails as a whole on one bad pid. */
-export function processStarts() {
+/**
+ * When each running process started, by pid. All of them in one look: asking `ps` for a list of
+ * pids fails as a whole on one bad pid. Empty when `ps` can't start or fails: one that was
+ * stopped halfway can end in half a line, which would read as a different start.
+ */
+export function processStarts(ps = ["ps", "-axo", "pid=,lstart="]) {
   const starts = new Map<number, string>()
-  const out = Bun.spawnSync(["ps", "-axo", "pid=,lstart="], { env: { ...process.env, LC_ALL: "C" } }).stdout.toString()
+  let out: string
+  try {
+    const run = Bun.spawnSync(ps, { env: { ...process.env, LC_ALL: "C" } })
+    if (!run.success) return starts
+    out = run.stdout.toString()
+  } catch {
+    return starts
+  }
   for (const line of out.split("\n")) {
     const match = line.trim().match(/^(\d+)\s+(.+)$/)
     if (match) starts.set(Number(match[1]), match[2].trim())
@@ -60,9 +72,12 @@ export function heavyLock(state: string, alive: (pid: number) => boolean = isAli
   const ticketPid = (name: string) => Number(name.slice(name.indexOf("-") + 1, -".json".length))
   /** Adds when the owner's process started, so it can be told from a later one with its pid. */
   const stamped = (owner: Owner): Owner => ({ ...owner, procStart: owner.procStart ?? starts().get(owner.pid) })
-  /** Whether the process that wrote `owner` still runs. Without a recorded start, the pid decides. */
-  const running = (owner: Owner, started = starts()) =>
-    alive(owner.pid) && (!owner.procStart || started.get(owner.pid) === owner.procStart)
+  /** Whether the process that wrote `owner` still runs. Without a recorded or a current start, the pid decides. */
+  const running = (owner: Owner, started = starts()) => {
+    if (!alive(owner.pid)) return false
+    const start = started.get(owner.pid)
+    return !owner.procStart || !start || start === owner.procStart
+  }
 
   /** The live holder of the lock; undefined when it is free or its holder died. */
   function holder(): Owner | undefined {

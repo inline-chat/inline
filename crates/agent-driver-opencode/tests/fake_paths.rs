@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use futures_util::StreamExt;
 use inline_agent_bridge::harness::*;
-use inline_agent_bridge::{ProviderSessionId, TurnId, TurnOutcome};
+use inline_agent_bridge::{ProviderSessionId, StdioMcpTool, TurnId, TurnOutcome};
 use inline_agent_driver_opencode::api::Api;
 use inline_agent_driver_opencode::link::Link;
 use inline_agent_driver_opencode::service::{self, Endpoint, ServerInfo, ServiceConfig};
@@ -41,6 +41,8 @@ struct Script {
     /// `/api/info` answers 503 this many more times.
     starting: u32,
     prompt_status: Option<u16>,
+    /// The session's permissions can't be changed.
+    refuse_permissions: bool,
     interrupted: bool,
     /// `/api/command` lists nothing this many more times (a cold folder).
     cold_commands: u32,
@@ -556,8 +558,24 @@ async fn fork(State(fake): State<Fake>, axum::Json(body): axum::Json<Value>) -> 
     axum::Json(json!({"data": fake.session_info("ses_fork")}))
 }
 
+async fn patch_session(state: State<Fake>, body: axum::Json<Value>) -> StatusCode {
+    if state.script().refuse_permissions && body.get("permissions").is_some() {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    no_content(state, body).await
+}
+
 async fn no_content(State(fake): State<Fake>, axum::Json(body): axum::Json<Value>) -> StatusCode {
     record(&fake, "other", body).await;
+    StatusCode::NO_CONTENT
+}
+
+async fn permission_reply(
+    State(fake): State<Fake>,
+    Path((_, request)): Path<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> StatusCode {
+    record(&fake, "reply", json!({"request": request, "body": body})).await;
     StatusCode::NO_CONTENT
 }
 
@@ -625,7 +643,7 @@ async fn serve_as(folder: &std::path::Path, script: Script, pid: u32) -> (Fake, 
         .route("/api/event", get(event_stream))
         .route("/api/session", get(list_sessions))
         .route("/api/session/active", get(active))
-        .route("/api/session/{id}", get(get_session).patch(no_content))
+        .route("/api/session/{id}", get(get_session).patch(patch_session))
         .route("/api/session/{id}/inbox", get(inbox))
         .route(
             "/api/session/{id}/inbox/{inbox}",
@@ -633,6 +651,10 @@ async fn serve_as(folder: &std::path::Path, script: Script, pid: u32) -> (Fake, 
         )
         .route("/api/session/{id}/message", get(messages))
         .route("/api/session/{id}/permission", get(permissions))
+        .route(
+            "/api/session/{id}/permission/{request}/reply",
+            post(permission_reply),
+        )
         .route("/api/session/{id}/form", get(empty_data))
         .route("/api/session/{id}/prompt", post(prompt))
         .route("/api/session/{id}/synthetic", post(synthetic))
@@ -710,6 +732,29 @@ fn resume(folder: &std::path::Path) -> OpenSpec {
         after: None,
         output_mode: OutputMode::Detailed,
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_opens_in_its_permission_mode_or_not_at_all() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = Script {
+        refuse_permissions: true,
+        ..Script::default()
+    };
+    let (fake, url) = serve(folder.path(), script).await;
+    let harness = harness(&fake, url).await;
+    let mut spec = resume(folder.path());
+    spec.settings.permission_mode = Some("ask".into());
+    assert!(harness.open(spec.clone()).await.is_err());
+    fake.script().refuse_permissions = false;
+    harness.open(spec).await.unwrap();
+    let asked = fake.script().requests.clone();
+    assert!(
+        asked
+            .iter()
+            .any(|(_, body)| body.get("permissions").is_some()),
+        "{asked:?}"
+    );
 }
 
 async fn collect(events: &mut EventStream, wait: Duration) -> Vec<Event> {
@@ -1339,6 +1384,10 @@ fn with_computer_use() -> OpenCodeHarnessConfig {
         name: "computer-use".into(),
         command: "/opt/inline/computer-use".into(),
         args: vec!["mcp".into()],
+        tools: vec![
+            StdioMcpTool::new("snapshot", true),
+            StdioMcpTool::new("click", false),
+        ],
     }];
     config
 }
@@ -1353,6 +1402,151 @@ async fn requested(fake: &Fake, route: &str, count: usize, wait: Duration) -> Ve
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_first_asks_before_a_stdio_server_acts() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url) = serve(folder.path(), Script::default()).await;
+    let api = Api::new(Endpoint {
+        url,
+        password: Some(PASSWORD.into()),
+    })
+    .unwrap();
+    let link = Link::fixed(
+        api,
+        ServerInfo {
+            version: "2.2.5".into(),
+            pid: fake.pid,
+        },
+        ServiceConfig::new("/nonexistent/opencode"),
+    );
+    let harness = OpenCodeHarness::with_link(with_computer_use(), link)
+        .await
+        .unwrap();
+    let rulesets = || -> Vec<Vec<String>> {
+        fake.requests("other")
+            .iter()
+            .filter_map(|body| body["permissions"].as_array().cloned())
+            .map(|rules| {
+                rules
+                    .iter()
+                    .map(|rule| {
+                        assert_eq!(rule["effect"], "ask");
+                        rule["action"].as_str().unwrap().to_owned()
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let ask = ["edit", "shell", "webfetch", "computer-use_click"].map(str::to_owned);
+    let mode = |mode: &str| SettingsChange {
+        permission_mode: Some(mode.into()),
+        ..Default::default()
+    };
+    // A session opened again gets the rules, whatever it had before.
+    let mut spec = resume(folder.path());
+    spec.settings = mode("ask");
+    let session = harness.open(spec).await.unwrap();
+    assert_eq!(rulesets(), [ask.to_vec()]);
+    // So does a change while it is open; OpenCode's own rules take over again.
+    for value in ["default", "ask"] {
+        session
+            .control(Op::Settings {
+                change: mode(value),
+                scope: SettingsScope::Thread,
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(rulesets(), [ask.to_vec(), Vec::new(), ask.to_vec()]);
+}
+
+/// OpenCode saves an "always" for the whole project, so for the tools of a
+/// server the bridge adds the lasting yes belongs to the Inline thread:
+/// OpenCode hears a plain yes. Its own tools keep its own choice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lasting_yes_to_a_stdio_server_is_not_saved_in_opencode() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url) = serve(folder.path(), Script::default()).await;
+    let api = Api::new(Endpoint {
+        url,
+        password: Some(PASSWORD.into()),
+    })
+    .unwrap();
+    let link = Link::fixed(
+        api,
+        ServerInfo {
+            version: "2.2.5".into(),
+            pid: fake.pid,
+        },
+        ServiceConfig::new("/nonexistent/opencode"),
+    );
+    let harness = OpenCodeHarness::with_link(with_computer_use(), link)
+        .await
+        .unwrap();
+    let session = harness.open(resume(folder.path())).await.unwrap();
+    let mut events = session.events();
+    for (id, action, save) in [
+        ("per_click", "computer-use_click", json!(["*"])),
+        ("per_shell", "shell", json!(["git push *"])),
+        // Looking asks only by a rule of the person's own.
+        ("per_look", "computer-use_snapshot", json!(["*"])),
+        // Nothing OpenCode would remember: no lasting yes of either kind.
+        ("per_once", "computer-use_click", json!([])),
+    ] {
+        let _ = fake
+            .events
+            .send(json!({"id": id, "type": "permission.asked", "data": {
+            "sessionID": SESSION, "id": id, "action": action, "resources": ["*"], "save": save}}));
+    }
+    let offered: Vec<Vec<String>> = collect(&mut events, Duration::from_secs(1))
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Interaction(Interaction {
+                kind: InteractionKind::Approval { decisions, .. },
+                ..
+            }) => Some(
+                decisions
+                    .into_iter()
+                    .map(|decision| decision.label)
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    let always = ["Allow once", "Always allow", "Reject", "Reject and stop"];
+    let in_thread = [
+        "Allow once",
+        "Yes, and don't ask again in this thread",
+        "Reject",
+        "Reject and stop",
+    ];
+    let once = ["Allow once", "Reject", "Reject and stop"];
+    assert_eq!(offered[..3], [in_thread, always, always]);
+    assert_eq!(offered[3..], [once]);
+
+    for (id, decision) in [("per_click", "allow_in_thread"), ("per_shell", "always")] {
+        session
+            .control(Op::Answer {
+                interaction: InteractionId::new(id).unwrap(),
+                response: InteractionResponse::Decision {
+                    decision: DecisionId::new(decision).unwrap(),
+                    message: None,
+                },
+                by: UserId(1),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        fake.requests("reply"),
+        [
+            json!({"request": "per_click", "body": {"decision": "once"}}),
+            json!({"request": "per_shell", "body": {"decision": "always"}}),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

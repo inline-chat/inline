@@ -59,6 +59,7 @@ import {
   OpenApi,
 } from "effect/unstable/httpapi"
 import { parseLegacyElysiaBody } from "../../core/http/legacyElysiaBody"
+import { bodyAwaitingSignIn } from "../../core/http/requestBodyLimit"
 import { omitUndefinedObjectProperties } from "../../core/http/jsonResponseCompatibility"
 import {
   BOT_API_ID,
@@ -1876,6 +1877,7 @@ const authenticateBotRequest = (
     yield* BotAuthorization.use((authorization) =>
       authorization.requireBot(identity.userId),
     )
+    bodyAwaitingSignIn(webRequest)?.()
     return identity
   })
 
@@ -1886,9 +1888,7 @@ export const executeBotOperation = (
 ) =>
   Effect.gen(function* () {
     const webRequest = yield* HttpServerRequest.toWeb(request)
-    const uploadIdentity = operation === "uploadFile"
-      ? yield* authenticateBotRequest(webRequest, pathToken)
-      : undefined
+    const identity = yield* authenticateBotRequest(webRequest, pathToken)
     const input = operation === "uploadFile"
       ? yield* parseV1UploadRequest(request).pipe(
         Effect.mapError(() => new InvalidBotPayload({ reason: "parse" })),
@@ -1896,7 +1896,6 @@ export const executeBotOperation = (
         Effect.provide(BunPath.layer),
       )
       : yield* prepareInput(operation, webRequest)
-    const identity = uploadIdentity ?? (yield* authenticateBotRequest(webRequest, pathToken))
     const validatedInput = yield* validateInput(
       operation,
       input,
@@ -2007,6 +2006,7 @@ export const executeBotNotFound = (
 ) =>
   Effect.gen(function* () {
     const webRequest = yield* HttpServerRequest.toWeb(request)
+    yield* authenticateBotRequest(webRequest, pathToken)
     if (
       webRequest.method !== "GET" &&
       webRequest.method !== "HEAD" &&
@@ -2019,7 +2019,6 @@ export const executeBotNotFound = (
           new InvalidBotPayload({ reason: "parse" }),
       })
     }
-    yield* authenticateBotRequest(webRequest, pathToken)
     return yield* Effect.fail(
       new BotPublicError({
         error: "METHOD_NOT_FOUND",

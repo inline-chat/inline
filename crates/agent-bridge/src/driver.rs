@@ -150,6 +150,38 @@ pub struct StdioMcpServer {
     pub command: std::path::PathBuf,
     /// Its arguments.
     pub args: Vec<String>,
+    /// Its tools. A permission mode that asks also asks before the ones that
+    /// act; the ones that only look run freely.
+    pub tools: Vec<StdioMcpTool>,
+}
+
+impl StdioMcpServer {
+    /// The names of its tools that act.
+    pub fn acting(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .iter()
+            .filter(|tool| !tool.read_only)
+            .map(|tool| tool.name.as_str())
+    }
+}
+
+/// One tool of a [`StdioMcpServer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StdioMcpTool {
+    /// Its name on the server, without the server's own.
+    pub name: String,
+    /// It only looks, and changes nothing.
+    pub read_only: bool,
+}
+
+impl StdioMcpTool {
+    /// A tool by name, and whether it only looks.
+    pub fn new(name: impl Into<String>, read_only: bool) -> Self {
+        Self {
+            name: name.into(),
+            read_only,
+        }
+    }
 }
 
 impl HostToolConfiguration {
@@ -243,11 +275,6 @@ pub struct DriverCapabilities {
     /// Whether a cancellation-safe, read-only account usage query is available.
     #[serde(default)]
     pub usage_limits: bool,
-    /// Whether loading a cold settings catalog starts a provider session.
-    ///
-    /// Session managers use this to serialize first-use settings with session
-    /// creation and to avoid racing a fresh session against durable resume.
-    pub settings_catalog_starts_session: bool,
     /// Whether the driver exposes a session-scoped provider command catalog.
     pub session_commands: bool,
     /// The driver's mid-turn steering mode.
@@ -513,6 +540,27 @@ pub struct DriverModelOption {
     pub is_default: bool,
 }
 
+impl DriverModelOption {
+    /// The model a person set for the provider, as the default, when it isn't
+    /// `listed`. Which levels it takes is unknown, so it offers all of them.
+    pub fn unlisted_default(value: &str, listed: &[Self]) -> Self {
+        let mut reasoning: Vec<DriverSettingOption> = Vec::new();
+        for level in listed.iter().flat_map(|model| &model.reasoning) {
+            if !reasoning.iter().any(|known| known.value == level.value) {
+                reasoning.push(level.clone());
+            }
+        }
+        Self {
+            value: value.to_owned(),
+            label: value.to_owned(),
+            description: None,
+            reasoning,
+            default_reasoning: None,
+            is_default: true,
+        }
+    }
+}
+
 /// One opaque provider setting choice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriverSettingOption {
@@ -534,6 +582,9 @@ pub enum ApprovalOption {
     ApproveOnce,
     /// Allow the operation for the remainder of the provider session.
     ApproveForSession,
+    /// Allow it for the Inline thread: the bridge remembers, and the provider
+    /// hears [`ApprovalDecision::ApproveOnce`].
+    ApproveInThread,
     /// Reject the pending operation without necessarily ending the turn.
     Reject,
     /// Reject the pending operation and cancel its turn.
@@ -1566,15 +1617,6 @@ pub trait AgentDriver: Send + Sync {
     /// Returns the driver's current, conservative capability declaration.
     fn capabilities(&self) -> DriverCapabilities;
 
-    /// Returns the exact provider-visible correlation used for one Inline
-    /// input, when the provider preserves it in later session history.
-    fn session_input_correlation(
-        &self,
-        _direction_id: &crate::DirectionId,
-    ) -> Option<crate::SessionInputCorrelation> {
-        None
-    }
-
     /// Installs a bridge-owned host-tool catalog for this driver epoch.
     /// Drivers must fail closed unless their advertised transport can carry it.
     fn configure_host_tools(&self, _configuration: HostToolConfiguration) -> DriverResult<()> {
@@ -1741,11 +1783,6 @@ pub enum DriverError {
 }
 
 impl DriverError {
-    /// Whether this error seals the current provider connection epoch.
-    pub const fn ends_epoch(&self) -> bool {
-        matches!(self, Self::ProcessExited(_) | Self::EpochEnded(_))
-    }
-
     /// What went wrong, for the person in the chat. `Display` adds the kind
     /// of failure, which only helps in a log.
     pub fn reason(&self) -> &str {

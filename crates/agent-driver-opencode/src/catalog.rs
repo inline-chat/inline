@@ -21,6 +21,7 @@ use std::time::Duration;
 use inline_agent_bridge::harness::{Catalog, CatalogFolder, CatalogMode, ModeId};
 use inline_agent_bridge::{
     DriverCommand, DriverCommandInput, DriverModelOption, DriverSettingOption, DriverUsageWindow,
+    StdioMcpServer,
 };
 use serde_json::{Value, json};
 
@@ -30,7 +31,8 @@ use crate::api::{Api, ApiError, Query, data};
 /// approvals). OpenCode's agents allow everything but `.env` reads by default,
 /// and the plan agent denies edits.
 pub const PERMISSION_DEFAULT: &str = "default";
-/// Permission preset: ask before edits, shell commands and fetches.
+/// Permission preset: ask before edits, shell commands, fetches and operating
+/// apps.
 pub const PERMISSION_ASK: &str = "ask";
 
 /// The permission presets Inline offers.
@@ -44,7 +46,7 @@ pub fn permission_modes() -> Vec<DriverSettingOption> {
         option(
             PERMISSION_ASK,
             "Ask first",
-            Some("Ask before edits, shell commands and web fetches"),
+            Some("Ask before edits, shell commands, web fetches and using apps"),
         ),
     ]
 }
@@ -54,17 +56,34 @@ pub fn permission_modes() -> Vec<DriverSettingOption> {
 /// OpenCode evaluates agent rules, then session rules, and the last match
 /// wins; `PATCH /api/session/{id}` replaces the session rules. An empty
 /// ruleset leaves OpenCode's own. There is deliberately no blanket allow:
-/// a session `*` rule would override the plan agent's edit deny.
-pub fn permission_rules(mode: &str) -> Option<Value> {
+/// a session `*` rule would override the plan agent's edit deny. OpenCode
+/// checks an MCP tool by its own name, so each tool of `servers` that acts
+/// gets a rule of its own.
+pub fn permission_rules(mode: &str, servers: &[StdioMcpServer]) -> Option<Value> {
     match mode {
         PERMISSION_DEFAULT => Some(json!([])),
-        PERMISSION_ASK => Some(json!([
-            {"action": "edit", "resource": "*", "effect": "ask"},
-            {"action": "shell", "resource": "*", "effect": "ask"},
-            {"action": "webfetch", "resource": "*", "effect": "ask"},
-        ])),
+        PERMISSION_ASK => Some(
+            ["edit", "shell", "webfetch"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(acting_tools(servers))
+                .map(|action| json!({"action": action, "resource": "*", "effect": "ask"}))
+                .collect(),
+        ),
         _ => None,
     }
+}
+
+/// The tools of `servers` that act, by OpenCode's names (`<server>_<tool>`).
+pub fn acting_tools(servers: &[StdioMcpServer]) -> Vec<String> {
+    servers
+        .iter()
+        .flat_map(|server| {
+            server
+                .acting()
+                .map(|tool| format!("{}_{tool}", server.name))
+        })
+        .collect()
 }
 
 fn option(value: &str, label: &str, description: Option<&str>) -> DriverSettingOption {
@@ -77,20 +96,18 @@ fn option(value: &str, label: &str, description: Option<&str>) -> DriverSettingO
 }
 
 /// Parses `providerID/id` (optionally `#variant`) into an OpenCode model ref.
-pub fn model_ref(value: &str, effort: Option<&str>) -> Option<Value> {
-    let (provider, rest) = value.split_once('/')?;
+/// OpenCode refuses a name without a provider itself.
+pub fn model_ref(value: &str, effort: Option<&str>) -> Value {
+    let (provider, rest) = value.split_once('/').unwrap_or(("", value));
     let (id, variant) = match rest.split_once('#') {
         Some((id, variant)) => (id, Some(variant)),
         None => (rest, None),
     };
-    if provider.is_empty() || id.is_empty() {
-        return None;
-    }
     let mut reference = json!({"providerID": provider, "id": id});
     if let Some(variant) = effort.or(variant).filter(|variant| !variant.is_empty()) {
         reference["variant"] = json!(variant);
     }
-    Some(reference)
+    reference
 }
 
 /// `providerID/id` for an OpenCode model ref.
@@ -186,7 +203,7 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
         skills = api.get("api/skill", query()).await;
     }
     Ok(Catalog {
-        models: models_from(&models, default.as_deref()),
+        models: models_from(&models, own_model(&agents), default.as_deref()),
         speeds: Vec::new(),
         permission_modes: permission_modes(),
         modes: modes_from(&agents),
@@ -204,8 +221,22 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
     })
 }
 
-/// Enabled, non-deprecated language models, default first.
-pub fn models_from(models: &Value, default: Option<&str>) -> Vec<DriverModelOption> {
+/// The model a new session runs before OpenCode's default: the one set for
+/// the agent it starts with, which OpenCode lists first.
+fn own_model(agents: &Value) -> Option<&Value> {
+    visible_agents(agents, true)
+        .next()?
+        .get("model")
+        .filter(|model| !model.is_null())
+}
+
+/// Enabled, non-deprecated language models, default first. The default is
+/// `own` where it is listed.
+pub fn models_from(
+    models: &Value,
+    own: Option<&Value>,
+    default: Option<&str>,
+) -> Vec<DriverModelOption> {
     let mut options: Vec<DriverModelOption> = models
         .as_array()
         .into_iter()
@@ -251,6 +282,19 @@ pub fn models_from(models: &Value, default: Option<&str>) -> Vec<DriverModelOpti
             })
         })
         .collect();
+    if let Some(own) = own
+        && let Some(at) = options
+            .iter()
+            .position(|model| model_value(own).as_ref() == Some(&model.value))
+    {
+        for (index, model) in options.iter_mut().enumerate() {
+            model.is_default = index == at;
+        }
+        let model = &mut options[at];
+        let level = own.get("variant").and_then(Value::as_str);
+        let level = level.filter(|level| model.reasoning.iter().any(|one| one.value == *level));
+        model.default_reasoning = level.map(str::to_owned);
+    }
     options.sort_by_key(|model| !model.is_default);
     options
 }
@@ -490,19 +534,24 @@ pub fn title_case(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use inline_agent_bridge::StdioMcpTool;
+
     use super::*;
 
     #[test]
     fn model_refs_round_trip_opencode_reference_form() {
         assert_eq!(
-            model_ref("anthropic/claude-sonnet-5", Some("high")).unwrap(),
+            model_ref("anthropic/claude-sonnet-5", Some("high")),
             json!({"providerID": "anthropic", "id": "claude-sonnet-5", "variant": "high"})
         );
         assert_eq!(
-            model_ref("openai/gpt-6#low", None).unwrap(),
+            model_ref("openai/gpt-6#low", None),
             json!({"providerID": "openai", "id": "gpt-6", "variant": "low"})
         );
-        assert!(model_ref("nonsense", None).is_none());
+        assert_eq!(
+            model_ref("nonsense", None),
+            json!({"providerID": "", "id": "nonsense"})
+        );
         assert_eq!(
             model_value(&json!({"providerID": "a", "id": "b", "variant": "x"})).as_deref(),
             Some("a/b")
@@ -519,7 +568,7 @@ mod tests {
             {"id": "img", "providerID": "p", "name": "Image", "type": "image", "variants": []},
             {"id": "m4", "providerID": "q", "name": "Four", "variants": []},
         ]);
-        let options = models_from(&models, Some("q/m4"));
+        let options = models_from(&models, None, Some("q/m4"));
         assert_eq!(
             options
                 .iter()
@@ -531,6 +580,22 @@ mod tests {
         assert_eq!(options[1].reasoning.len(), 2);
         assert_eq!(options[1].description.as_deref(), Some("200k context"));
         assert_eq!(context_window(&models, "p/m1"), Some(200000));
+        // A model set for the agent a session starts with runs instead.
+        let agents = json!([
+            {"id": "build", "mode": "primary",
+             "model": {"providerID": "p", "id": "m1", "variant": "high"}},
+            {"id": "plan", "mode": "primary", "model": {"providerID": "q", "id": "m4"}},
+        ]);
+        let options = models_from(&models, own_model(&agents), Some("q/m4"));
+        assert_eq!(options[0].value, "p/m1");
+        assert_eq!(options[0].default_reasoning.as_deref(), Some("high"));
+        assert!(options[0].is_default && !options[1].is_default);
+        // One that isn't offered leaves OpenCode's default.
+        let gone = json!({"providerID": "p", "id": "m3"});
+        assert_eq!(
+            models_from(&models, Some(&gone), Some("q/m4"))[0].value,
+            "q/m4"
+        );
     }
 
     #[test]
@@ -581,12 +646,32 @@ mod tests {
 
     #[test]
     fn permission_presets_map_to_session_rules() {
+        let computer = [StdioMcpServer {
+            name: "computer".into(),
+            command: "/usr/local/bin/inline".into(),
+            args: Vec::new(),
+            tools: vec![
+                StdioMcpTool::new("snapshot", true),
+                StdioMcpTool::new("click", false),
+                StdioMcpTool::new("type_text", false),
+            ],
+        }];
+        // Tools that act ask by name; the ones that look get no rule.
         assert_eq!(
-            permission_rules(PERMISSION_ASK).unwrap()[1]["action"],
-            "shell"
+            permission_rules(PERMISSION_ASK, &computer).unwrap(),
+            json!([
+                {"action": "edit", "resource": "*", "effect": "ask"},
+                {"action": "shell", "resource": "*", "effect": "ask"},
+                {"action": "webfetch", "resource": "*", "effect": "ask"},
+                {"action": "computer_click", "resource": "*", "effect": "ask"},
+                {"action": "computer_type_text", "resource": "*", "effect": "ask"},
+            ])
         );
-        assert_eq!(permission_rules(PERMISSION_DEFAULT).unwrap(), json!([]));
-        assert!(permission_rules("bypassPermissions").is_none());
+        assert_eq!(
+            permission_rules(PERMISSION_DEFAULT, &computer).unwrap(),
+            json!([])
+        );
+        assert!(permission_rules("bypassPermissions", &computer).is_none());
         assert_eq!(title_case("deep-think"), "Deep think");
     }
 }

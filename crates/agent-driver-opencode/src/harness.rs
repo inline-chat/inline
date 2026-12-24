@@ -237,6 +237,12 @@ impl Shared {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// The session rules for a permission preset, covering the stdio servers
+    /// Inline adds; `None` for an unknown preset.
+    pub(crate) fn permission_rules(&self, mode: &str) -> Option<Value> {
+        crate::catalog::permission_rules(mode, &self.config.stdio_mcp_servers)
+    }
+
     /// Forgets a released handle, unless a newer one holds the session.
     pub(crate) fn forget(&self, session: &str, inner: &SessionInner) {
         let mut state = self.state();
@@ -526,6 +532,11 @@ impl HarnessDriver for OpenCodeHarness {
         }
     }
 
+    /// The effort is a variant of the model.
+    fn settings_go_together(&self) -> bool {
+        true
+    }
+
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
         Box::pin(async move {
             let shared = &self.shared;
@@ -634,17 +645,15 @@ impl HarnessDriver for OpenCodeHarness {
                     if let Some(title) = &spec.title {
                         body["title"] = json!(title);
                     }
-                    if let Some(model) = &spec.settings.model
-                        && let Some(reference) =
-                            crate::catalog::model_ref(model, spec.settings.effort.as_deref())
-                    {
-                        body["model"] = reference;
+                    if let Some(model) = &spec.settings.model {
+                        body["model"] =
+                            crate::catalog::model_ref(model, spec.settings.effort.as_deref());
                     }
                     if let Some(rules) = spec
                         .settings
                         .permission_mode
                         .as_deref()
-                        .and_then(crate::catalog::permission_rules)
+                        .and_then(|mode| shared.permission_rules(mode))
                     {
                         body["permissions"] = rules;
                     }
@@ -654,11 +663,35 @@ impl HarnessDriver for OpenCodeHarness {
                         .map(data)
                         .unwrap_or_default()
                 }
-                OpenMode::Resume { session } => api
-                    .get(&format!("api/session/{}", session.as_str()), Query::new())
-                    .await
-                    .map(data)
-                    .map_err(api_open_error)?,
+                OpenMode::Resume { session } => {
+                    let path = format!("api/session/{}", session.as_str());
+                    let read = || async {
+                        api.get(&path, Query::new())
+                            .await
+                            .map(data)
+                            .map_err(api_open_error)
+                    };
+                    let info = read().await?;
+                    // OpenCode runs a session in its own folder. One that is
+                    // gone can't be worked in: it moves to the one asked for.
+                    let gone = info
+                        .pointer("/location/directory")
+                        .and_then(Value::as_str)
+                        .is_some_and(|saved| !Path::new(saved).is_dir());
+                    if gone {
+                        let to = json!({"directory": spec.folder.display().to_string()});
+                        api.post(&format!("{path}/move"), to)
+                            .await
+                            .map_err(|error| {
+                                OpenError::Driver(DriverError::Unavailable(format!(
+                                    "OpenCode could not move the session out of its missing folder: {error}"
+                                )))
+                            })?;
+                        read().await?
+                    } else {
+                        info
+                    }
+                }
                 OpenMode::Fork { session, at } => {
                     let before = match at {
                         Some(point) => fork_boundary(&api, session.as_str(), point).await?,
@@ -702,6 +735,7 @@ impl HarnessDriver for OpenCodeHarness {
                 connection.link.clone(),
                 connection.bus.clone(),
                 Arc::downgrade(shared),
+                crate::catalog::acting_tools(&shared.config.stdio_mcp_servers),
             );
             shared
                 .state()
@@ -741,7 +775,7 @@ impl HarnessDriver for OpenCodeHarness {
                 log::warn!(target: "inline::opencode", "could not attach Inline's guide to {id}: {error}");
             }
             if !matches!(spec.mode, OpenMode::Start) {
-                apply_settings(&api, &id, &spec).await;
+                apply_settings(shared, &api, &id, &spec).await?;
             }
             restore(shared, &inner, &api, &info, &folder, &spec).await;
             inner.follow(receiver);
@@ -750,14 +784,19 @@ impl HarnessDriver for OpenCodeHarness {
     }
 }
 
-/// Settings for a resumed or forked session.
-async fn apply_settings(api: &crate::api::Api, id: &str, spec: &OpenSpec) {
+/// Settings for a resumed or forked session. One that doesn't take its
+/// permission mode isn't opened: it would run in the mode it had.
+async fn apply_settings(
+    shared: &Shared,
+    api: &crate::api::Api,
+    id: &str,
+    spec: &OpenSpec,
+) -> Result<(), OpenError> {
     if let Some(model) = &spec.settings.model
-        && let Some(reference) = crate::catalog::model_ref(model, spec.settings.effort.as_deref())
         && let Err(error) = api
             .post(
                 &format!("api/session/{id}/model"),
-                json!({"model": reference}),
+                json!({"model": crate::catalog::model_ref(model, spec.settings.effort.as_deref())}),
             )
             .await
     {
@@ -767,18 +806,18 @@ async fn apply_settings(api: &crate::api::Api, id: &str, spec: &OpenSpec) {
         .settings
         .permission_mode
         .as_deref()
-        .and_then(crate::catalog::permission_rules)
-        && let Err(error) = api
-            .send(
-                Method::PATCH,
-                &format!("api/session/{id}"),
-                Query::new(),
-                Some(json!({"permissions": rules})),
-            )
-            .await
+        .and_then(|mode| shared.permission_rules(mode))
     {
-        log::warn!(target: "inline::opencode", "could not set permissions of {id}: {error}");
+        api.send(
+            Method::PATCH,
+            &format!("api/session/{id}"),
+            Query::new(),
+            Some(json!({"permissions": rules})),
+        )
+        .await
+        .map_err(api_open_error)?;
     }
+    Ok(())
 }
 
 /// Brings a newly held session up to date: settings, a running turn,
@@ -847,7 +886,6 @@ async fn restore(
             permission_mode: spec.settings.permission_mode.clone(),
             mode: info.get("agent").and_then(Value::as_str).map(str::to_owned),
             folder: Some(folder.to_path_buf()),
-            ..Default::default()
         };
         if settings.effort.is_none() {
             settings.effort = spec.settings.effort.clone();
@@ -1070,6 +1108,7 @@ mod tests {
             name: "computer".into(),
             command: "/usr/local/bin/inline".into(),
             args: vec!["computer-use".into(), "mcp".into()],
+            tools: Vec::new(),
         };
         let (name, config) = local_mcp_config(&server);
         assert_eq!(name, "computer");

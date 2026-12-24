@@ -35,14 +35,14 @@ use inline_client::{
 };
 use inline_protocol::proto;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::bridge::runtime::{BotAgentResolver, mentioned_agent_id};
 
 use super::api::{self, Notify, chat_peer};
 use super::blocks;
 use super::doc::DocBuilder;
-use super::folders::{FolderSource, Folders};
+use super::folders::{self, FolderSource, Folders};
 use super::intake::{
     MessageFacts, asked, grants_by_user, grants_from_operations, group_message, has_scoped_grants,
 };
@@ -51,6 +51,7 @@ use super::lead::{
     card_text, note_text, report_event_id, report_text, status_word,
 };
 use super::ledger::{Begin, ChildRecord, InputState, LeadEventRecord, Ledger, input_id};
+use super::missing_folder;
 use super::render::{ActionStyle, QUESTION_FORM_ID, Vocabulary};
 use super::settings;
 use super::skills::{self, Skill, SkillPublisher};
@@ -73,7 +74,8 @@ const WORK_LOOKUP_RETRIES: [Duration; 2] = [Duration::from_millis(10), Duration:
 /// again beside the loop, so no other chat waits.
 const WORK_LOOKUP_PATIENCE: Duration = Duration::from_secs(5);
 /// Waits before asking again for a held chat's work, about five minutes in
-/// all; then the senders are told.
+/// all; then the senders are told. What decides whether a message is for the
+/// agent is asked for as long as it takes, in the same steps.
 #[cfg(not(test))]
 const HELD_LOOKUP_RETRIES: [Duration; 9] = [
     Duration::from_millis(500),
@@ -88,17 +90,24 @@ const HELD_LOOKUP_RETRIES: [Duration; 9] = [
 ];
 /// Longer than a test waits, so none is given up on under it.
 #[cfg(test)]
-const HELD_LOOKUP_RETRIES: [Duration; 200] = [Duration::from_millis(20); 200];
+const HELD_LOOKUP_RETRIES: [Duration; 200] = {
+    let mut waits = [Duration::from_millis(20); 200];
+    waits[199] = Duration::from_secs(60);
+    waits
+};
 /// Lookups that may fail (about 22 seconds) before the first sender hears
 /// that the message still waits.
 const HELD_LOOKUPS_BEFORE_NOTICE: usize = 4;
 /// How long the harness's pickers are reused.
 const CATALOG_TTL: Duration = Duration::from_secs(60);
-/// How often idle imported threads catch up with their native sessions.
-#[cfg(not(test))]
-const IMPORT_CATCH_UP: Duration = Duration::from_secs(120);
-#[cfg(test)]
-const IMPORT_CATCH_UP: Duration = Duration::from_secs(3);
+/// Idle imported threads look for turns taken in the native app at every
+/// [`CONNECTION_CHECK`]; one whose session was untouched this long (seconds),
+/// or couldn't be read, at this pace.
+const IMPORT_QUIET_AFTER: i64 = 60 * 60;
+const IMPORT_QUIET_CATCH_UP: Duration = Duration::from_secs(30);
+/// A long session takes a while to read, and changes all the time while a
+/// turn runs in it: reading it again waits this many times what it took.
+const IMPORT_COST_SHARE: u32 = 20;
 /// How long heartbeats reuse the harness's listing before asking again.
 const CAPABILITIES_REFRESH: Duration = Duration::from_secs(600);
 const NO_ACCESS: &str = "You don't have access to do that with this agent.";
@@ -107,6 +116,8 @@ const CONNECTION_CHECK: Duration = Duration::from_secs(5);
 /// The first wait before trying the allowlist import again; it doubles up to
 /// [`MAX_RECONNECT_DELAY`] for [`ALLOWLIST_IMPORT_ATTEMPTS`] tries.
 const ALLOWLIST_IMPORT_RETRY: Duration = Duration::from_secs(15);
+/// Between tries to settle the sessions the last run left at work.
+const LEFT_SESSIONS_RETRY: Duration = Duration::from_secs(10);
 const ALLOWLIST_IMPORT_ATTEMPTS: u32 = 8;
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(300);
 
@@ -141,6 +152,12 @@ const CATALOG_WAIT: Duration = Duration::from_secs(3);
 const WORK_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a stopping bridge waits for its works to end what they show.
 const WORK_FINISH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a stopping bridge tries to say that it went offline.
+const OFFLINE_REPORT_TIMEOUT: Duration = Duration::from_secs(3);
+/// A stop of the bridge waits this long for answers on their way to people.
+const ANSWERS_FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the bot's client may take to stop.
+const CLIENT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `/status` waits for the work to name its MCP servers.
 const MCP_SERVERS_TIMEOUT: Duration = Duration::from_secs(1);
 /// A runtime step slower than this is logged by name.
@@ -283,7 +300,7 @@ impl Access {
 
     /// Whether any grant names a space or a group (loads the grants if needed).
     async fn scoped(&self) -> bool {
-        self.own(0).await;
+        let _ = self.own(0).await;
         self.cache
             .lock()
             .await
@@ -292,11 +309,11 @@ impl Access {
     }
 
     /// The server's answer for `user_id`, cached for a few minutes.
-    async fn resolved(&self, user_id: i64) -> Option<Grants> {
+    async fn resolved(&self, user_id: i64) -> Result<Grants, api::ApiError> {
         if let Some((grants, at)) = self.resolved.lock().await.get(&user_id).copied()
             && at.elapsed() < RESOLVED_ACCESS_TTL
         {
-            return Some(grants);
+            return Ok(grants);
         }
         let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
         match api::get_agent_access(&self.bot, 0, user_id).await {
@@ -310,19 +327,19 @@ impl Access {
                 if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
                     resolved.insert(user_id, (grants, std::time::Instant::now()));
                 }
-                Some(grants)
+                Ok(grants)
             }
             Err(error) => {
                 log::warn!(target: "inline::bridge::v2", "access for {user_id} unavailable: {error}");
-                None
+                Err(error)
             }
         }
     }
 
     /// The user's own grants, without acting-for.
-    async fn own(&self, user_id: i64) -> Grants {
+    async fn own(&self, user_id: i64) -> Result<Grants, api::ApiError> {
         if user_id == self.owner_user_id {
-            return Grants::OWNER;
+            return Ok(Grants::OWNER);
         }
         let mut cache = self.cache.lock().await;
         if cache.is_none() {
@@ -334,38 +351,54 @@ impl Access {
                     })
                 }
                 Err(error) => {
-                    // Unknown grants admit nobody but the owner.
                     log::warn!(target: "inline::bridge::v2", "grants unavailable: {error}");
-                    return Grants::NONE;
+                    return Err(error);
                 }
             }
         }
-        cache
+        Ok(cache
             .as_ref()
             .and_then(|cache| cache.by_user.get(&user_id).copied())
-            .unwrap_or_default()
+            .unwrap_or_default())
+    }
+
+    /// What the user may do as far as Inline said, and why the rest is open
+    /// when it did not answer.
+    async fn look_up(&self, user_id: i64) -> (Grants, Option<api::ApiError>) {
+        let (own, mut open) = match self.own(user_id).await {
+            Ok(own) if own.owner => return (own, None),
+            Ok(own) => (own, None),
+            // Unknown grants admit nobody by themselves.
+            Err(error) => (Grants::NONE, Some(error)),
+        };
+        // Space and group grants need the server to know who's a member.
+        if self.scoped().await {
+            match self.resolved(user_id).await {
+                Ok(grants) => return (grants, None),
+                Err(error) => open = Some(error),
+            }
+        }
+        let owner = match self.names.look_up(user_id).await {
+            // A bot never inherits from itself.
+            Ok(kind) => kind.owner_user_id.filter(|owner| *owner != user_id),
+            Err(error) => {
+                open.get_or_insert(error);
+                None
+            }
+        };
+        let owner = match owner {
+            Some(owner) => self.own(owner).await.ok(),
+            None => None,
+        };
+        (Grants::acting_for(own, owner), open)
     }
 }
 
 impl AccessSource for Access {
-    fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants> {
+    fn known(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, (Grants, bool)> {
         Box::pin(async move {
-            let own = self.own(user_id).await;
-            if own.owner {
-                return own;
-            }
-            // Space and group grants need the server to know who's a member.
-            if self.scoped().await
-                && let Some(grants) = self.resolved(user_id).await
-            {
-                return grants;
-            }
-            let owner = match self.names.owner_of(user_id).await {
-                // A bot never inherits from itself.
-                Some(owner) if owner != user_id => Some(self.own(owner).await),
-                _ => None,
-            };
-            Grants::acting_for(own, owner)
+            let (grants, error) = self.look_up(user_id).await;
+            (grants, error.is_some_and(|error| !error.is_permanent()))
         })
     }
 }
@@ -413,6 +446,23 @@ impl OwnerCalls for OwnerConnection {
             })
         })
     }
+
+    fn read(&self, chat_id: i64) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.0
+                .read(chat_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+/// The page a session picker (`/sessions`) shows.
+struct Picker {
+    page: inline_agent_bridge::harness::SessionPage,
+    /// Sessions on the pages before it.
+    offset: usize,
+    search: Option<String>,
 }
 
 pub(crate) struct Runtime {
@@ -426,13 +476,16 @@ pub(crate) struct Runtime {
     /// Chat → input waiting on a file download, handed to the work in order
     /// off the run loop.
     downloads: HashMap<i64, DownloadQueue>,
-    /// Chat → its messages waiting, in order, for a lookup of its work that
-    /// failed. They stay unacknowledged, so a restart takes them again.
+    /// Chat → its messages waiting, in order, for its work or for what decides
+    /// whether they are for the agent. They stay unacknowledged, so a restart
+    /// takes them again.
     held: HashMap<i64, HeldChat>,
     /// A held chat's work, once looked up, for the messages it held.
     looked_up: HashMap<i64, Result<proto::GetAgentSessionResult, LookupError>>,
     lookup_tx: mpsc::UnboundedSender<HeldLookup>,
     lookup_rx: Option<mpsc::UnboundedReceiver<HeldLookup>>,
+    /// Changes each time the bot is connected to Inline again.
+    connected: watch::Sender<()>,
     /// A chat a work moved out of → where it went, so cards left behind still
     /// reach it. Messages there never do: the parent may start its own work.
     moved: HashMap<i64, i64>,
@@ -445,12 +498,14 @@ pub(crate) struct Runtime {
     /// (lead, title, brief) → the task started for it and when, so a
     /// spawn_thread retried after a tool timeout returns the same task.
     recent_spawns: HashMap<(i64, String, String), (i64, Instant)>,
-    /// Chat → whether this agent created it, so it is the agent's own thread.
+    /// Chat → whether it is the agent's own thread: made by it, bound to it or
+    /// part of the owner's DM.
     own_threads: HashMap<i64, bool>,
     /// This bot's own follow mode per thread (`Some(true)` following,
     /// `Some(false)` unfollowed), read from its dialog. Inline sets it by the
-    /// shared opener rule; an unknown answer is read again after a while.
-    follows: HashMap<i64, (Option<bool>, std::time::Instant)>,
+    /// shared opener rule; an unknown answer is read again after a while, or
+    /// with the next message when it has no time.
+    follows: HashMap<i64, (Option<bool>, Option<Instant>)>,
     /// Chat → its model, reasoning, permissions and folder (settings and
     /// commands).
     thread_settings: HashMap<i64, SettingsChange>,
@@ -464,10 +519,12 @@ pub(crate) struct Runtime {
     /// Chat → whether Inline knows a session for its work, for threads with
     /// no work running here yet. A session keeps its folder.
     known_sessions: HashMap<i64, bool>,
-    /// Sessions each picker card listed, and the cursor of its next page.
-    pickers: HashMap<i64, (Vec<SessionSummary>, Option<SessionPageCursor>)>,
-    /// When idle imported threads last caught up with their native session.
-    last_catch_up: Option<Instant>,
+    /// The page each session picker shows.
+    pickers: HashMap<i64, Picker>,
+    /// The catch-up under way; the next one waits for it.
+    catch_up: Option<tokio::task::JoinHandle<()>>,
+    /// When each imported thread is worth looking at again.
+    catch_up_due: Arc<std::sync::Mutex<HashMap<i64, Instant>>>,
     /// The harness's pickers, refreshed now and then.
     catalog: Option<(tokio::time::Instant, Catalog)>,
     /// Thread listings for harnesses whose commands depend on the folder.
@@ -503,7 +560,9 @@ pub(crate) struct Runtime {
     health_observer: Option<HealthObserver>,
     /// What the apps were last told, republished when the catalog changes.
     published: Option<Vec<BotCapability>>,
-    participation: HashMap<i64, Option<proto::AgentParticipation>>,
+    /// Chat → this bot's participation, and whether Inline said since that it
+    /// changed.
+    participation: HashMap<i64, (Option<proto::AgentParticipation>, bool)>,
     default_output_mode: OutputMode,
     /// Agent-only hops per thread tree: reply threads and subthreads count
     /// with the chat they hang off, so asking in a new thread doesn't reset it.
@@ -527,6 +586,8 @@ pub(crate) struct Runtime {
     voice_holds: HashMap<String, super::ledger::VoiceHoldRecord>,
     /// When "working" is next repeated for held voice messages.
     voice_working_due: Option<tokio::time::Instant>,
+    /// Answers on their way to people beside the loop (see [`Self::tell`]).
+    answers: tokio::task::JoinSet<()>,
     /// Tests: sent messages as Inline holds them, read instead of asking.
     #[cfg(test)]
     cards: HashMap<(i64, i64), super::doc::Doc>,
@@ -542,15 +603,41 @@ pub(crate) struct Runtime {
     voice_stops_before_handoff: bool,
 }
 
-/// Messages of one chat waiting for its work to be looked up.
+/// Inline did not answer about a thread the bridge doesn't know, so whether
+/// its messages are for the agent is still open and they wait. What it last
+/// said counts until it says something else: only a thread never read, or one
+/// Inline said changed while nothing ran there, is unknown. So are whom a reply
+/// answers and what its sender may do, when that decides whether the agent acts.
+#[derive(Debug, thiserror::Error)]
+#[error("Inline did not answer about {0:?}: {1}")]
+struct Unknown(Question, api::ApiError);
+
+/// What Inline has to answer before a chat's messages can be taken.
+#[derive(Clone, Copy, Debug)]
+enum Question {
+    Thread,
+    Participation,
+    Message(i64),
+    Access(i64),
+}
+
+/// Messages of one chat waiting for its work, or the answer to a [`Question`],
+/// to be looked up.
 struct HeldChat {
+    /// Those a previous run took and never sent to the agent, oldest first.
+    left: Vec<i64>,
     deliveries: VecDeque<LosslessEventDelivery>,
     /// Asks Inline again, beside the run loop.
     _lookup: skills::AbortOnDrop,
 }
 
-/// A held chat's lookup: its work, or why it could not be asked.
-type HeldLookup = (i64, Result<proto::GetAgentSessionResult, LookupError>);
+/// What a held chat waits for: its work, and the messages left from a
+/// previous run as Inline has them now.
+type HeldAnswer = (proto::GetAgentSessionResult, Vec<MessageRecord>);
+
+/// A held chat's lookup, or why it could not be asked. `None` once Inline
+/// answers a [`Question`] again.
+type HeldLookup = (i64, Option<Result<HeldAnswer, LookupError>>);
 
 /// Recent (chat, message) IDs, bounded so a long-lived bridge doesn't grow.
 #[derive(Default)]
@@ -612,11 +699,12 @@ impl Runtime {
         let mut bound_configs = HashMap::new();
         let moved = ledger.moves()?.into_iter().collect();
         for (chat_id, saved, bound) in ledger.threads()? {
-            if let Ok(saved) = serde_json::from_str::<SettingsChange>(&saved) {
+            if let Ok(mut saved) = serde_json::from_str::<SettingsChange>(&saved) {
+                saved.model = picked_model(config.vocabulary, saved.model);
                 thread_settings.insert(chat_id, saved);
             }
-            if let Some(Ok(bound)) = bound.map(|bound| serde_json::from_str(&bound)) {
-                bound_configs.insert(chat_id, bound);
+            if let Some(Ok((model, effort))) = bound.map(|bound| serde_json::from_str(&bound)) {
+                bound_configs.insert(chat_id, (picked_model(config.vocabulary, model), effort));
             }
         }
         let agent = Arc::new(Agent {
@@ -633,10 +721,6 @@ impl Runtime {
             owner_user_id: config.owner_user_id,
             bot_user_id: config.bot_user_id,
             folder: config.folder.clone(),
-            sent: tools.as_ref().map_or_else(
-                || Arc::new(std::sync::Mutex::new(HashSet::new())),
-                |tools| tools.sent(),
-            ),
             tools,
             moves: moves_tx,
             lead: lead_tx,
@@ -646,6 +730,7 @@ impl Runtime {
             usage: std::sync::Mutex::new(Vec::new()),
             context: std::sync::Mutex::new(HashMap::new()),
             bound_projects: std::sync::Mutex::new(HashMap::new()),
+            known_folders: std::sync::Mutex::new(Vec::new()),
             decisions: std::sync::Mutex::new(HashSet::new()),
         });
         Ok(Self {
@@ -660,6 +745,7 @@ impl Runtime {
             looked_up: HashMap::new(),
             lookup_tx,
             lookup_rx: Some(lookup_rx),
+            connected: watch::Sender::new(()),
             moved,
             moves: Some(moves),
             lead: Some(lead),
@@ -673,7 +759,8 @@ impl Runtime {
             parents_checked: HashSet::new(),
             known_sessions: HashMap::new(),
             pickers: HashMap::new(),
-            last_catch_up: None,
+            catch_up: None,
+            catch_up_due: Arc::default(),
             catalog: None,
             chat_catalogs: HashMap::new(),
             catalog_refreshing: HashMap::new(),
@@ -704,6 +791,7 @@ impl Runtime {
             counted_agent_messages: RecentMessages::default(),
             voice_holds: HashMap::new(),
             voice_working_due: None,
+            answers: tokio::task::JoinSet::new(),
             #[cfg(test)]
             cards: HashMap::new(),
             #[cfg(test)]
@@ -734,6 +822,7 @@ impl Runtime {
     /// Lets threads pick their folder, among these and the harness's.
     pub(crate) fn with_folders(mut self, source: FolderSource) -> Self {
         self.folder_source = Some(source);
+        self.learn_folders(&Catalog::default());
         self
     }
 
@@ -789,6 +878,11 @@ impl Runtime {
                 }
             }
         };
+        let _left_sessions = skills::AbortOnDrop::spawn(settle_left_sessions(
+            self.agent.bot.clone(),
+            self.config.bot_user_id,
+            voice::now_ms(),
+        ));
         self.recover().await;
         let mut catalogs = self.catalog_rx.take().expect("run once");
         self.first_catalog().await;
@@ -879,10 +973,10 @@ impl Runtime {
         if let Some(task) = self.beat_task.take() {
             task.abort();
         }
-        self.report_status(proto::AgentRuntimeStatus::Offline, None)
-            .await;
-        // Input still downloading stays received, so the next start says it
-        // did not run.
+        // Inline may not answer, and the steps below matter more.
+        let offline = self.report_status(proto::AgentRuntimeStatus::Offline, None);
+        let _ = tokio::time::timeout(OFFLINE_REPORT_TIMEOUT, offline).await;
+        // Input still downloading stays received, so the next start runs it.
         for (_, queue) in self.downloads.drain() {
             queue.cancel();
         }
@@ -894,6 +988,13 @@ impl Runtime {
         for work in works {
             work.task.abort();
         }
+        // A button would wait for its answer for good.
+        let told = async { while self.answers.join_next().await.is_some() {} };
+        let _ = tokio::time::timeout(ANSWERS_FINISH_TIMEOUT, told).await;
+        // Left connected, the client would take in what comes next and, with
+        // nobody left to read it, count it as handled. Stopped, it leaves that
+        // to the next start.
+        let _ = tokio::time::timeout(CLIENT_STOP_TIMEOUT, self.agent.bot.shutdown()).await;
         result.map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::ConnectionAborted, error).into()
         })
@@ -921,24 +1022,23 @@ impl Runtime {
         let failure = self.handle(delivery.event()).await.err();
         note_slow(event_step(delivery.event()), started);
         if let Some(error) = failure {
-            // Inline could not say which work this thread has (a reconnect):
-            // the message is not taken yet, so it waits with its chat.
+            // Inline could not say whether this is for the agent or which
+            // work the chat has (a reconnect): the message is not taken yet,
+            // so it waits with its chat.
+            let unknown = error.downcast_ref().map(|Unknown(question, _)| *question);
             if let Some((chat_id, message_id)) = message
-                && matches!(error.downcast_ref(), Some(LookupError::Passing(_)))
+                && (unknown.is_some()
+                    || matches!(error.downcast_ref(), Some(LookupError::Passing(_))))
             {
                 log::warn!(target: "inline::bridge::v2", "chat={chat_id} message={message_id} held: {error}");
-                self.hold(chat_id, message_id, delivery);
+                self.hold(chat_id, message_id, Vec::new(), unknown)
+                    .deliveries
+                    .push_back(delivery);
                 return Ok(());
             }
             log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
-            // Never silently: tell the sender this message was not taken.
             if let Some((chat_id, message_id)) = message {
-                self.reply(
-                    chat_id,
-                    message_id,
-                    &format!("{} could not take this: {error}", self.config.agent_name),
-                )
-                .await;
+                self.not_taken(chat_id, message_id, &*error).await;
             }
         }
         // The input is in the ledger (or was refused visibly), so the
@@ -949,58 +1049,122 @@ impl Runtime {
         Ok(())
     }
 
-    /// Keeps a message, and the chat's next ones, until its work is known.
-    fn hold(&mut self, chat_id: i64, message_id: i64, delivery: LosslessEventDelivery) {
-        if let Some(held) = self.held.get_mut(&chat_id) {
-            held.deliveries.push_back(delivery);
-            return;
-        }
-        let (agent, tx) = (self.agent.clone(), self.lookup_tx.clone());
-        let input = self.work_query(chat_id);
-        let lookup = skills::AbortOnDrop::spawn(async move {
-            let mut result = Err(LookupError::Passing(String::new()));
-            for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().enumerate() {
-                tokio::time::sleep(wait).await;
-                result = look_up(agent.owner.as_ref(), input.clone()).await;
-                if !matches!(result, Err(LookupError::Passing(_))) {
-                    break;
-                }
-                if index + 1 == HELD_LOOKUPS_BEFORE_NOTICE {
-                    let text = format!(
-                        "{} can't start this yet because Inline isn't answering. It keeps trying for a few minutes; /stop drops the message.",
-                        agent.agent_name
-                    );
-                    reply_as(&agent, chat_id, message_id, &text).await;
-                }
-            }
-            let _ = tx.send((chat_id, result));
-        });
-        self.held.insert(
-            chat_id,
-            HeldChat {
-                deliveries: VecDeque::from([delivery]),
-                _lookup: lookup,
-            },
-        );
+    /// Never silently: tells the sender this message was not taken. When
+    /// Inline is slow that goes on beside the run loop.
+    async fn not_taken(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        error: &(dyn std::error::Error + Send + Sync),
+    ) {
+        let (agent, error) = (self.agent.clone(), error.to_string());
+        let told = tokio::spawn(async move { refuse(&agent, chat_id, message_id, &error).await });
+        let _ = tokio::time::timeout(WORK_LOOKUP_PATIENCE, told).await;
     }
 
-    /// Takes a chat's held messages now that its work is known. When it
-    /// could not be looked up, those meant for the agent are refused as they
-    /// are taken: the queue also holds what people said to each other.
+    /// Holds a chat, with the messages `left` from a previous run, until its
+    /// work is known, or the answer to an `unknown` question about the chat.
+    /// When its work stays unknown those left are refused here, and go on
+    /// waiting while not even that reaches Inline. `message_id` is the first
+    /// that waits.
+    fn hold(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        left: Vec<i64>,
+        unknown: Option<Question>,
+    ) -> &mut HeldChat {
+        let (agent, tx) = (self.agent.clone(), self.lookup_tx.clone());
+        let access = self.access.clone();
+        let mut connected = self.connected.subscribe();
+        let input = self.work_query(chat_id);
+        self.held.entry(chat_id).or_insert_with(|| {
+            let mut left_now = left.clone();
+            let lookup = skills::AbortOnDrop::spawn(async move {
+                if let Some(question) = unknown {
+                    // People may be talking to each other here, so nobody is
+                    // told that it waits, and it is never given up.
+                    loop {
+                        for wait in HELD_LOOKUP_RETRIES {
+                            // Most often the connection was gone: asked again
+                            // as soon as it is back.
+                            let _ = tokio::time::timeout(wait, connected.changed()).await;
+                            if answers(&agent.bot, &access, chat_id, question).await {
+                                let _ = tx.send((chat_id, None));
+                                return;
+                            }
+                        }
+                        log::warn!(target: "inline::bridge::v2", "chat={chat_id} still held: Inline does not answer about {question:?}");
+                    }
+                }
+                let tries = HELD_LOOKUP_RETRIES.len();
+                let later = std::iter::repeat(HELD_LOOKUP_RETRIES[tries - 1]);
+                for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().chain(later).enumerate() {
+                    tokio::time::sleep(wait).await;
+                    let result =
+                        look_up_held(&agent, &access, chat_id, input.clone(), &left_now).await;
+                    let done = match &result {
+                        Ok(_) => true,
+                        Err(LookupError::Passing(_)) if index + 1 < tries => false,
+                        Err(error) => refuse_left(&agent, chat_id, &mut left_now, error).await,
+                    };
+                    if done {
+                        let _ = tx.send((chat_id, Some(result)));
+                        return;
+                    }
+                    if index + 1 == HELD_LOOKUPS_BEFORE_NOTICE {
+                        let text = format!(
+                            "{} can't start this yet because Inline isn't answering. It keeps trying for a few minutes; /stop drops the message.",
+                            agent.agent_name
+                        );
+                        reply_as(&agent, chat_id, message_id, &text).await;
+                    }
+                }
+            });
+            HeldChat {
+                left,
+                deliveries: VecDeque::new(),
+                _lookup: lookup,
+            }
+        })
+    }
+
+    /// Takes a chat's held messages now that its work, or whom they are for,
+    /// is known. When the work could not be looked up, those meant for the agent
+    /// are refused as they are taken: the queue also holds what people said to
+    /// each other.
     async fn take_held(
         &mut self,
         chat_id: i64,
-        result: Result<proto::GetAgentSessionResult, LookupError>,
+        result: Option<Result<HeldAnswer, LookupError>>,
     ) -> Result<(), String> {
-        let Some(held) = self.held.remove(&chat_id) else {
+        let Some(mut held) = self.held.remove(&chat_id) else {
             return Ok(());
         };
-        let known = result.map_err(|error| {
-            log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
-            // Final, so none of them is held again.
-            LookupError::Final(error.to_string())
-        });
-        self.looked_up.insert(chat_id, known);
+        let mut read = Vec::new();
+        match result {
+            Some(Ok((work, found))) => {
+                self.looked_up.insert(chat_id, Ok(work));
+                read = found;
+            }
+            Some(Err(error)) => {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
+                // Final, so none of them is held again.
+                let known = Err(LookupError::Final(error.to_string()));
+                self.looked_up.insert(chat_id, known);
+                // Those who sent these were told.
+                held.left.clear();
+            }
+            None => {}
+        }
+        let mut left = held.left.into_iter();
+        while let Some(message_id) = left.next() {
+            if !self.take_left(chat_id, message_id, &read).await {
+                let waiting = std::iter::once(message_id).chain(left).collect();
+                self.hold(chat_id, message_id, waiting, None);
+                break;
+            }
+        }
         for delivery in held.deliveries {
             self.deliver(delivery).await?;
         }
@@ -1016,6 +1180,11 @@ impl Runtime {
             return 0;
         };
         let mut dropped = HashSet::new();
+        for message_id in held.left {
+            let id = input_id(self.config.bot_user_id, chat_id, message_id, "direct");
+            let _ = self.agent.ledger.set(&id, InputState::Discarded);
+            dropped.insert(InlineId::new(message_id));
+        }
         for delivery in held.deliveries {
             if let ClientEvent::MessageStored { message } = delivery.event()
                 && !message.is_outgoing
@@ -1051,8 +1220,40 @@ impl Runtime {
         Ok(())
     }
 
-    /// Input a previous run recorded but never confirmed is reported to its
-    /// sender, never resent: it may already have reached the harness.
+    /// Takes a message a previous run never sent, as Inline has it now, like
+    /// one that just came: one deleted since does not run. `false` when Inline
+    /// doesn't say after all whether it is for the agent: it waits again.
+    async fn take_left(&mut self, chat_id: i64, message_id: i64, read: &[MessageRecord]) -> bool {
+        let id = |kind| input_id(self.config.bot_user_id, chat_id, message_id, kind);
+        let ledger = &self.agent.ledger;
+        let direct = id("direct");
+        let Some(message) = read
+            .iter()
+            .find(|message| message.message_id.get() == message_id)
+        else {
+            let _ = ledger.set(&direct, InputState::Discarded);
+            return true;
+        };
+        let taken = match ledger.forget(&direct, &id("command")) {
+            Ok(()) => self.on_message(message).await,
+            Err(error) => Err(error.into()),
+        };
+        let Err(error) = taken else {
+            return true;
+        };
+        if error.is::<Unknown>() {
+            let sender = message.sender_id.get();
+            let ledger = &self.agent.ledger;
+            if ledger.begin(&direct, chat_id, message_id, sender).is_ok() {
+                return false;
+            }
+        }
+        self.not_taken(chat_id, message_id, &*error).await;
+        true
+    }
+
+    /// Input a previous run may have sent is settled with its session and
+    /// never sent again; input it certainly never sent runs now.
     async fn recover(&mut self) {
         let unresolved = match self.agent.ledger.unresolved() {
             Ok(records) => records,
@@ -1067,6 +1268,7 @@ impl Runtime {
         // Written but unconfirmed: the thread's session settles them when it
         // opens, by what it shows it already consumed.
         let mut uncertain: HashMap<i64, Vec<(InputId, i64, i64)>> = HashMap::new();
+        let mut left: HashMap<i64, Vec<i64>> = HashMap::new();
         for record in unresolved {
             if held.contains(&record.input_id) {
                 continue;
@@ -1085,8 +1287,14 @@ impl Runtime {
                     .push((input, record.chat_id, record.message_id));
                 continue;
             }
-            // Never written: it never ran. Until its sender knows, the next
-            // start says it.
+            // Never written, so it never ran: its message is taken again.
+            let (chat_id, message_id) = (record.chat_id, record.message_id);
+            if record.input_id == input_id(self.config.bot_user_id, chat_id, message_id, "direct") {
+                left.entry(chat_id).or_default().push(message_id);
+                continue;
+            }
+            // A `/new` task, a lead's direction or a widget press can't be
+            // read back. Until its sender knows, the next start says it.
             let settled = self
                 .reply(
                     record.chat_id,
@@ -1124,9 +1332,15 @@ impl Runtime {
                 }
                 continue;
             }
+            // Its output mode, and what a /stop there needs to know.
+            self.refresh_mode(chat_id).await;
             if let Some(work) = self.works.get(&chat_id) {
                 let _ = work.tx.send(Command::Reconcile { inputs }).await;
             }
+        }
+        for (chat_id, mut messages) in left {
+            messages.sort_unstable();
+            self.hold(chat_id, messages[0], messages, None);
         }
         // Consumed inputs can still have an unpublished final or interaction.
         // Restore those works too; no input is resent.
@@ -1136,9 +1350,11 @@ impl Runtime {
                     if self.works.contains_key(&chat_id) {
                         continue;
                     }
-                    if self.ensure_work(chat_id, None).await.is_ok()
-                        && let Some(work) = self.works.get(&chat_id)
-                    {
+                    if self.ensure_work(chat_id, None).await.is_err() {
+                        continue;
+                    }
+                    self.refresh_mode(chat_id).await;
+                    if let Some(work) = self.works.get(&chat_id) {
                         let _ = work
                             .tx
                             .send(Command::Reconcile { inputs: Vec::new() })
@@ -1360,8 +1576,27 @@ impl Runtime {
                         )
                         .await
                     }
-                    Ok(ActionData::MoreSessions { o }) => {
+                    Ok(ActionData::MoreSessions { o, q }) => {
                         self.on_more_sessions(
+                            chat_id.get(),
+                            message_id.get(),
+                            actor_user_id.get(),
+                            o,
+                            q,
+                        )
+                        .await
+                    }
+                    Ok(ActionData::ContinueIn { f }) => {
+                        self.on_continue_in(
+                            chat_id.get(),
+                            message_id.get(),
+                            actor_user_id.get(),
+                            &f,
+                        )
+                        .await
+                    }
+                    Ok(ActionData::OtherFolders { o }) => {
+                        self.on_other_folders(
                             chat_id.get(),
                             message_id.get(),
                             actor_user_id.get(),
@@ -1380,13 +1615,16 @@ impl Runtime {
                         .await
                     }
                     Ok(data) => {
-                        self.ask(chat_id.get(), |reply| Command::Action {
-                            message_id: message_id.get(),
-                            actor: actor_user_id.get(),
-                            data,
-                            reply,
-                        })
-                        .await
+                        let answer = self
+                            .put(chat_id.get(), |reply| Command::Action {
+                                message_id: message_id.get(),
+                                actor: actor_user_id.get(),
+                                data,
+                                reply,
+                            })
+                            .await;
+                        self.tell_presser(chat_id.get(), *interaction_id, answer);
+                        return Ok(());
                     }
                     Err(_) => Some("This button is no longer active.".to_owned()),
                 };
@@ -1422,8 +1660,8 @@ impl Runtime {
                 form_id,
                 values,
             } => {
-                let toast = if form_id == QUESTION_FORM_ID {
-                    self.ask(chat_id.get(), |reply| Command::Form {
+                let answer = if form_id == QUESTION_FORM_ID {
+                    self.put(chat_id.get(), |reply| Command::Form {
                         message_id: message_id.get(),
                         actor: actor_user_id.get(),
                         values: values.clone(),
@@ -1431,17 +1669,17 @@ impl Runtime {
                     })
                     .await
                 } else {
-                    Some("This form is no longer active.".to_owned())
+                    Err("This form is no longer active.".to_owned())
                 };
-                self.answer(*interaction_id, toast).await;
+                self.tell_presser(chat_id.get(), *interaction_id, answer);
                 Ok(())
             }
             ClientEvent::AgentSessionControlRequested {
                 interaction_id,
+                chat_id,
                 agent_session_id,
                 actor_user_id,
                 op,
-                ..
             } => {
                 let chat = self
                     .works
@@ -1466,19 +1704,19 @@ impl Runtime {
                     self.cancel_voice_holds(chat);
                     self.cancel_downloads(chat);
                 }
-                let toast = match (chat, control) {
+                let answer = match (chat, control) {
                     (Some(chat), Some(control)) => {
-                        self.ask(chat, |reply| Command::Control {
+                        self.put(chat, |reply| Command::Control {
                             control,
                             actor: actor_user_id.get(),
                             reply,
                         })
                         .await
                     }
-                    (None, _) => Some("This work is not running on its machine.".to_owned()),
-                    (_, None) => Some("That control is not supported.".to_owned()),
+                    (None, _) => Err("This work is not running on its machine.".to_owned()),
+                    (_, None) => Err("That control is not supported.".to_owned()),
                 };
-                self.answer(*interaction_id, toast).await;
+                self.tell_presser(chat_id.get(), *interaction_id, answer);
                 Ok(())
             }
             // The agent's own work thread (a subthread: `/new` or
@@ -1489,6 +1727,7 @@ impl Runtime {
                 if !self.works.contains_key(&chat_id) {
                     // Read again with the next message, binding included.
                     self.own_threads.remove(&chat_id);
+                    self.follows.remove(&chat_id);
                     return Ok(());
                 }
                 let Ok(state) = self.agent.bot.chat_state(InlineId::new(chat_id)).await else {
@@ -1529,14 +1768,24 @@ impl Runtime {
                 }
                 Ok(())
             }
+            ClientEvent::StatusChanged {
+                status: ClientStatus::Connected,
+                ..
+            } => {
+                self.connected.send_replace(());
+                Ok(())
+            }
             ClientEvent::AgentAccessChanged { chat_id, .. } => {
                 self.access.invalidate().await;
-                match chat_id {
-                    Some(chat_id) => {
-                        self.participation.remove(&chat_id.get());
-                        self.refresh_mode(chat_id.get()).await;
-                    }
-                    None => self.participation.clear(),
+                let which = chat_id.map(InlineId::get);
+                let works = &self.works;
+                self.participation.retain(|chat_id, (_, changed)| {
+                    let other = which.is_some_and(|which| which != *chat_id);
+                    *changed |= !other;
+                    other || works.contains_key(chat_id)
+                });
+                if let Some(chat_id) = which {
+                    self.refresh_mode(chat_id).await;
                 }
                 Ok(())
             }
@@ -1644,9 +1893,8 @@ impl Runtime {
         }
     }
 
-    /// Whether this agent created the chat (cached; a failed lookup is not).
     /// This bot's follow mode in `chat_id`; `None` when it has made no choice.
-    async fn following(&mut self, chat_id: i64) -> Option<bool> {
+    async fn following(&mut self, chat_id: i64) -> Result<Option<bool>, Unknown> {
         const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
         // A choice the agent or /follow made in this run is the newest.
         if let Some(choice) = self
@@ -1655,31 +1903,25 @@ impl Runtime {
             .as_ref()
             .and_then(|tools| tools.follow_choice(chat_id))
         {
-            return Some(choice);
+            return Ok(Some(choice));
         }
-        if let Some((mode, read)) = self.follows.get(&chat_id)
-            && (mode.is_some() || read.elapsed() < RECHECK)
+        let known = self.follows.get(&chat_id).copied();
+        if let Some((mode, read)) = known
+            && (mode.is_some() || read.is_some_and(|read| read.elapsed() < RECHECK))
         {
-            return *mode;
+            return Ok(mode);
         }
-        let mode = match api::get_chat(&self.agent.bot, chat_id).await {
-            Ok(result) => {
-                result.dialog.and_then(|dialog| {
-                    match proto::DialogFollowMode::try_from(dialog.follow_mode?) {
-                        Ok(proto::DialogFollowMode::Following) => Some(true),
-                        Ok(proto::DialogFollowMode::Unfollowed) => Some(false),
-                        _ => None,
-                    }
-                })
+        if let Err(error) = self.read_thread(chat_id).await {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} follow lookup failed: {error}");
+            // The agent works in its own threads until told not to.
+            let own = self.own_threads.get(&chat_id) == Some(&true);
+            if known.is_none() && !own && !error.is_permanent() {
+                return Err(Unknown(Question::Thread, error));
             }
-            Err(error) => {
-                log::warn!(target: "inline::bridge::v2", "chat={chat_id} follow lookup failed: {error}");
-                None
-            }
-        };
-        self.follows
-            .insert(chat_id, (mode, std::time::Instant::now()));
-        mode
+            let mode = known.and_then(|(mode, _)| mode);
+            self.follows.insert(chat_id, (mode, Some(Instant::now())));
+        }
+        Ok(self.follows.get(&chat_id).and_then(|(mode, _)| *mode))
     }
 
     async fn set_following(&mut self, chat_id: i64, follow: bool) -> Result<(), String> {
@@ -1697,51 +1939,63 @@ impl Runtime {
             .await
             .map_err(|error| error.to_string())?;
         self.follows
-            .insert(chat_id, (Some(follow), std::time::Instant::now()));
+            .insert(chat_id, (Some(follow), Some(Instant::now())));
         if let Some(tools) = &self.agent.tools {
             tools.record_follow(chat_id, follow);
         }
         Ok(())
     }
 
-    async fn is_own_thread(&mut self, chat_id: i64) -> bool {
-        if let Some(own) = self.own_threads.get(&chat_id) {
-            return *own;
-        }
-        match api::get_chat(&self.agent.bot, chat_id).await {
-            Ok(result) => {
-                // Made by this agent's bot, or bound to it (an agent thread
-                // its owner started in the app).
-                let bound = result
-                    .chat
-                    .as_ref()
-                    .and_then(|chat| chat.agent_context.as_ref())
-                    .filter(|context| context.bot_user_id == self.config.bot_user_id)
-                    .map(|context| context.configuration.clone().unwrap_or_default());
-                // A subthread of the owner's DM is part of the DM, as v1
-                // treated it, whoever opened it.
-                let own = bound.is_some()
-                    || result.chat.as_ref().is_some_and(|chat| {
-                        chat.created_by == Some(self.config.bot_user_id)
-                            || chat.parent_chat_id == Some(self.config.dm_chat_id)
-                    });
-                if let Some(configuration) = bound {
-                    self.bound_settings(
-                        chat_id,
-                        configuration.model_id,
-                        configuration.reasoning_effort_id,
-                    )
-                    .await;
-                    self.bound_project(chat_id, configuration.project_id).await;
-                }
-                self.own_threads.insert(chat_id, own);
-                own
+    /// Whether the chat is one of this agent's own threads (cached; a failed
+    /// lookup is not).
+    async fn is_own_thread(&mut self, chat_id: i64) -> Result<bool, Unknown> {
+        if !self.own_threads.contains_key(&chat_id)
+            && let Err(error) = self.read_thread(chat_id).await
+        {
+            if !error.is_permanent() {
+                return Err(Unknown(Question::Thread, error));
             }
-            Err(error) => {
-                log::debug!(target: "inline::bridge::v2", "chat={chat_id} lookup failed: {error}");
-                false
-            }
+            log::debug!(target: "inline::bridge::v2", "chat={chat_id} lookup refused: {error}");
         }
+        Ok(self.own_threads.get(&chat_id) == Some(&true))
+    }
+
+    /// Reads what decides whom a chat's messages are for: this bot's follow
+    /// mode there and, the first time, whether it's the agent's own thread.
+    async fn read_thread(&mut self, chat_id: i64) -> api::ApiResult<()> {
+        let result = api::get_chat(&self.agent.bot, chat_id).await?;
+        let mode = result.dialog.and_then(|dialog| dialog.follow_mode);
+        let mode = match mode.map(proto::DialogFollowMode::try_from) {
+            Some(Ok(proto::DialogFollowMode::Following)) => Some(true),
+            Some(Ok(proto::DialogFollowMode::Unfollowed)) => Some(false),
+            _ => None,
+        };
+        self.follows.insert(chat_id, (mode, Some(Instant::now())));
+        if self.own_threads.contains_key(&chat_id) {
+            return Ok(());
+        }
+        // Made by this agent's bot, or bound to it (an agent thread its owner
+        // started in the app).
+        let chat = result.chat.unwrap_or_default();
+        let context = chat.agent_context;
+        let bound = context.filter(|context| context.bot_user_id == self.config.bot_user_id);
+        // A subthread of the owner's DM is part of the DM, as v1 treated it,
+        // whoever opened it.
+        let own = bound.is_some()
+            || chat.created_by == Some(self.config.bot_user_id)
+            || chat.parent_chat_id == Some(self.config.dm_chat_id);
+        if let Some(context) = bound {
+            let configuration = context.configuration.unwrap_or_default();
+            self.bound_settings(
+                chat_id,
+                configuration.model_id,
+                configuration.reasoning_effort_id,
+            )
+            .await;
+            self.bound_project(chat_id, configuration.project_id).await;
+        }
+        self.own_threads.insert(chat_id, own);
+        Ok(())
     }
 
     /// Agents went back and forth here without a person: this agent stops
@@ -1917,7 +2171,7 @@ impl Runtime {
             return;
         }
         // Learns a bound thread's composer preset, which it keeps.
-        self.is_own_thread(chat_id).await;
+        let _ = self.is_own_thread(chat_id).await;
         if !self.may_adopt(chat_id) {
             return;
         }
@@ -2017,9 +2271,20 @@ impl Runtime {
             .filter(|mode| settings::permission_allowed(catalog, mode))
     }
 
+    /// Someone picked a mode, so it decides again: the thread's lasting yes
+    /// ends.
+    fn end_thread_yes(&self, chat_id: i64) {
+        if let Err(error) = self.agent.ledger.forget_thread_yes(chat_id) {
+            log::warn!(target: "inline::bridge::v2", "chat={chat_id} lasting yes not ended: {error}");
+        }
+    }
+
     /// Keeps a person's permission pick as the agent's default for new
     /// threads.
-    fn remember_permission(&self, change: &SettingsChange) {
+    fn remember_permission(&self, chat_id: i64, change: &SettingsChange) {
+        if change.permission_mode.is_some() {
+            self.end_thread_yes(chat_id);
+        }
         let Some(mode) = settings::permission_pick(change) else {
             return;
         };
@@ -2060,25 +2325,38 @@ impl Runtime {
     }
 
     /// A bound thread's model and reasoning, as its composer chain set them.
-    /// Absent means the harness's default.
+    /// Absent means the agent's own; a chain that never had either says
+    /// nothing about the thread.
     async fn bound_settings(
         &mut self,
         chat_id: i64,
         model: Option<String>,
         effort: Option<String>,
     ) {
+        let model = picked_model(self.config.vocabulary, model);
         let seen = (model.clone(), effort.clone());
         if self.bound_configs.get(&chat_id) == Some(&seen) {
             return;
         }
-        self.bound_configs.insert(chat_id, seen);
-        let catalog = self.catalog_for_chat(chat_id).await;
-        let change = settings::bound(model, effort, &catalog);
+        let untouched = seen == (None, None);
+        if self.bound_configs.insert(chat_id, seen).is_none() && untouched {
+            self.save_thread(chat_id);
+            return;
+        }
         let current = self
             .thread_settings
             .get(&chat_id)
             .cloned()
             .unwrap_or_default();
+        // Empty takes back what was picked before.
+        let or_own = |picked: Option<String>, before: &Option<String>| {
+            picked.or_else(|| before.as_ref().map(|_| String::new()))
+        };
+        let change = SettingsChange {
+            model: or_own(model, &current.model),
+            effort: or_own(effort, &current.effort),
+            ..SettingsChange::default()
+        };
         let mut next = current.clone();
         settings::merge(&mut next, &change);
         if next == current {
@@ -2272,6 +2550,7 @@ impl Runtime {
                 self.agent.record_limits(&catalog.usage);
                 match key {
                     CatalogKey::Installation => {
+                        self.learn_folders(&catalog);
                         self.catalog = Some((now, catalog));
                         // Published from the loop, not from the handler that
                         // happened to wait for it.
@@ -2424,6 +2703,23 @@ impl Runtime {
             .ok()
     }
 
+    /// The works tell from these which repository a folder that is gone
+    /// belonged to.
+    fn learn_folders(&self, catalog: &Catalog) {
+        let known = self.known_folders(self.folders(catalog).as_ref());
+        *self
+            .agent
+            .known_folders
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = known;
+    }
+
+    fn known_folders(&self, folders: Option<&Folders>) -> Vec<PathBuf> {
+        folders
+            .map(Folders::paths)
+            .unwrap_or_else(|| vec![self.config.folder.clone()])
+    }
+
     /// Where this thread's work runs: its pick, else the agent's folder.
     fn thread_folder(&self, chat_id: i64) -> PathBuf {
         self.thread_settings
@@ -2451,8 +2747,13 @@ impl Runtime {
         Ok(known)
     }
 
-    /// A session works in this thread's folder, so it stays.
+    /// A session works in this thread's folder, so it stays, unless the
+    /// folder is gone.
     async fn folder_fixed(&mut self, chat_id: i64) -> bool {
+        !missing_folder::is_gone(&self.thread_folder(chat_id)) && self.has_session(chat_id).await
+    }
+
+    async fn has_session(&mut self, chat_id: i64) -> bool {
         match self.works.get(&chat_id) {
             Some(work) if !work.task.is_finished() => *work.phase.borrow() != WorkPhase::None,
             _ => self.session_known(chat_id).await.unwrap_or(false),
@@ -2461,8 +2762,14 @@ impl Runtime {
 
     /// Sets the folder this thread's work opens its session in. A running
     /// work decides, since only it knows whether a session opened; a session
-    /// keeps its folder, so the change is refused with how to work elsewhere.
-    async fn choose_folder(&mut self, chat_id: i64, folder: PathBuf) -> Result<(), String> {
+    /// keeps its folder, so the change is refused with how to work elsewhere,
+    /// unless that folder is gone. `card` is the question this answers.
+    async fn choose_folder(
+        &mut self,
+        chat_id: i64,
+        folder: PathBuf,
+        card: Option<i64>,
+    ) -> Result<(), String> {
         if !folder.is_dir() {
             return Err(format!(
                 "The folder {} is not available on this machine.",
@@ -2476,6 +2783,7 @@ impl Runtime {
                 work.tx
                     .send(Command::Folder {
                         folder: folder.clone(),
+                        card,
                         reply,
                     })
                     .await
@@ -2491,6 +2799,8 @@ impl Runtime {
                     })?
                     .map_err(|_| stopped())??;
             }
+            // Whatever worked there goes on where it is told to.
+            _ if missing_folder::is_gone(&self.thread_folder(chat_id)) => {}
             _ => {
                 let known = self
                     .session_known(chat_id)
@@ -2567,7 +2877,17 @@ impl Runtime {
                 return;
             }
         };
-        if self.thread_folder(chat_id) == folder {
+        let current = self.thread_folder(chat_id);
+        if current == folder {
+            return;
+        }
+        // A session whose folder is gone asks where to go on (`work`): the
+        // project it is bound to is not an answer. So does one that Inline
+        // could not be asked about.
+        if missing_folder::is_gone(&current)
+            && (self.has_session(chat_id).await || self.session_known(chat_id).await.is_err())
+        {
+            workspaces::forget(&folder);
             return;
         }
         let alive = self
@@ -2575,7 +2895,7 @@ impl Runtime {
             .get(&chat_id)
             .is_some_and(|work| !work.task.is_finished());
         let result = if alive || self.session_known(chat_id).await.is_ok() {
-            self.choose_folder(chat_id, folder.clone()).await
+            self.choose_folder(chat_id, folder.clone(), None).await
         } else {
             self.set_thread_folder(chat_id, folder.clone());
             Ok(())
@@ -2681,7 +3001,7 @@ impl Runtime {
             Ok(settings::Invocation::Change(change)) => {
                 settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
                 self.save_thread(chat_id);
-                self.remember_permission(&change);
+                self.remember_permission(chat_id, &change);
                 SessionOp::Settings(change)
             }
             Ok(settings::Invocation::Folder(id)) => {
@@ -2689,7 +3009,7 @@ impl Runtime {
                 let chosen = match self.chosen_folder(chat_id, &id, folders.as_ref()) {
                     Ok(folder) if folder == self.thread_folder(chat_id) => Ok(()),
                     Ok(folder) => {
-                        let chosen = self.choose_folder(chat_id, folder.clone()).await;
+                        let chosen = self.choose_folder(chat_id, folder.clone(), None).await;
                         if chosen.is_err() {
                             workspaces::forget(&folder);
                         }
@@ -2776,12 +3096,27 @@ impl Runtime {
                         .unwrap_or(&SettingsChange::default()),
                 );
             }
-            let value = BotSettingsValue::String(settings::command_value(argument).to_owned());
+            // Some agents have a permission mode called "default".
+            let mut modes = catalog.permission_modes.iter();
+            let mode = modes.find(|mode| {
+                item == settings::ITEM_PERMISSIONS && mode.value.eq_ignore_ascii_case(argument)
+            });
+            let value = mode.map_or_else(
+                || settings::command_value(argument),
+                |mode| mode.value.as_str(),
+            );
+            let value = BotSettingsValue::String(value.to_owned());
             return match settings::invocation(item, Some(&value), &catalog) {
-                Ok(settings::Invocation::Change(change)) => {
+                Ok(settings::Invocation::Change(mut change)) => {
+                    self.remember_permission(chat_id, &change);
+                    // The default goes by name, as a new thread keeps it: an
+                    // open session has nothing to go back to.
+                    if change.permission_mode.as_deref() == Some("") {
+                        let mode = self.permission_default(&catalog);
+                        change.permission_mode = mode.or(change.permission_mode);
+                    }
                     settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
                     self.save_thread(chat_id);
-                    self.remember_permission(&change);
                     if self.works.contains_key(&chat_id) {
                         self.ask(chat_id, |reply| Command::Session {
                             op: SessionOp::Settings(change),
@@ -2931,6 +3266,9 @@ impl Runtime {
                 if !self.works.contains_key(&chat_id) {
                     return "Nothing is open in this thread yet. Send a message first.".to_owned();
                 }
+                if matches!(op, SessionOp::Mode(_)) {
+                    self.end_thread_yes(chat_id);
+                }
                 self.ask(chat_id, |reply| Command::Session { op, reply })
                     .await
                     .unwrap_or_else(|| "Done.".to_owned())
@@ -3027,37 +3365,15 @@ impl Runtime {
             .get(&chat_id)
             .cloned()
             .unwrap_or_default();
-        let label = |value: &Option<String>| value.clone().unwrap_or_else(|| "default".to_owned());
-        let in_use = self
-            .works
-            .get(&chat_id)
-            .map(WorkHandle::in_use)
-            .unwrap_or_default();
-        let used = super::settings::model_in_use(&in_use);
-        let mut model = super::settings::in_use(&settings.model, &in_use.not_offered.model, used);
-        // No turn has said yet, so the agent's list is all there is to go by.
-        if self.config.acp
-            && used.is_none()
-            && in_use.not_offered.model.is_none()
-            && let Some(saved) = &settings.model
-            && !catalog.models.is_empty()
-            && !catalog.models.iter().any(|offered| offered.value == *saved)
-        {
-            model.push_str(" (not offered now, so the agent uses its own)");
-        }
         let info = self.agent.harness.describe();
         let mcp_servers = self.unavailable_mcp_servers(chat_id).await;
         format!(
             "{} on {}: {state}\nModel: {}. Reasoning: {}. Permissions: {}.\nFolder: {}. {} {}.{}{}",
             self.config.agent_name,
             self.config.machine_label,
-            model,
-            super::settings::in_use(
-                &settings.effort,
-                &in_use.not_offered.effort,
-                in_use.effort.as_deref()
-            ),
-            label(&settings.permission_mode),
+            settings::shown(&settings.model),
+            settings::shown(&settings.effort),
+            settings::shown(&settings.permission_mode),
             folder_label(&self.thread_folder(chat_id)),
             match self.config.vocabulary {
                 Vocabulary::Codex => "Codex",
@@ -3126,51 +3442,69 @@ impl Runtime {
         self.moved.insert(from, to);
     }
 
-    /// Asks a work actor and waits for its toast. Cards left in a chat the
-    /// work moved out of still reach it.
+    /// Asks a work actor and waits for its toast. Only for what the loop goes
+    /// on with; what is just told to people goes through [`Self::tell`].
     async fn ask(
         &self,
         chat_id: i64,
         command: impl FnOnce(oneshot::Sender<Option<String>>) -> Command,
     ) -> Option<String> {
+        let answer = self.put(chat_id, command).await;
+        work_answer(chat_id, &self.config.agent_name, answer).await
+    }
+
+    /// Queues a command with its work, in order with the chat's messages.
+    /// Cards left in a chat the work moved out of still reach it.
+    async fn put(
+        &self,
+        chat_id: i64,
+        command: impl FnOnce(oneshot::Sender<Option<String>>) -> Command,
+    ) -> WorkAnswer {
         let work = self.works.get(&chat_id).or_else(|| {
             self.moved
                 .get(&chat_id)
                 .and_then(|destination| self.works.get(destination))
         });
         let Some(work) = work else {
-            return Some("This request is no longer pending.".to_owned());
+            return Err("This request is no longer pending.".to_owned());
         };
         let (reply, answer) = oneshot::channel();
         if work.tx.send(command(reply)).await.is_err() {
-            return Some("This work stopped. Mention the agent to start it again.".to_owned());
+            return Err("This work stopped. Mention the agent to start it again.".to_owned());
         }
-        // The command is queued in order either way; a work still opening its
-        // session answers later, and the rest of the agent keeps going.
-        match tokio::time::timeout(WORK_ANSWER_TIMEOUT, answer).await {
-            Ok(answer) => answer.unwrap_or(None),
-            Err(_) => {
-                log::warn!(target: "inline::bridge::v2", "slow step=work_answer chat={chat_id}");
-                Some(format!(
-                    "{} is busy; this applies as soon as it's ready.",
-                    self.config.agent_name
-                ))
-            }
-        }
+        Ok(answer)
+    }
+
+    /// Tells people what came of a queued command, beside the loop: the work
+    /// can wait on its agent or on Inline, and other chats go on meanwhile.
+    fn tell<F>(
+        &mut self,
+        chat_id: i64,
+        answer: WorkAnswer,
+        tell: impl FnOnce(Arc<Agent>, Option<String>) -> F + Send + 'static,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let agent = self.agent.clone();
+        // An update waits until they were told.
+        let lease = crate::bridge::update_activity::global().enter();
+        while self.answers.try_join_next().is_some() {}
+        self.answers.spawn(async move {
+            let _lease = lease;
+            let toast = work_answer(chat_id, &agent.agent_name, answer).await;
+            tell(agent, toast).await;
+        });
+    }
+
+    /// As [`Self::tell`], to whoever pressed a button.
+    fn tell_presser(&mut self, chat_id: i64, interaction_id: InlineId, answer: WorkAnswer) {
+        self.tell(chat_id, answer, move |agent, toast| async move {
+            answer_action(&agent, interaction_id, toast).await;
+        });
     }
 
     async fn answer(&self, interaction_id: InlineId, toast: Option<String>) {
-        if let Err(error) = self
-            .agent
-            .bot
-            .answer_message_action(AnswerMessageActionRequest {
-                interaction_id,
-                toast,
-            })
-            .await
-        {
-            log::warn!(target: "inline::bridge::v2", "action answer failed: {error}");
-        }
+        answer_action(&self.agent, interaction_id, toast).await;
     }
 
     /// Whether the reply is settled: posted, or refused for good.
@@ -3181,15 +3515,25 @@ impl Runtime {
     async fn participation_of(
         &mut self,
         chat_id: i64,
-    ) -> Result<Option<proto::AgentParticipation>, api::ApiError> {
-        if let Some(cached) = self.participation.get(&chat_id) {
+    ) -> Result<Option<proto::AgentParticipation>, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some((cached, false)) = self.participation.get(&chat_id) {
             return Ok(cached.clone());
         }
-        let participation = api::participations(&self.agent.bot, chat_id)
-            .await?
+        let all = match api::participations(&self.agent.bot, chat_id).await {
+            Ok(all) => all,
+            Err(error) => {
+                return match self.participation.get(&chat_id) {
+                    Some((last, _)) => Ok(last.clone()),
+                    None if error.is_permanent() => Err(error.into()),
+                    None => Err(Unknown(Question::Participation, error).into()),
+                };
+            }
+        };
+        let participation = all
             .into_iter()
             .find(|participation| participation.bot_user_id == self.config.bot_user_id);
-        self.participation.insert(chat_id, participation.clone());
+        self.participation
+            .insert(chat_id, (participation.clone(), false));
         Ok(participation)
     }
 
@@ -3360,11 +3704,11 @@ impl Runtime {
         let followed = if chat_id == self.config.dm_chat_id {
             None
         } else {
-            self.following(chat_id).await
+            self.following(chat_id).await?
         };
         let conversation = if chat_id == self.config.dm_chat_id {
             Conversation::Dm
-        } else if followed != Some(false) && self.is_own_thread(chat_id).await {
+        } else if followed != Some(false) && self.is_own_thread(chat_id).await? {
             Conversation::WorkThread
         } else {
             Conversation::Group
@@ -3376,14 +3720,23 @@ impl Runtime {
         } else {
             None
         };
-        let (reply_author, reply_mentions_author) = match message.reply_to_message_id {
+        // What Inline did not say, and the message as it would be if that made
+        // it one for the agent.
+        let mut open = None;
+        let replied = match message.reply_to_message_id {
             Some(id) => {
-                let (author, mentions) = self
+                let (mut replied, unread) = self
                     .replied_to(chat_id, id.get(), message.sender_id.get())
                     .await;
-                (Some(author), mentions)
+                open = unread;
+                if widget_call.is_some() {
+                    // Inline hands a press only to the bot that wrote the message.
+                    let asked = replied.is_some_and(|(_, asked)| asked);
+                    replied = Some((self.config.bot_user_id, asked));
+                }
+                replied
             }
-            None => (None, false),
+            None => None,
         };
         let group = group_message(
             message,
@@ -3391,13 +3744,25 @@ impl Runtime {
                 bot_user_id: self.config.bot_user_id,
                 bot_username: &self.config.bot_username,
                 conversation,
-                reply_author,
-                reply_mentions_author,
+                reply_author: replied.map(|(author, _)| author),
+                reply_mentions_author: replied.is_some_and(|(_, mentions)| mentions),
                 author_owner,
                 author_name: self.agent.names.of(message.sender_id.get()).await,
             },
         );
-        let grants = self.access.grants(group.author.user_id).await;
+        let mut meant = group.clone();
+        if open.is_some()
+            && let Some(reply) = &mut meant.reply_to
+        {
+            reply.author_user_id = self.config.bot_user_id;
+            reply.mentions_author = true;
+        }
+        let (grants, error) = self.access.look_up(group.author.user_id).await;
+        let mut allowed = grants;
+        if let Some(error) = error.filter(|error| !error.is_permanent()) {
+            allowed = Grants::OWNER;
+            open.get_or_insert(Unknown(Question::Access(group.author.user_id), error));
+        }
         let participation = match conversation {
             Conversation::Group => self.participation_of(chat_id).await?,
             _ => None,
@@ -3444,42 +3809,52 @@ impl Runtime {
         {
             self.loop_cap_reached(chat_id, limit).await;
         }
-        let decision = decide_intake(IntakeFacts {
-            message: &group,
-            bot_user_id: self.config.bot_user_id,
-            grants,
-            work,
-            participation: participation_mode,
-            loop_verdict,
-        });
-        // In a group thread it follows, every message from a person with
-        // access is for the agent; the thread stays a group thread for
-        // placement and join context.
-        let decision = match decision {
-            IntakeDecision::Observe {
-                reason: ObserveReason::Unaddressed,
-                ..
-            } if followed == Some(true)
-                && conversation == Conversation::Group
-                && !group.author.kind.is_agent()
-                && !matches!(
-                    participation_mode,
-                    Some(ParticipationMode::Muted | ParticipationMode::MentionsOnly)
-                ) =>
-            {
-                let required = required_operation(&group, work);
-                if grants.permits(required) {
-                    IntakeDecision::Act {
-                        reason: DirectReason::WorkThread,
-                        join: false,
-                        required,
+        let decide = |group: &GroupMessage, grants: Grants| {
+            let decision = decide_intake(IntakeFacts {
+                message: group,
+                bot_user_id: self.config.bot_user_id,
+                grants,
+                work,
+                participation: participation_mode,
+                loop_verdict,
+            });
+            // In a group thread it follows, every message from a person with
+            // access is for the agent; the thread stays a group thread for
+            // placement and join context.
+            match decision {
+                IntakeDecision::Observe {
+                    reason: ObserveReason::Unaddressed,
+                    ..
+                } if followed == Some(true)
+                    && conversation == Conversation::Group
+                    && !group.author.kind.is_agent()
+                    && !matches!(
+                        participation_mode,
+                        Some(ParticipationMode::Muted | ParticipationMode::MentionsOnly)
+                    ) =>
+                {
+                    let required = required_operation(group, work);
+                    if grants.permits(required) {
+                        IntakeDecision::Act {
+                            reason: DirectReason::WorkThread,
+                            join: false,
+                            required,
+                        }
+                    } else {
+                        decision
                     }
-                } else {
-                    decision
                 }
+                decision => decision,
             }
-            decision => decision,
         };
+        let acts = |decision: &IntakeDecision| matches!(decision, IntakeDecision::Act { .. });
+        let decision = decide(&group, grants);
+        if let Some(open) = open
+            && !acts(&decision)
+            && acts(&decide(&meant, allowed))
+        {
+            return Err(open.into());
+        }
         if widget_call.is_none()
             && !group.author.kind.is_agent()
             && matches!(
@@ -3496,7 +3871,7 @@ impl Runtime {
         }
         // Only an acted-on agent message counts as handled: a streamed reply
         // that was observed can still be edited into a handoff later.
-        let acted = matches!(decision, IntakeDecision::Act { .. });
+        let acted = acts(&decision);
         let result = match decision {
             IntakeDecision::Act { join, required, .. } => {
                 if join
@@ -3562,23 +3937,34 @@ impl Runtime {
         result
     }
 
-    /// Who wrote the replied-to message (0 when unknown), and whether it
-    /// mentioned `sender`: a reply to this agent's message from someone it
-    /// asked is the answer it asked for (a hand-back). Read from Inline, not
-    /// remembered, so it holds across restarts.
-    async fn replied_to(&self, chat_id: i64, reply_id: i64, sender: i64) -> (i64, bool) {
-        let mine = self.agent.sent.lock().expect("sent").contains(&reply_id);
-        let known = if mine { self.config.bot_user_id } else { 0 };
+    /// Who wrote the replied-to message, and whether it mentioned `sender`: a
+    /// reply to this agent's message from someone it asked is the answer it
+    /// asked for (a hand-back). Read from Inline, not remembered, so it holds
+    /// across restarts. `None` when Inline has no such message: then the reply
+    /// is like any other message here. In the DM it counts as this agent's
+    /// then, and while Inline doesn't say: nobody else can be meant there.
+    async fn replied_to(
+        &self,
+        chat_id: i64,
+        reply_id: i64,
+        sender: i64,
+    ) -> (Option<(i64, bool)>, Option<Unknown>) {
+        let dm = chat_id == self.config.dm_chat_id;
+        let mine = dm.then_some((self.config.bot_user_id, false));
         match api::get_messages(&self.agent.bot, chat_id, vec![reply_id]).await {
-            Ok(messages) => messages
-                .iter()
-                .find(|replied| replied.id == reply_id)
-                .map_or((known, false), |replied| {
-                    (replied.from_id, asked(replied, sender))
-                }),
+            Ok(messages) => {
+                let mut messages = messages.iter();
+                let replied = messages.find(|replied| replied.id == reply_id);
+                let replied = replied.map(|replied| (replied.from_id, asked(replied, sender)));
+                (replied.or(mine), None)
+            }
             Err(error) => {
                 log::debug!(target: "inline::bridge::v2", "chat={chat_id} reply lookup failed: {error}");
-                (known, false)
+                if error.is_permanent() {
+                    return (mine, None);
+                }
+                let unknown = Unknown(Question::Message(reply_id), error);
+                (mine.or(Some((0, false))), Some(unknown))
             }
         }
     }
@@ -3597,12 +3983,8 @@ impl Runtime {
         let chat_id = group.chat_id;
         // Addressing the agent can make it follow (Inline's opener rule), so
         // an unknown follow mode is read again on the next message.
-        if self
-            .follows
-            .get(&chat_id)
-            .is_some_and(|(mode, _)| mode.is_none())
-        {
-            self.follows.remove(&chat_id);
+        if let Some((None, read)) = self.follows.get_mut(&chat_id) {
+            *read = None;
         }
         // A command runs once per message. The same message comes back when
         // it is edited or updated (creating a reply thread updates its
@@ -3655,13 +4037,19 @@ impl Runtime {
                     group.message_id,
                     group.author.user_id,
                 )? {
-                    self.agent.ledger.set(&key, InputState::Consumed)?;
-                    if let Err(answer) = self
+                    let settled = match self
                         .open_native(&pasted.id, summary, group.message_id)
                         .await
                     {
-                        self.reply_markdown(chat_id, group.message_id, &answer)
-                            .await;
+                        Ok(()) => true,
+                        Err(answer) => {
+                            self.reply_markdown(chat_id, group.message_id, &answer)
+                                .await
+                        }
+                    };
+                    // Until then the next start says it did not run.
+                    if settled {
+                        self.agent.ledger.set(&key, InputState::Consumed)?;
                     }
                 }
                 return Ok(());
@@ -3675,10 +4063,8 @@ impl Runtime {
             Some("pause") => Some(Control::Pause),
             Some("resume") => Some(Control::Resume),
             // `/close` is the v1 name, kept so habits and old menus still work.
-            Some("release" | "close") => Some(Control::Release(ReleaseCause::Command)),
-            Some("terminal") if !self.config.acp => {
-                Some(Control::Release(ReleaseCause::ContinueInTerminal))
-            }
+            Some("release" | "close") => Some(Control::Release(ReleaseCause::Asked)),
+            Some("terminal") if !self.config.acp => Some(Control::Release(ReleaseCause::Asked)),
             _ => None,
         };
         // Advertised commands go to the harness as typed. ACP may advertise
@@ -3717,13 +4103,6 @@ impl Runtime {
             return Ok(());
         }
         if let Some(control) = control {
-            // /stop in the DM also stops the lead's running tasks.
-            let stopped_tasks =
-                if chat_id == self.config.dm_chat_id && matches!(control, Control::Stop) {
-                    self.stop_tasks(chat_id, group.author.user_id).await
-                } else {
-                    0
-                };
             // Voice messages waiting for their transcript stop waiting, and
             // files still downloading are dropped with what waits behind them.
             let stopped_voice = if matches!(control, Control::Stop) {
@@ -3745,63 +4124,36 @@ impl Runtime {
             } else {
                 0
             };
-            let toast = if self.works.contains_key(&chat_id) {
-                self.ask(chat_id, |reply| Command::Control {
+            let answer = if self.works.contains_key(&chat_id) {
+                self.put(chat_id, |reply| Command::Control {
                     control,
                     actor: group.author.user_id,
                     reply,
                 })
                 .await
             } else {
-                Some("Nothing is running in this thread.".to_owned())
+                Err("Nothing is running in this thread.".to_owned())
             };
-            let toast = match toast {
-                Some(toast) if stopped_voice > 0 && toast.starts_with("Nothing is running") => {
-                    Some(format!(
-                        "Stopped waiting for {} voice message{}.",
-                        if stopped_voice == 1 {
-                            "the".to_owned()
-                        } else {
-                            stopped_voice.to_string()
-                        },
-                        plural(stopped_voice)
-                    ))
+            // /stop in the DM also stops the lead's running tasks, after its own
+            // turn: each can take a moment to answer.
+            let stopped_tasks =
+                if chat_id == self.config.dm_chat_id && matches!(control, Control::Stop) {
+                    self.stop_tasks(chat_id, group.author.user_id).await
+                } else {
+                    0
+                };
+            let also = AlsoStopped {
+                voice: stopped_voice,
+                downloads: stopped_downloads,
+                held: stopped_held,
+                tasks: stopped_tasks,
+            };
+            let message_id = group.message_id;
+            self.tell(chat_id, answer, move |agent, toast| async move {
+                if let Some(text) = also.told_with(toast) {
+                    reply_as(&agent, chat_id, message_id, &text).await;
                 }
-                toast => toast,
-            };
-            let toast = match (stopped_downloads, toast) {
-                (0, toast) => toast,
-                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
-                    Some(downloads_stopped(count))
-                }
-                (count, Some(toast)) => Some(format!("{toast} {}", downloads_stopped(count))),
-                (count, None) => Some(downloads_stopped(count)),
-            };
-            let toast = match (stopped_held, toast) {
-                (0, toast) => toast,
-                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
-                    Some(held_dropped(count))
-                }
-                (count, Some(toast)) => Some(format!("{toast} {}", held_dropped(count))),
-                (count, None) => Some(held_dropped(count)),
-            };
-            let toast = match (stopped_tasks, toast) {
-                (0, toast) => toast,
-                (count, None) => Some(format!(
-                    "Also stopped {count} running task{}.",
-                    plural(count)
-                )),
-                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
-                    Some(format!("Stopped {count} running task{}.", plural(count)))
-                }
-                (count, Some(toast)) => Some(format!(
-                    "{toast} Stopped {count} running task{}.",
-                    plural(count)
-                )),
-            };
-            if let Some(toast) = toast {
-                self.reply(chat_id, group.message_id, &toast).await;
-            }
+            });
             return Ok(());
         }
         // Each widget call is its own input, though calls share their message.
@@ -3863,13 +4215,12 @@ impl Runtime {
         };
         // Recorded before any download: an edit or a replay of a message
         // already taken never fetches its media again.
-        match self
-            .agent
-            .ledger
-            .begin(&id, chat_id, group.message_id, group.author.user_id)?
+        if let Begin::Seen(_) =
+            self.agent
+                .ledger
+                .begin(&id, chat_id, group.message_id, group.author.user_id)?
         {
-            Begin::Seen(_) => return Ok(()),
-            Begin::New { .. } => {}
+            return Ok(());
         }
         let agent_id = if group.command().is_none() {
             match self.agent_profile(message, chat_id).await {
@@ -3904,21 +4255,17 @@ impl Runtime {
             Err(error) => Err(error.into()),
         };
         if let Err(error) = opened {
-            if matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
-                // Never written anywhere: the held delivery takes it again.
-                self.agent.ledger.forget_received(&id)?;
-                // A forwarded or skill command was marked done on arrival;
-                // without this the held delivery skips it as already run.
-                if group.command().is_some_and(|(name, _)| name != "queue") {
-                    self.agent.ledger.forget_consumed(&input_id(
-                        self.config.bot_user_id,
-                        chat_id,
-                        group.message_id,
-                        "command",
-                    ))?;
-                }
-            } else {
+            if !matches!(error.downcast_ref(), Some(LookupError::Passing(_))) {
                 self.agent.ledger.set(&id, InputState::Failed)?;
+            } else {
+                // Never written anywhere: the held delivery takes it again.
+                let command = input_id(
+                    self.config.bot_user_id,
+                    chat_id,
+                    group.message_id,
+                    "command",
+                );
+                self.agent.ledger.forget(&id, &command)?;
             }
             return Err(error);
         }
@@ -4148,27 +4495,11 @@ impl Runtime {
             let message = match recent.iter().find(|message| message.message_id == id) {
                 Some(message) => message.clone(),
                 None => {
-                    let Ok(page) = self
-                        .agent
-                        .bot
-                        .history(inline_client::HistoryRequest {
-                            chat_id: InlineId::new(group.chat_id),
-                            limit: Some(1),
-                            before_message_id: Some(InlineId::new(id + 1)),
-                            after_message_id: None,
-                        })
-                        .await
-                    else {
+                    let found = read_message(&self.agent.bot, group.chat_id, id).await;
+                    let Ok(Some(found)) = found else {
                         break;
                     };
-                    let Some(found) = page
-                        .messages
-                        .iter()
-                        .find(|message| message.message_id.get() == id)
-                    else {
-                        break;
-                    };
-                    context_message(found, &names)
+                    context_message(&found, &names)
                 }
             };
             next = message.reply_to;
@@ -4376,7 +4707,7 @@ impl Runtime {
         }
         // Every path, recovery included, learns a bound thread's project
         // first: its session's registration must name it.
-        self.is_own_thread(chat_id).await;
+        let _ = self.is_own_thread(chat_id).await;
         let result = self.lookup_work(chat_id).await?;
         self.adopt_parent_settings(chat_id).await;
         self.pin_permissions(chat_id).await;
@@ -4406,17 +4737,22 @@ impl Runtime {
                 fork_from: None,
                 fork_at: None,
             },
-            // Inline knows no work here: a thread v1 served goes on in its
+            // Inline knows no work here: a session still being opened here is
+            // the one to go on in, and a thread v1 served goes on in its
             // session and folder.
-            _ => match legacy {
-                Some((native, _)) => Known {
+            _ => match (self.agent.ledger.import_of(chat_id)?, legacy) {
+                (Some(import), _) if import.agent_session_id.is_none() => Known {
+                    native: Some(ProviderSessionId::new(import.session_ref)?),
+                    ..Known::default()
+                },
+                (_, Some((native, _))) => Known {
                     agent_session_id: None,
                     native: Some(native),
                     from_v1: true,
                     fork_from: None,
                     fork_at: None,
                 },
-                None => Known::default(),
+                _ => Known::default(),
             },
         };
         let mode = self.effective_mode(participation);
@@ -4464,8 +4800,7 @@ impl Runtime {
             .workspace(&installation, &workspace_id)
             .ok()
             .flatten()
-            .map(|workspace| workspace.path)
-            .filter(|path| path.is_dir());
+            .map(|workspace| workspace.path);
         Some((native, folder))
     }
 
@@ -4479,36 +4814,41 @@ impl Runtime {
             self.reply(group.chat_id, group.message_id, &refusal).await;
             return Ok(());
         }
-        let page = match self.session_page(None).await {
+        let search = super::import::search_words(command_arguments(&group.text, "sessions"));
+        let page = match self.session_page(None, search.clone()).await {
             Ok(page) => page,
             Err(error) => {
                 self.reply(group.chat_id, group.message_id, &error).await;
                 return Ok(());
             }
         };
-        let (doc, actions) = super::import::picker(
-            self.config.vocabulary,
-            &page.sessions,
-            0,
-            page.next.is_some(),
-            now_seconds(),
-        );
+        let picker = Picker {
+            page,
+            offset: 0,
+            search,
+        };
+        let (doc, actions) = self.show_picker(&picker).await;
         match api::send_doc(
             &self.agent.bot,
             group.chat_id,
             Some(group.message_id),
             &doc,
-            actions,
+            Some(actions),
             Notify::Normal,
         )
         .await
         {
             Ok(message_id) => {
-                self.agent.sent.lock().expect("sent").insert(message_id);
-                self.pickers.insert(message_id, (page.sessions, page.next));
+                self.pickers.insert(message_id, picker);
             }
             Err(error) => {
-                log::warn!(target: "inline::bridge::v2", "session picker failed: {error}")
+                log::warn!(target: "inline::bridge::v2", "session picker failed: {error}");
+                self.reply(
+                    group.chat_id,
+                    group.message_id,
+                    "Couldn't show your sessions. Try /sessions again.",
+                )
+                .await;
             }
         }
         Ok(())
@@ -4541,9 +4881,40 @@ impl Runtime {
         None
     }
 
+    /// A picker page as a message. A session Inline already has, imported or
+    /// started here, shows as a link to its thread.
+    async fn show_picker(&self, picker: &Picker) -> (super::doc::Doc, proto::MessageActions) {
+        let sessions = &picker.page.sessions;
+        let threads = futures_util::future::join_all(
+            sessions
+                .iter()
+                .map(|session| self.thread_of(&session.key.session)),
+        )
+        .await;
+        let opened = sessions
+            .iter()
+            .zip(threads)
+            .filter_map(|(session, thread)| {
+                Some((session.key.session.to_string(), thread.ok().flatten()?))
+            })
+            .collect();
+        super::import::picker(
+            self.config.vocabulary,
+            &super::import::PickerPage {
+                sessions,
+                offset: picker.offset,
+                more: picker.page.next.is_some(),
+                search: picker.search.as_deref(),
+                opened: &opened,
+            },
+            now_seconds(),
+        )
+    }
+
     async fn session_page(
         &self,
         cursor: Option<SessionPageCursor>,
+        search: Option<String>,
     ) -> Result<inline_agent_bridge::harness::SessionPage, String> {
         tokio::time::timeout(
             Duration::from_secs(20),
@@ -4552,6 +4923,7 @@ impl Runtime {
                 archived: false,
                 cursor,
                 limit: Some(super::import::PICKER_PAGE),
+                search,
             }),
         )
         .await
@@ -4575,31 +4947,32 @@ impl Runtime {
         message_id: i64,
         actor: i64,
         offset: usize,
+        search: Option<String>,
     ) -> Option<String> {
         if let Some(refusal) = self.picker_refusal(chat_id, actor) {
             return Some(refusal);
         }
         // After a restart the cursor is gone; Claude's is the offset itself.
         let cursor = match self.pickers.get(&message_id) {
-            Some((_, next)) => next.clone(),
+            Some(picker) => picker.page.next.clone(),
             None => SessionPageCursor::new(offset.to_string()).ok(),
         };
-        let page = match self.session_page(cursor).await {
+        let page = match self.session_page(cursor, search.clone()).await {
             Ok(page) => page,
             Err(error) => return Some(error),
         };
-        let (doc, actions) = super::import::picker(
-            self.config.vocabulary,
-            &page.sessions,
+        let picker = Picker {
+            page,
             offset,
-            page.next.is_some(),
-            now_seconds(),
-        );
-        if let Err(error) = api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, actions).await
+            search,
+        };
+        let (doc, actions) = self.show_picker(&picker).await;
+        if let Err(error) =
+            api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, Some(actions)).await
         {
             return Some(format!("Couldn't show more sessions: {error}"));
         }
-        self.pickers.insert(message_id, (page.sessions, page.next));
+        self.pickers.insert(message_id, picker);
         None
     }
 
@@ -4616,8 +4989,10 @@ impl Runtime {
         let summary = self
             .pickers
             .get(&message_id)
-            .and_then(|(sessions, _)| {
-                sessions
+            .and_then(|picker| {
+                picker
+                    .page
+                    .sessions
                     .iter()
                     .find(|session| session.key.session.as_str() == id)
             })
@@ -4625,7 +5000,129 @@ impl Runtime {
         if let Err(answer) = self.open_native(id, summary, message_id).await {
             self.reply_markdown(chat_id, message_id, &answer).await;
         }
+        // Its button becomes a link to its thread.
+        if let Some(picker) = self.pickers.get(&message_id) {
+            let (doc, actions) = self.show_picker(picker).await;
+            if let Err(error) =
+                api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, Some(actions)).await
+            {
+                log::warn!(target: "inline::bridge::v2", "session picker refresh failed: {error}");
+            }
+        }
         None
+    }
+
+    /// What every tap on the question about a thread's missing folder needs:
+    /// the folder that is gone, its repository and the folders to pick from.
+    /// `Err` answers the tap: whoever tapped may not, or the thread already
+    /// has a folder, which the card then says.
+    async fn missing_folder(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        actor: i64,
+    ) -> Result<(PathBuf, Option<PathBuf>, Option<Folders>), Option<String>> {
+        if !self
+            .access
+            .grants(actor)
+            .await
+            .permits(Operation::Configure)
+        {
+            return Err(Some(NO_ACCESS.to_owned()));
+        }
+        let gone = self.thread_folder(chat_id);
+        if !missing_folder::is_gone(&gone) {
+            // It may be back while messages still wait for an answer.
+            let control = Control::Resume;
+            self.ask(chat_id, |reply| Command::Control {
+                control,
+                actor,
+                reply,
+            })
+            .await;
+            let doc = missing_folder::already_in(&gone);
+            return Err(self.settle_folder_card(chat_id, message_id, &doc).await);
+        }
+        let catalog = self.catalog().await;
+        let folders = self.folders(&catalog);
+        let known = self.known_folders(folders.as_ref());
+        let repository = missing_folder::repository(&gone, &known);
+        Ok((gone, repository, folders))
+    }
+
+    async fn settle_folder_card(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        doc: &super::doc::Doc,
+    ) -> Option<String> {
+        let none = Some(proto::MessageActions::default());
+        api::edit_doc(&self.agent.bot, chat_id, message_id, doc, none)
+            .await
+            .err()
+            .map(|error| {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} folder question not closed: {error}");
+                "Couldn't update this message.".to_owned()
+            })
+    }
+
+    /// A folder picked on the question: the thread goes on there.
+    async fn on_continue_in(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        actor: i64,
+        id: &str,
+    ) -> Option<String> {
+        let (gone, repository, folders) =
+            match self.missing_folder(chat_id, message_id, actor).await {
+                Ok(missing) => missing,
+                Err(answer) => return answer,
+            };
+        // The repository need not be among the folders the agent lists.
+        let folder = match repository {
+            Some(repository) if folders::folder_id(&repository).as_deref() == Some(id) => {
+                repository
+            }
+            _ => match self.chosen_folder(chat_id, id, folders.as_ref()) {
+                Ok(folder) => folder,
+                Err(reason) => return Some(reason),
+            },
+        };
+        if let Err(reason) = self
+            .choose_folder(chat_id, folder.clone(), Some(message_id))
+            .await
+        {
+            workspaces::forget(&folder);
+            return Some(reason);
+        }
+        let doc = missing_folder::settled_on(&gone, &folder);
+        self.settle_folder_card(chat_id, message_id, &doc).await
+    }
+
+    /// "Another folder" on the question: the folders to pick from, in place.
+    async fn on_other_folders(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        actor: i64,
+        offset: usize,
+    ) -> Option<String> {
+        let (gone, repository, folders) =
+            match self.missing_folder(chat_id, message_id, actor).await {
+                Ok(missing) => missing,
+                Err(answer) => return answer,
+            };
+        let options = match &folders {
+            Some(folders) => folders.options(),
+            None => vec![workspaces::choice()],
+        };
+        let doc = missing_folder::question(&self.config.agent_name, &gone, repository.as_deref());
+        let actions = missing_folder::folder_choices(repository.as_deref(), &options, offset);
+        api::edit_doc(&self.agent.bot, chat_id, message_id, &doc, Some(actions))
+            .await
+            .err()
+            .map(|error| format!("Couldn't show the folders: {error}"))
     }
 
     /// Opens native session `id` from this machine in a new thread under the
@@ -4654,22 +5151,32 @@ impl Runtime {
         };
         let title = super::import::session_title(&summary);
         // A session Inline already has opens where it is.
-        if let Some(chat_id) = self.thread_of(&session).await {
-            return Err(format!(
-                "[{}](inline://chat?id={chat_id}) already has this session.",
-                link_text(&title)
-            ));
+        match self.thread_of(&session).await {
+            Ok(Some(chat_id)) => {
+                return Err(format!(
+                    "[{}](inline://chat?id={chat_id}) already has this session.",
+                    link_text(&title)
+                ));
+            }
+            Ok(None) => {}
+            // Without an answer, opening it could make a second thread.
+            Err(error) => {
+                return Err(format!(
+                    "Couldn't check whether that session is already here: {error}. Try again."
+                ));
+            }
         }
-        let Some(folder) = super::import::session_folder(&summary) else {
-            return Err(match &summary.folder {
-                Some(folder) => format!(
-                    "This session's folder, `{}`, isn't on this machine.",
-                    folder.display()
-                ),
-                None => format!(
-                    "{product} doesn't say which folder this session works in, so it can't open here."
-                ),
-            });
+        let folder = summary
+            .folder
+            .clone()
+            .unwrap_or_else(|| self.config.folder.clone());
+        // The first message there asks where to go on.
+        let missing = match missing_folder::is_gone(&folder) {
+            true => format!(
+                " Its folder is gone, so {} asks there where to go on.",
+                self.config.agent_name
+            ),
+            false => String::new(),
         };
         let created = match self
             .agent
@@ -4691,77 +5198,55 @@ impl Runtime {
         let chat_id = created.chat_id.get();
         self.own_threads.insert(chat_id, true);
         self.set_thread_folder(chat_id, folder.clone());
-        let connected = self
-            .agent
-            .owner
-            .connect(proto::ConnectAgentSessionInput {
-                peer_id: Some(chat_peer(chat_id)),
-                bot_user_id: self.config.bot_user_id,
-                provider: self.agent.provider as i32,
-                instance_ref: self.config.installation_id.clone(),
-                session_ref: session.to_string(),
-                workspace_label: Some(workspaces::label(&folder)),
-                ..Default::default()
-            })
-            .await;
-        let agent_session_id = match connected {
-            Ok(result)
-                if result.state == proto::ConnectAgentSessionState::ConnectedElsewhere as i32 =>
-            {
-                return Err(
-                    "Inline gave this session to another thread while this one was being made."
-                        .to_owned(),
-                );
-            }
-            Ok(result) => match result.agent_session.map(|session| session.id) {
-                Some(id) => id,
-                None => return Err("Inline did not record the session.".to_owned()),
-            },
-            Err(error) => return Err(format!("Couldn't record the session: {error}")),
-        };
-        if let Err(error) =
-            self.agent
-                .ledger
-                .begin_import(chat_id, session.as_str(), agent_session_id)
-        {
-            log::warn!(target: "inline::bridge::v2", "import record failed chat={chat_id}: {error}");
-        }
+        // Saved before Inline is asked to record the session here, so a lost
+        // connection or a restart from now on only delays it.
+        self.agent
+            .ledger
+            .begin_import(chat_id, session.as_str())
+            .map_err(|error| format!("Couldn't save it on this machine: {error}"))?;
         let link = format!("[{}](inline://chat?id={chat_id})", link_text(&title));
         // The work resumes the session on the first message here, after the
         // import (one pass at a time per thread).
         self.pin_permissions(chat_id).await;
         let mode = self.effective_mode(None);
-        self.works.insert(
+        let work = super::work::spawn(
+            self.agent.clone(),
             chat_id,
-            super::work::spawn(
-                self.agent.clone(),
-                chat_id,
-                Known {
-                    agent_session_id: Some(agent_session_id),
-                    native: Some(session),
-                    ..Known::default()
-                },
-                mode,
-                self.thread_settings
-                    .get(&chat_id)
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
+            Known {
+                native: Some(session),
+                ..Known::default()
+            },
+            mode,
+            self.thread_settings
+                .get(&chat_id)
+                .cloned()
+                .unwrap_or_default(),
         );
+        let work_id = work.agent_session_id.clone();
+        self.works.insert(chat_id, work);
         // A long conversation takes a moment; the bridge keeps answering.
         let agent = self.agent.clone();
         tokio::spawn(async move {
             let imported = super::import::pass(&agent, chat_id, Some(&folder)).await;
+            if let Ok(Some(pass)) = &imported {
+                super::work::learn_session_id(&work_id, pass.agent_session_id);
+            }
             let answer = match imported {
-                Ok(_) => format!("Opened {link} with its conversation. Continue it there."),
+                Ok(_) => {
+                    format!("Opened {link} with its conversation. Continue it there.{missing}")
+                }
                 Err(error) => {
                     log::warn!(target: "inline::bridge::v2", "import failed chat={chat_id}: {error}");
-                    format!(
-                        "Opened {link}, but its conversation is still coming in ({error}). It finishes when the thread picks up."
-                    )
+                    match agent.ledger.import_of(chat_id) {
+                        Ok(None) => format!("Couldn't open {link}: {error}."),
+                        _ => format!(
+                            "Opened {link}, but its conversation is still coming in ({error}). {} keeps trying.",
+                            agent.agent_name
+                        ),
+                    }
                 }
             };
-            match api::send_doc(
+            if let Err(error) = api::send_doc(
                 &agent.bot,
                 agent.dm_chat_id,
                 Some(reply_to),
@@ -4771,12 +5256,7 @@ impl Runtime {
             )
             .await
             {
-                Ok(id) => {
-                    agent.sent.lock().expect("sent").insert(id);
-                }
-                Err(error) => {
-                    log::warn!(target: "inline::bridge::v2", "open reply failed: {error}")
-                }
+                log::warn!(target: "inline::bridge::v2", "open reply failed: {error}")
             }
         });
         Ok(())
@@ -4784,14 +5264,12 @@ impl Runtime {
 
     /// The thread that already has this native session, by this bridge's
     /// record or Inline's.
-    async fn thread_of(&self, session: &ProviderSessionId) -> Option<i64> {
+    async fn thread_of(&self, session: &ProviderSessionId) -> Result<Option<i64>, String> {
         if let Ok(Some(record)) = self.agent.ledger.import_by_session(session.as_str()) {
-            return Some(record.chat_id);
+            return Ok(Some(record.chat_id));
         }
         let result = self
-            .agent
-            .owner
-            .connect(proto::ConnectAgentSessionInput {
+            .connect_session(proto::ConnectAgentSessionInput {
                 peer_id: None,
                 bot_user_id: self.config.bot_user_id,
                 provider: self.agent.provider as i32,
@@ -4799,11 +5277,26 @@ impl Runtime {
                 session_ref: session.to_string(),
                 ..Default::default()
             })
-            .await
-            .ok()?;
-        match result.agent_session?.peer_id?.r#type? {
-            proto::peer::Type::Chat(chat) => Some(chat.chat_id),
-            proto::peer::Type::User(_) => None,
+            .await?;
+        let peer = result
+            .agent_session
+            .and_then(|session| session.peer_id)
+            .and_then(|peer| peer.r#type);
+        Ok(match peer {
+            Some(proto::peer::Type::Chat(chat)) => Some(chat.chat_id),
+            Some(proto::peer::Type::User(_)) | None => None,
+        })
+    }
+
+    /// One session connect from the run loop, bounded: the loop serves every
+    /// chat, so a call that never answers must not hold it.
+    async fn connect_session(
+        &self,
+        input: proto::ConnectAgentSessionInput,
+    ) -> Result<proto::ConnectAgentSessionResult, String> {
+        match tokio::time::timeout(WORK_LOOKUP_PATIENCE, self.agent.owner.connect(input)).await {
+            Ok(result) => result,
+            Err(_) => Err("Inline did not answer in time".to_owned()),
         }
     }
 
@@ -4811,17 +5304,20 @@ impl Runtime {
     /// native app since, so they read in order when someone comes back.
     fn catch_up_idle_imports(&mut self) {
         if self
-            .last_catch_up
-            .is_some_and(|last| last.elapsed() < IMPORT_CATCH_UP)
+            .catch_up
+            .as_ref()
+            .is_some_and(|catch_up| !catch_up.is_finished())
         {
             return;
         }
-        self.last_catch_up = Some(Instant::now());
         let Ok(imports) = self.agent.ledger.imports() else {
             return;
         };
+        let now = Instant::now();
+        let due = self.catch_up_due.lock().expect("catch-up").clone();
         let idle: Vec<_> = imports
             .into_iter()
+            .filter(|record| due.get(&record.chat_id).is_none_or(|due| *due <= now))
             .filter(|record| {
                 self.works.get(&record.chat_id).is_none_or(|work| {
                     work.task.is_finished()
@@ -4835,7 +5331,7 @@ impl Runtime {
                     .works
                     .get(&record.chat_id)
                     .filter(|work| !work.task.is_finished())
-                    .map(|work| work.tx.clone());
+                    .map(|work| (work.tx.clone(), work.agent_session_id.clone()));
                 (
                     record.clone(),
                     self.thread_settings
@@ -4849,20 +5345,39 @@ impl Runtime {
             return;
         }
         let agent = self.agent.clone();
-        tokio::spawn(async move {
+        let due = self.catch_up_due.clone();
+        self.catch_up = Some(tokio::spawn(async move {
             for (record, folder, work) in idle {
+                let started = Instant::now();
                 let pass = tokio::time::timeout(
                     Duration::from_secs(60),
                     super::import::pass(&agent, record.chat_id, folder.as_deref()),
                 )
                 .await;
+                let quiet = match &pass {
+                    Ok(Ok(Some(pass))) => pass
+                        .updated_at
+                        .is_none_or(|at| now_seconds() - at > IMPORT_QUIET_AFTER),
+                    _ => true,
+                };
+                let wait = match quiet {
+                    true => IMPORT_QUIET_CATCH_UP,
+                    false => Duration::ZERO,
+                }
+                .max(started.elapsed() * IMPORT_COST_SHARE);
+                due.lock()
+                    .expect("catch-up")
+                    .insert(record.chat_id, Instant::now() + wait);
+                if let (Ok(Ok(Some(pass))), Some((_, work_id))) = (&pass, &work) {
+                    super::work::learn_session_id(work_id, pass.agent_session_id);
+                }
                 match pass {
                     // Turns came in from another client: a session this
                     // bridge still holds open would answer without them, so
                     // it lets go quietly and the next message resumes it
                     // from what is on disk.
                     Ok(Ok(Some(pass))) if pass.created > 0 => {
-                        if let Some(work) = work {
+                        if let Some((work, _)) = work {
                             let (reply, _) = oneshot::channel();
                             let _ = work
                                 .send(Command::Control {
@@ -4882,10 +5397,11 @@ impl Runtime {
                     }
                 }
             }
-        });
+        }));
     }
 
-    async fn reply_markdown(&self, chat_id: i64, message_id: i64, text: &str) {
+    /// Whether the reply is settled: posted, or refused for good.
+    async fn reply_markdown(&self, chat_id: i64, message_id: i64, text: &str) -> bool {
         match api::send_doc(
             &self.agent.bot,
             chat_id,
@@ -4896,10 +5412,11 @@ impl Runtime {
         )
         .await
         {
-            Ok(id) => {
-                self.agent.sent.lock().expect("sent").insert(id);
+            Ok(_) => true,
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "reply failed: {error}");
+                !matches!(error.failure(), api::Failure::Retry(_))
             }
-            Err(error) => log::warn!(target: "inline::bridge::v2", "reply failed: {error}"),
         }
     }
 
@@ -5718,9 +6235,6 @@ impl Runtime {
         .await
         .map_err(|error| log::warn!(target: "inline::bridge::v2", "task card failed: {error}"))
         .ok();
-        if let Some(card) = card {
-            self.agent.sent.lock().expect("sent").insert(card);
-        }
         self.agent
             .ledger
             .add_child(
@@ -5792,7 +6306,6 @@ impl Runtime {
         let message_id = api::send_markdown(&self.agent.bot, chat, None, visible, random_id)
             .await
             .map_err(|error| format!("Inline could not post in the thread: {error}"))?;
-        self.agent.sent.lock().expect("sent").insert(message_id);
         let id = input_id(self.config.bot_user_id, chat, message_id, "lead");
         let begun = self
             .agent
@@ -5866,7 +6379,11 @@ impl Runtime {
             return Err("That is this thread.".to_owned());
         }
         let task = matches!(self.agent.ledger.child(target), Ok(Some(_)));
-        if task || self.is_own_thread(target).await {
+        let own = task || {
+            let own = self.is_own_thread(target).await;
+            own.map_err(|error| error.to_string())?
+        };
+        if own {
             Ok(())
         } else {
             Err("Only your task subthreads and your own work threads take direction. Use send_message to post elsewhere.".to_owned())
@@ -5942,7 +6459,6 @@ impl Runtime {
         )
         .await
         .map_err(|error| format!("Inline could not post in the thread: {error}"))?;
-        self.agent.sent.lock().expect("sent").insert(message_id);
         self.ensure_work(target, None)
             .await
             .map_err(|error| error.to_string())?;
@@ -6129,7 +6645,6 @@ impl Runtime {
         )
         .await
         .map_err(|error| format!("Inline could not post in your owner's DM: {error}"))?;
-        self.agent.sent.lock().expect("sent").insert(message_id);
         let event = LeadEventRecord {
             event_id: report_event_id(
                 self.config.bot_user_id,
@@ -6380,7 +6895,7 @@ fn mentioned_users(message: &GroupMessage) -> Vec<i64> {
 
 /// Commands Inline answers itself; the harness's own commands with these
 /// names are not forwarded.
-pub(super) const INLINE_COMMANDS: &[&str] = &[
+pub(crate) const INLINE_COMMANDS: &[&str] = &[
     "new",
     "fork",
     "sessions",
@@ -6476,13 +6991,18 @@ fn downloads_stopped(count: usize) -> String {
     }
 }
 
-fn held_dropped(count: usize) -> String {
+pub(super) fn held_dropped(count: usize) -> String {
     if count == 1 {
         "Dropped the message that was still waiting.".to_owned()
     } else {
         // What people said to each other waited too, so no number.
         "Dropped the messages that were still waiting.".to_owned()
     }
+}
+
+/// Claude Code's own model was once listed as "default" too, which is no pick.
+fn picked_model(vocabulary: Vocabulary, model: Option<String>) -> Option<String> {
+    model.filter(|model| vocabulary != Vocabulary::Claude || model != "default")
 }
 
 /// Whether a stored message is a command that ends work. Who may send it is
@@ -6495,6 +7015,17 @@ fn stops_work(event: &ClientEvent) -> bool {
         super::intake::command_name(message).as_deref(),
         Some("stop" | "release" | "close")
     )
+}
+
+/// Whether Inline answers a question about a chat again.
+async fn answers(bot: &InlineClient, access: &Access, chat_id: i64, question: Question) -> bool {
+    let error = match question {
+        Question::Thread => api::get_chat(bot, chat_id).await.err(),
+        Question::Participation => api::participations(bot, chat_id).await.err(),
+        Question::Message(id) => api::get_messages(bot, chat_id, vec![id]).await.err(),
+        Question::Access(user_id) => access.look_up(user_id).await.1,
+    };
+    error.is_none_or(|error| error.is_permanent())
 }
 
 /// One lookup of a thread's work, bounded.
@@ -6519,25 +7050,215 @@ async fn look_up(
     )))
 }
 
+/// What a held chat waits for, in one try.
+async fn look_up_held(
+    agent: &Agent,
+    access: &Access,
+    chat_id: i64,
+    input: proto::GetAgentSessionInput,
+    left: &[i64],
+) -> Result<HeldAnswer, LookupError> {
+    let work = look_up(agent.owner.as_ref(), input).await?;
+    let mut read = Vec::new();
+    for &message_id in left {
+        let message = read_message(&agent.bot, chat_id, message_id);
+        match tokio::time::timeout(WORK_LOOKUP_PATIENCE, message).await {
+            Ok(Ok(message)) => read.extend(message),
+            // Not the bot's to read any more.
+            Ok(Err(error)) if !matches!(error.failure(), api::Failure::Retry(_)) => {}
+            _ => {
+                return Err(LookupError::Passing(
+                    "could not read this message again".to_owned(),
+                ));
+            }
+        }
+    }
+    // They are taken again only once Inline answers all it takes to tell
+    // whether they are for the agent.
+    let mut questions = Vec::new();
+    if !read.is_empty() && chat_id != agent.dm_chat_id {
+        questions.extend([Question::Thread, Question::Participation]);
+        for message in &read {
+            questions.push(Question::Access(message.sender_id.get()));
+            let replied = message.reply_to_message_id.map(InlineId::get);
+            questions.extend(replied.map(Question::Message));
+        }
+    }
+    for question in questions {
+        let answered = answers(&agent.bot, access, chat_id, question);
+        let answered = tokio::time::timeout(WORK_LOOKUP_PATIENCE, answered).await;
+        if !matches!(answered, Ok(true)) {
+            return Err(LookupError::Passing(
+                "could not tell whether this is for the agent".to_owned(),
+            ));
+        }
+    }
+    Ok((work, read))
+}
+
+/// Tells the senders of messages left from a previous run that they were not
+/// taken, and says whether all of them know by now.
+async fn refuse_left(
+    agent: &Agent,
+    chat_id: i64,
+    left: &mut Vec<i64>,
+    error: &LookupError,
+) -> bool {
+    while let Some(&message_id) = left.first() {
+        if !refuse(agent, chat_id, message_id, &error.to_string()).await {
+            return false;
+        }
+        let id = input_id(agent.bot_user_id, chat_id, message_id, "direct");
+        let _ = agent.ledger.set(&id, InputState::Failed);
+        left.remove(0);
+    }
+    true
+}
+
+/// One message as Inline has it now, unless it was deleted.
+async fn read_message(
+    bot: &InlineClient,
+    chat_id: i64,
+    message_id: i64,
+) -> Result<Option<MessageRecord>, api::ApiError> {
+    let page = bot
+        .history(inline_client::HistoryRequest {
+            chat_id: InlineId::new(chat_id),
+            limit: Some(1),
+            before_message_id: Some(InlineId::new(message_id + 1)),
+            after_message_id: None,
+        })
+        .await?;
+    let mut messages = page.messages.into_iter();
+    Ok(messages.find(|message| message.message_id.get() == message_id))
+}
+
+/// A work's answer to a queued command, or why there is none to wait for.
+type WorkAnswer = Result<oneshot::Receiver<Option<String>>, String>;
+
+/// What people are told of a queued command. It is carried out in order either
+/// way; a work still opening its session answers later.
+async fn work_answer(chat_id: i64, agent_name: &str, answer: WorkAnswer) -> Option<String> {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(text) => return Some(text),
+    };
+    match tokio::time::timeout(WORK_ANSWER_TIMEOUT, answer).await {
+        Ok(answer) => answer.unwrap_or(None),
+        Err(_) => {
+            log::warn!(target: "inline::bridge::v2", "slow step=work_answer chat={chat_id}");
+            Some(format!(
+                "{agent_name} is busy; this applies as soon as it's ready."
+            ))
+        }
+    }
+}
+
+async fn answer_action(agent: &Agent, interaction_id: InlineId, toast: Option<String>) {
+    let request = AnswerMessageActionRequest {
+        interaction_id,
+        toast,
+    };
+    if let Err(error) = agent.bot.answer_message_action(request).await {
+        log::warn!(target: "inline::bridge::v2", "action answer failed: {error}");
+    }
+}
+
+/// What a control ended besides the turn.
+struct AlsoStopped {
+    voice: usize,
+    downloads: usize,
+    held: usize,
+    tasks: usize,
+}
+
+impl AlsoStopped {
+    /// The work's answer, with this added.
+    fn told_with(&self, toast: Option<String>) -> Option<String> {
+        let toast = match toast {
+            Some(toast) if self.voice > 0 && toast.starts_with("Nothing is running") => {
+                Some(format!(
+                    "Stopped waiting for {} voice message{}.",
+                    if self.voice == 1 {
+                        "the".to_owned()
+                    } else {
+                        self.voice.to_string()
+                    },
+                    plural(self.voice)
+                ))
+            }
+            toast => toast,
+        };
+        let toast = match (self.downloads, toast) {
+            (0, toast) => toast,
+            (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                Some(downloads_stopped(count))
+            }
+            (count, Some(toast)) => Some(format!("{toast} {}", downloads_stopped(count))),
+            (count, None) => Some(downloads_stopped(count)),
+        };
+        let toast = match (self.held, toast) {
+            (0, toast) => toast,
+            (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                Some(held_dropped(count))
+            }
+            (count, Some(toast)) => Some(format!("{toast} {}", held_dropped(count))),
+            (count, None) => Some(held_dropped(count)),
+        };
+        match (self.tasks, toast) {
+            (0, toast) => toast,
+            (count, None) => Some(format!(
+                "Also stopped {count} running task{}.",
+                plural(count)
+            )),
+            (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                Some(format!("Stopped {count} running task{}.", plural(count)))
+            }
+            (count, Some(toast)) => Some(format!(
+                "{toast} Stopped {count} running task{}.",
+                plural(count)
+            )),
+        }
+    }
+}
+
 /// A short reply from the agent to one message.
 /// Whether the reply is settled: posted, or refused for good.
 async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) -> bool {
+    let random_id = rand::random::<i64>().abs().max(1);
+    reply_once(agent, chat_id, message_id, text, random_id).await
+}
+
+/// Tells a message's sender that it was not taken. Said again it is the same
+/// reply, so one that was slow to arrive never shows twice.
+async fn refuse(agent: &Agent, chat_id: i64, message_id: i64, error: &str) -> bool {
+    let text = format!("{} could not take this: {error}", agent.agent_name);
+    let key = format!("{chat_id}:{message_id}");
+    let random_id = crate::bridge::helpers::interaction_random_id("v2-not-taken", &key).get();
+    reply_once(agent, chat_id, message_id, &text, random_id).await
+}
+
+async fn reply_once(
+    agent: &Agent,
+    chat_id: i64,
+    message_id: i64,
+    text: &str,
+    random_id: i64,
+) -> bool {
     let mut builder = DocBuilder::new();
     builder.paragraph(text);
-    match api::send_doc(
+    match api::send_doc_as(
         &agent.bot,
         chat_id,
         Some(message_id),
         &builder.finish(),
         None,
         Notify::Normal,
+        random_id,
     )
     .await
     {
-        Ok(id) => {
-            agent.sent.lock().expect("sent").insert(id);
-            true
-        }
+        Ok(_) => true,
         Err(error) => {
             log::warn!(target: "inline::bridge::v2", "reply failed: {error}");
             !matches!(error.failure(), api::Failure::Retry(_))
@@ -6680,7 +7401,7 @@ fn help_text(agent_name: &str, vocabulary: Vocabulary, acp: bool) -> String {
     };
     let sessions = match vocabulary {
         Vocabulary::Codex | Vocabulary::Claude => {
-            "/sessions · open a session from this machine here, with its whole conversation (or paste its link or id)\n"
+            "/sessions [words] · open a session from this machine here, with its whole conversation (or paste its link or id)\n"
         }
         _ => "",
     };
@@ -6721,6 +7442,53 @@ fn output_mode(mode: i32) -> OutputMode {
     match proto::AgentOutputMode::try_from(mode) {
         Ok(proto::AgentOutputMode::Friendly) => OutputMode::Friendly,
         _ => OutputMode::Detailed,
+    }
+}
+
+/// A crash leaves its sessions as they last reported, such as "Working", though
+/// the agent ended with the bridge. They are idle until this bridge runs
+/// something in them. `revision` is from before it did, so whatever their works
+/// report since wins.
+async fn settle_left_sessions(bot: InlineClient, bot_user_id: i64, revision: i64) {
+    let sessions = loop {
+        match api::active_sessions(&bot).await {
+            Ok(sessions) => break sessions,
+            Err(error) if error.is_permanent() => {
+                log::warn!(target: "inline::bridge::v2", "sessions left by the last run not read: {error}");
+                return;
+            }
+            Err(_) => tokio::time::sleep(LEFT_SESSIONS_RETRY).await,
+        }
+    };
+    for session in sessions {
+        // OpenCode's own service goes on without the bridge. A pause, a usage
+        // limit or a session open elsewhere can still be true.
+        let ran = session.state.as_ref().is_some_and(|state| {
+            session.provider() != proto::AgentSessionProvider::OpenCode
+                && state.waiting_reason() != proto::AgentWaitingReason::Limit
+                && matches!(
+                    state.run_state(),
+                    proto::AgentRunState::Working
+                        | proto::AgentRunState::Waiting
+                        | proto::AgentRunState::Stopping
+                        | proto::AgentRunState::Releasing
+                )
+        });
+        if session.bot_user_id != bot_user_id || !ran {
+            continue;
+        }
+        let idle = proto::AgentSessionState {
+            run_state: proto::AgentRunState::Idle as i32,
+            revision,
+            ..Default::default()
+        };
+        while let Err(error) = api::update_session_state(&bot, session.id, idle.clone()).await {
+            if error.is_permanent() {
+                log::warn!(target: "inline::bridge::v2", "session {} left by the last run not settled: {error}", session.id);
+                break;
+            }
+            tokio::time::sleep(LEFT_SESSIONS_RETRY).await;
+        }
     }
 }
 

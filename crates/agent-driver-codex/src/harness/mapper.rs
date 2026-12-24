@@ -121,8 +121,12 @@ pub(crate) struct CodexMapper {
     /// The main thread's latest completed, failed or interrupted turn
     /// (`thread/sample` names it as `expectedTurnId`).
     last_finished_turn: Option<TurnId>,
+    /// The main thread's latest interrupted turn.
+    last_interrupted_turn: Option<TurnId>,
     consumed: HashMap<TurnId, Vec<InputId>>,
     seen_inputs: HashSet<InputId>,
+    /// Input Codex took into a running turn, read or not, oldest first.
+    steered: Vec<(TurnId, InputId)>,
     items: HashMap<String, ItemMemo>,
     requests: HashMap<String, PendingRequest>,
     answered: HashSet<String>,
@@ -161,8 +165,10 @@ impl CodexMapper {
             epoch: epoch.into(),
             active_turn: None,
             last_finished_turn: None,
+            last_interrupted_turn: None,
             consumed: HashMap::new(),
             seen_inputs: HashSet::new(),
+            steered: Vec::new(),
             items: HashMap::new(),
             requests: HashMap::new(),
             answered: HashSet::new(),
@@ -250,6 +256,25 @@ impl CodexMapper {
         }
         self.active_turn = Some(turn);
         Vec::new()
+    }
+
+    /// Codex took `input` into `turn`. A turn that is interrupted throws away
+    /// what it did not read yet, so its end reports that; returned here when
+    /// it had already ended before Codex's answer was handled.
+    pub(crate) fn steered(&mut self, turn: TurnId, input: InputId) -> Vec<Event> {
+        if self.last_interrupted_turn.as_ref() != Some(&turn) {
+            self.steered.push((turn, input));
+            return Vec::new();
+        }
+        self.unread(input).into_iter().collect()
+    }
+
+    /// The fact that an interrupted turn dropped `input`, unless it read it.
+    fn unread(&self, input: InputId) -> Option<Event> {
+        (!self.seen_inputs.contains(&input)).then_some(Event::Input {
+            id: input,
+            fact: InputFact::Unread,
+        })
     }
 
     /// Codex refused a steer for `expected` because `running` is the turn
@@ -868,6 +893,17 @@ impl CodexMapper {
         }
         if parent.is_none() {
             self.last_finished_turn = Some(turn.clone());
+            let (ended, rest) = std::mem::take(&mut self.steered)
+                .into_iter()
+                .partition(|(steered, _)| steered == &turn);
+            self.steered = rest;
+            if outcome == TurnOutcome::Interrupted {
+                self.last_interrupted_turn = Some(turn.clone());
+                // Newest first: each goes to the front of what waits.
+                for (_, input) in ended.into_iter().rev() {
+                    events.extend(self.unread(input));
+                }
+            }
         }
         let error = params
             .pointer("/turn/error/message")
@@ -2235,7 +2271,6 @@ fn effective_settings(settings: &Value) -> EffectiveSettings {
             .or_else(|| string(settings.get("approvalPolicy"))),
         mode: string(settings.pointer("/collaborationMode/mode")),
         folder: string(settings.get("cwd")).map(PathBuf::from),
-        ..EffectiveSettings::default()
     }
 }
 
@@ -2746,6 +2781,50 @@ mod tests {
             &json!({"threadId": "thread-1", "requestId": 11}),
         );
         assert!(mapped.events.is_empty());
+    }
+
+    /// What Codex took into a turn and did not read is gone when that turn is
+    /// interrupted (0.176.0-alpha.9, `InputQueue::clear_pending`).
+    #[test]
+    fn an_interrupted_turn_reports_the_steers_it_did_not_read() {
+        let mut mapper = CodexMapper::new("thread-1");
+        let input = |id: &str| InputId::new(id).expect("id");
+        let turn = |id: &str| TurnId::new(id).expect("id");
+        let unread = |events: Vec<Event>| -> Vec<InputId> {
+            let fact = |event| match event {
+                Event::Input {
+                    id,
+                    fact: InputFact::Unread,
+                } => Some(id),
+                _ => None,
+            };
+            events.into_iter().filter_map(fact).collect()
+        };
+        let ends = |mapper: &mut CodexMapper, id: &str, status: &str| {
+            let params = json!({"threadId": "thread-1", "turn": {"id": id, "status": status}});
+            unread(mapper.notification("turn/completed", &params).events)
+        };
+        for id in ["read", "first", "second"] {
+            assert!(mapper.steered(turn("turn-1"), input(id)).is_empty());
+        }
+        mapper.notification(
+            "item/started",
+            &json!({"threadId": "thread-1", "turnId": "turn-1", "item": {"type": "userMessage",
+                "id": "u1", "clientId": client_message_id(&input("read")), "content": []}}),
+        );
+        assert_eq!(
+            ends(&mut mapper, "turn-1", "interrupted"),
+            [input("second"), input("first")],
+            "newest first"
+        );
+        // Codex took it, and its answer was handled after the turn's end.
+        assert_eq!(
+            unread(mapper.steered(turn("turn-1"), input("late"))),
+            [input("late")]
+        );
+        // A turn that ends by itself records what it was sent.
+        mapper.steered(turn("turn-2"), input("kept"));
+        assert!(ends(&mut mapper, "turn-2", "completed").is_empty());
     }
 
     #[test]

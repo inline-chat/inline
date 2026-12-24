@@ -245,6 +245,12 @@ pub(crate) async fn report_runtime(
     call!(bot, ReportAgentRuntime, input)
 }
 
+/// The sessions Inline does not show as idle, in every chat this bot can see.
+pub(crate) async fn active_sessions(bot: &InlineClient) -> ApiResult<Vec<proto::AgentSession>> {
+    let input = proto::GetAgentSessionStatesInput { peer_id: None };
+    call!(bot, GetAgentSessionStates, input).map(|result| result.sessions)
+}
+
 pub(crate) async fn update_session_state(
     bot: &InlineClient,
     agent_session_id: i64,
@@ -661,18 +667,20 @@ impl Names {
     /// Whether the user is a bot and whom it acts for, asking Inline once.
     /// A failed lookup is not cached and counts as a person.
     pub(crate) async fn kind(&self, user_id: i64) -> Kind {
+        self.look_up(user_id).await.unwrap_or_default()
+    }
+
+    /// [`Self::kind`], or why Inline did not say.
+    pub(crate) async fn look_up(&self, user_id: i64) -> ApiResult<Kind> {
         if let Some(kind) = self.bots.lock().await.get(&user_id) {
-            return *kind;
+            return Ok(*kind);
         }
-        let Some(user) = get_users(&self.bot, vec![user_id])
-            .await
-            .ok()
-            .and_then(|users| users.into_iter().find(|user| user.id == user_id))
-        else {
-            return Kind::default();
+        let users = get_users(&self.bot, vec![user_id]).await?;
+        let Some(user) = users.into_iter().find(|user| user.id == user_id) else {
+            return Ok(Kind::default());
         };
         self.learn(&user).await;
-        Kind::of(&user)
+        Ok(Kind::of(&user))
     }
 
     /// Caches what a fetched user says about itself, for the run. A user

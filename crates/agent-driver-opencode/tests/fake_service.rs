@@ -17,7 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use inline_agent_bridge::harness::*;
 use inline_agent_bridge::{
     HostToolCall, HostToolConfiguration, HostToolFuture, HostToolHandler, HostToolResult,
-    HostToolSpec, ProviderSessionId, TurnOutcome,
+    HostToolSpec, ProviderSessionId, StdioMcpServer, StdioMcpTool, TurnOutcome,
 };
 use inline_agent_driver_opencode::api::Api;
 use inline_agent_driver_opencode::link::Link;
@@ -39,6 +39,8 @@ struct Fake {
     empty_default: Arc<Mutex<bool>>,
     tool_results: mpsc::UnboundedSender<Value>,
     folder: String,
+    /// Where the session was moved to.
+    moved: Arc<Mutex<Option<String>>>,
     /// Lets a scripted run continue once the test has looked at its state.
     resume: Arc<tokio::sync::Notify>,
 }
@@ -80,8 +82,10 @@ impl Fake {
     }
 
     fn info(&self) -> Value {
+        let moved = self.moved.lock().unwrap().clone();
+        let directory = moved.unwrap_or_else(|| self.folder.clone());
         json!({"id": SESSION, "projectID": "p", "cost": 0, "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
-               "time": {"created": 1, "updated": 2}, "location": {"directory": self.folder}, "title": "Fake"})
+               "time": {"created": 1, "updated": 2}, "location": {"directory": directory}, "title": "Fake"})
     }
 }
 
@@ -124,6 +128,15 @@ async fn create_session(
 ) -> axum::Json<Value> {
     fake.record("create", body);
     axum::Json(json!({"data": fake.info()}))
+}
+
+async fn move_session(
+    State(fake): State<Fake>,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::http::StatusCode {
+    *fake.moved.lock().unwrap() = body["directory"].as_str().map(str::to_owned);
+    fake.record("move", body);
+    axum::http::StatusCode::NO_CONTENT
 }
 
 async fn get_session(State(fake): State<Fake>, Path(id): Path<String>) -> Response {
@@ -457,6 +470,7 @@ async fn serve(folder: &std::path::Path) -> (Fake, url::Url, mpsc::UnboundedRece
         empty_default: Arc::default(),
         tool_results,
         folder: folder.display().to_string(),
+        moved: Arc::default(),
         resume: Arc::new(tokio::sync::Notify::new()),
     };
     let app = Router::new()
@@ -465,6 +479,7 @@ async fn serve(folder: &std::path::Path) -> (Fake, url::Url, mpsc::UnboundedRece
         .route("/api/session", post(create_session).get(list_sessions))
         .route("/api/session/active", get(empty_object))
         .route("/api/session/{id}", get(get_session))
+        .route("/api/session/{id}/move", post(move_session))
         .route("/api/session/{id}/inbox", get(empty_data))
         .route("/api/session/{id}/message", get(empty_data))
         .route("/api/session/{id}/permission", get(empty_data))
@@ -542,6 +557,15 @@ async fn a_turn_runs_end_to_end_with_approval_tools_and_catalog() {
         }],
         handler: Arc::new(Echo),
     });
+    config.stdio_mcp_servers = vec![StdioMcpServer {
+        name: "computer".into(),
+        command: "/opt/inline/computer-use".into(),
+        args: Vec::new(),
+        tools: vec![
+            StdioMcpTool::new("snapshot", true),
+            StdioMcpTool::new("click", false),
+        ],
+    }];
     let harness = OpenCodeHarness::with_link(config, link).await.unwrap();
     assert_eq!(harness.describe().health, RuntimeHealth::Ready);
 
@@ -592,6 +616,10 @@ async fn a_turn_runs_end_to_end_with_approval_tools_and_catalog() {
             json!({"providerID": "anthropic", "id": "sonnet", "variant": "high"})
         );
         assert_eq!(create["permissions"][0]["effect"], "ask");
+        assert_eq!(
+            create["permissions"].as_array().unwrap().last().unwrap(),
+            &json!({"action": "computer_click", "resource": "*", "effect": "ask"})
+        );
         assert_eq!(
             create["location"]["directory"],
             json!(folder.path().display().to_string())
@@ -886,6 +914,42 @@ async fn test_harness(url: url::Url) -> OpenCodeHarness {
     )
     .await
     .unwrap()
+}
+
+/// OpenCode keeps a session in its own folder. Once that is gone it goes on in
+/// the one it is opened in, and only then.
+#[tokio::test]
+async fn a_session_whose_folder_is_gone_moves_to_the_one_it_is_opened_in() {
+    let folder = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (fake, url, _tools) = serve(folder.path()).await;
+    let harness = test_harness(url).await;
+    let resume = || OpenSpec {
+        mode: OpenMode::Resume {
+            session: ProviderSessionId::new(SESSION).unwrap(),
+        },
+        folder: elsewhere.path().to_path_buf(),
+        settings: SettingsChange::default(),
+        instructions: None,
+        title: None,
+        after: None,
+        output_mode: OutputMode::Detailed,
+    };
+    let moves = || {
+        let requests = fake.requests.lock().unwrap();
+        let moves = requests.iter().filter(|(route, _)| route == "move");
+        moves.map(|(_, body)| body.clone()).collect::<Vec<_>>()
+    };
+    let session = harness.open(resume()).await.unwrap();
+    assert!(moves().is_empty(), "its folder is there");
+    session.release().await.unwrap();
+
+    folder.close().unwrap();
+    let session = harness.open(resume()).await.unwrap();
+    let to = elsewhere.path().display().to_string();
+    assert_eq!(moves(), [json!({"directory": to})]);
+    session.release().await.unwrap();
+    harness.shutdown().await;
 }
 
 #[tokio::test]

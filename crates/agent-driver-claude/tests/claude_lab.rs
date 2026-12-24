@@ -178,6 +178,130 @@ async fn lab_approvals() {
     assert_eq!(asks.len(), 3, "asks: {asks:#?}");
 }
 
+/// One turn that looks and then clicks with the stand-in computer use, launched
+/// as the harness launches it: only the tool that looks is on the allowed list.
+/// Returns what was asked, what of it Claude suggested a lasting rule for, and
+/// what ran.
+async fn look_and_click(lab: &Lab, mode: &str, policy: Policy) -> [Vec<String>; 3] {
+    let calls = lab.config_dir.path().join("computer-calls.txt");
+    let server = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/computer-mcp.mjs"
+    );
+    let mut options = lab.options(SessionStart::new_session());
+    options.permission_mode = mode.into();
+    options.mcp_config = Some(
+        json!({"mcpServers": {"computer": {
+            "type": "stdio",
+            "command": "node",
+            "args": [server, support::path_text(&calls)],
+        }}})
+        .to_string(),
+    );
+    options.extra_args.push((
+        "allowedTools".into(),
+        Some("mcp__computer__snapshot".into()),
+    ));
+    // The fake model calls only tools it is offered, so none may be deferred.
+    options
+        .env
+        .push(("ENABLE_TOOL_SEARCH".into(), "false".into()));
+    let (client, _) = lab
+        .connect(&options, policy, InitializeRequest::default())
+        .await;
+    let prompts = [
+        ("c1", "@tool mcp__computer__snapshot {}"),
+        ("c2", r#"@tool mcp__computer__click {"ref":"e1"}"#),
+    ];
+    for (index, (uuid, prompt)) in prompts.iter().enumerate() {
+        lab.send(&client, &UserMessage::text(*prompt).with_uuid(*uuid))
+            .await;
+        assert!(lab.recorder.wait_results(index + 1, TURN).await, "{uuid}");
+    }
+    let (mut asked, mut lasting) = (Vec::new(), Vec::new());
+    for entry in lab.recorder.entries() {
+        let request = &entry["frame"]["can_use_tool"];
+        if entry["dir"] != "control" || !request["tool_name"].is_string() {
+            continue;
+        }
+        let tool = request["tool_name"].as_str().unwrap().to_owned();
+        if request["permission_suggestions"]
+            .as_array()
+            .is_some_and(|rules| rules.iter().any(|rule| rule["type"] == "addRules"))
+        {
+            lasting.push(tool.clone());
+        }
+        asked.push(tool);
+    }
+    let ran: Vec<String> = std::fs::read_to_string(&calls)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    lab.note(json!({"observed": {"mode": mode, "asked": asked, "lasting": lasting, "ran": ran}}));
+    finish(lab, &client).await;
+    [asked, lasting, ran]
+}
+
+/// The permission mode decides about a click, and a No keeps it from running.
+/// Looking never asks. Plan mode asks every time: Claude suggests no lasting
+/// rule there, so Inline offers no lasting yes. Neither does 2.0.32, in any mode.
+#[tokio::test]
+#[ignore = "lab: needs CLAUDE_LAB_BIN"]
+async fn lab_computer_use_asks_before_a_click() {
+    let deny: Policy =
+        Arc::new(|_request: &PermissionRequest| PermissionDecision::deny("lab says no"));
+    let click = ["mcp__computer__click"];
+    for (name, mode, policy, asks, runs) in [
+        ("computer_ask_no", None, deny.clone(), &click[..], false),
+        ("computer_ask_yes", None, allow_all(), &click[..], true),
+        (
+            "computer_edits_no",
+            Some("acceptEdits"),
+            deny.clone(),
+            &click[..],
+            false,
+        ),
+        (
+            "computer_plan_no",
+            Some("plan"),
+            deny.clone(),
+            &click[..],
+            false,
+        ),
+        // Full access never asks, so this No is never given.
+        (
+            "computer_full",
+            Some("bypassPermissions"),
+            deny,
+            &[][..],
+            true,
+        ),
+    ] {
+        let Some(lab) = Lab::start(name).await else {
+            return;
+        };
+        let mode = mode.unwrap_or_else(|| lab.ask_mode());
+        let [asked, lasting, ran] = look_and_click(&lab, mode, policy).await;
+        assert_eq!(asked, asks, "{name}: asked");
+        if lab
+            .version
+            .at_least(inline_agent_driver_claude::version::ClaudeVersion::new(
+                2, 1, 292,
+            ))
+        {
+            let suggests = if mode == "plan" { &[][..] } else { asks };
+            assert_eq!(lasting, suggests, "{name}: lasting");
+        }
+        let expected: &[&str] = if runs {
+            &["snapshot", "click"]
+        } else {
+            &["snapshot"]
+        };
+        assert_eq!(ran, expected, "{name}: ran");
+    }
+}
+
 #[tokio::test]
 #[ignore = "lab: needs CLAUDE_LAB_BIN"]
 async fn lab_ask_user_question() {

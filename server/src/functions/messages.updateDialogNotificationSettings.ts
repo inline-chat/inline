@@ -23,6 +23,7 @@ import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { isLinkedSubthread } from "@in/server/modules/subthreads"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
+import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import { canUseThreadFollowMode } from "@in/server/modules/threadAutoFollow"
 import { updateDialogFollowMode } from "@in/server/functions/messages.updateDialogFollowMode"
 
@@ -113,7 +114,7 @@ export const updateDialogNotificationSettings = async (input: Input, context: Fu
         chatId: chat.id,
         userId: context.currentUserId,
         peerUserId: peerUserId ?? null,
-        spaceId: chat.type === "thread" ? chat.spaceId : null,
+        spaceId: currentChatSpaceId(chat.id),
         notificationSettings: nextDbBinary,
         ...dialogOpenDefaultsForChat(chat),
         ...(isLinkedSubthread(chat) ? { chatListHidden: true } : {}),

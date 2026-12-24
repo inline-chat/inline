@@ -3,8 +3,9 @@
 //! A turn starts with the person's words (or with input Claude Code adds on
 //! its own, such as a finished background task) and holds the agent's prose
 //! until the next one. Tool calls are counted, never copied. Inline's own
-//! deliveries are recognized by the note the bridge writes before them, so a
-//! thread that already shows those turns can skip them.
+//! deliveries are recognized by the note the bridge gives with them (the
+//! prompt hook's, or a message of its own before them), so a thread that
+//! already shows those turns can skip them.
 
 use std::collections::HashSet;
 
@@ -91,10 +92,13 @@ pub fn turns(entries: &[TranscriptEntry]) -> Vec<HistoryTurn> {
                 }
             }
             UserInput::Words(text) => {
+                // A running turn takes messages only from whoever drives it.
+                let inherited = entry.mid_turn && turns.last().is_some_and(|turn| turn.from_inline);
+                let from_inline = inline_note || entry.from_inline || inherited;
                 let open = turns.last().is_some_and(|turn| !turn.has_replies());
                 if !open {
-                    turns.push(Turn::new(entry, inline_note));
-                } else if inline_note && let Some(turn) = turns.last_mut() {
+                    turns.push(Turn::new(entry, from_inline));
+                } else if from_inline && let Some(turn) = turns.last_mut() {
                     turn.from_inline = true;
                 }
                 let turn = turns.last_mut().expect("a turn is open");
@@ -264,11 +268,12 @@ enum UserInput {
 /// between them, up to the next words or, once the agent has finished, the
 /// next note. `--resume-session-at` keeps entries up to and including the
 /// one it names, so a fork kept there carries the whole turn; kept at the
-/// prompt it would drop the reply.
+/// prompt it would drop the reply. Messages the turn took in while it ran
+/// belong to it.
 pub fn turn_end<'a>(entries: &'a [TranscriptEntry], prompt: &str) -> Option<&'a str> {
     let start = entries.iter().position(|entry| entry.uuid == prompt)?;
     let mut end = &entries[start];
-    for entry in &entries[start + 1..] {
+    for entry in entries[start + 1..].iter().filter(|entry| !entry.mid_turn) {
         let input = !entry.assistant && !matches!(classify(entry), UserInput::ToolResult);
         let finished = end.assistant && !calls_tools(end);
         if input && (finished || !entry.meta) {
@@ -410,7 +415,28 @@ pub(crate) fn clean(text: &str) -> String {
         text = remove_blocks(&text, name);
     }
     text = unwrap_envelopes(&text);
+    text = unwrap_pastes(&text);
     text.trim().to_owned()
+}
+
+/// Takes off the tags the Claude app puts around pasted text; the paste stays
+/// as the words it is. Its closing tag repeats the opening one's id.
+fn unwrap_pastes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = ["<pasted_content id=", "</pasted_content"]
+        .iter()
+        .filter_map(|tag| rest.find(tag))
+        .min()
+    {
+        let Some(end) = rest[start..].find('>') else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Removes every `<name …>…</name>` block.
@@ -474,6 +500,8 @@ mod tests {
             meta: false,
             compact_summary: false,
             origin: None,
+            from_inline: false,
+            mid_turn: false,
             message: json!({"role": "user", "content": content}),
         }
     }
@@ -493,6 +521,8 @@ mod tests {
             meta: false,
             compact_summary: false,
             origin: None,
+            from_inline: false,
+            mid_turn: false,
             message: json!({"role": "assistant", "content": content, "stop_reason": stop}),
         }
     }
@@ -676,6 +706,17 @@ mod tests {
         assert_eq!(turns[0].entries[0].text, "ship it");
         assert_eq!(turns[1].entries[0].text, "/model opus");
         assert!(!turns[1].complete, "the last turn has not ended");
+    }
+
+    #[test]
+    fn a_paste_reads_as_its_text() {
+        assert_eq!(
+            clean(
+                "\n\n<pasted_content id=\"d853\">\nanything left?\n</pasted_content id=\"d853\">\n\nfix it"
+            ),
+            "anything left?\n\n\nfix it"
+        );
+        assert_eq!(clean("a <pasted_content id="), "a <pasted_content id=");
     }
 
     #[test]

@@ -96,6 +96,7 @@ async fn lab() -> Option<Lab> {
         name: "echo".to_string(),
         command: node,
         args: vec![fixture("echo-mcp.mjs").display().to_string()],
+        tools: Vec::new(),
     }];
     Some(Lab {
         _fake: fake,
@@ -318,6 +319,36 @@ async fn pi_runs_turns_tools_and_resumes() {
     assert_ne!(fork.key().session, key.session);
     fork.release().await.expect("release");
 
+    // Once the session's own folder is gone, a copy goes on in the one asked
+    // for, with the whole conversation.
+    let left = lab.folder.join("left");
+    std::fs::create_dir_all(&left).unwrap();
+    let mut start = spec(&lab, OpenMode::Start);
+    start.folder = left.clone();
+    let session = lab.harness.open(start).await.expect("open");
+    let old = session.key().clone();
+    turn(session.as_ref(), "in-5", "remember me").await;
+    session.release().await.expect("release");
+    std::fs::remove_dir_all(&left).unwrap();
+    let resumed = lab
+        .harness
+        .open(spec(
+            &lab,
+            OpenMode::Resume {
+                session: old.session.clone(),
+            },
+        ))
+        .await
+        .expect("goes on elsewhere");
+    let copy = resumed.key().clone();
+    assert_ne!(copy, old);
+    let answer = turn(resumed.as_ref(), "in-6", "still there").await;
+    assert_eq!(answer.answer, "pong: still there");
+    resumed.release().await.expect("release");
+    let history = lab.harness.history(&copy.session, None).await.unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].entries[0].text, "remember me");
+
     let missing = lab
         .harness
         .open(spec(
@@ -394,4 +425,61 @@ async fn pi_interrupts_and_queues() {
     assert!(session.live_work().turn.is_none());
     assert!(session.live_work().queued.is_empty());
     session.release().await.expect("release");
+}
+
+/// Pi's own reason reaches the chat, and a session that could never run a
+/// message is not opened: Pi keeps no file of it to resume.
+#[tokio::test]
+async fn a_model_pi_cannot_run_fails_the_open_with_the_reason() {
+    let Some(lab) = lab().await else { return };
+    let open = |model: &str| {
+        let mut spec = spec(&lab, OpenMode::Start);
+        spec.settings.model = Some(model.to_owned());
+        lab.harness.open(spec)
+    };
+    let reason = |opened: Result<std::sync::Arc<dyn Session>, OpenError>| match opened {
+        Err(OpenError::Driver(error)) => error.reason().to_owned(),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("opened"),
+    };
+    let unknown = reason(open("nope/none").await);
+    assert!(
+        unknown.starts_with("Model \"nope/none\" not found"),
+        "{unknown}"
+    );
+    let signed_out = reason(open("anthropic/claude-opus-5-5").await);
+    assert!(
+        signed_out.starts_with("Pi is not signed in to anthropic."),
+        "{signed_out}"
+    );
+    // An unlisted model of a signed-in provider still opens, and so does part
+    // of a name. Both run after the bridge has handed the open session the
+    // thread's settings again, where Pi refuses these names.
+    for model in ["fake/not-listed", "fake-1"] {
+        let session = open(model).await.expect("open");
+        let change = SettingsChange {
+            model: Some(model.to_owned()),
+            ..SettingsChange::default()
+        };
+        let scope = SettingsScope::Thread;
+        let again = session.control(Op::Settings { change, scope }).await;
+        assert!(matches!(again, Err(OpError::Rejected(_))), "{again:?}");
+        let answered = turn(&*session, "hello", "say hi").await;
+        assert_eq!(answered.outcome, TurnOutcome::Completed);
+        session.release().await.expect("release");
+    }
+}
+
+/// With nobody signed in to anything, Pi still opens on a model named to it
+/// and lists none.
+#[tokio::test]
+async fn a_pi_nobody_signed_in_to_says_so_before_a_message_is_sent() {
+    let Some(lab) = lab().await else { return };
+    std::fs::write(lab._dir.path().join("agent/models.json"), "{}").unwrap();
+    let mut spec = spec(&lab, OpenMode::Start);
+    spec.settings.model = Some("anthropic/claude-opus-5-5".to_owned());
+    match lab.harness.open(spec).await {
+        Err(error) => assert_eq!(error, OpenError::NeedsSetup(SetupReason::SignIn)),
+        Ok(_) => panic!("opened"),
+    }
 }

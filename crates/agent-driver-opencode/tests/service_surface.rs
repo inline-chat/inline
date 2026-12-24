@@ -42,6 +42,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("get", "/api/session/{sessionID}"),
     ("patch", "/api/session/{sessionID}"),
     ("post", "/api/session/{sessionID}/fork"),
+    ("post", "/api/session/{sessionID}/move"),
     ("post", "/api/session/{sessionID}/prompt"),
     ("post", "/api/session/{sessionID}/synthetic"),
     ("post", "/api/session/{sessionID}/command"),

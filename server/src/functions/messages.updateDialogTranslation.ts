@@ -6,6 +6,7 @@ import { dialogs, users } from "@in/server/db/schema"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { AccessGuards } from "@in/server/modules/authorization/accessGuards"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
+import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import { encodeOutputPeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
@@ -31,14 +32,17 @@ export async function updateDialogTranslation(
     const enabled = input.importLegacyEnabled && existing?.translationEnabled === false ? false : input.enabled
     const payload = { peerId, enabled }
 
-    if (existing?.translationEnabled !== enabled) {
+    if (existing && existing.translationEnabled !== enabled) {
+      // Not an upsert: that would wait for the chat while holding the user, and a send holds them the other way round.
+      await tx.update(dialogs).set({ translationEnabled: enabled }).where(eq(dialogs.id, existing.id))
+    } else if (!existing) {
       await tx.insert(dialogs).values({
         chatId: chat.id,
         userId: context.currentUserId,
         peerUserId: chat.type === "private"
           ? (chat.minUserId === context.currentUserId ? chat.maxUserId : chat.minUserId)
           : null,
-        spaceId: chat.spaceId,
+        spaceId: currentChatSpaceId(chat.id),
         ...dialogOpenDefaultsForChat(chat),
         translationEnabled: enabled,
       }).onConflictDoUpdate({

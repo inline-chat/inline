@@ -671,7 +671,7 @@ function createInlineStub(overrides: Partial<InlineApi>): InlineApi {
       return { chat: defaultEligibleChat({ chatId: 9n }), parentChatId, parentMessageId: parentMessageId ?? null, anchorMessageId: 100n }
     },
     async forwardMessages({ messageIds }) {
-      return { sourceChat: defaultEligibleChat(), destinationChat: defaultEligibleChat({ chatId: 9n }), messages: messageIds.map((sourceMessageId, index) => ({ sourceMessageId, destinationMessageId: BigInt(100 + index) })) }
+      return { sourceChat: defaultEligibleChat(), destinationChat: defaultEligibleChat({ chatId: 9n }), messages: messageIds.map((sourceMessageId, index) => ({ sourceMessageId, destinationMessageId: BigInt(100 + index) })), missingMessageIds: [] }
     },
     async sendMessage() {
       return { messageId: null, spaceId: null }
@@ -2578,7 +2578,7 @@ describe("mcp tool server", () => {
 
   it.each(["legacy", "submission-v2"] as const)("%s executes exact reads, child creation, and ordered forwarding with schemas", async (contractVersion) => {
     const createSubthread = vi.fn<InlineApi["createSubthread"]>().mockResolvedValue({ chat: defaultEligibleChat({ chatId: 9n }), parentChatId: 7n, parentMessageId: 44n, anchorMessageId: 44n })
-    const forwardMessages = vi.fn<InlineApi["forwardMessages"]>().mockResolvedValue({ sourceChat: defaultEligibleChat(), destinationChat: defaultEligibleChat({ chatId: 9n }), messages: [{ sourceMessageId: 44n, destinationMessageId: 101n }, { sourceMessageId: 44n, destinationMessageId: 102n }] })
+    const forwardMessages = vi.fn<InlineApi["forwardMessages"]>().mockResolvedValue({ sourceChat: defaultEligibleChat(), destinationChat: defaultEligibleChat({ chatId: 9n }), messages: [{ sourceMessageId: 44n, destinationMessageId: 101n }, { sourceMessageId: 44n, destinationMessageId: 102n }], missingMessageIds: [43n] })
     const getMessages = vi.fn<InlineApi["getMessages"]>().mockResolvedValue({ chat: defaultEligibleChat(), messages: [{ id: 43n, chatId: 7n, fromId: 2n, message: "second", out: false, date: 1n }, { id: 44n, chatId: 7n, fromId: 2n, message: "first", out: false, date: 1n }] })
     const server = createInlineMcpServer({ grant, inline: createInlineStub({ createSubthread, forwardMessages, getMessages }), contractVersion })
     const authInfo = createAuthInfo(["messages:read", "messages:write"])
@@ -2606,6 +2606,12 @@ describe("mcp tool server", () => {
       { sourceMessageId: "44", destinationMessageId: "101", uri: "inline://chat/9/message/101" },
       { sourceMessageId: "44", destinationMessageId: "102", uri: "inline://chat/9/message/102" },
     ])
+    expect((await waitForResponse(sent, 4)).result.structuredContent.missingMessageIds).toEqual(["43"])
+
+    // Nothing skipped: no field, so a client that still checks against the older schema accepts the result.
+    forwardMessages.mockResolvedValueOnce({ sourceChat: defaultEligibleChat(), destinationChat: defaultEligibleChat({ chatId: 9n }), messages: [{ sourceMessageId: 44n, destinationMessageId: 103n }], missingMessageIds: [] })
+    await sendRequest(transport, { jsonrpc: "2.0", id: 5, method: "tools/call", params: calls[2] } as any, { authInfo })
+    expect((await waitForResponse(sent, 5)).result.structuredContent).not.toHaveProperty("missingMessageIds")
   })
 
   it.each([0, 2])("conversations.get propagates %s group grants without claiming direct users", async (groupParticipantCount) => {

@@ -3,6 +3,7 @@ import { UsersModel } from "@in/server/db/models/users"
 import { syncChatAccess } from "@in/server/modules/authorization/chatAccessSync"
 import { ensureBotCanReach } from "@in/server/modules/contacts/contacts"
 import { db } from "@in/server/db"
+import type { Transaction } from "@in/server/db/types"
 import { chats, chatParticipants } from "@in/server/db/schema/chats"
 import { chatParticipantGroups } from "@in/server/db/schema/userGroups"
 import { Log } from "@in/server/utils/log"
@@ -53,9 +54,14 @@ type AddChatParticipantOutput = {
 }
 
 /** Bots add only their contacts or their owner's. People aren't limited. */
-async function ensureActorCanReach(actorUserId: number, targetUserId: number, action: string): Promise<void> {
-  const actor = await UsersModel.getUserById(actorUserId)
-  if (actor?.bot === true) await ensureBotCanReach(actor, targetUserId, { action })
+async function ensureActorCanReach(
+  tx: Transaction,
+  actorUserId: number,
+  targetUserId: number,
+  action: string,
+): Promise<void> {
+  const actor = await UsersModel.getUserById(actorUserId, tx)
+  if (actor?.bot === true) await ensureBotCanReach(actor, targetUserId, { action, query: tx })
 }
 
 export async function addChatParticipant(
@@ -99,9 +105,9 @@ export async function addChatParticipant(
       }
 
       await ensureCanAddChatParticipants(chat, context.currentUserId, tx)
-      await ensureUserCanParticipateInChat(chat, userId)
-      await ensureActorCanReach(context.currentUserId, userId, "add_participant")
-      await ensureCanAddBots(context.currentUserId, [userId])
+      await ensureUserCanParticipateInChat(chat, userId, tx)
+      await ensureActorCanReach(tx, context.currentUserId, userId, "add_participant")
+      await ensureCanAddBots(context.currentUserId, [userId], tx)
 
       // Check if user exists
       const user = await tx
@@ -281,7 +287,7 @@ async function addChatParticipantGroup(
       }
 
       await ensureCanAddChatParticipants(chat, context.currentUserId, tx)
-      await ensureGroupCanParticipateInChat(chat, input.groupId)
+      await ensureGroupCanParticipateInChat(chat, input.groupId, tx)
 
       const [existing] = await tx
         .select()

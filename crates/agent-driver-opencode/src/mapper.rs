@@ -246,6 +246,9 @@ pub struct Pending {
 pub struct Mapper {
     session: String,
     folder: Option<PathBuf>,
+    /// The tools of the bridge's own stdio servers that act, by OpenCode's
+    /// names: a lasting yes to one counts for the Inline thread.
+    acting_tools: HashSet<String>,
     turn: Option<RunningTurn>,
     /// Native inbox id -> entry, for entries not yet delivered or cancelled.
     inbox: HashMap<String, InboxEntry>,
@@ -320,6 +323,7 @@ impl Mapper {
         Self {
             session: session.into(),
             folder,
+            acting_tools: HashSet::new(),
             turn: None,
             inbox: HashMap::new(),
             inbox_order: VecDeque::new(),
@@ -350,6 +354,11 @@ impl Mapper {
             stopped_order: VecDeque::new(),
             stop_wakes: Vec::new(),
         }
+    }
+
+    pub fn with_acting_tools(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.acting_tools = names.into_iter().collect();
+        self
     }
 
     /// The session's folder as last reported.
@@ -1900,7 +1909,7 @@ impl Mapper {
             parent: child,
             kind: InteractionKind::Approval {
                 subject: permission_subject(data, call.as_ref(), self.folder.as_ref()),
-                decisions: permission_decisions(data),
+                decisions: permission_decisions(data, &self.acting_tools),
             },
             native: event.clone(),
         }));
@@ -3003,7 +3012,7 @@ fn permission_subject(
     }
 }
 
-fn permission_decisions(data: &Value) -> Vec<Decision> {
+fn permission_decisions(data: &Value, acting_tools: &HashSet<String>) -> Vec<Decision> {
     let save: Vec<&str> = data
         .get("save")
         .and_then(Value::as_array)
@@ -3031,8 +3040,14 @@ fn permission_decisions(data: &Value) -> Vec<Decision> {
         false,
     )];
     // With nothing to save OpenCode remembers nothing: "always" would act as
-    // "once", so it is not offered (as in OpenCode's own apps).
-    if !save.is_empty() {
+    // "once", so it is not offered (as in OpenCode's own apps). What it does
+    // save counts for the whole project.
+    let acts = data["action"]
+        .as_str()
+        .is_some_and(|action| acting_tools.contains(action));
+    if acts && !save.is_empty() {
+        decisions.push(Decision::allow_in_thread(json!("once")));
+    } else if !save.is_empty() {
         decisions.push(decision(
             "always",
             "Always allow".to_owned(),

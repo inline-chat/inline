@@ -314,12 +314,16 @@ export async function loadActiveGroupMemberIds(
   return uniquePositiveIds(rows.map((row) => row.userId))
 }
 
-export async function ensureGroupCanParticipateInChat(chat: DbChat, groupId: number): Promise<DbUserGroup> {
+export async function ensureGroupCanParticipateInChat(
+  chat: DbChat,
+  groupId: number,
+  query: Pick<Transaction, "select"> = db,
+): Promise<DbUserGroup> {
   if (chat.spaceId == null || chat.publicThread) {
     throw RealtimeRpcError.PeerIdInvalid()
   }
 
-  const group = await loadGroup(groupId)
+  const group = await loadGroup(groupId, query)
   if (group.spaceId !== chat.spaceId) {
     throw RealtimeRpcError.PeerIdInvalid()
   }
@@ -451,8 +455,8 @@ export async function loadProtocolUsers(userIds: number[]): Promise<User[]> {
   )
 }
 
-async function loadGroup(groupId: number): Promise<DbUserGroup> {
-  const [group] = await db.select().from(userGroups).where(eq(userGroups.id, groupId)).limit(1)
+async function loadGroup(groupId: number, query: Pick<Transaction, "select"> = db): Promise<DbUserGroup> {
+  const [group] = await query.select().from(userGroups).where(eq(userGroups.id, groupId)).limit(1)
   if (!group) {
     throw RealtimeRpcError.BadRequest()
   }

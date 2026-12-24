@@ -77,6 +77,7 @@ export const Sync = {
   inflateSpaceUpdatesPage: inflateSpaceUpdatesPage,
   inflateUserUpdatesPage: inflateUserUpdatesPage,
   prepareUserUpdatesPage,
+  withCurrentPlaces,
 }
 
 export type InflatedUpdatesPage = {
@@ -1597,9 +1598,39 @@ function replayChatAccessRef(update: Update): ReplayChatAccessRef | undefined {
       const added = update.update.participantGroupAdd
       return { chatId: added.chatId, groupId: added.groupParticipant?.groupId, valid: added.groupParticipant !== undefined }
     }
+    // A press belongs to a chat. Work bar controls (agentSessionControl) belong to the session.
+    case "messageActionInvoked":
+      return { chatId: update.update.messageActionInvoked.chatId, valid: true }
     default:
       return undefined
   }
+}
+
+/**
+ * A stored update keeps the space and number its chats had then, and moving a thread stores no new place for
+ * its subthreads, so replaying one would put them back where they no longer are. `currentChats` are the ones
+ * loaded for the same answer.
+ */
+function withCurrentPlaces(updates: Update[], currentChats: ProtocolChat[]): Update[] {
+  const currentById = new Map(currentChats.map((chat) => [chat.id, chat]))
+  const placed = (dialog: Dialog): Dialog => {
+    const current = dialog.chatId === undefined ? undefined : currentById.get(dialog.chatId)
+    return current ? { ...dialog, spaceId: current.spaceId } : dialog
+  }
+  return updates.map((item) => {
+    const { update } = item
+    if (update.oneofKind === "dialogFolder") {
+      const { dialogFolder } = update
+      return { ...item, update: { ...update, dialogFolder: { ...dialogFolder, dialogs: dialogFolder.dialogs.map(placed) } } }
+    }
+    if (update.oneofKind !== "chatOpen") return item
+    const { chat, dialog, user } = update.chatOpen
+    const current = chat && currentById.get(chat.id)
+    if (!current || !dialog) return item
+    return { ...item, update: { ...update, chatOpen: {
+      chat: { ...chat, spaceId: current.spaceId, number: current.number }, dialog: placed(dialog), user,
+    } } }
+  })
 }
 
 /** Access-bearing replay must be complete and currently authorized. Obsolete

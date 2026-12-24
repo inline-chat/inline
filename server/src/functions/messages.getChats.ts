@@ -24,6 +24,7 @@ import {
 } from "@in/server/db/schema"
 import { encodePeerFromChat } from "@in/server/realtime/encoders/encodePeer"
 import { dialogOpenDefaultsForChat } from "@in/server/modules/dialogOpen"
+import { currentChatSpaceId } from "@in/server/modules/dialogSpace"
 import { getDialogFolders } from "@in/server/modules/dialogFolders"
 import { getEffectiveChatAccessUserIds } from "@in/server/modules/authorization/chatAccessProjection"
 import { getMessageThreadProjectionsByParent } from "@in/server/modules/subthreads"
@@ -279,7 +280,7 @@ async function prepareCatalogDialogs(input: Input, currentUserId: number, work: 
         userId: currentUserId,
         peerUserId:
           chat.type === "private" ? (chat.minUserId === currentUserId ? chat.maxUserId : chat.minUserId) : null,
-        spaceId: chat.type === "thread" ? chat.spaceId : null,
+        spaceId: currentChatSpaceId(chat.id),
         ...dialogOpenDefaultsForChat(chat),
       })),
     )

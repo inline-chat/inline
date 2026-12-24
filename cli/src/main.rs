@@ -5363,7 +5363,6 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
 
                     let from_label = peer_label_from_input(&from_peer);
                     let to_label = peer_label_from_input(&to_peer);
-                    let message_count = message_ids.len();
                     let share_forward_header = if no_header { Some(false) } else { None };
 
                     let mut realtime =
@@ -5375,7 +5374,19 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                         share_forward_header,
                     };
                     let payload = realtime.call(input).await.map_err(errors::ForwardAttemptFailed)?;
-                    let mapping = forward_output::build_forward_receipt(from_peer, to_peer, &message_ids, &payload)?;
+                    let missing_ids = if forward_output::skipped_some(&message_ids, &payload) {
+                        let mut unique_ids = message_ids.clone();
+                        unique_ids.sort_unstable();
+                        unique_ids.dedup();
+                        // Without an answer the receipt stays unverifiable, and says so.
+                        fetch_messages_by_ids(&mut realtime, &from_peer, &unique_ids)
+                            .await
+                            .map(|(_, missing)| missing)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let mapping = forward_output::build_forward_receipt(from_peer, to_peer, &message_ids, &missing_ids, &payload)?;
                     if cli.json {
                         if receipt {
                             output::print_json(&mapping, json_format)?;
@@ -5385,11 +5396,17 @@ async fn run(cli: Cli, started_at: Instant) -> Result<(), Box<dyn std::error::Er
                     } else {
                         println!(
                             "Forwarded {} message(s) from {} to {} (updates: {}).",
-                            message_count,
+                            mapping.forwarded.len(),
                             from_label,
                             to_label,
                             payload.updates.len()
                         );
+                        if !mapping.missing_message_ids.is_empty() {
+                            println!(
+                                "Skipped, no longer there: {}.",
+                                mapping.missing_message_ids.join(", ")
+                            );
+                        }
                     }
                 }
                 MessagesCommand::Export(args) => {
@@ -6555,6 +6572,20 @@ async fn send_message(
         ..Default::default()
     };
 
+    let error = match realtime.call(input.clone()).await {
+        Err(error) if errors::is_invalid_peer(error.as_ref()) => error,
+        result => return result,
+    };
+    // Inline makes a direct chat when it is opened, not when it is written to:
+    // the first message to a person opens it and is sent again.
+    if !matches!(peer.r#type, Some(proto::input_peer::Type::User(_))) {
+        return Err(error);
+    }
+    let open = proto::GetChatInput {
+        peer_id: Some(peer.clone()),
+        include_recent_messages: false,
+    };
+    realtime.call(open).await?;
     realtime.call(input).await
 }
 

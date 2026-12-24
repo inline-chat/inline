@@ -5,6 +5,7 @@ import { HttpRouter, HttpServer } from "effect/unstable/http"
 import { ErrorReporter, type ErrorReporterShape } from "../core/errors/errorReporter"
 import { defineExecutableHttpApi, makeHttpApplication } from "../core/http/application"
 import { defineOpenApiDocument, makeBotApiBase, makePlatformApiBase } from "../core/http/openApi"
+import { httpRequestBodyCaps, limitHttpRequestBody } from "../core/http/requestBodyLimit"
 import { HttpRequestContext } from "../core/http/requestContext"
 import { RequestId } from "../core/helpers/requestId"
 import { InlineError } from "../types/errors"
@@ -13,6 +14,7 @@ import {
   SessionAuthenticationFailure,
   SessionAuthenticationRejected,
   makeSessionIdentity,
+  missingSessionAuthentication,
   type SessionAuthenticationShape,
 } from "./plugins.effect"
 import {
@@ -352,6 +354,16 @@ const expectSuccess = async (response: Response) => {
   expect(response.headers.get("content-type")).toContain("application/json")
   expect(response.headers.get("x-request-id")).toBeTruthy()
   expect(await response.json()).toMatchObject({ ok: true })
+}
+
+/** The request as the listener hands it on: this one announces no length. */
+const listenerRequest = (path: string, body: string) => {
+  const request = new Request(`http://inline.test${path}`, {
+    method: "POST", headers: { authorization: "Bearer 42:token", "content-type": "application/json" }, body,
+  })
+  const limited = limitHttpRequestBody(request, ...httpRequestBodyCaps(request))
+  if (limited instanceof Response) throw new Error("Unexpected preflight failure")
+  return limited.request
 }
 
 describe("Effect /v1 identity and spaces routes", () => {
@@ -769,6 +781,35 @@ describe("Effect /v1 identity and spaces routes", () => {
       expect(unsupported.status).toBe(404)
       expect(authenticationCalls).toBe(0)
       expect(operationCalls).toEqual([])
+    } finally {
+      await kernel.dispose()
+    }
+  })
+
+  it("signs in once, before reading a body without a length", async () => {
+    let authenticationCalls = 0
+    let accepted = false
+    const kernel = makeKernel({
+      operations: makeOperations(),
+      sessionAuthentication: {
+        authenticate: () => {
+          authenticationCalls += 1
+          return accepted
+            ? Effect.succeed(makeSessionIdentity(42, 7))
+            : Effect.fail(missingSessionAuthentication())
+        },
+      },
+    })
+    try {
+      for (const body of ["{", "{}", `{"id":43}`]) {
+        expect((await kernel.handler(listenerRequest("/v1/getUser", body))).status).toBe(401)
+      }
+      expect(authenticationCalls).toBe(3)
+      accepted = true
+      for (const [body, status] of [["{", 500], ["{}", 400], [`{"id":43}` + " ".repeat(100_000), 200]] as const) {
+        expect((await kernel.handler(listenerRequest("/v1/getUser", body))).status).toBe(status)
+      }
+      expect(authenticationCalls).toBe(6)
     } finally {
       await kernel.dispose()
     }

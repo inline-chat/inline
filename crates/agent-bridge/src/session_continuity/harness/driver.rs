@@ -9,9 +9,9 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AvailabilityMatrix, CapabilityManifest, ChildRef, Envelope, HeldBy, Input, InputId,
-    InputReceipt, InteractionId, ItemId, ModeId, Op, OpError, OpOutcome, QueuedInput, SessionKey,
-    SettingsChange, SetupReason,
+    AvailabilityMatrix, CapabilityManifest, ChildRef, Envelope, HeldBy, Input, InputReceipt,
+    InteractionId, ItemId, ModeId, Op, OpError, OpOutcome, QueuedInput, SessionKey, SettingsChange,
+    SetupReason,
 };
 use crate::{
     DriverCommand, DriverError, DriverFuture, DriverModelOption, DriverSettingOption,
@@ -35,6 +35,18 @@ pub trait HarnessDriver: Send + Sync {
     /// agents, skills).
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog>;
 
+    /// The catalog's models alone, for a harness whose whole catalog is slow.
+    fn models<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
+        Box::pin(async move { Ok(self.catalog(scope).await?.models) })
+    }
+
+    /// Whether a model and an effort have to come together, with the missing
+    /// one taken from the models. Otherwise a model alone goes to its usual
+    /// effort, and an effort alone to the model that runs.
+    fn settings_go_together(&self) -> bool {
+        false
+    }
+
     /// Native sessions per folder or project, with who holds each.
     fn sessions<'a>(&'a self, query: SessionQuery) -> DriverFuture<'a, SessionPage>;
 
@@ -45,6 +57,21 @@ pub trait HarnessDriver: Send + Sync {
         _session: &'a ProviderSessionId,
     ) -> DriverFuture<'a, Option<SessionSummary>> {
         Box::pin(async { Err(DriverError::Unsupported("session lookup")) })
+    }
+
+    /// When one native session last changed, in Unix seconds: cheap enough
+    /// to ask every few seconds. `None` when this harness has no such session
+    /// or cannot tell.
+    fn session_updated_at<'a>(
+        &'a self,
+        session: &'a ProviderSessionId,
+    ) -> DriverFuture<'a, Option<i64>> {
+        Box::pin(async move {
+            Ok(self
+                .session(session)
+                .await?
+                .and_then(|summary| summary.updated_at))
+        })
     }
 
     /// The whole visible conversation of one native session, oldest turn
@@ -262,6 +289,10 @@ pub struct SessionQuery {
     /// Page size; drivers clamp it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Words to look for in a session's title and first message (and, where
+    /// the harness knows them, its folder and branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
 }
 
 /// One page of native sessions.
@@ -381,7 +412,8 @@ pub struct OpenSpec {
     pub mode: OpenMode,
     /// The folder chosen for the thread.
     pub folder: PathBuf,
-    /// Initial settings.
+    /// Initial settings. Nothing runs in another permission mode than this one:
+    /// a session that can't take it isn't opened, or its first turn fails.
     #[serde(default, skip_serializing_if = "SettingsChange::is_empty")]
     pub settings: SettingsChange,
     /// Trusted guide in system/developer instructions (identity, owner,
@@ -498,9 +530,6 @@ pub enum SendError {
         /// The running turn.
         active: TurnId,
     },
-    /// Another client holds the session.
-    #[error("session is held elsewhere")]
-    HeldElsewhere(HeldBy),
     /// The harness rejected the input.
     #[error("harness rejected the input: {0}")]
     Rejected(String),
@@ -571,15 +600,6 @@ pub struct Released {
     pub key: SessionKey,
     /// Whether native ownership is already released or still pending.
     pub outcome: ReleaseOutcome,
-    /// Interactions cancelled by the release.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cancelled_interactions: Vec<InteractionId>,
-    /// Inline inputs kept pending in Inline.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_inputs: Vec<InputId>,
-    /// Children stopped by the release.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stopped_children: Vec<ChildRef>,
 }
 
 /// How far a release has gone.

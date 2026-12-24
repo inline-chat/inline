@@ -360,7 +360,7 @@ test("an explicit Space-child outsider grant cannot deliver content or notificat
   })
 }, 120_000)
 
-test("moving a Home root fences retained NULL-space child grants after real member removal", async () => {
+test("a NULL-space child under a Space root fences retained grants after real member removal", async () => {
   const { users: [owner, reader, former], space } = await testUtils.createSpaceWithMembers("Moved root delivery", [
     "move-owner@example.test", "move-reader@example.test", "move-former@example.test",
   ])
@@ -373,8 +373,9 @@ test("moving a Home root fences retained NULL-space child grants after real memb
   ] }, context(owner.id))
   const childId = Number(created.chat.id)
   await moveThread({ chatId: root.id, spaceId: space.id }, context(owner.id))
-  const [child] = await db.select().from(schema.chats).where(eq(schema.chats.id, childId))
-  expect(child?.spaceId).toBeNull()
+  // A move takes its subthreads along now. Threads moved before that still have children like this one.
+  await db.update(schema.chats).set({ spaceId: null }).where(eq(schema.chats.id, childId))
+  await db.update(schema.dialogs).set({ spaceId: null }).where(eq(schema.dialogs.chatId, childId))
   await withWire(async (wire) => {
     const readerSocket = await wire.connect(reader.id)
     const formerSocket = await wire.connect(former.id)

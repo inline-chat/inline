@@ -911,6 +911,7 @@ describe("Effect Bot routes", () => {
         missing,
         rejected,
         nonBot,
+        malformedWithoutAuthentication,
       ]) {
         expect(response.status).toBe(401)
         expect(await response.json()).toMatchObject({
@@ -924,16 +925,6 @@ describe("Effect Bot routes", () => {
         error: "INVALID_ARGS",
         error_code: 400,
         description: "Validation error",
-      })
-      expect(malformedWithoutAuthentication.status).toBe(
-        400,
-      )
-      expect(
-        await malformedWithoutAuthentication.json(),
-      ).toMatchObject({
-        ok: false,
-        error: "INVALID_ARGS",
-        error_code: 400,
       })
       expect(schemaInvalid.status).toBe(400)
       expect(await schemaInvalid.json()).toEqual({

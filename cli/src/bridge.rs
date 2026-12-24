@@ -2891,7 +2891,15 @@ fn computer_use_servers() -> Vec<inline_agent_bridge::StdioMcpServer> {
         name: inline_computer_use::SERVER_NAME.to_owned(),
         command,
         args: vec!["computer-use".to_owned(), "mcp".to_owned()],
+        tools: computer_use_tools(),
     }]
+}
+
+fn computer_use_tools() -> Vec<inline_agent_bridge::StdioMcpTool> {
+    inline_computer_use::tools::TOOLS
+        .iter()
+        .map(|tool| inline_agent_bridge::StdioMcpTool::new(tool.name, tool.read_only))
+        .collect()
 }
 
 /// v2 never runs what v1 accepted, so v1's open work is closed the way a v1
