@@ -197,6 +197,12 @@ struct ChatToolbarLeadingView: View {
       }
       .buttonStyle(ChatToolbarHeaderButtonStyle())
       .accessibilityLabel("Open chat info")
+      .nudgeHoldMenu(
+        peer: peerId,
+        chatId: fullChatViewModel.chat?.id,
+        previewShape: Circle(),
+        openChatInfo: openChatInfo
+      )
 
       ChatToolbarTitleStack(
         title: title,
@@ -205,6 +211,7 @@ struct ChatToolbarLeadingView: View {
         badgeSpaceID: activeContextSpaceId,
         minimumHeight: toolbarAvatarSize,
         peerId: peerId,
+        chatId: fullChatViewModel.chat?.id,
         fallback: subtitleFallback,
         realtimeState: realtimeState,
         onOpenChatInfo: openChatInfo,
@@ -348,6 +355,7 @@ private struct ChatToolbarTitleStack: View {
   let badgeSpaceID: Int64?
   let minimumHeight: CGFloat
   let peerId: Peer
+  let chatId: Int64?
   let fallback: ChatSubtitle
   let onOpenChatInfo: () -> Void
   let onOpenSpace: (ReplyThreadToolbarContext.SpaceLink) -> Void
@@ -365,6 +373,7 @@ private struct ChatToolbarTitleStack: View {
     badgeSpaceID: Int64?,
     minimumHeight: CGFloat,
     peerId: Peer,
+    chatId: Int64?,
     fallback: ChatSubtitle,
     realtimeState: RealtimeState,
     onOpenChatInfo: @escaping () -> Void,
@@ -378,6 +387,7 @@ private struct ChatToolbarTitleStack: View {
     self.badgeSpaceID = badgeSpaceID
     self.minimumHeight = minimumHeight
     self.peerId = peerId
+    self.chatId = chatId
     self.fallback = fallback
     self.onOpenChatInfo = onOpenChatInfo
     self.onOpenSpace = onOpenSpace
@@ -432,6 +442,12 @@ private struct ChatToolbarTitleStack: View {
         .buttonStyle(ChatToolbarHeaderButtonStyle())
         .accessibilityLabel(
           title.isEmpty ? Text("Open chat info") : Text("Open chat info for \(title)")
+        )
+        .nudgeHoldMenu(
+          peer: peerId,
+          chatId: chatId,
+          previewShape: RoundedRectangle(cornerRadius: 8).inset(by: -6),
+          openChatInfo: onOpenChatInfo
         )
 
         if let badgeUser {
