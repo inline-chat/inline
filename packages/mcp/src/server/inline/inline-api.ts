@@ -204,6 +204,8 @@ export type InlineForwardMessagesResult = {
   sourceChat: InlineEligibleChat
   destinationChat: InlineEligibleChat
   messages: Array<{ sourceMessageId: bigint; destinationMessageId: bigint }>
+  /** Sources that no longer exist: the server skips them and forwards the rest. */
+  missingMessageIds: bigint[]
 }
 
 export type InlineUnreadMessagesResult = {
@@ -1912,17 +1914,26 @@ export function createInlineApi(params: {
           }),
         })
         // The RPC contains ordered send updates, not a source/destination map.
-        // Its one receipt per source input is the server's send contract.
+        // Its one receipt per source that still exists is the server's send contract.
         const destinationIds = result.forwardMessages.updates.flatMap(({ update }) =>
           update.oneofKind === "updateMessageId" ? [update.updateMessageId.messageId] : [],
         )
-        if (destinationIds.length !== messageIds.length || destinationIds.some((id) => id <= 0n)) {
+        let sourceIds = messageIds
+        let missingMessageIds: bigint[] = []
+        if (destinationIds.length > 0 && destinationIds.length < messageIds.length) {
+          const uniqueIds = [...new Set(messageIds)]
+          const existing = new Set((await getMessagesByIds(sourceChatId, uniqueIds)).map((message) => message.id))
+          sourceIds = messageIds.filter((id) => existing.has(id))
+          missingMessageIds = uniqueIds.filter((id) => !existing.has(id))
+        }
+        if (destinationIds.length !== sourceIds.length || destinationIds.some((id) => id <= 0n)) {
           throw new Error("forwardMessages returned incomplete delivery receipts")
         }
         return {
           sourceChat,
           destinationChat,
-          messages: messageIds.map((sourceMessageId, index) => ({ sourceMessageId, destinationMessageId: destinationIds[index]! })),
+          messages: sourceIds.map((sourceMessageId, index) => ({ sourceMessageId, destinationMessageId: destinationIds[index]! })),
+          missingMessageIds,
         }
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error)

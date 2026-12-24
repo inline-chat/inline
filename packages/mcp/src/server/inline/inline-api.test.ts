@@ -1455,6 +1455,22 @@ describe("createInlineApi", () => {
     } finally { await api.close() }
   })
 
+  it("names the forwarded messages that are gone and maps the rest", async () => {
+    const { api } = fixtureApi()
+    const invokeContext = realtimeSdk.client.invoke.getMockImplementation()!
+    const updates = [501n, 502n].map((messageId) => Update.create({ update: { oneofKind: "updateMessageId", updateMessageId: { messageId, randomId: 0n } } }))
+    realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+      if (method === Method.FORWARD_MESSAGES) return { forwardMessages: ForwardMessagesResult.create({ updates }) }
+      if (method === Method.GET_MESSAGES) return { getMessages: { messages: [{ id: 100n }] } }
+      return invokeContext(method, input)
+    })
+    try {
+      const result = await api.forwardMessages({ sourceChatId: 7n, destinationChatId: 8n, messageIds: [100n, 90n, 100n] })
+      expect(result.messages).toEqual([{ sourceMessageId: 100n, destinationMessageId: 501n }, { sourceMessageId: 100n, destinationMessageId: 502n }])
+      expect(result.missingMessageIds).toEqual([90n])
+    } finally { await api.close() }
+  })
+
   it.each(["source", "destination"])("checks %s forwarding context before invoking a mutation", async (disallowed) => {
     const { api, chats } = fixtureApi()
     chats[disallowed === "source" ? 0 : 1]!.spaceId = 20n
@@ -1464,12 +1480,16 @@ describe("createInlineApi", () => {
     } finally { await api.close() }
   })
 
-  it.each(["rpc error", "incomplete receipts"])("reports possible partial delivery after %s", async (failure) => {
+  it.each(["rpc error", "incomplete receipts", "a count that does not add up"])("reports possible partial delivery after %s", async (failure) => {
     const { api } = fixtureApi()
     const invokeContext = realtimeSdk.client.invoke.getMockImplementation()!
     realtimeSdk.client.invoke.mockImplementation(async (method, input) => {
+      if (method === Method.GET_MESSAGES) return { getMessages: { messages: [{ id: 100n }, { id: 99n }] } }
       if (method !== Method.FORWARD_MESSAGES) return invokeContext(method, input)
       if (failure === "rpc error") throw new Error("MESSAGE_ID_INVALID")
+      if (failure === "a count that does not add up") {
+        return { forwardMessages: ForwardMessagesResult.create({ updates: [Update.create({ update: { oneofKind: "updateMessageId", updateMessageId: { messageId: 501n, randomId: 0n } } })] }) }
+      }
       return { forwardMessages: ForwardMessagesResult.create({ updates: [] }) }
     })
     try {
