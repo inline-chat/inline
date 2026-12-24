@@ -16,6 +16,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest"
 import {
   ErrorReporter,
@@ -30,6 +31,7 @@ import type {
 } from "./realtimeHost"
 import {
   makeCoreRealtimeTransport,
+  realtimeLog,
 } from "./realtimeHost"
 
 const reporter: ErrorReporterShape = {
@@ -86,7 +88,88 @@ const upgrade = (
   return data!
 }
 
+const clientFrame = (body: ClientMessageType["body"]) => Buffer.from(ClientMessage.toBinary({ id: 1n, seq: 1, body }))
+const call = clientFrame({ oneofKind: "rpcCall", rpcCall: { method: 1, input: { oneofKind: undefined } } })
+// The largest acknowledgement there is.
+const ack = Buffer.from(ClientMessage.toBinary({
+  id: 2n ** 64n - 1n, seq: 2 ** 32 - 1, body: { oneofKind: "ack", ack: { msgId: 2n ** 64n - 1n } },
+}))
+
+/** A socket whose frames all arrive in the same second. */
+const openSocket = async (authenticated: boolean, handle: () => Promise<void> = async () => {}) => {
+  vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000)
+  const warn = vi.spyOn(realtimeLog, "warn").mockImplementation(() => {})
+  const transport = makeCoreRealtimeTransport(makeContext({ open: (peer) => Effect.succeed({
+    connectionId: peer.id, isAuthenticated: () => authenticated, close: Effect.void,
+    handle: (message) => message.body.oneofKind === "ack" ? Effect.void : Effect.promise(handle),
+  }) }))
+  const data = upgrade(transport, new Request("http://inline.test/realtime"))
+  const closes: number[] = []
+  const socket = { data, close: (code: number) => { closes.push(code) }, sendBinary: () => 1 } as unknown as ServerWebSocket<RealtimeWebSocketData>
+  await transport.websocket.open?.(socket)
+  await data.connection
+  const send = (count: number, frame: Buffer<ArrayBuffer>) =>
+    Promise.all(Array.from({ length: count }, () => transport.websocket.message(socket, frame)))
+  return { send, closes, data, warn }
+}
+
 describe("raw Bun realtime transport", () => {
+  it("keeps a connection that sends 75 calls and 60 acknowledgements in a second", async () => {
+    const { send, closes, warn } = await openSocket(true)
+    await Promise.all([send(75, call), send(60, ack)])
+    expect(closes).toEqual([])
+    // The acknowledgements used up none of the 120 other frames.
+    await send(45, call)
+    expect(closes).toEqual([])
+    await send(1, call)
+    expect(closes).toEqual([1013])
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]?.[1]).toMatchObject({ limit: "frames per second", frames: 121, acknowledgements: 60 })
+  })
+
+  it("closes on a flood of acknowledgements and logs the reason once", async () => {
+    const { send, closes, warn } = await openSocket(true)
+    await send(600, ack)
+    expect(closes).toEqual([])
+    await send(3, ack)
+    expect(closes).toEqual([1013, 1013, 1013])
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]?.[1]).toMatchObject({ limit: "acknowledgements per second", frames: 0, acknowledgements: 601 })
+  })
+
+  it("admits acknowledgements while 128 other frames wait", async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const { send, closes, data, warn } = await openSocket(true, () => pending)
+    const first = send(100, call)
+    data.messageWindow = undefined
+    const second = send(28, call)
+    await send(60, ack)
+    expect(data.pendingMessages).toBe(128)
+    expect(closes).toEqual([])
+    const beyond = send(1, call)
+    expect(closes).toEqual([1013])
+    expect(warn.mock.calls[0]?.[1]).toMatchObject({ limit: "pending frames", pendingFrames: 128 })
+    release()
+    await Promise.all([first, second, beyond])
+    expect(data.pendingMessages).toBe(0)
+    expect(data.pendingBytes).toBe(0)
+  })
+
+  it("counts everything else as an ordinary frame", async () => {
+    // Before sign-in there is nothing to acknowledge.
+    const signedOut = await openSocket(false)
+    await signedOut.send(121, ack)
+    expect(signedOut.closes).toEqual([1013])
+    // The last body in a frame is the one that is handled.
+    const mixed = await openSocket(true)
+    await mixed.send(121, Buffer.concat([clientFrame({ oneofKind: "ack", ack: { msgId: 1n } }), call]))
+    expect(mixed.closes).toEqual([1013])
+    const broken = await openSocket(true)
+    await broken.send(121, Buffer.from([0x32, 0x7f]))
+    expect(broken.closes).toContain(1013)
+  })
+
   it("rejects new frames on existing sockets once drain begins", async () => {
     let handled = 0
     const transport = makeCoreRealtimeTransport(makeContext({ open: (peer) => Effect.succeed({
