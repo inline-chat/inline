@@ -31,7 +31,7 @@ struct LostDatabaseKeyRecoveryTests {
       isAccountTransitionPending: false,
       isAppActive: true,
       isProtectedDataAvailable: true,
-      isSameDeviceModel: false
+      deviceModel: .different
     )
     change(&evidence)
     return evidence
@@ -53,8 +53,15 @@ struct LostDatabaseKeyRecoveryTests {
     #expect(
       Recovery.blocker(Self.evidence { $0.isProtectedDataAvailable = false }) == .protectedDataUnavailable
     )
-    #expect(Recovery.blocker(Self.evidence { $0.isSameDeviceModel = true }) == .sameDeviceModel)
-    #expect(Recovery.blocker(Self.evidence { $0.isSameDeviceModel = true })?.isTransient == false)
+    #expect(Recovery.blocker(Self.evidence { $0.deviceModel = .same }) == .sameDeviceModel)
+    #expect(Recovery.blocker(Self.evidence { $0.deviceModel = .same })?.isTransient == false)
+    // The first launch after the update has nothing saved yet: no telling, so no starting over.
+    #expect(Recovery.blocker(Self.evidence { $0.deviceModel = .unknown }) == .noSavedDeviceModel)
+    #expect(Recovery.blocker(Self.evidence { $0.deviceModel = .unknown })?.isTransient == false)
+
+    #expect(Recovery.DeviceModelMatch(saved: nil, current: "iPhone17,1") == .unknown)
+    #expect(Recovery.DeviceModelMatch(saved: "iPhone17,1", current: "iPhone17,1") == .same)
+    #expect(Recovery.DeviceModelMatch(saved: "iPhone15,2", current: "iPhone17,1") == .different)
   }
 
   @Test("leaves the file alone for any failure other than a missing key and a rejected passphrase")
@@ -300,6 +307,7 @@ struct LostDatabaseKeyRecoveryTests {
     case keychainLockedAfterRestart = "a phone locked since restart"
     case protectedDataUnavailable = "protected data not available yet"
     case sameIPhoneEmptyKeychain = "the same iPhone with an empty keychain"
+    case firstLaunchAfterUpdate = "the first launch after the update, before any model was saved"
 
     func apply(to evidence: inout LostDatabaseKeyRecovery.Evidence) {
       switch self {
@@ -308,7 +316,8 @@ struct LostDatabaseKeyRecoveryTests {
           evidence.keyAvailability = .locked
           evidence.isProtectedDataAvailable = false
         case .protectedDataUnavailable: evidence.isProtectedDataAvailable = false
-        case .sameIPhoneEmptyKeychain: evidence.isSameDeviceModel = true
+        case .sameIPhoneEmptyKeychain: evidence.deviceModel = .same
+        case .firstLaunchAfterUpdate: evidence.deviceModel = .unknown
       }
     }
 
@@ -317,6 +326,7 @@ struct LostDatabaseKeyRecoveryTests {
         case .keyReadFailed, .keychainLockedAfterRestart: .keyNotProvenAbsent
         case .protectedDataUnavailable: .protectedDataUnavailable
         case .sameIPhoneEmptyKeychain: .sameDeviceModel
+        case .firstLaunchAfterUpdate: .noSavedDeviceModel
       }
     }
 
@@ -325,7 +335,7 @@ struct LostDatabaseKeyRecoveryTests {
       switch self {
         case .keyReadFailed: .error(status: -25308)
         case .keychainLockedAfterRestart, .protectedDataUnavailable: .locked
-        case .sameIPhoneEmptyKeychain: .alreadyExists
+        case .sameIPhoneEmptyKeychain, .firstLaunchAfterUpdate: .alreadyExists
       }
     }
   }
@@ -334,11 +344,246 @@ struct LostDatabaseKeyRecoveryTests {
   func keyThatMayExistNeverDeletes(_ situation: KeyMayExist) throws {
     #expect(LostDatabaseKeyRecovery.blocker(Self.evidence { situation.apply(to: &$0) }) == situation.blocker)
 
+    // Through recover() itself, with the system answering as in that situation.
     let fixture = try Fixture()
     defer { fixture.remove() }
-    let outcome = LostDatabaseKeyRecovery.replaceDatabase(directory: fixture.directory) { situation.keychainAnswer }
-    #expect(outcome != .recovered)
+    let keychain = FakeKeychain(stored: "old-key", readMisses: true)
+    let reports = Reports()
+    var environment = Self.environment(keychain, reports)
+    var app = Self.activeApp
+    switch situation {
+      case .keyReadFailed: environment.loadKey = { .error(status: -25308) }
+      case .keychainLockedAfterRestart:
+        environment.loadKey = { .locked }
+        app.isProtectedDataAvailable = false
+      case .protectedDataUnavailable: app.isProtectedDataAvailable = false
+      case .sameIPhoneEmptyKeychain: environment.savedDeviceModel = { "iPhone17,1" }
+      case .firstLaunchAfterUpdate: environment.savedDeviceModel = { nil }
+    }
+    environment.createKey = {
+      Issue.record("A key was created while the old one may exist")
+      return situation.keychainAnswer
+    }
+
+    #expect(!LostDatabaseKeyRecovery.recover(
+      admission: Self.admission(), directory: fixture.directory, app: app, environment: environment
+    ))
     #expect(try fixture.names() == ["Database"])
     #expect(try fixture.note(in: fixture.directory) == "kept")
+    #expect(keychain.stored == "old-key")
+    let reported = situation.blocker.isTransient ? [] : [situation.blocker.rawValue]
+    #expect(reports.outcomes == reported)
+  }
+
+  // MARK: - Real path
+
+  /// The keychain as recovery sees it: what is stored, and whether reads miss it.
+  private final class FakeKeychain: @unchecked Sendable {
+    var stored: String?
+    var readMisses: Bool
+
+    init(stored: String? = nil, readMisses: Bool = false) {
+      self.stored = stored
+      self.readMisses = readMisses
+    }
+
+    var load: DatabaseKeyAvailability {
+      guard !readMisses, let stored else { return .notFound }
+      return .available(key: stored)
+    }
+
+    func createIfAbsent() -> DatabaseKeyCreation {
+      guard stored == nil else { return .alreadyExists }
+      stored = "new-key"
+      return .created
+    }
+
+    /// The first-launch path, add-only as in `DatabaseKeyStore.getOrCreate`.
+    func getOrCreate() -> DatabaseKeyAvailability {
+      guard load == .notFound else { return load }
+      let status = stored == nil ? errSecSuccess : errSecDuplicateItem
+      if stored == nil { stored = "new-key" }
+      return DatabaseKeyStore.availability(afterAdding: "new-key", status: status, reload: { self.load })
+        ?? .error(status: -1)
+    }
+  }
+
+  private final class Reports: @unchecked Sendable {
+    var outcomes: [String] = []
+  }
+
+  private static let activeApp = LostDatabaseKeyRecovery.AppState(isActive: true, isProtectedDataAvailable: true)
+
+  /// A restore onto a newer iPhone, signed out, with nothing else going on.
+  private static func environment(_ keychain: FakeKeychain, _ reports: Reports) -> LostDatabaseKeyRecovery.Environment {
+    LostDatabaseKeyRecovery.Environment(
+      loadKey: { keychain.load },
+      createKey: { keychain.createIfAbsent() },
+      isLoginProvenAbsent: { true },
+      isAccountTransitionPending: { false },
+      savedDeviceModel: { "iPhone15,2" },
+      currentDeviceModel: { "iPhone17,1" },
+      report: { outcome, _ in reports.outcomes.append(outcome) }
+    )
+  }
+
+  /// A new database as the app makes one, with every table.
+  private static func makeDatabase(in directory: URL, key: String) throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try AppDatabase(path: directory.appendingPathComponent("db.sqlite").path, passphrase: key).closePersistentStorage()
+  }
+
+  @Test("signing in by email or phone, which has no token, clears the renamed folders")
+  func cleanupRunsForEverySignIn() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let copy = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_000))
+    try FileManager.default.copyItem(at: fixture.directory, to: copy)
+    let emailSignIn = AuthStatus.authenticatedV3(userId: 7)
+    #expect(emailSignIn.token == nil)
+
+    for signedOut in [AuthStatus.unauthenticated, .hydrating, .locked(userIdHint: 7), .reauthRequired(userIdHint: 7), .loggingOut(userIdHint: 7)] {
+      #expect(LostDatabaseKeyRecovery.cleanUpAfterOpen(
+        directory: fixture.directory, status: signedOut, key: .available(key: "new-key")
+      ) == nil)
+    }
+    #expect(try fixture.names() == ["Database", copy.lastPathComponent])
+
+    #expect(LostDatabaseKeyRecovery.cleanUpAfterOpen(
+      directory: fixture.directory, status: emailSignIn, key: .available(key: "new-key")
+    ) == [])
+    #expect(try fixture.names() == ["Database"])
+  }
+
+  @Test("creating a key on first launch never replaces one the read missed")
+  func firstLaunchKeyNeverReplacesOne() {
+    typealias Store = DatabaseKeyStore
+    #expect(Store.availability(afterAdding: "new", status: errSecSuccess) { .notFound } == .available(key: "new"))
+    // Already there: use it when it reads now, otherwise fail and leave it.
+    #expect(Store.availability(afterAdding: "new", status: errSecDuplicateItem) { .available(key: "old") }
+      == .available(key: "old"))
+    #expect(Store.availability(afterAdding: "new", status: errSecDuplicateItem) { .notFound }
+      == .error(status: errSecDuplicateItem))
+    #expect(Store.availability(afterAdding: "new", status: errSecDuplicateItem) { .locked } == .locked)
+    // Anything else goes on to the existing locked and fallback handling.
+    #expect(Store.availability(afterAdding: "new", status: errSecInteractionNotAllowed) { .notFound } == nil)
+  }
+
+  /// Move aside, killed before the key is created, relaunch, key comes back, email sign-in.
+  @Test("a recovery killed before the new key keeps the old key and gets its database back")
+  func killedRecoveryComesBack() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    // The keychain holds the old key but reads it as missing.
+    let keychain = FakeKeychain(stored: "old-key", readMisses: true)
+
+    // replaceDatabase's first step, then the process is killed.
+    try FileManager.default.moveItem(at: fixture.directory, to: LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now))
+
+    // Relaunch: nothing to put back without a key, and the first-launch key cannot replace the old one.
+    try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+    #expect(LostDatabaseKeyRecovery.putBack(directory: fixture.directory, key: keychain.load, now: now + 60) == nil)
+    #expect(keychain.getOrCreate() == .error(status: errSecDuplicateItem))
+    #expect(keychain.stored == "old-key")
+
+    // The key reads again on a later launch.
+    keychain.readMisses = false
+    #expect(LostDatabaseKeyRecovery.putBack(directory: fixture.directory, key: keychain.load, now: now + 120) == .restored)
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+
+    // Email sign-in afterwards: the empty folder left by the relaunch goes, the database stays.
+    #expect(LostDatabaseKeyRecovery.cleanUpAfterOpen(
+      directory: fixture.directory, status: .authenticatedV3(userId: 7), key: keychain.load
+    ) == [])
+    #expect(try fixture.names() == ["Database"])
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+  }
+
+  /// Restore onto a new phone, recovery, a new database, then the restore brings the old key after all.
+  @Test("an old key that arrives late puts its database back in place")
+  func lateKeyPutsTheDatabaseBack() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let keychain = FakeKeychain()
+    let reports = Reports()
+
+    #expect(LostDatabaseKeyRecovery.recover(
+      admission: Self.admission(),
+      directory: fixture.directory,
+      app: Self.activeApp,
+      environment: Self.environment(keychain, reports),
+      now: now
+    ))
+    #expect(reports.outcomes == ["recovered"])
+    #expect(keychain.stored == "new-key")
+    let moved = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    #expect(try fixture.names() == [moved.lastPathComponent])
+
+    // The app makes a new database. Nobody has signed in yet, so the old folder stays.
+    try Self.makeDatabase(in: fixture.directory, key: "new-key")
+    #expect(LostDatabaseKeyRecovery.cleanUpAfterOpen(
+      directory: fixture.directory, status: .unauthenticated, key: keychain.load
+    ) == nil)
+
+    // The restore brings the old key back over the new one. The next launch is killed between the two moves of
+    // the swap: the new database is aside, the old one not yet in place.
+    keychain.stored = "old-key"
+    let replaced = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 60)
+    try FileManager.default.moveItem(at: fixture.directory, to: replaced)
+
+    // The launch after that finds no database in place and finishes the swap. The app had made the folder again.
+    try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+    #expect(LostDatabaseKeyRecovery.putBack(directory: fixture.directory, key: keychain.load, now: now + 120) == .restored)
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+    let emptyFolder = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now + 120)
+    #expect(try fixture.names() == ["Database", replaced.lastPathComponent, emptyFolder.lastPathComponent])
+    #expect(try fixture.directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == false)
+    // Nothing left to do on the launch after.
+    #expect(LostDatabaseKeyRecovery.putBack(directory: fixture.directory, key: keychain.load, now: now + 180) == nil)
+
+    // Email sign-in: what no key opens is deleted, the old database stays.
+    #expect(LostDatabaseKeyRecovery.cleanUpAfterOpen(
+      directory: fixture.directory, status: .authenticatedV3(userId: 7), key: keychain.load
+    ) == [])
+    #expect(try fixture.names() == ["Database"])
+    #expect(try fixture.note(in: fixture.directory) == "kept")
+  }
+
+  @Test("when the key opens the database in place too, nothing moves and nothing is deleted")
+  func putBackLeavesTwoThatOpen() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let moved = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: now)
+    try FileManager.default.moveItem(at: fixture.directory, to: moved)
+    try Self.makeDatabase(in: fixture.directory, key: "old-key")
+
+    #expect(LostDatabaseKeyRecovery.putBack(directory: fixture.directory, key: .available(key: "old-key"), now: now + 60)
+      == .bothOpen)
+    #expect(try fixture.names() == ["Database", moved.lastPathComponent])
+    #expect(try fixture.note(in: moved) == "kept")
+    #expect(LostDatabaseKeyRecovery.readability(of: fixture.directory, with: "old-key") == .opens)
+    // Cleanup keeps it too, since the key opens it.
+    #expect(LostDatabaseKeyRecovery.cleanUpAfterOpen(
+      directory: fixture.directory, status: .authenticatedV3(userId: 7), key: .available(key: "old-key")
+    )?.map(\.lastPathComponent) == [moved.lastPathComponent])
+  }
+
+  @Test("nothing moves without a key that opens a renamed folder")
+  func putBackNeedsAKeyThatOpens() throws {
+    let fixture = try Fixture()
+    defer { fixture.remove() }
+    let moved = LostDatabaseKeyRecovery.copyURL(for: fixture.directory, at: Date(timeIntervalSince1970: 1_800_000_000))
+    #expect(LostDatabaseKeyRecovery.putBack(directory: fixture.directory, key: .available(key: "old-key")) == nil)
+
+    try FileManager.default.moveItem(at: fixture.directory, to: moved)
+    try Self.makeDatabase(in: fixture.directory, key: "new-key")
+    for key in [DatabaseKeyAvailability.available(key: "other-key"), .notFound, .locked, .error(status: -25308)] {
+      #expect(LostDatabaseKeyRecovery.putBack(directory: fixture.directory, key: key) == nil)
+    }
+    #expect(try fixture.names() == ["Database", moved.lastPathComponent])
+    #expect(try fixture.note(in: moved) == "kept")
   }
 }
