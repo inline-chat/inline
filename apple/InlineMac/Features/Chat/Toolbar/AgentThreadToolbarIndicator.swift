@@ -85,9 +85,11 @@ struct AgentThreadSettingsRows: View {
         row(
           String(localized: "Model"),
           value: modelTitle,
-          options: (model.catalog?.models ?? []).map(AgentThreadSettingOption.init),
-          selectedID: model.explicitModelID,
-          automaticTitle: model.automaticModelTitle,
+          options: (model.catalog?.models ?? []).map {
+            AgentThreadSettingOption($0, isDefault: $0.id == model.catalog?.defaultModelID)
+          },
+          selectedID: model.effectiveModelID,
+          automaticTitle: model.catalog?.defaultModelID == nil ? model.automaticModelTitle : nil,
           isEditable: model.canEdit,
           help: nil
         ) { id in
@@ -161,9 +163,9 @@ private struct AgentThreadSettingOption: Identifiable, Equatable {
     description = option.description
   }
 
-  init(_ option: AgentModelConfigurationOption) {
+  init(_ option: AgentModelConfigurationOption, isDefault: Bool) {
     id = option.id
     label = option.label
-    description = option.description
+    description = isDefault ? String(localized: "Default") : option.description
   }
 }
