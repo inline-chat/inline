@@ -296,6 +296,13 @@ impl PassiveBatch {
         self.messages.push_back(message);
     }
 
+    /// Drops what was said before `message_id`: the agent reads that anew.
+    pub fn forget_before(&mut self, message_id: i64) {
+        self.messages
+            .retain(|message| message.message_id >= message_id);
+        self.dropped = 0;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty() && self.dropped == 0
     }
