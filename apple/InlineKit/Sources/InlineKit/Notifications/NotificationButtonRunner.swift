@@ -169,7 +169,14 @@ public enum NotificationButtonRunner {
     userInfo[noticeKey] != nil
   }
 
+  /// The text of a reply that couldn't be sent, when `userInfo` belongs to its `Notice`. Tapping
+  /// the notice puts it back in the chat's compose field.
+  public static func unsentReply(in userInfo: [AnyHashable: Any]) -> String? {
+    userInfo[unsentReplyKey] as? String
+  }
+
   private static let noticeKey = "notificationNotice"
+  private static let unsentReplyKey = "unsentReply"
 
   static func replyTransaction(
     text: String,
@@ -191,16 +198,21 @@ public enum NotificationButtonRunner {
     let requestIdentifier: String
     /// Only the routing keys, as strings: enough to open the chat when tapped, plus the mark
     /// `isNotice` reads. Without the message, so reading the chat elsewhere doesn't take away the
-    /// only copy of an unsent reply.
-    let userInfo: [String: String]
+    /// only copy of an unsent reply, which `unsentReply(in:)` reads.
+    private(set) var userInfo: [String: String]
 
     public init(buttonID: String, original: UNNotificationContent, requestIdentifier: String) {
       let buttonTitle = NotificationButtons.buttons(userInfo: original.userInfo).first { $0.id == buttonID }?.title
-      self.init(unsent: buttonTitle, original: original, requestIdentifier: requestIdentifier)
+      self.init(quoting: buttonTitle, original: original, requestIdentifier: requestIdentifier)
     }
 
-    /// `unsent` is quoted in the notice, so a typed reply isn't lost with its notification.
-    public init(unsent: String?, original: UNNotificationContent, requestIdentifier: String) {
+    /// Quotes the reply and keeps it whole, so it isn't lost with its notification.
+    public init(unsent text: String, original: UNNotificationContent, requestIdentifier: String) {
+      self.init(quoting: text, original: original, requestIdentifier: requestIdentifier)
+      userInfo[unsentReplyKey] = text
+    }
+
+    private init(quoting unsent: String?, original: UNNotificationContent, requestIdentifier: String) {
       title = original.title
       subtitle = original.subtitle
       body = unsent.map { String(localized: "Couldn’t send “\($0)”. Open the chat to try again.") }
