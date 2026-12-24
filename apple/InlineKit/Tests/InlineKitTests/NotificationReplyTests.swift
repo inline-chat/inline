@@ -63,6 +63,8 @@ struct NotificationReplyTests {
     #expect(notice.subtitle == "Noor")
     #expect(notice.body.contains("see you at 7"))
     #expect(notice.requestIdentifier == "chat_19_message_456.notice")
+    #expect(NotificationButtonRunner.unsentReply(in: notice.userInfo) == "see you at 7")
+    #expect(NotificationButtonRunner.unsentReply(in: original.userInfo) == nil)
     #expect(NotificationButtonRunner.isNotice(notice.userInfo))
     #expect(!NotificationButtonRunner.isNotice(original.userInfo))
     let target = try #require(MessageNotificationTarget(
@@ -78,6 +80,15 @@ struct NotificationReplyTests {
     #expect(answer.body == "This request is no longer pending.")
     #expect(answer.userInfo == notice.userInfo)
     #expect(answer.requestIdentifier == notice.requestIdentifier)
+  }
+
+  @Test("a press that wasn't sent leaves nothing for the compose field")
+  func pressIsNoReply() {
+    let original = UNMutableNotificationContent()
+    original.userInfo = ["chatId": "19"]
+    let notice = NotificationButtonRunner.Notice(buttonID: "allow", original: original, requestIdentifier: "r")
+    #expect(NotificationButtonRunner.isNotice(notice.userInfo))
+    #expect(NotificationButtonRunner.unsentReply(in: notice.userInfo) == nil)
   }
 
   @Test("a press nobody will answer counts as unsent")
