@@ -2376,6 +2376,10 @@ struct Threads {
     guest_unread: bool,
     refused: usize,
     posts: usize,
+    /// The number the bot's next messages get; none of them arrives without.
+    answers: Option<i64>,
+    /// Whom the agent's messages ask something.
+    asks: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2400,6 +2404,8 @@ fn threads(
         guest_unread: false,
         refused: 0,
         posts: 0,
+        answers: None,
+        asks: None,
     }));
     let kept = threads.clone();
     backend.handle_rpc(move |_, input| {
@@ -2441,10 +2447,13 @@ fn threads(
             }
             proto::rpc_call::Input::GetMessages(input) if !threads.away => {
                 let message = |id: &i64| {
-                    threads.written.get(id).map(|from| proto::Message {
-                        id: *id,
-                        from_id: *from,
-                        ..Default::default()
+                    threads.written.get(id).map(|from| {
+                        let ask = threads.asks.filter(|_| *from == 2).map(asking);
+                        proto::Message {
+                            id: *id,
+                            from_id: *from,
+                            ..ask.unwrap_or_default()
+                        }
                     })
                 };
                 Some(proto::rpc_result::Result::GetMessages(
@@ -2506,7 +2515,20 @@ fn threads(
             proto::rpc_call::Input::SendMessage(input) => {
                 let known = known(input.peer_id).is_some();
                 threads.posts += usize::from(known);
-                None
+                threads.answers.map(|message_id| {
+                    let sent = proto::UpdateMessageId {
+                        message_id,
+                        random_id: input.random_id.unwrap_or_default(),
+                    };
+                    let update = Some(proto::update::Update::UpdateMessageId(sent));
+                    proto::rpc_result::Result::SendMessage(proto::SendMessageResult {
+                        updates: vec![proto::Update {
+                            update,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                })
             }
             _ => None,
         };
@@ -2516,6 +2538,29 @@ fn threads(
         Box::pin(std::future::ready(result.ok_or_else(lost)))
     });
     threads
+}
+
+/// "Guest, which one?", written now.
+fn asking(user_id: i64) -> proto::Message {
+    let mention = proto::MessageEntity {
+        length: 5,
+        entity: Some(proto::message_entity::Entity::Mention(
+            proto::message_entity::MessageEntityMention {
+                user_id,
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    proto::Message {
+        date: now as i64,
+        message: Some("Guest, which one?".into()),
+        entities: Some(proto::MessageEntities {
+            entities: vec![mention],
+        }),
+        ..Default::default()
+    }
 }
 
 fn guest_operations() -> Vec<i32> {
@@ -2734,6 +2779,47 @@ async fn a_reply_waits_until_inline_says_whom_it_answers() {
     assert_eq!(meant("elsewhere"), (Some(402), Some(2)));
     assert_eq!(meant("about mine here"), (Some(402), Some(1)));
     assert_eq!(meant("from another agent of mine"), (Some(401), Some(2)));
+}
+
+/// Every chat numbers its messages from one, so the agent's message in one has
+/// the number of someone else's in another.
+#[tokio::test]
+async fn a_reply_to_someone_elses_message_with_an_agent_messages_number_stays_theirs() {
+    use proto::DialogFollowMode::Unspecified;
+    let (owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    owner.store(true, Ordering::SeqCst);
+    let threads = threads(&backend, &[(21, 2, Unspecified), (31, 1, Unspecified)]);
+    threads.lock().unwrap().answers = Some(403);
+    let reply = |event: ClientEvent, to: i64| {
+        let ClientEvent::MessageStored { mut message } = event else {
+            unreachable!()
+        };
+        message.reply_to_message_id = Some(InlineId::new(to));
+        ClientEvent::MessageStored { message }
+    };
+    backend.push_event_batch(vec![typed(21, 611, "/help"), mention(31, 612)]);
+    until(|| threads.lock().unwrap().posts > 0 && texts(&harness).len() == 1).await;
+    // 403 is gone in this one.
+    backend.push_event_batch(vec![
+        reply(typed(31, 613, "lunch?"), 403),
+        typed(10, 614, "elsewhere"),
+    ]);
+    let asked = "@Fault handle this";
+    until(|| texts(&harness).contains(&"elsewhere".to_owned())).await;
+    assert_eq!(texts(&harness), [asked, "elsewhere"]);
+    threads.lock().unwrap().written = HashMap::from([(403, 3)]);
+    threads.lock().unwrap().away = true;
+    backend.push_event_batch(vec![
+        reply(typed(31, 615, "dinner?"), 403),
+        typed(10, 616, "there"),
+    ]);
+    refused_for_long(&threads, 1).await;
+    until(|| texts(&harness).contains(&"there".to_owned())).await;
+    assert_eq!(texts(&harness), [asked, "elsewhere", "there"]);
+    threads.lock().unwrap().away = false;
+    backend.push_event_batch(vec![mention(31, 617)]);
+    until(|| texts(&harness).len() == 4).await;
+    assert_eq!(texts(&harness), [asked, "elsewhere", "there", asked]);
 }
 
 /// While Inline doesn't say what a guest may do, their message for the agent
@@ -4698,7 +4784,6 @@ async fn a_waiting_lead_takes_a_finished_task_in_its_turn() {
 async fn plan_card_fixture() -> (Runtime, Arc<FakeHarness>, Cleanup) {
     let (mut runtime, harness, cleanup) = fixture(false);
     runtime.agent.names.remember(1, "Owner".into()).await;
-    runtime.agent.sent.lock().unwrap().insert(40);
     runtime.cards.insert(
         (9, 40),
         crate::bridge::v2::blocks::plan_proposal::card(
@@ -4835,7 +4920,6 @@ async fn a_dismissed_task_suggestion_never_starts_and_a_next_step_answers_once()
     assert_eq!(runtime.on_task(9, 41, 1, true).await, None);
     assert!(runtime.own_threads.is_empty());
 
-    runtime.agent.sent.lock().unwrap().insert(42);
     runtime.cards.insert(
         (9, 42),
         crate::bridge::v2::blocks::next_step::card(
@@ -4907,7 +4991,6 @@ async fn plan_cards_are_superseded_unless_someone_decided_them() {
 async fn a_widget_call_is_a_turn_from_its_viewer_replying_to_the_widget() {
     let (mut runtime, harness, mut cleanup) = fixture(false);
     runtime.agent.names.remember(1, "Owner".into()).await;
-    runtime.agent.sent.lock().unwrap().insert(40);
     let text = widget_call_text("picker", "choose", br#"{"plan":"pro"}"#, 40);
     let toast = tokio::time::timeout(
         Duration::from_secs(2),
@@ -4932,13 +5015,12 @@ async fn a_widget_call_is_a_turn_from_its_viewer_replying_to_the_widget() {
 }
 
 #[tokio::test]
-async fn a_widget_call_from_someone_without_access_is_refused_with_a_toast() {
+async fn a_widget_call_from_someone_without_access_runs_only_if_the_agent_asked_them() {
     let backend = inline_client::InMemoryBackend::new();
     // Inline says nobody else may use the agent.
-    threads(&backend, &[]);
-    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend);
+    let threads = threads(&backend, &[]);
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
     runtime.agent.names.remember(3, "Guest".into()).await;
-    runtime.agent.sent.lock().unwrap().insert(40);
     let text = widget_call_text("picker", "choose", b"", 40);
     let toast = tokio::time::timeout(
         Duration::from_secs(2),
@@ -4953,6 +5035,11 @@ async fn a_widget_call_from_someone_without_access_is_refused_with_a_toast() {
     assert!(runtime.works.is_empty());
     assert!(state(&runtime, &input_id(2, 9, 40, "widget-78")).is_none());
     assert_eq!(harness.session.sends.load(Ordering::SeqCst), 0);
+    threads.lock().unwrap().written = HashMap::from([(40, 2)]);
+    threads.lock().unwrap().asks = Some(3);
+    assert_eq!(runtime.on_widget_call(79, 9, 40, 3, &text).await, None);
+    until(|| harness.session.sends.load(Ordering::SeqCst) == 1).await;
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
 #[test]

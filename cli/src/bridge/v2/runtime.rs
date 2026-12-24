@@ -682,10 +682,6 @@ impl Runtime {
             owner_user_id: config.owner_user_id,
             bot_user_id: config.bot_user_id,
             folder: config.folder.clone(),
-            sent: tools.as_ref().map_or_else(
-                || Arc::new(std::sync::Mutex::new(HashSet::new())),
-                |tools| tools.sent(),
-            ),
             tools,
             moves: moves_tx,
             lead: lead_tx,
@@ -3513,10 +3509,15 @@ impl Runtime {
         let mut open = None;
         let replied = match message.reply_to_message_id {
             Some(id) => {
-                let (replied, unread) = self
+                let (mut replied, unread) = self
                     .replied_to(chat_id, id.get(), message.sender_id.get())
                     .await;
                 open = unread;
+                if widget_call.is_some() {
+                    // Inline hands a press only to the bot that wrote the message.
+                    let asked = replied.is_some_and(|(_, asked)| asked);
+                    replied = Some((self.config.bot_user_id, asked));
+                }
                 replied
             }
             None => None,
@@ -3732,9 +3733,8 @@ impl Runtime {
         reply_id: i64,
         sender: i64,
     ) -> (Option<(i64, bool)>, Option<Unknown>) {
-        let mine = chat_id == self.config.dm_chat_id
-            || self.agent.sent.lock().expect("sent").contains(&reply_id);
-        let mine = mine.then_some((self.config.bot_user_id, false));
+        let dm = chat_id == self.config.dm_chat_id;
+        let mine = dm.then_some((self.config.bot_user_id, false));
         match api::get_messages(&self.agent.bot, chat_id, vec![reply_id]).await {
             Ok(messages) => {
                 let mut messages = messages.iter();
@@ -4670,7 +4670,6 @@ impl Runtime {
         .await
         {
             Ok(message_id) => {
-                self.agent.sent.lock().expect("sent").insert(message_id);
                 self.pickers.insert(message_id, (page.sessions, page.next));
             }
             Err(error) => {
@@ -4927,7 +4926,7 @@ impl Runtime {
                     )
                 }
             };
-            match api::send_doc(
+            if let Err(error) = api::send_doc(
                 &agent.bot,
                 agent.dm_chat_id,
                 Some(reply_to),
@@ -4937,12 +4936,7 @@ impl Runtime {
             )
             .await
             {
-                Ok(id) => {
-                    agent.sent.lock().expect("sent").insert(id);
-                }
-                Err(error) => {
-                    log::warn!(target: "inline::bridge::v2", "open reply failed: {error}")
-                }
+                log::warn!(target: "inline::bridge::v2", "open reply failed: {error}")
             }
         });
         Ok(())
@@ -5052,7 +5046,7 @@ impl Runtime {
     }
 
     async fn reply_markdown(&self, chat_id: i64, message_id: i64, text: &str) {
-        match api::send_doc(
+        if let Err(error) = api::send_doc(
             &self.agent.bot,
             chat_id,
             Some(message_id),
@@ -5062,10 +5056,7 @@ impl Runtime {
         )
         .await
         {
-            Ok(id) => {
-                self.agent.sent.lock().expect("sent").insert(id);
-            }
-            Err(error) => log::warn!(target: "inline::bridge::v2", "reply failed: {error}"),
+            log::warn!(target: "inline::bridge::v2", "reply failed: {error}")
         }
     }
 
@@ -5884,9 +5875,6 @@ impl Runtime {
         .await
         .map_err(|error| log::warn!(target: "inline::bridge::v2", "task card failed: {error}"))
         .ok();
-        if let Some(card) = card {
-            self.agent.sent.lock().expect("sent").insert(card);
-        }
         self.agent
             .ledger
             .add_child(
@@ -5958,7 +5946,6 @@ impl Runtime {
         let message_id = api::send_markdown(&self.agent.bot, chat, None, visible, random_id)
             .await
             .map_err(|error| format!("Inline could not post in the thread: {error}"))?;
-        self.agent.sent.lock().expect("sent").insert(message_id);
         let id = input_id(self.config.bot_user_id, chat, message_id, "lead");
         let begun = self
             .agent
@@ -6112,7 +6099,6 @@ impl Runtime {
         )
         .await
         .map_err(|error| format!("Inline could not post in the thread: {error}"))?;
-        self.agent.sent.lock().expect("sent").insert(message_id);
         self.ensure_work(target, None)
             .await
             .map_err(|error| error.to_string())?;
@@ -6299,7 +6285,6 @@ impl Runtime {
         )
         .await
         .map_err(|error| format!("Inline could not post in your owner's DM: {error}"))?;
-        self.agent.sent.lock().expect("sent").insert(message_id);
         let event = LeadEventRecord {
             event_id: report_event_id(
                 self.config.bot_user_id,
@@ -6715,10 +6700,7 @@ async fn reply_as(agent: &Agent, chat_id: i64, message_id: i64, text: &str) -> b
     )
     .await
     {
-        Ok(id) => {
-            agent.sent.lock().expect("sent").insert(id);
-            true
-        }
+        Ok(_) => true,
         Err(error) => {
             log::warn!(target: "inline::bridge::v2", "reply failed: {error}");
             !matches!(error.failure(), api::Failure::Retry(_))

@@ -7,7 +7,7 @@
 //! request as the bot, and a link never broadens access: a chat other than the
 //! work's own is used only after the bot itself can read it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -92,8 +92,6 @@ pub(crate) struct Tools {
     works: Mutex<HashMap<String, super::work::WeakCommandSender>>,
     /// Session → the folder its work runs in.
     folders: Mutex<HashMap<String, PathBuf>>,
-    /// Messages this bot sent, so replies to them address it.
-    sent: Arc<Mutex<HashSet<i64>>>,
     /// Follow choices made here or by /follow, newest wins, so intake sees
     /// them on the next message.
     follows: Mutex<HashMap<i64, bool>>,
@@ -116,7 +114,6 @@ impl Tools {
             bindings: Mutex::new(ToolBindings::default()),
             works: Mutex::new(HashMap::new()),
             folders: Mutex::new(HashMap::new()),
-            sent: Arc::new(Mutex::new(HashSet::new())),
             follows: Mutex::new(HashMap::new()),
             lead: std::sync::OnceLock::new(),
             requests: Mutex::new(HashMap::new()),
@@ -182,10 +179,6 @@ impl Tools {
         dm_chat_id: i64,
     ) {
         let _ = self.lead.set((lead, dm_chat_id));
-    }
-
-    pub(crate) fn sent(&self) -> Arc<Mutex<HashSet<i64>>> {
-        self.sent.clone()
     }
 
     /// This bot's latest follow choice for `chat`, made in this run.
@@ -951,12 +944,9 @@ impl Tools {
         // A retried call reuses its random ID, so the server deduplicates it.
         let random_id = interaction_random_id(kind, call_id).get();
         match api::send_markdown(&self.config.bot, chat, reply_to, text, random_id).await {
-            Ok(message_id) => {
-                self.sent.lock().expect("sent").insert(message_id);
-                HostToolResult::success(
-                    json!({"chat_id": chat, "message_id": message_id}).to_string(),
-                )
-            }
+            Ok(message_id) => HostToolResult::success(
+                json!({"chat_id": chat, "message_id": message_id}).to_string(),
+            ),
             Err(error) => HostToolResult::failure(
                 refusal(text, &error)
                     .unwrap_or_else(|| "Inline could not send the message.".to_owned()),
@@ -986,12 +976,9 @@ impl Tools {
         )
         .await
         {
-            Ok(message_id) => {
-                self.sent.lock().expect("sent").insert(message_id);
-                HostToolResult::success(
-                    json!({"chat_id": work.chat, "message_id": message_id}).to_string(),
-                )
-            }
+            Ok(message_id) => HostToolResult::success(
+                json!({"chat_id": work.chat, "message_id": message_id}).to_string(),
+            ),
             Err(error) => HostToolResult::failure(
                 error
                     .server_reason()
@@ -1130,7 +1117,6 @@ impl Tools {
                 );
             }
         };
-        self.sent.lock().expect("sent").insert(sent.message_id);
         let mentioned: Vec<i64> = mentioned_user_ids(&text)
             .into_iter()
             .filter(|id| *id != self.config.bot_user_id)
@@ -2189,6 +2175,8 @@ fn return_seed(chat_id: i64, turn_id: &str, call_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use inline_agent_bridge::group::{TOOL_CATALOG, ToolTarget, tool};
 
     use super::*;

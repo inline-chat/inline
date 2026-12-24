@@ -132,8 +132,6 @@ pub(crate) struct Agent {
     pub owner_user_id: i64,
     pub bot_user_id: i64,
     pub folder: PathBuf,
-    /// Messages this bot sent, so replies to them address it.
-    pub sent: Arc<std::sync::Mutex<HashSet<i64>>>,
     /// Inline tools served to this agent's sessions (spec §4.8).
     pub tools: Option<Arc<Tools>>,
     /// A work that moved into a subthread tells the main loop (from, to).
@@ -2102,7 +2100,7 @@ impl Actor {
         let _ = self.agent.moves.send((from, destination));
         let link = format!("inline://chat?id={destination}");
         let random_id = rand::random::<i64>().abs().max(1);
-        if let Ok(id) = api::send_markdown(
+        let _ = api::send_markdown(
             &self.agent.bot,
             from,
             None,
@@ -2111,10 +2109,7 @@ impl Actor {
             ),
             random_id,
         )
-        .await
-        {
-            self.remember(id);
-        }
+        .await;
         Ok(())
     }
 
@@ -3138,7 +3133,6 @@ impl Actor {
             )
             .await
             {
-                self.remember(card);
                 self.offers.insert(pending.id.clone(), card);
             }
         }
@@ -3717,7 +3711,6 @@ impl Actor {
                         .await
                     {
                         Ok(message_id) => {
-                            self.remember(message_id);
                             self.parent_card = Some((parent.0, message_id));
                             self.parent_card_text = Some((card.clone(), subthread.0));
                         }
@@ -4218,7 +4211,6 @@ impl Actor {
                 self.outbox.push_front(outgoing);
                 return;
             }
-            self.remember(message_id);
             if outgoing.plan
                 && let Some(previous) =
                     self.plan_card
@@ -4614,10 +4606,6 @@ impl Actor {
         }
     }
 
-    fn remember(&self, message_id: i64) {
-        self.agent.sent.lock().expect("sent").insert(message_id);
-    }
-
     async fn send(
         &self,
         doc: &Doc,
@@ -4708,15 +4696,8 @@ impl Actor {
             reply_to_message_id: None,
             details: Default::default(),
         };
-        match self.agent.bot.send_media(request, bytes).await {
-            Ok(mutation) => {
-                if let Some(id) = mutation.message_id {
-                    self.remember(id.get());
-                }
-            }
-            Err(error) => {
-                log::warn!(target: "inline::bridge::v2", "chat={} image send failed: {error}", self.chat_id)
-            }
+        if let Err(error) = self.agent.bot.send_media(request, bytes).await {
+            log::warn!(target: "inline::bridge::v2", "chat={} image send failed: {error}", self.chat_id)
         }
     }
 
@@ -4736,10 +4717,7 @@ impl Actor {
         )
         .await
         {
-            Ok(id) => {
-                self.remember(id);
-                Some(id)
-            }
+            Ok(id) => Some(id),
             Err(error) => {
                 log::warn!(target: "inline::bridge::v2", "send failed: {error}");
                 None
@@ -4767,10 +4745,7 @@ impl Actor {
         )
         .await
         {
-            Ok(id) => {
-                self.remember(id);
-                Some(id)
-            }
+            Ok(id) => Some(id),
             Err(error) => {
                 log::warn!(target: "inline::bridge::v2", "send failed: {error}");
                 None
@@ -4866,10 +4841,7 @@ impl Actor {
         )
         .await
         {
-            Ok(id) => {
-                self.remember(id);
-                true
-            }
+            Ok(_) => true,
             Err(error) => {
                 log::warn!(target: "inline::bridge::v2", "reply failed: {error}");
                 !matches!(error.failure(), api::Failure::Retry(_))
