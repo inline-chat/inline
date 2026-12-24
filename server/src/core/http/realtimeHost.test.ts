@@ -178,9 +178,11 @@ describe("raw Bun realtime transport", () => {
     const mixed = await openSocket(true)
     await mixed.sendInTurn(601, Buffer.concat([clientFrame({ oneofKind: "ack", ack: { msgId: 1n } }), call]))
     expect(mixed.closes).toEqual([1013])
+    expect(mixed.data.messageWindow).toMatchObject({ count: 601, acknowledgements: 0 })
     const broken = await openSocket(true)
     await broken.sendInTurn(601, Buffer.from([0x32, 0x7f]))
     expect(broken.closes).toContain(1013)
+    expect(broken.data.messageWindow).toMatchObject({ count: 601, acknowledgements: 0 })
   })
 
   it("rejects new frames on existing sockets once drain begins", async () => {
