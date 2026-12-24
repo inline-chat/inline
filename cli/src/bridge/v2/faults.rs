@@ -6219,6 +6219,35 @@ async fn a_gone_session_inline_recorded_unheard_is_replaced() {
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
+/// A thread in plan mode whose session is gone stays in plan mode: the new
+/// session takes it before it gets a message.
+#[tokio::test]
+async fn a_thread_in_plan_mode_stays_in_it_when_its_session_is_gone() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    Arc::get_mut(&mut runtime.agent).unwrap().owner = Arc::new(OneSession::default());
+    connect(&runtime).await;
+    backend.insert_message(dm_message(31, "Fix the sign-in page"));
+    harness.missing.lock().unwrap().push("gone-session".into());
+    runtime.agent.ledger.save_thread_plans(9, true).unwrap();
+    let session = &harness.session;
+    runtime.ensure_work(9, None).await.unwrap();
+    // The new one doesn't take the mode: nothing runs in the other one.
+    session.settings_fail.store(true, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 40).await, InputState::Failed);
+    assert!(session.received.lock().unwrap().is_empty());
+    session.settings_fail.store(false, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 41).await, InputState::Accepted);
+    assert_eq!(opened_modes(&harness), ["resume gone-session", "start"]);
+    assert_eq!(*session.modes.lock().unwrap(), ["plan"]);
+    let received = session.received.lock().unwrap();
+    assert_eq!(received.len(), 1);
+    assert!(context_of(&received[0]).contains("Fix the sign-in page"));
+    assert!(runtime.agent.ledger.thread_plans(9).unwrap());
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
 /// Without what the thread said before, a new session would answer blindly:
 /// the chat says so, and the message waits for the next one.
 #[tokio::test]
