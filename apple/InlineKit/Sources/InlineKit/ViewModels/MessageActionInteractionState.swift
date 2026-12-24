@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import InlineProtocol
 import Logger
 
 @MainActor
@@ -57,6 +58,12 @@ public final class MessageActionInteractionState {
     let toastText: String?
     let alert: MessageActionAlertContent?
     let openURL: BotResponseOpenURL?
+    let caughtUpFrom: Date?
+  }
+
+  private struct ControlHandler {
+    let pressedAt: Date
+    let handle: @MainActor (String?, MessageActionAlertContent?) -> Void
   }
 
   private var loading: Set<LoadingKey> = []
@@ -68,9 +75,13 @@ public final class MessageActionInteractionState {
   private var pendingFinishOrder: [Int64] = []
   private static let maximumPendingFinishes = 64
   /// Answers to agent controls (Stop, Resume), which have no message button to show them.
-  private var controlHandlers: [Int64: @MainActor (String?, MessageActionAlertContent?) -> Void] = [:]
+  private var controlHandlers: [Int64: ControlHandler] = [:]
+  /// How far the server's clock is ahead of this device's, once known.
+  private let serverClockOffset: () -> Int64?
 
-  init() {}
+  init(serverClockOffset: @escaping () -> Int64? = { InlineProtocolServerClockOffset.shared.offsetMilliseconds }) {
+    self.serverClockOffset = serverClockOffset
+  }
 
   @discardableResult
   public func begin(key: LoadingKey) -> Bool {
@@ -105,8 +116,7 @@ public final class MessageActionInteractionState {
     loading.insert(key)
     loadingPublisher.send(loading)
 
-    if let pendingFinish = pendingFinishByInteraction.removeValue(forKey: interactionId) {
-      pendingFinishOrder.removeAll { $0 == interactionId }
+    if let pendingFinish = takePendingFinish(interactionId, pressedAt: pressedAtByKey[key] ?? .distantPast) {
       complete(
         interactionId: interactionId,
         key: key,
@@ -115,44 +125,73 @@ public final class MessageActionInteractionState {
         openURL: pendingFinish.openURL
       )
     }
+    dropUnclaimedCatchUp()
   }
 
+  /// Catch-up also brings answers to old presses and to presses on other devices. Those are
+  /// ignored: with `caughtUpFrom`, when the server recorded it, an answer counts only for a
+  /// press this device waits for, and only if it came after that press.
   public func finish(
     interactionId: Int64,
     toastText: String? = nil,
     alert: MessageActionAlertContent? = nil,
-    openURL: BotResponseOpenURL? = nil
+    openURL: BotResponseOpenURL? = nil,
+    caughtUpFrom: Date? = nil
   ) {
     guard interactionId > 0 else {
       return
     }
 
-    if let handler = controlHandlers.removeValue(forKey: interactionId) {
-      handler(toastText, alert)
+    if let control = controlHandlers[interactionId] {
+      guard !isAnswer(from: caughtUpFrom, before: control.pressedAt) else { return }
+      controlHandlers.removeValue(forKey: interactionId)
+      control.handle(toastText, alert)
       return
     }
     guard let key = keyByInteraction[interactionId] else {
-      bufferFinish(interactionId, PendingFinish(toastText: toastText, alert: alert, openURL: openURL))
+      if caughtUpFrom != nil {
+        guard awaitsInteractionId else { return }
+        if let kept = pendingFinishByInteraction[interactionId], kept.caughtUpFrom == nil { return }
+      }
+      bufferFinish(
+        interactionId,
+        PendingFinish(toastText: toastText, alert: alert, openURL: openURL, caughtUpFrom: caughtUpFrom)
+      )
       log.trace("Buffered finish for interaction \(interactionId) before mapping was attached")
       return
     }
 
+    guard !isAnswer(from: caughtUpFrom, before: pressedAtByKey[key] ?? .distantPast) else { return }
     complete(interactionId: interactionId, key: key, toastText: toastText, alert: alert, openURL: openURL)
+  }
+
+  /// Numbers repeat between bots, and an answer names neither its bot nor its message. One the
+  /// server recorded before the press belongs to another. Its dates are whole seconds and the
+  /// offset is an estimate, hence the few seconds.
+  private func isAnswer(from recordedAt: Date?, before pressedAt: Date) -> Bool {
+    guard let recordedAt, let offset = serverClockOffset() else { return false }
+    return recordedAt < pressedAt.addingTimeInterval(TimeInterval(offset) / 1_000 - 5)
+  }
+
+  private func takePendingFinish(_ interactionId: Int64, pressedAt: Date) -> PendingFinish? {
+    guard let pending = pendingFinishByInteraction.removeValue(forKey: interactionId) else { return nil }
+    pendingFinishOrder.removeAll { $0 == interactionId }
+    return isAnswer(from: pending.caughtUpFrom, before: pressedAt) ? nil : pending
   }
 
   /// Shows the bot's answer to an agent control (Stop, Resume) through `handler`: the reply can
   /// arrive before or after the control call returns its interaction.
   public func expectControlAnswer(
     _ interactionId: Int64,
+    pressedAt: Date = Date(),
     handler: @escaping @MainActor (String?, MessageActionAlertContent?) -> Void
   ) {
     guard interactionId > 0 else { return }
-    if let pending = pendingFinishByInteraction.removeValue(forKey: interactionId) {
-      pendingFinishOrder.removeAll { $0 == interactionId }
+    if let pending = takePendingFinish(interactionId, pressedAt: pressedAt) {
       handler(pending.toastText, pending.alert)
       return
     }
-    controlHandlers[interactionId] = handler
+    controlHandlers[interactionId] = ControlHandler(pressedAt: pressedAt, handle: handler)
     if controlHandlers.count > Self.maximumPendingFinishes, let oldest = controlHandlers.keys.min() {
       controlHandlers.removeValue(forKey: oldest)
     }
@@ -167,6 +206,18 @@ public final class MessageActionInteractionState {
     }
   }
 
+  /// A press is on its way and the server hasn't said yet which interaction it is.
+  private var awaitsInteractionId: Bool {
+    loading.contains { interactionByKey[$0] == nil }
+  }
+
+  /// Numbers repeat between bots, so an answer from catch-up must not stay for a later press.
+  private func dropUnclaimedCatchUp() {
+    guard !awaitsInteractionId else { return }
+    pendingFinishByInteraction = pendingFinishByInteraction.filter { $0.value.caughtUpFrom == nil }
+    pendingFinishOrder.removeAll { pendingFinishByInteraction[$0] == nil }
+  }
+
   public func fail(key: LoadingKey) {
     if let interactionId = interactionByKey.removeValue(forKey: key) {
       keyByInteraction.removeValue(forKey: interactionId)
@@ -177,6 +228,7 @@ public final class MessageActionInteractionState {
     if loading.remove(key) != nil {
       loadingPublisher.send(loading)
     }
+    dropUnclaimedCatchUp()
   }
 
   public func isLoading(key: LoadingKey) -> Bool {
