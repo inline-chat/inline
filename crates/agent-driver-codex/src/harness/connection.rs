@@ -338,7 +338,7 @@ impl CodexHarness {
                 let _ = control.shutdown().await;
                 // It stopped instead of answering, and usually says why: a
                 // Codex from npm can't start where `node` isn't found.
-                if matches!(error, PeerError::Closed)
+                if matches!(error, PeerError::Closed | PeerError::Io(_))
                     && let Some(reason) = errors.last().await
                 {
                     return Err(OpenError::Driver(DriverError::ProcessExited(reason)));
