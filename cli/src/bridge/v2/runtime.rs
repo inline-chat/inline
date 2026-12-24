@@ -73,7 +73,8 @@ const WORK_LOOKUP_RETRIES: [Duration; 2] = [Duration::from_millis(10), Duration:
 /// again beside the loop, so no other chat waits.
 const WORK_LOOKUP_PATIENCE: Duration = Duration::from_secs(5);
 /// Waits before asking again for a held chat's work, about five minutes in
-/// all; then the senders are told.
+/// all; then the senders are told. What decides whether a message is for the
+/// agent is asked for as long as it takes, in the same steps.
 #[cfg(not(test))]
 const HELD_LOOKUP_RETRIES: [Duration; 9] = [
     Duration::from_millis(500),
@@ -450,8 +451,9 @@ pub(crate) struct Runtime {
     /// Chat → input waiting on a file download, handed to the work in order
     /// off the run loop.
     downloads: HashMap<i64, DownloadQueue>,
-    /// Chat → its messages waiting, in order, for a lookup of its work that
-    /// failed. They stay unacknowledged, so a restart takes them again.
+    /// Chat → its messages waiting, in order, for its work or for what decides
+    /// whether they are for the agent. They stay unacknowledged, so a restart
+    /// takes them again.
     held: HashMap<i64, HeldChat>,
     /// A held chat's work, once looked up, for the messages it held.
     looked_up: HashMap<i64, Result<proto::GetAgentSessionResult, LookupError>>,
@@ -471,7 +473,8 @@ pub(crate) struct Runtime {
     /// (lead, title, brief) → the task started for it and when, so a
     /// spawn_thread retried after a tool timeout returns the same task.
     recent_spawns: HashMap<(i64, String, String), (i64, Instant)>,
-    /// Chat → whether this agent created it, so it is the agent's own thread.
+    /// Chat → whether it is the agent's own thread: made by it, bound to it or
+    /// part of the owner's DM.
     own_threads: HashMap<i64, bool>,
     /// This bot's own follow mode per thread (`Some(true)` following,
     /// `Some(false)` unfollowed), read from its dialog. Inline sets it by the

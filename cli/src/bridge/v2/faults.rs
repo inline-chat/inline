@@ -2393,6 +2393,8 @@ struct Threads {
     /// Chat → who made it (the bot is 2) and the bot's follow mode in it.
     chats: HashMap<i64, (i64, proto::DialogFollowMode)>,
     away: bool,
+    /// The bot was taken out of them: Inline refuses for good.
+    gone: bool,
     /// The bot's part in them; `None` when only that can't be read.
     part: Option<proto::AgentParticipationMode>,
     /// Message → who wrote it.
@@ -2427,6 +2429,7 @@ fn threads(
             .map(|(chat, creator, follow)| (*chat, (*creator, *follow)))
             .collect(),
         away: false,
+        gone: false,
         part: Some(proto::AgentParticipationMode::Active),
         written: HashMap::new(),
         guest: None,
@@ -2564,10 +2567,12 @@ fn threads(
             }
             _ => None,
         };
-        let lost = || {
-            inline_client::BackendError::new(inline_client::ClientErrorCategory::Network, "lost")
+        let error = match threads.gone {
+            true => (inline_client::ClientErrorCategory::InvalidInput, "gone"),
+            false => (inline_client::ClientErrorCategory::Network, "lost"),
         };
-        Box::pin(std::future::ready(result.ok_or_else(lost)))
+        let error = || inline_client::BackendError::new(error.0, error.1);
+        Box::pin(std::future::ready(result.ok_or_else(error)))
     });
     threads
 }
@@ -2619,6 +2624,7 @@ fn mention(chat_id: i64, message_id: i64) -> ClientEvent {
 /// other people.
 #[tokio::test]
 async fn a_message_waits_until_inline_says_whose_thread_it_is() {
+    use inline_agent_bridge::harness::{ChildId, ChildKind, ChildRef};
     use proto::DialogFollowMode::{Following, Unfollowed, Unspecified};
     let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
     let threads = threads(
@@ -2647,8 +2653,14 @@ async fn a_message_waits_until_inline_says_whose_thread_it_is() {
     assert_eq!(texts(&harness), ["elsewhere"]);
     assert_eq!(threads.lock().unwrap().posts, 0);
 
+    *harness.session.children.lock().unwrap() = vec![ChildRef {
+        id: ChildId::new("shell-1").unwrap(),
+        kind: ChildKind::BackgroundTask,
+    }];
     threads.lock().unwrap().away = false;
     until(|| texts(&harness).len() == 7).await;
+    // The one /stop ran as well, in its place.
+    until(|| *harness.session.stops.lock().unwrap() == ["shell-1"]).await;
     // Known now, so the next ones don't wait.
     threads.lock().unwrap().away = true;
     backend.push_event_batch(vec![
@@ -2675,6 +2687,27 @@ async fn a_message_waits_until_inline_says_whose_thread_it_is() {
         of(&["lunch?", "@Fault handle this"]),
         ["@Fault handle this"]
     );
+}
+
+/// One waiting in a thread the bot was taken out of is let go, and the thread
+/// works again once the bot is back.
+#[tokio::test]
+async fn a_waiting_message_ends_when_the_bot_is_taken_out_of_the_thread() {
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(&backend, &[(21, 2, proto::DialogFollowMode::Unspecified)]);
+    threads.lock().unwrap().away = true;
+    backend.push_event_batch(vec![typed(21, 541, "first")]);
+    refused_for_long(&threads, 1).await;
+    assert_eq!(threads.lock().unwrap().posts, 0);
+    threads.lock().unwrap().gone = true;
+    // It says that it could not take it, which is refused as well.
+    until(|| threads.lock().unwrap().posts == 1).await;
+    {
+        let mut threads = threads.lock().unwrap();
+        (threads.away, threads.gone) = (false, false);
+    }
+    backend.push_event_batch(vec![typed(21, 542, "second")]);
+    until(|| texts(&harness) == ["second"]).await;
 }
 
 /// Whose thread it is and whether the agent follows it come from one answer.
