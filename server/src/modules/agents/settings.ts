@@ -22,6 +22,7 @@ import {
   runtimeAudience,
 } from "@in/server/modules/agents/runtime"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
@@ -147,10 +148,15 @@ export async function updateAgentSettings(
           .set({ defaultOutputMode, updatedAt: now })
           .where(eq(agentRuntimes.botUserId, bot.id))
           .returning()
+    const grantees = await settingsGrantees(tx, bot.id)
+    // Both changes below number updates for several people: lock everyone before the first.
+    await lockUsersInOrder(tx, [
+      ownerUserId, bot.id, ...grantees, ...(defaultOutputMode === undefined ? [] : memberAudience),
+    ])
     const liveRuntime = runtime && defaultOutputMode !== undefined
       ? await enqueueRuntimeChange(tx, runtime, ownerUserId, memberAudience, { includeBot: true })
       : []
-    const liveSettings = await enqueueSettingsChange(tx, bot.id, ownerUserId, saved)
+    const liveSettings = await enqueueSettingsChange(tx, bot.id, ownerUserId, grantees, saved)
     return { saved, runtime, liveRuntime, liveSettings }
   })
   pushRuntimeChange(liveRuntime)
@@ -178,8 +184,17 @@ export async function setOpenToEveryoneBySystem(
     .where(eq(agentSettings.botUserId, botUserId))
     .returning()
   if (!row) throw RealtimeRpcError.InternalError()
-  const live = await enqueueSettingsChange(tx, botUserId, ownerUserId, row)
+  const live = await enqueueSettingsChange(tx, botUserId, ownerUserId, await settingsGrantees(tx, botUserId), row)
   return { row, publish: () => { for (const { userId, update } of live) RealtimeUpdates.pushToUser(userId, [update]) } }
+}
+
+async function settingsGrantees(tx: Transaction, botUserId: number): Promise<number[]> {
+  const grantees = await tx
+    .select({ userId: agentGrants.subjectUserId })
+    .from(agentGrants)
+    .where(and(eq(agentGrants.botUserId, botUserId), isNull(agentGrants.revokedAt), isNotNull(agentGrants.subjectUserId)))
+    .limit(MAX_SETTINGS_AUDIENCE_GRANTEES)
+  return grantees.map((grantee) => grantee.userId!)
 }
 
 /** Durable user-bucket rows for the owner, the bot and its grantees; live pushes after commit. */
@@ -187,28 +202,21 @@ async function enqueueSettingsChange(
   tx: Transaction,
   botUserId: number,
   ownerUserId: number,
+  grantees: readonly number[],
   row: DbAgentSettings,
 ): Promise<Array<{ userId: number; update: Update }>> {
-  const grantees = await tx
-    .select({ userId: agentGrants.subjectUserId })
-    .from(agentGrants)
-    .where(and(eq(agentGrants.botUserId, botUserId), isNull(agentGrants.revokedAt), isNotNull(agentGrants.subjectUserId)))
-    .limit(MAX_SETTINGS_AUDIENCE_GRANTEES)
   const payload = { settings: encodeAgentSettings(botUserId, row) }
-  const live: Array<{ userId: number; update: Update }> = []
-  for (const userId of new Set([ownerUserId, botUserId, ...grantees.map((grantee) => grantee.userId!)])) {
-    const durable = await UserBucketUpdates.enqueue(
-      { userId, update: { oneofKind: "userAgentSettings", userAgentSettings: payload } },
-      { tx },
-    )
-    live.push({
-      userId,
-      update: {
-        seq: durable.seq,
-        date: encodeDateStrict(durable.date),
-        update: { oneofKind: "agentSettings", agentSettings: payload },
-      },
-    })
-  }
-  return live
+  const userIds = [...new Set([ownerUserId, botUserId, ...grantees])]
+  const durable = await UserBucketUpdates.enqueueMany(
+    userIds.map((userId) => ({ userId, update: { oneofKind: "userAgentSettings", userAgentSettings: payload } })),
+    { tx },
+  )
+  return userIds.map((userId, index) => ({
+    userId,
+    update: {
+      seq: durable[index]!.seq,
+      date: encodeDateStrict(durable[index]!.date),
+      update: { oneofKind: "agentSettings", agentSettings: payload },
+    },
+  }))
 }
