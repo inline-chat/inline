@@ -27,7 +27,7 @@ public final class AgentThreadToolbarModel: ObservableObject {
   @Published public private(set) var catalog: AgentConfigurationCatalogSnapshot?
   @Published public private(set) var context: InlineProtocol.AgentThreadContext?
   @Published public private(set) var canEditProject = false
-  @Published public private(set) var canEdit = false
+  @Published public internal(set) var canEdit = false
   @Published public private(set) var editabilityResolved = false
   @Published public private(set) var isUpdating = false
 
@@ -193,8 +193,10 @@ public final class AgentThreadToolbarModel: ObservableObject {
     return updatedContext { $0.projectID = id }
   }
 
+  /// Picking the default clears the choice, so the thread goes on following it.
   public func contextSelectingModel(_ id: String?) -> InlineProtocol.AgentThreadContext? {
-    updatedContext { configuration in
+    let id = id == catalog?.defaultModelID ? nil : id
+    return updatedContext { configuration in
       if let id { configuration.modelID = id } else { configuration.clearModelID() }
       let nextModelID = id ?? catalog?.defaultModelID
       if nextModelID != effectiveModelID,

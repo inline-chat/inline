@@ -410,6 +410,12 @@ public final class ComposeAgentChainModel: ObservableObject {
     }
   }
 
+  /// The listed model that stands for the agent's default.
+  public var defaultModelID: String? {
+    let id = source == .agentThread ? threadModel.catalog?.defaultModelID : catalog?.defaultModelID
+    return modelOptions.contains { $0.id == id } ? id : nil
+  }
+
   public var automaticModelTitle: String? {
     switch source {
     case .agentThread: threadModel.automaticModelTitle
@@ -524,6 +530,7 @@ public final class ComposeAgentChainModel: ObservableObject {
       guard let context = threadModel.contextSelectingModel(id) else { return }
       threadModel.performUpdate(context, using: updateAgentContext)
     case .agentSettings:
+      let id = id == catalog?.defaultModelID ? nil : id
       settings?.invoke(itemID: ComposeAgentSettingsItem.model, value: .string(id ?? ComposeAgentSettingsItem.defaultValue))
       rememberChoice { [catalog] choices in
         choices.modelID = id
