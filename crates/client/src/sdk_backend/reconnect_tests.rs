@@ -24,6 +24,8 @@ enum Fate {
     HintAndDrop,
     /// It is never answered.
     Ignore,
+    /// The server asks to try again in a second.
+    Later,
     /// The server ends the sign-in instead.
     Revoke,
 }
@@ -185,6 +187,16 @@ impl Server {
                                     answered = false;
                                 }
                                 Some(Fate::Ignore) => answered = false,
+                                Some(Fate::Later) => {
+                                    out.push(Body::RpcError(proto::RpcError {
+                                        req_msg_id: message.id,
+                                        error_code: proto::rpc_error::Code::RateLimit as i32,
+                                        message: "Too many requests".to_owned(),
+                                        code: 429,
+                                        retry_after_seconds: 1,
+                                    }));
+                                    answered = false;
+                                }
                                 Some(Fate::Revoke) => {
                                     out.push(Body::ConnectionError(proto::ConnectionError {
                                         reason: proto::connection_error::Reason::SessionRevoked
@@ -821,6 +833,32 @@ async fn a_first_start_asks_once_and_tells_nothing_old() {
 }
 
 /// The first round ends well on a connection that was replaced meanwhile.
+/// It keeps its connection and asks again when the server says, instead of
+/// starting over.
+#[tokio::test]
+async fn a_first_start_that_is_asked_to_wait_waits() {
+    for refused in ["state", "user"] {
+        let server = Server::default();
+        server.write(10, now() - 1);
+        server.fail_next(refused, &[Fate::Later]);
+        let running = run(&server, new_backend(&server, false).await);
+        let started = std::time::Instant::now();
+        let connecting = running.client.connect(first_start(false));
+        tokio::time::timeout(Duration::from_secs(30), connecting)
+            .await
+            .expect("the start hangs")
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(1), "{refused}");
+        assert_eq!(server.calls().len(), 1, "{refused}: {:?}", server.calls());
+        let asked = server.calls().concat();
+        let asked = asked.iter().filter(|call| **call == refused).count();
+        assert_eq!(asked, 2, "{refused}: {:?}", server.calls());
+        running.rest().await;
+        running.server.send(30);
+        running.is_told(&[(30, 1)]).await;
+    }
+}
+
 #[tokio::test]
 async fn a_first_start_with_a_drop_tells_nothing_old() {
     let server = Server::default();
