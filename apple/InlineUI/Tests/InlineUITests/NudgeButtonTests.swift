@@ -12,8 +12,6 @@ struct NudgeButtonTests {
 
   @Test("Uses a deliberate hold without repeated progress ticks")
   func holdTimingConstants() async throws {
-    #expect(NudgeButtonState.iOSHoldDuration == 0.5)
-    #expect(NudgeButtonState.iOSHoldDuration <= 2.0)
     #expect(NudgeButtonState.macOSHoldDuration == 1.2)
     #expect(NudgeButtonState.maximumHoldMovement == 44)
   }

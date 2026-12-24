@@ -3,70 +3,38 @@ import InlineKit
 import Logger
 import SwiftUI
 
-#if os(iOS)
-import UIKit
-#elseif os(macOS)
+#if os(macOS)
 import AppKit
 #endif
 
-/// Native toolbar control that sends a regular Nudge on tap and reveals Urgent Nudge on hold.
-public struct NudgeButton: View {
-  private let log = Log.scoped("NudgeButton")
+/// Sends Nudges for a chat, one at a time.
+@MainActor
+@Observable
+final class NudgeSender {
+  enum Kind {
+    case regular
+    case urgent
 
-  public let peer: Peer
-  public let chatId: Int64?
-  @State private var isSending = false
-
-  public init(
-    peer: Peer,
-    chatId: Int64? = nil
-  ) {
-    self.peer = peer
-    self.chatId = chatId
+    var text: String {
+      switch self {
+      case .regular: NudgeButtonState.nudgeText
+      case .urgent: NudgeButtonState.urgentNudgeText
+      }
+    }
   }
 
-  @ViewBuilder
-  public var body: some View {
-#if os(iOS)
-    IOSNudgeToolbarButton(
-      isSending: isSending,
-      onNudge: {
-        triggerHaptic()
-        sendNudge()
-      },
-      onHoldCompleted: triggerUrgentHaptic,
-      onSendUrgentNudge: {
-        sendNudge(nudgeText: NudgeButtonState.urgentNudgeText)
-      }
-    )
-#elseif os(macOS)
-    MacNudgeToolbarButton(
-      isSending: isSending,
-      onNudge: {
-        triggerHaptic()
-        sendNudge()
-      },
-      onHoldCompleted: triggerUrgentHaptic,
-      onSendUrgentNudge: {
-        sendNudge(nudgeText: NudgeButtonState.urgentNudgeText)
-      }
-    )
-#endif
-  }
+  @ObservationIgnored private let log = Log.scoped("NudgeSender")
+  private(set) var isSending = false
 
-  private func sendNudge(nudgeText: String = NudgeButtonState.nudgeText) {
+  func send(_ kind: Kind, peer: Peer, chatId: Int64?) {
     guard !isSending else { return }
 
     isSending = true
 
     Task {
-      defer {
-        Task { @MainActor in
-          isSending = false
-        }
-      }
+      defer { isSending = false }
 
-      guard let resolvedChatId = await resolveChatId() else {
+      guard let resolvedChatId = await resolveChatId(chatId, peer: peer) else {
         log.error("Unable to resolve chatId for nudge for peer \(peer)")
         return
       }
@@ -74,7 +42,7 @@ public struct NudgeButton: View {
       do {
         _ = try await Api.realtime.send(
           .sendMessage(
-            text: nudgeText,
+            text: kind.text,
             peerId: peer,
             chatId: resolvedChatId,
             replyToMsgId: nil,
@@ -90,7 +58,7 @@ public struct NudgeButton: View {
     }
   }
 
-  private func resolveChatId() async -> Int64? {
+  private func resolveChatId(_ chatId: Int64?, peer: Peer) async -> Int64? {
     if let chatId, chatId > 0 {
       return chatId
     }
@@ -106,85 +74,40 @@ public struct NudgeButton: View {
       return nil
     }
   }
-
-  private func triggerHaptic() {
-#if os(iOS)
-    let generator = UIImpactFeedbackGenerator(style: .light)
-    generator.impactOccurred()
-#elseif os(macOS)
-    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-#endif
-  }
-
-  private func triggerUrgentHaptic() {
-#if os(iOS)
-    let generator = UINotificationFeedbackGenerator()
-    generator.notificationOccurred(.warning)
-#elseif os(macOS)
-    NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-#endif
-  }
 }
 
-#if os(iOS)
-private struct IOSNudgeToolbarButton: View {
-  let isSending: Bool
-  let onNudge: () -> Void
-  let onHoldCompleted: () -> Void
-  let onSendUrgentNudge: () -> Void
+#if os(macOS)
+/// Native toolbar control that sends a regular Nudge on tap and reveals Urgent Nudge on hold.
+public struct NudgeButton: View {
+  public let peer: Peer
+  public let chatId: Int64?
+  @State private var sender = NudgeSender()
 
-  @State private var holdProgress: CGFloat = 0
-  @State private var suppressNextTap = false
-  @State private var isUrgentConfirmationPresented = false
+  public init(
+    peer: Peer,
+    chatId: Int64? = nil
+  ) {
+    self.peer = peer
+    self.chatId = chatId
+  }
 
-  var body: some View {
-    Button {
-      if suppressNextTap {
-        suppressNextTap = false
-      } else {
-        onNudge()
+  public var body: some View {
+    MacNudgeToolbarButton(
+      isSending: sender.isSending,
+      onNudge: {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        sender.send(.regular, peer: peer, chatId: chatId)
+      },
+      onHoldCompleted: {
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+      },
+      onSendUrgentNudge: {
+        sender.send(.urgent, peer: peer, chatId: chatId)
       }
-    } label: {
-      Image(systemName: NudgeButtonState.nudgeIconName)
-        .font(.body.weight(.regular))
-        .imageScale(.medium)
-        .frame(width: 24, height: 24)
-    }
-    .overlay {
-      NudgeHoldProgressRing(progress: holdProgress, size: 32, lineWidth: 3)
-        .allowsHitTesting(false)
-    }
-    .modifier(
-      NudgeHoldGestureModifier(
-        progress: $holdProgress,
-        suppressNextTap: $suppressNextTap,
-        isConfirmationPresented: $isUrgentConfirmationPresented,
-        isDisabled: isSending,
-        holdDuration: NudgeButtonState.iOSHoldDuration,
-        onCompleted: onHoldCompleted
-      )
     )
-    .popover(isPresented: $isUrgentConfirmationPresented, arrowEdge: .top) {
-      UrgentNudgeConfirmationView(
-        isSending: isSending,
-        onSend: {
-          isUrgentConfirmationPresented = false
-          onSendUrgentNudge()
-        }
-      )
-      .presentationCompactAdaptation(.popover)
-    }
-    .accessibilityLabel("Send Nudge")
-    .accessibilityHint("Double-tap to send a Nudge. Press and hold for Urgent Nudge.")
-    .accessibilityAction(named: "Urgent Nudge") {
-      onHoldCompleted()
-      isUrgentConfirmationPresented = true
-    }
-    .help("Send Nudge. Hold for Urgent Nudge.")
-    .disabled(isSending)
   }
 }
-#elseif os(macOS)
+
 private struct MacNudgeToolbarButton: View {
   let isSending: Bool
   let onNudge: () -> Void
@@ -242,7 +165,6 @@ private struct MacNudgeToolbarButton: View {
     .disabled(isSending)
   }
 }
-#endif
 
 private struct NudgeHoldGestureModifier: ViewModifier {
   @Binding var progress: CGFloat
@@ -358,8 +280,9 @@ private struct NudgeHoldProgressRing: View {
       .accessibilityHidden(true)
   }
 }
+#endif
 
-private struct UrgentNudgeConfirmationView: View {
+struct UrgentNudgeConfirmationView: View {
   let isSending: Bool
   let onSend: () -> Void
 
@@ -405,9 +328,9 @@ private struct UrgentNudgeConfirmationView: View {
 
 enum NudgeButtonState {
   static let nudgeIconName = "hand.wave"
+  static let urgentNudgeIconName = "light.beacon.max"
   static let nudgeText = "👋"
   static let urgentNudgeText = "🚨"
-  static let iOSHoldDuration: TimeInterval = 0.5
   static let macOSHoldDuration: TimeInterval = 1.2
   static let maximumHoldMovement: CGFloat = 44
 
@@ -416,6 +339,8 @@ enum NudgeButtonState {
   }
 }
 
+#if os(macOS)
 #Preview {
   NudgeButton(peer: .user(id: 1))
 }
+#endif
