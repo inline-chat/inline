@@ -1500,15 +1500,21 @@ impl Actor {
                 let Ok(decision) = DecisionId::new(d) else {
                     return Some("That choice is not available.".to_owned());
                 };
-                self.answer(
-                    card.interaction,
-                    InteractionResponse::Decision {
-                        decision,
-                        message: None,
-                    },
-                    actor,
-                )
-                .await
+                let lasting = decision.as_str() == Decision::ALLOW_IN_THREAD;
+                let toast = self
+                    .answer(
+                        card.interaction,
+                        InteractionResponse::Decision {
+                            decision,
+                            message: None,
+                        },
+                        actor,
+                    )
+                    .await;
+                if lasting && toast.is_none() {
+                    return self.allow_in_thread(card.chat, actor).await;
+                }
+                toast
             }
             ActionData::ReleaseConfirm | ActionData::ReleaseCancel | ActionData::ReleaseRetry => {
                 if !grants.permits(Operation::Stop) {
@@ -1689,8 +1695,6 @@ impl Actor {
         if let InteractionResponse::Answers { answers } = &response {
             self.renderer.note_answers(&interaction, answers);
         }
-        let lasting = matches!(&response, InteractionResponse::Decision { decision, .. }
-            if decision.as_str() == Decision::ALLOW_IN_THREAD);
         match session
             .control(Op::Answer {
                 interaction,
@@ -1699,7 +1703,6 @@ impl Actor {
             })
             .await
         {
-            Ok(_) if lasting => self.allow_in_thread(actor).await,
             Ok(inline_agent_bridge::harness::OpOutcome::Accepted { native }) => {
                 // Codex async questions come back as follow-up input.
                 if let Some(text) = native.get("follow_up").and_then(|value| value.as_str())
@@ -1740,11 +1743,12 @@ impl Actor {
         }
     }
 
-    /// Keeps a person's lasting yes with this thread and gives it to the
-    /// requests that already wait here, such as a sub-agent's.
-    async fn allow_in_thread(&mut self, actor: i64) -> Option<String> {
-        if let Err(error) = self.agent.ledger.save_thread_yes(self.chat_id, actor) {
-            log::warn!(target: "inline::bridge::v2", "chat={} lasting yes not saved: {error}", self.chat_id);
+    /// Keeps a person's lasting yes with the thread they saw the card in, and
+    /// gives it to the requests that already wait here, such as a sub-agent's.
+    /// Work that moved left its card in another thread: here it asks again.
+    async fn allow_in_thread(&self, chat: i64, actor: i64) -> Option<String> {
+        if let Err(error) = self.agent.ledger.save_thread_yes(chat, actor) {
+            log::warn!(target: "inline::bridge::v2", "chat={chat} lasting yes not saved: {error}");
             return Some("Allowed this time only: the choice couldn't be saved.".to_owned());
         }
         for interaction in self.renderer.thread_yes_requests() {
@@ -1754,7 +1758,8 @@ impl Actor {
     }
 
     /// Gives a request the lasting yes someone gave in this thread, if there
-    /// is one and the request takes it. False when a person has to answer.
+    /// is one, the request takes it and they may still approve. False when a
+    /// person has to answer.
     async fn answered_in_thread(&self, interaction: &Interaction) -> bool {
         if !interaction.takes_thread_yes() {
             return false;
@@ -1766,7 +1771,14 @@ impl Actor {
                 None
             }
         };
-        let (Some(user), Some(session)) = (user, self.held_session()) else {
+        let Some(user) = user else {
+            return false;
+        };
+        let grants = self.agent.access.grants(user).await;
+        if !grants.permits(Operation::Approve) {
+            return false;
+        }
+        let Some(session) = self.held_session() else {
             return false;
         };
         let answer = Op::Answer {
@@ -6695,6 +6707,51 @@ pub(crate) mod recovery_tests {
             work.action(52, 1, tap("53", "accept")).await.as_deref(),
             Some(NOT_PENDING)
         );
+    }
+
+    /// Work moved to thread 9 and left its card for `first` in thread 8. The
+    /// lasting yes given there is 8's, so `second` still asks in 9.
+    pub(crate) async fn a_lasting_yes_on_a_card_left_behind(
+        agent: Arc<Agent>,
+        session: Arc<dyn Session>,
+        [first, second]: [Interaction; 2],
+    ) {
+        let mut work = actor(agent.clone());
+        work.hold
+            .handle(HoldEvent::AcquireRequested { input: None }, 0);
+        work.hold.handle(HoldEvent::Acquired, 0);
+        work.session = Some(session);
+        let asks = |work: &Actor, interaction: &Interaction| {
+            work.outbox.iter().any(|outgoing| {
+                outgoing
+                    .card
+                    .as_ref()
+                    .is_some_and(|(card, _)| card == &interaction.id)
+            })
+        };
+        let event = envelope(&work, 1, Event::Interaction(first.clone()));
+        work.envelope(event).await;
+        assert!(asks(&work, &first));
+        work.cards.insert(
+            50,
+            Card {
+                chat: 8,
+                interaction: first.id.clone(),
+                approval: true,
+                form: None,
+                answered: Vec::new(),
+            },
+        );
+        let tap = ActionData::Decision {
+            i: first.id.to_string(),
+            d: Decision::ALLOW_IN_THREAD.to_owned(),
+        };
+        assert_eq!(work.action(50, 1, tap).await, None);
+        assert_eq!(agent.ledger.thread_yes(8).unwrap(), Some(1));
+        assert_eq!(agent.ledger.thread_yes(9).unwrap(), None);
+        let event = envelope(&work, 2, Event::Interaction(second.clone()));
+        work.envelope(event).await;
+        assert!(asks(&work, &second));
     }
 
     /// A question card ends with Cancel, which tells the harness it was not

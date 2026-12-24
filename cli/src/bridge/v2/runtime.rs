@@ -2078,14 +2078,19 @@ impl Runtime {
             .filter(|mode| settings::permission_allowed(catalog, mode))
     }
 
-    /// Keeps a person's permission pick as the agent's default for new
-    /// threads. Any pick ends the thread's lasting yes: from here on the mode
-    /// decides again.
-    fn remember_permission(&self, chat_id: i64, change: &SettingsChange) {
-        if change.permission_mode.is_some()
-            && let Err(error) = self.agent.ledger.forget_thread_yes(chat_id)
-        {
+    /// Someone picked a mode, so it decides again: the thread's lasting yes
+    /// ends.
+    fn end_thread_yes(&self, chat_id: i64) {
+        if let Err(error) = self.agent.ledger.forget_thread_yes(chat_id) {
             log::warn!(target: "inline::bridge::v2", "chat={chat_id} lasting yes not ended: {error}");
+        }
+    }
+
+    /// Keeps a person's permission pick as the agent's default for new
+    /// threads.
+    fn remember_permission(&self, chat_id: i64, change: &SettingsChange) {
+        if change.permission_mode.is_some() {
+            self.end_thread_yes(chat_id);
         }
         let Some(mode) = settings::permission_pick(change) else {
             return;
@@ -3009,6 +3014,9 @@ impl Runtime {
                 };
                 if !self.works.contains_key(&chat_id) {
                     return "Nothing is open in this thread yet. Send a message first.".to_owned();
+                }
+                if matches!(op, SessionOp::Mode(_)) {
+                    self.end_thread_yes(chat_id);
                 }
                 self.ask(chat_id, |reply| Command::Session { op, reply })
                     .await

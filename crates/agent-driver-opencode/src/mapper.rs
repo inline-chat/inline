@@ -3042,10 +3042,10 @@ fn permission_decisions(data: &Value, acting_tools: &HashSet<String>) -> Vec<Dec
     // With nothing to save OpenCode remembers nothing: "always" would act as
     // "once", so it is not offered (as in OpenCode's own apps). What it does
     // save counts for the whole project.
-    if data["action"]
+    let acts = data["action"]
         .as_str()
-        .is_some_and(|action| acting_tools.contains(action))
-    {
+        .is_some_and(|action| acting_tools.contains(action));
+    if acts && !save.is_empty() {
         decisions.push(Decision::allow_in_thread(json!("once")));
     } else if !save.is_empty() {
         decisions.push(decision(
