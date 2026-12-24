@@ -59,6 +59,7 @@ struct ShareWorkspace: Sendable {
 
   // MARK: Files
 
+  /// Where to write a file. Anything written elsewhere stays behind if iOS ends the extension.
   func newURL(name: String) -> URL {
     directory.appendingPathComponent("\(UUID().uuidString)_\(name)")
   }
@@ -81,13 +82,6 @@ struct ShareWorkspace: Sendable {
   func write(_ data: Data, name: String) throws -> URL {
     let destination = newURL(name: name)
     try data.write(to: destination, options: .atomic)
-    return destination
-  }
-
-  /// Takes over a file another part of the app made in the temporary directory.
-  func adopt(_ source: URL, name: String) throws -> URL {
-    let destination = newURL(name: name)
-    try FileManager.default.moveItem(at: source, to: destination)
     return destination
   }
 

@@ -58,10 +58,11 @@ public enum WebMVideoConverter {
     return (try? handle.read(upToCount: 4)) == Data([0x1A, 0x45, 0xDF, 0xA3])
   }
 
-  /// Writes a new MP4 in the temporary directory, which the caller owns. Nothing of the source's
-  /// own metadata is carried over.
+  /// Writes a new MP4 to `destinationURL`, or in the temporary directory, which the caller owns.
+  /// Nothing of the source's own metadata is carried over.
   public static func convertToMP4(
     at sourceURL: URL,
+    to destinationURL: URL? = nil,
     options: WebMVideoConversionOptions = WebMVideoConversionOptions()
   ) async throws -> URL {
     // Measuring reads no packets.
@@ -87,7 +88,8 @@ public enum WebMVideoConverter {
       }
     }
 
-    let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("webm-\(UUID().uuidString).mp4")
+    let outputURL = destinationURL
+      ?? FileManager.default.temporaryDirectory.appendingPathComponent("webm-\(UUID().uuidString).mp4")
     var finished = false
     defer { if !finished { try? FileManager.default.removeItem(at: outputURL) } }
     let conversion = try WebMConversion(source: sourceURL, info: info, output: outputURL, options: options)

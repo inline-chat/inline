@@ -32,6 +32,8 @@ struct ShareContentTests {
     (["public.url", "public.plain-text"], "notes.txt", nil),
     (["public.comma-separated-values-text"], nil, .document),
     (["public.comma-separated-values-text", "public.plain-text"], "table.csv", .document),
+    (["public.url", "public.comma-separated-values-text"], nil, nil),
+    (["public.url", "public.comma-separated-values-text"], "table.csv", nil),
     (["public.url", "public.data"], nil, nil),
   ] as [([String], String?, ShareFileKind?)])
   func types(identifiers: [String], name: String?, kind: ShareFileKind?) {
@@ -215,7 +217,7 @@ struct ShareContentTests {
     #expect(!FileManager.default.fileExists(atPath: current.directory.path))
   }
 
-  @Test("a text file arrives as the file it is, also from an app that hands over a string")
+  @Test("a text file arrives as the file it is, also from an app that hands over a string, plain or formatted")
   func textFiles() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
@@ -226,14 +228,16 @@ struct ShareContentTests {
     file.suggestedName = "notes.txt"
     let string = NSItemProvider(item: "a,b" as NSString, typeIdentifier: UTType.commaSeparatedText.identifier)
     string.suggestedName = "table.csv"
+    let formatted = NSItemProvider(item: NSAttributedString(string: "two"), typeIdentifier: UTType.plainText.identifier)
+    formatted.suggestedName = "formatted.txt"
 
-    let files = await ShareContentReader.read([.init(attachments: [file, string])]).content.files
-    #expect(files.map(\.kind) == [.document, .document])
+    let files = await ShareContentReader.read([.init(attachments: [file, string, formatted])]).content.files
+    #expect(files.map(\.kind) == [.document, .document, .document])
     var prepared: [PreparedShareFile] = []
     for file in files { try await prepared.append(preparer.prepare(file)) }
-    #expect(prepared.map(\.name) == ["notes.txt", "table.csv"])
-    #expect(try prepared.map { try String(contentsOf: $0.url, encoding: .utf8) } == ["one", "a,b"])
-    #expect(prepared.map(\.mimeType) == ["text/plain", "text/csv"])
+    #expect(prepared.map(\.name) == ["notes.txt", "table.csv", "formatted.txt"])
+    #expect(try prepared.map { try String(contentsOf: $0.url, encoding: .utf8) } == ["one", "a,b", "two"])
+    #expect(prepared.map(\.mimeType) == ["text/plain", "text/csv", "text/plain"])
   }
 
   @Test("the copies uploads are read from go away with a share iOS ended")

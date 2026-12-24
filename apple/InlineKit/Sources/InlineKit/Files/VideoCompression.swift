@@ -196,17 +196,20 @@ public actor VideoCompressor {
   }
 
   /// Converts a WebM or Matroska video to an MP4 within the limits videos are sent at, so it isn't
-  /// encoded a second time. The caller owns the file. Waits for an export slot like any encode.
+  /// encoded a second time. The caller owns the file, written to `destinationURL` or a temporary
+  /// one. Waits for an export slot like any encode.
   /// Throws `AttachmentSizeLimitError` when the MP4 would be over `maximumBytes` (nil: the video
   /// upload limit), which the WebM itself may not be.
-  public func convertWebM(at sourceURL: URL, maxSourcePixels: Int? = nil, maximumBytes: Int? = nil) async throws -> URL {
+  public func convertWebM(
+    at sourceURL: URL, to destinationURL: URL? = nil, maxSourcePixels: Int? = nil, maximumBytes: Int? = nil
+  ) async throws -> URL {
     try await acquireExportSlot()
     defer { releaseExportSlot() }
     let limits = VideoCompressionOptions.upload(for: .screenRecording)
     let maximumBytes = maximumBytes ?? MediaUploadLimits.maximumByteCount(for: .video) ?? 0
     do {
       return try await TransferPreparation.withDeadline(seconds: 600, cancel: {}) {
-        try await WebMVideoConverter.convertToMP4(at: sourceURL, options: WebMVideoConversionOptions(
+        try await WebMVideoConverter.convertToMP4(at: sourceURL, to: destinationURL, options: WebMVideoConversionOptions(
           maxDimension: limits.maxDimension,
           maxVideoBitrateKbps: limits.videoBitrateKbps,
           audioBitrateKbps: limits.audioBitrateKbps,
@@ -221,12 +224,15 @@ public actor VideoCompressor {
 
   public static func isWebM(_ url: URL) -> Bool { WebMVideoConverter.isWebM(url) }
 
-  public func compressVideo(at sourceURL: URL, options: VideoCompressionOptions) async throws -> VideoCompressionResult {
+  /// The caller owns the new file, written to `destinationURL` or a temporary one.
+  public func compressVideo(
+    at sourceURL: URL, to destinationURL: URL? = nil, options: VideoCompressionOptions
+  ) async throws -> VideoCompressionResult {
     try await acquireExportSlot()
     defer { releaseExportSlot() }
     let box = PreparationAssetBox(AVURLAsset(url: sourceURL))
     return try await TransferPreparation.withDeadline(seconds: 600, cancel: { box.asset.cancelLoading() }) { [self] in
-      try await compressVideoUnbounded(at: sourceURL, asset: box.asset, options: options)
+      try await compressVideoUnbounded(at: sourceURL, to: destinationURL, asset: box.asset, options: options)
     }
   }
 
@@ -334,7 +340,9 @@ public actor VideoCompressor {
   /// Always returns a new file with no location, device or date metadata: the source is either
   /// remuxed as is (already H.264 within size and bitrate, so nothing to wait for) or re-encoded.
   /// It never hands back the source itself.
-  private func compressVideoUnbounded(at sourceURL: URL, asset: AVURLAsset, options: VideoCompressionOptions) async throws -> VideoCompressionResult {
+  private func compressVideoUnbounded(
+    at sourceURL: URL, to destinationURL: URL?, asset: AVURLAsset, options: VideoCompressionOptions
+  ) async throws -> VideoCompressionResult {
     let metadata = try await loadMetadata(for: asset)
     let sourceFileSize = fileSize(for: sourceURL)
     let maxDimension = max(metadata.width, metadata.height)
@@ -348,8 +356,8 @@ public actor VideoCompressor {
       "Video check for \(sourceURL.lastPathComponent): size=\(sourceFileSize) bytes, max=\(maxDimension), bitrate=\(String(format: "%.2f", bitrateMbps)) Mbps, h264=\(isH264), passthrough=\(canPassThrough)"
     )
 
-    let tempURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("compressed_\(UUID().uuidString).mp4")
+    let tempURL = destinationURL
+      ?? FileManager.default.temporaryDirectory.appendingPathComponent("compressed_\(UUID().uuidString).mp4")
     var shouldCleanupTemp = true
     defer {
       if shouldCleanupTemp, FileManager.default.fileExists(atPath: tempURL.path) {
@@ -479,7 +487,7 @@ public actor VideoCompressor {
 
   /// `streaming`: the header goes at the end (`shouldOptimizeForNetworkUse` off), so the file can
   /// upload while it is written; only the media data size near the start changes at the end.
-  private func transcodeTelegramStyle(
+  func transcodeTelegramStyle(
     asset: AVURLAsset,
     options: VideoCompressionOptions,
     destinationURL: URL,
@@ -729,14 +737,16 @@ public actor VideoCompressor {
   }
 
   /// How a player turns a track's pictures, if that is all they need: square pixels, shown whole,
-  /// turned by quarters or mirrored. Nil for anything else.
+  /// turned by quarters. Nil for anything else, also a mirrored video, as the front camera can
+  /// record: not every player mirrors.
   private static func plainTurn(
     size: CGSize, transform: CGAffineTransform, formats: [CMFormatDescription]
   ) -> CGAffineTransform? {
     let turn = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
     let isUpright = abs(turn.a) == 1 && abs(turn.d) == 1 && turn.b == 0 && turn.c == 0
     let isSideways = abs(turn.b) == 1 && abs(turn.c) == 1 && turn.a == 0 && turn.d == 0
-    guard isUpright || isSideways, formats.count == 1 else { return nil }
+    let isMirrored = turn.a * turn.d - turn.b * turn.c < 0
+    guard isUpright || isSideways, !isMirrored, formats.count == 1 else { return nil }
     let stored = CMVideoFormatDescriptionGetDimensions(formats[0])
     let shown = CMVideoFormatDescriptionGetPresentationDimensions(formats[0], usePixelAspectRatio: true, useCleanAperture: true)
     let isWhole = shown == size && shown == CGSize(width: Int(stored.width), height: Int(stored.height))

@@ -126,6 +126,51 @@ struct VideoCompressionTests {
     #expect(transform.b == 1 && transform.c == -1)
   }
 
+  @Test("saving memory, a mirrored video is drawn mirrored, as not every player mirrors")
+  func drawsMirrored() async throws {
+    let mirror = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 1_600, ty: 0)
+    let videoURL = try await makeTestVideoURL(size: CGSize(width: 1_600, height: 896), transform: mirror)
+    defer { try? FileManager.default.removeItem(at: videoURL) }
+
+    let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: .upload(for: .camera, savesMemory: true))
+    defer { try? FileManager.default.removeItem(at: result.url) }
+
+    let track = try #require(try await AVURLAsset(url: result.url).loadTracks(withMediaType: .video).first)
+    #expect(try await track.load(.preferredTransform).isIdentity)
+  }
+
+  /// When the re-encode fails, `compressVideo` quietly exports with a system preset instead.
+  @Test("saving memory, the re-encode works by itself", arguments: [
+    (CGSize(width: 1_600, height: 896), .identity, 30),
+    (CGSize(width: 1_600, height: 896), CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 896, ty: 0), 30),
+    (CGSize(width: 1_600, height: 896), CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 1_600, ty: 0), 30),
+    (CGSize(width: 1_600, height: 896), .identity, 120),
+    (CGSize(width: 3_840, height: 2_160), .identity, 30),
+  ] as [(CGSize, CGAffineTransform, Int32)])
+  func reencodesByItself(_ source: (size: CGSize, transform: CGAffineTransform, fps: Int32)) async throws {
+    let videoURL = try await makeTestVideoURL(size: source.size, frameCount: 10, fps: source.fps, transform: source.transform)
+    let output = videoURL.appendingPathExtension("out.mp4")
+    defer { for url in [videoURL, output] { try? FileManager.default.removeItem(at: url) } }
+    try await VideoCompressor.shared.transcodeTelegramStyle(
+      asset: AVURLAsset(url: videoURL), options: .upload(for: .camera, savesMemory: true), destinationURL: output
+    )
+    #expect(try await !compressedFrames(at: output).isEmpty)
+  }
+
+  @Test("everything is written where the caller asks", arguments: [false, true])
+  func writesToDestination(forceTranscode: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("inlinekit_test_\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let videoURL = try await makeTestVideoURL()
+    defer { for url in [folder, videoURL] { try? FileManager.default.removeItem(at: url) } }
+    let destination = folder.appendingPathComponent("out.mp4")
+
+    let options = VideoCompressionOptions.upload(for: .camera, forceTranscode: forceTranscode, savesMemory: true)
+    let result = try await VideoCompressor.shared.compressVideo(at: videoURL, to: destination, options: options)
+    #expect(result.url == destination)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["out.mp4"])
+  }
+
   @Test("a video with pixels that aren't square keeps its shape", arguments: [false, true])
   func keepsShape(savesMemory: Bool) async throws {
     let videoURL = try await makeTestVideoURL(size: CGSize(width: 1_440, height: 1_080), pixelAspectRatio: (4, 3))
