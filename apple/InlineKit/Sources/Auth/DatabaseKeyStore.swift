@@ -96,12 +96,14 @@ public enum DatabaseKeyStore {
 
     // Best-effort macOS fallback if the primary access-group isn't working.
     if let fallback = AuthKeychainConfig.makeFallbackKeychainIfNeeded(mocked: mocked, namespace: namespace) {
-      let okFallback = fallback.set(key, forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
-      if okFallback {
-        return .available(key: key)
-      }
-
+      // Add-only here too: a key the read missed in the fallback must not be written over.
+      fallback.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
       let fallbackStatus = fallback.lastResultCode
+      if let result = availability(afterAdding: key, status: fallbackStatus, reload: {
+        load(mocked: mocked, namespace: namespace)
+      }) {
+        return result
+      }
       if fallbackStatus == errSecInteractionNotAllowed || fallbackStatus == errSecNotAvailable {
         return .locked
       }
