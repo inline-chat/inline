@@ -246,6 +246,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     nav3.onRouteChange = { [weak self, weak window] in
       self?.applyWindowAppearance()
       window?.invalidateRestorableState()
+      Analytics.hangScreenChanged()
     }
     // Back and forward open chats from a prepared payload, like the sidebar, instead of reading
     // their first window on the main thread.
@@ -437,4 +438,11 @@ private enum MainWindowSceneOptions {
   static let defaultContentSize = NSSize(width: 860, height: 640)
   static let minSizeWithSidebar = NSSize(width: 500, height: 300)
   static let minSizeWithoutSidebar = NSSize(width: 300, height: 300)
+}
+
+extension MainWindowController: HangReportScreenNaming {
+  /// The route, plus whether a reply thread is open beside it.
+  var hangReportScreen: String {
+    nav3.currentRoute.hangReportName + (nav3.currentReplyThreadPeer == nil ? "" : "+threadPane")
+  }
 }

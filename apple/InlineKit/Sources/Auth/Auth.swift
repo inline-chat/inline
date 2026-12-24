@@ -257,6 +257,14 @@ public final class Auth: ObservableObject, @unchecked Sendable {
     Auth(mockAuthenticated: authenticated)
   }
 
+  /// Reads the keychain directly, not the cached status: true only when no login item exists.
+  public nonisolated static func isStoredLoginProvenAbsent() -> Bool {
+    AuthStore.isStoredAuthorityProvenAbsent(
+      primary: AuthKeychainConfig.makePrimaryKeychain(mocked: false),
+      fallback: AuthKeychainConfig.makeFallbackKeychainIfNeeded(mocked: false)
+    )
+  }
+
   public nonisolated static func getCurrentUserId() -> Int64? {
     // In tests and the harnesses the signed-in user is the mocked one; the stored account's id is someone else there
     // (in the perf harness a photo send wrote the stored account as its sender, unknown to the fixture database).

@@ -1807,6 +1807,8 @@ public extension AppDatabase {
     try await AppDatabase.shared.dbWriter.write { db in
       try prepareLoginDatabase(db, isCurrent: { auth.isLoginAttemptCurrent(loginAttempt) })
     }
+    // The local data was just wiped for the new sign-in; renamed copies of older data go with it.
+    LostDatabaseKeyRecovery.wipeCopiesWithLocalData(directory: getDatabaseUrl().deletingLastPathComponent())
     log.info("Database prepared for login.")
   }
 
@@ -1872,6 +1874,8 @@ public extension AppDatabase {
     try AppDatabase.shared.dbWriter.write { db in
       try clearTables(db)
     }
+    // Renamed copies of older data go with it: sign-out and Reset Local Data.
+    LostDatabaseKeyRecovery.wipeCopiesWithLocalData(directory: getDatabaseUrl().deletingLastPathComponent())
 
     // Note(@mo): Commented because database file won't be availble for the next user!!!!! If you need this
     // find a way to re-create the database file
@@ -2258,7 +2262,15 @@ public extension AppDatabase {
     lastError: (any Error)?
   ) -> PersistentStoreOpenFailure {
     if let keyFailure = persistentOpenFailure(for: keyAvailability) {
-      return keyFailure
+      // Keep what SQLite said about the legacy passphrases: lost-key recovery needs to know the file
+      // was read and rejected them, not that it was busy or could not be read.
+      let databaseError = lastError as? DatabaseError
+      return PersistentStoreOpenFailure(
+        reason: keyFailure.reason,
+        disposition: keyFailure.disposition,
+        sqliteCode: databaseError.map { Int32($0.resultCode.rawValue) },
+        sqliteExtendedCode: databaseError.map { Int32($0.extendedResultCode.rawValue) }
+      )
     }
     if let authoritativeKeyError {
       return persistentOpenFailure(for: authoritativeKeyError, duringMigration: true)
@@ -2357,6 +2369,12 @@ public extension AppDatabase {
     let databaseUrl = getDatabaseUrl()
     pathSpan.end()
     let databasePath = databaseUrl.path
+    // One key answer per launch: read with a database in place, read or added without one. Putting back a database
+    // moved aside by lost-key recovery, creating a new one and the candidates below all use it.
+    let keySpan = PerformanceTrace.begin("DatabaseKeyLoad", category: .launch)
+    let launch = LostDatabaseKeyRecovery.launchAtStart(directory: databaseUrl.deletingLastPathComponent())
+    let keyAvailability = launch.key
+    keySpan.end()
     let fileManager = FileManager.default
     let fileExists = fileManager.fileExists(atPath: databasePath)
     var finalAdmission: PersistentStoreAdmission?
@@ -2381,7 +2399,7 @@ public extension AppDatabase {
         LegacyMediaCacheMigration.runIfNeeded(database: database)
         MediaCacheSweep.scheduleIfDue(database: database)
         #if os(iOS)
-        DatabaseDeviceModel.save()
+        LostDatabaseKeyRecovery.databaseDidOpen(directory: databaseUrl.deletingLastPathComponent())
         #endif
       }
       return database
@@ -2390,9 +2408,6 @@ public extension AppDatabase {
     var pathForLog = databasePath
     pathForLog.replace(" ", with: "\\ ")
     log.debug("Database path: \(pathForLog)")
-    let keySpan = PerformanceTrace.begin("DatabaseKeyLoad", category: .launch)
-    let keyAvailability = DatabaseKeyStore.load()
-    keySpan.end()
     log.info(
       "Database config: build=\(buildFlavor)" +
         " profile=\(ProjectConfig.userProfile ?? "default")" +
@@ -2447,8 +2462,18 @@ public extension AppDatabase {
 
     // If the database file doesn't exist yet, only create it when the keychain is available.
     if fileExists == false {
-      switch DatabaseKeyStore.getOrCreate() {
+      switch keyAvailability {
         case let .available(key):
+          guard launch.mayCreateDatabase else {
+            // A renamed database may still open with this key, after a failed put-back or for a reason that may pass.
+            // A new empty one would sit beside it; the next promotion tries again.
+            return admit(openInMemory(after: PersistentStoreOpenFailure(
+              reason: .unknown,
+              disposition: .retryable,
+              sqliteCode: nil,
+              sqliteExtendedCode: nil
+            )))
+          }
           do {
             return try admit(openPersistent(passphrase: key, candidateLabel: "new_db_key"))
           } catch {
@@ -2476,7 +2501,7 @@ public extension AppDatabase {
       }
     }
 
-    let dbKey: String? = switch DatabaseKeyStore.load() {
+    let dbKey: String? = switch keyAvailability {
       case let .available(key):
         key
       default:
@@ -2553,16 +2578,18 @@ public extension AppDatabase {
   internal func promoteToPersistentIfPossible(
     reopeningWith reopen: @escaping @Sendable () -> AppDatabase
   ) async -> Bool {
-    await Self.promoteToPersistentIfPossible(self, reopenStorage: {
-      let reopened = reopen()
-      switch reopened.persistentStoreAdmission {
-        case .ready:
-          return reopened.writerLock.withLock { reopened.storage }
-        case let .retryable(failure), let .terminal(failure):
-          self.recordPersistentOpenFailure(failure)
-          return nil
-      }
-    })
+    await Self.promoteToPersistentIfPossible(self, reopenStorage: { self.reopenedStorage(with: reopen) })
+  }
+
+  private func reopenedStorage(with reopen: () -> AppDatabase) -> Storage? {
+    let reopened = reopen()
+    switch reopened.persistentStoreAdmission {
+      case .ready:
+        return reopened.writerLock.withLock { reopened.storage }
+      case let .retryable(failure), let .terminal(failure):
+        recordPersistentOpenFailure(failure)
+        return nil
+    }
   }
 
   @discardableResult
@@ -2597,7 +2624,27 @@ public extension AppDatabase {
 
   @discardableResult
   static func promoteSharedToPersistentIfPossible() async -> Bool {
-    await shared.promoteToPersistentIfPossible(reopeningWith: makeShared)
+    let database = shared
+    guard !database.isPersistent else { return false }
+    #if os(iOS)
+    let app = await LostDatabaseKeyRecovery.currentAppState()
+    #endif
+    return await promoteToPersistentIfPossible(database, reopenStorage: {
+      if LostDatabaseKeyRecovery.isKeyStillMissing(after: database.persistentStoreAdmission) {
+        // Opening the same file again would fail the same way.
+        #if os(iOS)
+        guard LostDatabaseKeyRecovery.recover(
+          admission: database.persistentStoreAdmission,
+          directory: getDatabaseUrl().deletingLastPathComponent(),
+          app: app,
+          environment: LostDatabaseKeyRecovery.live
+        ) else { return nil }
+        #else
+        return nil
+        #endif
+      }
+      return database.reopenedStorage(with: makeShared)
+    })
   }
 
   /// Shared in-memory DB used as the default SwiftUI environment fallback.

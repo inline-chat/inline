@@ -319,9 +319,10 @@ public actor UpdatesEngine: Sendable {
           }
 
         case let .messageActionAnswered(messageActionAnswered):
-          if source != .syncCatchup {
-            deferredEffects.append(.messageActionAnswered(messageActionAnswered))
-          }
+          let recordedAt = Date(timeIntervalSince1970: TimeInterval(update.date))
+          deferredEffects.append(
+            .messageActionAnswered(messageActionAnswered, caughtUpFrom: source == .syncCatchup ? recordedAt : nil)
+          )
 
         case let .spaceProfile(profile):
           if var space = try Space.fetchOne(db, key: profile.spaceID),
@@ -2245,7 +2246,8 @@ enum DeferredUpdateEffect: Sendable {
   /// A new message ends any composer suggestion it makes stale, and its author's
   /// typing or sending status.
   case messageArrived(peer: Peer, fromUserID: Int64, messageID: Int64)
-  case messageActionAnswered(InlineProtocol.UpdateMessageActionAnswered)
+  /// `caughtUpFrom` is when the server recorded the answer, for one that catch-up brought.
+  case messageActionAnswered(InlineProtocol.UpdateMessageActionAnswered, caughtUpFrom: Date?)
   case botPresence(InlineProtocol.UpdateBotPresence)
   /// Agent rows changed in the committed transaction.
   case agentStateCommitted
@@ -2267,8 +2269,8 @@ enum DeferredUpdateEffect: Sendable {
           ComposeSuggestions.shared.noteMessage(peer: peer, fromUserID: fromUserID, messageID: messageID)
           ComposeActions.shared.noteMessageArrived(in: peer, fromUserId: fromUserID)
         }
-      case let .messageActionAnswered(update):
-        update.apply()
+      case let .messageActionAnswered(update, caughtUpFrom):
+        update.apply(caughtUpFrom: caughtUpFrom)
       case let .botPresence(update):
         BotPresenceNotifications.post(update)
       case .agentStateCommitted:
@@ -3158,7 +3160,7 @@ extension InlineProtocol.UpdateNewChat {
 }
 
 extension InlineProtocol.UpdateMessageActionAnswered {
-  func apply() {
+  func apply(caughtUpFrom: Date?) {
     let toastText: String? = {
       guard hasUi else { return nil }
       guard case let .toast(toast) = ui.kind else { return nil }
@@ -3176,7 +3178,8 @@ extension InlineProtocol.UpdateMessageActionAnswered {
         interactionId: interactionID,
         toastText: toastText,
         alert: alert,
-        openURL: openURL
+        openURL: openURL,
+        caughtUpFrom: caughtUpFrom
       )
     }
   }

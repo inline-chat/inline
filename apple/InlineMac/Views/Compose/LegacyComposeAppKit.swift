@@ -1885,6 +1885,11 @@ class LegacyComposeAppKit: NSView {
           }
         } catch {
           self.log.error("Forward failed", error: error)
+          var report = ForwardReport()
+          report.failed(error)
+          if let problem = report.problem {
+            await MainActor.run { ToastCenter.shared.showError(problem) }
+          }
         }
       }
       state.clearForwarding()

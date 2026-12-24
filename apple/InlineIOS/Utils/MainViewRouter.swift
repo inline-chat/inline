@@ -39,6 +39,17 @@ public class MainViewRouter: ObservableObject {
         self?.handle(status: status)
       }
       .store(in: &cancellables)
+
+    // Storage that could not open at launch may open, or be replaced, only once the app is active.
+    NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+      .sink { [weak self] _ in
+        guard let self, route == .loading else { return }
+        let status = Auth.shared.getStatus()
+        // Signed out, storage may already be open because another caller recovered it first.
+        guard !AppDatabase.shared.isPersistent || !status.isAuthenticated else { return }
+        handle(status: status)
+      }
+      .store(in: &cancellables)
   }
 
   deinit {

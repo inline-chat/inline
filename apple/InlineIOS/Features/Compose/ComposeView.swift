@@ -1482,6 +1482,11 @@ class ComposeView: UIView, NSTextLayoutManagerDelegate {
           }
         } catch {
           log.error("Forward failed", error: error)
+          var report = ForwardReport()
+          report.failed(error)
+          if let problem = report.problem {
+            ToastManager.shared.showToast(problem, type: .error, systemImage: "exclamationmark.triangle.fill")
+          }
         }
       }
 

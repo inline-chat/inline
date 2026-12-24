@@ -43,6 +43,11 @@ public struct AddChatParticipantTransaction: Transaction2 {
     case context
   }
 
+  /// A thread that is still being created: the server would refuse this as "not found".
+  public var blockers: [TransactionBlocker] {
+    [.chatCreated(chatId: context.chatID)]
+  }
+
   // MARK: - Transaction Methods
 
   public func optimistic() async throws(TransactionExecutionError) {
