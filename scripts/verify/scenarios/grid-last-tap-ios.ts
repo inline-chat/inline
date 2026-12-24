@@ -60,8 +60,9 @@ export const scenario: Scenario = {
     })
 
     const space = await proof.step("a space with Grid on, Ana in Alpha and Ben in Bravo", async () => {
-      // The space is kept between runs; rooms are not, since an empty room is deleted. Each run makes
-      // Alpha with Ana in it, then Bravo with Ben, as the SDK scenario does.
+      // The space is kept between runs, and so are Alpha and Bravo: a named room stays when it empties,
+      // and a title can't be used twice in a space. A room is named while someone is in it, since an
+      // unnamed room is deleted as soon as it is empty.
       const file = pathJoin(verifyHome, "grid-last-tap-ios.json")
       let saved = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { spaceId: string }) : undefined
       if (saved) {
@@ -83,13 +84,19 @@ export const scenario: Scenario = {
       if (!saved) writeFileSync(file, JSON.stringify({ spaceId: String(spaceId) }, null, 2))
       const [ana, ben] = friends as [Actor, Actor]
       const fence = async (actor: Actor) => (await home(actor)).currentCall?.membershipId ?? ""
-      const a = ownRoom((await create(other, spaceId, await fence(other))).grids)!
-      await title(other, a, titles.a)
+      const named = async (text: string) => {
+        const kept = (await grid(other, spaceId)).rooms.find((r) => r.title === text)?.id
+        if (kept !== undefined) return kept
+        const made = ownRoom((await create(other, spaceId, await fence(other))).grids)!
+        await title(other, made, text)
+        return made
+      }
+      const a = await named(titles.a)
       const inA = (await join(ana, a, await fence(ana))).currentCall!
-      const b = ownRoom((await create(other, spaceId, await fence(other))).grids)!
-      await title(other, b, titles.b)
+      const b = await named(titles.b)
       const inB = (await join(ben, b, await fence(ben))).currentCall!
-      await leave(other, b, await fence(other))
+      const mine = (await home(other)).currentCall
+      if (mine) await leave(other, mine.roomId, mine.membershipId)
       proof.expect(a !== b, "the second room is the first one", { a, b })
       ctx.cleanup(() => leave(ana, a, inA.membershipId), () => ana.close())
       ctx.cleanup(() => leave(ben, b, inB.membershipId), () => ben.close())
