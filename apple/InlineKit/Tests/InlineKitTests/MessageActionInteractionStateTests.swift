@@ -76,6 +76,32 @@ struct MessageActionInteractionStateTests {
     #expect(opened == [link, link])
   }
 
+  @Test("a press takes no answer from before it, long after it, or meant for a newer press")
+  func pressesKeepToTheirOwnAnswer() {
+    let state = MessageActionInteractionState()
+    var heard: [String] = []
+    // Another bot's answer under the same number, already waiting.
+    state.finish(interactionId: 7, toastText: "old")
+    state.expectControlAnswer(7, pressedAt: Date(timeIntervalSinceNow: 1)) { toast, _ in heard.append(toast ?? "") }
+    #expect(heard.isEmpty)
+    state.finish(interactionId: 7, toastText: "mine")
+    #expect(heard == ["mine"])
+
+    let longAgo = Date(timeIntervalSinceNow: -MessageActionInteractionState.answerWindow - 1)
+    state.expectControlAnswer(8, pressedAt: longAgo) { toast, _ in heard.append(toast ?? "") }
+    state.finish(interactionId: 8, toastText: "late")
+    #expect(heard == ["mine"])
+
+    // A press in a chat gets the number next, and its spinner stops.
+    let key = MessageActionInteractionState.LoadingKey(peerId: .thread(id: 1), messageId: 2, rev: 0, actionId: "ok")
+    state.expectControlAnswer(9, pressedAt: Date()) { toast, _ in heard.append(toast ?? "") }
+    #expect(state.begin(key: key))
+    state.attachInteractionId(9, for: key)
+    state.finish(interactionId: 9, toastText: "chat")
+    #expect(heard == ["mine"])
+    #expect(!state.isLoading(key: key))
+  }
+
   @Test("answers nothing claims are not kept forever")
   func unclaimedAnswersStayBounded() {
     let state = MessageActionInteractionState()

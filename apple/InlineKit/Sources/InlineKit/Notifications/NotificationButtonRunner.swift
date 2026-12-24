@@ -77,13 +77,22 @@ public enum NotificationButtonRunner {
     case .unknown:
       await post(notice.saying(String(localized: "Your answer may not have been sent. Open the chat to check.")))
     case let .sent(interactionID):
-      MessageActionInteractionState.shared.expectControlAnswer(interactionID, openURL: { open in
+      MessageActionInteractionState.shared.expectControlAnswer(interactionID, pressedAt: pressedAt, openURL: { open in
         guard MessageNotificationAccount.isCurrent(account) else { return }
-        openURL(open, pressedAt)
+        Task {
+          // What the chat would say in the app, the person reads here.
+          switch await BotResponseURLResolver.decide(open, pressedAt: pressedAt) {
+          case .open, .confirm:
+            openURL(open, pressedAt)
+          case let .unreachable(alert):
+            await post(notice.saying(alert.notificationText))
+          case .expired:
+            await post(notice.saying(String(localized: "The link took too long to arrive. Try again.")))
+          }
+        }
       }) { toast, alert in
         guard MessageNotificationAccount.isCurrent(account),
-              let answer = toast ?? alert.map({ [$0.title, $0.text].compactMap(\.self).joined(separator: "\n") }),
-              !answer.isEmpty
+              let answer = toast ?? alert?.notificationText
         else { return }
         Task { await post(notice.saying(answer)) }
       }
@@ -227,5 +236,11 @@ public enum NotificationButtonRunner {
     content.threadIdentifier = notice.threadIdentifier
     let request = UNNotificationRequest(identifier: notice.requestIdentifier, content: content, trigger: nil)
     try? await UNUserNotificationCenter.current().add(request)
+  }
+}
+
+private extension MessageActionAlertContent {
+  var notificationText: String {
+    [title, text.isEmpty ? nil : text].compactMap(\.self).joined(separator: "\n")
   }
 }

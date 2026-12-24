@@ -57,6 +57,7 @@ public final class MessageActionInteractionState {
     let toastText: String?
     let alert: MessageActionAlertContent?
     let openURL: BotResponseOpenURL?
+    let receivedAt = Date()
   }
 
   private var loading: Set<LoadingKey> = []
@@ -70,14 +71,23 @@ public final class MessageActionInteractionState {
   /// Answers to presses with no message button to show them: agent controls (Stop, Resume) and
   /// buttons on a notification.
   private var controlHandlers: [Int64: ControlHandler] = [:]
+  /// How long a notification's button waits for its answer. Bots number their interactions
+  /// separately, so a later answer under the same number is likely another bot's.
+  nonisolated static let answerWindow: TimeInterval = 120
 
   private struct ControlHandler {
+    let pressedAt: Date?
+    let addedAt = Date()
     let openURL: (@MainActor (BotResponseOpenURL) -> Void)?
     let answer: @MainActor (String?, MessageActionAlertContent?) -> Void
 
     @MainActor func callAsFunction(_ finish: PendingFinish) {
       answer(finish.toastText, finish.alert)
       if let open = finish.openURL { openURL?(open) }
+    }
+
+    var isExpired: Bool {
+      pressedAt.map { -$0.timeIntervalSinceNow > MessageActionInteractionState.answerWindow } ?? false
     }
   }
 
@@ -111,6 +121,8 @@ public final class MessageActionInteractionState {
       loading.remove(previousKey)
     }
 
+    // The newest press under a number gets its answer.
+    controlHandlers.removeValue(forKey: interactionId)
     keyByInteraction[interactionId] = key
     interactionByKey[key] = interactionId
     loading.insert(key)
@@ -138,7 +150,7 @@ public final class MessageActionInteractionState {
       return
     }
 
-    if let handler = controlHandlers.removeValue(forKey: interactionId) {
+    if let handler = controlHandlers.removeValue(forKey: interactionId), !handler.isExpired {
       handler(PendingFinish(toastText: toastText, alert: alert, openURL: openURL))
       return
     }
@@ -152,21 +164,26 @@ public final class MessageActionInteractionState {
   }
 
   /// Shows the bot's answer to an agent control (Stop, Resume) or a notification's button through
-  /// `handler`: the reply can arrive before or after the call returns its interaction.
+  /// `handler`: the reply can arrive before or after the call returns its interaction. With
+  /// `pressedAt`, answers from before the press or long after it are left out.
   public func expectControlAnswer(
     _ interactionId: Int64,
+    pressedAt: Date? = nil,
     openURL: (@MainActor (BotResponseOpenURL) -> Void)? = nil,
     handler: @escaping @MainActor (String?, MessageActionAlertContent?) -> Void
   ) {
     guard interactionId > 0 else { return }
-    let handler = ControlHandler(openURL: openURL, answer: handler)
+    let handler = ControlHandler(pressedAt: pressedAt, openURL: openURL, answer: handler)
     if let pending = pendingFinishByInteraction.removeValue(forKey: interactionId) {
       pendingFinishOrder.removeAll { $0 == interactionId }
-      handler(pending)
-      return
+      if pressedAt.map({ pending.receivedAt >= $0 }) ?? true {
+        handler(pending)
+        return
+      }
     }
     controlHandlers[interactionId] = handler
-    if controlHandlers.count > Self.maximumPendingFinishes, let oldest = controlHandlers.keys.min() {
+    if controlHandlers.count > Self.maximumPendingFinishes, let oldest = controlHandlers.min(by: { $0.value.addedAt < $1.value.addedAt })?.key
+    {
       controlHandlers.removeValue(forKey: oldest)
     }
   }
