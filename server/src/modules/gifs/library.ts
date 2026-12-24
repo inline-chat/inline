@@ -4,7 +4,7 @@ import { gifs, libraryGifs, users } from "@in/server/db/schema"
 import { isStaffEmail } from "@in/server/modules/billing/service"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { and, desc, eq, isNotNull, like, lt, or } from "drizzle-orm"
-import { encodeGifs } from "./gifsModel"
+import { encodeGifs, requireGifsEnabled } from "./gifsModel"
 import { searchWords } from "./searchWords"
 
 export const LIBRARY_PAGE = 30
@@ -65,6 +65,7 @@ export async function updateLibrary({ change }: UpdateGifLibraryInput, userId: n
   if (!await canEditLibrary(userId)) throw RealtimeRpcError.BadRequestWithReason("Only Inline's team can change this library.")
   switch (change.oneofKind) {
     case "put": {
+      requireGifsEnabled()
       const title = change.put.title.trim()
       const keywords = [...new Set(change.put.keywords.map((keyword) => keyword.trim()).filter(Boolean))]
       if (!title || title.length > MAX_TITLE_LENGTH || keywords.length > MAX_KEYWORDS ||

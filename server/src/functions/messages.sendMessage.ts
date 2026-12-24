@@ -413,7 +413,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
   } else if (input.photoId) {
     dbFullPhoto = await loadOwnedMedia(FileModel.getPhotoById(input.photoId), photoFiles, currentUserId)
     mediaType = "photo"
-  } else if (input.gifId) {
+  } else if (input.gifId !== undefined) {
     dbFullVideo = await findGifVideo(input.gifId)
     if (!dbFullVideo) throw RealtimeRpcError.BadRequestWithReason("This GIF isn't available.")
     mediaType = "video"

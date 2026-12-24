@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import {
   InputMedia, InputMediaRemoteVideo, MessageEntity_Type, UpdateSavedGifsInput, type InputPeer, type Message, type Update,
 } from "@inline-chat/protocol/core"
@@ -69,6 +69,36 @@ const eventually = async (check: () => Promise<void>) => {
   }
 }
 
+beforeAll(() => { process.env["GIFS_ENABLED"] = "true" })
+afterAll(() => { delete process.env["GIFS_ENABLED"] })
+
+describe("a server with GIFs off", () => {
+  setupTestLifecycle()
+
+  test("refuses new GIFs, and still shows, forwards and removes the ones it has", async () => {
+    const [user, staff] = await Promise.all([createUser("early"), createStaff()])
+    const peerId = await dmOf(user, staff)
+    const [video, other] = await Promise.all([createVideo(user.id), createVideo(user.id)])
+    const { gifs: [gif] } = await change(user, { oneofKind: "addUpload", addUpload: { videoId: video.id } })
+    const gifId = gif!.id
+    const message = await send(user, peerId, { oneofKind: "gif", gif: { gifId } })
+    process.env["GIFS_ENABLED"] = ""
+    try {
+      const off = "aren't available yet"
+      await expect(change(user, { oneofKind: "addUpload", addUpload: { videoId: other.id } })).rejects.toThrow(off)
+      await expect(change(user, { oneofKind: "addMessage", addMessage: { chatId: message.chatId, messageId: message.id } })).rejects.toThrow(off)
+      await expect(change(user, { oneofKind: "addGif", addGif: gifId })).rejects.toThrow(off)
+      await expect(updateLibrary({ change: { oneofKind: "put", put: { gifId, title: "Cat", keywords: [] } } }, staff.id)).rejects.toThrow(off)
+      await expect(send(user, peerId, { oneofKind: "gif", gif: { gifId } })).rejects.toThrow("This GIF isn't available.")
+      await forwardMessages({ fromPeerId: peerId, toPeerId: peerId, messageIds: [message.id] }, functionContextOf(user))
+      expect((await history(user, peerId)).map((shown) => videoIn(shown)?.id)).toEqual([video.id, video.id])
+      expect((await change(user, { oneofKind: "remove", remove: gifId })).gifs).toEqual([])
+    } finally {
+      process.env["GIFS_ENABLED"] = "true"
+    }
+  })
+})
+
 describe("saved GIFs", () => {
   setupTestLifecycle()
 
@@ -108,7 +138,9 @@ describe("saved GIFs", () => {
     const again = await send(reader, peerId, { oneofKind: "gif", gif: { gifId: result.gifs[0]!.id } })
     expect(videoIn(again)?.id).toBe(video.id)
     await expect(send(reader, peerId, { oneofKind: "video", video: { videoId: video.id } })).rejects.toThrow()
-    await expect(send(reader, peerId, { oneofKind: "gif", gif: { gifId: 5n } })).rejects.toThrow("This GIF isn't available.")
+    for (const gifId of [0n, 5n]) {
+      await expect(send(reader, peerId, { oneofKind: "gif", gif: { gifId } })).rejects.toThrow("This GIF isn't available.")
+    }
   })
 
   test("take a user's own upload and no one else's", async () => {
