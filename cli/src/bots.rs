@@ -792,7 +792,7 @@ impl BotOutputMode {
 pub(crate) enum BotGrantOperation {
     /// Start work.
     Invoke,
-    /// Steer, queue, stop, pause, and resume work.
+    /// Steer, queue and stop work.
     Steer,
     /// Answer approvals as a delegate of the owner.
     Approve,

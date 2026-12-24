@@ -27,23 +27,18 @@ pub enum WorkPhase {
     Idle,
     /// A turn runs: direct input steers it.
     Running,
-    /// Paused (spec §4.5): only direct input or Resume restarts it.
-    Paused,
 }
 
-/// The operation a direct input needs (spec §7). `/queue`, `/stop`, `/pause`
-/// and `/resume` name theirs; other commands are admitted by their handler
-/// with their own operation, after this check.
+/// The operation a direct input needs (spec §7). `/queue` and `/stop` name
+/// theirs; other commands are admitted by their handler with their own
+/// operation, after this check.
 pub fn required_operation(message: &GroupMessage, work: WorkPhase) -> Operation {
     match message.command().map(|(name, _)| name) {
         Some("queue") => Operation::Queue,
         Some("stop") => Operation::Stop,
-        Some("pause") => Operation::Pause,
-        Some("resume") => Operation::Resume,
         _ => match work {
             WorkPhase::None | WorkPhase::Idle => Operation::StartWork,
             WorkPhase::Running => Operation::Steer,
-            WorkPhase::Paused => Operation::Resume,
         },
     }
 }
@@ -248,9 +243,9 @@ pub enum SkipReason {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntakeDecision {
     /// Direct input: start work, steer it, queue with `/queue`, or run the
-    /// command. Also restarts paused work. `join` is set when the agent was
-    /// not participating yet (a mention joins it in active mode). `required`
-    /// is rechecked against the sender's grants after any wait.
+    /// command. `join` is set when the agent was not participating yet (a
+    /// mention joins it in active mode). `required` is rechecked against the
+    /// sender's grants after any wait.
     Act {
         reason: DirectReason,
         join: bool,
@@ -1021,14 +1016,12 @@ mod tests {
             f.work = work;
             matches!(decide_intake(f), IntakeDecision::Act { .. })
         };
-        // Starting work needs INVOKE; steering, resuming and queueing need STEER.
+        // Starting work needs INVOKE; steering and queueing need STEER.
         assert!(act(invoke_only, WorkPhase::None, &base));
         assert!(act(invoke_only, WorkPhase::Idle, &base));
         assert!(!act(invoke_only, WorkPhase::Running, &base));
-        assert!(!act(invoke_only, WorkPhase::Paused, &base));
         assert!(!act(steer_only, WorkPhase::None, &base));
         assert!(act(steer_only, WorkPhase::Running, &base));
-        assert!(act(steer_only, WorkPhase::Paused, &base));
         let queued = command(base.clone(), "queue", None);
         assert_eq!(
             required_operation(&queued, WorkPhase::Idle),
@@ -1047,7 +1040,7 @@ mod tests {
                 ..Grants::NONE
             },
         ] {
-            for work in [WorkPhase::None, WorkPhase::Running, WorkPhase::Paused] {
+            for work in [WorkPhase::None, WorkPhase::Running] {
                 assert!(!act(grants, work, &base));
             }
         }

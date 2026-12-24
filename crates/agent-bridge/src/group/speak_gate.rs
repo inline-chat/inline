@@ -5,7 +5,7 @@
 //! a quiet boundary that returns speak / why / confidence and leaves no trace
 //! in the session. Its mechanism (Codex `thread/sample`, a small Claude
 //! `--bare` no-tool query) plugs in behind the trait. Without a gate the agent
-//! behaves as mentions-only. The gate is off while the work is paused.
+//! behaves as mentions-only.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -105,7 +105,6 @@ pub enum GateAdmission {
     Evaluate {
         remaining_today: u32,
     },
-    Paused,
     NotActive,
     Unavailable,
     /// The daily budget is spent; `notify_owner` once per day.
@@ -119,13 +118,9 @@ pub enum GateAdmission {
 pub fn gate_admission(
     mode: ParticipationMode,
     gate: &GateAvailability,
-    paused: bool,
     budget: &mut DailySpeakGateBudget,
     today: DayKey,
 ) -> GateAdmission {
-    if paused {
-        return GateAdmission::Paused;
-    }
     if mode != ParticipationMode::Active {
         return GateAdmission::NotActive;
     }
@@ -271,7 +266,7 @@ impl ConsiderQueue {
     }
 
     /// Drops the batch and any evaluation in flight, for example on direct
-    /// input or pause: the next turn sees these messages as passive context.
+    /// input: the next turn sees these messages as passive context.
     pub fn supersede(&mut self) {
         self.pending.clear();
         self.last_arrival_ms = None;
@@ -316,25 +311,14 @@ mod tests {
     }
 
     #[test]
-    fn admission_checks_pause_mode_and_gate_before_spending_budget() {
+    fn admission_checks_mode_and_gate_before_spending_budget() {
         let mut budget = DailySpeakGateBudget::new(1);
         let today = DayKey(1);
         let available = GateAvailability::Available;
         assert_eq!(
             gate_admission(
-                ParticipationMode::Active,
-                &available,
-                true,
-                &mut budget,
-                today
-            ),
-            GateAdmission::Paused
-        );
-        assert_eq!(
-            gate_admission(
                 ParticipationMode::MentionsOnly,
                 &available,
-                false,
                 &mut budget,
                 today
             ),
@@ -344,7 +328,6 @@ mod tests {
             gate_admission(
                 ParticipationMode::Active,
                 &GateAvailability::Unavailable { reason: "x".into() },
-                false,
                 &mut budget,
                 today
             ),
@@ -352,23 +335,11 @@ mod tests {
         );
         assert_eq!(budget.status(today), (0, 1));
         assert_eq!(
-            gate_admission(
-                ParticipationMode::Active,
-                &available,
-                false,
-                &mut budget,
-                today
-            ),
+            gate_admission(ParticipationMode::Active, &available, &mut budget, today),
             GateAdmission::Evaluate { remaining_today: 0 }
         );
         assert_eq!(
-            gate_admission(
-                ParticipationMode::Active,
-                &available,
-                false,
-                &mut budget,
-                today
-            ),
+            gate_admission(ParticipationMode::Active, &available, &mut budget, today),
             GateAdmission::BudgetExhausted { notify_owner: true }
         );
     }

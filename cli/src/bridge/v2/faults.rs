@@ -2085,7 +2085,7 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
             advertised
                 .iter()
                 .copied()
-                .chain(["stop", "model"])
+                .chain(["stop", "model", "pause", "resume"])
                 .map(|name| DriverCommand {
                     name: name.into(),
                     description: String::new(),
@@ -2104,7 +2104,9 @@ async fn acp_advertised_commands_use_the_threads_folder_and_preserve_inline_cont
                 "{name} leaked folders"
             );
         }
-        for name in ["stop", "new", "model", "help", "terminal", "queue"] {
+        for name in [
+            "stop", "new", "model", "help", "terminal", "queue", "pause", "resume",
+        ] {
             assert!(
                 !runtime.forwards_command(9, name, Grants::OWNER).await,
                 "{name}"
@@ -4568,10 +4570,11 @@ async fn a_busy_work_answers_with_a_toast_instead_of_holding_the_agent() {
 /// A bridge that ended between stopping an agent and telling Inline leaves
 /// the chat at "Working". The next start corrects it, but nothing that runs
 /// on: a turn this start took over, a session open in a terminal, one in
-/// OpenCode's own service, or another agent's. A usage limit stays too.
+/// OpenCode's own service, or another agent's. A usage limit stays too. A
+/// thread an older version paused isn't paused any more.
 #[tokio::test]
 async fn after_a_crash_only_what_no_longer_runs_turns_idle() {
-    use proto::AgentRunState::{HeldElsewhere, Idle, Waiting, Working};
+    use proto::AgentRunState::{HeldElsewhere, Idle, Paused, Waiting, Working};
     let backend = inline_client::InMemoryBackend::new();
     // What Inline shows, and since which revision. Chat 9 has session 1.
     let left = [
@@ -4581,6 +4584,7 @@ async fn after_a_crash_only_what_no_longer_runs_turns_idle() {
         (43, HeldElsewhere),
         (44, Working),
         (45, Waiting),
+        (46, Paused),
     ];
     let left = left.map(|(id, state)| (id, (state as i32, 5_i64)));
     let shown = Arc::new(Mutex::new(std::collections::BTreeMap::from(left)));
@@ -4600,7 +4604,7 @@ async fn after_a_crash_only_what_no_longer_runs_turns_idle() {
                             id: *id,
                             bot_user_id: if *id == 42 { 3 } else { 2 },
                             provider: match id {
-                                44 => proto::AgentSessionProvider::OpenCode as i32,
+                                44 | 46 => proto::AgentSessionProvider::OpenCode as i32,
                                 _ => proto::AgentSessionProvider::Claude as i32,
                             },
                             state: Some(proto::AgentSessionState {
@@ -4661,6 +4665,7 @@ async fn after_a_crash_only_what_no_longer_runs_turns_idle() {
     // Only now does the start learn what was left, session 1 among it.
     answered.add_permits(1);
     until(|| state_of(41) == Idle as i32).await;
+    until(|| state_of(46) == Idle as i32).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(state_of(1), Working as i32);
     assert_eq!(state_of(42), Working as i32);
@@ -6811,44 +6816,84 @@ async fn held_messages_run_one_turn_each_in_order() {
     assert!(!live(&harness));
 }
 
-/// Pause keeps held input; resume runs it, still in order.
+/// Inline has no /pause or /resume any more. Someone who still types one reads
+/// what to do; the turn goes on, and the agent never sees it.
 #[tokio::test]
-async fn pause_keeps_held_input_until_resume() {
-    let (runtime, harness, mut cleanup) = session_fixture(false, true, false);
-    let tx = spawn_work(&runtime, &mut cleanup);
-    let (first, command) = input(&runtime, 220);
-    tx.send(command).await.unwrap();
+async fn a_typed_pause_or_resume_says_what_to_do_and_stops_nothing() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.loop_roots.insert(9, 9);
+    let posted = record_posts(&backend);
+    owner_writes(&mut runtime, 220, "start").await;
     until(|| live(&harness)).await;
-    let (second, command) = input(&runtime, 221);
-    tx.send(command).await.unwrap();
-    until(|| state(&runtime, &second) == Some(InputState::Pending)).await;
-    let (reply, toast) = oneshot::channel();
-    tx.send(Command::Control {
-        control: Control::Pause,
-        actor: 1,
-        reply,
-    })
-    .await
-    .unwrap();
-    let _ = toast.await;
-    finish(&harness, inline_agent_bridge::TurnOutcome::Interrupted);
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(
-        received_ids(&harness),
-        std::slice::from_ref(&first),
-        "paused"
-    );
-    let (reply, toast) = oneshot::channel();
-    tx.send(Command::Control {
-        control: Control::Resume,
-        actor: 1,
-        reply,
-    })
-    .await
-    .unwrap();
-    let _ = toast.await;
+    for (message_id, command, answer) in [
+        (
+            221,
+            "/pause",
+            "There is no /pause any more. Use /stop, then send a message to go on.",
+        ),
+        (
+            222,
+            "/resume",
+            "There is no /resume any more. Send a message to go on.",
+        ),
+    ] {
+        owner_writes(&mut runtime, message_id, command).await;
+        until(|| posted.lock().unwrap().containing(answer) == 1).await;
+    }
+    assert!(live(&harness));
+    assert!(harness.session.stops.lock().unwrap().is_empty());
+    owner_writes(&mut runtime, 223, "go on").await;
     until(|| received_ids(&harness).len() == 2).await;
-    assert_eq!(received_ids(&harness), [first, second]);
+    assert_eq!(texts(&harness), ["start", "go on"]);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Older apps show Resume where a thread was paused.
+#[test]
+fn an_older_apps_resume_says_to_send_a_message() {
+    use proto::AgentSessionControl::{Pause, Resume, Stop};
+    assert_eq!(app_control(Stop as i32), Ok(Control::Stop));
+    assert_eq!(app_control(Resume as i32), Err("Send a message to go on."));
+    assert_eq!(
+        app_control(Pause as i32),
+        Err("That control is not supported.")
+    );
+}
+
+/// A message that waited behind an older version's /pause runs after the
+/// update, and the next one after it.
+#[tokio::test]
+async fn a_message_that_waited_behind_a_pause_runs_after_the_restart() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    let (waited, _) = input(&runtime, 224);
+    let ledger = &runtime.agent.ledger;
+    ledger.set(&waited, InputState::Pending).unwrap();
+    backend.insert_message(dm_message(224, "waited"));
+    connect(&runtime).await;
+    runtime.recover().await;
+    let (chat, found) = runtime.lookup_rx.as_mut().unwrap().recv().await.unwrap();
+    runtime.take_held(chat, found).await.unwrap();
+    owner_writes(&mut runtime, 225, "go on").await;
+    until(|| texts(&harness).len() == 2).await;
+    assert_eq!(texts(&harness), ["waited", "go on"]);
+    let told = "restarted before this ran";
+    assert_eq!(posted.lock().unwrap().containing(told), 0);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// The owner writes `text` in the DM.
+async fn owner_writes(runtime: &mut Runtime, message_id: i64, text: &str) {
+    let ClientEvent::MessageStored { message } = typed(9, message_id, text) else {
+        unreachable!()
+    };
+    runtime.on_message(&message).await.unwrap();
 }
 
 /// `/queue` without a native queue waits like any other message, and
@@ -7491,6 +7536,37 @@ async fn a_restart_past_the_deadline_sends_the_audio_without_asking_again() {
         "a late transcript still follows"
     );
     cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
+}
+
+/// The version that could still pause saved a voice message sent to a paused
+/// thread as one that resumes it.
+#[tokio::test]
+async fn a_voice_message_saved_while_its_thread_was_paused_still_runs() {
+    let (mut runtime, harness, mut cleanup) = fixture(false);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime
+        .on_message(&voice_message(313, 8_000, None))
+        .await
+        .unwrap();
+    {
+        let ledger = &runtime.agent.ledger;
+        let mut hold = ledger.voice_holds().unwrap().remove(0);
+        let mut held: serde_json::Value = serde_json::from_str(&hold.held).unwrap();
+        held["required"] = "resume".into();
+        hold.held = held.to_string();
+        ledger.remove_voice_hold(&hold.input_id).unwrap();
+        ledger.hold_voice(&hold).unwrap();
+    }
+    stop_bridge(runtime, &mut cleanup);
+    let mut restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    restarted.recover().await;
+    restarted.voice_tick(after_deadlines()).await;
+    until(|| sends(&harness) == 1).await;
+    assert_eq!(
+        received(&harness)[0].id.as_str(),
+        input_id(2, 9, 313, "direct")
+    );
+    stop_bridge(restarted, &mut cleanup);
 }
 
 #[tokio::test]
