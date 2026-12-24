@@ -12,7 +12,8 @@ import type { Scenario } from "../lib/scenario.ts"
 /** Opens the share sheet in the driver's host app and Inline's extension from it. */
 const open = (items: string[], name: string): DriverStep[] => [
   { launch: driverHostBundleId, args: ["share", ...items] },
-  { tap: "Inline Debug", timeout: 30 },
+  // The system's sheet moves its icons while it loads what is shared, and a tap meanwhile misses.
+  { wait: "Inline Debug", timeout: 30 }, { sleep: 2.5 }, { tap: "Inline Debug" },
   { wait: "Bob", timeout: 30 }, { shot: `${name}-picker` },
 ]
 const sendToBob = (name: string, caption?: string): DriverStep[] => [
