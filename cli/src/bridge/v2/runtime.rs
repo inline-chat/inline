@@ -453,8 +453,9 @@ pub(crate) struct Runtime {
     own_threads: HashMap<i64, bool>,
     /// This bot's own follow mode per thread (`Some(true)` following,
     /// `Some(false)` unfollowed), read from its dialog. Inline sets it by the
-    /// shared opener rule; an unknown answer is read again after a while.
-    follows: HashMap<i64, (Option<bool>, std::time::Instant)>,
+    /// shared opener rule; an unknown answer is read again after a while, or
+    /// with the next message when it has no time.
+    follows: HashMap<i64, (Option<bool>, Option<Instant>)>,
     /// Chat → its model, reasoning, permissions and folder (settings and
     /// commands).
     thread_settings: HashMap<i64, SettingsChange>,
@@ -507,7 +508,9 @@ pub(crate) struct Runtime {
     health_observer: Option<HealthObserver>,
     /// What the apps were last told, republished when the catalog changes.
     published: Option<Vec<BotCapability>>,
-    participation: HashMap<i64, Option<proto::AgentParticipation>>,
+    /// Chat → this bot's participation, and whether Inline said since that it
+    /// changed.
+    participation: HashMap<i64, (Option<proto::AgentParticipation>, bool)>,
     default_output_mode: OutputMode,
     /// Agent-only hops per thread tree: reply threads and subthreads count
     /// with the chat they hang off, so asking in a new thread doesn't reset it.
@@ -546,15 +549,28 @@ pub(crate) struct Runtime {
     voice_stops_before_handoff: bool,
 }
 
-/// Messages of one chat waiting for its work to be looked up.
+/// Inline did not answer about a thread the bridge doesn't know, so whether
+/// its messages are for the agent is still open and they wait. What it last
+/// said counts until it says something else: only a thread never read, or one
+/// Inline said changed while nothing ran there, is unknown.
+#[derive(Debug, thiserror::Error)]
+#[error("could not look up this thread: {0}")]
+struct UnknownThread(api::ApiError);
+
+/// Messages of one chat waiting for its work, or the thread itself, to be
+/// looked up.
 struct HeldChat {
     deliveries: VecDeque<LosslessEventDelivery>,
     /// Asks Inline again, beside the run loop.
     _lookup: skills::AbortOnDrop,
 }
 
-/// A held chat's lookup: its work, or why it could not be asked.
-type HeldLookup = (i64, Result<proto::GetAgentSessionResult, LookupError>);
+/// A held chat's lookup: its work, or why it could not be asked. `None` once
+/// Inline answers about an unknown thread again.
+type HeldLookup = (
+    i64,
+    Option<Result<proto::GetAgentSessionResult, LookupError>>,
+);
 
 /// Recent (chat, message) IDs, bounded so a long-lived bridge doesn't grow.
 #[derive(Default)]
@@ -930,13 +946,15 @@ impl Runtime {
         let failure = self.handle(delivery.event()).await.err();
         note_slow(event_step(delivery.event()), started);
         if let Some(error) = failure {
-            // Inline could not say which work this thread has (a reconnect):
-            // the message is not taken yet, so it waits with its chat.
+            // Inline could not say whose thread this is or which work it has
+            // (a reconnect): the message is not taken yet, so it waits with
+            // its chat.
+            let known = !error.is::<UnknownThread>();
             if let Some((chat_id, message_id)) = message
-                && matches!(error.downcast_ref(), Some(LookupError::Passing(_)))
+                && (!known || matches!(error.downcast_ref(), Some(LookupError::Passing(_))))
             {
                 log::warn!(target: "inline::bridge::v2", "chat={chat_id} message={message_id} held: {error}");
-                self.hold(chat_id, message_id, delivery);
+                self.hold(chat_id, message_id, delivery, known);
                 return Ok(());
             }
             log::warn!(target: "inline::bridge::v2", "event handling failed: {error}");
@@ -958,8 +976,15 @@ impl Runtime {
         Ok(())
     }
 
-    /// Keeps a message, and the chat's next ones, until its work is known.
-    fn hold(&mut self, chat_id: i64, message_id: i64, delivery: LosslessEventDelivery) {
+    /// Keeps a message, and the chat's next ones, until its work is known, or
+    /// the thread itself when it isn't `known`.
+    fn hold(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        delivery: LosslessEventDelivery,
+        known: bool,
+    ) {
         if let Some(held) = self.held.get_mut(&chat_id) {
             held.deliveries.push_back(delivery);
             return;
@@ -967,6 +992,20 @@ impl Runtime {
         let (agent, tx) = (self.agent.clone(), self.lookup_tx.clone());
         let input = self.work_query(chat_id);
         let lookup = skills::AbortOnDrop::spawn(async move {
+            if !known {
+                // People may be talking to each other here, so nobody is told
+                // that it waits, and it is never given up.
+                loop {
+                    for wait in HELD_LOOKUP_RETRIES {
+                        tokio::time::sleep(wait).await;
+                        if answers_about(&agent.bot, chat_id).await {
+                            let _ = tx.send((chat_id, None));
+                            return;
+                        }
+                    }
+                    log::warn!(target: "inline::bridge::v2", "chat={chat_id} still held: Inline doesn't say whose thread it is");
+                }
+            }
             let mut result = Err(LookupError::Passing(String::new()));
             for (index, wait) in HELD_LOOKUP_RETRIES.into_iter().enumerate() {
                 tokio::time::sleep(wait).await;
@@ -982,7 +1021,7 @@ impl Runtime {
                     reply_as(&agent, chat_id, message_id, &text).await;
                 }
             }
-            let _ = tx.send((chat_id, result));
+            let _ = tx.send((chat_id, Some(result)));
         });
         self.held.insert(
             chat_id,
@@ -993,23 +1032,26 @@ impl Runtime {
         );
     }
 
-    /// Takes a chat's held messages now that its work is known. When it
-    /// could not be looked up, those meant for the agent are refused as they
-    /// are taken: the queue also holds what people said to each other.
+    /// Takes a chat's held messages now that its work, or the thread, is
+    /// known. When the work could not be looked up, those meant for the agent
+    /// are refused as they are taken: the queue also holds what people said to
+    /// each other.
     async fn take_held(
         &mut self,
         chat_id: i64,
-        result: Result<proto::GetAgentSessionResult, LookupError>,
+        result: Option<Result<proto::GetAgentSessionResult, LookupError>>,
     ) -> Result<(), String> {
         let Some(held) = self.held.remove(&chat_id) else {
             return Ok(());
         };
-        let known = result.map_err(|error| {
-            log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
-            // Final, so none of them is held again.
-            LookupError::Final(error.to_string())
-        });
-        self.looked_up.insert(chat_id, known);
+        if let Some(result) = result {
+            let known = result.map_err(|error| {
+                log::warn!(target: "inline::bridge::v2", "chat={chat_id} held messages given up: {error}");
+                // Final, so none of them is held again.
+                LookupError::Final(error.to_string())
+            });
+            self.looked_up.insert(chat_id, known);
+        }
         for delivery in held.deliveries {
             self.deliver(delivery).await?;
         }
@@ -1498,6 +1540,7 @@ impl Runtime {
                 if !self.works.contains_key(&chat_id) {
                     // Read again with the next message, binding included.
                     self.own_threads.remove(&chat_id);
+                    self.follows.remove(&chat_id);
                     return Ok(());
                 }
                 let Ok(state) = self.agent.bot.chat_state(InlineId::new(chat_id)).await else {
@@ -1540,12 +1583,15 @@ impl Runtime {
             }
             ClientEvent::AgentAccessChanged { chat_id, .. } => {
                 self.access.invalidate().await;
-                match chat_id {
-                    Some(chat_id) => {
-                        self.participation.remove(&chat_id.get());
-                        self.refresh_mode(chat_id.get()).await;
-                    }
-                    None => self.participation.clear(),
+                let which = chat_id.map(InlineId::get);
+                let works = &self.works;
+                self.participation.retain(|chat_id, (_, changed)| {
+                    let other = which.is_some_and(|which| which != *chat_id);
+                    *changed |= !other;
+                    other || works.contains_key(chat_id)
+                });
+                if let Some(chat_id) = which {
+                    self.refresh_mode(chat_id).await;
                 }
                 Ok(())
             }
@@ -1655,7 +1701,7 @@ impl Runtime {
 
     /// Whether this agent created the chat (cached; a failed lookup is not).
     /// This bot's follow mode in `chat_id`; `None` when it has made no choice.
-    async fn following(&mut self, chat_id: i64) -> Option<bool> {
+    async fn following(&mut self, chat_id: i64) -> Result<Option<bool>, UnknownThread> {
         const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
         // A choice the agent or /follow made in this run is the newest.
         if let Some(choice) = self
@@ -1664,12 +1710,12 @@ impl Runtime {
             .as_ref()
             .and_then(|tools| tools.follow_choice(chat_id))
         {
-            return Some(choice);
+            return Ok(Some(choice));
         }
         if let Some((mode, read)) = self.follows.get(&chat_id)
-            && (mode.is_some() || read.elapsed() < RECHECK)
+            && (mode.is_some() || read.is_some_and(|read| read.elapsed() < RECHECK))
         {
-            return *mode;
+            return Ok(*mode);
         }
         let mode = match api::get_chat(&self.agent.bot, chat_id).await {
             Ok(result) => {
@@ -1683,12 +1729,17 @@ impl Runtime {
             }
             Err(error) => {
                 log::warn!(target: "inline::bridge::v2", "chat={chat_id} follow lookup failed: {error}");
-                None
+                match self.follows.get(&chat_id) {
+                    Some((mode, _)) => *mode,
+                    // The agent works in its own threads until told not to.
+                    None if self.own_threads.get(&chat_id) == Some(&true) => None,
+                    None if error.is_permanent() => None,
+                    None => return Err(UnknownThread(error)),
+                }
             }
         };
-        self.follows
-            .insert(chat_id, (mode, std::time::Instant::now()));
-        mode
+        self.follows.insert(chat_id, (mode, Some(Instant::now())));
+        Ok(mode)
     }
 
     async fn set_following(&mut self, chat_id: i64, follow: bool) -> Result<(), String> {
@@ -1706,16 +1757,16 @@ impl Runtime {
             .await
             .map_err(|error| error.to_string())?;
         self.follows
-            .insert(chat_id, (Some(follow), std::time::Instant::now()));
+            .insert(chat_id, (Some(follow), Some(Instant::now())));
         if let Some(tools) = &self.agent.tools {
             tools.record_follow(chat_id, follow);
         }
         Ok(())
     }
 
-    async fn is_own_thread(&mut self, chat_id: i64) -> bool {
+    async fn is_own_thread(&mut self, chat_id: i64) -> Result<bool, UnknownThread> {
         if let Some(own) = self.own_threads.get(&chat_id) {
-            return *own;
+            return Ok(*own);
         }
         match api::get_chat(&self.agent.bot, chat_id).await {
             Ok(result) => {
@@ -1744,12 +1795,13 @@ impl Runtime {
                     self.bound_project(chat_id, configuration.project_id).await;
                 }
                 self.own_threads.insert(chat_id, own);
-                own
+                Ok(own)
             }
-            Err(error) => {
-                log::debug!(target: "inline::bridge::v2", "chat={chat_id} lookup failed: {error}");
-                false
+            Err(error) if error.is_permanent() => {
+                log::debug!(target: "inline::bridge::v2", "chat={chat_id} lookup refused: {error}");
+                Ok(false)
             }
+            Err(error) => Err(UnknownThread(error)),
         }
     }
 
@@ -1926,7 +1978,7 @@ impl Runtime {
             return;
         }
         // Learns a bound thread's composer preset, which it keeps.
-        self.is_own_thread(chat_id).await;
+        let _ = self.is_own_thread(chat_id).await;
         if !self.may_adopt(chat_id) {
             return;
         }
@@ -3180,15 +3232,25 @@ impl Runtime {
     async fn participation_of(
         &mut self,
         chat_id: i64,
-    ) -> Result<Option<proto::AgentParticipation>, api::ApiError> {
-        if let Some(cached) = self.participation.get(&chat_id) {
+    ) -> Result<Option<proto::AgentParticipation>, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some((cached, false)) = self.participation.get(&chat_id) {
             return Ok(cached.clone());
         }
-        let participation = api::participations(&self.agent.bot, chat_id)
-            .await?
+        let all = match api::participations(&self.agent.bot, chat_id).await {
+            Ok(all) => all,
+            Err(error) => {
+                return match self.participation.get(&chat_id) {
+                    Some((last, _)) => Ok(last.clone()),
+                    None if error.is_permanent() => Err(error.into()),
+                    None => Err(UnknownThread(error).into()),
+                };
+            }
+        };
+        let participation = all
             .into_iter()
             .find(|participation| participation.bot_user_id == self.config.bot_user_id);
-        self.participation.insert(chat_id, participation.clone());
+        self.participation
+            .insert(chat_id, (participation.clone(), false));
         Ok(participation)
     }
 
@@ -3359,11 +3421,11 @@ impl Runtime {
         let followed = if chat_id == self.config.dm_chat_id {
             None
         } else {
-            self.following(chat_id).await
+            self.following(chat_id).await?
         };
         let conversation = if chat_id == self.config.dm_chat_id {
             Conversation::Dm
-        } else if followed != Some(false) && self.is_own_thread(chat_id).await {
+        } else if followed != Some(false) && self.is_own_thread(chat_id).await? {
             Conversation::WorkThread
         } else {
             Conversation::Group
@@ -3596,12 +3658,8 @@ impl Runtime {
         let chat_id = group.chat_id;
         // Addressing the agent can make it follow (Inline's opener rule), so
         // an unknown follow mode is read again on the next message.
-        if self
-            .follows
-            .get(&chat_id)
-            .is_some_and(|(mode, _)| mode.is_none())
-        {
-            self.follows.remove(&chat_id);
+        if let Some((None, read)) = self.follows.get_mut(&chat_id) {
+            *read = None;
         }
         // A command runs once per message. The same message comes back when
         // it is edited or updated (creating a reply thread updates its
@@ -4375,7 +4433,7 @@ impl Runtime {
         }
         // Every path, recovery included, learns a bound thread's project
         // first: its session's registration must name it.
-        self.is_own_thread(chat_id).await;
+        let _ = self.is_own_thread(chat_id).await;
         let result = self.lookup_work(chat_id).await?;
         self.adopt_parent_settings(chat_id).await;
         self.pin_permissions(chat_id).await;
@@ -5865,7 +5923,11 @@ impl Runtime {
             return Err("That is this thread.".to_owned());
         }
         let task = matches!(self.agent.ledger.child(target), Ok(Some(_)));
-        if task || self.is_own_thread(target).await {
+        let own = task || {
+            let own = self.is_own_thread(target).await;
+            own.map_err(|error| error.to_string())?
+        };
+        if own {
             Ok(())
         } else {
             Err("Only your task subthreads and your own work threads take direction. Use send_message to post elsewhere.".to_owned())
@@ -6494,6 +6556,13 @@ fn stops_work(event: &ClientEvent) -> bool {
         super::intake::command_name(message).as_deref(),
         Some("stop" | "release" | "close")
     )
+}
+
+/// Whether Inline answers again about a thread the bridge doesn't know.
+async fn answers_about(bot: &InlineClient, chat_id: i64) -> bool {
+    let away = |error: api::ApiError| !error.is_permanent();
+    !api::get_chat(bot, chat_id).await.is_err_and(away)
+        && !api::participations(bot, chat_id).await.is_err_and(away)
 }
 
 /// One lookup of a thread's work, bounded.

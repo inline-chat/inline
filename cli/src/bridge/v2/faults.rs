@@ -931,7 +931,7 @@ async fn service_messages_are_skipped_but_identical_human_text_still_runs() {
         runtime.own_threads.insert(chat_id, chat_id == 10);
         runtime
             .follows
-            .insert(chat_id, (Some(true), std::time::Instant::now()));
+            .insert(chat_id, (Some(true), Some(std::time::Instant::now())));
         message.chat_id = InlineId::new(chat_id);
         tokio::time::timeout(Duration::from_millis(200), runtime.on_message(&message))
             .await
@@ -2080,7 +2080,7 @@ async fn running_with_owner_away() -> (
     runtime.own_threads.insert(10, true);
     runtime
         .follows
-        .insert(10, (Some(true), std::time::Instant::now()));
+        .insert(10, (Some(true), Some(std::time::Instant::now())));
     for chat_id in [9, 10] {
         runtime.loop_roots.insert(chat_id, chat_id);
     }
@@ -2143,6 +2143,253 @@ async fn stop_drops_messages_waiting_for_their_work_lookup() {
     backend.push_event_batch(vec![typed(9, 515, "and more")]);
     until(|| texts(&harness).len() == 3).await;
     assert_eq!(texts(&harness), ["elsewhere", "something new", "and more"]);
+}
+
+/// What Inline knows about threads, and whether it answers.
+struct Threads {
+    /// Chat → who made it (the bot is 2) and the bot's follow mode in it.
+    chats: HashMap<i64, (i64, proto::DialogFollowMode)>,
+    away: bool,
+    /// The bot's part in them; `None` when only that can't be read.
+    part: Option<proto::AgentParticipationMode>,
+    refused: usize,
+    posts: usize,
+}
+
+fn threads(
+    backend: &inline_client::InMemoryBackend,
+    chats: &[(i64, i64, proto::DialogFollowMode)],
+) -> Arc<Mutex<Threads>> {
+    let threads = Arc::new(Mutex::new(Threads {
+        chats: chats
+            .iter()
+            .map(|(chat, creator, follow)| (*chat, (*creator, *follow)))
+            .collect(),
+        away: false,
+        part: Some(proto::AgentParticipationMode::Active),
+        refused: 0,
+        posts: 0,
+    }));
+    let kept = threads.clone();
+    backend.handle_rpc(move |_, input| {
+        let mut threads = kept.lock().unwrap();
+        let known = |peer: Option<proto::InputPeer>| {
+            let mut chats = threads.chats.iter();
+            chats
+                .find(|(chat, _)| peer == Some(api::chat_peer(**chat)))
+                .map(|(_, known)| *known)
+        };
+        let result = match input {
+            proto::rpc_call::Input::GetChat(input) if !threads.away => {
+                known(input.peer_id).map(|(creator, follow)| {
+                    proto::rpc_result::Result::GetChat(proto::GetChatResult {
+                        chat: Some(proto::Chat {
+                            created_by: Some(creator),
+                            ..Default::default()
+                        }),
+                        dialog: Some(proto::Dialog {
+                            follow_mode: Some(follow as i32),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                })
+            }
+            proto::rpc_call::Input::GetAgentParticipations(_)
+                if !threads.away && threads.part.is_some() =>
+            {
+                Some(proto::rpc_result::Result::GetAgentParticipations(
+                    proto::GetAgentParticipationsResult {
+                        participations: vec![proto::AgentParticipation {
+                            bot_user_id: 2,
+                            mode: threads.part.unwrap() as i32,
+                            ..Default::default()
+                        }],
+                    },
+                ))
+            }
+            proto::rpc_call::Input::GetChat(_)
+            | proto::rpc_call::Input::GetAgentParticipations(_) => {
+                threads.refused += 1;
+                None
+            }
+            proto::rpc_call::Input::SendMessage(input) => {
+                let known = known(input.peer_id).is_some();
+                threads.posts += usize::from(known);
+                None
+            }
+            _ => None,
+        };
+        let lost = || {
+            inline_client::BackendError::new(inline_client::ClientErrorCategory::Network, "lost")
+        };
+        Box::pin(std::future::ready(result.ok_or_else(lost)))
+    });
+    threads
+}
+
+/// Past the point where a message for the agent gets a notice, with this many
+/// chats waiting.
+async fn refused_for_long(threads: &Mutex<Threads>, waiting: usize) {
+    let enough = threads.lock().unwrap().refused + waiting * 2 * HELD_LOOKUPS_BEFORE_NOTICE;
+    until(|| threads.lock().unwrap().refused > enough).await;
+}
+
+fn mention(chat_id: i64, message_id: i64) -> ClientEvent {
+    let mut message = mention_from_agent(message_id);
+    message.chat_id = InlineId::new(chat_id);
+    message.metadata.sender_is_bot = Some(false);
+    ClientEvent::MessageStored { message }
+}
+
+/// While Inline doesn't say whose thread it is, a message waits and nobody is
+/// told: it may be the first of a thread started for the agent, or one between
+/// other people.
+#[tokio::test]
+async fn a_message_waits_until_inline_says_whose_thread_it_is() {
+    use proto::DialogFollowMode::{Following, Unfollowed, Unspecified};
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(
+        &backend,
+        &[
+            (21, 2, Unspecified),
+            (22, 2, Unfollowed),
+            (23, 1, Following),
+            (24, 2, Unspecified),
+        ],
+    );
+    threads.lock().unwrap().away = true;
+    backend.push_event_batch(vec![
+        typed(21, 541, "first"),
+        typed(22, 542, "lunch?"),
+        typed(23, 543, "followed"),
+        typed(24, 544, "do it"),
+        typed(24, 545, "/stop"),
+        typed(24, 546, "after it"),
+        typed(21, 547, "second"),
+        mention(22, 548),
+        typed(10, 549, "elsewhere"),
+    ]);
+    until(|| texts(&harness) == ["elsewhere"]).await;
+    refused_for_long(&threads, 4).await;
+    assert_eq!(texts(&harness), ["elsewhere"]);
+    assert_eq!(threads.lock().unwrap().posts, 0);
+
+    threads.lock().unwrap().away = false;
+    until(|| texts(&harness).len() == 7).await;
+    // Known now, so the next ones don't wait.
+    threads.lock().unwrap().away = true;
+    backend.push_event_batch(vec![
+        typed(21, 550, "third"),
+        typed(23, 551, "followed too"),
+    ]);
+    until(|| texts(&harness).len() == 9).await;
+    let taken = texts(&harness);
+    let of = |wanted: &[&str]| -> Vec<String> {
+        let taken = taken.iter().filter(|text| wanted.contains(&text.as_str()));
+        taken.cloned().collect()
+    };
+    assert_eq!(
+        of(&["first", "second", "third"]),
+        ["first", "second", "third"]
+    );
+    assert_eq!(
+        of(&["followed", "followed too"]),
+        ["followed", "followed too"]
+    );
+    assert_eq!(of(&["do it", "after it"]), ["do it", "after it"]);
+    // Between others, up to the mention.
+    assert_eq!(
+        of(&["lunch?", "@Fault handle this"]),
+        ["@Fault handle this"]
+    );
+}
+
+/// The first mention in a shared thread waits as well when only the agent's
+/// part in it can't be read, and a changed part is read again.
+#[tokio::test]
+async fn a_first_mention_waits_until_the_agents_part_is_known() {
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(&backend, &[(31, 1, proto::DialogFollowMode::Following)]);
+    threads.lock().unwrap().part = None;
+    backend.push_event_batch(vec![mention(31, 551)]);
+    refused_for_long(&threads, 1).await;
+    assert!(texts(&harness).is_empty());
+    assert_eq!(threads.lock().unwrap().posts, 0);
+    threads.lock().unwrap().part = Some(proto::AgentParticipationMode::Active);
+    until(|| texts(&harness).len() == 1).await;
+
+    threads.lock().unwrap().part = Some(proto::AgentParticipationMode::MentionsOnly);
+    backend.push_event_batch(vec![
+        ClientEvent::AgentAccessChanged {
+            chat_id: Some(InlineId::new(31)),
+            user_id: None,
+        },
+        typed(31, 552, "lunch?"),
+        typed(10, 553, "elsewhere"),
+    ]);
+    until(|| texts(&harness).len() == 2).await;
+    assert_eq!(texts(&harness), ["@Fault handle this", "elsewhere"]);
+}
+
+/// A thread between people that is made the agent's: what the bridge knew no
+/// longer counts, and its first message for the agent waits.
+#[tokio::test]
+async fn a_thread_that_changed_while_nothing_ran_is_asked_about_again() {
+    use proto::DialogFollowMode::Unspecified;
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(&backend, &[(32, 1, Unspecified)]);
+    backend.push_event_batch(vec![typed(32, 561, "lunch?"), typed(10, 562, "elsewhere")]);
+    until(|| texts(&harness) == ["elsewhere"]).await;
+    {
+        let mut threads = threads.lock().unwrap();
+        threads.chats.insert(32, (2, Unspecified));
+        threads.away = true;
+    }
+    backend.push_event_batch(vec![
+        ClientEvent::ChatUpserted {
+            chat_id: InlineId::new(32),
+        },
+        typed(32, 563, "now you"),
+    ]);
+    refused_for_long(&threads, 1).await;
+    assert_eq!(texts(&harness), ["elsewhere"]);
+    threads.lock().unwrap().away = false;
+    until(|| texts(&harness).len() == 2).await;
+    assert_eq!(texts(&harness), ["elsewhere", "now you"]);
+}
+
+/// Where the agent works, what the bridge last knew counts: a `/stop` in a
+/// shared thread goes through while Inline answers nothing about it.
+#[tokio::test]
+async fn a_stop_in_a_shared_thread_never_waits_for_inline() {
+    use inline_agent_bridge::harness::{ChildId, ChildKind, ChildRef};
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(&backend, &[(31, 1, proto::DialogFollowMode::Unspecified)]);
+    backend.push_event_batch(vec![mention(31, 571)]);
+    until(|| texts(&harness).len() == 1).await;
+    threads.lock().unwrap().away = true;
+    let stops = || harness.session.stops.lock().unwrap().clone();
+    let works = |id: &str| {
+        *harness.session.children.lock().unwrap() = vec![ChildRef {
+            id: ChildId::new(id).unwrap(),
+            kind: ChildKind::BackgroundTask,
+        }];
+    };
+    works("shell-1");
+    backend.push_event_batch(vec![typed(31, 572, "/stop@fault_bot")]);
+    until(|| stops().len() == 1).await;
+    // Nor after Inline said that who takes part here changed.
+    works("shell-2");
+    backend.push_event_batch(vec![
+        ClientEvent::AgentAccessChanged {
+            chat_id: Some(InlineId::new(31)),
+            user_id: None,
+        },
+        typed(31, 573, "/stop@fault_bot"),
+    ]);
+    until(|| stops().len() == 2).await;
+    assert_eq!(stops(), ["shell-1", "shell-2"]);
 }
 
 /// The sender hears once that a held message still waits, not after
@@ -2303,7 +2550,10 @@ async fn a_held_chat_given_up_answers_only_what_was_for_the_agent() {
     }
     assert_eq!(runtime.held[&9].deliveries.len(), 4);
     runtime
-        .take_held(9, Err(LookupError::Passing("connection closed".into())))
+        .take_held(
+            9,
+            Some(Err(LookupError::Passing("connection closed".into()))),
+        )
         .await
         .unwrap();
     assert_eq!(
