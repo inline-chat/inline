@@ -213,7 +213,11 @@ impl Session for FakeSession {
 
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
         if let Op::Mode { mode } = &op {
+            if self.settings_fail.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(OpError::Rejected("busy".into())) });
+            }
             self.modes.lock().unwrap().push(mode.as_str().to_owned());
+            self.hub.emit(in_mode(mode.as_str()));
         }
         if let Op::Settings { change, .. } = &op {
             if self.settings_fail.load(Ordering::SeqCst) {
@@ -343,6 +347,17 @@ impl Session for FakeSession {
                 outcome,
             })
         })
+    }
+}
+
+/// The agent's word on the permission mode it is in, as Claude Code gives it
+/// with every change.
+fn in_mode(mode: &str) -> Event {
+    Event::Settings {
+        effective: inline_agent_bridge::harness::EffectiveSettings {
+            permission_mode: Some(mode.to_owned()),
+            ..Default::default()
+        },
     }
 }
 
@@ -5283,15 +5298,7 @@ async fn a_permission_mode_picked_between_sessions_reaches_the_next_one() {
     let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
     runtime.ensure_work(9, None).await.unwrap();
     assert_eq!(say(&runtime, 97).await, InputState::Accepted);
-    *harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
-    let (reply, released) = oneshot::channel();
-    let release = Command::Control {
-        control: Control::Release(ReleaseCause::Asked),
-        actor: 1,
-        reply,
-    };
-    runtime.works[&9].tx.send(release).await.unwrap();
-    released.await.unwrap();
+    let_go(&runtime, &harness).await;
     let name = "permissions";
     runtime
         .command(9, 1, Grants::OWNER, name, "plan", &[])
@@ -5301,6 +5308,68 @@ async fn a_permission_mode_picked_between_sessions_reaches_the_next_one() {
     assert_eq!(harness.opened.lock().unwrap().len(), 2);
     assert_eq!(handed_modes(&harness), ["plan"]);
     assert_eq!(say(&runtime, 99).await, InputState::Accepted);
+    assert_eq!(handed_modes(&harness), ["plan"]);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Lets thread 9's session go, as the bridge does once it is idle.
+async fn let_go(runtime: &Runtime, harness: &FakeHarness) {
+    *harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
+    let (reply, released) = oneshot::channel();
+    let release = Command::Control {
+        control: Control::Release(ReleaseCause::Asked),
+        actor: 1,
+        reply,
+    };
+    runtime.works[&9].tx.send(release).await.unwrap();
+    released.await.unwrap();
+}
+
+/// Claude Code opens a session in the thread's permission mode. In a thread in
+/// plan mode it goes back to that one before anything runs, until the plan is
+/// approved or someone picks another mode.
+#[tokio::test]
+async fn a_thread_in_plan_mode_stays_in_it_when_its_session_opens_again() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+    let planned = || harness.session.modes.lock().unwrap().len();
+    let sent = || harness.session.received.lock().unwrap().len();
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 97).await, InputState::Accepted);
+    ask(&runtime, SessionOp::Mode("plan".into())).await;
+    let_go(&runtime, &harness).await;
+    assert_eq!((planned(), sent()), (1, 1));
+    // It doesn't take the mode: the message doesn't run in the other one.
+    harness.session.settings_fail.store(true, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 98).await, InputState::Failed);
+    until(|| posted.lock().unwrap().containing("This was not sent") == 1).await;
+    assert_eq!((planned(), sent()), (1, 1));
+    harness.session.settings_fail.store(false, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 99).await, InputState::Accepted);
+    assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+    assert_eq!((planned(), sent()), (2, 3));
+    // The bridge starts again.
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    drop(runtime);
+    let mut runtime = super::faults::runtime(&mut cleanup, harness.clone());
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 101).await, InputState::Accepted);
+    assert_eq!(planned(), 3);
+    // The plan is approved.
+    harness.session.hub.emit(in_mode("acceptEdits"));
+    let_go(&runtime, &harness).await;
+    assert_eq!(say(&runtime, 102).await, InputState::Accepted);
+    assert_eq!(planned(), 3);
+    // Another mode is picked while nothing is open.
+    ask(&runtime, SessionOp::Mode("plan".into())).await;
+    let_go(&runtime, &harness).await;
+    let name = "permissions";
+    runtime
+        .command(9, 1, Grants::OWNER, name, "plan", &[])
+        .await;
+    assert_eq!(say(&runtime, 103).await, InputState::Accepted);
+    assert_eq!(planned(), 4);
     assert_eq!(handed_modes(&harness), ["plan"]);
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }

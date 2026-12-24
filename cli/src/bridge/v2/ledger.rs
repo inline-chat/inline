@@ -357,11 +357,36 @@ impl Ledger {
     }
 
     pub(crate) fn forget_thread_yes(&self, chat_id: i64) -> rusqlite::Result<()> {
+        self.forget_default_value(&thread_yes_key(chat_id))
+    }
+
+    /// Whether Claude Code is in plan mode in this thread. Kept beside the
+    /// thread's settings, whose mode comes back once the plan is approved.
+    pub(crate) fn thread_plans(&self, chat_id: i64) -> rusqlite::Result<bool> {
+        Ok(self.default_value(&thread_plan_key(chat_id))?.is_some())
+    }
+
+    pub(crate) fn save_thread_plans(&self, chat_id: i64, plans: bool) -> rusqlite::Result<()> {
+        let key = thread_plan_key(chat_id);
+        if plans {
+            self.save_default_value(&key, "on")
+        } else {
+            self.forget_default_value(&key)
+        }
+    }
+
+    /// The work of thread `from`, and its plan mode, goes on in thread `to`.
+    pub(crate) fn move_thread_plans(&self, from: i64, to: i64) -> rusqlite::Result<()> {
+        if self.thread_plans(from)? {
+            self.save_thread_plans(to, true)?;
+            self.save_thread_plans(from, false)?;
+        }
+        Ok(())
+    }
+
+    fn forget_default_value(&self, key: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
-        connection.execute(
-            "DELETE FROM v2_defaults WHERE key = ?1",
-            params![thread_yes_key(chat_id)],
-        )?;
+        connection.execute("DELETE FROM v2_defaults WHERE key = ?1", params![key])?;
         Ok(())
     }
 
@@ -976,6 +1001,10 @@ fn thread_yes_key(chat_id: i64) -> String {
     format!("thread_yes:{chat_id}")
 }
 
+fn thread_plan_key(chat_id: i64) -> String {
+    format!("thread_plan:{chat_id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1070,6 +1099,20 @@ mod tests {
         assert_eq!(ledger.thread_yes(9).unwrap(), None);
         ledger.forget_thread_yes(7).unwrap();
         assert_eq!(ledger.thread_yes(7).unwrap(), None);
+    }
+
+    #[test]
+    fn plan_mode_goes_where_the_work_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        ledger.move_thread_plans(7, 8).unwrap();
+        assert!(!ledger.thread_plans(8).unwrap());
+        ledger.save_thread_plans(7, true).unwrap();
+        ledger.move_thread_plans(7, 8).unwrap();
+        assert!(ledger.thread_plans(8).unwrap());
+        assert!(!ledger.thread_plans(7).unwrap());
+        ledger.save_thread_plans(8, false).unwrap();
+        assert!(!ledger.thread_plans(8).unwrap());
     }
 
     #[test]
