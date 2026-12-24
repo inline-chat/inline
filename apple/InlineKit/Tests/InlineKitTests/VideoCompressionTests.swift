@@ -80,28 +80,33 @@ struct VideoCompressionTests {
     #expect(result.duration == 2)
   }
 
-  @Test("saving memory, a 4K video is re-encoded within what a share extension can spare")
-  func staysWithinMemory() async throws {
+  @Test("saving memory, a 4K video takes far less of it than when each picture is drawn")
+  func takesLessMemory() async throws {
     let videoURL = try await makeTestVideoURL(
       size: CGSize(width: 3_840, height: 2_160), frameCount: 90, fps: 30, moves: true
     )
     defer { try? FileManager.default.removeItem(at: videoURL) }
-    let options = VideoCompressionOptions.upload(for: .camera, forceTranscode: true, savesMemory: true)
 
-    // The least of three, as anything else the process does counts too. Drawn into the frame, this
-    // video takes about 40 MB and a real one about 100; read at the output size, 2 and 40.
-    var least = Double.infinity
-    for _ in 0 ..< 3 {
-      try await Task.sleep(for: .milliseconds(300))
-      let growth = try await peakMemoryGrowth {
-        let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
-        try? FileManager.default.removeItem(at: result.url)
-        #expect(result.width == 1_280)
-        #expect(result.height == 720)
+    /// The least of three, in MB, as anything else the process does counts too.
+    func growth(savesMemory: Bool) async throws -> Double {
+      let options = VideoCompressionOptions.upload(for: .camera, forceTranscode: true, savesMemory: savesMemory)
+      var least = Double.infinity
+      for _ in 0 ..< 3 {
+        try await Task.sleep(for: .milliseconds(300))
+        try await least = min(least, peakMemoryGrowth {
+          let result = try await VideoCompressor.shared.compressVideo(at: videoURL, options: options)
+          try? FileManager.default.removeItem(at: result.url)
+          #expect(result.width == 1_280)
+          #expect(result.height == 720)
+        })
       }
-      least = min(least, growth)
+      return least
     }
-    #expect(least < 20, "took \(Int(least)) MB")
+    // About 2 MB against 40 with video hardware. Without it, as on a virtual Mac, the decoder's own
+    // pictures count in both, so only the difference says anything.
+    let saving = try await growth(savesMemory: true)
+    let drawing = try await growth(savesMemory: false)
+    #expect(saving < drawing - 20, "took \(Int(saving)) MB, drawn \(Int(drawing)) MB")
   }
 
   @Test("saving memory, a turned video stays turned by its header")
