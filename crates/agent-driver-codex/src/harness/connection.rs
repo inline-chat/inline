@@ -583,6 +583,40 @@ fn permission_modes(
     modes
 }
 
+/// Marks what a thread starts on without a pick: the model and level in the
+/// person's Codex settings, which its model list leaves out.
+fn mark_own(models: &mut Vec<DriverModelOption>, config: &Value) {
+    let set = |at| text(config.pointer(at)).filter(|value| !value.trim().is_empty());
+    if let Some(own) = set("/config/model") {
+        for model in models.iter_mut() {
+            model.is_default = model.value == own;
+        }
+        if !models.iter().any(|model| model.is_default) {
+            models.push(DriverModelOption {
+                label: own.clone(),
+                value: own,
+                description: None,
+                reasoning: Vec::new(),
+                default_reasoning: None,
+                is_default: true,
+            });
+        }
+    }
+    let offers = |model: &DriverModelOption, level: &str| {
+        let mut levels = model.reasoning.iter();
+        levels.any(|listed| listed.value == level)
+    };
+    if let Some(level) = set("/config/model_reasoning_effort") {
+        // Inline takes a level only if one of the models lists it.
+        let known = models.iter().any(|model| offers(model, &level));
+        if let Some(own) = models.iter_mut().find(|model| model.is_default)
+            && (offers(own, &level) || own.reasoning.is_empty() && known)
+        {
+            own.default_reasoning = Some(level);
+        }
+    }
+}
+
 fn skill_options(response: &Value) -> Vec<DriverSettingOption> {
     let mut seen = std::collections::HashSet::new();
     response
@@ -618,7 +652,7 @@ impl HarnessDriver for CodexHarness {
         self.info.lock().expect("runtime info poisoned").clone()
     }
 
-    fn models<'a>(&'a self, _scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
+    fn models<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Vec<DriverModelOption>> {
         Box::pin(async move {
             let connection = self.connection().await.map_err(open_to_driver)?;
             let listed = connection
@@ -632,7 +666,7 @@ impl HarnessDriver for CodexHarness {
             else {
                 return Ok(Vec::new());
             };
-            let models = listed
+            let mut models = listed
                 .data
                 .into_iter()
                 .filter(|model| !model.hidden)
@@ -659,6 +693,13 @@ impl HarnessDriver for CodexHarness {
                     is_default: model.is_default,
                 })
                 .collect();
+            if let Some(folder) = &scope.folder
+                && let Ok(config) = connection
+                    .request(super::delivery::config_request(folder))
+                    .await
+            {
+                mark_own(&mut models, &config);
+            }
             Ok(models)
         })
     }
@@ -2350,6 +2391,57 @@ done
             .shutdown()
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn the_default_is_the_model_and_level_set_for_codex() {
+        let model = |value: &str, is_default| DriverModelOption {
+            value: value.to_owned(),
+            label: value.to_owned(),
+            description: None,
+            reasoning: ["low", "ultra"]
+                .map(|level| DriverSettingOption {
+                    value: level.to_owned(),
+                    label: level.to_owned(),
+                    description: None,
+                    disabled: false,
+                })
+                .to_vec(),
+            default_reasoning: Some("low".to_owned()),
+            is_default,
+        };
+        for (config, own, level) in [
+            (serde_json::json!({}), "astra", Some("low")),
+            (
+                serde_json::json!({"model": null, "model_reasoning_effort": "ultra"}),
+                "astra",
+                Some("ultra"),
+            ),
+            (
+                serde_json::json!({"model": "sol", "model_reasoning_effort": "ultra"}),
+                "sol",
+                Some("ultra"),
+            ),
+            // One that Codex doesn't list, and a level it lists nowhere.
+            (
+                serde_json::json!({"model": "mine", "model_reasoning_effort": "ultra"}),
+                "mine",
+                Some("ultra"),
+            ),
+            (
+                serde_json::json!({"model": "mine", "model_reasoning_effort": "odd"}),
+                "mine",
+                None,
+            ),
+        ] {
+            let mut models = vec![model("astra", true), model("sol", false)];
+            mark_own(&mut models, &serde_json::json!({ "config": config }));
+            let mut defaults = models.iter().filter(|model| model.is_default);
+            let default = defaults.next().unwrap();
+            assert_eq!(default.value, own);
+            assert_eq!(default.default_reasoning.as_deref(), level);
+            assert!(defaults.next().is_none());
+        }
     }
 
     #[test]

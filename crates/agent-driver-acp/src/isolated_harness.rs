@@ -317,6 +317,8 @@ impl HarnessDriver for IsolatedAcpHarness {
                 return Err(DriverError::Unavailable("ACP harness stopped".into()));
             }
             let folder = scope.folder.clone().unwrap_or_else(|| PathBuf::from("/"));
+            // A chat's session answers for itself alone: what was picked in it
+            // is not the agent's own choice.
             let existing = self
                 .epochs
                 .lock()
@@ -327,7 +329,7 @@ impl HarnessDriver for IsolatedAcpHarness {
                         || scope
                             .session
                             .as_ref()
-                            .is_some_and(|requested| requested.as_str() != session)
+                            .is_none_or(|requested| requested.as_str() != session)
                     {
                         return None;
                     }
