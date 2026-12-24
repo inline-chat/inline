@@ -28,13 +28,18 @@ enum ShareFileTypes {
     if let pdf = first(.pdf) { return (pdf, .document) }
     if let movie = first(.movie) { return (movie, .video) }
     if !isNamedAsDocument, let image = first(.image) { return (image, .photo) }
-    // Contacts and calendar events are text underneath, but nobody means to send that text. A
-    // Wallet pass doesn't say it is data.
-    if let card = first(.vCard) ?? first(.calendarEvent) ?? identifiers.first(where: cardIdentifiers.contains) {
+    // Contacts, calendar events and tables are text underneath, but nobody means to send that
+    // text. A Wallet pass doesn't say it is data.
+    if let card = first(.vCard) ?? first(.calendarEvent) ?? first(.delimitedText)
+      ?? identifiers.first(where: cardIdentifiers.contains)
+    {
       return (card, .document)
     }
 
     let hasLink = first(.url) != nil
+    // Text named as what it is, such as "notes.txt", is that file. A title such as "About node.js"
+    // names something else.
+    if !hasLink, let named, named.conforms(to: .text), let text = first(named) { return (text, .document) }
     let hasText = first(.text) != nil
     let data = types.first { entry in
       entry.type.conforms(to: .data) &&

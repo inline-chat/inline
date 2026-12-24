@@ -86,11 +86,14 @@ struct ShareFilePreparer: ShareFilePreparing {
     }
   }
 
-  /// Generous: some providers download from iCloud without reporting progress.
-  private static let patience: Duration = .seconds(120)
+  /// How long an app may take to hand over a file without reporting progress. Behind a link to a
+  /// file in iCloud Drive is the whole download, which reports none. Cancel works all along.
+  private static func patience(typeIdentifier: String) -> Duration {
+    typeIdentifier == UTType.fileURL.identifier ? .seconds(30 * 60) : .seconds(120)
+  }
 
   private func loadFile(_ provider: NSItemProvider, typeIdentifier: String, for file: ShareFile) async throws -> Loaded {
-    try await load(file) { load in
+    try await load(file, typeIdentifier: typeIdentifier) { load in
       provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
         guard !load.isDone else { return }
         // The provider's file is gone once this returns, so it is copied here.
@@ -104,10 +107,12 @@ struct ShareFilePreparer: ShareFilePreparing {
   }
 
   private func load(
-    _ file: ShareFile, start: (ShareProviderLoad<Loaded>) -> Progress?
+    _ file: ShareFile, typeIdentifier: String, start: (ShareProviderLoad<Loaded>) -> Progress?
   ) async throws -> Loaded {
     do {
-      return try await ShareProviderLoad<Loaded>().value(patience: Self.patience, start: start)
+      return try await ShareProviderLoad<Loaded>().value(
+        patience: Self.patience(typeIdentifier: typeIdentifier), start: start
+      )
     } catch is ShareProviderStalled {
       Self.log.warning("A shared file never arrived")
       throw ShareError.unreadable(name: file.name)
@@ -115,7 +120,7 @@ struct ShareFilePreparer: ShareFilePreparing {
   }
 
   private func loadItem(_ provider: NSItemProvider, typeIdentifier: String, for file: ShareFile) async throws -> Loaded {
-    try await load(file) { load in
+    try await load(file, typeIdentifier: typeIdentifier) { load in
       provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, error in
         guard !load.isDone else { return }
         let result = Result { () throws -> Loaded in
@@ -148,6 +153,9 @@ struct ShareFilePreparer: ShareFilePreparing {
     if data == nil, file.kind == .photo, let image = item as? PlatformImage {
       // A screenshot shared straight from its editor is an image in memory, not a file.
       data = try MediaSendPreparation.preparePhoto(.platformImage(image)).data
+    }
+    if data == nil, let text = item as? String, typeIdentifier.flatMap({ UTType($0) })?.conforms(to: .text) == true {
+      data = Data(text.utf8)
     }
     guard let data else { throw ShareError.unreadable(name: file.name) }
     if file.kind == .photo {
