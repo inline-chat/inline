@@ -3526,6 +3526,110 @@ async fn a_busy_work_answers_with_a_toast_instead_of_holding_the_agent() {
     assert!(toast.unwrap().contains("busy"));
 }
 
+/// A bridge that ended between stopping an agent and telling Inline leaves
+/// the chat at "Working". The next start corrects it, but nothing that runs
+/// on: a turn this start took over, a session open in a terminal, one in
+/// OpenCode's own service, or another agent's. A usage limit stays too.
+#[tokio::test]
+async fn after_a_crash_only_what_no_longer_runs_turns_idle() {
+    use proto::AgentRunState::{HeldElsewhere, Idle, Waiting, Working};
+    let backend = inline_client::InMemoryBackend::new();
+    // What Inline shows, and since which revision. Chat 9 has session 1.
+    let left = [
+        (1_i64, Waiting),
+        (41, Working),
+        (42, Working),
+        (43, HeldElsewhere),
+        (44, Working),
+        (45, Waiting),
+    ];
+    let left = left.map(|(id, state)| (id, (state as i32, 5_i64)));
+    let shown = Arc::new(Mutex::new(std::collections::BTreeMap::from(left)));
+    let answered = Arc::new(tokio::sync::Semaphore::new(0));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let (kept, gate, said) = (shown.clone(), answered.clone(), opened.clone());
+    backend.handle_rpc(move |_, input| {
+        let (kept, gate, said) = (kept.clone(), gate.clone(), said.clone());
+        Box::pin(async move {
+            match input {
+                proto::rpc_call::Input::GetAgentSessionStates(_) => {
+                    let sessions = kept
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(id, (run_state, _))| proto::AgentSession {
+                            id: *id,
+                            bot_user_id: if *id == 42 { 3 } else { 2 },
+                            provider: match id {
+                                44 => proto::AgentSessionProvider::OpenCode as i32,
+                                _ => proto::AgentSessionProvider::Claude as i32,
+                            },
+                            state: Some(proto::AgentSessionState {
+                                run_state: *run_state,
+                                waiting_reason: match id {
+                                    45 => proto::AgentWaitingReason::Limit as i32,
+                                    _ => proto::AgentWaitingReason::Unspecified as i32,
+                                },
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })
+                        .collect();
+                    gate.acquire().await.unwrap().forget();
+                    Ok(proto::rpc_result::Result::GetAgentSessionStates(
+                        proto::GetAgentSessionStatesResult { sessions },
+                    ))
+                }
+                proto::rpc_call::Input::UpdateAgentSessionState(update) => {
+                    let state = update.state.unwrap();
+                    let mut kept = kept.lock().unwrap();
+                    let shown = kept.entry(update.agent_session_id).or_default();
+                    // As the server: only a newer report counts.
+                    if state.revision > shown.1 {
+                        *shown = (state.run_state, state.revision);
+                    }
+                    Ok(proto::rpc_result::Result::UpdateAgentSessionState(
+                        Default::default(),
+                    ))
+                }
+                other => {
+                    if matches!(other, proto::rpc_call::Input::SendMessage(_)) {
+                        said.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(inline_client::BackendError::new(
+                        inline_client::ClientErrorCategory::Network,
+                        "offline",
+                    ))
+                }
+            }
+        })
+    });
+    let (runtime, harness, mut cleanup) = session_fixture_on(false, true, true, backend);
+    // A message that may have run: the start opens its session to see, and
+    // says so once that is open.
+    let (lost, _) = input(&runtime, 821);
+    runtime.agent.ledger.set(&lost, InputState::Sent).unwrap();
+    let _stop = run_loop(runtime, &mut cleanup).await;
+    until(|| opened.load(Ordering::SeqCst) > 0).await;
+    let turn = TurnId::new("goes-on").unwrap();
+    *harness.session.live.lock().unwrap() = Some(turn.clone());
+    harness.session.hub.emit(Event::Turn {
+        turn,
+        phase: inline_agent_bridge::harness::TurnPhase::Started { inputs: Vec::new() },
+    });
+    let state_of = |id: i64| shown.lock().unwrap()[&id].0;
+    until(|| state_of(1) == Working as i32).await;
+    // Only now does the start learn what was left, session 1 among it.
+    answered.add_permits(1);
+    until(|| state_of(41) == Idle as i32).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(state_of(1), Working as i32);
+    assert_eq!(state_of(42), Working as i32);
+    assert_eq!(state_of(43), HeldElsewhere as i32);
+    assert_eq!(state_of(44), Working as i32);
+    assert_eq!(state_of(45), Waiting as i32);
+}
+
 /// While one chat's agent takes its time to stop, the agent's other chats go
 /// on, and whoever stopped it hears that it is busy.
 #[tokio::test]

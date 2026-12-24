@@ -245,6 +245,12 @@ pub(crate) async fn report_runtime(
     call!(bot, ReportAgentRuntime, input)
 }
 
+/// The sessions Inline does not show as idle, in every chat this bot can see.
+pub(crate) async fn active_sessions(bot: &InlineClient) -> ApiResult<Vec<proto::AgentSession>> {
+    let input = proto::GetAgentSessionStatesInput { peer_id: None };
+    call!(bot, GetAgentSessionStates, input).map(|result| result.sessions)
+}
+
 pub(crate) async fn update_session_state(
     bot: &InlineClient,
     agent_session_id: i64,

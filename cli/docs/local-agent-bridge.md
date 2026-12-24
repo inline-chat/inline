@@ -329,6 +329,7 @@ Implemented in `bridge/update_supervisor.rs` and `bridge/update_activity.rs`.
 - `status` and `doctor` show the running version, the supervisor's version and
   pending updates. The binary in the bridge `bin` directory is the supervisor's.
 - Restarts keep session bindings, thread settings and durable delivery records.
+  A session a crash left at "Working" is reported idle at the next start.
   A message that never reached the agent runs after the restart, read again
   from Inline, so an edit counts and a deleted one does not run. Until Inline
   answers it waits like any message whose thread can't be looked up
