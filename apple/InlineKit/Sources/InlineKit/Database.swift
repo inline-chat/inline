@@ -1999,6 +1999,10 @@ public extension AppDatabase {
         )
       }
       try clearDB()
+      #if os(iOS)
+      // Signing out clears the data in place, so renamed copies of older data go too, and only here.
+      LostDatabaseKeyRecovery.removeAllCopies(of: getDatabaseUrl().deletingLastPathComponent())
+      #endif
 
       do {
         // Reset the database passphrase to a default value
@@ -2365,9 +2369,18 @@ public extension AppDatabase {
     let databaseUrl = getDatabaseUrl()
     pathSpan.end()
     let databasePath = databaseUrl.path
+    // One read per launch: the put-back below and the decision to create a database use the same answer.
+    let keySpan = PerformanceTrace.begin("DatabaseKeyLoad", category: .launch)
+    let keyAvailability = DatabaseKeyStore.load()
+    keySpan.end()
     #if os(iOS)
     // A database moved aside by lost-key recovery goes back when its key is in the keychain again.
-    LostDatabaseKeyRecovery.putBackAtLaunch(directory: databaseUrl.deletingLastPathComponent())
+    let newDatabase = LostDatabaseKeyRecovery.launchStepAtStart(
+      directory: databaseUrl.deletingLastPathComponent(),
+      key: keyAvailability
+    ).newDatabase
+    #else
+    let newDatabase = LostDatabaseKeyRecovery.NewDatabase.allowed
     #endif
     let fileManager = FileManager.default
     let fileExists = fileManager.fileExists(atPath: databasePath)
@@ -2402,9 +2415,6 @@ public extension AppDatabase {
     var pathForLog = databasePath
     pathForLog.replace(" ", with: "\\ ")
     log.debug("Database path: \(pathForLog)")
-    let keySpan = PerformanceTrace.begin("DatabaseKeyLoad", category: .launch)
-    let keyAvailability = DatabaseKeyStore.load()
-    keySpan.end()
     log.info(
       "Database config: build=\(buildFlavor)" +
         " profile=\(ProjectConfig.userProfile ?? "default")" +
@@ -2459,7 +2469,32 @@ public extension AppDatabase {
 
     // If the database file doesn't exist yet, only create it when the keychain is available.
     if fileExists == false {
-      switch DatabaseKeyStore.getOrCreate() {
+      // The launch's read stands, except that a key it did not find is added (never written over).
+      let newKey: DatabaseKeyAvailability? = switch newDatabase {
+        case .allowed:
+          keyAvailability == .notFound ? DatabaseKeyStore.getOrCreate() : keyAvailability
+        case .onlyUnderAddedKey:
+          switch DatabaseKeyStore.createIfAbsent() {
+            case .created: DatabaseKeyStore.load()
+            case .alreadyExists: nil
+            case .locked: .locked
+            case let .error(status): .error(status: status)
+          }
+        case .refused:
+          nil
+      }
+      guard let newKey else {
+        // A renamed database may still open with the key that is there. A new empty one under that key would sit
+        // beside it; the next promotion reads the key again and puts the folder back.
+        log.warning("Renamed database may still open; using in-memory database until it can be put back")
+        return admit(openInMemory(after: PersistentStoreOpenFailure(
+          reason: .unknown,
+          disposition: .retryable,
+          sqliteCode: nil,
+          sqliteExtendedCode: nil
+        )))
+      }
+      switch newKey {
         case let .available(key):
           do {
             return try admit(openPersistent(passphrase: key, candidateLabel: "new_db_key"))
@@ -2488,7 +2523,7 @@ public extension AppDatabase {
       }
     }
 
-    let dbKey: String? = switch DatabaseKeyStore.load() {
+    let dbKey: String? = switch keyAvailability {
       case let .available(key):
         key
       default:
