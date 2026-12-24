@@ -30,6 +30,7 @@ import {
 import { getCurrentSpaceMembership } from "@in/server/modules/authorization/spaceMembershipLifecycle"
 import { ensureBotCanReach } from "@in/server/modules/contacts/contacts"
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
@@ -482,6 +483,7 @@ export async function importAgentGrants(
       })))
       .onConflictDoNothing()
       .returning()
+    await lockUsersInOrder(tx, saved.flatMap((row) => grantRecipients(editor, subjectOf(row))))
     for (const row of saved) live.push(...await enqueueGrantUpdates(tx, editor, subjectOf(row), row))
   })
   publishGrantUpdates(live)
@@ -515,6 +517,7 @@ export async function insertSystemGrants(
   await lockBotGrants(tx, bot.id)
   const rows: DbAgentGrant[] = []
   const live: LiveGrantUpdate[] = []
+  await lockUsersInOrder(tx, subjects.flatMap((subject) => grantRecipients(editor, subject)))
   for (const subject of subjects) {
     if (subject.kind === "user" && (subject.id === ownerUserId || subject.id === bot.id)) continue
     const [saved] = await tx
@@ -553,6 +556,7 @@ export async function revokeSystemGrants(
     ))
     .returning()
   const live: LiveGrantUpdate[] = []
+  await lockUsersInOrder(tx, rows.flatMap((row) => grantRecipients(editor, subjectOf(row))))
   for (const row of rows) live.push(...await enqueueGrantUpdates(tx, editor, subjectOf(row), row))
   return { rows, publish: () => publishGrantUpdates(live) }
 }
@@ -563,14 +567,24 @@ export async function revokeSystemGrants(
 
 type LiveGrantUpdate = { userId: number; update: Update }
 
-/** Durable user-bucket rows inside the transaction; live pushes after commit. */
+/**
+ * A space or group grant reaches its members through access checks, not updates,
+ * and only the bot hears about it: current apps would show it as a grant for user 0.
+ */
+function grantRecipients(editor: GrantEditor, subject: GrantSubject): number[] {
+  return subject.kind === "user" ? [...new Set([editor.ownerUserId, editor.bot.id, subject.id])] : [editor.bot.id]
+}
+
+/**
+ * Durable user-bucket rows inside the transaction; live pushes after commit.
+ * Before several of these, lock all their recipients with `lockUsersInOrder`.
+ */
 async function enqueueGrantUpdates(
   tx: Transaction,
   editor: GrantEditor,
   subject: GrantSubject,
   row: DbAgentGrant,
 ): Promise<LiveGrantUpdate[]> {
-  const live: LiveGrantUpdate[] = []
   const payload = {
     botUserId: BigInt(editor.bot.id),
     userId: BigInt(subject.kind === "user" ? subject.id : 0),
@@ -578,26 +592,19 @@ async function enqueueGrantUpdates(
     revision: row.revision,
     subject: encodeSubject(subject),
   }
-  // A space or group grant reaches its members through access checks, not updates,
-  // and only the bot hears about it: current apps would show it as a grant for user 0.
-  const recipients = subject.kind === "user"
-    ? [editor.ownerUserId, editor.bot.id, subject.id]
-    : [editor.bot.id]
-  for (const userId of new Set(recipients)) {
-    const durable = await UserBucketUpdates.enqueue(
-      { userId, update: { oneofKind: "userAgentGrant", userAgentGrant: payload } },
-      { tx },
-    )
-    live.push({
-      userId,
-      update: {
-        seq: durable.seq,
-        date: encodeDateStrict(durable.date),
-        update: { oneofKind: "agentGrant", agentGrant: payload },
-      },
-    })
-  }
-  return live
+  const userIds = grantRecipients(editor, subject)
+  const durable = await UserBucketUpdates.enqueueMany(
+    userIds.map((userId) => ({ userId, update: { oneofKind: "userAgentGrant", userAgentGrant: payload } })),
+    { tx },
+  )
+  return userIds.map((userId, index) => ({
+    userId,
+    update: {
+      seq: durable[index]!.seq,
+      date: encodeDateStrict(durable[index]!.date),
+      update: { oneofKind: "agentGrant", agentGrant: payload },
+    },
+  }))
 }
 
 function publishGrantUpdates(live: readonly LiveGrantUpdate[]): void {

@@ -1,4 +1,5 @@
 import { makeConnectionAdmission, REALTIME_FRAME_BYTES, PREAUTH_FRAME_BYTES, type ConnectionLease } from "../../realtime/admission"
+import { ClientMessage } from "@inline-chat/protocol/core"
 import type {
   Server,
   ServerWebSocket,
@@ -26,14 +27,31 @@ import {
 import type {
   RealtimeRequestMetadata,
 } from "../../realtime/types"
+import { Log } from "@in/server/utils/log"
+import { BoundedLogAggregator } from "@in/server/utils/logging/boundedLogAggregator"
 import {
   RealtimeConnectionId,
   toRealtimeMetadataValue,
 } from "../../realtime/transportSchema.effect"
 
 const REALTIME_PATH = "/realtime"
+export const realtimeLog = new Log("Realtime.Host")
+const MAX_FRAMES_PER_SECOND_BEFORE_SIGN_IN = 120
 /**
- * Abuse backstop for frames of any kind awaiting their handler on one socket.
+ * A client that starts several threads at once sends well over a hundred
+ * frames in a second. Its open calls have their own, lower limit (64).
+ */
+const MAX_FRAMES_PER_SECOND = 600
+/**
+ * Nothing is done in reply to an acknowledgement, so a signed-in socket's
+ * acknowledgements have their own count and do not use up the frames above or
+ * the pending frames below.
+ */
+const MAX_ACKNOWLEDGEMENTS_PER_SECOND = 600
+/** An id, a sequence number and the acknowledged id take 30 bytes at most. */
+const MAX_ACKNOWLEDGEMENT_BYTES = 32
+/**
+ * Abuse backstop for other frames awaiting their handler on one socket.
  * In-flight RPC calls have their own, lower limit (64, answered with
  * RATE_LIMIT) in the protocol handler; this only closes floods well beyond it.
  */
@@ -50,7 +68,7 @@ export interface RealtimeWebSocketData {
   isAuthenticated?: (() => boolean) | undefined
   pendingMessages?: number | undefined
   pendingBytes?: number | undefined
-  messageWindow?: { start: number; count: number } | undefined
+  messageWindow?: { start: number; count: number; acknowledgements: number } | undefined
   closed: boolean
   connection:
     | Promise<
@@ -146,6 +164,16 @@ const binaryFrame = (
     message.byteLength,
   )
 
+/** Uses the session's own decoder, so only what it handles as an acknowledgement counts as one. */
+const isAcknowledgement = (message: string | Buffer<ArrayBuffer>): boolean => {
+  if (typeof message === "string" || message.byteLength > MAX_ACKNOWLEDGEMENT_BYTES) return false
+  try {
+    return ClientMessage.fromBinary(binaryFrame(message)).body.oneofKind === "ack"
+  } catch {
+    return false
+  }
+}
+
 /**
  * Raw Bun WebSocket transport for Inline's protobuf realtime protocol.
  *
@@ -180,6 +208,25 @@ export const makeCoreRealtimeTransport = <
   const admission = makeConnectionAdmission()
   let pendingMessages = 0
   let pendingBytes = 0
+  const limitLogs = new BoundedLogAggregator(60_000, 1_024)
+
+  const closeAtLimit = (socket: ServerWebSocket<RealtimeWebSocketData>, limit: string): void => {
+    const { id, metadata, messageWindow } = socket.data
+    const log = limitLogs.record(`${limit}:${metadata?.ip ?? "unknown"}`)
+    if (log.emit) {
+      realtimeLog.warn("Realtime connection closed at a limit", {
+        limit,
+        connectionId: id,
+        userAgent: metadata?.userAgent,
+        frames: messageWindow?.count,
+        acknowledgements: messageWindow?.acknowledgements,
+        pendingFrames: socket.data.pendingMessages ?? 0,
+        pendingBytes: socket.data.pendingBytes ?? 0,
+        suppressedCount: log.suppressedCount,
+      })
+    }
+    socket.close(1013, "Realtime capacity reached")
+  }
 
   const track = (
     operation: Promise<void>,
@@ -273,15 +320,30 @@ export const makeCoreRealtimeTransport = <
         const now = Date.now()
         let window = socket.data.messageWindow
         if (!window || now - window.start >= 1_000) {
-          window = { start: now, count: 0 }
+          window = { start: now, count: 0, acknowledgements: 0 }
           socket.data.messageWindow = window
         }
-        if (++window.count > 120 || (socket.data.pendingMessages ?? 0) >= MAX_PENDING_FRAMES_PER_SOCKET || pendingMessages >= 2_048 ||
-          (socket.data.pendingBytes ?? 0) + length > 32 * 1024 * 1024 || pendingBytes + length > 128 * 1024 * 1024) {
-          socket.close(1013, "Realtime capacity reached")
+        const signedIn = socket.data.isAuthenticated?.() === true
+        const acknowledgement = signedIn && isAcknowledgement(message)
+        const pendingFrame = acknowledgement ? 0 : 1
+        if (acknowledgement) window.acknowledgements++
+        else window.count++
+        const limit = window.count > (signedIn ? MAX_FRAMES_PER_SECOND : MAX_FRAMES_PER_SECOND_BEFORE_SIGN_IN)
+          ? "frames per second"
+          : window.acknowledgements > MAX_ACKNOWLEDGEMENTS_PER_SECOND
+          ? "acknowledgements per second"
+          : (socket.data.pendingMessages ?? 0) + pendingFrame > MAX_PENDING_FRAMES_PER_SOCKET
+          ? "pending frames"
+          : (socket.data.pendingBytes ?? 0) + length > 32 * 1024 * 1024
+          ? "pending bytes"
+          : pendingMessages >= 2_048 || pendingBytes + length > 128 * 1024 * 1024
+          ? "pending on all connections"
+          : undefined
+        if (limit !== undefined) {
+          closeAtLimit(socket, limit)
           return
         }
-        socket.data.pendingMessages = (socket.data.pendingMessages ?? 0) + 1
+        socket.data.pendingMessages = (socket.data.pendingMessages ?? 0) + pendingFrame
         socket.data.pendingBytes = (socket.data.pendingBytes ?? 0) + length
         pendingMessages++
         pendingBytes += length
@@ -291,7 +353,7 @@ export const makeCoreRealtimeTransport = <
             if (!connection || socket.data.closed) { socket.close(1011, "Realtime session unavailable"); return }
             await runPromiseExit(connection.receive(typeof message === "string" ? message : binaryFrame(message)))
           } finally {
-            socket.data.pendingMessages = (socket.data.pendingMessages ?? 1) - 1
+            socket.data.pendingMessages = (socket.data.pendingMessages ?? pendingFrame) - pendingFrame
             socket.data.pendingBytes = (socket.data.pendingBytes ?? length) - length
             pendingMessages--
             pendingBytes -= length

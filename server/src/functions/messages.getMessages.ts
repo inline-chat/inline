@@ -1,7 +1,8 @@
-import type { InputPeer, Message } from "@inline-chat/protocol/core"
+import type { InputPeer, MessageAcks, Message } from "@inline-chat/protocol/core"
 import { MessageModel, type DbFullMessage } from "@in/server/db/models/messages"
 import type { FunctionContext } from "@in/server/functions/_types"
 import { getMessageThreadProjectionsMap } from "@in/server/modules/subthreads"
+import { getMessageAcknowledgements } from "@in/server/db/models/acknowledgements"
 import { Encoders } from "@in/server/realtime/encoders/encoders"
 import { applyUnreadActivityFlags } from "@in/server/modules/activityItems"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
@@ -15,6 +16,7 @@ type Input = {
 
 type Output = {
   messages: Message[]
+  messageAcks: MessageAcks
   seq: bigint
 }
 
@@ -27,7 +29,7 @@ export const getMessages = async (input: Input, context: FunctionContext): Promi
 
   return withHistorySnapshot(input.peerId, context.currentUserId, async (tx, chat) => {
     if (input.messageIds.length === 0) {
-      return { messages: [], seq: BigInt(chat.updateSeq ?? 0) }
+      return { messages: [], messageAcks: { acks: [], users: [] }, seq: BigInt(chat.updateSeq ?? 0) }
     }
 
     const uniqueIds = uniqueMessageIds(input.messageIds)
@@ -54,7 +56,10 @@ export const getMessages = async (input: Input, context: FunctionContext): Promi
     })
     await applyUnreadActivityFlags({ userId: context.currentUserId, chatId: chat.id, messages: encodedMessages, tx })
 
-    return { seq: BigInt(chat.updateSeq ?? 0), messages: encodedMessages }
+    return {
+      seq: BigInt(chat.updateSeq ?? 0), messages: encodedMessages,
+      messageAcks: await getMessageAcknowledgements(tx, chat.id, orderedMessages.map(message => message.messageId)),
+    }
   })
 }
 

@@ -85,7 +85,8 @@ export const readMessages = async (input: Input, context: FunctionContext): Prom
     // User-bucket sequence allocation and dialog mutation share the same
     // deterministic owner order: users, then dialogs. This makes the durable
     // projection commit in the same order as the state it describes.
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("update").limit(1)
+    // NO KEY UPDATE is enough: no user key changes here.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, context.currentUserId)).for("no key update").limit(1)
 
     const existing = await tx
       .select({

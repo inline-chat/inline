@@ -27,6 +27,7 @@ import { ensureCanCreateSpaceThread } from "@in/server/modules/authorization/spa
 import { UserBucketUpdates } from "@in/server/modules/updates/userBucketUpdates"
 import type { Transaction } from "@in/server/db/types"
 import { allocateThreadNumber } from "@in/server/modules/threadNumbers"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { encodeAgentThreadContext, validateAgentThreadContext } from "@in/server/modules/agentConfiguration"
 import { getPublicSpaceBotUserIds } from "@in/server/functions/bot.peerDiscovery"
 
@@ -197,6 +198,8 @@ export async function createChat(
       dialog: createdDialog,
       accessUpdates,
     } = await db.transaction(async (tx) => {
+      // A home thread is numbered under its creator, then stores an update for everyone else.
+      if (!hasSpaceId) await lockUsersInOrder(tx, participantUserIds)
       const threadNumber = await allocateThreadNumber(
         tx,
         hasSpaceId
@@ -307,6 +310,8 @@ export async function createChat(
       dialog: createdDialog,
       accessUpdates: initialAccessUpdates,
     } = await db.transaction(async (tx) => {
+      // A home thread is numbered under its creator, then stores an update for everyone else.
+      if (!hasSpaceId) await lockUsersInOrder(tx, participantUserIds)
       const threadNumber = await allocateThreadNumber(
         tx,
         hasSpaceId

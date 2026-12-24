@@ -55,7 +55,8 @@ export function referenceData(payload: StoredPayload, selector: McpEventSelector
     case "deleteMessages": data.messageIds = messageIds(payload.deleteMessages.msgIds); break
     case "messageAttachment": data.messageId = stringId(payload.messageAttachment.msgId); break
     case "pinnedMessages": data.messageIds = messageIds(payload.pinnedMessages.messageIds); break
-    case "acknowledgement": data.messageId = stringId(payload.acknowledgement.maxId); data.userId = stringId(payload.acknowledgement.userId); break
+    // An exact change names the message that changed; max_id is the legacy marker, which an undo can leave elsewhere.
+    case "acknowledgement": data.messageId = stringId(payload.acknowledgement.messageAck?.messageId ?? payload.acknowledgement.maxId); data.userId = stringId(payload.acknowledgement.userId); break
     case "participantAdd": data.userId = stringId(payload.participantAdd.participant?.userId); break
     case "participantDelete": data.userId = stringId(payload.participantDelete.userId); break
     case "participantGroupAdd": data.groupId = stringId(payload.participantGroupAdd.groupParticipant?.groupId); break

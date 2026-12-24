@@ -28,6 +28,7 @@ import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
 import { hasImportedAgentMessages } from "@in/server/modules/agentSessions/service"
 import { decryptSystemMessagePayload } from "@in/server/modules/systemMessages/payload"
+import { DeliverySteps } from "@in/server/modules/message/delivery/steps"
 
 type Input = {
   messageIds: bigint[]
@@ -120,52 +121,65 @@ async function deleteMessageWithOptions(
   const ordinaryMessageIds = input.messageIds.filter((id) => !quietGeneratedIds.has(Number(id)))
   const onlyQuietGenerated = selectedRows.length > 0 && ordinaryMessageIds.length === 0
 
-  let { update, metadataChatUpdates } = await MessageModel.deleteMessages(input.messageIds, chat.id)
-  if (!options.trustedPlacementCleanup && ordinaryMessageIds.length > 0) {
-    BotUpdateProjector.messageRoutesDeleted({ chatId: chat.id, messageIds: ordinaryMessageIds })
-  }
-  const backlinkSelfUpdates = await deleteBacklinkMessages(backlinkMessages, {
-    currentUserId: context.currentUserId,
-  })
+  const { update, metadataChatUpdates } = await MessageModel.deleteMessages(input.messageIds, chat.id)
+  const { currentUserId } = context
+  const deletion: StoredDeletion = { inputPeer: input.peer, messageIds: input.messageIds, currentUserId, update }
 
-  const { selfUpdates, updateGroup } = await pushUpdates({
-    inputPeer: input.peer,
-    messageIds: input.messageIds,
-    currentUserId: context.currentUserId,
-    update,
-  })
-
-  const { selfUpdates: metadataSelfUpdates } = await pushChatMetadataUpdates({
-    currentUserId: context.currentUserId,
-    chatUpdates: metadataChatUpdates,
-  })
-
-  if (isReplyThread(chat) && !onlyQuietGenerated) {
-    await emitMessageSubthreadUpdateIfNeeded({
-      chatId: chat.id,
-      currentUserId: context.currentUserId,
-    })
-  } else if (isLinkedSubthread(chat) && !onlyQuietGenerated) {
-    queueSubthreadParentUpdate({
-      chatId: chat.id,
-      currentUserId: context.currentUserId,
-      reason: "message deletion",
-    })
+  // The messages are gone, so nothing after this may fail the delete: the person would see an error, and
+  // asking again is refused because there is nothing left to delete.
+  const steps = new DeliverySteps({ chatId: chat.id, messageId: Number(input.messageIds[0]) })
+  /** Tries once while the person waits, and goes on in the background if that fails. */
+  const attempt = async <T>(name: string, work: () => Promise<T>): Promise<T | undefined> => {
+    const done = await steps.run(name, async () => ({ value: await work() }))
+    if (!done) steps.background(name, () => steps.retry(name, work))
+    return done?.value
   }
 
   if (!options.trustedPlacementCleanup && ordinaryMessageIds.length > 0) {
-    await Promise.all(
-      updateGroup.userIds.map(async (userId) => {
-        await Notifications.sendMessageDeletedToUser({
-          userId,
-          threadId: `chat_${chat.id}`,
-          messageIds: ordinaryMessageIds.map((id) => id.toString()),
-        })
-      }),
+    steps.start("tell bots about the deletion", () =>
+      BotUpdateProjector.messageRoutesDeleted({ chatId: chat.id, messageIds: ordinaryMessageIds }),
     )
   }
+  const backlinkSelfUpdates = await attempt("delete links back to the messages", () =>
+    deleteBacklinkMessages(backlinkMessages, { currentUserId }),
+  )
 
-  return { updates: [...selfUpdates, ...metadataSelfUpdates, ...backlinkSelfUpdates] }
+  const audience = await attempt("push the deletion", () => pushUpdates(deletion))
+
+  const metadata = await attempt("push the threads that lost their message", () =>
+    pushChatMetadataUpdates({ currentUserId, chatUpdates: metadataChatUpdates }),
+  )
+
+  if (isReplyThread(chat) && !onlyQuietGenerated) {
+    await attempt("update the reply thread's card", () =>
+      emitMessageSubthreadUpdateIfNeeded({ chatId: chat.id, currentUserId }),
+    )
+  } else if (isLinkedSubthread(chat) && !onlyQuietGenerated) {
+    queueSubthreadParentUpdate({ chatId: chat.id, currentUserId, reason: "message deletion" })
+  }
+
+  if (!options.trustedPlacementCleanup && ordinaryMessageIds.length > 0) {
+    await attempt("remove the messages' notifications", async () => {
+      const { userIds } = audience ?? (await getUpdateGroupFromInputPeer(input.peer, { currentUserId }))
+      await Promise.all(
+        userIds.map((userId) =>
+          Notifications.sendMessageDeletedToUser({
+            userId,
+            threadId: `chat_${chat.id}`,
+            messageIds: ordinaryMessageIds.map((id) => id.toString()),
+          }),
+        ),
+      )
+    })
+  }
+
+  return {
+    updates: [
+      deletionUpdateFor(currentUserId, deletion),
+      ...(metadata?.selfUpdates ?? []),
+      ...(backlinkSelfUpdates ?? []),
+    ],
+  }
 }
 
 async function ensureDeleteAllowed(input: {
@@ -214,85 +228,41 @@ async function ensureDeleteAllowed(input: {
 // Updates
 // ------------------------------------------------------------
 
-/** Push updates for delete messages */
-const pushUpdates = async ({
-  inputPeer,
-  messageIds,
-  currentUserId,
-  update,
-}: {
+type StoredDeletion = {
   inputPeer: InputPeer
   messageIds: bigint[]
   currentUserId: number
   update: UpdateSeqAndDate
-}): Promise<{ selfUpdates: Update[]; updateGroup: UpdateGroup }> => {
-  const updateGroup = await getUpdateGroupFromInputPeer(inputPeer, { currentUserId })
+}
 
-  let selfUpdates: Update[] = []
-
-  if (updateGroup.type === "dmUsers") {
-    updateGroup.userIds.forEach((userId) => {
-      const encodingForInputPeer: InputPeer =
-        userId === currentUserId ? inputPeer : { type: { oneofKind: "user", user: { userId: BigInt(currentUserId) } } }
-
-      let newMessageUpdate: Update = {
-        update: {
-          oneofKind: "deleteMessages",
-          deleteMessages: {
-            messageIds: messageIds.map((id) => BigInt(id)),
-            peerId: Encoders.peerFromInputPeer({ inputPeer: encodingForInputPeer, currentUserId }),
-          },
-        },
-        seq: update.seq,
-        date: encodeDateStrict(update.date),
-      }
-
-      if (userId === currentUserId) {
-        // current user gets the message id update and new message update
-        RealtimeUpdates.pushToUser(userId, [
-          // order matters here
-          newMessageUpdate,
-        ])
-        selfUpdates = [
-          // order matters here
-          newMessageUpdate,
-        ]
-      } else {
-        // other users get the message only
-        RealtimeUpdates.pushToUser(userId, [newMessageUpdate])
-      }
-    })
-  } else if (updateGroup.type === "threadUsers") {
-    updateGroup.userIds.forEach((userId) => {
-      // New updates
-      let newMessageUpdate: Update = {
-        update: {
-          oneofKind: "deleteMessages",
-          deleteMessages: {
-            messageIds: messageIds.map((id) => BigInt(id)),
-            peerId: Encoders.peerFromInputPeer({ inputPeer, currentUserId }),
-          },
-        },
-        seq: update.seq,
-        date: encodeDateStrict(update.date),
-      }
-
-      if (userId === currentUserId) {
-        // current user gets the message id update and new message update
-        RealtimeUpdates.pushToUser(userId, [
-          // order matters here
-          newMessageUpdate,
-        ])
-        selfUpdates = [
-          // order matters here
-          newMessageUpdate,
-        ]
-      } else {
-        // other users get the message only
-        RealtimeUpdates.pushToUser(userId, [newMessageUpdate])
-      }
-    })
+/** In a direct chat each side knows the chat as the other person. */
+function deletionUpdateFor(
+  userId: number,
+  { inputPeer, messageIds, currentUserId, update }: StoredDeletion,
+  isPrivate = false,
+): Update {
+  const peerForUser: InputPeer =
+    isPrivate && userId !== currentUserId
+      ? { type: { oneofKind: "user", user: { userId: BigInt(currentUserId) } } }
+      : inputPeer
+  return {
+    update: {
+      oneofKind: "deleteMessages",
+      deleteMessages: {
+        messageIds: messageIds.map((id) => BigInt(id)),
+        peerId: Encoders.peerFromInputPeer({ inputPeer: peerForUser, currentUserId }),
+      },
+    },
+    seq: update.seq,
+    date: encodeDateStrict(update.date),
   }
+}
 
-  return { selfUpdates, updateGroup }
+/** Tells everyone in the chat, on every device, that the messages are gone. */
+const pushUpdates = async (deletion: StoredDeletion): Promise<UpdateGroup> => {
+  const updateGroup = await getUpdateGroupFromInputPeer(deletion.inputPeer, { currentUserId: deletion.currentUserId })
+  for (const userId of updateGroup.userIds) {
+    RealtimeUpdates.pushToUser(userId, [deletionUpdateFor(userId, deletion, updateGroup.type === "dmUsers")])
+  }
+  return updateGroup
 }

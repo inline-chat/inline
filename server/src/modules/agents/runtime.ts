@@ -239,15 +239,13 @@ export async function enqueueRuntimeChange(
     ...(options.includeBot && row.botUserId !== ownerUserId ? [{ userId: row.botUserId, runtime: ownerView }] : []),
     ...audience.map((userId) => ({ userId, runtime: otherView })),
   ]
-  const deliveries: RuntimeDelivery[] = []
-  for (const { userId, runtime } of recipients) {
-    const durable = await UserBucketUpdates.enqueue(
-      { userId, update: { oneofKind: "userAgentRuntime", userAgentRuntime: { runtime } } },
-      { tx },
-    )
-    deliveries.push({ userId, runtime, durable })
-  }
-  return deliveries
+  const durable = await UserBucketUpdates.enqueueMany(
+    recipients.map(({ userId, runtime }) => ({
+      userId, update: { oneofKind: "userAgentRuntime", userAgentRuntime: { runtime } },
+    })),
+    { tx },
+  )
+  return recipients.map((recipient, index) => ({ ...recipient, durable: durable[index]! }))
 }
 
 export function pushRuntimeChange(deliveries: RuntimeDelivery[]): void {

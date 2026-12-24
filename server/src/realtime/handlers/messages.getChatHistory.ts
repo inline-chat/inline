@@ -48,5 +48,5 @@ export const getChatHistory = async (
     },
   )
 
-  return { seq: result.seq, messages: result.messages, acknowledgements: result.acknowledgements }
+  return result
 }

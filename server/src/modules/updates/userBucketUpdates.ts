@@ -2,11 +2,12 @@ import { db } from "@in/server/db"
 import type { Transaction } from "@in/server/db/types"
 import { UpdatesModel } from "@in/server/db/models/updates"
 import { updates, UpdateBucket, users } from "@in/server/db/schema"
-import { asc, eq, inArray, sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import type { ServerUpdate } from "@in/server/protocol/server"
 import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
 import type { UpdateSeqAndDate } from "@in/server/db/models/updates"
 import { acquireUpdateDiscoveryWriterFence } from "@in/server/modules/updates/updateDiscoveryBarrier"
+import { lockUsersInOrder } from "@in/server/modules/users/lockUsersInOrder"
 import { publishDurableReference } from "@in/server/modules/internalMessaging/durable"
 import { registerPostCommitHook, type PostCommitHook } from "@in/server/db/commitHooks"
 import { RecentRealtimeBuckets } from "@in/server/db/models/recentRealtimeBuckets"
@@ -207,16 +208,9 @@ const insertUserUpdates = async (
   const databaseDate = await acquireUpdateDiscoveryWriterFence(tx)
   // Lock owners in ascending id order before touching them, the order the
   // per-update loop used; a multi-row UPDATE alone does not fix its order.
-  // Only counters change, so rows that name an owner may still be stored
-  // meanwhile: FOR UPDATE deadlocks when two transactions have stored such rows.
-  const locked = await tx
-    .select({ id: users.id })
-    .from(users)
-    .where(inArray(users.id, userIds))
-    .orderBy(asc(users.id))
-    .for("no key update")
+  const locked = await lockUsersInOrder(tx, userIds)
   if (locked.length !== userIds.length) {
-    throw new Error(`Failed to allocate user-bucket seq: ${userIds.filter((id) => !locked.some((row) => row.id === id)).join(",")}`)
+    throw new Error(`Failed to allocate user-bucket seq: ${userIds.filter((id) => !locked.includes(id)).join(",")}`)
   }
 
   // Reserve each owner's whole range in one statement: the new update_seq is

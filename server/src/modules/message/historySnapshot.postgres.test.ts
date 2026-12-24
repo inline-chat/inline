@@ -39,8 +39,8 @@ test("a complete explicit-chat history page saves the redundant lookup", async (
   const operation = await prepareScenario(selectScenarios(["history.50"])[0]!)
   const sample = await measureOperation(db.$client.options, operation.run, async () => {})
   await operation.verify()
-  // Includes one indexed lookup for the page's unread activity flags.
-  expect(sample.sql.commands).toBe(11)
+  // Includes one indexed lookup each for the page's unread activity flags and its Acks.
+  expect(sample.sql.commands).toBe(12)
 })
 
 test("a missing explicit chat preserves CHAT_ID_INVALID and never enters the response reader", async () => {

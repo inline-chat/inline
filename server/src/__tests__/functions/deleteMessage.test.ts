@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test"
-import { MessageEntity_Type } from "@inline-chat/protocol/core"
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { MessageEntity_Type, type Update } from "@inline-chat/protocol/core"
 import { and, desc, eq, isNull } from "drizzle-orm"
 import { db } from "@in/server/db"
 import * as schema from "@in/server/db/schema"
@@ -11,9 +11,71 @@ import { getMessages } from "@in/server/functions/messages.getMessages"
 import { setupTestLifecycle, testUtils } from "../setup"
 import { insertThreadBacklinkSystemMessage } from "@in/server/modules/systemMessages"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
+import { applicationBackgroundWork } from "@in/server/lifecycle/backgroundWork"
+import { BotUpdateProjector } from "@in/server/modules/botUpdates/projector"
+import * as chatMetadataUpdatePush from "@in/server/modules/chatMetadataUpdatePush"
+import { Notifications } from "@in/server/modules/notifications/notifications"
+import * as updateGroups from "@in/server/modules/updates"
+import { encodeDateStrict } from "@in/server/realtime/encoders/helpers"
+import { RealtimeUpdates } from "@in/server/realtime/message"
 
 describe("messages.deleteMessage", () => {
   setupTestLifecycle()
+
+  /** Asking again after an error is refused, because the messages are gone, so a stored delete has to count. */
+  describe("a stored delete", () => {
+    afterEach(async () => {
+      await applicationBackgroundWork.waitForIdle()
+      mock.restore()
+    })
+
+    const fault = () => new Error("the database is away")
+    const laterSteps = [
+      ["finding who is in the chat", () => spyOn(updateGroups, "getUpdateGroupFromInputPeer").mockRejectedValueOnce(fault())],
+      ["updating threads", () => spyOn(chatMetadataUpdatePush, "pushChatMetadataUpdates").mockRejectedValueOnce(fault())],
+      ["removing notifications", () => spyOn(Notifications, "sendMessageDeletedToUser").mockRejectedValueOnce(fault())],
+      ["telling bots", () => spyOn(BotUpdateProjector, "messageRoutesDeleted").mockImplementationOnce(() => { throw fault() })],
+    ] as const
+
+    test.each(laterSteps)("succeeds and reaches the other person when %s fails", async (_, failOnce) => {
+      const sender = await testUtils.createUser("stored-delete-sender@example.com")
+      const recipient = await testUtils.createUser("stored-delete-recipient@example.com")
+      const chat = (await testUtils.createPrivateChat(sender, recipient))!
+      for (const messageId of [1, 2]) {
+        await testUtils.createTestMessage({ messageId, chatId: chat.id, fromId: sender.id, text: `message ${messageId}` })
+      }
+      const received: Update[] = []
+      spyOn(RealtimeUpdates, "pushToUser").mockImplementation(async (userId, updates) => {
+        if (userId === recipient.id) received.push(...updates)
+      })
+      const failing = failOnce()
+
+      const result = await deleteMessage(
+        { peer: { type: { oneofKind: "user", user: { userId: BigInt(recipient.id) } } }, messageIds: [2n] },
+        testUtils.functionContext({ userId: sender.id }),
+      )
+      await applicationBackgroundWork.waitForIdle()
+
+      expect(failing).toHaveBeenCalled()
+      const [stored] = await db.select().from(schema.updates)
+        .where(and(eq(schema.updates.bucket, UpdateBucket.Chat), eq(schema.updates.entityId, chat.id)))
+      const deletionSeenFrom = (otherUserId: number) => ({
+        seq: stored!.seq,
+        date: encodeDateStrict(stored!.date),
+        update: {
+          oneofKind: "deleteMessages",
+          deleteMessages: {
+            messageIds: [2n],
+            peerId: { type: { oneofKind: "user", user: { userId: BigInt(otherUserId) } } },
+          },
+        },
+      })
+      expect(result.updates).toMatchObject([deletionSeenFrom(recipient.id)])
+      expect(received).toMatchObject([deletionSeenFrom(sender.id)])
+      const left = await db.select().from(schema.messages).where(eq(schema.messages.chatId, chat.id))
+      expect(left.map(({ messageId }) => messageId)).toEqual([1])
+    })
+  })
 
   test("allows service message authors to delete their own service messages in space threads", async () => {
     const author = await testUtils.createUser("space-service-delete-author@example.com")

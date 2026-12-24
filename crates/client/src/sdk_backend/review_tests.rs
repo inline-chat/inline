@@ -205,6 +205,7 @@ async fn clearing_uncached_media_caption_checks_canonical_identity_and_does_not_
                             document: Some(proto::Document { id: 11, ..Default::default() }),
                         })) }), ..Default::default()
                     }], seq: Some(1),
+                    message_acks: None,
                 })
             }
             proto::rpc_call::Input::EditMessage(input) => {
