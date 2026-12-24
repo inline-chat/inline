@@ -5,6 +5,7 @@ import { verifyEmailLoginChallenge } from "@in/server/modules/auth/emailLoginCha
 import {
   getOrCreateUserByEmailForSignup,
   getOrCreateUserByPhoneForSignup,
+  getSignupMode,
 } from "@in/server/modules/auth/signupInvites"
 import { InlineError } from "@in/server/types/errors"
 import { normalizeEmail } from "@in/server/utils/normalize"
@@ -26,12 +27,13 @@ export async function verifyEmailAccountProof(input: {
   if (demo) {
     account = await getOrCreateUserByEmailForSignup(email, input.inviteCode)
   } else {
+    const signupMode = await getSignupMode()
     const verified = await verifyEmailLoginChallenge({
       email,
       code: input.code,
       challengeToken: input.challengeToken,
     }, async (tx) => {
-      account = await getOrCreateUserByEmailForSignup(email, input.inviteCode, tx)
+      account = await getOrCreateUserByEmailForSignup(email, input.inviteCode, tx, signupMode)
     })
     if (!verified) throw new InlineError(InlineError.ApiError.EMAIL_CODE_INVALID)
   }

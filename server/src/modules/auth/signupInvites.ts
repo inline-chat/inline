@@ -47,8 +47,10 @@ export const getOrCreateUserByEmailForSignup = async (
   email: string,
   inviteCode?: string,
   database: Database = db,
+  /** Callers in a transaction read it before they start one. */
+  mode?: SignupMode,
 ): Promise<{ user: DbUser; created: boolean }> => {
-  const signupMode = await getSignupMode()
+  const signupMode = mode ?? (await getSignupMode())
   const operation = async (tx: Database) => {
     const codesRequired = signupMode === "invite_only"
     const user = (await tx.select().from(users).where(eq(users.email, email)).limit(1))[0]
@@ -109,8 +111,10 @@ export const getOrCreateUserByPhoneForSignup = async (
   phoneNumber: string,
   inviteCode?: string,
   database: Database = db,
+  /** Callers in a transaction read it before they start one. */
+  mode?: SignupMode,
 ): Promise<{ user: DbUser; created: boolean }> => {
-  const signupMode = await getSignupMode()
+  const signupMode = mode ?? (await getSignupMode())
   const operation = async (tx: Database) => {
     const codesRequired = signupMode === "invite_only"
     const user = (await tx.select().from(users).where(eq(users.phoneNumber, phoneNumber)).limit(1))[0]
