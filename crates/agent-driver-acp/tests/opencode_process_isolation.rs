@@ -540,6 +540,18 @@ async fn own_model(harness: &IsolatedAcpHarness, folder: PathBuf) -> String {
 }
 
 #[tokio::test]
+async fn a_model_picked_in_a_chat_is_not_the_agents_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let (harness, folder) = models_fixture(temp.path()).await;
+    let mut picked = spec(OpenMode::Start, folder.clone());
+    picked.settings.model = Some("other".into());
+    let chat = harness.open(picked).await.unwrap();
+    assert_eq!(reply(chat.as_ref(), "hello").await, "other low");
+    assert_eq!(own_model(&harness, folder).await, "own");
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_new_session_is_on_the_agents_own_model_and_level() {
     let temp = tempfile::tempdir().unwrap();
     let (harness, folder) = models_fixture(temp.path()).await;

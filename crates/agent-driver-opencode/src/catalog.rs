@@ -200,7 +200,7 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
         skills = api.get("api/skill", query()).await;
     }
     Ok(Catalog {
-        models: models_from(&models, default.as_deref()),
+        models: models_from(&models, own_model(&agents), default.as_deref()),
         speeds: Vec::new(),
         permission_modes: permission_modes(),
         modes: modes_from(&agents),
@@ -218,8 +218,22 @@ pub async fn read(api: &Api, folder: Option<&Path>) -> Result<Catalog, ApiError>
     })
 }
 
-/// Enabled, non-deprecated language models, default first.
-pub fn models_from(models: &Value, default: Option<&str>) -> Vec<DriverModelOption> {
+/// The model a new session runs before OpenCode's default: the one set for
+/// the agent it starts with, which OpenCode lists first.
+fn own_model(agents: &Value) -> Option<&Value> {
+    visible_agents(agents, true)
+        .next()?
+        .get("model")
+        .filter(|model| !model.is_null())
+}
+
+/// Enabled, non-deprecated language models, default first. The default is
+/// `own` where it is listed.
+pub fn models_from(
+    models: &Value,
+    own: Option<&Value>,
+    default: Option<&str>,
+) -> Vec<DriverModelOption> {
     let mut options: Vec<DriverModelOption> = models
         .as_array()
         .into_iter()
@@ -265,6 +279,19 @@ pub fn models_from(models: &Value, default: Option<&str>) -> Vec<DriverModelOpti
             })
         })
         .collect();
+    if let Some(own) = own
+        && let Some(at) = options
+            .iter()
+            .position(|model| model_value(own).as_ref() == Some(&model.value))
+    {
+        for (index, model) in options.iter_mut().enumerate() {
+            model.is_default = index == at;
+        }
+        let model = &mut options[at];
+        let level = own.get("variant").and_then(Value::as_str);
+        let level = level.filter(|level| model.reasoning.iter().any(|one| one.value == *level));
+        model.default_reasoning = level.map(str::to_owned);
+    }
     options.sort_by_key(|model| !model.is_default);
     options
 }
@@ -538,7 +565,7 @@ mod tests {
             {"id": "img", "providerID": "p", "name": "Image", "type": "image", "variants": []},
             {"id": "m4", "providerID": "q", "name": "Four", "variants": []},
         ]);
-        let options = models_from(&models, Some("q/m4"));
+        let options = models_from(&models, None, Some("q/m4"));
         assert_eq!(
             options
                 .iter()
@@ -550,6 +577,22 @@ mod tests {
         assert_eq!(options[1].reasoning.len(), 2);
         assert_eq!(options[1].description.as_deref(), Some("200k context"));
         assert_eq!(context_window(&models, "p/m1"), Some(200000));
+        // A model set for the agent a session starts with runs instead.
+        let agents = json!([
+            {"id": "build", "mode": "primary",
+             "model": {"providerID": "p", "id": "m1", "variant": "high"}},
+            {"id": "plan", "mode": "primary", "model": {"providerID": "q", "id": "m4"}},
+        ]);
+        let options = models_from(&models, own_model(&agents), Some("q/m4"));
+        assert_eq!(options[0].value, "p/m1");
+        assert_eq!(options[0].default_reasoning.as_deref(), Some("high"));
+        assert!(options[0].is_default && !options[1].is_default);
+        // One that isn't offered leaves OpenCode's default.
+        let gone = json!({"providerID": "p", "id": "m3"});
+        assert_eq!(
+            models_from(&models, Some(&gone), Some("q/m4"))[0].value,
+            "q/m4"
+        );
     }
 
     #[test]
