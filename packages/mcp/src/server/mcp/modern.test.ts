@@ -5,6 +5,8 @@ import { McpError } from "@modelcontextprotocol/sdk/types.js"
 import * as z from "zod/v4"
 import { EventsRpcError, type EventsProxy } from "./events-proxy"
 import { handleModernRequest, isModernRequest, MODERN_MCP_VERSION, modernRequestHeaderHint } from "./modern"
+import { traceMcpRequest, type McpRequestLine } from "../observability/request-log"
+import { requestLogLevel } from "../observability/sentry"
 
 const metadata = {
   "io.modelcontextprotocol/protocolVersion": MODERN_MCP_VERSION,
@@ -251,6 +253,28 @@ describe("modern stateless MCP transport", () => {
     expect(handlerSignal?.aborted).toBe(true)
     expect(close).toHaveBeenCalledTimes(1)
     expect(write).toHaveBeenCalledTimes(1)
+  })
+
+  it("logs a call the client hung up on as cancelled, not as a server failure", async () => {
+    const abort = new AbortController()
+    let started!: () => void
+    const invoked = new Promise<void>((resolve) => { started = resolve })
+    const server = new McpServer({ name: "test", version: "1" })
+    server.registerTool("read", { inputSchema: {} }, async (_args: Record<string, never>, extra: { signal: AbortSignal }) => {
+      started()
+      await new Promise<void>((resolve) => extra.signal.addEventListener("abort", () => resolve(), { once: true }))
+      return { content: [] }
+    })
+    const lines: McpRequestLine[] = []
+    const req = new Request(request("tools/call", { name: "read", arguments: {} }), { signal: abort.signal })
+    const pending = traceMcpRequest(req, "/mcp/v2", () => handle(req, { createServer: () => server }), (line) => lines.push(line))
+    await invoked
+    abort.abort()
+
+    // The answer is unchanged; only the log says what happened.
+    expect((await pending).status).toBe(500)
+    expect(lines).toEqual([expect.objectContaining({ status: 500, outcome: "error", errorKind: "client_cancelled" })])
+    expect(requestLogLevel(lines[0]!)).toBe("warn")
   })
 
   it("keeps recognized legacy versions in the legacy lane", async () => {

@@ -50,6 +50,8 @@ export function requestLogAttributes(line: McpRequestLine): Record<string, strin
 }
 
 export function requestLogLevel(line: McpRequestLine): "info" | "warn" | "error" {
+  // Still answered as a 500, but the client left before it: nothing failed on our side.
+  if (line.errorKind === "client_cancelled") return "warn"
   if (line.status >= 500) return "error"
   return line.outcome === "error" ? "warn" : "info"
 }
