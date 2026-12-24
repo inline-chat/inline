@@ -132,7 +132,7 @@ final class FakePreparer: ShareFilePreparing {
       return failures[file.name]?.removeFirst()
     }) { throw failure }
     return PreparedShareFile(
-      url: URL(fileURLWithPath: "/dev/null"),
+      url: FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-none"),
       name: file.name,
       mimeType: "application/octet-stream",
       kind: file.kind,
