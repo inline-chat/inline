@@ -1827,6 +1827,8 @@ struct AgentModelConfigurationMenu: View {
   let title: String
   let automaticTitle: String?
   let options: [AgentModelConfigurationOption]
+  /// The option to mark as the agent's default.
+  var defaultID: String?
   let selection: String?
   let isDisabled: Bool
   let tooltipPlacement: InlineTooltipPlacement
@@ -1852,7 +1854,7 @@ struct AgentModelConfigurationMenu: View {
         } label: {
           AgentConfigurationOptionMenuLabel(
             title: option.label,
-            description: option.description,
+            description: option.id == defaultID ? String(localized: "Default") : option.description,
             isSelected: selection == option.id
           )
         }
