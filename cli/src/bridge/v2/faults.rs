@@ -3017,6 +3017,31 @@ async fn a_stop_in_a_shared_thread_never_waits_for_inline() {
     assert_eq!(stops(), ["shell-1", "shell-2"]);
 }
 
+/// Nor in one whose work goes on after a restart.
+#[tokio::test]
+async fn a_stop_after_a_restart_never_waits_for_inline() {
+    use inline_agent_bridge::harness::{ChildId, ChildKind, ChildRef};
+    let backend = inline_client::InMemoryBackend::new();
+    let (mut runtime, harness, _cleanup) = session_fixture_on(false, false, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.loop_roots.insert(31, 31);
+    let threads = threads(&backend, &[(31, 1, proto::DialogFollowMode::Unspecified)]);
+    threads.lock().unwrap().answers = Some(601);
+    let sent = input_id(2, 31, 571, "direct");
+    runtime.agent.ledger.begin(&sent, 31, 571, 1).unwrap();
+    runtime.agent.ledger.set(&sent, InputState::Sent).unwrap();
+    runtime.recover().await;
+    until(|| state(&runtime, &sent) == Some(InputState::Failed)).await;
+    threads.lock().unwrap().away = true;
+    *harness.session.children.lock().unwrap() = vec![ChildRef {
+        id: ChildId::new("shell-1").unwrap(),
+        kind: ChildKind::BackgroundTask,
+    }];
+    let stop = typed(31, 572, "/stop@fault_bot");
+    runtime.handle(&stop).await.unwrap();
+    until(|| *harness.session.stops.lock().unwrap() == ["shell-1"]).await;
+}
+
 /// The sender hears once that a held message still waits, not after
 /// minutes of silence.
 #[tokio::test]

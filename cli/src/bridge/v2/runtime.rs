@@ -1210,6 +1210,8 @@ impl Runtime {
                 }
                 continue;
             }
+            // Its output mode, and what a /stop there needs to know.
+            self.refresh_mode(chat_id).await;
             if let Some(work) = self.works.get(&chat_id) {
                 let _ = work.tx.send(Command::Reconcile { inputs }).await;
             }
@@ -1222,9 +1224,11 @@ impl Runtime {
                     if self.works.contains_key(&chat_id) {
                         continue;
                     }
-                    if self.ensure_work(chat_id, None).await.is_ok()
-                        && let Some(work) = self.works.get(&chat_id)
-                    {
+                    if self.ensure_work(chat_id, None).await.is_err() {
+                        continue;
+                    }
+                    self.refresh_mode(chat_id).await;
+                    if let Some(work) = self.works.get(&chat_id) {
                         let _ = work
                             .tx
                             .send(Command::Reconcile { inputs: Vec::new() })
