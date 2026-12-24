@@ -41,6 +41,8 @@ struct Script {
     /// `/api/info` answers 503 this many more times.
     starting: u32,
     prompt_status: Option<u16>,
+    /// The session's permissions can't be changed.
+    refuse_permissions: bool,
     interrupted: bool,
     /// `/api/command` lists nothing this many more times (a cold folder).
     cold_commands: u32,
@@ -556,6 +558,13 @@ async fn fork(State(fake): State<Fake>, axum::Json(body): axum::Json<Value>) -> 
     axum::Json(json!({"data": fake.session_info("ses_fork")}))
 }
 
+async fn patch_session(state: State<Fake>, body: axum::Json<Value>) -> StatusCode {
+    if state.script().refuse_permissions && body.get("permissions").is_some() {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    no_content(state, body).await
+}
+
 async fn no_content(State(fake): State<Fake>, axum::Json(body): axum::Json<Value>) -> StatusCode {
     record(&fake, "other", body).await;
     StatusCode::NO_CONTENT
@@ -634,7 +643,7 @@ async fn serve_as(folder: &std::path::Path, script: Script, pid: u32) -> (Fake, 
         .route("/api/event", get(event_stream))
         .route("/api/session", get(list_sessions))
         .route("/api/session/active", get(active))
-        .route("/api/session/{id}", get(get_session).patch(no_content))
+        .route("/api/session/{id}", get(get_session).patch(patch_session))
         .route("/api/session/{id}/inbox", get(inbox))
         .route(
             "/api/session/{id}/inbox/{inbox}",
@@ -723,6 +732,29 @@ fn resume(folder: &std::path::Path) -> OpenSpec {
         after: None,
         output_mode: OutputMode::Detailed,
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_opens_in_its_permission_mode_or_not_at_all() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = Script {
+        refuse_permissions: true,
+        ..Script::default()
+    };
+    let (fake, url) = serve(folder.path(), script).await;
+    let harness = harness(&fake, url).await;
+    let mut spec = resume(folder.path());
+    spec.settings.permission_mode = Some("ask".into());
+    assert!(harness.open(spec.clone()).await.is_err());
+    fake.script().refuse_permissions = false;
+    harness.open(spec).await.unwrap();
+    let asked = fake.script().requests.clone();
+    assert!(
+        asked
+            .iter()
+            .any(|(_, body)| body.get("permissions").is_some()),
+        "{asked:?}"
+    );
 }
 
 async fn collect(events: &mut EventStream, wait: Duration) -> Vec<Event> {

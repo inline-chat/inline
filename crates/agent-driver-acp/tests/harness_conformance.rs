@@ -7,7 +7,7 @@ use std::time::Duration;
 use agent_client_protocol::{Agent, ConnectionTo, schema::v1 as acp};
 use futures_util::StreamExt;
 use inline_agent_bridge::harness::*;
-use inline_agent_bridge::{AgentDriver, ProviderId, TurnOutcome};
+use inline_agent_bridge::{AgentDriver, ProviderId, ProviderSessionId, TurnOutcome};
 use inline_agent_driver_acp::{AcpDriver, AcpHarness};
 use tokio::sync::Notify;
 
@@ -78,7 +78,9 @@ async fn fixture() -> Fixture {
         }, agent_client_protocol::on_receive_request!())
         .on_receive_request(async |r: acp::ResumeSessionRequest, responder, _| {
             assert_eq!(r.session_id.to_string(), "ses_fixture");
-            responder.respond(acp::ResumeSessionResponse::new().config_options(options("provider/a", "low")))
+            let modes = ["build", "plan"].map(|mode| acp::SessionMode::new(mode, mode));
+            responder.respond(acp::ResumeSessionResponse::new().config_options(options("provider/a", "low"))
+                .modes(acp::SessionModeState::new("build", modes.to_vec())))
         }, agent_client_protocol::on_receive_request!())
         .on_receive_request(async move |r: acp::SetSessionConfigOptionRequest, responder, _| {
             let id = r.config_id.to_string();
@@ -593,6 +595,25 @@ async fn bridge_v2_streams_selects_models_and_resumes_native_identity() {
         .await
         .unwrap();
     assert_eq!(resumed.key(), session.key());
+    f.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_resumed_session_runs_in_its_permission_mode() {
+    let f = fixture().await;
+    let session = ProviderSessionId::new("ses_fixture").unwrap();
+    let mut resume = spec(OpenMode::Resume { session });
+    resume.settings.permission_mode = Some("plan".into());
+    let session = f.harness.open(resume).await.unwrap();
+    let mut events = session.events();
+    for id in ["one", "two"] {
+        session.send(input(id, "hello")).await.unwrap();
+        assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
+        assert_eq!(
+            *f.selections.lock().unwrap(),
+            vec![("mode".into(), "plan".into())]
+        );
+    }
     f.driver.shutdown().await.unwrap();
 }
 

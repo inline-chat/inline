@@ -393,7 +393,8 @@ pub struct OpenSpec {
     pub mode: OpenMode,
     /// The folder chosen for the thread.
     pub folder: PathBuf,
-    /// Initial settings.
+    /// Initial settings. Nothing runs in another permission mode than this one:
+    /// a session that can't take it isn't opened, or its first turn fails.
     #[serde(default, skip_serializing_if = "SettingsChange::is_empty")]
     pub settings: SettingsChange,
     /// Trusted guide in system/developer instructions (identity, owner,

@@ -615,6 +615,7 @@ pub(crate) fn spawn(
         title: None,
         rename_pending: false,
         settings_pending: !thread_settings.is_empty(),
+        permission_pending: false,
         settings_told: false,
         settings: thread_settings,
         consider: ConsiderQueue::default(),
@@ -820,6 +821,8 @@ struct Actor {
     settings_pending: bool,
     /// The chat heard that they weren't taken.
     settings_told: bool,
+    /// The agent didn't confirm the last picked permission mode yet.
+    permission_pending: bool,
     /// Unaddressed messages waiting for a quiet, idle moment (spec §5.4).
     consider: ConsiderQueue,
     consider_lines: HashMap<i64, String>,
@@ -1215,7 +1218,9 @@ impl Actor {
             }
             _ => Err(SpeakGateError::Unavailable("not evaluated".to_owned())),
         };
-        if let ConsiderOutcome::Speak { .. } = self.consider.finish(ticket, verdict) {
+        if let ConsiderOutcome::Speak { .. } = self.consider.finish(ticket, verdict)
+            && self.sync_permission().await.is_ok()
+        {
             let Ok(id) = InputId::new(uuid::Uuid::new_v4().to_string()) else {
                 return;
             };
@@ -1688,6 +1693,17 @@ impl Actor {
                 )
             });
         };
+        // Codex takes the answer to an asynchronous question as new input.
+        let asynchronous = |card: &Card| {
+            let form = card.form.as_ref();
+            card.interaction == interaction && form.is_some_and(|form| form.asynchronous)
+        };
+        if matches!(response, InteractionResponse::Answers { .. })
+            && self.cards.values().any(asynchronous)
+            && let Err(reason) = self.sync_permission().await
+        {
+            return Some(reason);
+        }
         // The card's resolution names who answered.
         let name = self.agent.names.of(actor).await;
         self.renderer.name_user(actor, name);
@@ -2577,6 +2593,13 @@ impl Actor {
             let folder = self.settings.folder.take();
             self.settings = SettingsChange { folder, ..settings };
         }
+        if let Ok(session) = &opened {
+            // It opened in the mode picked so far. Where it can change, that
+            // one goes to it as well: Codex doesn't take it for a thread it
+            // still has loaded.
+            let changes = session.availability();
+            self.permission_pending &= changes.op(OpKind::SettingsThread).is_supported();
+        }
         // A slow start (Claude Code waiting on its startup, Codex on a
         // resume) shows in the bridge logs by provider.
         let elapsed = started.elapsed();
@@ -2707,6 +2730,22 @@ impl Actor {
         };
         if waits {
             self.hold_input(&pending.id, message_id, false, true).await;
+            return;
+        }
+        let mut mode = self.sync_permission().await;
+        if mode.is_err() && self.settings_pending {
+            // It may take the mode with the model picked since.
+            self.sync_settings().await;
+            mode = self.sync_permission().await;
+        }
+        if let Err(reason) = mode {
+            self.inputs.remove(&pending.id);
+            self.mark(&pending.id, InputState::Failed);
+            self.reply(
+                message_id,
+                &format!("This was not sent: {reason} Send it again, or pick another mode."),
+            )
+            .await;
             return;
         }
         // A model or level the agent didn't take yet gets one more try.
@@ -3284,17 +3323,49 @@ impl Actor {
     }
 
     async fn session_op(&mut self, op: SessionOp) -> Option<String> {
+        // A review runs in the permission mode, and Claude Code's plan mode
+        // takes its place: one picked before goes first.
+        let uses_it = match op {
+            SessionOp::Review(_) => true,
+            SessionOp::Mode(_) => self.agent.vocabulary == Vocabulary::Claude,
+            _ => false,
+        };
+        if uses_it && let Err(reason) = self.sync_permission().await {
+            return Some(reason);
+        }
         match op {
             SessionOp::Settings(change) => {
                 settings::merge(&mut self.settings, &change);
-                self.settings_pending = true;
-                self.settings_told = false;
+                let mode = settings::permission_pick(&change).is_some();
+                if change.permission_mode.is_some() {
+                    self.permission_pending = mode;
+                }
+                let rest = SettingsChange {
+                    permission_mode: None,
+                    ..change
+                };
+                if !mode || !rest.is_empty() {
+                    self.settings_pending = true;
+                    self.settings_told = false;
+                }
+                let mut mode = self.sync_permission().await;
                 // Going back needs the agent's list, which can take a while.
                 // The next message waits for it, so Stop never does.
-                if self.held_session().is_none() || settings::taken_back(&self.settings) {
-                    return Some("Applies to this thread from the next message.".to_owned());
+                let later = self.held_session().is_none() || settings::taken_back(&self.settings);
+                let mut told = None;
+                if self.settings_pending && !later {
+                    told = self.sync_settings().await;
+                    // It may take the mode with the model picked since.
+                    if mode.is_err() {
+                        mode = self.sync_permission().await;
+                    }
                 }
-                self.sync_settings().await
+                if let Err(reason) = mode {
+                    return Some(format!("{reason} Nothing new runs here until it does."));
+                }
+                told.or(Some(
+                    "Applies to this thread from the next message.".to_owned(),
+                ))
             }
             SessionOp::Compact => self.native_op(Op::Compact, "Compacting the context.").await,
             // Claude Code goes on under a new session id after /clear, which
@@ -3351,13 +3422,14 @@ impl Actor {
                 self.agent.agent_name
             ));
         }
-        let previous = self.native.clone();
+        let (previous, pending) = (self.native.clone(), self.permission_pending);
         let session = match self.open_session(OpenMode::Start).await {
             Ok(session) => session,
             Err(error) => return Some(format!("Could not clear: {error}")),
         };
         if let Err(error) = self.adopt(session, true).await {
             self.native = previous;
+            self.permission_pending = pending;
             self.attach(old);
             return Some(format!("Could not clear: {error}"));
         }
@@ -3377,7 +3449,32 @@ impl Actor {
         }
     }
 
-    /// Hands this thread's settings to the held session. A harness that
+    /// Hands a picked permission mode to the held session: by itself, so
+    /// that nothing else holds it back, and once, so that a later change
+    /// doesn't end plan mode. Until the agent takes it, nothing new may start:
+    /// it would run in the mode before.
+    async fn sync_permission(&mut self) -> Result<(), String> {
+        let Some(session) = self.held_session().filter(|_| self.permission_pending) else {
+            return Ok(());
+        };
+        let change = SettingsChange {
+            permission_mode: settings::effective(&self.settings).permission_mode,
+            ..Default::default()
+        };
+        let scope = inline_agent_bridge::harness::SettingsScope::Thread;
+        if let Err(error) = session.control(Op::Settings { change, scope }).await {
+            log::warn!(target: "inline::bridge::v2", "chat={} permission mode not taken: {error}", self.chat_id);
+            return Err(format!(
+                "{} didn't take the permission mode picked for this thread ({}).",
+                self.agent.agent_name,
+                error.reason()
+            ));
+        }
+        self.permission_pending = false;
+        Ok(())
+    }
+
+    /// Hands this thread's other settings to the held session. A harness that
     /// cannot change a running session takes them at its next open.
     async fn sync_settings(&mut self) -> Option<String> {
         if !self.settings_pending {
@@ -3394,7 +3491,10 @@ impl Actor {
         let Some(named) = self.settings_by_name(back).await else {
             return later("its models could not be read".to_owned());
         };
-        let change = settings::effective(&named);
+        let change = SettingsChange {
+            permission_mode: None,
+            ..settings::effective(&named)
+        };
         if change.is_empty() {
             self.settings_pending = false;
             return Some("Back to the harness's defaults from the next session.".to_owned());
@@ -6175,6 +6275,7 @@ pub(crate) mod recovery_tests {
             title: None,
             rename_pending: false,
             settings_pending: !thread_settings.is_empty(),
+            permission_pending: false,
             settings_told: false,
             settings: thread_settings,
             consider: ConsiderQueue::default(),
@@ -6906,6 +7007,60 @@ pub(crate) mod recovery_tests {
             work.control(Control::Stop, 1).await.as_deref(),
             Some(NOTHING_RUNNING)
         );
+    }
+
+    /// While the agent refuses the picked mode, an answer that starts new work
+    /// waits. Work that already runs in the background still gets its answers.
+    pub(crate) async fn a_refused_mode_holds_only_new_work(
+        agent: Arc<Agent>,
+        session: Arc<dyn Session>,
+    ) {
+        use inline_agent_bridge::harness::DecisionId;
+
+        let mut work = actor(agent);
+        work.hold
+            .handle(HoldEvent::AcquireRequested { input: None }, 0);
+        work.hold.handle(HoldEvent::Acquired, 0);
+        work.session = Some(session);
+        work.settings.permission_mode = Some("plan".to_owned());
+        work.permission_pending = true;
+        let question = |asynchronous| {
+            Some(QuestionForm {
+                title: None,
+                fields: Vec::new(),
+                asynchronous,
+                auto_resolution_ms: None,
+            })
+        };
+        let cards = [
+            ("71", None),
+            ("72", question(false)),
+            ("73", question(true)),
+        ];
+        for (message_id, (id, form)) in (70..).zip(cards) {
+            let card = Card {
+                chat: 9,
+                interaction: InteractionId::new(id).unwrap(),
+                approval: form.is_none(),
+                form,
+                answered: Vec::new(),
+            };
+            work.cards.insert(message_id, card);
+        }
+        let allow = InteractionResponse::Decision {
+            decision: DecisionId::new("allow").unwrap(),
+            message: None,
+        };
+        let answers = InteractionResponse::Answers {
+            answers: Vec::new(),
+        };
+        let id = |id: &str| InteractionId::new(id).unwrap();
+        assert_eq!(work.answer(id("71"), allow, 1).await, None);
+        assert_eq!(work.answer(id("72"), answers.clone(), 1).await, None);
+        let refused = work.answer(id("73"), answers, 1).await.expect("a reason");
+        assert!(refused.contains("didn't take the permission mode"));
+        let dismissed = work.answer(id("73"), InteractionResponse::Cancel, 1).await;
+        assert_eq!(dismissed, None);
     }
 
     pub(crate) async fn pending_output_survives_restart(agent: Arc<Agent>) {

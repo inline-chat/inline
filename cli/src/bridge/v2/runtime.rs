@@ -2860,12 +2860,27 @@ impl Runtime {
                         .unwrap_or(&SettingsChange::default()),
                 );
             }
-            let value = BotSettingsValue::String(settings::command_value(argument).to_owned());
+            // Some agents have a permission mode called "default".
+            let mut modes = catalog.permission_modes.iter();
+            let mode = modes.find(|mode| {
+                item == settings::ITEM_PERMISSIONS && mode.value.eq_ignore_ascii_case(argument)
+            });
+            let value = mode.map_or_else(
+                || settings::command_value(argument),
+                |mode| mode.value.as_str(),
+            );
+            let value = BotSettingsValue::String(value.to_owned());
             return match settings::invocation(item, Some(&value), &catalog) {
-                Ok(settings::Invocation::Change(change)) => {
+                Ok(settings::Invocation::Change(mut change)) => {
+                    self.remember_permission(chat_id, &change);
+                    // The default goes by name, as a new thread keeps it: an
+                    // open session has nothing to go back to.
+                    if change.permission_mode.as_deref() == Some("") {
+                        let mode = self.permission_default(&catalog);
+                        change.permission_mode = mode.or(change.permission_mode);
+                    }
                     settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
                     self.save_thread(chat_id);
-                    self.remember_permission(chat_id, &change);
                     if self.works.contains_key(&chat_id) {
                         self.ask(chat_id, |reply| Command::Session {
                             op: SessionOp::Settings(change),

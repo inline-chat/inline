@@ -751,7 +751,7 @@ impl HarnessDriver for OpenCodeHarness {
                 log::warn!(target: "inline::opencode", "could not attach Inline's guide to {id}: {error}");
             }
             if !matches!(spec.mode, OpenMode::Start) {
-                apply_settings(shared, &api, &id, &spec).await;
+                apply_settings(shared, &api, &id, &spec).await?;
             }
             restore(shared, &inner, &api, &info, &folder, &spec).await;
             inner.follow(receiver);
@@ -760,8 +760,14 @@ impl HarnessDriver for OpenCodeHarness {
     }
 }
 
-/// Settings for a resumed or forked session.
-async fn apply_settings(shared: &Shared, api: &crate::api::Api, id: &str, spec: &OpenSpec) {
+/// Settings for a resumed or forked session. One that doesn't take its
+/// permission mode isn't opened: it would run in the mode it had.
+async fn apply_settings(
+    shared: &Shared,
+    api: &crate::api::Api,
+    id: &str,
+    spec: &OpenSpec,
+) -> Result<(), OpenError> {
     if let Some(model) = &spec.settings.model
         && let Err(error) = api
             .post(
@@ -777,17 +783,17 @@ async fn apply_settings(shared: &Shared, api: &crate::api::Api, id: &str, spec: 
         .permission_mode
         .as_deref()
         .and_then(|mode| shared.permission_rules(mode))
-        && let Err(error) = api
-            .send(
-                Method::PATCH,
-                &format!("api/session/{id}"),
-                Query::new(),
-                Some(json!({"permissions": rules})),
-            )
-            .await
     {
-        log::warn!(target: "inline::opencode", "could not set permissions of {id}: {error}");
+        api.send(
+            Method::PATCH,
+            &format!("api/session/{id}"),
+            Query::new(),
+            Some(json!({"permissions": rules})),
+        )
+        .await
+        .map_err(api_open_error)?;
     }
+    Ok(())
 }
 
 /// Brings a newly held session up to date: settings, a running turn,

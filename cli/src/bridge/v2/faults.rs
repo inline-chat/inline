@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use inline_agent_bridge::harness::{
     Availability, AvailabilityMatrix, Catalog, CatalogFolder, CatalogScope, DeliveryKind, Event,
     EventHub, EventStream, ExecutableInfo, ExecutableSource, HarnessFuture, InputDisposition,
-    InputFact, InputReceipt, LiveWork, Op, OpError, OpOutcome, OpenError, OpenMode, OpenSpec,
-    Origin, Released, RuntimeInfo, SendError, Session, SessionKey, SessionPage, SessionQuery,
+    InputFact, InputReceipt, LiveWork, Op, OpError, OpKind, OpOutcome, OpenError, OpenMode,
+    OpenSpec, Origin, Released, RuntimeInfo, SendError, Session, SessionKey, SessionPage,
+    SessionQuery,
 };
 use inline_agent_bridge::{DriverFuture, DriverSettingOption, ProviderId, TurnId};
 
@@ -80,6 +81,8 @@ struct FakeSession {
     /// Settings the work handed the open session, in order.
     settings: Mutex<Vec<SettingsChange>>,
     settings_fail: std::sync::atomic::AtomicBool,
+    /// Takes a permission mode only on this model.
+    mode_needs: Mutex<Option<String>>,
     /// A started turn stays live until the test ends it with [`finish`].
     turns: bool,
     /// With `turns`: whether input can join a running turn. Without, the
@@ -147,9 +150,11 @@ impl Session for FakeSession {
     }
 
     fn availability(&self) -> AvailabilityMatrix {
+        let matrix =
+            AvailabilityMatrix::default().with_op(OpKind::SettingsThread, Availability::Supported);
         DeliveryKind::ALL
             .into_iter()
-            .fold(AvailabilityMatrix::default(), |matrix, kind| {
+            .fold(matrix, |matrix, kind| {
                 let supported =
                     self.steers || matches!(kind, DeliveryKind::Turn | DeliveryKind::Passive);
                 matrix.with_delivery(
@@ -200,7 +205,13 @@ impl Session for FakeSession {
             if self.settings_fail.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(OpError::Rejected("busy".into())) });
             }
-            self.settings.lock().unwrap().push(change.clone());
+            let mut settings = self.settings.lock().unwrap();
+            let needs = self.mode_needs.lock().unwrap().clone();
+            let on = settings.iter().rev().find_map(|had| had.model.clone());
+            if change.permission_mode.is_some() && needs.is_some() && needs != on {
+                return Box::pin(async { Err(OpError::Rejected("not on this model".into())) });
+            }
+            settings.push(change.clone());
         }
         match &op {
             Op::Interrupt { .. } => {
@@ -567,6 +578,7 @@ fn session_fixture_on(
         modes: Mutex::new(Vec::new()),
         settings: Mutex::new(Vec::new()),
         settings_fail: std::sync::atomic::AtomicBool::new(false),
+        mode_needs: Mutex::new(None),
         turns,
         steers,
         live: Mutex::new(None),
@@ -3672,6 +3684,188 @@ async fn a_default_the_agent_did_not_take_is_tried_again_with_the_next_message()
     runtime.bound_settings(9, Some("luna".into()), None).await;
     assert_eq!(say(&runtime, 101).await, InputState::Accepted);
     until(|| told() == 2).await;
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// Asks thread 9's open session for `op`, as a pick or a command does.
+async fn ask(runtime: &Runtime, op: SessionOp) -> String {
+    let asked = runtime.ask(9, |reply| Command::Session { op, reply }).await;
+    asked.expect("an answer")
+}
+
+/// The permission modes the open session was handed, in order.
+fn handed_modes(harness: &FakeHarness) -> Vec<String> {
+    let settings = harness.session.settings.lock().unwrap();
+    let modes = settings.iter().map(|change| change.permission_mode.clone());
+    modes.flatten().collect()
+}
+
+/// Whatever else can't be set, as Claude Code or as Codex, which takes a model
+/// and its level only together.
+#[tokio::test]
+async fn nothing_runs_in_the_permission_mode_from_before_a_pick() {
+    for together in [false, true] {
+        let backend = inline_client::InMemoryBackend::new();
+        let posted = record_posts(&backend);
+        let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        let pick = |mode: &str| {
+            SessionOp::Settings(SettingsChange {
+                permission_mode: Some(mode.into()),
+                ..Default::default()
+            })
+        };
+        runtime.bound_settings(9, Some("luna".into()), None).await;
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 97).await, InputState::Accepted);
+        // The thread is on its way back to a model nobody can name.
+        harness.catalog_fails.store(true, Ordering::SeqCst);
+        runtime.bound_settings(9, None, None).await;
+        let answer = ask(&runtime, pick("ask")).await;
+        assert!(answer.starts_with("Applies to this thread"), "{answer}");
+        assert_eq!(handed_modes(&harness), ["ask"]);
+        assert_eq!(say(&runtime, 98).await, InputState::Accepted);
+        // The agent doesn't take the mode: no message, plan or review goes on.
+        harness.session.settings_fail.store(true, Ordering::SeqCst);
+        let refused = "Fault didn't take the permission mode picked for this thread (busy).";
+        for op in [
+            pick("plan"),
+            SessionOp::Mode("plan".into()),
+            SessionOp::Review(None),
+        ] {
+            let answer = ask(&runtime, op).await;
+            assert!(answer.starts_with(refused), "{answer}");
+        }
+        assert!(harness.session.modes.lock().unwrap().is_empty());
+        assert_eq!(say(&runtime, 99).await, InputState::Failed);
+        let told = format!("This was not sent: {refused} Send it again, or pick another mode.");
+        until(|| posted.lock().unwrap().containing(&told) == 1).await;
+        assert_eq!(harness.session.received.lock().unwrap().len(), 2);
+        // It takes it with the next message, once.
+        harness.session.settings_fail.store(false, Ordering::SeqCst);
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        assert_eq!(say(&runtime, 101).await, InputState::Accepted);
+        assert_eq!(handed_modes(&harness), ["ask", "plan"]);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_permission_mode_leaves_background_work_its_answers() {
+    let (runtime, harness, _cleanup) = session_fixture(false, false, true);
+    harness.session.settings_fail.store(true, Ordering::SeqCst);
+    let session = harness.session.clone() as Arc<dyn Session>;
+    work::recovery_tests::a_refused_mode_holds_only_new_work(runtime.agent.clone(), session).await;
+    let answers = harness.session.answers.lock().unwrap();
+    let answers: Vec<_> = answers
+        .iter()
+        .map(|(id, how)| (id.as_str(), how.as_str()))
+        .collect();
+    assert_eq!(
+        answers,
+        [("71", "allow"), ("72", "(answers)"), ("73", "(cancel)")]
+    );
+}
+
+/// Amp, Grok and others have a mode called "default". Elsewhere the word means
+/// the agent's default, which is the mode picked last.
+#[tokio::test]
+async fn permissions_default_is_the_agents_own_mode_of_that_name() {
+    for (own, then) in [("default", "default"), ("manual", "bypass")] {
+        let (mut runtime, _harness, _cleanup) = fixture(false);
+        let mode = |value: &str| DriverSettingOption {
+            value: value.into(),
+            label: value.into(),
+            description: None,
+            disabled: false,
+        };
+        let catalog = Catalog {
+            permission_modes: vec![mode(own), mode("bypass")],
+            ..Default::default()
+        };
+        runtime.catalog = Some((tokio::time::Instant::now(), catalog));
+        for (picked, runs) in [("bypass", "bypass"), ("Default", then)] {
+            runtime
+                .command(9, 1, Grants::OWNER, "permissions", picked, &[])
+                .await;
+            let mode = &runtime.thread_settings[&9].permission_mode;
+            assert_eq!(mode.as_deref(), Some(runs));
+        }
+    }
+}
+
+/// Claude Code has modes that only some models can run in.
+#[tokio::test]
+async fn a_refused_permission_mode_is_taken_with_the_model_it_needs() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 97).await, InputState::Accepted);
+    *harness.session.mode_needs.lock().unwrap() = Some("luna".into());
+    let name = "permissions";
+    runtime
+        .command(9, 1, Grants::OWNER, name, "plan", &[])
+        .await;
+    assert_eq!(say(&runtime, 98).await, InputState::Failed);
+    runtime.bound_settings(9, Some("luna".into()), None).await;
+    assert_eq!(say(&runtime, 99).await, InputState::Accepted);
+    assert_eq!(handed_modes(&harness), ["plan"]);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+/// A session can be older than the pick: the bridge opens one ahead when
+/// another program lets go of it.
+#[tokio::test]
+async fn a_permission_mode_picked_between_sessions_reaches_the_next_one() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 97).await, InputState::Accepted);
+    *harness.session.last_words.lock().unwrap() = Some("Bye".to_owned());
+    let (reply, released) = oneshot::channel();
+    let release = Command::Control {
+        control: Control::Release(ReleaseCause::Command),
+        actor: 1,
+        reply,
+    };
+    runtime.works[&9].tx.send(release).await.unwrap();
+    released.await.unwrap();
+    let name = "permissions";
+    runtime
+        .command(9, 1, Grants::OWNER, name, "plan", &[])
+        .await;
+    assert!(handed_modes(&harness).is_empty());
+    assert_eq!(say(&runtime, 98).await, InputState::Accepted);
+    assert_eq!(harness.opened.lock().unwrap().len(), 2);
+    assert_eq!(handed_modes(&harness), ["plan"]);
+    assert_eq!(say(&runtime, 99).await, InputState::Accepted);
+    assert_eq!(handed_modes(&harness), ["plan"]);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+#[tokio::test]
+async fn only_a_permission_pick_changes_an_open_sessions_permission_mode() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+    let name = "permissions";
+    runtime
+        .command(9, 1, Grants::OWNER, name, "plan", &[])
+        .await;
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 97).await, InputState::Accepted);
+    let opened = harness.opened.lock().unwrap()[0].settings.clone();
+    assert_eq!(opened.permission_mode.as_deref(), Some("plan"));
+    // Claude Code's plan mode is a permission mode: a model picked in it must
+    // not bring back the thread's.
+    ask(&runtime, SessionOp::Mode("plan".into())).await;
+    runtime.bound_settings(9, Some("luna".into()), None).await;
+    assert_eq!(say(&runtime, 98).await, InputState::Accepted);
+    let handed = harness.session.settings.lock().unwrap().clone();
+    assert_eq!(handed.last().unwrap().model.as_deref(), Some("luna"));
+    assert!(handed_modes(&harness).is_empty(), "{handed:?}");
+    // The default goes by name: the session has nothing to go back to.
+    runtime
+        .command(9, 1, Grants::OWNER, name, "default", &[])
+        .await;
+    assert_eq!(handed_modes(&harness), ["plan"]);
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 

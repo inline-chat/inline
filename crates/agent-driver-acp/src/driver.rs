@@ -1434,13 +1434,12 @@ impl AcpDriver {
         if let Some(attachment) = attachment {
             attachment.bind(forked.clone());
         }
-        // A fork continues the source's conversation and permission mode.
         self.record_session(
             session_id,
             cwd,
             response.config_options.unwrap_or_default(),
             response.modes,
-            false,
+            true,
         );
         Ok(forked)
     }
@@ -1682,7 +1681,7 @@ impl AgentDriver for AcpDriver {
                         spec.cwd,
                         response.config_options.unwrap_or_default(),
                         response.modes,
-                        false,
+                        true,
                     );
                     if let Some(attachment) = attachment {
                         attachment.bind(spec.session_id);
@@ -1726,7 +1725,7 @@ impl AgentDriver for AcpDriver {
                         spec.cwd,
                         response.config_options.unwrap_or_default(),
                         response.modes,
-                        false,
+                        true,
                     );
                     if let Some(attachment) = attachment {
                         attachment.bind(spec.session_id);
