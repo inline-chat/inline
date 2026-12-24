@@ -19,8 +19,11 @@ public final class DraftBeforeEdit {
   public func begin(typed: NSAttributedString, text: @autoclosure () -> Drafts2Text) {
     guard !isEditing else { return }
     isEditing = true
-    self.typed = NSAttributedString(attributedString: typed)
-    store.keepTextBeforeEdit(peer: peer, text())
+    self.typed = typed.length > 0 ? NSAttributedString(attributedString: typed) : nil
+    let text = text()
+    // Empty here but not in the draft: it was typed in another window, whose composer keeps it.
+    if text.isEmpty, let draft = store.load(peer: peer), !Drafts2Text(text: draft.text).isEmpty { return }
+    store.keepTextBeforeEdit(peer: peer, text)
   }
 
   /// The composer opened on an edit begun earlier: the store has its draft.
