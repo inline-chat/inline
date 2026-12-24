@@ -37,8 +37,9 @@ public enum DatabaseKeyStore {
     switch AuthKeychainConfig.readString(keychainKey, primary: primary, fallback: fallback) {
     case .success(let key, let usedFallback):
       if usedFallback, let fallback {
-        // Migrate legacy macOS item (no access group) into the primary access group.
-        if primary.set(key, forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock) {
+        // Migrate legacy macOS item (no access group) into the primary access group. Add-only: the primary read can
+        // miss a key that is there, and writing over it could lose the database it opens. On a duplicate both stay.
+        if primary.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock) {
           _ = fallback.delete(keychainKey)
         }
       }
