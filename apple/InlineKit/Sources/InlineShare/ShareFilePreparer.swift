@@ -99,7 +99,11 @@ struct ShareFilePreparer: ShareFilePreparing {
         // The provider's file is gone once this returns, so it is copied here.
         let result = Result { () throws -> Loaded in
           guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
-          return try loaded(from: url, for: file)
+          let copy = try loaded(from: url, for: file)
+          if UTType(typeIdentifier)?.conforms(to: .text) == true, let text = Self.archivedString(at: copy.url) {
+            try Data(text.utf8).write(to: copy.url)
+          }
+          return copy
         }
         if !load.finish(result), case let .success(late) = result { try? FileManager.default.removeItem(at: late.url) }
       }
@@ -173,6 +177,12 @@ struct ShareFilePreparer: ShareFilePreparing {
     return try Loaded(
       url: workspace.write(data, name: name), name: name, typeIdentifier: typeIdentifier, kind: file.kind
     )
+  }
+
+  /// The string in a file the system made of one: it writes an archive of it, not its text.
+  private static func archivedString(at url: URL) -> String? {
+    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.starts(with: Data("bplist00".utf8)) else { return nil }
+    return try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSString.self, from: data) as String?
   }
 
   /// The file an item payload names: a URL, or its text as a string or bytes.
