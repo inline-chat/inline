@@ -267,6 +267,16 @@ struct Exclusion {
     at: i64,
 }
 
+/// The Inline bots kept for the owner's other Grok bots, beside the
+/// installation's own.
+pub(crate) fn extra_bot_user_ids(state_dir: &Path) -> Vec<i64> {
+    ManagedBots::load(state_dir)
+        .satellites
+        .iter()
+        .map(|satellite| satellite.bot_user_id)
+        .collect()
+}
+
 impl ManagedBots {
     fn load(state_dir: &Path) -> Self {
         std::fs::read_to_string(state_dir.join(BOTS_FILE))

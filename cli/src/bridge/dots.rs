@@ -42,6 +42,12 @@ const EVENT_RETRY_FOR: Duration = Duration::from_secs(5 * 60);
 /// The longest wait between two tries of a failing event.
 const EVENT_RETRY_MAX_WAIT: Duration = Duration::from_secs(30);
 
+/// What sharing a Dot means, said wherever the owner shares one.
+pub(crate) const SHARE_NOTE: &str =
+    "They can also ask about anything your ChatGPT remembers or is connected to, like your email.";
+/// Said instead for a bot that answers nobody else.
+pub(crate) const OWNER_ONLY_NOTE: &str = "For now it only answers you, in a direct message.";
+
 /// The bot's side of the owner DM, on the bridge's `InlineClient`.
 pub(crate) struct BotDm {
     bot: InlineClient,
@@ -457,7 +463,7 @@ impl BotDm {
         }
     }
 
-    /// `/share`, `/unshare`, `/allowlist`: who else may use this Dot, kept as
+    /// `/share`, `/unshare`, `/allowlist`: who else may use this bot, kept as
     /// agent grants in Inline like the other bridges.
     async fn share_command(&self, name: &str, arguments: &str) -> InlineResult<Option<String>> {
         let remove = match name {
@@ -475,19 +481,11 @@ impl BotDm {
                 .await
                 .map_err(inline_error)?
                 .grants;
-            if grants.is_empty() {
-                return Ok(Some(
-                    "Only you can use this Dot. Add someone with /share @name.".into(),
-                ));
-            }
             let mut names = Vec::new();
             for grant in grants {
                 names.push(self.user_name(grant.user_id).await);
             }
-            return Ok(Some(format!(
-                "People who can use this Dot: {}. Remove someone with /unshare @name.",
-                names.join(", ")
-            )));
+            return Ok(Some(shared_with(&names, self.answers_others)));
         }
         let mut done = Vec::new();
         for user in users {
@@ -500,22 +498,43 @@ impl BotDm {
             done.push(self.user_name(user).await);
         }
         Ok(Some(if remove {
-            format!("{} can no longer use this Dot.", done.join(", "))
-        } else if !self.answers_others {
-            format!(
-                "{} can now write to this bot, but for now it only answers you, in a direct message.",
-                done.join(", ")
-            )
+            format!("{} can no longer use this bot.", done.join(", "))
         } else {
-            format!(
-                "{} can now use this Dot: in a DM with this bot, or by mentioning it in a chat. Their messages reach your Dot labelled with their name, and its answers go back to them.",
-                done.join(", ")
-            )
+            now_shared(&done, self.answers_others)
         }))
     }
 
     async fn user_name(&self, user_id: i64) -> String {
         user_display_name(&self.bot, &self.store, user_id).await
+    }
+}
+
+/// The answer to `/share` alone.
+fn shared_with(names: &[String], answers_others: bool) -> String {
+    let names = names.join(", ");
+    match (names.is_empty(), answers_others) {
+        (true, true) => "Only you can use this bot. Add someone with /share @name.".to_owned(),
+        (true, false) => format!("This bot isn't shared with anyone. {OWNER_ONLY_NOTE}"),
+        (false, true) => {
+            format!("People who can use this bot: {names}. Remove someone with /unshare @name.")
+        }
+        (false, false) => format!(
+            "People who can write to this bot: {names}. {OWNER_ONLY_NOTE} Remove someone with /unshare @name."
+        ),
+    }
+}
+
+/// The answer to `/share @name`.
+fn now_shared(names: &[String], answers_others: bool) -> String {
+    let names = names.join(", ");
+    if answers_others {
+        format!(
+            "{names} can now use this bot, in a DM with it or by mentioning it in a chat. {SHARE_NOTE}\n\nTo stop, send /unshare @name."
+        )
+    } else {
+        format!(
+            "{names} can now write to this bot. {OWNER_ONLY_NOTE}\n\nTo stop, send /unshare @name."
+        )
     }
 }
 
@@ -1846,6 +1865,23 @@ mod tests {
             chat_id: None,
             value: value.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn sharing_says_what_it_means() {
+        let sam = ["Sam".to_owned()];
+        assert_eq!(
+            now_shared(&sam, true),
+            "Sam can now use this bot, in a DM with it or by mentioning it in a chat. They can also ask about anything your ChatGPT remembers or is connected to, like your email.\n\nTo stop, send /unshare @name."
+        );
+        for text in [
+            now_shared(&sam, false),
+            shared_with(&sam, false),
+            shared_with(&[], false),
+        ] {
+            assert!(text.contains(OWNER_ONLY_NOTE), "{text}");
+        }
+        assert!(shared_with(&sam, true).contains("Sam"));
     }
 
     #[test]
