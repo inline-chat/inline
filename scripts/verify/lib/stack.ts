@@ -118,6 +118,7 @@ export const up = async ({ watch = false, fresh = false, log = console.log }: Up
       INLINE_DEV_OUTBOX_APNS: process.env.VERIFY_APNS === "0" ? "" : "1",
       SEND_EMAIL: "",
       STICKERS_ENABLED: "true",
+      GIFS_ENABLED: "true",
       // Off by default. The `gifs` scenario sends one.
       INLINE_CONFIG_GIFS_KLIPY: "on",
     },
