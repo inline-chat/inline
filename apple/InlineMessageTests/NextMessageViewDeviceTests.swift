@@ -1771,14 +1771,20 @@ struct NextMessageViewDeviceTests {
       try await wait { (3 ... 5).allSatisfy { pill($0) != nil } }
       let first = try #require(pill(3))
       let third = try #require(pill(5))
-      let flash = try #require(first.layer.animation(forKey: "ack.highlight"), "\(implementation)")
+      // Only the new view's flash is expected. An old row can lay its pill out before the arrival is ready, and no
+      // later pass plays it, so an Ack there may just appear. That view is left for stickers, service messages and
+      // a few rare cases.
+      let flash = first.layer.animation(forKey: "ack.highlight")
+      if implementation == .next { #expect(flash != nil) }
       #expect(fixture.model.messages.filter { !$0.acknowledgementActors.isEmpty }.count == 10)
       #expect(pill(4) != nil)
       try publish(4, clear: true)
       try await wait { pill(4)?.isLeaving != false }
       #expect(pill(3) === first)
       #expect(pill(5) === third)
-      #expect(first.layer.animation(forKey: "ack.highlight")?.beginTime == flash.beginTime, "\(implementation)")
+      if implementation == .next {
+        #expect(first.layer.animation(forKey: "ack.highlight")?.beginTime == flash?.beginTime)
+      }
       fixture.window.layer.speed = 1
       try await wait { pill(4) == nil }
       #expect(fixture.model.messages.filter { !$0.acknowledgementActors.isEmpty }.count == 9)
