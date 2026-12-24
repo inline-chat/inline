@@ -25,29 +25,43 @@ pub fn agent_text(text: &str) -> String {
     )
 }
 
-/// A message from someone the owner shared the agent with. It reaches the
-/// agent as the owner's own message, so the first line says who it is from.
-/// `sender: None` is the owner writing in a chat other than their DM.
-pub fn guest_request(sender: Option<&str>, chat_title: Option<&str>, text: &str) -> String {
+/// The owner's first message in a thread of their DM, which roots its remote
+/// thread where the network has no better way to keep one.
+pub fn thread_opening(chat_title: Option<&str>, text: &str) -> String {
     let place = chat_title
         .map(one_line)
         .filter(|title| !title.is_empty())
         .map(|title| format!(" in “{title}”"))
         .unwrap_or_default();
-    let header = match sender {
-        Some(sender) => format!(
-            "💬 From {} via Inline{place}, not from me. Reply to this message to answer them.",
-            one_line(sender)
-        ),
-        None => format!("💬 From me via Inline{place}. Reply to this message to answer there."),
-    };
-    format!("{header}\n\n{}", clip(text, "…"))
+    format!(
+        "💬 From me via Inline{place}. Reply to this message to answer there.\n\n{}",
+        clip(text, "…")
+    )
 }
 
-/// A later message in a guest's remote thread: the thread's first message
-/// already says who it is from and where.
-pub fn guest_followup(text: &str) -> String {
+/// A later message in such a thread: the first one already says where it is
+/// from.
+pub fn thread_followup(text: &str) -> String {
     clip(text, "…")
+}
+
+/// Told in other chats when the agent answers its owner only. `owner` is what
+/// they go by; `None` when it is them asking.
+pub fn owner_only(owner: Option<&str>) -> String {
+    let owner = owner.map(one_line).unwrap_or_else(|| "you".to_owned());
+    format!("I only answer {owner} in a direct message for now.")
+}
+
+/// Told to whoever asked in another chat when no answer came. `owner` as in
+/// [`owner_only`].
+pub fn no_answer(owner: Option<&str>) -> String {
+    match owner {
+        Some(owner) => format!(
+            "I didn't get to an answer here. Ask me again, or ask {}.",
+            one_line(owner)
+        ),
+        None => "I didn't get to an answer here. Ask me again.".to_owned(),
+    }
 }
 
 /// The root of an Inline chat's remote thread ("lane"). It only labels the
@@ -62,19 +76,6 @@ pub fn lane_header(chat_title: Option<&str>) -> String {
         "💬 Inline: {place}. Messages from that chat come in this thread. Answer them here, \
          in this thread. Don't answer this message."
     )
-}
-
-/// One message in a lane. The owner's go as written; anyone else's say who
-/// it is from, so the agent never takes them for the owner.
-pub fn lane_message(sender: Option<&str>, text: &str) -> String {
-    match sender {
-        Some(sender) => format!(
-            "💬 From {} via Inline, not from me:\n\n{}",
-            one_line(sender),
-            clip(text, "…")
-        ),
-        None => clip(text, "…"),
-    }
 }
 
 fn one_line(text: &str) -> String {
@@ -278,19 +279,25 @@ pub fn task_card(task: &TaskUpdate) -> String {
     )
 }
 
-/// `/help`.
-pub fn help(agent: &str, network: &str, stop: bool) -> String {
+/// `/help`. `others` says whether anybody but the owner is answered.
+pub fn help(agent: &str, network: &str, stop: bool, others: bool) -> String {
     let stop = if stop {
         "`/stop` — stop the current answer\n".to_owned()
     } else {
         String::new()
+    };
+    let share = if others {
+        format!("let someone else use your {agent} in their DM with this bot or by mentioning it")
+    } else {
+        "choose who else can write to this bot; for now it only answers you, in a direct message"
+            .to_owned()
     };
     format!(
         "This chat is a bridge to your {network} {agent}. Messages, replies, reactions, and files go both ways.\n\n\
          `/status` — bridge and {network} connection\n\
          {stop}\
          `/mirror on|off` — show messages you type in {network} here\n\
-         `/share @name` · `/unshare @name` — let someone else use your {agent} in their DM with this bot or by mentioning it\n\
+         `/share @name` · `/unshare @name` — {share}\n\
          `/help` — this message\n\n\
          {network} has no way to take edits or deletions from Inline, so those stay here; the bridge tells you when it happens."
     )

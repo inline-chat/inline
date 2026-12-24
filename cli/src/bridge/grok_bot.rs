@@ -39,7 +39,7 @@ use inline_grok_bot::browser::{self, CaptureConfig};
 use inline_grok_bot::{Agent, GrokAgentConnector, GrokSettings, HubEvent, SharedHub};
 use inline_protocol::proto;
 use inline_relay::{
-    ConnectorHealth, InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
+    Connector, ConnectorHealth, InlinePost, InlineSide, Relay, RelayConfig, RelayHealth, RelayStore,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
@@ -1421,7 +1421,7 @@ async fn build_relay(
     let side = Arc::new(
         BotDm::new(bot, bot_store, dm_chat_id, profile, owner_control)
             .map_err(|e| e.to_string())?
-            .with_network("Grok"),
+            .with_network("Grok", connector.capabilities().exact_replies),
     );
     let relay = Arc::new(Relay::new(
         connector,

@@ -174,9 +174,6 @@ pub enum ConnectorEvent {
     Health(ConnectorHealth),
 }
 
-/// Messages as `(id, reply_to)`.
-pub type AgentMessages = Vec<(i64, Option<i64>)>;
-
 /// A person as the agent sees them on a request card.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Person {
@@ -248,9 +245,14 @@ pub struct Capabilities {
     /// are then the agent's own (routines, reminders) and stay with the owner.
     pub turns: bool,
     /// Messages sent as a reply to a thread root are answered inside that
-    /// thread, each answer replying to the message it answers. Guest chats
-    /// then each get their own remote thread, so answers route exactly.
+    /// thread. Each Inline chat then gets a remote thread of its own.
     pub reply_threads: bool,
+    /// Every answer replies to the exact message it answers. Only such a
+    /// network takes requests from chats other than the owner's DM (it has
+    /// `reply_threads` too): what replies to a request goes to its chat, and
+    /// nothing else does. On any other network the asker is told the agent
+    /// only answers its owner.
+    pub exact_replies: bool,
     /// The agent's current answer can be stopped from Inline (`/stop`,
     /// [`Connector::interrupt`]).
     pub interrupt: bool,
@@ -543,23 +545,16 @@ pub trait InlineSide: Send + Sync + 'static {
         media: &'a InlineMedia,
         limit: usize,
     ) -> BoxFuture<'a, InlineResult<FileData>>;
-    /// Posts as the bot in another chat, to answer someone the owner shared
-    /// the agent with.
+    /// Posts as the bot in a chat other than the owner's DM.
     fn post_in<'a>(
         &'a self,
         chat_id: i64,
         post: &'a InlinePost,
     ) -> BoxFuture<'a, InlineResult<i64>>;
-    /// Messages in `chat_id` after `after` that this bot sent or that someone
-    /// sent through an agent ("Sent via"), as `(id, reply_to)`. People's own
-    /// messages are left out. Lets the relay see that the agent already
-    /// answered with its own Inline tools. The default knows of none.
-    fn agent_messages_after<'a>(
-        &'a self,
-        _chat_id: i64,
-        _after: i64,
-    ) -> BoxFuture<'a, InlineResult<AgentMessages>> {
-        Box::pin(async { Ok(Vec::new()) })
+    /// What a person goes by, for a sentence that mentions them. `None` when
+    /// Inline doesn't say; the default never does.
+    fn first_name(&self, _user_id: i64) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { None })
     }
     /// Replaces the text of a bot message posted with [`InlineSide::post_in`].
     fn edit_in<'a>(
@@ -579,7 +574,8 @@ pub trait InlineSide: Send + Sync + 'static {
     }
 }
 
-/// Something that happened in the owner DM.
+/// Something that happened in Inline: in the owner DM, unless it says
+/// otherwise.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineEvent {
     /// A message. The same id may arrive again (redelivery or edit); the
@@ -629,24 +625,33 @@ pub enum InlineEvent {
         /// Removed instead of added.
         removed: bool,
     },
-    /// A message to the agent from someone the owner shared it with, in their
-    /// DM with the bot or a chat where they mentioned it. The caller has
-    /// already checked that they may use it. Text only.
-    Guest {
+    /// The owner's message in a thread of their DM. The thread's messages
+    /// share one remote thread, and answers come back unquoted. Text only.
+    Thread {
+        /// The thread's chat.
+        chat_id: i64,
+        /// Inline message id (unique within the chat).
+        message_id: i64,
+        /// Its title.
+        chat_title: Option<String>,
+        /// Text.
+        text: String,
+    },
+    /// A message to the agent in any other chat: from someone the owner
+    /// shared it with, in their DM with the bot or where they mentioned it,
+    /// or from the owner mentioning it. The caller has already checked that
+    /// they may use it. Text only.
+    Request {
         /// Chat the message is in.
         chat_id: i64,
         /// Inline message id (unique within the chat).
         message_id: i64,
-        /// Sender's display name, shown to the agent; `None` is the owner
-        /// writing outside their DM.
-        sender_name: Option<String>,
+        /// Who wrote it.
+        from: Person,
+        /// Whether that is the owner.
+        from_owner: bool,
         /// Chat title, when it isn't a DM.
         chat_title: Option<String>,
-        /// Who wrote it, owner included, for the card the agent sees.
-        from: Option<Person>,
-        /// The owner writing in a subthread of their DM: the chat's messages
-        /// share one remote reply thread, and answers come back unquoted.
-        threaded: bool,
         /// Text.
         text: String,
     },

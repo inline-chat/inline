@@ -1540,6 +1540,8 @@ impl Connector for MuseConnector {
             edits: false,
             turns: false,
             reply_threads: true,
+            // An answer names its side chat, not the message it answers.
+            exact_replies: false,
             interrupt: false,
         }
     }

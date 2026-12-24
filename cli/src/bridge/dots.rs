@@ -54,6 +54,9 @@ pub(crate) struct BotDm {
     owner: Option<Arc<super::owner_control::OwnerControl>>,
     /// The remote app's name, for owner messages posted by the bot.
     network: &'static str,
+    /// Whether the agent answers in chats other than the owner's DM (see
+    /// [`inline_relay::Capabilities::exact_replies`]).
+    answers_others: bool,
 }
 
 /// Mirrors the Dot's name and photo onto the bot through a short-lived owner
@@ -208,13 +211,16 @@ impl BotDm {
             profile,
             owner,
             network: "ChatGPT",
+            answers_others: true,
         })
     }
 
-    /// Names the remote app in owner messages the bot posts ("You, in …").
+    /// Names the remote app in owner messages the bot posts ("You, in …"),
+    /// and says whether the agent there answers anybody but the owner.
     #[cfg_attr(not(any(feature = "muse", feature = "grokbot")), allow(dead_code))]
-    pub(crate) fn with_network(mut self, network: &'static str) -> Self {
+    pub(crate) fn with_network(mut self, network: &'static str, answers_others: bool) -> Self {
         self.network = network;
+        self.answers_others = answers_others;
         self
     }
 
@@ -495,6 +501,11 @@ impl BotDm {
         }
         Ok(Some(if remove {
             format!("{} can no longer use this Dot.", done.join(", "))
+        } else if !self.answers_others {
+            format!(
+                "{} can now write to this bot, but for now it only answers you, in a direct message.",
+                done.join(", ")
+            )
         } else {
             format!(
                 "{} can now use this Dot: in a DM with this bot, or by mentioning it in a chat. Their messages reach your Dot labelled with their name, and its answers go back to them.",
@@ -577,7 +588,7 @@ impl InlineSide for BotDm {
         post: &'a InlinePost,
     ) -> BoxFuture<'a, InlineResult<i64>> {
         Box::pin(async move {
-            // Guests only ever get bot posts.
+            // Only the bot itself writes outside the owner's DM.
             let post = InlinePost {
                 as_owner: false,
                 ..post.clone()
@@ -702,6 +713,22 @@ impl InlineSide for BotDm {
                 })
                 .await
                 .map_err(inline_error)
+        })
+    }
+
+    fn first_name(&self, user_id: i64) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let given = |name: Option<String>| name.filter(|name| !name.trim().is_empty());
+            let local = self.store.user(InlineId::new(user_id)).await.ok().flatten();
+            if let Some(name) = local.and_then(|user| given(user.first_name)) {
+                return Some(name);
+            }
+            let user = super::v2::api::get_users(&self.bot, vec![user_id])
+                .await
+                .ok()?
+                .into_iter()
+                .find(|user| user.id == user_id)?;
+            given(user.first_name.clone()).or_else(|| super::v2::api::display_name(&user))
         })
     }
 
@@ -942,13 +969,10 @@ pub(crate) async fn admit_guest(
         )
         .await
     {
-        return Some(InlineEvent::Guest {
+        return Some(InlineEvent::Thread {
             chat_id: candidate.chat_id,
             message_id: candidate.message_id,
-            sender_name: None,
             chat_title: dialog.and_then(|dialog| dialog.title),
-            from: None,
-            threaded: true,
             text: candidate.text,
         });
     }
@@ -962,29 +986,19 @@ pub(crate) async fn admit_guest(
     let chat_title = (!direct)
         .then(|| dialog.and_then(|dialog| dialog.title))
         .flatten();
-    if candidate.from_owner {
-        return Some(InlineEvent::Guest {
-            chat_id: candidate.chat_id,
-            message_id: candidate.message_id,
-            sender_name: None,
-            chat_title,
-            from: Some(guest_person(bot, store, candidate.sender_id).await),
-            threaded: false,
-            text: candidate.text,
-        });
-    }
-    let allowed = match super::v2::api::get_agent_access(bot, 0, candidate.sender_id).await {
-        Ok(access) => {
-            access.is_owner
-                || access
-                    .operations
-                    .contains(&(inline_protocol::proto::AgentGrantOperation::Invoke as i32))
-        }
-        Err(error) => {
-            log::warn!(target: "inline::bridge::dots", "access check failed: {error}");
-            false
-        }
-    };
+    let allowed = candidate.from_owner
+        || match super::v2::api::get_agent_access(bot, 0, candidate.sender_id).await {
+            Ok(access) => {
+                access.is_owner
+                    || access
+                        .operations
+                        .contains(&(inline_protocol::proto::AgentGrantOperation::Invoke as i32))
+            }
+            Err(error) => {
+                log::warn!(target: "inline::bridge::dots", "access check failed: {error}");
+                false
+            }
+        };
     if !allowed {
         if direct {
             let mut reply = SendTextRequest::new(
@@ -1006,14 +1020,12 @@ pub(crate) async fn admit_guest(
         }
         return None;
     }
-    let from = guest_person(bot, store, candidate.sender_id).await;
-    Some(InlineEvent::Guest {
+    Some(InlineEvent::Request {
         chat_id: candidate.chat_id,
         message_id: candidate.message_id,
-        sender_name: Some(from.name.clone()),
+        from: guest_person(bot, store, candidate.sender_id).await,
+        from_owner: candidate.from_owner,
         chat_title,
-        from: Some(from),
-        threaded: false,
         text: candidate.text,
     })
 }
@@ -1510,7 +1522,8 @@ mod tests {
                 max_file_bytes: 0,
                 edits: false,
                 turns: false,
-                reply_threads: false,
+                reply_threads: true,
+                exact_replies: true,
                 interrupt: false,
             }
         }
