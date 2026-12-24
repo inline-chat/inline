@@ -23,11 +23,12 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
-    Acceptance, Delivery, DeliveryKind, Envelope, Event, EventStream, FieldAnswer, FieldId,
-    FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact, InputId,
-    InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin,
-    OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth, SendError, Session, SettingsChange,
-    SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
+    Acceptance, CatalogScope, Delivery, DeliveryKind, Envelope, Event, EventStream, FieldAnswer,
+    FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact,
+    InputId, InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode,
+    OpenSpec, Origin, OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth, SendError,
+    Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer,
+    UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -613,7 +614,8 @@ pub(crate) fn spawn(
         passive: PassiveBatch::new(chat_id),
         title: None,
         rename_pending: false,
-        settings_pending: !settings::effective(&thread_settings).is_empty(),
+        settings_pending: !thread_settings.is_empty(),
+        settings_told: false,
         settings: thread_settings,
         consider: ConsiderQueue::default(),
         consider_lines: HashMap::new(),
@@ -816,6 +818,8 @@ struct Actor {
     settings: SettingsChange,
     /// `settings` changed since the native session last took them.
     settings_pending: bool,
+    /// The chat heard that they weren't taken.
+    settings_told: bool,
     /// Unaddressed messages waiting for a quiet, idle moment (spec §5.4).
     consider: ConsiderQueue,
     consider_lines: HashMap<i64, String>,
@@ -2441,7 +2445,37 @@ impl Actor {
         Ok(())
     }
 
-    async fn open_session(&self, mode: OpenMode) -> Result<Arc<dyn Session>, OpenFailure> {
+    /// The settings with a model and a level by name, where the harness takes
+    /// only both together or has to go `back` to its own model. `None` when
+    /// it doesn't list that one.
+    async fn settings_by_name(&self, back: bool) -> Option<SettingsChange> {
+        let picked = settings::effective(&self.settings);
+        let harness = self.agent.harness.clone();
+        let half = picked.model.is_some() != picked.effort.is_some();
+        if !back && !(half && harness.settings_go_together()) {
+            return Some(self.settings.clone());
+        }
+        let scope = CatalogScope {
+            folder: Some(self.folder()),
+            session: None,
+        };
+        // On its own task: giving up on a slow list doesn't break it off.
+        let listing = tokio::spawn(async move { harness.models(scope).await });
+        let models = match tokio::time::timeout(MODELS_WAIT, listing).await {
+            Ok(Ok(Ok(models))) => models,
+            failed => {
+                log::warn!(target: "inline::bridge::v2", "chat={} models not listed: {failed:?}", self.chat_id);
+                Vec::new()
+            }
+        };
+        settings::named(&self.settings, &models)
+    }
+
+    async fn open_session(&mut self, mode: OpenMode) -> Result<Arc<dyn Session>, OpenFailure> {
+        // Going back to the agent's own model comes once it is open.
+        let named = self.settings_by_name(false).await;
+        let settings = settings::effective(named.as_ref().unwrap_or(&self.settings));
+        let starts = matches!(mode, OpenMode::Start).then(|| settings.clone());
         let folder = self.folder();
         let no_project = super::workspaces::is_managed(&folder);
         if no_project {
@@ -2460,7 +2494,7 @@ impl Actor {
             .open(OpenSpec {
                 mode,
                 folder,
-                settings: settings::effective(&self.settings),
+                settings,
                 instructions: Some(trusted_guide(GuideFacts {
                     bot_user_id: self.agent.bot_user_id,
                     owner_user_id: self.agent.owner_user_id,
@@ -2475,6 +2509,11 @@ impl Actor {
                 output_mode: self.renderer.mode(),
             })
             .await;
+        if let Some(settings) = starts.filter(|_| opened.is_ok()) {
+            // A new session has nothing to go back from.
+            let folder = self.settings.folder.take();
+            self.settings = SettingsChange { folder, ..settings };
+        }
         // A slow start (Claude Code waiting on its startup, Codex on a
         // resume) shows in the bridge logs by provider.
         let elapsed = started.elapsed();
@@ -2607,6 +2646,11 @@ impl Actor {
             self.hold_input(&pending.id, message_id, false, true).await;
             return;
         }
+        // A model or level the agent didn't take yet gets one more try.
+        let not_taken = self
+            .sync_settings()
+            .await
+            .filter(|_| self.settings_pending && !self.settings_told);
         let was_held = self.held.contains(&pending.id);
         self.held.retain(|held| held != &pending.id);
         // What the thread said since the agent last took input travels with
@@ -2762,6 +2806,10 @@ impl Actor {
                 }
                 self.live = live.clone();
                 Box::pin(self.event(HoldEvent::Activity { live })).await;
+                if let Some(text) = not_taken {
+                    self.settings_told = true;
+                    self.notice(&text).await;
+                }
             }
             Err(SendError::Unknown(reason)) => {
                 // Never resent: the session settles it, as it runs or when it
@@ -3177,7 +3225,10 @@ impl Actor {
             SessionOp::Settings(change) => {
                 settings::merge(&mut self.settings, &change);
                 self.settings_pending = true;
-                if self.held_session().is_none() {
+                self.settings_told = false;
+                // Going back needs the agent's list, which can take a while.
+                // The next message waits for it, so Stop never does.
+                if self.held_session().is_none() || settings::taken_back(&self.settings) {
                     return Some("Applies to this thread from the next message.".to_owned());
                 }
                 self.sync_settings().await
@@ -3269,8 +3320,18 @@ impl Actor {
         if !self.settings_pending {
             return None;
         }
-        let change = settings::effective(&self.settings);
         let session = self.held_session()?;
+        let later = |reason: String| {
+            Some(format!(
+                "{} didn't take the new model or settings yet ({reason}), so the last ones still answer. The next message tries again.",
+                self.agent.agent_name
+            ))
+        };
+        let back = settings::taken_back(&self.settings);
+        let Some(named) = self.settings_by_name(back).await else {
+            return later("its models could not be read".to_owned());
+        };
+        let change = settings::effective(&named);
         if change.is_empty() {
             self.settings_pending = false;
             return Some("Back to the harness's defaults from the next session.".to_owned());
@@ -3283,15 +3344,13 @@ impl Actor {
             .await
         {
             Ok(_) => {
+                self.settings = named;
                 self.settings_pending = false;
                 Some("Applies to this thread from the next message.".to_owned())
             }
             Err(error) => {
                 log::debug!(target: "inline::bridge::v2", "settings not applied: {error}");
-                Some(format!(
-                    "Applies when this thread's session next opens ({}).",
-                    error.reason()
-                ))
+                later(error.reason())
             }
         }
     }
@@ -4936,6 +4995,7 @@ impl std::fmt::Display for OpenFailure {
 }
 
 const NOT_FOUND: &str = "the native session was not found";
+const MODELS_WAIT: Duration = Duration::from_secs(15);
 
 async fn next_envelope(events: &mut Option<std::sync::Mutex<EventStream>>) -> Option<Envelope> {
     match events {
@@ -6046,7 +6106,8 @@ pub(crate) mod recovery_tests {
             passive: PassiveBatch::new(chat_id),
             title: None,
             rename_pending: false,
-            settings_pending: !settings::effective(&thread_settings).is_empty(),
+            settings_pending: !thread_settings.is_empty(),
+            settings_told: false,
             settings: thread_settings,
             consider: ConsiderQueue::default(),
             consider_lines: HashMap::new(),

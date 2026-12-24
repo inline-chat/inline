@@ -2069,7 +2069,8 @@ impl Runtime {
     }
 
     /// A bound thread's model and reasoning, as its composer chain set them.
-    /// Without either, the thread keeps what it has.
+    /// Absent means the agent's own; a chain that never had either says
+    /// nothing about the thread.
     async fn bound_settings(
         &mut self,
         chat_id: i64,
@@ -2080,17 +2081,25 @@ impl Runtime {
         if self.bound_configs.get(&chat_id) == Some(&seen) {
             return;
         }
-        let before = self.bound_configs.insert(chat_id, seen);
-        let catalog = self.catalog_for_chat(chat_id).await;
-        // From another model to none is a tap on the default model's row.
-        let had_model = before.is_some_and(|(model, _)| model.is_some());
-        let model = model.or_else(|| settings::default_model(&catalog).filter(|_| had_model));
-        let change = settings::pick(model, effort, &catalog);
+        let untouched = seen == (None, None);
+        if self.bound_configs.insert(chat_id, seen).is_none() && untouched {
+            self.save_thread(chat_id);
+            return;
+        }
         let current = self
             .thread_settings
             .get(&chat_id)
             .cloned()
             .unwrap_or_default();
+        // Empty takes back what was picked before.
+        let or_own = |picked: Option<String>, before: &Option<String>| {
+            picked.or_else(|| before.as_ref().map(|_| String::new()))
+        };
+        let change = SettingsChange {
+            model: or_own(model, &current.model),
+            effort: or_own(effort, &current.effort),
+            ..SettingsChange::default()
+        };
         let mut next = current.clone();
         settings::merge(&mut next, &change);
         if next == current {
@@ -2788,8 +2797,7 @@ impl Runtime {
                         .unwrap_or(&SettingsChange::default()),
                 );
             }
-            let value =
-                BotSettingsValue::String(settings::command_value(item, argument).to_owned());
+            let value = BotSettingsValue::String(settings::command_value(argument).to_owned());
             return match settings::invocation(item, Some(&value), &catalog) {
                 Ok(settings::Invocation::Change(change)) => {
                     settings::merge(self.thread_settings.entry(chat_id).or_default(), &change);
@@ -3040,16 +3048,15 @@ impl Runtime {
             .get(&chat_id)
             .cloned()
             .unwrap_or_default();
-        let label = |value: &Option<String>| value.clone().unwrap_or_else(|| "default".to_owned());
         let info = self.agent.harness.describe();
         let mcp_servers = self.unavailable_mcp_servers(chat_id).await;
         format!(
             "{} on {}: {state}\nModel: {}. Reasoning: {}. Permissions: {}.\nFolder: {}. {} {}.{}{}",
             self.config.agent_name,
             self.config.machine_label,
-            label(&settings.model),
-            label(&settings.effort),
-            label(&settings.permission_mode),
+            settings::shown(&settings.model),
+            settings::shown(&settings.effort),
+            settings::shown(&settings.permission_mode),
             folder_label(&self.thread_folder(chat_id)),
             match self.config.vocabulary {
                 Vocabulary::Codex => "Codex",

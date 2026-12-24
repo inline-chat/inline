@@ -101,7 +101,7 @@ fn claude_fixtures_match_the_mapper() {
 
         for op in entries(&fixture, "ops") {
             let decoded: Op = serde_json::from_value(op["op"].clone()).expect("op");
-            let OpPlan::Control(requests) = op_plan(&decoded) else {
+            let OpPlan::Control(requests) = op_plan(&decoded, true) else {
                 panic!("{name}: op `{}` is not a control request", op["name"]);
             };
             let expected: Vec<Value> = entries(op, "native")

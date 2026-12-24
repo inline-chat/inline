@@ -218,12 +218,13 @@ pub enum OpPlan {
 
 /// The plan for one operation. `rewind_input` resolves an input id to the
 /// user message uuid (they are the same for inputs Inline sent).
-pub fn op_plan(op: &Op) -> OpPlan {
+/// `level_picked`: the session runs on a level picked in Inline.
+pub fn op_plan(op: &Op, level_picked: bool) -> OpPlan {
     match op {
         Op::Interrupt { cancel_queued } => {
             OpPlan::Control(vec![request::interrupt(*cancel_queued)])
         }
-        Op::Settings { change, .. } => settings_requests(change),
+        Op::Settings { change, .. } => settings_requests(change, level_picked),
         Op::Compact => OpPlan::SlashCommand("/compact".into()),
         Op::Clear => OpPlan::SlashCommand("/clear".into()),
         Op::Rename { .. } | Op::Answer { .. } | Op::Sample { .. } => OpPlan::Session,
@@ -264,7 +265,7 @@ pub fn op_plan(op: &Op) -> OpPlan {
     }
 }
 
-fn settings_requests(change: &SettingsChange) -> OpPlan {
+fn settings_requests(change: &SettingsChange, level_picked: bool) -> OpPlan {
     if change.folder.is_some() {
         return OpPlan::Unavailable(
             "a Claude session keeps its folder; start new work to change it".into(),
@@ -280,8 +281,8 @@ fn settings_requests(change: &SettingsChange) -> OpPlan {
     if let Some(mode) = &change.permission_mode {
         requests.push(request::set_permission_mode(mode));
     }
-    // Without a level, null puts a new model on its usual one.
-    if change.model.is_some() || change.effort.is_some() {
+    // Claude keeps a picked level for the next model; null takes it back.
+    if change.effort.is_some() || change.model.is_some() && level_picked {
         requests.push(request::apply_flag_settings(
             json!({"effortLevel": change.effort}),
         ));
@@ -332,24 +333,29 @@ mod tests {
             .join("|")
     }
 
-    /// A session would keep the level picked for the last model.
+    /// A session keeps the level picked for the last model.
     #[test]
     fn a_model_without_a_level_goes_to_its_usual_one() {
-        let requests = |model: Option<&str>, effort: Option<&str>| {
+        let requests = |model: Option<&str>, effort: Option<&str>, picked: bool| {
             let change = SettingsChange {
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
                 ..SettingsChange::default()
             };
-            settings_requests(&change)
+            settings_requests(&change, picked)
         };
         let level = |level: Value| request::apply_flag_settings(json!({ "effortLevel": level }));
         assert_eq!(
-            requests(Some("sonnet"), None),
+            requests(Some("sonnet"), None, true),
             OpPlan::Control(vec![request::set_model(Some("sonnet")), level(Value::Null)])
         );
+        // The person's own level, from their Claude settings, stays.
         assert_eq!(
-            requests(None, Some("high")),
+            requests(Some("sonnet"), None, false),
+            OpPlan::Control(vec![request::set_model(Some("sonnet"))])
+        );
+        assert_eq!(
+            requests(None, Some("high"), false),
             OpPlan::Control(vec![level(json!("high"))])
         );
     }

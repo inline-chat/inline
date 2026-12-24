@@ -77,6 +77,9 @@ struct FakeSession {
     unknown_first: bool,
     /// Modes the work switched the session to, in order.
     modes: Mutex<Vec<String>>,
+    /// Settings the work handed the open session, in order.
+    settings: Mutex<Vec<SettingsChange>>,
+    settings_fail: std::sync::atomic::AtomicBool,
     /// A started turn stays live until the test ends it with [`finish`].
     turns: bool,
     /// With `turns`: whether input can join a running turn. Without, the
@@ -192,6 +195,12 @@ impl Session for FakeSession {
     fn control<'a>(&'a self, op: Op) -> HarnessFuture<'a, OpOutcome, OpError> {
         if let Op::Mode { mode } = &op {
             self.modes.lock().unwrap().push(mode.as_str().to_owned());
+        }
+        if let Op::Settings { change, .. } = &op {
+            if self.settings_fail.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(OpError::Rejected("busy".into())) });
+            }
+            self.settings.lock().unwrap().push(change.clone());
         }
         match &op {
             Op::Interrupt { .. } => {
@@ -402,6 +411,8 @@ struct FakeHarness {
     /// Sessions a resume does not find.
     missing: Mutex<Vec<String>>,
     catalog_scopes: Mutex<Vec<CatalogScope>>,
+    together: std::sync::atomic::AtomicBool,
+    models: Mutex<Vec<inline_agent_bridge::DriverModelOption>>,
     commands: Mutex<HashMap<PathBuf, Vec<inline_agent_bridge::DriverCommand>>>,
     /// When set, each listing waits for a permit: a slow harness.
     catalog_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -426,6 +437,10 @@ impl HarnessDriver for FakeHarness {
         }
     }
 
+    fn settings_go_together(&self) -> bool {
+        self.together.load(Ordering::SeqCst)
+    }
+
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
         Box::pin(async move {
             let gate = self.catalog_gate.lock().unwrap().clone();
@@ -446,6 +461,7 @@ impl HarnessDriver for FakeHarness {
             self.catalog_scopes.lock().unwrap().push(scope);
             Ok(Catalog {
                 commands,
+                models: self.models.lock().unwrap().clone(),
                 permission_modes: vec![DriverSettingOption {
                     value: "plan".into(),
                     label: "Plan".into(),
@@ -549,6 +565,8 @@ fn session_fixture_on(
         received: Mutex::new(Vec::new()),
         unknown_first,
         modes: Mutex::new(Vec::new()),
+        settings: Mutex::new(Vec::new()),
+        settings_fail: std::sync::atomic::AtomicBool::new(false),
         turns,
         steers,
         live: Mutex::new(None),
@@ -566,6 +584,8 @@ fn session_fixture_on(
         folders: Mutex::new(vec![]),
         missing: Mutex::new(vec![]),
         catalog_scopes: Mutex::new(vec![]),
+        together: false.into(),
+        models: Mutex::new(vec![]),
         commands: Mutex::new(HashMap::new()),
         catalog_gate: Mutex::new(None),
         catalog_fails: std::sync::atomic::AtomicBool::new(false),
@@ -3051,31 +3071,157 @@ async fn a_model_picked_in_the_composer_reaches_the_agent_listed_or_not() {
     cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
-/// The apps show "Sol · Default", and send that row as no model.
-#[tokio::test]
-async fn the_default_models_row_picks_that_model() {
-    let (mut runtime, _harness, _cleanup) = session_fixture(false, false, true);
-    let sol = inline_agent_bridge::DriverModelOption {
-        value: "sol".into(),
-        label: "Sol".into(),
+/// Two models: "sol", the agent's own at "low", and "luna".
+fn two_models() -> Vec<inline_agent_bridge::DriverModelOption> {
+    let model = |value: &str, level: Option<&str>| inline_agent_bridge::DriverModelOption {
+        value: value.into(),
+        label: value.into(),
         description: None,
         reasoning: Vec::new(),
-        default_reasoning: Some("low".into()),
-        is_default: true,
+        default_reasoning: level.map(str::to_owned),
+        is_default: level.is_some(),
     };
-    let catalog = Catalog {
-        models: vec![sol],
-        ..Catalog::default()
+    vec![model("sol", Some("low")), model("luna", None)]
+}
+
+/// Whether thread 9 has a model saved.
+fn picked(runtime: &Runtime) -> bool {
+    let model = &runtime.thread_settings[&9].model;
+    model.as_deref().is_some_and(|model| !model.is_empty())
+}
+
+/// Sends message `n` to thread 9 and waits until it is taken or refused.
+async fn say(runtime: &Runtime, n: i64) -> InputState {
+    let (id, command) = input(runtime, n);
+    runtime.works[&9].tx.send(command).await.unwrap();
+    let done = || {
+        state(runtime, &id)
+            .filter(|state| matches!(state, InputState::Accepted | InputState::Failed))
     };
-    runtime.catalog = Some((tokio::time::Instant::now(), catalog));
-    // A new thread without a pick stays on the person's own default.
+    until(|| done().is_some()).await;
+    done().unwrap()
+}
+
+/// The apps send their default rows as no model and no level.
+#[tokio::test]
+async fn the_default_rows_put_an_open_session_back_on_the_agents_own() {
+    let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+    *harness.models.lock().unwrap() = two_models();
+    let pair = |settings: &SettingsChange| (settings.model.clone(), settings.effort.clone());
+    let some = |value: &str| Some(value.to_owned());
+    // A new thread without a pick is on the agent's own already.
     runtime.bound_settings(9, None, None).await;
-    assert!(!runtime.thread_settings.contains_key(&9));
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 95).await, InputState::Accepted);
+    assert_eq!(
+        pair(&harness.opened.lock().unwrap()[0].settings),
+        (None, None)
+    );
+    assert!(harness.session.settings.lock().unwrap().is_empty());
+    for (at, (tapped, sent)) in [
+        ((some("luna"), some("high")), (some("luna"), some("high"))),
+        // The default level of the model picked, which lists none.
+        ((some("luna"), None), (some("luna"), None)),
+        ((None, None), (some("sol"), some("low"))),
+        // A level alone goes with the agent's own model.
+        ((None, some("high")), (some("sol"), some("high"))),
+        ((None, None), (some("sol"), some("low"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        runtime.bound_settings(9, tapped.0, tapped.1).await;
+        assert_eq!(say(&runtime, 101 + at as i64).await, InputState::Accepted);
+        let last = harness.session.settings.lock().unwrap().last().cloned();
+        assert_eq!(pair(&last.unwrap()), sent);
+    }
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    drop(runtime);
+
+    // A restart resumes the session, which would go on with its last model.
+    let mut restarted = super::faults::runtime(&mut cleanup, harness.clone());
+    assert!(!picked(&restarted));
+    harness.session.settings.lock().unwrap().clear();
+    restarted.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&restarted, 96).await, InputState::Accepted);
+    let resumed = harness.opened.lock().unwrap().last().unwrap().clone();
+    assert!(matches!(resumed.mode, OpenMode::Resume { .. }));
+    assert_eq!(pair(&resumed.settings), (None, None));
+    let last = harness.session.settings.lock().unwrap().last().cloned();
+    assert_eq!(pair(&last.unwrap()), (some("sol"), some("low")));
+    cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
+}
+
+/// Codex and OpenCode need both. For the others a new thread's pick doesn't
+/// wait for a list, which can start another process.
+#[tokio::test]
+async fn a_level_alone_brings_the_model_only_where_both_are_needed() {
+    for together in [false, true] {
+        let (mut runtime, harness, mut cleanup) = session_fixture(false, false, true);
+        *harness.models.lock().unwrap() = two_models();
+        harness.together.store(together, Ordering::SeqCst);
+        runtime.bound_settings(9, None, None).await;
+        runtime.bound_settings(9, None, Some("high".into())).await;
+        // The runtime's own listing, for the permission mode.
+        runtime.catalog().await;
+        harness.catalog_scopes.lock().unwrap().clear();
+        runtime.ensure_work(9, None).await.unwrap();
+        assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+        let opened = harness.opened.lock().unwrap()[0].settings.clone();
+        assert_eq!(opened.model.as_deref(), together.then_some("sol"));
+        assert_eq!(opened.effort.as_deref(), Some("high"));
+        assert_eq!(harness.catalog_scopes.lock().unwrap().is_empty(), !together);
+        cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+    }
+}
+
+/// The model picked before must not answer after a tap on the default.
+/// As with a picked model: the message goes on, the chat hears once that the
+/// last model still answers, and the next message tries again.
+#[tokio::test]
+async fn a_default_the_agent_did_not_take_is_tried_again_with_the_next_message() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let told = || {
+        let posted = posted.lock().unwrap();
+        posted.containing("Fault didn't take the new model or settings yet")
+    };
+    let (mut runtime, harness, mut cleanup) = session_fixture_on(false, false, true, backend);
+    *harness.models.lock().unwrap() = two_models();
+    let last = |harness: &FakeHarness| {
+        let sent = harness.session.settings.lock().unwrap();
+        sent.last().and_then(|change| change.model.clone())
+    };
     runtime.bound_settings(9, Some("luna".into()), None).await;
-    runtime.bound_settings(9, None, None).await;
-    let settings = &runtime.thread_settings[&9];
-    assert_eq!(settings.model.as_deref(), Some("sol"));
-    assert_eq!(settings.effort.as_deref(), Some("low"));
+    runtime.ensure_work(9, None).await.unwrap();
+    assert_eq!(say(&runtime, 97).await, InputState::Accepted);
+    // The tap doesn't wait for a slow list: a Stop couldn't get through.
+    let slow = Arc::new(tokio::sync::Semaphore::new(0));
+    *harness.catalog_gate.lock().unwrap() = Some(slow);
+    let tap = runtime.bound_settings(9, None, None);
+    let tap = tokio::time::timeout(std::time::Duration::from_secs(2), tap).await;
+    tap.expect("the tap waited for the list");
+    *harness.catalog_gate.lock().unwrap() = None;
+    // Its models can't be read, then it refuses the change.
+    harness.catalog_fails.store(true, Ordering::SeqCst);
+    assert!(!picked(&runtime));
+    assert_eq!(told(), 0);
+    assert_eq!(say(&runtime, 98).await, InputState::Accepted);
+    until(|| told() == 1).await;
+    harness.catalog_fails.store(false, Ordering::SeqCst);
+    harness.session.settings_fail.store(true, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 99).await, InputState::Accepted);
+    assert_eq!(last(&harness).as_deref(), Some("luna"));
+    harness.session.settings_fail.store(false, Ordering::SeqCst);
+    assert_eq!(say(&runtime, 100).await, InputState::Accepted);
+    assert_eq!(last(&harness).as_deref(), Some("sol"));
+    assert_eq!(told(), 1);
+    // A pick it doesn't take is told the same way.
+    harness.session.settings_fail.store(true, Ordering::SeqCst);
+    runtime.bound_settings(9, Some("luna".into()), None).await;
+    assert_eq!(say(&runtime, 101).await, InputState::Accepted);
+    until(|| told() == 2).await;
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
 }
 
 #[tokio::test]
