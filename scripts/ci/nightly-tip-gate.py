@@ -341,6 +341,17 @@ def ios_published(github, sha):
                 and status.get("creator", {}).get("login") == "github-actions[bot]")
 
 
+def last_ios_build(github, sha):
+    """Return the newest main commit below sha that Early Testers already have, if it is in the window."""
+    below = False
+    for commit in github.main_commits():
+        candidate = require_sha(commit["sha"])
+        if below and ios_published(github, candidate):
+            return candidate
+        below = below or candidate == sha
+    return None
+
+
 def select_ios(github, event, now):
     """Return (sha, outcome, reason) for internal Early Testers."""
     sha, running = newest_green_main(github, lambda candidate: ios_published(github, candidate), now)
@@ -348,9 +359,20 @@ def select_ios(github, event, now):
         if running:
             return running, DEFERRED, f"main commit {running[:9]} is still in CI"
         return None, BLOCKED, "no green main commit since the last Early Testers build"
+    published = ios_published(github, sha)
+    # Like the macOS tip, commits that change nothing in the app do not start a build.
+    # The paths are the same known non-Apple ones; a manual run builds whatever changed.
+    if not published and event != "workflow_dispatch":
+        built = last_ios_build(github, sha)
+        comparison = github.compare(built, sha) if built else None
+        if comparison and comparison["status"] == "ahead" and not mac_relevant(changed_paths(comparison)):
+            if event == "workflow_run":
+                return sha, CURRENT, "no iOS-relevant changes since the last Early Testers build"
+            # The sweep keeps resuming the last build, as it does while main stands still.
+            return built, RELEASE, "last Early Testers build, no iOS-relevant changes since"
     # Scheduled and manual runs still resume the publisher, which is idempotent
     # and refreshes a build approaching TestFlight expiry.
-    if event == "workflow_run" and ios_published(github, sha):
+    if event == "workflow_run" and published:
         return sha, CURRENT, "already available to Early Testers"
     return sha, RELEASE, "newest green main commit"
 

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Event, HeldBy, InteractionKind, TurnPhase};
+use super::{Event, InteractionKind, TurnPhase};
 
 /// What a session is doing, as shown in the work bar and sidebar badges.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,11 +21,6 @@ pub enum RunState {
     Stopping,
     /// Stopped by Inline's pause; only a direct mention, reply or Resume restarts it.
     Paused,
-    /// Another client (terminal, ChatGPT or Claude app) holds the session.
-    HeldElsewhere {
-        /// Who holds it.
-        by: HeldBy,
-    },
     /// This bridge let the session go and the harness has not confirmed yet
     /// (Codex keeps an unsubscribed thread loaded until its grace period ends).
     Releasing,
@@ -197,14 +192,6 @@ impl RunStateTracker {
                         Some((_, on)) => RunState::Waiting { on: on.clone() },
                         None => RunState::Working,
                     };
-                }
-            }
-            Event::Held { by: Some(by) } => {
-                self.state = RunState::HeldElsewhere { by: by.clone() };
-            }
-            Event::Held { by: None } => {
-                if matches!(self.state, RunState::HeldElsewhere { .. }) {
-                    self.state = RunState::Idle;
                 }
             }
             _ => {}

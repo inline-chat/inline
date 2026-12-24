@@ -1842,6 +1842,8 @@ const messagesForwardOutputSchema = z.object({
   sourceChat: chatMetadataOutputSchema,
   destinationChat: chatMetadataOutputSchema,
   messages: z.array(z.object({ sourceMessageId: z.string(), destinationMessageId: z.string(), uri: z.string() })),
+  // Only sent when something was skipped: a client may still check results against the schema without it.
+  missingMessageIds: z.array(z.string()).optional(),
 })
 
 const messagesUnreadOutputSchema = z.object({
@@ -2549,7 +2551,7 @@ export function createInlineMcpServer(params: {
     "messages.forward",
     {
       title: "Forward Inline Messages",
-      description: "Forward selected messages from a resolved source chat to a separately resolved destination chat, preserving the input order and media. Both chats must be approved by this grant. Resolve source and destination independently and inspect selected messages before forwarding. Returns ordered source/destination message ID pairs. Sending is not atomic or idempotent: an error may follow partial delivery, so inspect the destination before retrying to avoid duplicates. Forwarding headers follow server policy even when requested.",
+      description: "Forward selected messages from a resolved source chat to a separately resolved destination chat, preserving the input order and media. Both chats must be approved by this grant. Resolve source and destination independently and inspect selected messages before forwarding. Returns ordered source/destination message ID pairs. Messages that no longer exist are skipped and listed in missingMessageIds; the rest were delivered, so do not forward them again. Sending is not atomic or idempotent: an error may follow partial delivery, so inspect the destination before retrying to avoid duplicates. Forwarding headers follow server policy even when requested.",
       inputSchema: {
         sourceChatId: z.string().regex(/^[1-9]\d*$/).describe("Chat containing the messages, including a DM"),
         destinationChatId: z.string().regex(/^[1-9]\d*$/).describe("Chat receiving the forwarded messages, including a DM"),
@@ -2580,6 +2582,7 @@ export function createInlineMcpServer(params: {
           destinationMessageId: destinationMessageId.toString(),
           uri: messageUri(forwarded.destinationChat.chatId, destinationMessageId),
         })),
+        ...(forwarded.missingMessageIds.length > 0 ? { missingMessageIds: forwarded.missingMessageIds.map(String) } : {}),
       }
       return { structuredContent: payload, content: [jsonText(payload)] }
     },

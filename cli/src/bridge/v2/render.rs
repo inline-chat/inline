@@ -313,6 +313,15 @@ impl Renderer {
         self.interactions.contains_key(interaction)
     }
 
+    /// The open requests a lasting yes in the thread answers.
+    pub(crate) fn thread_yes_requests(&self) -> Vec<Interaction> {
+        self.interactions
+            .values()
+            .filter(|interaction| interaction.takes_thread_yes())
+            .cloned()
+            .collect()
+    }
+
     /// Drops an interaction whose card Inline never showed, so closing it
     /// renders nothing (there is no card to update).
     pub(crate) fn forget(&mut self, interaction: &InteractionId) {

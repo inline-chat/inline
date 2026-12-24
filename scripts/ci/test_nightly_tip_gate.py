@@ -382,6 +382,42 @@ class IosSelectionTests(unittest.TestCase):
         main = FakeMain([(NEWER_SHA, "running"), (SHA, "success")], published=[SHA])
         self.assertEqual(gate.select_ios(main, "workflow_run", NOW)[:2], (SHA, gate.CURRENT))
 
+    def test_commits_that_change_nothing_in_the_app_start_no_build(self):
+        other = {"status": "ahead", "files": [{"filename": "server/a.ts"}, {"filename": "cli/src/main.rs"}]}
+        main = FakeMain([(NEWER_SHA, "failure"), (OTHER_SHA, "success"), (SHA, "success")], published=[SHA], comparison=other)
+        with patch.object(main, "compare", wraps=main.compare) as compare:
+            self.assertEqual(gate.select_ios(main, "workflow_run", NOW),
+                             (OTHER_SHA, gate.CURRENT, "no iOS-relevant changes since the last Early Testers build"))
+            compare.assert_called_once_with(SHA, OTHER_SHA)
+        # The sweep resumes the last build, which refreshes it before TestFlight expiry.
+        self.assertEqual(gate.select_ios(main, "schedule", NOW),
+                         (SHA, gate.RELEASE, "last Early Testers build, no iOS-relevant changes since"))
+        # A manual run builds the newest green commit whatever changed.
+        self.assertEqual(gate.select_ios(main, "workflow_dispatch", NOW), (OTHER_SHA, gate.RELEASE, "newest green main commit"))
+
+    def test_app_changes_and_unknown_differences_still_start_a_build(self):
+        commits = [(OTHER_SHA, "success"), (SHA, "success")]
+        released = (OTHER_SHA, gate.RELEASE, "newest green main commit")
+        for comparison in (
+            {"status": "ahead", "files": [{"filename": "server/a.ts"}, {"filename": "apple/InlineIOS/App.swift"}]},
+            {"status": "ahead", "files": [{"filename": "packages/protocol/src/roots.ts"}]},
+            {"status": "ahead", "files": [{"filename": "scripts/apple/build.sh"}]},
+            {"status": "ahead", "files": [{"filename": "server/a.ts"}] * gate.COMPARE_FILE_LIMIT},
+            {"status": "ahead"},
+            {"status": "diverged", "files": [{"filename": "server/a.ts"}]},
+        ):
+            with self.subTest(comparison=comparison):
+                main = FakeMain(commits, published=[SHA], comparison=comparison)
+                for event in ("workflow_run", "schedule"):
+                    self.assertEqual(gate.select_ios(main, event, NOW), released)
+
+    def test_no_earlier_build_in_the_window_starts_a_build(self):
+        other = {"status": "ahead", "files": [{"filename": "server/a.ts"}]}
+        main = FakeMain([(OTHER_SHA, "success"), (SHA, "success")], comparison=other)
+        with patch.object(main, "compare", side_effect=AssertionError("nothing to compare with")):
+            for event in ("workflow_run", "schedule"):
+                self.assertEqual(gate.select_ios(main, event, NOW), (OTHER_SHA, gate.RELEASE, "newest green main commit"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,6 @@ mod permissions;
 mod scenarios;
 mod speak_gate;
 mod subthread;
-mod sync;
 mod tools;
 
 pub use caps::{
@@ -41,10 +40,8 @@ pub use envelope::{
 pub use guide::{GuideFacts, trusted_guide};
 pub use handoff::{HandoffInstruction, HandoffProvider, HandoffTarget, handoff_instruction};
 pub use hold::{
-    CLAUDE_EXIT_GRACE, CLAUDE_IDLE_WINDOW, CODEX_IDLE_WINDOW, DetachPhase,
-    HELD_ELSEWHERE_PROBE_INTERVAL, HoldEffect, HoldEvent, HoldMachine, HoldState, IdleRelease,
-    PendingInput, RELEASE_STEP_TIMEOUT, ReleaseCause, ReleaseReceipt, ReleaseRequest, ReleaseStep,
-    ReleaseStepOutcome, WakeupDisposition, release_event, release_steps, run_state_event,
+    CLAUDE_EXIT_GRACE, CLAUDE_IDLE_WINDOW, CODEX_IDLE_WINDOW, HoldEffect, HoldEvent, HoldMachine,
+    HoldState, IdleRelease, PendingInput, ReleaseCause, release_event, run_state_event,
 };
 pub use input::{direct_input, passive_input};
 pub use intake::{
@@ -62,10 +59,6 @@ pub use speak_gate::{
     SpeakVerdict, UnavailableSpeakGate, effective_mode, gate_admission,
 };
 pub use subthread::{Publication, PublicationEffect, PublicationEvent, PublicationState};
-pub use sync::{
-    ArchiveEffect, NativeArchive, NativeTitleSource, TitleEffect, TitleEvent, TitleSync,
-    TitleSyncPolicy, WorkOrigin, archive_effect,
-};
 pub use tools::{
     TOOL_CATALOG, ToolBinding, ToolBindings, ToolDescriptor, ToolRejection, ToolTarget, tool,
 };

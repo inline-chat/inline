@@ -66,7 +66,7 @@ For long, multi-step or approval-heavy work in a group thread, use `inline.start
 - For collapsible work, use `<details open>`, then `<summary>Title</summary>`, body Markdown, and `</details>`. Add `kind="progress"` to the summary only while work is in progress.
 - Use `<footer>Attribution or brief metadata</footer>` for a short message footer.
 - Report partial coverage when limits, time windows, authorization, or search scope prevent a complete answer. Continue from the returned cursor even after an empty filtered page; an empty page is not proof that no older matches exist.
-- Forwarding preserves selected input order and duplicates. Use receipts to verify delivered IDs. A failed call may already have delivered a prefix or the whole batch; inspect the destination before retrying. Reactions and reply-thread relationships are not copied to the destination.
+- Forwarding preserves selected input order and duplicates. Use receipts to verify delivered IDs. Messages that no longer exist are skipped and listed as `missingMessageIds`; the rest were delivered, so don't forward them again. A failed call may already have delivered a prefix or the whole batch; inspect the destination before retrying. Reactions and reply-thread relationships are not copied to the destination.
 
 ## Workflow map
 

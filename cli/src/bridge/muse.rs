@@ -492,6 +492,7 @@ pub(crate) async fn run_muse_relay(
             bot: &bot,
             inline_events: &mut inline_events,
             dm_chat_id,
+            accept_messages_after: installation.accept_messages_after,
             connection_lease: Some(connection_lease),
             report: &report,
         },

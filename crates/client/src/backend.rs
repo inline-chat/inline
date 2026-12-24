@@ -635,6 +635,7 @@ struct InMemoryBackendState {
     next_random_id: i64,
     next_transaction_id: u64,
     bot_capabilities: Vec<BotCapability>,
+    unanswered_history: Vec<InlineId>,
 }
 
 impl Default for InMemoryBackendState {
@@ -651,6 +652,7 @@ impl Default for InMemoryBackendState {
             next_random_id: 1,
             next_transaction_id: 1,
             bot_capabilities: Vec::new(),
+            unanswered_history: Vec::new(),
         }
     }
 }
@@ -693,6 +695,13 @@ impl InMemoryBackend {
         if let Some(messages) = state.messages.get_mut(&chat_id) {
             messages.sort_by_key(|message| (message.timestamp, message.message_id.get()));
         }
+    }
+
+    /// Never answers history requests for `chat_id`, as a connection that
+    /// went quiet.
+    pub fn leave_history_unanswered(&self, chat_id: InlineId) {
+        let mut state = self.state.lock().expect("in-memory backend poisoned");
+        state.unanswered_history.push(chat_id);
     }
 
     /// Answers raw RPCs ([`ClientBackend::invoke_rpc`]) with `handler`
@@ -1185,7 +1194,14 @@ impl ClientBackend for InMemoryBackend {
 
     fn history(&self, request: HistoryRequest) -> BoxFuture<'static, BackendResult<HistoryPage>> {
         let backend = self.clone();
-        Box::pin(async move { backend.history_now(request) })
+        let state = self.state.lock().expect("in-memory backend poisoned");
+        let unanswered = state.unanswered_history.contains(&request.chat_id);
+        Box::pin(async move {
+            if unanswered {
+                std::future::pending::<()>().await;
+            }
+            backend.history_now(request)
+        })
     }
 
     fn cached_history(
@@ -1829,13 +1845,20 @@ impl ClientBackend for InMemoryBackend {
 
     fn sync_agent_session_messages(
         &self,
-        _request: proto::SyncAgentSessionMessagesInput,
+        request: proto::SyncAgentSessionMessagesInput,
     ) -> BoxFuture<'static, BackendResult<proto::SyncAgentSessionMessagesResult>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                ClientErrorCategory::Unsupported,
-                "agent session message sync is unavailable in the in-memory backend",
-            ))
+        let answer = self.invoke_rpc(
+            proto::Method::SyncAgentSessionMessages,
+            proto::rpc_call::Input::SyncAgentSessionMessages(request),
+        );
+        Box::pin(async move {
+            match answer.await? {
+                proto::rpc_result::Result::SyncAgentSessionMessages(result) => Ok(result),
+                _ => Err(BackendError::new(
+                    ClientErrorCategory::ProtocolMismatch,
+                    "the scripted answer is not a session sync result",
+                )),
+            }
         })
     }
 

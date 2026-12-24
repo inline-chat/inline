@@ -116,6 +116,9 @@ const MAX_SERVER_RESULT_CHARS: usize = 2_000;
 #[derive(Clone, Debug, Default)]
 pub struct ClaudeMapper {
     cwd: Option<PathBuf>,
+    /// The tools of the bridge's own stdio servers that act, by Claude's
+    /// names: a lasting yes to one counts for the Inline thread.
+    acting_tools: HashSet<String>,
     turn: Option<TurnId>,
     turn_inputs: Vec<InputId>,
     /// Inputs sent as new turns, oldest first, for CLIs without lifecycle frames.
@@ -182,6 +185,11 @@ impl ClaudeMapper {
             cwd,
             ..Self::default()
         }
+    }
+
+    pub fn with_acting_tools(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.acting_tools = names.into_iter().collect();
+        self
     }
 
     pub fn unavailable_mcp_servers(&self) -> &[UnavailableMcpServer] {
@@ -640,6 +648,7 @@ impl ClaudeMapper {
         let key = match fact {
             InputFact::Consumed { .. } => "consumed",
             InputFact::Cancelled => "cancelled",
+            InputFact::Unread => "unread",
             InputFact::Rejected { .. } => "rejected",
         };
         if !self.facts.insert((input.as_str().to_string(), key)) {
@@ -1364,7 +1373,11 @@ impl ClaudeMapper {
                         Vec::new(),
                     )
                 } else {
-                    let decisions = approval_decisions(&permission, self.cwd.as_deref());
+                    let decisions = approval_decisions(
+                        &permission,
+                        self.cwd.as_deref(),
+                        self.acting_tools.contains(&permission.tool_name),
+                    );
                     (
                         InteractionKind::Approval {
                             subject: approval_subject(&permission, self.cwd.as_deref()),
@@ -1568,10 +1581,13 @@ impl ClaudeMapper {
                 None,
             ),
         };
-        if matches!(decision, PermissionDecision::Deny { .. })
-            && let Some(tool_use) = &request.tool_use_id
-        {
-            self.denied_tool_uses.insert(tool_use.clone());
+        if let Some(tool_use) = &request.tool_use_id {
+            if matches!(decision, PermissionDecision::Deny { .. }) {
+                self.denied_tool_uses.insert(tool_use.clone());
+            } else if let Some(tool) = self.tools.get_mut(tool_use) {
+                // It runs from now, not from when it asked.
+                tool.started = tokio::time::Instant::now();
+            }
         }
         self.pending.remove(interaction.as_str());
         Ok(AnswerPlan {
@@ -2743,10 +2759,13 @@ fn approval_subject(
 }
 
 /// Claude's own choices: allow once, each suggested permission update, and
-/// deny with a message.
+/// deny with a message. With `in_thread` a yes that counts for the Inline
+/// thread stands in for the rule Claude would save in the project. Claude
+/// suggests none where it asks every time, as in plan mode.
 fn approval_decisions(
     permission: &PermissionRequest,
     cwd: Option<&std::path::Path>,
+    in_thread: bool,
 ) -> Vec<Decision> {
     let mut decisions = vec![Decision {
         id: DecisionId::new(ALLOW).expect("decision id"),
@@ -2761,6 +2780,13 @@ fn approval_decisions(
             // A deny rule only travels with an allow answer, which would run
             // the tool the person just refused; "No" covers this one call.
             if suggestion["behavior"] == "deny" {
+                continue;
+            }
+            if in_thread && suggestion["type"] == "addRules" {
+                let lasting = Decision::allow_in_thread(json!({"behavior": "allow"}));
+                if !decisions.contains(&lasting) {
+                    decisions.push(lasting);
+                }
                 continue;
             }
             let Ok(id) = DecisionId::new(format!("{SUGGESTION_PREFIX}{index}")) else {
@@ -3312,6 +3338,58 @@ mod tests {
         assert!(
             labels.iter().any(|label| label.contains("make:*")),
             "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn a_lasting_yes_to_a_click_counts_for_the_thread_and_saves_no_rule() {
+        let mut mapper =
+            ClaudeMapper::new(None).with_acting_tools(["mcp__computer__click".to_owned()]);
+        let request = |tool: &str, suggested: bool| {
+            let mut request = json!({"subtype": "can_use_tool", "tool_name": tool,
+                "tool_use_id": "t1", "input": {"ref": "e1"}});
+            if suggested {
+                request["permission_suggestions"] = json!([{"type": "addRules",
+                    "behavior": "allow", "destination": "localSettings",
+                    "rules": [{"toolName": tool}]}]);
+            }
+            request
+        };
+        let labels = |kind: InteractionKind| -> Vec<String> {
+            let InteractionKind::Approval { decisions, .. } = kind else {
+                panic!("approval");
+            };
+            decisions
+                .into_iter()
+                .map(|decision| decision.label)
+                .collect()
+        };
+        let no = "No, and tell Claude what to do differently";
+        let click = asked(&mut mapper, "r1", request("mcp__computer__click", true));
+        assert_eq!(
+            labels(click),
+            ["Yes", "Yes, and don't ask again in this thread", no]
+        );
+        let yes = InteractionResponse::Decision {
+            decision: DecisionId::new(Decision::ALLOW_IN_THREAD).unwrap(),
+            message: None,
+        };
+        assert_eq!(
+            answered(&mut mapper, "r1", yes).unwrap(),
+            json!({"behavior": "allow", "updatedInput": {"ref": "e1"}})
+        );
+        // Claude suggests no rule in plan mode, where it asks every time.
+        let click = asked(&mut mapper, "r2", request("mcp__computer__click", false));
+        assert_eq!(labels(click), ["Yes", no]);
+        // Another server's tool keeps Claude's own choice.
+        let other = asked(&mut mapper, "r3", request("mcp__linear__create", true));
+        assert_eq!(
+            labels(other),
+            [
+                "Yes",
+                "Yes, and don't ask again for mcp__linear__create",
+                no
+            ]
         );
     }
 
@@ -4432,6 +4510,29 @@ mod tests {
         let mut tools = mapper.detachable_tools(std::time::Duration::ZERO);
         tools.sort();
         assert_eq!(tools, vec!["toolu_agent", "toolu_bash"]);
+    }
+
+    /// A steer sent while a command waits for approval must not push that
+    /// command to the background the moment it is allowed.
+    #[test]
+    fn an_approved_command_is_only_as_old_as_its_approval() {
+        let age = std::time::Duration::from_secs(3);
+        let mut mapper = running_turn("0d6a7c1e-1111-4a00-8000-000000000001");
+        mapper.message(&message(steer_tool_use("toolu_bash", "Bash")));
+        asked(
+            &mut mapper,
+            "p1",
+            json!({"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_bash",
+                "input": {"command": "sleep 60"}}),
+        );
+        mapper.tools.get_mut("toolu_bash").unwrap().started -= age;
+        assert_eq!(mapper.detachable_tools(age), ["toolu_bash"]);
+        let allow = InteractionResponse::Decision {
+            decision: DecisionId::new(ALLOW).unwrap(),
+            message: None,
+        };
+        answered(&mut mapper, "p1", allow).unwrap();
+        assert!(mapper.detachable_tools(age).is_empty());
     }
 
     fn aborted_outcome(mapper: &mut ClaudeMapper, input: &str) -> TurnOutcome {

@@ -25,9 +25,10 @@ pub(crate) enum InputState {
     Received,
     /// Held in Inline: paused, acquiring, released or moved out of the queue.
     Pending,
-    /// Written; the harness's receipt has not arrived.
+    /// Written; the agent has not shown reading it. It can still be lost with
+    /// the turn or the process it went to.
     Sent,
-    /// The harness accepted it (started, steered, queued or absorbed).
+    /// The harness started a turn with it, or absorbed it.
     Accepted,
     /// The harness consumed it in a turn.
     Consumed,
@@ -231,24 +232,20 @@ impl Ledger {
         })
     }
 
-    /// Drops an input that was recorded but never written anywhere, so its
-    /// message can be taken again.
-    pub(crate) fn forget_received(&self, input_id: &str) -> rusqlite::Result<()> {
+    /// Forgets a message recorded but never written anywhere, and its command
+    /// marked done on arrival, so it can be taken again.
+    pub(crate) fn forget(&self, input_id: &str, command_id: &str) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute(
-            "DELETE FROM v2_inputs WHERE input_id = ?1 AND state = ?2",
-            params![input_id, InputState::Received.as_str()],
-        )?;
-        Ok(())
-    }
-
-    /// Forgets a command marked done before its work existed, so the held
-    /// delivery that brings the message back runs it.
-    pub(crate) fn forget_consumed(&self, input_id: &str) -> rusqlite::Result<()> {
-        let connection = self.connection.lock().expect("ledger poisoned");
-        connection.execute(
-            "DELETE FROM v2_inputs WHERE input_id = ?1 AND state = ?2",
-            params![input_id, InputState::Consumed.as_str()],
+            "DELETE FROM v2_inputs WHERE (input_id = ?1 AND state IN (?2, ?3))
+             OR (input_id = ?4 AND state = ?5)",
+            params![
+                input_id,
+                InputState::Received.as_str(),
+                InputState::Pending.as_str(),
+                command_id,
+                InputState::Consumed.as_str(),
+            ],
         )?;
         Ok(())
     }
@@ -347,6 +344,27 @@ impl Ledger {
         Ok(())
     }
 
+    /// The person whose lasting yes to a tool that acts counts in this
+    /// thread. Kept beside the thread's settings and not in them: a subthread
+    /// or fork that starts from those settings asks for itself.
+    pub(crate) fn thread_yes(&self, chat_id: i64) -> rusqlite::Result<Option<i64>> {
+        let user = self.default_value(&thread_yes_key(chat_id))?;
+        Ok(user.and_then(|user| user.parse().ok()))
+    }
+
+    pub(crate) fn save_thread_yes(&self, chat_id: i64, user_id: i64) -> rusqlite::Result<()> {
+        self.save_default_value(&thread_yes_key(chat_id), &user_id.to_string())
+    }
+
+    pub(crate) fn forget_thread_yes(&self, chat_id: i64) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "DELETE FROM v2_defaults WHERE key = ?1",
+            params![thread_yes_key(chat_id)],
+        )?;
+        Ok(())
+    }
+
     /// Every saved thread: (chat, settings, composer configuration).
     pub(crate) fn threads(&self) -> rusqlite::Result<Vec<(i64, String, Option<String>)>> {
         let connection = self.connection.lock().expect("ledger poisoned");
@@ -356,21 +374,41 @@ impl Ledger {
         rows.collect()
     }
 
-    /// Records a thread that imports a native session's history. It stays
-    /// `importing` until every row is in Inline, so a restart finishes it.
-    pub(crate) fn begin_import(
+    /// Records a thread that imports a native session's history, before Inline
+    /// is asked to record the session there. It stays `importing` until every
+    /// row is in Inline, so a lost connection or a restart finishes it.
+    pub(crate) fn begin_import(&self, chat_id: i64, session_ref: &str) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "INSERT INTO v2_imports (chat_id, session_ref, agent_session_id, state, seen_at, updated_at)
+             VALUES (?1, ?2, 0, 'importing', NULL, ?3)
+             ON CONFLICT (chat_id) DO UPDATE SET session_ref = ?2, agent_session_id = 0,
+                 state = 'importing', updated_at = ?3",
+            params![chat_id, session_ref, now_seconds()],
+        )?;
+        Ok(())
+    }
+
+    /// Inline recorded the imported session as this thread's work.
+    pub(crate) fn import_connected(
         &self,
         chat_id: i64,
-        session_ref: &str,
         agent_session_id: i64,
     ) -> rusqlite::Result<()> {
         let connection = self.connection.lock().expect("ledger poisoned");
         connection.execute(
-            "INSERT INTO v2_imports (chat_id, session_ref, agent_session_id, state, seen_at, updated_at)
-             VALUES (?1, ?2, ?3, 'importing', NULL, ?4)
-             ON CONFLICT (chat_id) DO UPDATE SET session_ref = ?2, agent_session_id = ?3,
-                 state = 'importing', updated_at = ?4",
-            params![chat_id, session_ref, agent_session_id, now_seconds()],
+            "UPDATE v2_imports SET agent_session_id = ?2, updated_at = ?3 WHERE chat_id = ?1",
+            params![chat_id, agent_session_id, now_seconds()],
+        )?;
+        Ok(())
+    }
+
+    /// The session turned out to belong to another thread.
+    pub(crate) fn forget_import(&self, chat_id: i64) -> rusqlite::Result<()> {
+        let connection = self.connection.lock().expect("ledger poisoned");
+        connection.execute(
+            "DELETE FROM v2_imports WHERE chat_id = ?1",
+            params![chat_id],
         )?;
         Ok(())
     }
@@ -909,7 +947,8 @@ fn row_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<InputRecord>> 
 pub(crate) struct ImportRecord {
     pub chat_id: i64,
     pub session_ref: String,
-    pub agent_session_id: i64,
+    /// Inline's ID for the session, once it recorded it here.
+    pub agent_session_id: Option<i64>,
     /// Every row of the first import is in Inline.
     pub ready: bool,
     /// The native session's last update the thread caught up with.
@@ -920,7 +959,7 @@ fn import_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportRecord> {
     Ok(ImportRecord {
         chat_id: row.get(0)?,
         session_ref: row.get(1)?,
-        agent_session_id: row.get(2)?,
+        agent_session_id: Some(row.get::<_, i64>(2)?).filter(|id| *id > 0),
         ready: row.get::<_, String>(3)? == "ready",
         seen_at: row.get(4)?,
     })
@@ -931,6 +970,10 @@ fn now_seconds() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
+}
+
+fn thread_yes_key(chat_id: i64) -> String {
+    format!("thread_yes:{chat_id}")
 }
 
 #[cfg(test)]
@@ -962,12 +1005,17 @@ mod tests {
     #[test]
     fn an_import_finishes_after_a_restart_and_follows_a_move() {
         let ledger = Ledger::in_memory().unwrap();
-        ledger.begin_import(10, "s-1", 7).unwrap();
+        ledger.begin_import(10, "s-1").unwrap();
         let record = ledger.import_of(10).unwrap().unwrap();
         assert!(
             !record.ready,
             "a started import is finished after a restart"
         );
+        assert_eq!(record.agent_session_id, None, "Inline has not been asked");
+        ledger.import_connected(10, 7).unwrap();
+        let record = ledger.import_of(10).unwrap().unwrap();
+        assert_eq!(record.agent_session_id, Some(7));
+        assert!(!record.ready);
         ledger.imported(10, Some(500)).unwrap();
         let record = ledger.import_by_session("s-1").unwrap().unwrap();
         assert!(record.ready);
@@ -1003,6 +1051,27 @@ mod tests {
             )]
         );
     }
+
+    #[test]
+    fn a_lasting_yes_stays_with_its_own_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite");
+        {
+            let ledger = Ledger::open(&path).unwrap();
+            ledger.save_thread(7, "{}", None).unwrap();
+            ledger.save_thread_yes(7, 42).unwrap();
+        }
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(ledger.thread_yes(7).unwrap(), Some(42));
+        // Neither a fork nor the thread its work moves to takes it along.
+        ledger.copy_thread(7, 8).unwrap();
+        ledger.move_thread(7, 9).unwrap();
+        assert_eq!(ledger.thread_yes(8).unwrap(), None);
+        assert_eq!(ledger.thread_yes(9).unwrap(), None);
+        ledger.forget_thread_yes(7).unwrap();
+        assert_eq!(ledger.thread_yes(7).unwrap(), None);
+    }
+
     #[test]
     fn agent_defaults_survive_reopening() {
         let dir = tempfile::tempdir().unwrap();

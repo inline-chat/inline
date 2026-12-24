@@ -9,6 +9,8 @@ mod bot_settings;
 mod contract_tests;
 mod directory;
 #[cfg(test)]
+mod reconnect_tests;
+#[cfg(test)]
 mod review_tests;
 
 use std::{
@@ -16,7 +18,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -69,7 +71,20 @@ use self::bot_settings::{
     value_to_proto,
 };
 
-/// How long a sync step waits for another caller's realtime (re)connect.
+tokio::task_local! {
+    /// Set while a caller that holds the account lease, and in a sync step also
+    /// the store's gate, asks the server something. Whoever holds the realtime
+    /// connection or wants the account to itself may be waiting for those, so
+    /// waiting for them here would block both for good.
+    static CALLING_UNDER_LEASE: ();
+}
+
+fn calling_under_lease() -> bool {
+    CALLING_UNDER_LEASE.try_with(|_| ()).is_ok()
+}
+
+/// How long a call under the account lease waits for another caller's realtime
+/// (re)connect.
 const SYNC_STEP_REALTIME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Callers queued behind a failed realtime connect share its error for this
 /// long instead of each starting a full connect of its own while offline.
@@ -242,8 +257,8 @@ impl SdkBackendBuilder {
             identity: self.identity,
             store: self.store,
             sync,
-            sync_required: Arc::new(AtomicBool::new(true)),
-            event_reconnect_pending: Arc::new(AtomicBool::new(false)),
+            connection_number: Arc::new(AtomicU64::new(0)),
+            caught_up: Arc::new(AtomicU64::new(0)),
             realtime_handshake: self.realtime_handshake,
             realtime_connector: self.realtime_connector,
             realtime: Arc::new(Mutex::new(None)),
@@ -284,8 +299,11 @@ pub struct SdkBackend {
     identity: ClientIdentity,
     store: Arc<dyn ClientStore>,
     sync: Arc<SyncManager>,
-    sync_required: Arc<AtomicBool>,
-    event_reconnect_pending: Arc<AtomicBool>,
+    /// The number of the newest realtime connection. Each gets its own.
+    connection_number: Arc<AtomicU64>,
+    /// The connection whose missed updates were looked for, 0 for none. Only
+    /// that one is listened on; anything else means catching up first.
+    caught_up: Arc<AtomicU64>,
     realtime_handshake: bool,
     realtime_connector: Option<Arc<dyn RealtimeConnector>>,
     realtime: Arc<Mutex<Option<RealtimeSession>>>,
@@ -309,7 +327,7 @@ impl fmt::Debug for SdkBackend {
             .field("realtime_url", &redacted_url_for_debug(&self.realtime_url))
             .field("identity", &self.identity)
             .field("store", &"<client-store>")
-            .field("sync_required", &self.sync_required.load(Ordering::Relaxed))
+            .field("caught_up", &self.caught_up.load(Ordering::Relaxed))
             .field("realtime_handshake", &self.realtime_handshake)
             .field(
                 "realtime_connector",
@@ -753,20 +771,35 @@ impl SdkBackend {
         match response {
             Ok(response) => Ok(response),
             Err(error) => {
-                if realtime_error_closes_session(&error) {
-                    self.clear_realtime_if_current(&realtime).await;
-                }
-                if realtime_error_invalidates_account_authority(&error) {
-                    // Logout owns the marker and the final local purge. Do
-                    // not let a rejected logout RPC clear that marker before
-                    // the caller has completed its ordered cleanup.
-                    if !matches!(self.store.logout_pending().await, Ok(true)) {
-                        self.invalidate_account(generation).await?;
-                    }
+                let closed = realtime_error_closes_session(&error);
+                let revoked = realtime_error_invalidates_account_authority(&error);
+                if closed || revoked {
+                    let backend = self.clone();
+                    clean_up(async move {
+                        if closed {
+                            backend.clear_realtime_if_current(&realtime).await;
+                        }
+                        if revoked {
+                            backend.sign_out_revoked(generation).await?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
                 }
                 Err(realtime_error_to_backend(error))
             }
         }
+    }
+
+    /// Signs out after the server ended the sign-in.
+    async fn sign_out_revoked(&self, generation: u64) -> BackendResult<()> {
+        // Logout owns the marker and the final local purge. Do not let a
+        // rejected logout RPC clear that marker before the caller has
+        // completed its ordered cleanup.
+        if matches!(self.store.logout_pending().await, Ok(true)) {
+            return Ok(());
+        }
+        self.invalidate_account(generation).await
     }
 
     async fn connect_realtime_session(
@@ -861,7 +894,8 @@ impl SdkBackend {
 
     async fn ensure_realtime(&self, session: &StoredSession) -> BackendResult<RealtimeSession> {
         let generation = self.source_generation();
-        let mut realtime = if crate::store::IN_SYNC_BATCH.try_with(|_| ()).is_ok() {
+        let under_lease = calling_under_lease();
+        let mut realtime = if under_lease {
             // A sync step holds the store's write gate, and a reconnect
             // holding this lock waits on that gate to check for a logout.
             // Waiting here without a bound would deadlock both: the step
@@ -916,14 +950,26 @@ impl SdkBackend {
             Ok(result) => result,
             Err(error) if error.category == ClientErrorCategory::AuthExpired => {
                 drop(realtime);
-                if !matches!(self.store.logout_pending().await, Ok(true)) {
-                    self.invalidate_account(generation).await?;
-                }
+                let backend = self.clone();
+                clean_up(async move { backend.sign_out_revoked(generation).await }).await?;
                 return Err(error);
             }
             Err(error) => return Err(error),
         };
-        let _write = self.account_write_lease(generation).await?;
+        // The caller has a lease already. Another one would queue behind a
+        // sign-out that waits for the first. A sign-out or a new sign-in that
+        // has begun still counts: this connection is the old account's.
+        let _write = if under_lease {
+            if self.account_generation.load(Ordering::Acquire) != generation {
+                return Err(BackendError::new(
+                    ClientErrorCategory::AuthRequired,
+                    "account changed while connecting",
+                ));
+            }
+            None
+        } else {
+            Some(self.account_write_lease(generation).await?)
+        };
         if self
             .store
             .logout_pending()
@@ -944,13 +990,7 @@ impl SdkBackend {
                 .await
                 .map_err(store_error_to_backend)?;
         }
-        let receiver = connected.subscribe();
-        *self.realtime_events.lock().await = Some(receiver);
-        *realtime = Some(connected.clone());
-        *self
-            .realtime_failure
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.use_realtime(&mut realtime, connected.clone()).await;
         Ok(connected)
     }
 
@@ -968,39 +1008,56 @@ impl SdkBackend {
     }
 
     async fn install_realtime(&self, realtime: RealtimeSession) {
+        let mut current = self.realtime.lock().await;
+        self.use_realtime(&mut current, realtime).await;
+    }
+
+    /// Makes `connected` the current connection. The number changes together
+    /// with the receiver, so whoever listens can tell connections apart.
+    async fn use_realtime(
+        &self,
+        current: &mut Option<RealtimeSession>,
+        connected: RealtimeSession,
+    ) {
         *self
             .realtime_failure
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        let receiver = realtime.subscribe();
-        *self.realtime.lock().await = Some(realtime);
-        *self.realtime_events.lock().await = Some(receiver);
+        let receiver = connected.subscribe();
+        // Whoever listens on the old one holds the receiver until it is gone.
+        *current = None;
+        let mut events = self.realtime_events.lock().await;
+        // No await from here on: a caller cancelled halfway would leave the new
+        // connection with the old one's receiver.
+        *events = Some(receiver);
+        *current = Some(connected);
+        self.connection_number.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Clears the session only while it is still the one that failed: a
     /// call that was in flight on an old socket (one a resume replaced)
-    /// must not tear down the new one.
+    /// must not tear down the new one. This can run long after the call failed,
+    /// so all of it happens under the connection's lock: what the next
+    /// connection brought is never touched.
     async fn clear_realtime_if_current(&self, failed: &RealtimeSession) {
+        let mut current = self.realtime.lock().await;
+        if !current
+            .as_ref()
+            .is_some_and(|current| current.same_session(failed))
         {
-            let mut current = self.realtime.lock().await;
-            if current
-                .as_ref()
-                .is_some_and(|current| !current.same_session(failed))
-            {
-                return;
-            }
-            *current = None;
-            *self.realtime_events.lock().await = None;
+            return;
         }
+        *current = None;
+        *self.realtime_events.lock().await = None;
         self.queued_realtime_events.lock().await.clear();
-        self.sync_required.store(true, Ordering::Release);
     }
 
     async fn clear_realtime(&self) {
-        *self.realtime.lock().await = None;
+        let mut realtime = self.realtime.lock().await;
+        *realtime = None;
         *self.realtime_events.lock().await = None;
         self.queued_realtime_events.lock().await.clear();
-        self.sync_required.store(true, Ordering::Release);
+        self.caught_up.store(0, Ordering::Release);
     }
 
     /// Finishes a locally durable logout before any authority can reconnect.
@@ -1043,51 +1100,43 @@ impl SdkBackend {
         Ok(true)
     }
 
-    async fn receive_realtime_event(
-        &self,
-        session: &StoredSession,
-    ) -> BackendResult<RealtimeEvent> {
-        if let Some(event) = self.queued_realtime_events.lock().await.pop_front() {
-            return Ok(event);
-        }
-        self.ensure_realtime(session).await?;
+    /// The next event on the connection that was caught up. It never opens
+    /// another one: a request may have done so meanwhile, and what was pushed
+    /// before that has to be looked for first.
+    async fn receive_realtime_event(&self) -> BackendResult<RealtimeEvent> {
         if let Some(event) = self.queued_realtime_events.lock().await.pop_front() {
             return Ok(event);
         }
         let mut receiver = self.realtime_events.lock().await;
-        let Some(events) = receiver.as_mut() else {
-            return Err(BackendError::new(
-                ClientErrorCategory::Internal,
-                "realtime event receiver was not initialized",
-            ));
-        };
-        match events.recv().await {
-            Ok(event) => Ok(event),
-            Err(error) => {
-                self.sync_required.store(true, Ordering::Release);
-                drop(receiver);
-                if realtime_error_closes_session(&error) {
-                    self.clear_realtime().await;
-                }
-                let error = realtime_error_to_backend(error);
-                if matches!(
-                    error.category,
-                    ClientErrorCategory::Network
-                        | ClientErrorCategory::Timeout
-                        | ClientErrorCategory::RateLimited
-                ) {
-                    self.event_reconnect_pending.store(true, Ordering::Release);
-                }
-                Err(error)
+        let caught_up = self.caught_up.load(Ordering::Acquire);
+        let events = match receiver.as_mut() {
+            Some(events) if self.connection_number.load(Ordering::Acquire) == caught_up => events,
+            _ => {
+                return Err(BackendError::new(
+                    ClientErrorCategory::Network,
+                    "the realtime connection was lost",
+                ));
             }
-        }
+        };
+        events.recv().await.map_err(realtime_error_to_backend)
     }
 
     /// Drains the updates the server pushed before its `getUpdatesState`
-    /// answer: the round's hints. Other queued events stay queued.
-    async fn capture_state_preceding_updates(&self) -> BackendResult<Vec<proto::Update>> {
+    /// answer: the round's hints. Other queued events stay queued. What a newer
+    /// connection than the answer's pushed are not its hints: taken for them,
+    /// they would move the checkpoint past the chats that were really named.
+    async fn capture_state_preceding_updates(
+        &self,
+        connection: u64,
+    ) -> BackendResult<Vec<proto::Update>> {
         let (updates, retained_events) = {
             let mut receiver = self.realtime_events.lock().await;
+            if self.connection_number.load(Ordering::Acquire) != connection {
+                return Err(BackendError::new(
+                    ClientErrorCategory::Network,
+                    "the realtime connection was replaced",
+                ));
+            }
             let Some(receiver) = receiver.as_mut() else {
                 return Ok(Vec::new());
             };
@@ -1161,11 +1210,8 @@ impl SdkBackend {
     }
 
     async fn reset_realtime_after_event_overflow(&self, preserved_auth: VecDeque<RealtimeEvent>) {
-        *self.realtime.lock().await = None;
-        *self.realtime_events.lock().await = None;
+        self.clear_realtime().await;
         *self.queued_realtime_events.lock().await = preserved_auth;
-        self.sync_required.store(true, Ordering::Release);
-        self.event_reconnect_pending.store(true, Ordering::Release);
     }
 
     async fn connect_with_auth(
@@ -1264,6 +1310,8 @@ impl SdkBackend {
                 .await
                 .map_err(store_error_to_backend)?,
         );
+        let session = self.require_session().await?;
+        let mut connection = self.connection_for_catch_up(&session).await?;
         let deliveries = if suppress_history && skip_history {
             // Starts at the server's position; with none, it catches up.
             self.sync.seed_current(&self.source_scope()).await?
@@ -1282,8 +1330,12 @@ impl SdkBackend {
         }
         if suppress_history {
             self.acknowledge_initial_deliveries(deliveries).await?;
+            // Nothing up to here is news, so the connection this ends on counts
+            // as caught up even if it is another one by now: a second round
+            // would deliver old messages as new.
+            connection = self.connection_for_catch_up(&session).await?;
         }
-        self.sync_required.store(false, Ordering::Release);
+        self.caught_up.store(connection, Ordering::Release);
         Ok(())
     }
 
@@ -1611,7 +1663,35 @@ impl SdkBackend {
         );
     }
 
+    /// The number of the open connection, opened if there is none. Only a lost
+    /// sign-in is an error: the round meets any other one and reports it, and
+    /// the last connection's number stands for none.
+    async fn connection_for_catch_up(&self, session: &StoredSession) -> BackendResult<u64> {
+        use ClientErrorCategory as C;
+        if let Err(error) = self.ensure_realtime(session).await {
+            if matches!(
+                error.category,
+                C::AuthRequired | C::AuthExpired | C::ReloginRequired
+            ) {
+                return Err(error);
+            }
+            log::warn!("Inline connection not opened: {}", error.message);
+        }
+        Ok(self.connection_number.load(Ordering::Acquire))
+    }
+
+    /// After an error the runner shows Reconnecting and waits, and the next
+    /// call starts with a catch-up. That one always returns, with nothing if
+    /// there was nothing, so the runner can show Connected again.
     async fn receive_next_event_deliveries(&self) -> BackendResult<Vec<ClientEventDelivery>> {
+        let received = self.next_event_deliveries().await;
+        if received.is_err() {
+            self.caught_up.store(0, Ordering::Release);
+        }
+        received
+    }
+
+    async fn next_event_deliveries(&self) -> BackendResult<Vec<ClientEventDelivery>> {
         let generation = self.source_generation();
         let pending = self.claim_pending_client_events().await?;
         if !pending.is_empty() {
@@ -1619,25 +1699,14 @@ impl SdkBackend {
         }
 
         let session = self.require_session().await?;
-        if self.sync_required.load(Ordering::Acquire) {
+        if self.caught_up.load(Ordering::Acquire) == 0 {
+            // Taken before the round: if the connection is replaced during it,
+            // listening on the new one fails and the next call catches up.
+            let connection = self.connection_for_catch_up(&session).await?;
             let deliveries = self.sync.discover(&self.source_scope()).await?;
-            self.sync_required.store(false, Ordering::Release);
-            let recovered = self.event_reconnect_pending.swap(false, Ordering::AcqRel);
+            self.caught_up.store(connection, Ordering::Release);
             self.mark_deliveries_in_flight(&deliveries);
-            if !deliveries.is_empty() {
-                return Ok(deliveries);
-            }
-            let pending = self.claim_pending_client_events().await?;
-            if !pending.is_empty() {
-                return Ok(pending);
-            }
-            if recovered {
-                // A successful catch-up proves that the realtime session is
-                // live even when the account is quiet. Return one empty batch
-                // so the runner can leave Reconnecting without waiting for an
-                // unrelated future chat update.
-                return Ok(Vec::new());
-            }
+            return Ok(deliveries);
         }
         loop {
             let sync_deadline = self.sync.deadline();
@@ -1658,34 +1727,21 @@ impl SdkBackend {
                         None => std::future::pending().await,
                     }
                 } => {
-                    let deliveries = match self.sync.on_timeout(&self.source_scope()).await {
-                        Ok(deliveries) => deliveries,
-                        Err(error) => {
-                            self.sync_required.store(true, Ordering::Release);
-                            return Err(error);
-                        }
-                    };
+                    let deliveries = self.sync.on_timeout(&self.source_scope()).await?;
                     self.mark_deliveries_in_flight(&deliveries);
                     if !deliveries.is_empty() {
                         return Ok(deliveries);
                     }
                     continue;
                 }
-                event = self.receive_realtime_event(&session) => event?,
+                event = self.receive_realtime_event() => event?,
             };
             match realtime_event {
                 RealtimeEvent::Updates(updates) => {
-                    let deliveries = match self
+                    let deliveries = self
                         .sync
                         .process_realtime(&self.source_scope(), updates)
-                        .await
-                    {
-                        Ok(deliveries) => deliveries,
-                        Err(error) => {
-                            self.sync_required.store(true, Ordering::Release);
-                            return Err(error);
-                        }
-                    };
+                        .await?;
                     self.mark_deliveries_in_flight(&deliveries);
                     if !deliveries.is_empty() {
                         return Ok(deliveries);
@@ -1705,6 +1761,33 @@ impl SdkBackend {
             }
         }
     }
+}
+
+/// Runs what a failed call leaves to do, as a task of its own, so it finishes
+/// even if the caller is dropped halfway. A call under the account lease does
+/// not wait for it: it starts once the caller lets go.
+async fn clean_up(
+    work: impl Future<Output = BackendResult<()>> + Send + 'static,
+) -> BackendResult<()> {
+    let done = tokio::spawn(async move {
+        let result = work.await;
+        if let Err(error) = &result {
+            log::warn!(
+                "Inline cleanup after a failed call failed: {}",
+                error.message
+            );
+        }
+        result
+    });
+    if calling_under_lease() {
+        return Ok(());
+    }
+    done.await.unwrap_or_else(|error| {
+        Err(BackendError::new(
+            ClientErrorCategory::Internal,
+            format!("cleanup after a failed call failed: {error}"),
+        ))
+    })
 }
 
 fn should_suppress_initial_history(state: SyncState) -> bool {
@@ -3564,6 +3647,8 @@ impl ClientBackend for SdkBackend {
     fn reset_event_delivery_claims(&self) -> BoxFuture<'static, BackendResult<()>> {
         let backend = self.source_scope();
         Box::pin(async move {
+            // The receiver stopped, maybe with an update in hand.
+            backend.caught_up.store(0, Ordering::Release);
             let _write = backend
                 .account_write_lease(backend.source_generation())
                 .await?;
@@ -3597,10 +3682,12 @@ impl SyncHost for SdkBackend {
         let backend = self.clone();
         Box::pin(async move {
             let session = backend.require_session().await?;
+            backend.ensure_realtime(&session).await?;
+            let connection = backend.connection_number.load(Ordering::Acquire);
             let state = backend
                 .call_realtime(&session, proto::GetUpdatesStateInput { date })
                 .await?;
-            let preceding = backend.capture_state_preceding_updates().await?;
+            let preceding = backend.capture_state_preceding_updates(connection).await?;
             Ok((state, preceding))
         })
     }
@@ -4389,18 +4476,17 @@ impl SdkBackend {
 
     async fn fetch_and_record_dm(&self, user_id: i64) -> BackendResult<Option<InlineId>> {
         let session = self.require_session().await?;
-        let result = self
-            .call_realtime(
-                &session,
-                proto::GetChatInput {
-                    peer_id: Some(proto::InputPeer {
-                        r#type: Some(proto::input_peer::Type::User(proto::InputPeerUser {
-                            user_id,
-                        })),
-                    }),
-                    include_recent_messages: false,
-                },
-            )
+        let input = proto::GetChatInput {
+            peer_id: Some(proto::InputPeer {
+                r#type: Some(proto::input_peer::Type::User(proto::InputPeerUser {
+                    user_id,
+                })),
+            }),
+            include_recent_messages: false,
+        };
+        // Updates are applied under the account lease.
+        let result = CALLING_UNDER_LEASE
+            .scope((), self.call_realtime(&session, input))
             .await?;
         let Some(chat) = result.chat else {
             return Ok(None);
@@ -7736,7 +7822,7 @@ mod tests {
     use crate::{
         AuthCredential, AuthToken, ClientBackend, ClientStatus, CreateDmRequest, DialogRecord,
         DialogsRequest, ExternalId, FakeRealtimeConnector, HistoryRequest, InlineClient, InlineId,
-        RandomId, SendTextRequest, StoredTransaction,
+        RandomId, SendTextRequest, SqliteStore, StoredTransaction,
     };
 
     use super::*;
@@ -8753,9 +8839,9 @@ mod tests {
     #[tokio::test]
     async fn retained_realtime_event_overflow_resets_and_preserves_auth() {
         let backend = SdkBackend::builder().build().unwrap();
-        backend.sync_required.store(false, Ordering::Release);
 
         for attempt in 0..2 {
+            backend.caught_up.store(1, Ordering::Release);
             {
                 let mut queued = backend.queued_realtime_events.lock().await;
                 let missing = CLIENT_EVENT_DELIVERY_PAGE_LIMIT - queued.len();
@@ -8771,8 +8857,7 @@ mod tests {
             ]);
             let error = backend.retain_realtime_events(incoming).await.unwrap_err();
             assert_eq!(error.category, ClientErrorCategory::Network);
-            assert!(backend.sync_required.load(Ordering::Acquire));
-            assert!(backend.event_reconnect_pending.load(Ordering::Acquire));
+            assert_eq!(backend.caught_up.load(Ordering::Acquire), 0);
             assert!(backend.realtime.lock().await.is_none());
             assert!(backend.realtime_events.lock().await.is_none());
             assert!(
@@ -9163,10 +9248,6 @@ mod tests {
             .realtime_url(format!("ws://{addr}/realtime"))
             .build()
             .unwrap();
-        backend
-            .event_reconnect_pending
-            .store(true, Ordering::Release);
-
         let deliveries = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             backend.receive_next_event_deliveries(),
@@ -10382,6 +10463,16 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// A catch-up that finds nothing reports that too.
+    async fn first_events(backend: &SdkBackend) -> Vec<ClientEvent> {
+        loop {
+            let events = backend.receive_events().await.unwrap();
+            if !events.is_empty() {
+                return events;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn sdk_backend_recovers_hint_only_updates_on_the_multiplexed_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -10532,9 +10623,8 @@ mod tests {
             .unwrap();
 
         let events =
-            tokio::time::timeout(std::time::Duration::from_secs(3), backend.receive_events())
+            tokio::time::timeout(std::time::Duration::from_secs(3), first_events(&backend))
                 .await
-                .unwrap()
                 .unwrap();
 
         assert!(events.iter().any(|event| matches!(
@@ -10777,9 +10867,8 @@ mod tests {
             .unwrap();
 
         let events =
-            tokio::time::timeout(std::time::Duration::from_secs(3), backend.receive_events())
+            tokio::time::timeout(std::time::Duration::from_secs(3), first_events(&backend))
                 .await
-                .unwrap()
                 .unwrap();
 
         assert!(events.iter().any(|event| matches!(
@@ -12063,6 +12152,425 @@ mod tests {
         )));
         let dialog = store.dialog(InlineId::new(7)).await.unwrap().unwrap();
         assert_eq!(dialog.peer_user_id, Some(InlineId::new(42)));
+    }
+
+    /// What the server does with the DM lookup of an update the store has no
+    /// chat for.
+    #[derive(Clone, Copy, PartialEq)]
+    enum OnLookup {
+        Answer,
+        /// Ends the sign-in.
+        Revoke,
+        /// Drops the socket; the next connection answers.
+        CloseOnce,
+        /// The same, in the first connection's catch-up: two updates need the
+        /// lookup, and the first one loses the socket.
+        CloseOnceInCatchUp,
+    }
+
+    /// Every request the server got, with the connection it came on.
+    type Asked = Arc<std::sync::Mutex<Vec<(usize, proto::Method)>>>;
+
+    /// A signed-in backend on a SQLite store, and its server.
+    async fn lookup_backend(on_lookup: OnLookup) -> (SdkBackend, SqliteStore) {
+        let (backend, store, _) = recorded_lookup_backend(on_lookup).await;
+        (backend, store)
+    }
+
+    async fn recorded_lookup_backend(on_lookup: OnLookup) -> (SdkBackend, SqliteStore, Asked) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (backend, store) = signed_in_backend(&listener).await;
+        let asked = Asked::default();
+        let record = asked.clone();
+        tokio::spawn(async move {
+            for connection in 0.. {
+                let (stream, _) = listener.accept().await.unwrap();
+                let on_lookup = match on_lookup {
+                    OnLookup::CloseOnce | OnLookup::CloseOnceInCatchUp if connection > 0 => {
+                        OnLookup::Answer
+                    }
+                    other => other,
+                };
+                tokio::spawn(serve_lookups(stream, on_lookup, connection, record.clone()));
+            }
+        });
+        (backend, store, asked)
+    }
+
+    async fn signed_in_backend(listener: &TcpListener) -> (SdkBackend, SqliteStore) {
+        let store = SqliteStore::open_in_memory().unwrap();
+        store.save_session(connect_session()).await.unwrap();
+        let backend = SdkBackend::builder()
+            .store(store.clone())
+            .realtime_url(format!("ws://{}/realtime", listener.local_addr().unwrap()))
+            .without_realtime_handshake()
+            .build()
+            .unwrap();
+        (backend, store)
+    }
+
+    async fn serve_lookups(
+        stream: tokio::net::TcpStream,
+        on_lookup: OnLookup,
+        connection: usize,
+        asked: Asked,
+    ) {
+        let dm = proto::Peer {
+            r#type: Some(proto::peer::Type::User(proto::PeerUser { user_id: 42 })),
+        };
+        let mut ws = accept_async(stream).await.unwrap();
+        let _init = read_test_client_message(&mut ws).await;
+        let mut id = 1;
+        let mut reply = Some(proto::server_protocol_message::Body::ConnectionOpen(
+            proto::ConnectionOpen::default(),
+        ));
+        loop {
+            if let Some(body) = reply.take() {
+                let body = Some(body);
+                send_test_server_message(&mut ws, proto::ServerProtocolMessage { id, body }).await;
+                id += 1;
+            }
+            let Some(Ok(WsMessage::Binary(data))) = ws.next().await else {
+                return;
+            };
+            let message = proto::ClientMessage::decode(&*data).unwrap();
+            let Some(proto::client_message::Body::RpcCall(call)) = message.body else {
+                continue;
+            };
+            asked.lock().unwrap().push((connection, call.method()));
+            let result = match call.input.expect("a call without input") {
+                proto::rpc_call::Input::GetUpdatesState(_) => {
+                    if on_lookup == OnLookup::CloseOnceInCatchUp {
+                        // Pushed before the answer, so they belong to this catch-up.
+                        let updates = vec![unseen_dm_update(false), unseen_dm_update(true)];
+                        let payload = Some(proto::server_message::Payload::Update(
+                            proto::UpdatesPayload { updates },
+                        ));
+                        let body = Some(proto::server_protocol_message::Body::Message(
+                            proto::ServerMessage { payload },
+                        ));
+                        let pushed = proto::ServerProtocolMessage { id, body };
+                        send_test_server_message(&mut ws, pushed).await;
+                        id += 1;
+                    }
+                    proto::rpc_result::Result::GetUpdatesState(proto::GetUpdatesStateResult {
+                        date: 100,
+                        ..Default::default()
+                    })
+                }
+                proto::rpc_call::Input::GetUpdates(_) => {
+                    proto::rpc_result::Result::GetUpdates(proto::GetUpdatesResult {
+                        date: 100,
+                        r#final: Some(true),
+                        result_type: proto::get_updates_result::ResultType::Empty as i32,
+                        ..Default::default()
+                    })
+                }
+                proto::rpc_call::Input::GetChat(_) => match on_lookup {
+                    OnLookup::CloseOnce | OnLookup::CloseOnceInCatchUp => return,
+                    OnLookup::Revoke => {
+                        reply = Some(proto::server_protocol_message::Body::ConnectionError(
+                            proto::ConnectionError {
+                                reason: proto::connection_error::Reason::SessionRevoked as i32,
+                            },
+                        ));
+                        continue;
+                    }
+                    OnLookup::Answer => proto::rpc_result::Result::GetChat(proto::GetChatResult {
+                        chat: Some(proto::Chat {
+                            id: 7,
+                            peer_id: Some(dm.clone()),
+                            ..Default::default()
+                        }),
+                        dialog: Some(proto::Dialog {
+                            peer: Some(dm.clone()),
+                            chat_id: Some(7),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                },
+                other => panic!("unexpected call {other:?}"),
+            };
+            reply = rpc_result_message(0, message.id, result).body;
+        }
+    }
+
+    /// An update in a DM the store has never seen: numbered, so sync applies it
+    /// as a step of its own transaction, or not.
+    fn unseen_dm_update(numbered: bool) -> proto::Update {
+        let peer_id = Some(proto::Peer {
+            r#type: Some(proto::peer::Type::User(proto::PeerUser { user_id: 42 })),
+        });
+        if !numbered {
+            return proto::Update {
+                update: Some(proto::update::Update::BotPresence(
+                    proto::UpdateBotPresence {
+                        bot_user_id: 42,
+                        peer_id,
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            };
+        }
+        proto::Update {
+            seq: Some(1),
+            date: Some(100),
+            update: Some(proto::update::Update::DeleteMessages(
+                proto::UpdateDeleteMessages {
+                    message_ids: vec![11],
+                    peer_id,
+                },
+            )),
+        }
+    }
+
+    /// Generous: only a hang runs into it, and a busy machine must not.
+    const STEP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn a_sign_in_revoked_while_sync_applies_an_update_signs_out() {
+        for numbered in [true, false] {
+            let (backend, store) = lookup_backend(OnLookup::Revoke).await;
+            let applied = tokio::time::timeout(
+                STEP_PATIENCE,
+                backend
+                    .sync
+                    .process_realtime(&backend.source_scope(), vec![unseen_dm_update(numbered)]),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("sync hung (numbered: {numbered})"));
+            assert_eq!(
+                applied.unwrap_err().category,
+                ClientErrorCategory::AuthExpired
+            );
+            // The sign-out follows once the step has let go.
+            tokio::time::timeout(STEP_PATIENCE, async {
+                while store.load_session().await.unwrap().is_some() {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("still signed in (numbered: {numbered})"));
+            assert!(store.pending_sync_batches().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_socket_closed_while_sync_applies_an_update_does_not_block_a_reconnect() {
+        let (backend, store) = lookup_backend(OnLookup::CloseOnce).await;
+        let session = connect_session();
+        let first = backend.ensure_realtime(&session).await.unwrap();
+        // Caught up on it, until it closes.
+        let number = backend.connection_number.load(Ordering::Acquire);
+        backend.caught_up.store(number, Ordering::Release);
+        // Another caller reconnects as soon as the socket is closed, before the
+        // step has heard of it.
+        let reconnect = tokio::spawn({
+            let backend = backend.clone();
+            async move {
+                while !first.is_closed() {
+                    tokio::task::yield_now().await;
+                }
+                backend.ensure_realtime(&session).await
+            }
+        });
+        let scope = backend.source_scope();
+        let update = vec![unseen_dm_update(true)];
+        let events = tokio::time::timeout(STEP_PATIENCE, async {
+            let mut events = backend.sync.process_realtime(&scope, update).await.unwrap();
+            // The step rolled back and is tried again on the new socket.
+            while events.is_empty() {
+                tokio::time::sleep_until(backend.sync.deadline().expect("no retry")).await;
+                events = backend.sync.on_timeout(&scope).await.unwrap();
+            }
+            events
+        })
+        .await
+        .expect("sync hung");
+        reconnect.await.unwrap().unwrap();
+        // The old connection may have had updates nobody read.
+        assert_ne!(
+            backend.connection_number.load(Ordering::Acquire),
+            backend.caught_up.load(Ordering::Acquire)
+        );
+        assert!(events.iter().any(|delivery| matches!(
+            delivery.event,
+            ClientEvent::MessageDeleted { chat_id, message_id }
+                if chat_id == InlineId::new(7) && message_id == InlineId::new(11)
+        )));
+        assert!(store.pending_sync_batches().await.unwrap().is_empty());
+    }
+
+    /// The first update loses the connection and leaves its cleanup for later.
+    /// The second opens the next connection, still inside the catch-up of the
+    /// first one. That catch-up says nothing about the new connection.
+    #[tokio::test]
+    async fn a_connection_opened_inside_a_catch_up_gets_one_of_its_own() {
+        let (backend, _store, asked) = recorded_lookup_backend(OnLookup::CloseOnceInCatchUp).await;
+        let deleted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let runner = tokio::spawn({
+            let (backend, deleted) = (backend.clone(), deleted.clone());
+            async move {
+                loop {
+                    let Ok(events) = backend.receive_next_event_deliveries().await else {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        continue;
+                    };
+                    if events
+                        .iter()
+                        .any(|it| matches!(it.event, ClientEvent::MessageDeleted { .. }))
+                    {
+                        deleted.store(true, Ordering::Release);
+                    }
+                }
+            }
+        });
+        let caught_up = || {
+            let number = backend.connection_number.load(Ordering::Acquire);
+            backend.caught_up.load(Ordering::Acquire) == number
+        };
+        let asked_on = |connection: usize| -> Vec<proto::Method> {
+            let asked = asked.lock().unwrap();
+            let on = asked.iter().filter(|(on, _)| *on == connection);
+            on.map(|(_, method)| *method).collect()
+        };
+        tokio::time::timeout(STEP_PATIENCE, async {
+            while !asked_on(1).contains(&proto::Method::GetUpdatesState) || !caught_up() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("not caught up: {:?}", asked.lock().unwrap()));
+
+        // The first catch-up opened it, or this proves nothing.
+        assert_ne!(asked_on(1)[0], proto::Method::GetUpdatesState);
+        assert!(deleted.load(Ordering::Acquire));
+        // Nothing took it down afterwards.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(asked_on(2).is_empty(), "{:?}", asked.lock().unwrap());
+        assert!(caught_up());
+        runner.abort();
+    }
+
+    #[tokio::test]
+    async fn a_sign_out_waiting_for_an_update_does_not_block_its_lookup() {
+        let (backend, store) = lookup_backend(OnLookup::Answer).await;
+        let generation = backend.source_generation();
+        let lease = backend.account_write_lease(generation).await.unwrap();
+        let sign_out = tokio::spawn({
+            let backend = backend.clone();
+            async move { backend.invalidate_account(generation).await }
+        });
+        tokio::task::yield_now().await;
+        // Not connected yet, so the lookup connects first.
+        let applied = tokio::time::timeout(
+            STEP_PATIENCE,
+            backend.apply_updates(vec![unseen_dm_update(true)], None, None),
+        )
+        .await
+        .expect("the lookup hung");
+        assert_eq!(applied.unwrap().len(), 1);
+        drop(lease);
+        sign_out.await.unwrap().unwrap();
+        assert!(store.load_session().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_account_does_not_get_the_old_ones_connection_from_a_lookup() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (backend, _store) = signed_in_backend(&listener).await;
+        let scope = backend.source_scope();
+        let _lease = backend
+            .account_write_lease(scope.source_generation())
+            .await
+            .unwrap();
+        let lookup = tokio::spawn(async move {
+            scope
+                .apply_updates(vec![unseen_dm_update(true)], None, None)
+                .await
+        });
+        // A sign-out or a new sign-in begins while the lookup connects.
+        let (stream, _) = listener.accept().await.unwrap();
+        backend.account_generation.fetch_add(1, Ordering::AcqRel);
+        tokio::spawn(serve_lookups(stream, OnLookup::Answer, 0, Asked::default()));
+        let applied = tokio::time::timeout(STEP_PATIENCE, lookup)
+            .await
+            .expect("the lookup hung")
+            .unwrap();
+        assert_eq!(
+            applied.unwrap_err().category,
+            ClientErrorCategory::AuthRequired
+        );
+        assert!(backend.realtime.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_revoked_sign_in_cleaned_up_late_leaves_a_fresh_one_alone() {
+        let (backend, store) = lookup_backend(OnLookup::Revoke).await;
+        let generation = backend.source_generation();
+        let lease = backend.account_write_lease(generation).await.unwrap();
+        let applied = tokio::time::timeout(
+            STEP_PATIENCE,
+            backend.apply_updates(vec![unseen_dm_update(true)], None, None),
+        )
+        .await
+        .expect("the lookup hung");
+        assert_eq!(
+            applied.unwrap_err().category,
+            ClientErrorCategory::AuthExpired
+        );
+        // The old sign-in's cleanup and the new sign-in both wait for the lease.
+        let fresh = AuthCredential::AccessToken {
+            token: AuthToken::try_new("fresh-token").unwrap(),
+        };
+        let sign_in = tokio::spawn({
+            let backend = backend.clone();
+            let request = ConnectRequest::new(fresh.clone()).with_account_namespace("team");
+            async move { backend.connect(request).await }
+        });
+        while backend.source_generation() == generation {
+            tokio::task::yield_now().await;
+        }
+        drop(lease);
+        tokio::time::timeout(STEP_PATIENCE, sign_in)
+            .await
+            .expect("the sign-in hung")
+            .unwrap()
+            .unwrap();
+        // Whatever the cleanup has left to do, it does now.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let session = store.load_session().await.unwrap().expect("signed out");
+        assert_eq!(
+            session
+                .auth
+                .access_token()
+                .map(|token| token.expose_secret()),
+            fresh.access_token().map(|token| token.expose_secret())
+        );
+    }
+
+    /// Cleanup outlives its caller.
+    #[tokio::test]
+    async fn cleanup_after_a_failed_call_finishes_when_the_caller_is_dropped() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let (finished, done) = tokio::sync::oneshot::channel::<()>();
+        let call = clean_up(async move {
+            wait.await.unwrap();
+            finished.send(()).unwrap();
+            Ok(())
+        });
+        assert!(
+            tokio::time::timeout(std::time::Duration::ZERO, call)
+                .await
+                .is_err()
+        );
+        go.send(()).unwrap();
+        tokio::time::timeout(STEP_PATIENCE, done)
+            .await
+            .expect("the cleanup ended with its caller")
+            .unwrap();
     }
 
     #[tokio::test]

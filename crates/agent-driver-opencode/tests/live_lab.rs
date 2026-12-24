@@ -85,7 +85,6 @@ fn kind(event: &Event) -> String {
         Event::PromptSuggestion { .. } => "prompt_suggestion".into(),
         Event::Notice(notice) => format!("notice:{}", notice.code),
         Event::State { .. } => "state".into(),
-        Event::Held { .. } => "held".into(),
         Event::Gap { .. } => "gap".into(),
     }
 }

@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use inline_agent_bridge::harness::{
-    Availability, AvailabilityMatrix, ClosedBy, Delivery, DeliveryKind, Event, EventHub,
+    Availability, AvailabilityMatrix, ClosedBy, Decision, Delivery, DeliveryKind, Event, EventHub,
     EventStream, HarnessFuture, Input, InputDisposition, InputReceipt, InteractionResponse,
     LiveWork, Op, OpError, OpKind, OpOutcome, QueueEntryId, QueueOp, ReleaseOutcome, Released,
     RewindPoint, RunStateTracker, SendError, Session, SessionKey, SettingsScope,
@@ -110,8 +110,10 @@ impl SessionInner {
         link: Arc<Link>,
         bus: Arc<EventBus>,
         harness: Weak<Shared>,
+        acting_tools: Vec<String>,
     ) -> Arc<Self> {
         let id = key.session.as_str().to_owned();
+        let mapper = Mapper::new(id.clone(), Some(folder.clone())).with_acting_tools(acting_tools);
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
             hub: EventHub::new(
@@ -119,7 +121,7 @@ impl SessionInner {
                 inline_agent_bridge::harness::DEFAULT_HUB_CAPACITY,
             ),
             state: Mutex::new(SessionState {
-                mapper: Mapper::new(id.clone(), Some(folder.clone())),
+                mapper,
                 tracker: RunStateTracker::new(inline_agent_bridge::harness::RunState::Idle),
                 released: false,
             }),
@@ -634,23 +636,12 @@ impl Session for OpenCodeSession {
 
     fn release<'a>(&'a self) -> HarnessFuture<'a, Released, OpError> {
         Box::pin(async move {
-            let pending_inputs = self
-                .inner
-                .state()
-                .mapper
-                .queue()
-                .into_iter()
-                .filter_map(|queued| queued.input)
-                .collect();
             self.inner.detach();
             Ok(Released {
                 key: self.inner.key.clone(),
                 // Nothing is held natively: the shared service keeps the
                 // session open to every client.
                 outcome: ReleaseOutcome::NativeReleased,
-                cancelled_interactions: Vec::new(),
-                pending_inputs,
-                stopped_children: Vec::new(),
             })
         })
     }
@@ -1317,6 +1308,7 @@ impl SessionInner {
             (PendingKind::Permission, InteractionResponse::Decision { decision, message }) => {
                 let (native, message) = match decision.as_str() {
                     "once" | "always" => (decision.as_str(), None),
+                    Decision::ALLOW_IN_THREAD => ("once", None),
                     // A reason lets the model continue; without one OpenCode
                     // stops the step, which is what "Reject and stop" means.
                     "reject" => (
@@ -1685,6 +1677,7 @@ mod tests {
             link,
             bus,
             Weak::new(),
+            Vec::new(),
         )
     }
 

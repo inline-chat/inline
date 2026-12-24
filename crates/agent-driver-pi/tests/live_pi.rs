@@ -319,6 +319,36 @@ async fn pi_runs_turns_tools_and_resumes() {
     assert_ne!(fork.key().session, key.session);
     fork.release().await.expect("release");
 
+    // Once the session's own folder is gone, a copy goes on in the one asked
+    // for, with the whole conversation.
+    let left = lab.folder.join("left");
+    std::fs::create_dir_all(&left).unwrap();
+    let mut start = spec(&lab, OpenMode::Start);
+    start.folder = left.clone();
+    let session = lab.harness.open(start).await.expect("open");
+    let old = session.key().clone();
+    turn(session.as_ref(), "in-5", "remember me").await;
+    session.release().await.expect("release");
+    std::fs::remove_dir_all(&left).unwrap();
+    let resumed = lab
+        .harness
+        .open(spec(
+            &lab,
+            OpenMode::Resume {
+                session: old.session.clone(),
+            },
+        ))
+        .await
+        .expect("goes on elsewhere");
+    let copy = resumed.key().clone();
+    assert_ne!(copy, old);
+    let answer = turn(resumed.as_ref(), "in-6", "still there").await;
+    assert_eq!(answer.answer, "pong: still there");
+    resumed.release().await.expect("release");
+    let history = lab.harness.history(&copy.session, None).await.unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].entries[0].text, "remember me");
+
     let missing = lab
         .harness
         .open(spec(

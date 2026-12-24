@@ -1790,6 +1790,8 @@ async fn codex_round_trip_through_inline() {
             .send_text(agent_mention(format!("hop {hop}")))
             .await
             .unwrap();
+        // A person doesn't send these all at once either.
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
     let texts = wait_for(
         &model,
@@ -2315,12 +2317,14 @@ fn tool_outputs(model: &FakeModel) -> Vec<String> {
 
 enum CardKind {
     Buttons,
+    /// The button with this label.
+    Button(&'static str),
     Form,
 }
 
 /// Waits for the bot's card whose text contains `needle`: the message with
 /// decision buttons, or with a form. A progress row can show the same text
-/// first. Returns the card and its first button.
+/// first. Returns the card and its first button, or the one asked for.
 async fn wait_card(
     model: &dyn Seen,
     owner: &InlineClient,
@@ -2360,6 +2364,17 @@ async fn wait_card(
                         .as_ref()
                         .and_then(|actions| actions.rows.first())
                         .and_then(|row| row.actions.first())
+                    {
+                        return (message.id, action.action_id.clone());
+                    }
+                }
+                CardKind::Button(label) => {
+                    if let Some(action) = message
+                        .actions
+                        .iter()
+                        .flat_map(|actions| &actions.rows)
+                        .flat_map(|row| &row.actions)
+                        .find(|action| action.text == label)
                     {
                         return (message.id, action.action_id.clone());
                     }
@@ -2816,7 +2831,8 @@ async fn codex_opens_a_session_from_the_machine() {
         .cloned()
         .unwrap();
     assert!(picker_text.contains("E2E_OUTSIDE_PROMPT"), "{picker_text}");
-    invoke_action(&owner, dm_chat_id, picker, "v2-s0")
+    let open = super::work::action_id(&super::work::ActionData::OpenSession { s: thread.clone() });
+    invoke_action(&owner, dm_chat_id, picker, &open)
         .await
         .unwrap();
     let texts = wait_for(
@@ -3606,6 +3622,27 @@ async fn claude_round_trip_through_inline() {
     invoke_action(&owner, chat_id, card, &action).await.unwrap();
     wait_computer_calls(dir.path(), &["snapshot", "click"]).await;
 
+    // 4c. The lasting yes: this click runs, and so does the next one, with
+    // no card to answer. Nothing is saved for the project.
+    send(
+        &owner,
+        chat_id,
+        "Press it again\n@tool mcp__computer__click {\"ref\": \"E2E_REF_TWO\"}",
+    )
+    .await;
+    let lasting = CardKind::Button("Yes, and don't ask again in this thread");
+    let (card, action) = wait_card(&api, &owner, chat_id, "E2E_REF_TWO", lasting).await;
+    invoke_action(&owner, chat_id, card, &action).await.unwrap();
+    wait_computer_calls(dir.path(), &["snapshot", "click", "click"]).await;
+    send(
+        &owner,
+        chat_id,
+        "And again\n@tool mcp__computer__click {\"ref\": \"E2E_REF_THREE\"}",
+    )
+    .await;
+    wait_computer_calls(dir.path(), &["snapshot", "click", "click", "click"]).await;
+    assert!(!folder.join(".claude/settings.local.json").exists());
+
     // 5. /release ends the process and hands the session back.
     send(&owner, chat_id, "/release").await;
     wait_for(
@@ -3665,6 +3702,18 @@ async fn claude_round_trip_through_inline() {
         session_ref(lookup().await.unwrap()),
         "the restarted bridge resumed the same Claude session"
     );
+    // The lasting yes from 4c still counts in its thread.
+    send(
+        &owner,
+        chat_id,
+        "Press it after the restart\n@tool mcp__computer__click {\"ref\": \"E2E_REF_FOUR\"}",
+    )
+    .await;
+    wait_computer_calls(
+        dir.path(),
+        &["snapshot", "click", "click", "click", "click"],
+    )
+    .await;
 
     // 7. Agent Settings: a model picked there runs the next turn.
     let model_of = |needle: &str| {

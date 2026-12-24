@@ -156,7 +156,7 @@ names are forwarded as typed.
 | `/queue <message>` | Run after the current turn |
 | `/compact`, `/clear` | Shrink or reset the session context, when the provider supports it |
 | `/new <task>`, `/fork [message]` | New thread with a fresh session; continue this conversation in a new thread |
-| `/sessions` | Codex and Claude: open a local session in a new thread |
+| `/sessions [words]` | Codex and Claude: open a local session in a new thread; words narrow the list (Claude: title, prompts, branch, folder; Codex: its own search) |
 | `/release` (alias `/close`), `/terminal` | Let the session go; continue it in a terminal (not ACP) |
 | `/follow`, `/unfollow` | Answer every message here, or only mentions and replies |
 | `/share`, `/unshare`, `/allowlist` | Owner-only access changes |
@@ -164,17 +164,46 @@ names are forwarded as typed.
 
 Mid-turn direct input steers the running turn when the provider supports it.
 
+`/stop` and `/release` stop the agent before Inline hears of it
+(`Actor::stop`, `Actor::hand_back`), so a slow Inline does not keep it working.
+A control or a button press enters its chat's queue in order; its answer is
+told beside the run loop (`Runtime::tell`), so other chats go on meanwhile.
+
 ## Sessions
 
 - `/sessions` (or pasting a `codex://threads/…` link, `claude --resume <id>`
   or a bare id) opens a native session from this machine in a new thread
-  (`bridge/v2/import.rs`). The visible conversation is imported through
-  Inline's agent-history sync at original times without unread counts; tool
-  calls become one summary line per turn. Import is idempotent per item, and
-  turns taken later in the native app are caught up before work resumes.
-- A session held by another client is probed every minute while input waits;
-  `/release` or `/terminal` lets Inline's hold go. Do not drive one session
-  from two clients at once.
+  (`bridge/v2/import.rs`). The picker lists 7 per page, because a message holds
+  8 rows of buttons; sessions Inline already has are links to their threads.
+  Sessions started by the Agent SDK or `claude -p` are left out.
+- The whole visible conversation is imported, across Claude compactions and
+  with messages sent while a turn ran, through Inline's agent-history sync at
+  original times and already read; tool calls become one summary line per turn.
+  Import is idempotent per item.
+- A thread whose folder is gone asks once where to go on
+  (`bridge/v2/missing_folder.rs`): its repository's main folder first, when git
+  or the path still tells which that was, or another folder. Messages stay
+  pending until someone who may configure the agent picks, and then run in
+  order; it never moves by itself. A turn or background work that already runs
+  there goes on until the pick, which stops background work and refuses while a
+  turn runs. After a restart the question is asked again.
+- An opened session is saved in the ledger (`v2_imports`) before Inline is asked
+  to record it, so a dropped connection or a restart only delays it: the pass
+  that brings in the conversation connects it first and is retried until done.
+- Turns taken later in the native app reach an idle thread within seconds: it
+  is checked every 5 s, or every 30 s once the session was untouched for an
+  hour (`IMPORT_QUIET_CATCH_UP`), and before work resumes.
+- Claude gets Inline's note on the owner's message (`<inline-message/>`) through
+  a `UserPromptSubmit` hook (`crates/agent-driver-claude/src/harness/prompt_notes.rs`).
+  As a message of its own it would carry Claude Code's non-user mark, which
+  small models read onto the owner's words and refuse them.
+- A session open in another client is said to be, with "Fork here"; the next
+  message tries again and runs what waited first (`hold.rs`, `Actor::held`).
+- `/release` or `/terminal` stops the turn and its background work, drops the
+  messages that still wait, and posts the command to continue once the session
+  has closed (Codex `thread/closed`, Claude's process exit): continuing it
+  before that fails. A message that comes in while it closes opens it again
+  instead. Do not drive one session from two clients at once.
 - OpenCode 2.2+ shares the live session with the owner's terminal: `/terminal`
   gives the `opencode --session <id>` command.
 
@@ -190,8 +219,11 @@ Mid-turn direct input steers the running turn when the provider supports it.
 - Output mode (`AgentOutputMode`, `bridge/v2/render.rs`): **Detailed**
   (default) shows prose plus grouped, collapsible tool rows and a separate final
   answer; **Friendly** shows only short prose updates and the answer.
-  Approvals, questions and errors are cards in both. A consumed steer ends the
-  current progress message.
+  Approvals, questions and errors are cards in both. A message typed while a
+  card is open goes to the agent, which reads it once the card is answered. One
+  the agent had not read when its turn was cut off ("No, and tell Codex what to
+  do differently", `/stop`) runs next: Codex drops those, so its driver says so
+  (`InputFact::Unread`). A consumed steer ends the current progress message.
 - Approvals, plans, questions, reviews and suggestions render as native blocks
   (`bridge/v2/blocks/`). Approving needs the approve grant; any grant may answer
   a question.
@@ -303,6 +335,16 @@ Implemented in `bridge/update_supervisor.rs` and `bridge/update_activity.rs`.
 - `status` and `doctor` show the running version, the supervisor's version and
   pending updates. The binary in the bridge `bin` directory is the supervisor's.
 - Restarts keep session bindings, thread settings and durable delivery records.
+  A session a crash left at "Working" is reported idle at the next start.
+  A message that never reached the agent runs after the restart, read again
+  from Inline, so an edit counts and a deleted one does not run. Until Inline
+  answers it waits like any message whose thread can't be looked up
+  (`Runtime::hold`): newer ones in its chat go after it, its sender hears about
+  it, and `/stop` drops it. After about five minutes it is refused; while not
+  even that reaches Inline, it goes on waiting. Waiting messages do not hold an
+  update. One that may have reached the agent is settled with the session and
+  never sent twice. A `/new` task or a widget press can't be read back: its
+  sender is asked to repeat it.
 - Before a store schema migration, a sibling backup of the bridge database is
   written. Stop every bridge process before restoring one.
 
