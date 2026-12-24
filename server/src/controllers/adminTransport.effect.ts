@@ -3,6 +3,7 @@ import {
   Data,
   Effect,
   ErrorReporter as EffectErrorReporter,
+  Option,
   Schema,
 } from "effect"
 import {
@@ -16,6 +17,7 @@ import {
   LegacyElysiaJsonParseError,
   parseLegacyElysiaBody,
 } from "../core/http/legacyElysiaBody"
+import { bodyAwaitingSignIn } from "../core/http/requestBodyLimit"
 import {
   omitUndefinedObjectProperties,
 } from "../core/http/jsonResponseCompatibility"
@@ -132,6 +134,8 @@ export const decodeAdminBody = <A>(
 ) =>
   Effect.gen(function* () {
     const webRequest = yield* toWebRequest(request)
+    // The admin middleware has already checked the session on routes that need one.
+    if (Option.isSome(yield* Effect.serviceOption(AdminSession))) bodyAwaitingSignIn(webRequest)?.()
     const body = yield* Effect.tryPromise({
       try: () => parseLegacyElysiaBody(webRequest),
       catch: (cause) =>

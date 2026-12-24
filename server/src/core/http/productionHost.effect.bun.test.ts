@@ -28,6 +28,7 @@ import {
 import {
   makeCoreHttpRequestHandler,
 } from "./bunRequestHandler"
+import { bodyAwaitingSignIn } from "./requestBodyLimit"
 import {
   makeHttpKernelMiddlewareLayer,
 } from "./middleware"
@@ -94,6 +95,41 @@ describe("production startup diagnostics", () => {
       const rejected = await fetch(`http://127.0.0.1:${handle.port}/v1/other`, { method: "POST", body: body() })
       expect(rejected.status).toBe(413)
       await rejected.text()
+    } finally { await handle.shutdown() }
+  }, 30_000)
+
+  it("takes uploads on every path the router matches", async () => {
+    const consume = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const received = yield* request.stream.pipe(Stream.runFold(() => 0, (sum, bytes) => sum + bytes.byteLength))
+      return HttpServerResponse.jsonUnsafe({ received })
+    })
+    // A bot route reads its body after the sign-in.
+    const signedIn = Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      bodyAwaitingSignIn(yield* Effect.orDie(HttpServerRequest.toWeb(request)))?.()
+      return yield* consume
+    })
+    const application = Layer.effectDiscard(HttpRouter.HttpRouter.use((router) =>
+      Effect.andThen(
+        router.add("POST", "/v1/uploadFile", consume),
+        Effect.forEach(["/bot/uploadFile", "/bot:token/uploadFile"] as const, (path) => router.add("POST", path, signedIn)),
+      ),
+    )).pipe(Layer.provideMerge(makeHttpKernelMiddlewareLayer({ isProduction: false })))
+    const handle = await startCoreProductionServer({
+      application, hostname: "127.0.0.1", inlineProtocolConfiguration: { enabled: false },
+      markShuttingDown: () => {}, bindRealtimeServer: () => {},
+    })
+    const size = 3 * 1024 * 1024
+    try {
+      for (const path of [
+        "/v1/uploadFile", "/v1/uploadFile/", "/v1/uploadfile", "/v1//uploadFile",
+        "/bot/uploadFile", "/bot/uploadFile/", "/bot/uploadfile",
+        "/bot42:TOKEN/uploadFile", "/bot42:TOKEN/uploadFile/", "/bot42:TOKEN/uploadfile", "/bot42%3ATOKEN//uploadFile",
+      ]) {
+        const response = await fetch(`http://127.0.0.1:${handle.port}${path}`, { method: "POST", body: new Uint8Array(size) })
+        expect([path, response.status, await response.text()]).toEqual([path, 200, JSON.stringify({ received: size })])
+      }
     } finally { await handle.shutdown() }
   }, 30_000)
 

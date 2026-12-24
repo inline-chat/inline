@@ -3,6 +3,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { normalizeToken } from "@in/server/utils/auth"
 import { recordApiError } from "@in/server/utils/metrics"
 import { reportUnexpectedError } from "../core/errors/errorReporter"
+import { bodyAwaitingSignIn } from "../core/http/requestBodyLimit"
 import { HttpRequestContext } from "../core/http/requestContext"
 import {
   missingSessionAuthentication,
@@ -299,18 +300,38 @@ export const executeV1MessagingProviders = (
             ),
           ),
         )
-      : prepareV1MessagingProvidersRequest(
+      : toV1MessagingProvidersWebRequest(
           request,
-          operation,
         ).pipe(
-          Effect.flatMap(
-            ({ input, webRequest }) =>
-              runPreparedOperation(
+          Effect.flatMap((webRequest) => {
+            const run = (identity?: SessionIdentity) =>
+              prepareV1MessagingProvidersRequest(
+                request,
                 operation,
-                input,
                 webRequest,
-              ),
-          ),
+              ).pipe(
+                Effect.flatMap(({ input }) =>
+                  runPreparedOperation(
+                    operation,
+                    input,
+                    webRequest,
+                    identity,
+                  ),
+                ),
+              )
+            const readBody = bodyAwaitingSignIn(webRequest)
+            return readBody === undefined
+              ? run()
+              : authenticate(webRequest).pipe(
+                  Effect.matchEffect({
+                    onFailure: authenticationFailureResponse,
+                    onSuccess: (identity) => {
+                      readBody()
+                      return run(identity)
+                    },
+                  }),
+                )
+          }),
         )
   ).pipe(
     Effect.catchTags({

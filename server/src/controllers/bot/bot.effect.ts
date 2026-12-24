@@ -59,6 +59,7 @@ import {
   OpenApi,
 } from "effect/unstable/httpapi"
 import { parseLegacyElysiaBody } from "../../core/http/legacyElysiaBody"
+import { bodyAwaitingSignIn } from "../../core/http/requestBodyLimit"
 import { omitUndefinedObjectProperties } from "../../core/http/jsonResponseCompatibility"
 import {
   BOT_API_ID,
@@ -1876,6 +1877,7 @@ const authenticateBotRequest = (
     yield* BotAuthorization.use((authorization) =>
       authorization.requireBot(identity.userId),
     )
+    bodyAwaitingSignIn(webRequest)?.()
     return identity
   })
 
