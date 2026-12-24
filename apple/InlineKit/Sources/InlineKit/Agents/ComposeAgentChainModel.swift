@@ -531,15 +531,11 @@ public final class ComposeAgentChainModel: ObservableObject {
       threadModel.performUpdate(context, using: updateAgentContext)
     case .agentSettings:
       let id = id == catalog?.defaultModelID ? nil : id
+      guard id != selectedModelID else { return }
       settings?.invoke(itemID: ComposeAgentSettingsItem.model, value: .string(id ?? ComposeAgentSettingsItem.defaultValue))
-      rememberChoice { [catalog] choices in
-        choices.modelID = id
-        // A reasoning level the new model lacks goes back to its default.
-        if let reasoning = choices.reasoningID, let catalog,
-           catalog.compatibleReasoningEffortID(reasoning, forModelID: id ?? catalog.defaultModelID) == nil
-        {
-          choices.reasoningID = nil
-        }
+      rememberChoice {
+        $0.modelID = id
+        $0.reasoningID = nil
       }
     case nil:
       break
