@@ -1,5 +1,5 @@
 diff --git a/cf/src/connection.js b/cf/src/connection.js
-index 203af80d072552c32d5f748b8245c0052e2998bc..bf1c4733df83e3d4811f2d9ce9418661286ea39b 100644
+index 203af80d072552c32d5f748b8245c0052e2998bc..cbf646bd916d81fe6e45e638e61608534067ff78 100644
 --- a/cf/src/connection.js
 +++ b/cf/src/connection.js
 @@ -24,6 +24,13 @@ const Sync = b().S().end()
@@ -25,7 +25,23 @@ index 203af80d072552c32d5f748b8245c0052e2998bc..bf1c4733df83e3d4811f2d9ce9418661
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
      , closedDate = 0
-@@ -232,7 +241,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -167,11 +176,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         : (query = q, query.active = true)
+ 
+       build(q)
+-      return write(toBuffer(q))
++      const more = write(toBuffer(q))
+         && !q.describeFirst
+         && !q.cursorFn
+         && sent.length < max_pipeline
+-        && (!q.options.onexecute || q.options.onexecute(connection))
++
++      // Inline patch: BEGIN is sent, so its transaction takes the connection.
++      return q.options.onexecute ? q.options.onexecute(connection) : more
+     } catch (error) {
+       sent.length === 0 && write(Sync)
+       errored(error)
+@@ -232,7 +243,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      q.onlyDescribe && (delete statements[q.signature])
      q.parameters = q.parameters || parameters
      q.prepared = q.prepare && q.signature in statements
@@ -46,7 +62,7 @@ index 203af80d072552c32d5f748b8245c0052e2998bc..bf1c4733df83e3d4811f2d9ce9418661
      q.statement = q.prepared
        ? statements[q.signature]
        : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
-@@ -358,6 +379,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -358,6 +381,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function connected() {
      try {
        statements = {}
@@ -55,7 +71,7 @@ index 203af80d072552c32d5f748b8245c0052e2998bc..bf1c4733df83e3d4811f2d9ce9418661
        needsTypes = options.fetch_types
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
-@@ -431,6 +454,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -431,6 +456,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -64,7 +80,7 @@ index 203af80d072552c32d5f748b8245c0052e2998bc..bf1c4733df83e3d4811f2d9ce9418661
      socket.removeListener('data', data)
      socket.removeListener('connect', connected)
      idleTimer.cancel()
-@@ -443,7 +468,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -443,7 +470,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      if (initial)
        return reconnect()
  
@@ -76,7 +92,16 @@ index 203af80d072552c32d5f748b8245c0052e2998bc..bf1c4733df83e3d4811f2d9ce9418661
      closedDate = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -612,9 +640,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -541,7 +571,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+       if (needsTypes) {
+         initial.reserve && (initial = null)
+-        return fetchArrayTypes()
++        return fetchArrayTypes().catch(noop) // Inline patch: it was left uncaught.
+       }
+ 
+       initial && !initial.reserve && execute(initial)
+@@ -612,9 +642,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
  
      query.prepare && (statements[query.signature] = query.statement)
@@ -103,7 +128,7 @@ index 203af80d072552c32d5f748b8245c0052e2998bc..bf1c4733df83e3d4811f2d9ce9418661
    function RowDescription(x) {
      if (result.command) {
        results = results || [result]
-@@ -794,11 +839,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -794,11 +841,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function ErrorResponse(x) {
      query && (query.cursorFn || query.describeFirst) && write(Sync)
      const error = Errors.postgres(parseError(x))
@@ -164,7 +189,7 @@ index 3ffb7e65a477928e543617dad15201c4ed656bf3..00acdeca3a7bb29505d6e928d94a76b4
        c.reserved = () => queries.length
          ? c.execute(queries.shift())
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 589d36382ca943c90679dbe22aaff06d252f6532..516520e8f445e08e0b26f3437d5a53b8171584ae 100644
+index 589d36382ca943c90679dbe22aaff06d252f6532..8854389fc3f3cdc4e121f299cb00646f80d08a6f 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -22,6 +22,13 @@ const Sync = b().S().end()
@@ -190,7 +215,23 @@ index 589d36382ca943c90679dbe22aaff06d252f6532..516520e8f445e08e0b26f3437d5a53b8
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
      , closedDate = 0
-@@ -230,7 +239,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,11 +174,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         : (query = q, query.active = true)
+ 
+       build(q)
+-      return write(toBuffer(q))
++      const more = write(toBuffer(q))
+         && !q.describeFirst
+         && !q.cursorFn
+         && sent.length < max_pipeline
+-        && (!q.options.onexecute || q.options.onexecute(connection))
++
++      // Inline patch: BEGIN is sent, so its transaction takes the connection.
++      return q.options.onexecute ? q.options.onexecute(connection) : more
+     } catch (error) {
+       sent.length === 0 && write(Sync)
+       errored(error)
+@@ -230,7 +241,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      q.onlyDescribe && (delete statements[q.signature])
      q.parameters = q.parameters || parameters
      q.prepared = q.prepare && q.signature in statements
@@ -211,7 +252,7 @@ index 589d36382ca943c90679dbe22aaff06d252f6532..516520e8f445e08e0b26f3437d5a53b8
      q.statement = q.prepared
        ? statements[q.signature]
        : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
-@@ -356,6 +377,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -356,6 +379,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function connected() {
      try {
        statements = {}
@@ -220,7 +261,7 @@ index 589d36382ca943c90679dbe22aaff06d252f6532..516520e8f445e08e0b26f3437d5a53b8
        needsTypes = options.fetch_types
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
-@@ -429,6 +452,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -429,6 +454,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -229,7 +270,7 @@ index 589d36382ca943c90679dbe22aaff06d252f6532..516520e8f445e08e0b26f3437d5a53b8
      socket.removeListener('data', data)
      socket.removeListener('connect', connected)
      idleTimer.cancel()
-@@ -441,7 +466,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -441,7 +468,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      if (initial)
        return reconnect()
  
@@ -241,7 +282,16 @@ index 589d36382ca943c90679dbe22aaff06d252f6532..516520e8f445e08e0b26f3437d5a53b8
      closedDate = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -610,9 +638,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -539,7 +569,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+       if (needsTypes) {
+         initial.reserve && (initial = null)
+-        return fetchArrayTypes()
++        return fetchArrayTypes().catch(noop) // Inline patch: it was left uncaught.
+       }
+ 
+       initial && !initial.reserve && execute(initial)
+@@ -610,9 +640,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
  
      query.prepare && (statements[query.signature] = query.statement)
@@ -268,7 +318,7 @@ index 589d36382ca943c90679dbe22aaff06d252f6532..516520e8f445e08e0b26f3437d5a53b8
    function RowDescription(x) {
      if (result.command) {
        results = results || [result]
-@@ -792,11 +837,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -792,11 +839,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function ErrorResponse(x) {
      query && (query.cursorFn || query.describeFirst) && write(Sync)
      const error = Errors.postgres(parseError(x))
@@ -329,7 +379,7 @@ index baf7e60a860afb3418908e9c27cff6d9abd0ced0..c8048016605ae874b5a2459b5281790c
        c.reserved = () => queries.length
          ? c.execute(queries.shift())
 diff --git a/src/connection.js b/src/connection.js
-index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0074f5fc00261ade69aa7d040c0d2635276883a1 100644
+index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0f0acfeacfbe94c0a8dd3cc8550fa8bbd63d68a4 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -22,6 +22,13 @@ const Sync = b().S().end()
@@ -355,7 +405,23 @@ index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0074f5fc00261ade69aa7d040c0d2635
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
      , closedDate = 0
-@@ -230,7 +239,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -165,11 +174,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         : (query = q, query.active = true)
+ 
+       build(q)
+-      return write(toBuffer(q))
++      const more = write(toBuffer(q))
+         && !q.describeFirst
+         && !q.cursorFn
+         && sent.length < max_pipeline
+-        && (!q.options.onexecute || q.options.onexecute(connection))
++
++      // Inline patch: BEGIN is sent, so its transaction takes the connection.
++      return q.options.onexecute ? q.options.onexecute(connection) : more
+     } catch (error) {
+       sent.length === 0 && write(Sync)
+       errored(error)
+@@ -230,7 +241,19 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      q.onlyDescribe && (delete statements[q.signature])
      q.parameters = q.parameters || parameters
      q.prepared = q.prepare && q.signature in statements
@@ -376,7 +442,7 @@ index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0074f5fc00261ade69aa7d040c0d2635
      q.statement = q.prepared
        ? statements[q.signature]
        : { string, types, name: q.prepare ? statementId + statementCount++ : '' }
-@@ -356,6 +377,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -356,6 +379,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function connected() {
      try {
        statements = {}
@@ -385,7 +451,7 @@ index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0074f5fc00261ade69aa7d040c0d2635
        needsTypes = options.fetch_types
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
-@@ -429,6 +452,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -429,6 +454,8 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      remaining = 0
      incomings = null
      clearImmediate(nextWriteTimer)
@@ -394,7 +460,7 @@ index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0074f5fc00261ade69aa7d040c0d2635
      socket.removeListener('data', data)
      socket.removeListener('connect', connected)
      idleTimer.cancel()
-@@ -441,7 +466,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -441,7 +468,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      if (initial)
        return reconnect()
  
@@ -406,7 +472,16 @@ index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0074f5fc00261ade69aa7d040c0d2635
      closedDate = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -610,9 +638,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -539,7 +569,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+       if (needsTypes) {
+         initial.reserve && (initial = null)
+-        return fetchArrayTypes()
++        return fetchArrayTypes().catch(noop) // Inline patch: it was left uncaught.
+       }
+ 
+       initial && !initial.reserve && execute(initial)
+@@ -610,9 +640,26 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
  
      query.prepare && (statements[query.signature] = query.statement)
@@ -433,7 +508,7 @@ index c3f554aada71a79dc3c3cb489b722e9cf53961f3..0074f5fc00261ade69aa7d040c0d2635
    function RowDescription(x) {
      if (result.command) {
        results = results || [result]
-@@ -792,11 +837,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -792,11 +839,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function ErrorResponse(x) {
      query && (query.cursorFn || query.describeFirst) && write(Sync)
      const error = Errors.postgres(parseError(x))
