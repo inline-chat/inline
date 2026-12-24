@@ -1,6 +1,6 @@
 // The share extension on iOS: another app opens the share sheet, the person picks Bob in Inline's
 // real extension, and Bob gets it. Covers albums, a caption, a link shared next to its own text, a
-// contact card, and Cancel.
+// contact card, text files, and Cancel.
 import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { Actor, ensureDm, signIn } from "../lib/actors.ts"
@@ -97,6 +97,15 @@ export const scenario: Scenario = {
       proof.expect(messages.length === 2, "two messages", messages)
       proof.expect(messages[0]!.text === text, "the text, once", messages[0])
       proof.expect(messages[1]!.kind === "document" && messages[1]!.fileName === "Kate Bell.vcf", "a .vcf file", messages[1])
+    })
+
+    await proof.step("a text file and a table offered only as text arrive as files", async () => {
+      const messages = await run("text", [
+        ...open(["textfile:notes.txt"], "notes"), ...sendToBob("notes"),
+        ...open(["table"], "table"), ...sendToBob("table"),
+      ])
+      proof.expect(messages.length === 2 && messages.every((m) => m.kind === "document" && !m.text), "two files, no text", messages)
+      proof.expect(messages[0]!.fileName === "notes.txt" && messages[1]!.fileName?.endsWith(".csv") === true, "a .txt and a .csv", messages)
     })
 
     await proof.step("Cancel sends nothing and leaves no upload behind", async () => {

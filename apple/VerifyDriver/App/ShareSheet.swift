@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 /// Opens the system share sheet with what the launch arguments name, so a scenario can share any
 /// mix of things without driving another app: `share photos:12`, `share text:Hi url:https://…`,
-/// `share file:/host/path.pdf`, `share contact`. Shows "done completed=true" when it closes.
+/// `share file:/host/path.pdf`, or what only an item provider can describe (see `provider`).
+/// Shows "done completed=true" when it closes.
 struct ShareSheetHost: View {
   let arguments: [String]
   @State private var isPresented = false
@@ -28,8 +29,9 @@ private struct ShareSheet: UIViewControllerRepresentable {
   let onDone: (Bool, Error?) -> Void
 
   func makeUIViewController(context: Context) -> UIActivityViewController {
-    let controller = if arguments == ["contact"] {
-      UIActivityViewController(activityItemsConfiguration: UIActivityItemsConfiguration(itemProviders: [Self.contact()]))
+    let providers = arguments.compactMap(Self.provider)
+    let controller = if !providers.isEmpty {
+      UIActivityViewController(activityItemsConfiguration: UIActivityItemsConfiguration(itemProviders: providers))
     } else {
       UIActivityViewController(activityItems: arguments.flatMap(Self.items), applicationActivities: nil)
     }
@@ -48,6 +50,33 @@ private struct ShareSheet: UIViewControllerRepresentable {
     case "url": return URL(string: value).map { [$0] } ?? []
     case "text": return [value]
     default: return []
+    }
+  }
+
+  /// `contact`, `textfile:notes.txt` (offered as text only, without a link to the file), `table`
+  /// (CSV in a string, unnamed), `slowlink:130` (a link to a file, handed over after so many seconds).
+  private static func provider(_ argument: String) -> NSItemProvider? {
+    let parts = argument.split(separator: ":", maxSplits: 1).map(String.init)
+    let value = parts.count > 1 ? parts[1] : ""
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(parts[0] == "slowlink" ? "slow.txt" : value)
+    switch parts[0] {
+    case "contact": return contact()
+    case "textfile":
+      try? Data("One\nTwo\n".utf8).write(to: file)
+      let provider = NSItemProvider(contentsOf: file)
+      provider?.suggestedName = value
+      return provider
+    case "table": return NSItemProvider(item: "a,b\n1,2\n" as NSString, typeIdentifier: UTType.commaSeparatedText.identifier)
+    case "slowlink":
+      try? Data("Late\n".utf8).write(to: file)
+      let provider = NSItemProvider()
+      provider.suggestedName = file.lastPathComponent
+      provider.registerItem(forTypeIdentifier: UTType.fileURL.identifier) { completion, _, _ in
+        // Not a sleep: the handler can run on the main thread, which the share sheet needs.
+        DispatchQueue.global().asyncAfter(deadline: .now() + (Double(value) ?? 0)) { completion?(file as NSURL, nil) }
+      }
+      return provider
+    default: return nil
     }
   }
 
