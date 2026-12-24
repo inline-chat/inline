@@ -1157,6 +1157,146 @@ async fn a_thread_permission_choice_survives_a_restart() {
     cleanup.tasks.push(restarted.works.remove(&9).unwrap().task);
 }
 
+/// A click the agent asks about, named by its ref. `lasting` offers the yes
+/// that counts for the thread.
+fn asked_click(harness: &FakeHarness, id: &str, lasting: bool) {
+    use inline_agent_bridge::harness::{
+        ApprovalSubject, Decision, DecisionId, DecisionKind, Interaction, InteractionId,
+        InteractionKind,
+    };
+    let decision = |id: &str, label: &str, kind| Decision {
+        id: DecisionId::new(id).unwrap(),
+        label: label.to_owned(),
+        kind,
+        description: None,
+        accepts_message: false,
+        native: Value::Null,
+    };
+    let mut decisions = vec![
+        decision("allow", "Yes", DecisionKind::Accept),
+        decision("deny", "No", DecisionKind::Decline),
+    ];
+    if lasting {
+        let label = "Yes, and don't ask again in this thread";
+        let lasting = decision("allow_in_thread", label, DecisionKind::AcceptAndRemember);
+        decisions.insert(1, lasting);
+    }
+    harness.session.hub.emit(Event::Interaction(Interaction {
+        id: InteractionId::new(id).unwrap(),
+        turn: None,
+        item: None,
+        parent: None,
+        kind: InteractionKind::Approval {
+            subject: ApprovalSubject::Tool {
+                name: "mcp__computer__click".to_owned(),
+                input: json!({"ref": id}),
+                reason: None,
+            },
+            decisions,
+        },
+        native: Value::Null,
+    }));
+}
+
+/// The answers that reached the session, as (interaction, decision).
+fn answers(harness: &FakeHarness) -> Vec<(String, String)> {
+    harness.session.answers.lock().unwrap().clone()
+}
+
+/// Taps `decision` on the card about `id`, as the owner.
+async fn tap(runtime: &Runtime, posted: &Mutex<Posted>, chat_id: i64, id: &str, decision: &str) {
+    until(|| posted.lock().unwrap().containing(id) == 1).await;
+    let message_id = *posted
+        .lock()
+        .unwrap()
+        .messages
+        .iter()
+        .find(|(_, text)| text.contains(id))
+        .unwrap()
+        .0;
+    let toast = runtime
+        .ask(chat_id, |reply| Command::Action {
+            message_id,
+            actor: 1,
+            data: work::ActionData::Decision {
+                i: id.to_owned(),
+                d: decision.to_owned(),
+            },
+            reply,
+        })
+        .await;
+    assert_eq!(toast, None);
+}
+
+/// A lasting yes to a click counts for its thread: for the clicks that wait
+/// there too, for later ones and after a restart. Another thread asks, and
+/// so does this one once someone picks a permission mode.
+#[tokio::test]
+async fn a_lasting_yes_to_a_click_counts_in_its_thread_until_a_mode_is_picked() {
+    let answered = |ids: &[&str]| -> Vec<(String, String)> {
+        ids.iter()
+            .map(|id| ((*id).to_owned(), "allow_in_thread".to_owned()))
+            .collect()
+    };
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    opened_permission(&mut runtime, &harness, 9, 15).await;
+
+    // Two agents ask at once; the yes to one card answers both.
+    asked_click(&harness, "click-one", true);
+    asked_click(&harness, "click-two", true);
+    until(|| posted.lock().unwrap().containing("click-two") == 1).await;
+    assert!(answers(&harness).is_empty());
+    tap(&runtime, &posted, 9, "click-one", "allow_in_thread").await;
+    assert_eq!(answers(&harness), answered(&["click-one", "click-two"]));
+
+    // The next click runs without a card. A request that offers no lasting
+    // yes (a shell command, or a click in plan mode) still asks.
+    asked_click(&harness, "click-three", true);
+    asked_click(&harness, "click-four", false);
+    until(|| posted.lock().unwrap().containing("click-four") == 1).await;
+    let mut yes = answered(&["click-one", "click-two", "click-three"]);
+    assert_eq!(answers(&harness), yes);
+    assert_eq!(posted.lock().unwrap().containing("click-three"), 0);
+
+    // The yes is still there after a restart.
+    let work = runtime.works.remove(&9).unwrap().task;
+    work.abort();
+    let _ = work.await;
+    drop(runtime);
+    let mut runtime = runtime_on(&mut cleanup, harness.clone(), backend);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    opened_permission(&mut runtime, &harness, 9, 16).await;
+    asked_click(&harness, "click-five", true);
+    yes.extend(answered(&["click-five"]));
+    until(|| answers(&harness) == yes).await;
+
+    // A mode picked later asks again.
+    let reply = runtime
+        .command(9, 1, Grants::OWNER, "permissions", "plan", &[])
+        .await;
+    assert!(reply.contains("Set for this thread"), "{reply}");
+    asked_click(&harness, "click-six", true);
+    until(|| posted.lock().unwrap().containing("click-six") == 1).await;
+    assert_eq!(posted.lock().unwrap().containing("click-five"), 0);
+    assert_eq!(answers(&harness), yes);
+
+    // Another thread has its own answer.
+    tap(&runtime, &posted, 9, "click-six", "allow_in_thread").await;
+    yes.extend(answered(&["click-six"]));
+    let work = runtime.works.remove(&9).unwrap().task;
+    work.abort();
+    let _ = work.await;
+    opened_permission(&mut runtime, &harness, 10, 17).await;
+    asked_click(&harness, "click-seven", true);
+    until(|| posted.lock().unwrap().containing("click-seven") == 1).await;
+    assert_eq!(answers(&harness), yes);
+    cleanup.tasks.push(runtime.works.remove(&10).unwrap().task);
+}
+
 /// A listing where the host's requirements forbid Full access, as a managed
 /// Codex host reports it, with Plan still allowed.
 fn full_access_forbidden(runtime: &mut Runtime) {

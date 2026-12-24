@@ -561,6 +561,15 @@ async fn no_content(State(fake): State<Fake>, axum::Json(body): axum::Json<Value
     StatusCode::NO_CONTENT
 }
 
+async fn permission_reply(
+    State(fake): State<Fake>,
+    Path((_, request)): Path<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> StatusCode {
+    record(&fake, "reply", json!({"request": request, "body": body})).await;
+    StatusCode::NO_CONTENT
+}
+
 async fn commands(State(fake): State<Fake>) -> axum::Json<Value> {
     let mut script = fake.script();
     if script.cold_commands > 0 {
@@ -633,6 +642,10 @@ async fn serve_as(folder: &std::path::Path, script: Script, pid: u32) -> (Fake, 
         )
         .route("/api/session/{id}/message", get(messages))
         .route("/api/session/{id}/permission", get(permissions))
+        .route(
+            "/api/session/{id}/permission/{request}/reply",
+            post(permission_reply),
+        )
         .route("/api/session/{id}/form", get(empty_data))
         .route("/api/session/{id}/prompt", post(prompt))
         .route("/api/session/{id}/synthetic", post(synthetic))
@@ -1415,6 +1428,87 @@ async fn ask_first_asks_before_a_stdio_server_acts() {
             .unwrap();
     }
     assert_eq!(rulesets(), [ask.to_vec(), Vec::new(), ask.to_vec()]);
+}
+
+/// OpenCode saves an "always" for the whole project, so for the tools of a
+/// server the bridge adds the lasting yes belongs to the Inline thread:
+/// OpenCode hears a plain yes. Its own tools keep its own choice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lasting_yes_to_a_stdio_server_is_not_saved_in_opencode() {
+    let folder = tempfile::tempdir().unwrap();
+    let (fake, url) = serve(folder.path(), Script::default()).await;
+    let api = Api::new(Endpoint {
+        url,
+        password: Some(PASSWORD.into()),
+    })
+    .unwrap();
+    let link = Link::fixed(
+        api,
+        ServerInfo {
+            version: "2.2.5".into(),
+            pid: fake.pid,
+        },
+        ServiceConfig::new("/nonexistent/opencode"),
+    );
+    let harness = OpenCodeHarness::with_link(with_computer_use(), link)
+        .await
+        .unwrap();
+    let session = harness.open(resume(folder.path())).await.unwrap();
+    let mut events = session.events();
+    for (id, action, save) in [
+        ("per_click", "computer-use_click", "*"),
+        ("per_shell", "shell", "git push *"),
+        // Looking asks only by a rule of the person's own.
+        ("per_look", "computer-use_snapshot", "*"),
+    ] {
+        let _ = fake.events.send(json!({"id": id, "type": "permission.asked", "data": {
+            "sessionID": SESSION, "id": id, "action": action, "resources": ["*"], "save": [save]}}));
+    }
+    let offered: Vec<Vec<String>> = collect(&mut events, Duration::from_secs(1))
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Interaction(Interaction {
+                kind: InteractionKind::Approval { decisions, .. },
+                ..
+            }) => Some(
+                decisions
+                    .into_iter()
+                    .map(|decision| decision.label)
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    let always = ["Allow once", "Always allow", "Reject", "Reject and stop"];
+    let in_thread = [
+        "Allow once",
+        "Yes, and don't ask again in this thread",
+        "Reject",
+        "Reject and stop",
+    ];
+    assert_eq!(offered, [in_thread, always, always]);
+
+    for (id, decision) in [("per_click", "allow_in_thread"), ("per_shell", "always")] {
+        session
+            .control(Op::Answer {
+                interaction: InteractionId::new(id).unwrap(),
+                response: InteractionResponse::Decision {
+                    decision: DecisionId::new(decision).unwrap(),
+                    message: None,
+                },
+                by: UserId(1),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        fake.requests("reply"),
+        [
+            json!({"request": "per_click", "body": {"decision": "once"}}),
+            json!({"request": "per_shell", "body": {"decision": "always"}}),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
