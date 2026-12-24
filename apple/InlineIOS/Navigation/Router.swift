@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 public enum NavigationPersistenceMode: Sendable {
   case userDefaults
@@ -64,6 +65,9 @@ public final class NavigationModel<Tab: TabType, Destination: DestinationType, S
   public private(set) var presentationResetRevision = 0
 
   public var presentedSheet: Sheet?
+
+  /// The window this router drives, set by the scene root.
+  @ObservationIgnored public weak var windowScene: UIWindowScene?
 
   /// Whether the scene shows the split view (sidebar and detail) rather than phone tabs. The scene
   /// root sets it from its size, so it can change while the scene runs (an iPhone Duo unfolding).

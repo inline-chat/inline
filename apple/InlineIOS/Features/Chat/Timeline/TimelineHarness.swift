@@ -255,7 +255,7 @@ private struct TimelineHarnessScreen: View {
           Button("Compose edit") {
             model.run { fixture in
               guard let id = try fixture.newestOutgoingMessageId() else { return }
-              ChatState.shared.editMessage(peer: fixture.peer, id: id)
+              ChatState.shared.editMessage(peer: fixture.peer, id: id, in: nil)
             }
           }
           Button("Compose reply") {

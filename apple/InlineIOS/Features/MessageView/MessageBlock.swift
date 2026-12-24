@@ -465,7 +465,7 @@ final class MessageBlockHostView: UIView {
 
   @objc private func handleForwardTap() {
     guard let message else { return }
-    MessageViewActions.openForwardSource(of: message)
+    MessageViewActions.openForwardSource(of: message, in: window?.windowScene)
   }
 }
 

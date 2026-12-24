@@ -1371,7 +1371,7 @@ class UIMessageView: UIView {
   }
 
   @objc  func handleForwardHeaderTap() {
-    MessageViewActions.openForwardSource(of: fullMessage)
+    MessageViewActions.openForwardSource(of: fullMessage, in: window?.windowScene)
   }
 
   @objc func handleEmbedViewTap() {

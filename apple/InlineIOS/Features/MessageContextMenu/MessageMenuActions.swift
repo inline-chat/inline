@@ -281,8 +281,10 @@ final class MessageMenuActions: NSObject {
 
     var editAction: UIAction?
     if message.fromId == Auth.shared.getCurrentUserId() ?? 0, message.hasText, !message.isGridTranscript {
-      editAction = UIAction(title: String(localized: "Edit"), image: UIImage(systemName: "bubble.and.pencil")) { _ in
-        ChatState.shared.editMessage(peer: message.peerId, id: message.messageId)
+      editAction = UIAction(title: String(localized: "Edit"), image: UIImage(systemName: "bubble.and.pencil")) { [weak self] _ in
+        ChatState.shared.editMessage(
+          peer: message.peerId, id: message.messageId, in: self?.presenter()?.view.window?.windowScene
+        )
       }
     }
 
@@ -662,6 +664,8 @@ final class MessageMenuActions: NSObject {
   /// `onForward` runs once the reader has picked where they go.
   func presentForwardSheet(_ messages: [FullMessage], onForward: (() -> Void)? = nil) {
     guard let viewController = presenter() else { return }
+    // The chat opens in the window the sheet is in; others showing a chat stay where they are.
+    weak var scene = viewController.view.window?.windowScene
     let rootView = InlineUI.ForwardMessagesSheet(
       messages: messages,
       onSelect: { destination, selection in
@@ -671,13 +675,14 @@ final class MessageMenuActions: NSObject {
           peer: destinationPeer,
           fromPeerId: selection.fromPeerId,
           sourceChatId: selection.sourceChatId,
-          messageIds: selection.messageIds
+          messageIds: selection.messageIds,
+          in: scene
         )
         var userInfo: [AnyHashable: Any] = [:]
         if let userId = destinationPeer.asUserId() { userInfo["peerUserId"] = userId }
         if let threadId = destinationPeer.asThreadId() { userInfo["peerThreadId"] = threadId }
         NotificationCenter.default.post(
-          name: Notification.Name("NavigateToForwardDestination"), object: nil, userInfo: userInfo
+          name: Notification.Name("NavigateToForwardDestination"), object: scene, userInfo: userInfo
         )
       },
       onSend: { destinations, selection in
