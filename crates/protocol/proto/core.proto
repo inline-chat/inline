@@ -4585,7 +4585,7 @@ message GetBillingInput {}
 message GetBillingResult {
   // The viewer's personal plan.
   BillingAccount me = 1;
-  // One per space the viewer owns or administers.
+  // Spaces the viewer administers, plus management-only entries for other plans they pay for.
   repeated BillingAccount spaces = 2;
   // Plans the viewer can buy right now. Empty when checkout is unavailable.
   repeated BillingPlanOffer plans = 3;
@@ -4599,6 +4599,24 @@ message BillingAccount {
   optional BillingSubscription subscription = 3;
   // Admin-managed credit. Absent unless the account has wallet entries.
   optional BillingWallet wallet = 4;
+  // Eligible full members. Hidden for a payer who no longer administers the space.
+  optional int32 billable_members = 5;
+  optional BillingSeatReview seat_review = 6;
+}
+
+// Only the payer who still administers the space may open a payment page.
+// During an attempt the target is fixed, even if the roster changes.
+message BillingSeatReview {
+  int32 target_seats = 1;
+  // pending | review | payment_needed | payment_window | processing | overdue | blocked | reconcile
+  string status = 2;
+  int64 review_by = 3;
+  // Opaque version for CreateBillingPortal. Omitted for read-only viewers.
+  optional string review_key = 4;
+  optional int64 estimate_usd_cents = 5;
+  int64 renewal_usd_cents = 6;
+  int32 provisional_seats = 7;
+  optional int64 payer_user_id = 8;
 }
 
 message BillingSubscription {
@@ -4652,6 +4670,8 @@ message CreateBillingCheckoutResult {
 message CreateBillingPortalInput {
   // Absent for the viewer's personal plan.
   optional int64 space_id = 1;
+  // Present only for an annual Team adjustment. The server computes the target.
+  optional string seat_review_key = 2;
 }
 
 message CreateBillingPortalResult {
