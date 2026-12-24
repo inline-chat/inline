@@ -250,6 +250,7 @@ struct AgentConfigurationCatalogTests {
         ]
         $0.defaultModelID = defaultID
       }
+      $0.reasoning = .with { $0.options = [.with { $0.id = "high"; $0.label = "High" }] }
     }
     let payload = try catalog.serializedData()
     try database.dbWriter.write { db in
@@ -258,6 +259,7 @@ struct AgentConfigurationCatalogTests {
     let context = InlineProtocol.AgentThreadContext.with {
       $0.botUserID = botUserID
       $0.configuration.modelID = "other"
+      $0.configuration.reasoningEffortID = "high"
     }
     let chat = Chat(
       id: 56_004, date: Date(), type: .thread, title: "Agent", spaceId: nil,
@@ -269,7 +271,8 @@ struct AgentConfigurationCatalogTests {
     defer { model.cancel() }
 
     #expect(model.modelTitle == "Another")
-    #expect(model.contextSelectingModel("other")?.configuration.modelID == "other")
+    // The model it already runs keeps its level; another starts at its own.
+    #expect(model.contextSelectingModel("other")?.configuration == context.configuration)
     #expect(model.contextSelectingModel(defaultID)?.hasConfiguration == false)
     #expect(model.contextSelectingModel(nil)?.hasConfiguration == false)
   }

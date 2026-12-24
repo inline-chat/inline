@@ -194,18 +194,12 @@ public final class AgentThreadToolbarModel: ObservableObject {
   }
 
   /// Picking the default clears the choice, so the thread goes on following it.
+  /// Another model starts at its own usual level.
   public func contextSelectingModel(_ id: String?) -> InlineProtocol.AgentThreadContext? {
     let id = id == catalog?.defaultModelID ? nil : id
     return updatedContext { configuration in
       if let id { configuration.modelID = id } else { configuration.clearModelID() }
-      let nextModelID = id ?? catalog?.defaultModelID
-      if nextModelID != effectiveModelID,
-         configuration.hasReasoningEffortID,
-         let catalog,
-         catalog.compatibleReasoningEffortID(configuration.reasoningEffortID, forModelID: nextModelID) == nil
-      {
-        configuration.clearReasoningEffortID()
-      }
+      if (id ?? catalog?.defaultModelID) != effectiveModelID { configuration.clearReasoningEffortID() }
     }
   }
 
