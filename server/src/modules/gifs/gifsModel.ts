@@ -4,12 +4,18 @@ import { db } from "@in/server/db"
 import { FileModel, type DbFullVideo } from "@in/server/db/models/files"
 import type { Transaction } from "@in/server/db/types"
 import { files, gifs, libraryGifs, photoSizes, savedGifs, videos, type DbFile } from "@in/server/db/schema"
+import { areGifsEnabled } from "@in/server/env"
 import { encodeVideo } from "@in/server/realtime/encoders/encodeVideo"
+import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { RealtimeUpdates } from "@in/server/realtime/message"
 import { randomStickerId } from "@in/server/modules/stickers/stickersModel"
 import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm"
 
 export const MAX_SAVED_GIFS = 200
+
+export const requireGifsEnabled = () => {
+  if (!areGifsEnabled()) throw RealtimeRpcError.BadRequestWithReason("GIFs aren't available yet.")
+}
 
 /** Whether a video can be a GIF: it loops, and has no sound as far as we know. */
 export const isGif = (video: { isAnimated: boolean; hasAudio: boolean | null }): boolean =>
@@ -123,6 +129,7 @@ export async function recordGifUse(userId: number, videoId: number): Promise<voi
 
 /** The video of a GIF someone may send: whoever has the id was given the GIF. */
 export async function findGifVideo(id: bigint): Promise<DbFullVideo | undefined> {
+  if (!areGifsEnabled()) return undefined
   const [gif] = await db.select({ videoId: gifs.videoId }).from(gifs).where(eq(gifs.id, id)).limit(1)
   if (!gif) return undefined
   const [video] = await FileModel.getVideosByIds([gif.videoId])

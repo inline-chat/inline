@@ -6,7 +6,7 @@ import { checkRemoteVideo } from "@in/server/modules/remoteVideo"
 import { RealtimeRpcError } from "@in/server/realtime/errors"
 import { INLINE_TRANSFER_MAX_LOCATOR_ID } from "@inline-chat/protocol/transfers"
 import { and, eq } from "drizzle-orm"
-import { gifOfVideo, isGif, loadSavedGifs, notifySavedGifsChanged, putSavedGif, savedCopyOf } from "./gifsModel"
+import { gifOfVideo, isGif, loadSavedGifs, notifySavedGifsChanged, putSavedGif, requireGifsEnabled, savedCopyOf } from "./gifsModel"
 
 const unavailable = () => RealtimeRpcError.BadRequestWithReason("This GIF isn't available.")
 
@@ -45,6 +45,7 @@ export async function updateSavedGifs(
   { change }: UpdateSavedGifsInput,
   { userId, sessionId }: { userId: number; sessionId: number },
 ): Promise<SavedGifs> {
+  if (change.oneofKind !== "remove") requireGifsEnabled()
   switch (change.oneofKind) {
     case "addMessage": {
       const videoId = await messageVideo(change.addMessage.chatId, change.addMessage.messageId, userId)
