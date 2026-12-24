@@ -1668,7 +1668,7 @@ final class ComposeBottomEdgeView: UIView {
     /// How much stronger the fade gets behind the composer, on top of `fadeEndAlpha`, so a message
     /// right behind the text field doesn't compete with the placeholder. It grows from nothing at the
     /// composer's top and starts flat there, so the part above the composer stays as it is.
-    var composerExtraAlpha: CGFloat = 0.15
+    var composerExtraAlpha: CGFloat = 0.22
     var darkComposerExtraAlpha: CGFloat = 0
   }
 
