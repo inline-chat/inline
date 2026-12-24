@@ -532,6 +532,11 @@ impl HarnessDriver for OpenCodeHarness {
         }
     }
 
+    /// The effort is a variant of the model.
+    fn settings_go_together(&self) -> bool {
+        true
+    }
+
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
         Box::pin(async move {
             let shared = &self.shared;

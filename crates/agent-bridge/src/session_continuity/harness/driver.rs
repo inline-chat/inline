@@ -40,6 +40,13 @@ pub trait HarnessDriver: Send + Sync {
         Box::pin(async move { Ok(self.catalog(scope).await?.models) })
     }
 
+    /// Whether a model and an effort have to come together, with the missing
+    /// one taken from the models. Otherwise a model alone goes to its usual
+    /// effort, and an effort alone to the model that runs.
+    fn settings_go_together(&self) -> bool {
+        false
+    }
+
     /// Native sessions per folder or project, with who holds each.
     fn sessions<'a>(&'a self, query: SessionQuery) -> DriverFuture<'a, SessionPage>;
 

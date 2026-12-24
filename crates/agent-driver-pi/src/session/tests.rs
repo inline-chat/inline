@@ -19,6 +19,10 @@ while read -r line; do
     *'/refused'*) refuse "$id" 'No such model' ;;
     *'"gone"'*) refuse "$id" 'Model not found: x/gone' ;;
     *'"set_model"'*) answer "$id" '{"provider":"x","id":"good"}' ;;
+    *'"set_thinking_level"'*)
+      level=${line##*'"level":"'}; level=${level%%'"'*}
+      answer "$id" null ;;
+    *'"get_state"'*) answer "$id" "{\"thinkingLevel\":\"$level\"}" ;;
     *'/exit'*) exit 1 ;;
     *'/ask'*)
       asked=$id
@@ -309,6 +313,24 @@ async fn a_message_never_runs_on_the_model_picked_before() {
     ));
     // The next message opens a new Pi, which may know the model.
     reaches(&mut events, RunState::Released).await;
+}
+
+/// Pi keeps the last level when only its model changes.
+#[tokio::test]
+async fn a_model_without_a_level_goes_to_its_usual_one() {
+    let (session, _events) = session();
+    for (effort, level) in [(Some("high"), "high"), (None, "medium")] {
+        let change = inline_agent_bridge::harness::SettingsChange {
+            model: Some("x/good".to_owned()),
+            effort: effort.map(str::to_owned),
+            ..Default::default()
+        };
+        let scope = SettingsScope::Thread;
+        let picked = session.control(Op::Settings { change, scope }).await;
+        picked.expect("picked");
+        let state = session.request("get_state", json!({}), COMMAND_TIMEOUT);
+        assert_eq!(state.await.expect("state")["thinkingLevel"], level);
+    }
 }
 
 #[tokio::test]

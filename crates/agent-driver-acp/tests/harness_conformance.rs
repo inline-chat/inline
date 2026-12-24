@@ -541,6 +541,20 @@ async fn bridge_v2_streams_selects_models_and_resumes_native_identity() {
             ("effort".into(), "high".into())
         ]
     );
+    // The same model without a level is back on the one it had.
+    let change = SettingsChange {
+        model: Some("provider/b".into()),
+        ..Default::default()
+    };
+    let scope = SettingsScope::Thread;
+    let back = session.control(Op::Settings { change, scope }).await;
+    back.unwrap();
+    session.send(input("two", "hello")).await.unwrap();
+    assert_eq!(completed(&mut events).await, TurnOutcome::Completed);
+    assert_eq!(
+        f.selections.lock().unwrap().last(),
+        Some(&("effort".into(), "low".into()))
+    );
     session
         .control(Op::Settings {
             scope: SettingsScope::Thread,

@@ -820,13 +820,10 @@ pub(crate) fn settings_catalog(
 ) -> DriverSettingsCatalog {
     use agent_client_protocol::schema::v1::SessionConfigOptionCategory as Category;
 
-    let reasoning_option = options
-        .iter()
-        .find(|option| matches!(option.category, Some(Category::ThoughtLevel)));
-    let reasoning = reasoning_option
+    let reasoning = level_option(options)
         .and_then(select_setting)
         .unwrap_or_default();
-    let default_reasoning = reasoning_option.and_then(current_select_value);
+    let default_reasoning = current_level(options);
     let models = options
         .iter()
         .find(|option| matches!(option.category, Some(Category::Model)))
@@ -911,6 +908,30 @@ pub(crate) fn select_config_id(
             let selected = current_select_value(option).as_deref() == Some(value);
             (option.id.clone(), selected)
         })
+}
+
+fn level_option(
+    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
+) -> Option<&agent_client_protocol::schema::v1::SessionConfigOption> {
+    use agent_client_protocol::schema::v1::SessionConfigOptionCategory as Category;
+    let mut options = options.iter();
+    options.find(|option| matches!(option.category, Some(Category::ThoughtLevel)))
+}
+
+/// The level a session is on.
+pub(crate) fn current_level(
+    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
+) -> Option<String> {
+    level_option(options).and_then(current_select_value)
+}
+
+/// Whether a session lists this level.
+pub(crate) fn offers_level(
+    options: &[agent_client_protocol::schema::v1::SessionConfigOption],
+    level: &str,
+) -> bool {
+    let listed = level_option(options).and_then(select_setting);
+    listed.is_some_and(|levels| levels.iter().any(|one| one.value == level))
 }
 
 fn current_select_value(

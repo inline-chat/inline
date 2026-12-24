@@ -6,7 +6,7 @@
 //! (`ComposeAgentSettingsItem`).
 
 use inline_agent_bridge::harness::{Catalog, SettingsChange};
-use inline_agent_bridge::{DriverSettingOption, DriverUsageWindow};
+use inline_agent_bridge::{DriverModelOption, DriverSettingOption, DriverUsageWindow};
 use inline_client::{
     AgentConfigurationCatalog, AgentModelCatalog, AgentModelOption, AgentProjectCatalog,
     AgentReasoningCatalog, AgentReasoningEffortOption, BotCapability, BotCapabilityKind,
@@ -316,9 +316,10 @@ pub(crate) fn chain_permission_modes(catalog: &Catalog) -> Vec<&DriverSettingOpt
     }
 }
 
-/// Permissions as a select.
+/// Permissions as a select. With a mode to show there is no "Default":
+/// the thread runs in the mode shown.
 fn permissions_item(catalog: &Catalog, shown: Option<&str>) -> BotChatSettingsItem {
-    select(
+    let mut item = select(
         ITEM_PERMISSIONS,
         "Permissions",
         shown,
@@ -329,7 +330,13 @@ fn permissions_item(catalog: &Catalog, shown: Option<&str>) -> BotChatSettingsIt
                 mode.description.clone(),
             )
         }),
-    )
+    );
+    if shown.is_some()
+        && let BotChatSettingsControl::Select { options, .. } = &mut item.control
+    {
+        options.retain(|option| option.value != DEFAULT_VALUE);
+    }
+    item
 }
 
 /// A pick to keep as the agent's default for new threads: a mode, never a
@@ -536,24 +543,18 @@ fn revision(facts: &DocumentFacts<'_>) -> String {
         .collect()
 }
 
-/// "Default" is what a thread shows until something is picked, and not a
-/// choice from then on.
 fn select(
     id: &str,
     label: &str,
     current: Option<&str>,
     options: impl Iterator<Item = (String, String, Option<String>)>,
 ) -> BotChatSettingsItem {
-    let current = current.filter(|value| !value.trim().is_empty());
-    let mut choices = Vec::new();
-    if current.is_none() {
-        choices.push(BotChatSettingsSelectOption {
-            value: DEFAULT_VALUE.to_owned(),
-            label: "Default".to_owned(),
-            description: Some("What the harness uses on its own.".to_owned()),
-            disabled: false,
-        });
-    }
+    let mut choices = vec![BotChatSettingsSelectOption {
+        value: DEFAULT_VALUE.to_owned(),
+        label: "Default".to_owned(),
+        description: Some("What the harness uses on its own.".to_owned()),
+        disabled: false,
+    }];
     // Inline refuses a select with a blank label or value, a repeated value
     // or more than 100 options; one stays free for the current value below.
     for (value, label, description) in options {
@@ -576,7 +577,9 @@ fn select(
             disabled: false,
         });
     }
-    let value = current.unwrap_or(DEFAULT_VALUE);
+    let value = current
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(DEFAULT_VALUE);
     // A choice this list does not offer: an effort picked for another model,
     // or a model the harness no longer lists. Inline refuses a select whose
     // value is not among its options, so it shows as itself, unavailable.
@@ -624,11 +627,8 @@ pub(crate) fn invocation(
     let chosen = (value != DEFAULT_VALUE).then(|| value.to_owned());
     let mut change = SettingsChange::default();
     match item_id {
-        ITEM_MODEL => {
-            let model = chosen.or_else(|| default_model(catalog));
-            change = pick(model, None, catalog);
-        }
-        ITEM_REASONING => change.effort = chosen,
+        ITEM_MODEL => change.model = Some(chosen.unwrap_or_default()),
+        ITEM_REASONING => change.effort = Some(chosen.unwrap_or_default()),
         ITEM_PERMISSIONS => {
             if let Some(mode) = &chosen
                 && !catalog
@@ -650,41 +650,22 @@ pub(crate) fn invocation(
     Ok(Invocation::Change(change))
 }
 
-/// The model the apps' default row names. A tap on it arrives as no model.
-pub(crate) fn default_model(catalog: &Catalog) -> Option<String> {
-    let default = catalog.models.iter().find(|model| model.is_default);
-    default.map(|model| model.value.clone())
-}
-
-/// A picked model and level as a change. A model picked alone comes with the
-/// level its agent lists as its usual one: Codex would keep the last one.
-pub(crate) fn pick(
-    model: Option<String>,
-    effort: Option<String>,
-    catalog: &Catalog,
-) -> SettingsChange {
-    let listed = |id: &String| catalog.models.iter().find(|listed| listed.value == *id);
-    let usual = model.as_ref().and_then(listed);
-    SettingsChange {
-        effort: effort.or_else(|| usual?.default_reasoning.clone()),
-        model,
-        ..SettingsChange::default()
-    }
-}
-
-/// Folds a change into a thread's choices. An empty string clears a field
-/// back to the harness's default, and a model leaves the last one's level.
+/// Folds a change into a thread's choices. An empty model or level is the
+/// agent's own, kept until the session is back on it (see [`named`]); a model
+/// leaves the last one's level. Another field empties to the default.
 pub(crate) fn merge(into: &mut SettingsChange, change: &SettingsChange) {
     if change.model.is_some() {
-        into.effort = None;
+        into.model = change.model.clone();
+        into.effort = Some(String::new());
+    }
+    if change.effort.is_some() {
+        into.effort = change.effort.clone();
     }
     let apply = |field: &mut Option<String>, value: &Option<String>| {
         if let Some(value) = value {
             *field = (!value.is_empty()).then(|| value.clone());
         }
     };
-    apply(&mut into.model, &change.model);
-    apply(&mut into.effort, &change.effort);
     apply(&mut into.speed, &change.speed);
     apply(&mut into.permission_mode, &change.permission_mode);
     if change.folder.is_some() {
@@ -692,9 +673,45 @@ pub(crate) fn merge(into: &mut SettingsChange, change: &SettingsChange) {
     }
 }
 
-/// The change as the harness takes it: cleared fields are left out, since
-/// the harness has no "back to default" for a running session. The folder is
-/// where a session opens, never a change to one that is open.
+/// A saved choice as text: nothing picked reads "default".
+pub(crate) fn shown(value: &Option<String>) -> &str {
+    let picked = value.as_deref().filter(|value| !value.is_empty());
+    picked.unwrap_or("default")
+}
+
+fn is_own(value: &Option<String>) -> bool {
+    value.as_deref() == Some("")
+}
+
+/// Whether the agent's own model has to take over from a picked one: no agent
+/// has a "back to your own", so it goes by name.
+pub(crate) fn taken_back(settings: &SettingsChange) -> bool {
+    is_own(&settings.model) || is_own(&settings.effort) && settings.model.is_none()
+}
+
+/// The settings with a model and a level: what nobody picked is the agent's
+/// own model and the level it lists for the model. `None` when it lists no
+/// model of its own.
+pub(crate) fn named(
+    settings: &SettingsChange,
+    models: &[DriverModelOption],
+) -> Option<SettingsChange> {
+    let picked = effective(settings);
+    let mut listed = models.iter();
+    let model = match &picked.model {
+        Some(value) => listed.find(|model| model.value == *value),
+        None => Some(listed.find(|model| model.is_default)?),
+    };
+    let usual = model.and_then(|model| model.default_reasoning.clone());
+    Some(SettingsChange {
+        effort: picked.effort.or(usual),
+        model: picked.model.or(model.map(|model| model.value.clone())),
+        ..settings.clone()
+    })
+}
+
+/// The change as the harness takes it, without what nobody picked. The folder
+/// is where a session opens, never a change to one that is open.
 pub(crate) fn effective(change: &SettingsChange) -> SettingsChange {
     let keep = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
     SettingsChange {
@@ -706,10 +723,9 @@ pub(crate) fn effective(change: &SettingsChange) -> SettingsChange {
     }
 }
 
-/// A command's argument as a select value: "default" clears a permission
-/// mode. As a model or level it is a name like any other.
-pub(crate) fn command_value<'a>(item: &str, argument: &'a str) -> &'a str {
-    if item == ITEM_PERMISSIONS && argument.eq_ignore_ascii_case("default") {
+/// A command's argument as a select value: "default" clears.
+pub(crate) fn command_value(argument: &str) -> &str {
+    if argument.eq_ignore_ascii_case("default") {
         DEFAULT_VALUE
     } else {
         argument
@@ -753,17 +769,17 @@ pub(crate) fn describe(item: &str, catalog: &Catalog, settings: &SettingsChange)
                 .collect(),
         ),
     };
-    let (command, clear) = match item {
-        ITEM_MODEL => ("/model", ""),
-        ITEM_REASONING => ("/reasoning", ""),
-        _ => ("/permissions", "default, "),
+    let command = match item {
+        ITEM_MODEL => "/model",
+        ITEM_REASONING => "/reasoning",
+        _ => "/permissions",
     };
-    let current = current.as_deref().unwrap_or("default");
+    let current = shown(current);
     if choices.is_empty() {
         return format!("{label}: {current}. This harness offers no choices here.");
     }
     format!(
-        "{label}: {current}. Choose with {command} <value>: {clear}{}.",
+        "{label}: {current}. Choose with {command} <value>: default, {}.",
         choices.join(", ")
     )
 }
@@ -783,8 +799,6 @@ pub(crate) fn problem(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-
-    use inline_agent_bridge::DriverModelOption;
 
     use super::*;
 
@@ -1024,17 +1038,16 @@ mod tests {
             item(&document, ITEM_FOLDER).control,
             BotChatSettingsControl::Info { .. }
         ));
-        // Once a model is picked, the choices are models by name.
-        let picked = pick(Some("luna".to_owned()), None, &catalog);
-        let document = super::document(&facts(&catalog, &picked));
-        let BotChatSettingsControl::Select { value, options } =
-            &item(&document, ITEM_MODEL).control
-        else {
-            panic!("model select");
+        // The agent's own, chosen again, shows as nothing picked.
+        let own = SettingsChange {
+            model: Some(String::new()),
+            effort: Some(String::new()),
+            ..SettingsChange::default()
         };
-        assert_eq!(value, "luna");
-        let values: Vec<&str> = options.iter().map(|option| option.value.as_str()).collect();
-        assert_eq!(values, ["sol", "luna"]);
+        let again = super::document(&facts(&catalog, &own));
+        for id in [ITEM_MODEL, ITEM_REASONING] {
+            assert_eq!(item(&again, id).control, item(&document, id).control);
+        }
     }
 
     /// Inline refuses the whole document when a select's value is not among
@@ -1308,7 +1321,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_or_level_is_taken_as_picked_and_default_clears_a_mode() {
+    fn a_model_or_level_is_taken_as_picked_and_default_clears() {
         let catalog = catalog();
         let value = |text: &str| BotSettingsValue::String(text.to_owned());
         assert_eq!(
@@ -1318,28 +1331,13 @@ mod tests {
                 ..SettingsChange::default()
             }))
         );
-        // The row the apps name after the default model.
         assert_eq!(
-            invocation(ITEM_MODEL, Some(&value(DEFAULT_VALUE)), &catalog),
+            invocation(ITEM_MODEL, Some(&value("gpt-9")), &catalog),
             Ok(Invocation::Change(SettingsChange {
-                model: Some("sol".to_owned()),
-                effort: Some("low".to_owned()),
+                model: Some("gpt-9".to_owned()),
                 ..SettingsChange::default()
             }))
         );
-        for name in ["gpt-9", "default"] {
-            assert_eq!(
-                invocation(
-                    ITEM_MODEL,
-                    Some(&value(command_value(ITEM_MODEL, name))),
-                    &catalog
-                ),
-                Ok(Invocation::Change(SettingsChange {
-                    model: Some(name.to_owned()),
-                    ..SettingsChange::default()
-                }))
-            );
-        }
         assert_eq!(
             invocation(ITEM_REASONING, Some(&value("ultra")), &catalog),
             Ok(Invocation::Change(SettingsChange {
@@ -1355,7 +1353,7 @@ mod tests {
         );
         let Ok(Invocation::Change(clear)) = invocation(
             ITEM_PERMISSIONS,
-            Some(&value(command_value(ITEM_PERMISSIONS, "Default"))),
+            Some(&value(command_value("Default"))),
             &catalog,
         ) else {
             panic!("clear");
@@ -1389,21 +1387,46 @@ mod tests {
     }
 
     #[test]
-    fn a_new_model_starts_at_its_usual_level_unless_one_is_picked_with_it() {
+    fn the_agents_own_model_and_level_go_by_name() {
         let some = |value: &str| Some(value.to_owned());
         let mut thread = SettingsChange::default();
         for (model, effort, then) in [
             (some("sol"), some("high"), ("sol", Some("high"))),
             // The agent lists "low" as Sol's level, and none for the others.
             (some("sol"), None, ("sol", Some("low"))),
+            (some("luna"), some("high"), ("luna", Some("high"))),
             (some("luna"), None, ("luna", None)),
             (some("gone"), some("max"), ("gone", Some("max"))),
-            // Nothing picked: the thread keeps its model.
-            (None, None, ("gone", Some("max"))),
+            // Back to the agent's own, and its level alone.
+            (some(""), None, ("sol", Some("low"))),
+            (None, some("high"), ("sol", Some("high"))),
+            (None, some(""), ("sol", Some("low"))),
         ] {
-            merge(&mut thread, &pick(model, effort, &catalog()));
-            let now = (thread.model.as_deref().unwrap(), thread.effort.as_deref());
+            let change = SettingsChange {
+                model,
+                effort,
+                ..SettingsChange::default()
+            };
+            merge(&mut thread, &change);
+            let named = named(&thread, &catalog().models).unwrap();
+            let now = (named.model.as_deref().unwrap(), named.effort.as_deref());
             assert_eq!(now, then);
         }
+        // Its level taken back in a thread that never had a model picked.
+        let level = SettingsChange {
+            effort: some(""),
+            ..SettingsChange::default()
+        };
+        assert!(taken_back(&level));
+        assert_eq!(named(&level, &catalog().models).unwrap().model, some("sol"));
+        assert_eq!(named(&level, &[]), None);
+        // A picked model needs no list.
+        let model = SettingsChange {
+            model: some("luna"),
+            ..level
+        };
+        assert!(!taken_back(&model));
+        let unlisted = named(&model, &[]).unwrap();
+        assert_eq!((unlisted.model, unlisted.effort), (some("luna"), None));
     }
 }

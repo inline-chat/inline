@@ -663,6 +663,12 @@ impl HarnessDriver for CodexHarness {
         })
     }
 
+    /// A model alone would keep the last one's effort, or take the one in the
+    /// person's settings.
+    fn settings_go_together(&self) -> bool {
+        true
+    }
+
     fn catalog<'a>(&'a self, scope: CatalogScope) -> DriverFuture<'a, Catalog> {
         Box::pin(async move {
             let models = self.models(scope.clone()).await?;

@@ -594,6 +594,10 @@ impl Session for PiSession {
                         mapper.picked_model = Some(model.to_owned());
                         mapper.settings.model = crate::mapper::model_option(&data);
                         mapper.context_window = data.get("contextWindow").and_then(Value::as_u64);
+                        drop(mapper);
+                        if change.effort.is_none() {
+                            self.usual_level(provider, id).await?;
+                        }
                     }
                     if let Some(effort) = change.effort.as_deref() {
                         self.request(
@@ -825,6 +829,18 @@ impl PiSession {
                 RpcError::Timeout(_) => OpError::Unknown(error.to_string()),
                 other => OpError::Driver(DriverError::Unavailable(other.to_string())),
             })
+    }
+
+    /// Puts the session on the level Pi starts this model with, the person's
+    /// own or "medium": a new model alone goes on at the last one's.
+    async fn usual_level(&self, provider: &str, id: &str) -> Result<(), OpError> {
+        let medium = json!({ "level": "medium" });
+        self.request("set_thinking_level", medium, COMMAND_TIMEOUT)
+            .await?;
+        let model = json!({ "provider": provider, "modelId": id });
+        self.request("set_model", model, COMMAND_TIMEOUT).await?;
+        self.inner.mapper().await.settings.effort = None;
+        Ok(())
     }
 
     async fn clear_queue(&self) -> Result<(), OpError> {

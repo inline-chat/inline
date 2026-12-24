@@ -100,7 +100,7 @@ pub fn acp_availability(driver: &dyn AgentDriver) -> AvailabilityMatrix {
 
 /// An ACP agent behind the session contract.
 pub struct AcpHarness {
-    driver: Arc<AcpDriver>,
+    pub(crate) driver: Arc<AcpDriver>,
     provider: ProviderId,
     executable: ExecutableInfo,
     driver_version: String,

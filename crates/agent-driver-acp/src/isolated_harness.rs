@@ -465,6 +465,12 @@ impl HarnessDriver for IsolatedAcpHarness {
             .await
             .map_err(OpenError::Driver)?;
             let folder = spec.folder.clone();
+            // A reopened session only says the level it was left on. The
+            // picker's probe, when one is up, is on the agent's own.
+            let own_level = (!matches!(spec.mode, OpenMode::Start))
+                .then(|| self.catalog_epoch.try_lock().ok())
+                .flatten()
+                .and_then(|probe| probe.as_ref()?.1.driver.level_in(&folder));
             let session = match epoch.open(spec).await {
                 Ok(session) => session,
                 Err(error) => {
@@ -472,6 +478,10 @@ impl HarnessDriver for IsolatedAcpHarness {
                     return Err(error);
                 }
             };
+            if let Some(level) = own_level {
+                let id = session.key().session.as_str();
+                epoch.driver.set_own_level(id, level);
+            }
             let mut epochs = self.epochs.lock().unwrap();
             epochs.retain(|_, entry| entry.epoch.strong_count() > 0);
             epochs.insert(

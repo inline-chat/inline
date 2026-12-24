@@ -1207,6 +1207,9 @@ struct SessionInner {
     capabilities: Mutex<Vec<String>>,
     store: Option<SessionStore>,
     cwd: PathBuf,
+    /// A level was picked for this process, so going without one takes it
+    /// back. Otherwise the person's own settings decide.
+    level_picked: std::sync::atomic::AtomicBool,
     /// Inputs written and waiting for their first `command_lifecycle` frame.
     acks: Mutex<HashMap<String, oneshot::Sender<String>>>,
     /// Whether this CLI has sent any lifecycle frame (older ones do not).
@@ -1489,6 +1492,7 @@ impl ClaudeSession {
             capabilities: Mutex::new(Vec::new()),
             store: SessionStore::resolve(&options.env),
             cwd,
+            level_picked: std::sync::atomic::AtomicBool::new(options.effort.is_some()),
             acks: Mutex::new(HashMap::new()),
             lifecycle_seen: std::sync::atomic::AtomicBool::new(false),
             lifecycle_absent: std::sync::atomic::AtomicBool::new(false),
@@ -1958,9 +1962,16 @@ impl Session for ClaudeSession {
             if let Op::Interrupt { .. } = op {
                 self.inner.mapper().stop_requested();
             }
-            match op_plan(&op) {
+            let level_picked = &self.inner.level_picked;
+            match op_plan(&op, level_picked.load(std::sync::atomic::Ordering::Relaxed)) {
                 OpPlan::Control(requests) => {
                     let native = self.requests(requests).await?;
+                    if let Op::Settings { change, .. } = &op
+                        && (change.model.is_some() || change.effort.is_some())
+                    {
+                        let picked = change.effort.is_some();
+                        level_picked.store(picked, std::sync::atomic::Ordering::Relaxed);
+                    }
                     if let Op::Interrupt { .. } = op {
                         let receipt = serde_json::from_value(native.clone()).unwrap_or_default();
                         let events = self.inner.mapper().interrupt_receipt(&receipt);
