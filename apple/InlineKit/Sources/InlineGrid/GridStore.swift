@@ -2005,11 +2005,13 @@ public final class GridRoomService {
       }
     }
     if !membershipMutationInFlight || membershipMutationRevision == revisionBefore {
-      // Nothing went out: what the server says is what shows.
+      // Nothing went out: what the server says is what shows. Its reads of your call were
+      // set aside while the change was out, and the lost change may have landed, so ask again.
       unansweredSends = nil
       if pendingMembershipMutations.isEmpty {
         membershipRollbackBaseline.clear()
       }
+      Task { [weak self] in await self?.refreshHome() }
     }
   }
 

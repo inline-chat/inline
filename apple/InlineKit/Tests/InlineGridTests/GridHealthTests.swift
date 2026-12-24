@@ -237,6 +237,8 @@ struct GridHealthTests {
       fixture.service.join(roomID: 8)
       control.succeed(0, with: Self.joined(fixture, roomID: 8, withSomeone: true))
       try await eventuallyGridAuthority { probe.joins.count == 2 }
+      // The second tap was the same wait: only one join went out.
+      #expect(control.submissions.count == 1)
       #expect(probe.joins.last?["grid_entry"] as? String == "join")
       #expect(probe.joins.last?["grid_outcome"] as? String == "connected")
       // The call it left to get here.
