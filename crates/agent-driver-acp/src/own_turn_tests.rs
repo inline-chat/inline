@@ -108,6 +108,57 @@ async fn fixture(name: &'static str, version: &'static str) -> Fixture {
                         go.notified().await;
                         return responder.respond(end);
                     }
+                    if prompt.contains("press the button") {
+                        // As grok 2.0 asks about MCP tools; the last one is a
+                        // command whose input only looks like a click.
+                        for (native, tool) in [
+                            ("use_tool", "inline-computer__click"),
+                            ("use_tool", "inline-computer__snapshot"),
+                            ("use_tool", "linear__create"),
+                            ("run_terminal_cmd", "inline-computer__click"),
+                        ] {
+                            let meta = serde_json::json!({"x.ai/tool": {"name": native}});
+                            let call = acp::ToolCallUpdate::new(
+                                format!("{native}-{tool}"),
+                                acp::ToolCallUpdateFields::new()
+                                    .kind(acp::ToolKind::Other)
+                                    .title(tool)
+                                    .raw_input(serde_json::json!({"tool_name": tool})),
+                            )
+                            .meta(meta.as_object().cloned());
+                            let option = acp::PermissionOption::new;
+                            let answer = connection
+                                .send_request(acp::RequestPermissionRequest::new(
+                                    request.session_id.clone(),
+                                    call,
+                                    vec![
+                                        option(
+                                            "always-allow",
+                                            "always allow",
+                                            acp::PermissionOptionKind::AllowAlways,
+                                        ),
+                                        option(
+                                            "allow-once",
+                                            "allow once",
+                                            acp::PermissionOptionKind::AllowOnce,
+                                        ),
+                                        option(
+                                            "reject-once",
+                                            "reject once",
+                                            acp::PermissionOptionKind::RejectOnce,
+                                        ),
+                                    ],
+                                ))
+                                .block_task()
+                                .await?;
+                            let acp::RequestPermissionOutcome::Selected(picked) = answer.outcome
+                            else {
+                                panic!("answered");
+                            };
+                            told.lock().unwrap().push(picked.option_id.to_string());
+                        }
+                        return responder.respond(end);
+                    }
                     if prompt.contains("image") {
                         use base64::Engine;
                         let bytes = base64::engine::general_purpose::STANDARD
@@ -192,7 +243,10 @@ async fn fixture(name: &'static str, version: &'static str) -> Fixture {
         name: "inline-computer".into(),
         command: "/bin/true".into(),
         args: Vec::new(),
-        tools: Vec::new(),
+        tools: vec![
+            inline_agent_bridge::StdioMcpTool::new("snapshot", true),
+            inline_agent_bridge::StdioMcpTool::new("click", false),
+        ],
     }]);
     let harness = AcpHarness::new(
         Arc::new(driver),
@@ -405,6 +459,58 @@ async fn approvals_and_questions_of_an_own_turn_reach_the_user() {
     );
     let told = f.told.lock().unwrap().join("\n");
     assert!(told.contains("yes") && told.contains("\"2\""), "{told}");
+}
+
+/// Grok saves an "always allow" for the whole project, so for a tool of the
+/// bridge's own servers that acts the lasting yes belongs to the Inline
+/// thread: Grok hears "allow once". Everything else keeps Grok's choice.
+#[tokio::test]
+async fn a_lasting_yes_to_a_click_is_not_saved_in_grok() {
+    let mut f = fixture("grok", "2.0.0").await;
+    f.told.lock().unwrap().clear();
+    f.send("press the button").await.unwrap();
+    let mut lasting = Vec::new();
+    loop {
+        match f.next().await {
+            Event::Interaction(interaction) => {
+                let InteractionKind::Approval { decisions, .. } = &interaction.kind else {
+                    panic!("approval");
+                };
+                lasting.push(decisions[0].label.clone());
+                f.session
+                    .control(Op::Answer {
+                        interaction: interaction.id.clone(),
+                        response: InteractionResponse::Decision {
+                            decision: decisions[0].id.clone(),
+                            message: None,
+                        },
+                        by: UserId(1),
+                    })
+                    .await
+                    .unwrap();
+            }
+            Event::Turn {
+                phase: TurnPhase::Completed { outcome, .. },
+                ..
+            } => {
+                assert_eq!(outcome, TurnOutcome::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let always = "Always allow";
+    assert_eq!(
+        lasting,
+        [
+            "Yes, and don't ask again in this thread",
+            always,
+            always,
+            always
+        ]
+    );
+    let saved = "always-allow";
+    assert_eq!(*f.told.lock().unwrap(), ["allow-once", saved, saved, saved]);
 }
 
 #[tokio::test]

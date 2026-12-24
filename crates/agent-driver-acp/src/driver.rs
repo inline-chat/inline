@@ -13,11 +13,11 @@ use base64::Engine;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use inline_agent_bridge::{
     AgentDriver, AgentEvent, AgentEventReceiver, AgentEventSender, ApplyTiming, ApprovalDecision,
-    ApprovalRequest, AuthenticationRequired, DriverCapabilities, DriverCommand, DriverError,
-    DriverFuture, DriverResult, DriverSettingsCatalog, HostToolConfiguration, InputAttachment,
-    InputAttachmentKind, OutputAttachment, OutputAttachmentKind, ProviderSessionId, QuestionAnswer,
-    ResumeSessionSpec, SessionReplay, SessionSpec, StartedTurn, SteeringSupport, TurnId, TurnInput,
-    TurnOptions, TurnOutcome, TurnTiming,
+    ApprovalOption, ApprovalRequest, AuthenticationRequired, DriverCapabilities, DriverCommand,
+    DriverError, DriverFuture, DriverResult, DriverSettingsCatalog, HostToolConfiguration,
+    InputAttachment, InputAttachmentKind, OutputAttachment, OutputAttachmentKind,
+    ProviderSessionId, QuestionAnswer, ResumeSessionSpec, SessionReplay, SessionSpec, StartedTurn,
+    SteeringSupport, TurnId, TurnInput, TurnOptions, TurnOutcome, TurnTiming,
 };
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -27,8 +27,8 @@ use crate::elicitation::{ElicitationField, answer_response, normalize_form};
 use crate::host_tools::AcpHostToolProxy;
 use crate::mapping::{
     ToolCallSnapshots, available_commands, current_level, offers_level, permission_command,
-    permission_options, permission_paths, permission_summary, select_config_id, session_modes,
-    session_update_events, settings_catalog, turn_outcome,
+    permission_mcp_tool, permission_options, permission_paths, permission_summary,
+    select_config_id, session_modes, session_update_events, settings_catalog, turn_outcome,
 };
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -370,6 +370,9 @@ struct OwnTurns {
     approvals: PendingApprovals,
     elicitations: PendingElicitations,
     listeners: Arc<StdMutex<HashMap<String, OwnTurnListener>>>,
+    /// The tools of the stdio servers that act, as `<server>__<tool>`: a
+    /// lasting yes to one counts for the Inline thread.
+    acting_tools: Arc<StdMutex<HashSet<String>>>,
     sequence: Arc<AtomicU64>,
     epoch: Arc<str>,
 }
@@ -877,6 +880,18 @@ impl AcpDriver {
         &mut self,
         servers: &[inline_agent_bridge::StdioMcpServer],
     ) {
+        *self
+            .own_turns
+            .acting_tools
+            .lock()
+            .expect("ACP acting tools poisoned") = servers
+            .iter()
+            .flat_map(|server| {
+                server
+                    .acting()
+                    .map(|tool| format!("{}__{tool}", server.name))
+            })
+            .collect();
         self.stdio_mcp_servers = servers
             .iter()
             .map(|server| {
@@ -923,6 +938,7 @@ impl AcpDriver {
             approvals: approvals.clone(),
             elicitations: elicitations.clone(),
             listeners: Arc::default(),
+            acting_tools: Arc::default(),
             sequence: sequence.clone(),
             epoch: epoch.clone(),
         };
@@ -2321,6 +2337,7 @@ fn handle_permission_request(
     let OwnTurns {
         active_turns,
         approvals,
+        acting_tools,
         sequence,
         epoch,
         ..
@@ -2340,7 +2357,22 @@ fn handle_permission_request(
     let summary = permission_summary(&request);
     let command = permission_command(&request);
     let paths = permission_paths(&request);
+    let acts = permission_mcp_tool(&request).is_some_and(|tool| {
+        acting_tools
+            .lock()
+            .expect("ACP acting tools poisoned")
+            .contains(tool)
+    });
     let options = bounded_permission_options(request.options);
+    let mut offered = permission_options(&options);
+    // The agent's own lasting yes counts for the whole project.
+    if acts && offered.contains(&ApprovalOption::ApproveOnce) {
+        for option in &mut offered {
+            if *option == ApprovalOption::ApproveForSession {
+                *option = ApprovalOption::ApproveInThread;
+            }
+        }
+    }
     let approval_id = format!(
         "acp-approval-{epoch}-{}",
         sequence.fetch_add(1, Ordering::Relaxed)
@@ -2355,7 +2387,7 @@ fn handle_permission_request(
         command,
         cwd: None,
         paths,
-        options: permission_options(&options),
+        options: offered,
     });
     let mut pending_approvals = approvals.lock().expect("ACP approvals poisoned");
     if pending_approvals.len() >= MAX_PENDING_APPROVALS
@@ -2922,7 +2954,6 @@ async fn request_with_timeout_after<T>(
 #[cfg(test)]
 mod tests {
     use futures_util::StreamExt;
-    use inline_agent_bridge::ApprovalOption;
 
     use super::*;
 
