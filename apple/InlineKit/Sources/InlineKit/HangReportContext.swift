@@ -22,8 +22,10 @@ final class HangReportContext: Sendable {
     var visible: Bool
     var appActive: Bool
     /// Type name of the front window's controller (or of the window when it has none); nil with no window.
+    /// A panel, popover or sheet in front names itself here.
     var front: String? = nil
-    /// What that controller says it shows, when it names its screen.
+    /// What the main window's controller says it shows. Panels and popovers never become main, so the screen behind
+    /// Cmd+K or a reaction picker is still named.
     var screen: String? = nil
   }
 
@@ -68,6 +70,12 @@ final class HangReportContext: Sendable {
         MainActor.assumeIsolated { self?.refreshWindows() }
       }
     }
+    // A closing window can still be key while its notification runs; look again once it is gone.
+    NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: nil) { [weak self] _ in
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { self?.refreshWindows() }
+      }
+    }
     refreshWindows()
   }
 
@@ -81,17 +89,31 @@ final class HangReportContext: Sendable {
 
   @MainActor
   private func refreshWindows() {
-    // An inactive app has no key or main window; the frontmost visible one is what a person would see.
-    let front = NSApp.keyWindow ?? NSApp.mainWindow
-      ?? NSApp.orderedWindows.first { $0.canBecomeMain && $0.isVisible }
+    let picked = Self.pick(
+      key: NSApp.keyWindow,
+      main: NSApp.mainWindow,
+      // Only needed when there is no main window, mostly while the app is inactive.
+      frontmostMainCapable: { NSApp.orderedWindows.first { $0.canBecomeMain && $0.isVisible } }
+    )
     let current = Windows(
       // Menu bar items are windows too and are always visible; only count windows that can be the main one.
       visible: NSApp.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) },
       appActive: NSApp.isActive,
-      front: front.map { Self.typeName(of: $0.windowController ?? $0) },
-      screen: (front?.windowController as? HangReportScreenNaming).map { Self.clipped($0.hangReportScreen) }
+      front: picked.front.map { Self.typeName(of: $0.windowController ?? $0) },
+      screen: (picked.main?.windowController as? HangReportScreenNaming).map { Self.clipped($0.hangReportScreen) }
     )
     windows.withLock { $0 = current }
+  }
+
+  /// The window in front names `hang.window`; the main window names `hang.screen`. An inactive app has neither key nor
+  /// main window, so the frontmost visible one that could be main stands in for both.
+  static func pick<Window>(
+    key: Window?,
+    main: Window?,
+    frontmostMainCapable: () -> Window?
+  ) -> (front: Window?, main: Window?) {
+    let main = main ?? frontmostMainCapable()
+    return (key ?? main, main)
   }
 
   static func typeName(of object: AnyObject) -> String {
