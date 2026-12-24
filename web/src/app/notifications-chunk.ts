@@ -1,5 +1,5 @@
 /**
- * Message notifications and the unread badge for a session: the part of
+ * Message notifications, the unread badge and the window's title for a session: the part of
  * `attachNotifications` (`features/notifications`) the first frame does not
  * need. Loaded on the idle lane after the first paint (`boot.ts`). The
  * permission prompt is made at once instead (the "Turn on notifications"
@@ -12,10 +12,14 @@
  */
 
 import type { Dispose } from "@inline/reactive"
-import { AccountSettings } from "@inline/view/features"
+import { AccountSettings, type AccountSession } from "@inline/view/features"
 import { attachBadge, createNotificationController, type AttachNotificationsOptions } from "../features/notifications"
+import { attachWindowTitle } from "./window-title"
 
-export type MessageNotificationsOptions = Omit<AttachNotificationsOptions, "storage">
+export type MessageNotificationsOptions = Omit<AttachNotificationsOptions, "storage" | "session"> & {
+  readonly session: AccountSession
+  readonly platform: { readonly window: { setTitle(title: string): void } }
+}
 
 export const attachMessageNotifications = (options: MessageNotificationsOptions): Dispose => {
   const { session, platform } = options
@@ -24,6 +28,7 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
     badge: platform.badge,
     ...(options.badgeEnabled ? { enabled: options.badgeEnabled } : {}),
   })
+  const stopTitle = attachWindowTitle(session, platform.window)
   const account = new AccountSettings({ client: session.client })
   const controller = createNotificationController({
     session,
@@ -40,6 +45,7 @@ export const attachMessageNotifications = (options: MessageNotificationsOptions)
   return () => {
     controller.dispose()
     account.dispose()
+    stopTitle()
     stopBadge()
     try {
       options.channel?.close?.()
