@@ -1,6 +1,7 @@
 import type { Method, RpcCall, RpcResult } from "@inline-chat/protocol/core"
 import type { ChatID } from "@inline/ids"
 import type { Db } from "../../database"
+import type { MessageKey } from "../../database/models"
 import type { AuthStore } from "../../auth"
 import type { OutgoingSend } from "./lanes"
 import type { TransactionError } from "./transaction-errors"
@@ -61,6 +62,8 @@ export interface Transaction<Context = unknown> {
    * push tells this session of: once answered, the history is read.
    */
   readonly recordedIn?: ChatID
+  /** Messages its recipes look at. Memory has only what a window shows, so they are read from the disk before each. */
+  readonly reads?: readonly MessageKey[]
   /**
    * Set by `apply`: what is here is newer than the answer, or may be, and the
    * answer was left out. A read is made again (`readFresh`). After a change the
@@ -84,6 +87,8 @@ export interface Transaction<Context = unknown> {
   }
 
   input(context: Context): RpcCall["input"]
+  /** Of a message: the same one to this thread, which the one it was written in turned out to be. */
+  inThread?(chatId: ChatID): Transaction<Context>
   /**
    * Synchronous preflight run inside the same database recipe, before the
    * durable outbox snapshots `context`. Use it only to capture rollback or

@@ -441,6 +441,7 @@ export const runAccountAction = async (
     report({ tx, status: "confirmed", created: { chatId: known } })
     return
   }
+  if (intent.kind === "createReplyThread" && (await openReplyThread(account, tx, intent, report))) return
   if (account.realtime.connectionState !== "connected") {
     report({ tx, status: "rejected", reason: "offline" })
     return
@@ -459,6 +460,29 @@ export const runAccountAction = async (
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+/**
+ * The thread of a message opens at once, connected or not, and is made
+ * meanwhile. False when this device has no ID for it: the server makes it first then.
+ */
+const openReplyThread = async (
+  { realtime }: AccountActionsAccount,
+  tx: TxId,
+  { chatId, messageId, title }: Extract<AccountActionIntent, { kind: "createReplyThread" }>,
+  report: Report,
+): Promise<boolean> => {
+  const thread = await realtime.replyThread({ parentChatId: chatId, parentMessageId: messageId, ...(title?.trim() ? { title: title.trim() } : {}) })
+  if (!thread) return false
+  report({ tx, status: "accepted", created: { chatId: thread.chatId } })
+  try {
+    report({ tx, status: "confirmed", created: { chatId: await thread.made } })
+  } catch (error) {
+    // Stopped before the server answered: it is still to be made, and goes out at the next start.
+    const stopped = error instanceof TransactionFailure && error.kind === "stopped"
+    report(stopped ? { tx, status: "uncertain" } : failure(tx, error))
+  }
+  return true
 }
 
 /** How long an online account action may take before its outcome is reported unknown. */

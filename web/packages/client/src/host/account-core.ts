@@ -86,6 +86,7 @@ import { inputPeerForChat } from "./peers"
 import type { Transport } from "../realtime/transport/transport"
 import { draftFor } from "./drafts"
 import { MessageIdentity } from "./message-identity"
+import { MovedThreads } from "./moved-threads"
 import { NewMessageFeed } from "./new-messages"
 import { OverlayView, PendingOverlay } from "./overlay"
 import { HostSyncEngine, stalledSync } from "./sync-health"
@@ -201,6 +202,8 @@ export class AccountCore implements QueryAccount {
   readonly db: Db
   readonly auth: AuthStore
   readonly realtime: RealtimeClient
+  /** Reply threads made here that are other ones on the server. */
+  readonly threads: MovedThreads
   readonly windows: ChatWindows
   private readonly prefetch: HistoryPrefetch
   readonly storage: HostStorage
@@ -250,6 +253,7 @@ export class AccountCore implements QueryAccount {
       logger: options.logger.withScope("Database"),
     })
     this.auth = new AuthStore({ persistence: "memory" })
+    this.threads = new MovedThreads(this.db, now)
     const injectedSync = options.realtime?.sync
     this.hostSync =
       injectedSync === undefined
@@ -279,6 +283,7 @@ export class AccountCore implements QueryAccount {
       logger: options.logger.withScope("Realtime"),
       pendingSends: () => pendingMediaSends(this.db),
       pendingWork: () => pendingHostWork(this.db, (payload) => decodeSettingsRecord(payload) ?? decodeParticipantRecord(payload)),
+      threads: this.threads,
       ...(options.transport ? { transport: options.transport } : {}),
     })
     this.compose = new ComposeActivityStore({
@@ -317,6 +322,7 @@ export class AccountCore implements QueryAccount {
       pageSize: options.pageSize,
       logger: options.logger.withScope("Windows"),
       offline: () => !this.realtime.connection.constraints.networkAvailable,
+      instead: (chatId) => this.threads.instead(chatId),
       onChange: options.onWindowChange,
       readChat: (chatId) => this.readChat(chatId),
       track: options.track,
@@ -540,6 +546,7 @@ export class AccountCore implements QueryAccount {
       auth: this.auth,
       realtime: this.realtime,
       identity: this.identity,
+      threads: this.threads,
       media: core,
       store,
       userId: this.userId,
@@ -894,6 +901,7 @@ export class AccountCore implements QueryAccount {
    * lost it (its pins went with it). Not one made here that the server does not have.
    */
   wantChat(chatId: ChatID) {
+    if (this.threads.instead(chatId) !== undefined) return
     if (this.db.get(this.db.ref(DbObjectKind.Chat, chatId))?.createState !== undefined) return
     const read = this.chatReads.get(chatId)
     if (!read) return this.readChat(chatId)

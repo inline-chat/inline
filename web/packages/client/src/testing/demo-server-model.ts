@@ -1072,7 +1072,7 @@ export class DemoServerModel extends ServerModel {
         return { result: { oneofKind: "createChat", createChat: { chat: this.encodeDemoChat(chat), dialog: this.encodeDemoDialog(chat) } } }
       }
       case "createSubthread": {
-        const { parentChatId, parentMessageId, title, emoji, participants } = input.createSubthread
+        const { parentChatId, parentMessageId, title, emoji, participants, reservedChatId } = input.createSubthread
         const parent = this.chatFor(parentChatId)
         const message = parentMessageId != null ? this.storedMessage(parentChatId, parentMessageId) : undefined
         if (!parent) return fail(RpcError_Code.CHAT_ID_INVALID, "chat")
@@ -1080,11 +1080,13 @@ export class DemoServerModel extends ServerModel {
         const existing = Array.from(this.plans.values()).find(
           (plan) => plan.parent?.chatId === parentChatId && plan.parent.messageId === message.id,
         )
+        if (!existing && reservedChatId != null && this.chats.has(reservedChatId)) return badRequest("reservation")
         const chat = existing
           ? this.requireDemoChat(existing.id)
           : this.makeThread({
               // The server names it after the message (`buildDefaultReplyThreadTitle`).
-              title: title || Array.from(message.text.replace(/\s+/g, " ")).slice(0, 40).join("") || "Replies",
+              ...(reservedChatId != null ? { id: reservedChatId } : {}),
+              title: title || Array.from(message.text.trim().replace(/\s+/g, " ")).slice(0, 60).join("").trim() || "Message",
               ...(emoji ? { emoji } : {}),
               ...(parent.spaceId != null ? { spaceId: parent.spaceId, isPublic: this.plans.get(parent.id)?.isPublic ?? false } : {}),
               participants: [...parent.participants, ...participants.flatMap((entry) => entry.userId ?? [])],

@@ -81,6 +81,8 @@ export type ChatWindowsOptions = {
   logger: Log
   /** The device has no network: nothing is on its way. */
   offline: () => boolean
+  /** What to show in place of a chat that is not here any more (`MovedThreads`). */
+  instead: (chatId: ChatID) => ChatID | undefined
   /** Window state changed in a way the replica does not notify. */
   onChange: (chatId: ChatID) => void
   /** Read the chat itself (title, dialog, pins). Nothing to do while it is being read. */
@@ -94,10 +96,12 @@ export class ChatWindows {
 
   constructor(private readonly options: ChatWindowsOptions) {}
 
-  /** `noAccess` counts only for a chat that is not stored: what is on the device shows. */
-  state(chatId: ChatID): Pick<WindowResource, "loading" | "failedEdge"> & { olderExhausted: boolean; failed: boolean; noAccess: boolean } {
+  /** `noAccess` and `replacedBy` count only for a chat that is not stored: what is on the device shows. */
+  state(chatId: ChatID): Pick<WindowResource, "loading" | "failedEdge" | "replacedBy"> & { olderExhausted: boolean; failed: boolean; noAccess: boolean } {
     const entry = this.windows.get(chatId)
-    if (!entry) return { loading: "none", olderExhausted: false, failed: false, noAccess: false }
+    const replacedBy = this.options.instead(chatId)
+    const instead = replacedBy === undefined ? {} : { replacedBy }
+    if (!entry) return { loading: "none", olderExhausted: false, failed: false, noAccess: false, ...instead }
     const loading: Loading = entry.loading.has("initial")
       ? "initial"
       : entry.loading.has("older")
@@ -113,6 +117,7 @@ export class ChatWindows {
       failed: entry.failed && loading === "none" && this.options.db.fullChatWindows.keys(chatId).length === 0,
       noAccess: entry.refused || wasPurgedSince(this.options.db, chatBucketId(chatId), entry.purges),
       ...(failedEdge && loading === "none" ? { failedEdge } : {}),
+      ...instead,
     }
   }
 

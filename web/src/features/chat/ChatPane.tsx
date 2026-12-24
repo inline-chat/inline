@@ -24,7 +24,7 @@ import { radius } from "@inline/ui/tokens/radius.stylex"
 import { space } from "@inline/ui/tokens/space.stylex"
 import { IconButton, LazyMenuContent, sx } from "@inline/ui/solid"
 import { LazyContextMenu } from "@inline/ui"
-import type { PaneId } from "@inline/view"
+import { navigationCommandIds, type PaneId } from "@inline/view"
 import { actionHandle, advancePinnedBar, emptyPinnedBar, pinnedBarTitle, updatePinnedBar, type PinnedBarState } from "@inline/view/features"
 import type { JSX } from "@solidjs/web"
 import * as stylex from "@stylexjs/stylex"
@@ -111,6 +111,7 @@ export function ChatPane(props: ChatPaneProps) {
     })
     model.follow(paneDestination(shell.session.workspace, paneId))
     model.jumpOnReopen(shell.session.workspace, paneId)
+    model.followReplaced(shell.session.workspace, paneId, () => shell.session.registry.run(navigationCommandIds.back))
     return model
   })
   const content = createModel(() => {

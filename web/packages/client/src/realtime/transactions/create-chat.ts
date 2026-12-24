@@ -7,14 +7,9 @@ import {
 } from "@inline/ids"
 import type { AuthStore } from "../../auth"
 import type { Db } from "../../database"
-import { HISTORY_TOP } from "../../database/history-coverage"
-import { DbObjectKind, messageDraftKey } from "../../database/models"
-import { purgeChat } from "../updates/membership"
-import {
-  getDialogId,
-  upsertChat,
-  upsertDialog,
-} from "./mappers"
+import { DbObjectKind } from "../../database/models"
+import { upsertChat, upsertDialog } from "./mappers"
+import { claimReservedChatId, insertPendingThread, refusePendingThread } from "./pending-thread"
 import {
   Mutation,
   type Transaction,
@@ -83,54 +78,25 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
   }
 
   prepare(db: Db) {
-    const reservedChatId = this.context.reservedChatId
-    if (reservedChatId == null || this.context.reservationClaimed === true) {
-      return
-    }
-    const reservation = db.get(
-      db.ref(DbObjectKind.ReservedChatID, reservedChatId),
-    )
-    const nowSeconds = Math.floor(Date.now() / 1_000)
-    if (
-      !reservation ||
-      reservation.chatId !== reservedChatId ||
-      reservation.expiresAt <= nowSeconds
-    ) {
-      throw new Error("Reserved chat ID is unavailable or expired")
-    }
-    db.delete(db.ref(DbObjectKind.ReservedChatID, reservedChatId))
+    const { reservedChatId, reservationClaimed } = this.context
+    if (reservedChatId == null || reservationClaimed === true) return
+    claimReservedChatId(db, reservedChatId)
     this.context.reservationClaimed = true
   }
 
   optimistic(db: Db, auth: AuthStore) {
-    const reservedChatId = this.context.reservedChatId
+    const { reservedChatId, spaceId, description, emoji, isPublic } = this.context
     if (reservedChatId == null) return
     const title = this.context.title?.trim() || undefined
-    const currentUserId = auth.getState().currentUserId ?? undefined
-    db.replace({
-      kind: DbObjectKind.Chat,
+    insertPendingThread(db, {
       id: reservedChatId,
       title,
-      spaceId: this.context.spaceId,
-      description: this.context.description,
-      emoji: this.context.emoji,
-      isPublic: this.context.isPublic,
-      date: Math.floor(Date.now() / 1_000),
-      createdBy: currentUserId,
+      spaceId,
+      description,
+      emoji,
+      isPublic,
+      createdBy: auth.getState().currentUserId ?? undefined,
       untitled: title == null ? true : undefined,
-      createState: "pending",
-    })
-    // Nobody has written in it: there is no history to ask for.
-    db.admitHistoryPage(reservedChatId, [[1n, HISTORY_TOP]], [])
-    const dialogId = getDialogId({ peerThreadId: reservedChatId })
-    if (db.get(db.ref(DbObjectKind.Dialog, dialogId))) return
-    db.insert({
-      kind: DbObjectKind.Dialog,
-      id: dialogId,
-      chatId: reservedChatId,
-      peerThreadId: reservedChatId,
-      spaceId: this.context.spaceId,
-      open: false,
     })
   }
 
@@ -171,19 +137,8 @@ export class CreateChatTransaction implements Transaction<CreateChatContext> {
   }
 
   failed(_error: unknown, db: Db) {
-    const reservedChatId = this.context.reservedChatId
-    if (
-      reservedChatId == null ||
-      this.context.reservationClaimed !== true
-    ) {
-      return
-    }
-    const existing = db.get(db.ref(DbObjectKind.Chat, reservedChatId))
-    if (!existing) return
-    // What was written in it stays, to be copied or taken away. Without that, nothing is left of it.
-    const draft = db.get(db.ref(DbObjectKind.MessageDraft, messageDraftKey({ peerKind: "chat", peerThreadId: reservedChatId })))
-    if (existing.lastMsgId != null || draft?.text) db.replace({ ...existing, createState: "failed" })
-    else purgeChat(db, reservedChatId)
+    const { reservedChatId, reservationClaimed } = this.context
+    if (reservedChatId != null && reservationClaimed === true) refusePendingThread(db, reservedChatId)
   }
 }
 

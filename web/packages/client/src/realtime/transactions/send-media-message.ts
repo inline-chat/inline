@@ -4,7 +4,7 @@ import type { ChatID, MessageID } from "@inline/ids"
 import type { Db } from "../../database"
 import { applySentUpdates } from "../updates"
 import { lostSince } from "./asked"
-import { toBigInt } from "./helpers"
+import { inThread, toBigInt } from "./helpers"
 import type { OutgoingSend } from "./lanes"
 import { Mutation, type Transaction } from "./transaction"
 
@@ -57,6 +57,10 @@ export class SendMediaMessageTransaction implements Transaction<SendMediaMessage
         ...(context.silent ? { sendMode: MessageSendMode.MODE_SILENT } : {}),
       },
     }
+  }
+
+  inThread(chatId: ChatID) {
+    return new SendMediaMessageTransaction(inThread(this.context, chatId))
   }
 
   apply(result: RpcResult["result"] | undefined, db: Db, asked?: number) {

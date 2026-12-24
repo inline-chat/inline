@@ -528,6 +528,26 @@ describe("demo threads", () => {
     expect(rpc(create("Launch plan", ids[1]!), "createChat").chat!.id).toBe(ids[1])
   })
 
+  it("makes a reply thread under an ID handed out ahead, unless the message has one", () => {
+    const { account, server, rpc, error } = setup()
+    const ids = rpc({ oneofKind: "reserveChatIds", reserveChatIds: { count: 2 } }, "reserveChatIds").reservations.map((entry) => entry.chatId)
+    const parent = account.chats.find((plan) => plan.peerUserId != null)!
+    const say = (text: string) => server.postMessage({ chatId: parent.id, fromId: parent.peerUserId!, text }).id
+    const reply = (parentMessageId: bigint, reservedChatId: bigint) => ({
+      oneofKind: "createSubthread" as const,
+      createSubthread: { parentChatId: parent.id, parentMessageId, participants: [], reservedChatId },
+    })
+    const first = say(`  ${"word ".repeat(20)}`)
+    const made = rpc(reply(first, ids[0]!), "createSubthread").chat!
+    expect(made.id).toBe(ids[0])
+    expect(made.title).toBe("word ".repeat(12).trim())
+    // Somebody was first: theirs, and the ID is still free.
+    expect(rpc(reply(first, ids[1]!), "createSubthread").chat!.id).toBe(ids[0])
+    const second = say("")
+    expect(error(reply(second, ids[0]!)).code).toBe(RpcError_Code.BAD_REQUEST)
+    expect(rpc(reply(second, ids[1]!), "createSubthread").chat).toMatchObject({ id: ids[1], title: "Message" })
+  })
+
   it("makes a thread with a title, an emoji and people, which takes messages and stays after a restart", () => {
     const { account, server, rpc } = setup()
     const space = account.spaces[0]!

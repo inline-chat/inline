@@ -84,6 +84,7 @@ import { runSettingsIntent, SETTINGS_INTENTS, type SettingsIntent } from "./sett
 import { ACCOUNT_ACTION_INTENTS, runAccountAction, type AccountActionIntent } from "./account-actions"
 import { rejectionReason } from "./errors"
 import type { MessageIdentity } from "./message-identity"
+import type { MovedThreads } from "./moved-threads"
 import type { PendingOverlay } from "./overlay"
 import { inputPeerForChat } from "./peers"
 
@@ -92,6 +93,7 @@ export type IntentAccount = {
   readonly db: Db
   readonly realtime: RealtimeClient
   readonly identity: MessageIdentity
+  readonly threads: MovedThreads
   readonly userId: UserID
   readonly overlay: PendingOverlay
   /** Queries reading these messages must recompute (an overlay changed). */
@@ -261,11 +263,12 @@ const COMPOSE_ACTIONS = new Set<string>([
  * Never throws: every failure is reported as a result.
  */
 export const runIntent = async (options: RunIntentOptions): Promise<void> => {
-  const { account, tx, intent, report } = options
-  if (intent == null || typeof intent !== "object") {
+  const { account, tx, report } = options
+  if (options.intent == null || typeof options.intent !== "object") {
     report(result(tx, "rejected", { reason: "invalid" }))
     return
   }
+  const intent = account.threads.redirect(options.intent)
   if (!SUPPORTED.has(intent.kind)) {
     report(result(tx, "rejected", { reason: "unsupported" }))
     return

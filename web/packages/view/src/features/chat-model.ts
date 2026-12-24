@@ -67,6 +67,8 @@ export type ChatWindowState = {
   readonly failed?: true
   /** The account cannot reach this chat (removed from it, never in it, or it is gone). `ensureLatest()` asks again. */
   readonly noAccess?: true
+  /** A reply thread that opened before the server had made it, and is no more: the chat to show in its place. */
+  readonly replacedBy?: ChatID
   /** The older or newer page last asked for never came: `ensure` that end to try again. */
   readonly failedEdge?: "older" | "newer"
   /** The read marker captured when the window opened (rule 1). Fixed for the visit. */
@@ -288,6 +290,7 @@ export class ChatModel {
           loading: value.loading,
           ...(value.failed ? { failed: true as const } : {}),
           ...(value.noAccess ? { noAccess: true as const } : {}),
+          ...(value.replacedBy ? { replacedBy: value.replacedBy } : {}),
           ...(value.failedEdge ? { failedEdge: value.failedEdge } : {}),
           ...(value.unreadBoundary ? { unreadBoundary: value.unreadBoundary } : {}),
           ...(value.certifiedThrough ? { certifiedThrough: value.certifiedThrough } : {}),
@@ -817,12 +820,18 @@ export class ChatModel {
 
   /** Keep the edit the composer is closing with. It outlives this model, as a draft does, but not the chat. */
   keepUnfinishedEdit(edit: UnfinishedEdit): void {
-    if (!this.window.peek().noAccess) this.#drafts.unfinishedEdits.set(this.chatId, edit)
+    if (!this.#gone) this.#drafts.unfinishedEdits.set(this.chatId, edit)
   }
 
   /** Keep the message being replied to, in the same way. */
   keepLeftReply(messageId: MessageID): void {
-    if (!this.window.peek().noAccess) this.#drafts.leftReplies.set(this.chatId, messageId)
+    if (!this.#gone) this.#drafts.leftReplies.set(this.chatId, messageId)
+  }
+
+  /** Nobody comes back to this chat. */
+  get #gone(): boolean {
+    const { noAccess, replacedBy } = this.window.peek()
+    return noAccess === true || replacedBy !== undefined
   }
 
   /** The edit the chat was left with, once: the composer has it from here. */

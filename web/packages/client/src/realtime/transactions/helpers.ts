@@ -32,6 +32,13 @@ export const chatOfContext = (context: unknown): ChatID | undefined => {
   return type?.oneofKind === "chat" ? toChatId(type.chat.chatId) : undefined
 }
 
+/** A message to one chat, to this thread instead: the one it was written in is this one on the server. */
+export const inThread = <Context extends { chatId: ChatID; peerId?: InputPeer }>(context: Context, chatId: ChatID): Context => ({
+  ...context,
+  chatId,
+  peerId: { type: { oneofKind: "chat", chat: { chatId: BigInt(chatId) } } },
+})
+
 const randomUint32 = () => {
   if (typeof crypto !== "undefined" && "getRandomValues" in crypto) {
     const buffer = new Uint32Array(1)

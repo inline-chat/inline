@@ -38,7 +38,7 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
   const session = new AccountSession({ userId: me, token: "t", connect: () => core.connection, clock: time })
   const paneId = session.workspace.focusedPaneId.peek()
   const events: string[] = []
-  const pane = new ChatPaneModel({
+  const options: ChatPaneOptions = {
     session,
     timeZone: "UTC",
     clock: { now: () => time.now(), setTimeout: () => () => {} },
@@ -48,7 +48,8 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
       onRowsShown: () => events.push("rows"),
     },
     ...extra,
-  })
+  }
+  const pane = new ChatPaneModel(options)
   pane.follow(paneDestination(session.workspace, paneId))
   const isWindow = (chat: number) => (query: QueryDescriptor) => query.kind === "chatWindow" && query.chatId === cid(chat)
   const flush = async () => {
@@ -62,7 +63,7 @@ const setup = (extra: Partial<ChatPaneOptions> = {}) => {
     await flush()
   }
   const open = (chat: number) => session.workspace.open({ kind: "chat", chatId: cid(chat) })
-  return { time, core, session, pane, events, answer, open, flush, isWindow }
+  return { time, core, session, options, pane, events, answer, open, flush, isWindow }
 }
 
 describe("ChatPaneModel", () => {
@@ -148,6 +149,98 @@ describe("ChatPaneModel", () => {
     workspace.open(link)
     workspace.open(link)
     expect(jump).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a reply thread that opened before the server had made it", () => {
+    const start = async () => {
+      const s = setup()
+      const { workspace } = s.session
+      const paneId = workspace.focusedPaneId.peek()
+      const back = vi.fn(() => void workspace.back(paneId))
+      s.pane.followReplaced(workspace, paneId, back)
+      s.open(5)
+      await s.answer(5, [message(5, 1)])
+      const thread = (id: number) => ({ kind: "thread", parentChatId: cid(5), threadId: cid(id) }) as const
+      const replaced = (id: number, by: number) => s.answer(id, [], { replacedBy: cid(by) })
+      const shown = () => ({ on: workspace.destination(paneId), behind: workspace.backEntries(paneId).map((entry) => entry.destination).filter(({ kind }) => kind !== "empty") })
+      return { ...s, workspace, paneId, back, thread, replaced, shown }
+    }
+    const parent = { kind: "chat", chatId: cid(5) } as const
+
+    it("goes on to the thread that somebody else started first, in the same place of the history", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      await s.replaced(90, 91)
+      expect(s.shown()).toEqual({ on: s.thread(91), behind: [parent] })
+      expect(s.pane.current.peek()?.chatId).toBe(cid(91))
+
+      // Opened from the sidebar, or by a link to a message in it.
+      s.open(92)
+      await s.replaced(92, 93)
+      expect(s.shown().on).toEqual({ kind: "chat", chatId: cid(93) })
+      s.workspace.open({ kind: "message", chatId: cid(94), messageId: mid(1) })
+      await s.replaced(94, 95)
+      expect(s.shown().on).toEqual({ kind: "chat", chatId: cid(95) })
+      expect(s.back).not.toHaveBeenCalled()
+    })
+
+    it("goes back to the chat when the server would not make it", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      await s.replaced(90, 5)
+      expect(s.shown()).toEqual({ on: parent, behind: [] })
+      expect(s.back).toHaveBeenCalledTimes(1)
+
+      // Forward to it: back again.
+      s.workspace.forward(s.paneId)
+      await s.flush()
+      expect(s.shown()).toEqual({ on: parent, behind: [] })
+    })
+
+    it("shows the chat in its place when that is not where the pane came from", async () => {
+      const s = await start()
+      s.open(6)
+      s.workspace.open(s.thread(90))
+      await s.replaced(90, 5)
+      expect(s.shown()).toEqual({ on: parent, behind: [{ kind: "chat", chatId: cid(6) }, parent] })
+      expect(s.back).not.toHaveBeenCalled()
+    })
+
+    it("leaves a pane alone that shows something else by then, until it comes back", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      s.open(6)
+      await s.replaced(90, 91)
+      expect(s.shown().on).toEqual({ kind: "chat", chatId: cid(6) })
+      s.workspace.back(s.paneId)
+      await s.flush()
+      expect(s.shown()).toEqual({ on: s.thread(91), behind: [parent] })
+    })
+
+    it("closes the pane that was opened for it, beside the chat", async () => {
+      const s = await start()
+      const beside = async (id: number, by: number) => {
+        s.workspace.open(s.thread(id), { intent: "otherPane" })
+        const paneId = s.workspace.focusedPaneId.peek()
+        const pane = new ChatPaneModel(s.options)
+        pane.follow(paneDestination(s.workspace, paneId))
+        pane.followReplaced(s.workspace, paneId, s.back)
+        await s.replaced(id, by)
+        return s.workspace.panes.peek().map(({ id }) => s.workspace.destination(id))
+      }
+      expect(await beside(90, 5)).toEqual([parent])
+      expect(s.workspace.focusedPaneId.peek()).toBe(s.paneId)
+      // The thread somebody else started stays beside it.
+      expect(await beside(91, 92)).toEqual([parent, s.thread(92)])
+    })
+
+    it("goes nowhere once the pane is closed", async () => {
+      const s = await start()
+      s.workspace.open(s.thread(90))
+      s.pane.dispose()
+      await s.replaced(90, 91)
+      expect(s.shown().on).toEqual(s.thread(90))
+    })
   })
 
   it("opens a message link around that message", () => {

@@ -35,8 +35,11 @@ export const lanes = {
 
 export type Place = { readonly lane: string; readonly holder: string }
 
+/** The messages of a chat on their way out. */
+export const sendLane = (chatId: ChatID) => `send:${chatId}`
+
 /** A message has its place by its random ID: it can take it before it is queued. */
-export const sendPlace = ({ chatId, randomId }: OutgoingSend): Place => ({ lane: `send:${chatId}`, holder: `${randomId}` })
+export const sendPlace = ({ chatId, randomId }: OutgoingSend): Place => ({ lane: sendLane(chatId), holder: `${randomId}` })
 
 export const placeOf = (id: TransactionId, { outgoing, lane }: Transaction): Place | undefined =>
   outgoing ? sendPlace(outgoing) : lane === undefined ? undefined : { lane, holder: id }
@@ -68,6 +71,15 @@ export class Lanes {
     waiting.splice(later === -1 ? waiting.length : later, 0, { holder, at, passed: false })
     this.lanes.set(lane, waiting)
     this.laneOf.set(holder, lane)
+  }
+
+  /** What waits in one lane goes on in another, after what is there. */
+  join(lane: string, into: string) {
+    const moved = this.lanes.get(lane)
+    if (!moved || lane === into) return
+    this.lanes.delete(lane)
+    this.lanes.set(into, [...(this.lanes.get(into) ?? []), ...moved])
+    for (const { holder } of moved) this.laneOf.set(holder, into)
   }
 
   /** Give the place up. True when it had one: the next in its lane may go. */

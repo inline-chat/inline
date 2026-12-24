@@ -23,6 +23,7 @@
  *   server operations here are replay-safe.
  */
 import type { RpcResult } from "@inline-chat/protocol/core"
+import type { ChatID } from "@inline/ids"
 import type { Db } from "../database"
 import { DbObjectKind, type PendingTransaction } from "../database/models"
 import { DbQueryPlanType } from "../database/types"
@@ -98,6 +99,7 @@ export const hostSend = (
   recordId: string,
   hooks: { afterApply?: (result: RpcResult["result"] | undefined, db: Db) => void } = {},
 ): Transaction => ({
+  ...(inner.inThread ? { inThread: (chatId: ChatID) => hostSend(inner.inThread!(chatId), recordId, hooks) } : {}),
   method: inner.method,
   kind: inner.kind,
   context: inner.context,

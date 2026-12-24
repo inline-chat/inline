@@ -1,6 +1,7 @@
+import type { ChatID } from "@inline/ids"
 import { Log } from "@inline/log"
 import { AsyncChannel } from "../../utils/async-channel"
-import { Lanes, placeOf, sendPlace, type OutgoingSend } from "./lanes"
+import { Lanes, placeOf, sendLane, sendPlace, type OutgoingSend } from "./lanes"
 import type { Readiness, Transaction } from "./transaction"
 import type { TransactionId } from "./transaction-id"
 import { TransactionId as TransactionIdFactory } from "./transaction-id"
@@ -70,6 +71,11 @@ export class Transactions {
   /** The message will not go out, or has been answered: the next one in its chat may go. */
   settleSend(send: OutgoingSend) {
     this.leaveLane(sendPlace(send).holder)
+  }
+
+  /** Messages to one chat go to another from now on, in the line that is there. */
+  joinSends(from: ChatID, to: ChatID) {
+    this.lanes.join(sendLane(from), sendLane(to))
   }
 
   /** It will not go out, or has been answered: the next one in its lane may go. */

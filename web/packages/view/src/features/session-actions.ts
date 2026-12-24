@@ -333,8 +333,8 @@ export class SessionActions {
   }
 
   /**
-   * Open the message's reply thread, making it first when it has none
-   * (`createReplyThread`; the server returns an existing one).
+   * Open the message's reply thread. One it does not have yet opens at once and is made meanwhile
+   * (`createReplyThread`); when the device has no ID for it, once the server has made it.
    */
   async replyInThread(target: MessageTarget): Promise<void> {
     const open = this.#hooks.peek().open
@@ -348,9 +348,14 @@ export class SessionActions {
       { kind: "createReplyThread", chatId: target.chatId, messageId: target.messageId },
       "start the thread",
     )
-    const outcome = await handle.outcome
-    const threadId = outcome.status === "confirmed" ? outcome.created?.chatId : undefined
-    if (threadId !== undefined) open({ kind: "thread", parentChatId: target.chatId, threadId })
+    const first = await handle
+    if (first.status !== "accepted") return
+    let { created } = first
+    if (!created) {
+      const outcome = await handle.outcome
+      if (outcome.status === "confirmed") created = outcome.created
+    }
+    if (created?.chatId !== undefined) open({ kind: "thread", parentChatId: target.chatId, threadId: created.chatId })
   }
 
   /** Forward messages to a chat (the picker's choice); refusals go to `notify`. */
@@ -671,7 +676,8 @@ export class SessionActions {
       void handle.outcome.then((outcome) => {
         if (outcome.status === "confirmed") {
           if (outcome.answer) this.#hooks.peek().answer?.(outcome.answer)
-        } else {
+        } else if (outcome.status === "rejected" || !first.created) {
+          // What is here already and still on its way goes out on the next connection: nothing to say.
           this.#hooks.peek().notify?.(outcome.notice)
         }
       })

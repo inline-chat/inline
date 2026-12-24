@@ -13,6 +13,8 @@
  * - Showing a message in the chat already shown jumps to it, and so does
  *   opening the message the pane already shows (`jumpOnReopen`): the
  *   destination does not change then, so `follow` alone would not see it.
+ * - A reply thread opens before the server has made it. When it turns out to
+ *   be another one, or none, the pane leaves it by itself (`followReplaced`).
  * - Rows become timeline items through `timelineItems`, with the unread
  *   line fixed for the visit; read state and paging go back to the model.
  * - Incoming rows reach the timeline in the same task as the store change:
@@ -387,6 +389,7 @@ export class ChatPaneModel {
   readonly #current = signal<OpenChat | undefined>(undefined)
   #stopFollowing: Dispose | undefined
   #stopReopens: Dispose | undefined
+  #stopReplaced: Dispose | undefined
   #disposed = false
 
   constructor(options: ChatPaneOptions) {
@@ -436,6 +439,44 @@ export class ChatPaneModel {
     })
   }
 
+  /**
+   * Leave a reply thread that is no more (`ChatWindowState.replacedBy`): on to the one somebody
+   * else started first, or back to the chat when the server would not make it. A pane opened for
+   * it beside that chat closes. `back` is the Back command, which acts on the focused pane and
+   * keeps the browser's history in step. Replaces an earlier call.
+   */
+  followReplaced(
+    workspace: Pick<Workspace, "panes" | "focusedPaneId" | "destination" | "backEntries" | "back" | "closePane" | "replace">,
+    paneId: PaneId,
+    back: () => void,
+  ): void {
+    this.#stopReplaced?.()
+    this.#stopReplaced = effect(() => {
+      const chat = this.#current.get()
+      const replacedBy = chat?.model.window.get().replacedBy
+      if (!chat || replacedBy === undefined) return
+      // After this effect, which reads what leaving changes, and before the next paint.
+      queueMicrotask(() => {
+        if (this.#current.peek() !== chat) return
+        const shows = (destination: Destination = emptyDestination) => chatPaneTarget(destination)?.chatId === replacedBy
+        const [behind] = workspace.backEntries(paneId, 1)
+        if (shows(behind?.destination)) {
+          if (workspace.focusedPaneId.peek() === paneId) back()
+          else workspace.back(paneId)
+          return
+        }
+        const beside = workspace.panes.peek().some(({ id }) => id !== paneId && shows(workspace.destination(id)))
+        if (!behind && beside) {
+          workspace.closePane(paneId)
+          return
+        }
+        const { destination } = chat.target
+        const other = destination.kind === "thread" && destination.parentChatId !== replacedBy
+        workspace.replace(other ? { ...destination, threadId: replacedBy } : { kind: "chat", chatId: replacedBy }, paneId)
+      })
+    })
+  }
+
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
@@ -443,6 +484,8 @@ export class ChatPaneModel {
     this.#stopFollowing = undefined
     this.#stopReopens?.()
     this.#stopReopens = undefined
+    this.#stopReplaced?.()
+    this.#stopReplaced = undefined
     const current = this.#current.peek()
     this.#current.set(undefined)
     current?.dispose()

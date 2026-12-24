@@ -4,6 +4,10 @@ import {
   type CreateChatContext,
 } from "./create-chat"
 import {
+  CreateSubthreadTransaction,
+  type CreateSubthreadContext,
+} from "./create-subthread"
+import {
   SendMessageTransaction,
   type SendMessageContext,
 } from "./send-message"
@@ -63,6 +67,11 @@ export const decodePendingTransaction = (
         record.context as CreateChatContext,
         { restored: true },
       )
+    case "create_subthread": {
+      const context = record.context as CreateSubthreadContext
+      if (context.reservedChatId == null || context.reservationClaimed !== true) return undefined
+      return new CreateSubthreadTransaction(context, { restored: true })
+    }
     case "send_message":
       return new SendMessageTransaction(record.context as SendMessageContext)
     case "show_in_chat_list":

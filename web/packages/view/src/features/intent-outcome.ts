@@ -59,7 +59,15 @@ export type ActionUncertain = { readonly status: "uncertain"; readonly tx: TxId;
  * - `rejected`: refused before anything showed (`offline` above all).
  * - `uncertain`: the core stopped before it reported acceptance.
  */
-export type ActionResult = { readonly status: "accepted"; readonly tx: TxId } | ActionRejection | ActionUncertain
+export type ActionResult =
+  | {
+      readonly status: "accepted"
+      readonly tx: TxId
+      /** What is here already: a reply thread that opens while the server makes it. The outcome says what it became. */
+      readonly created?: IntentResult["created"]
+    }
+  | ActionRejection
+  | ActionUncertain
 
 /** The final result of an action. */
 export type ActionOutcome =
@@ -295,7 +303,9 @@ export const actionHandle = (
   const tracked = options.tracker?.final(tx)
   const first = handle.then(
     (result): ActionResult => {
-      if (result.status === "accepted" || result.status === "confirmed") return { status: "accepted", tx }
+      if (result.status === "accepted" || result.status === "confirmed") {
+        return { status: "accepted", tx, ...(result.created ? { created: result.created } : {}) }
+      }
       return actionOutcomeOf(result, what) as ActionRejection | ActionUncertain
     },
     (error: unknown): ActionResult => rejection(tx, what, error instanceof StoreDisposedError ? "disposed" : "unavailable"),

@@ -47,39 +47,40 @@ export type DraftInput = {
   unseen?: UnseenDraft
 }
 
+/** Durably save a draft. Resolves after the commit, so a composer may clear only once this resolves. */
+export const saveDraft = (db: Db, draft: DraftInput, now: number): Promise<void> => db.commit(() => writeDraft(db, draft, now))
+
 /**
- * Durably save a draft. Resolves after the commit, so a composer may clear
- * only once this resolves. An empty draft deletes the stored one. A save with
- * a lower revision than the stored draft is a no-op: a newer one already won.
+ * Inside a commit. An empty draft deletes the stored one. One with a lower
+ * revision than the stored draft changes nothing: a newer one already won.
  * One typed without knowing the stored draft is joined to it instead.
  */
-export const saveDraft = (db: Db, saved: DraftInput, now: number): Promise<void> =>
-  db.commit(() => {
-    let input = saved
-    const peer = draftPeerForChat(db, input.chatId)
-    const ref = db.ref(DbObjectKind.MessageDraft, messageDraftKey(peer))
-    const existing = db.get(ref)
-    if (existing && input.unseen) {
-      const stored = { text: existing.text, entities: entitiesFromProtocol(existing.entities) }
-      const { text, entities = [] } = joinUnseenDraft(stored, input, input.unseen)
-      input = { ...input, text, entities: [...entities], revision: Math.max(input.revision, existing.revision + 1) }
-    }
-    if (existing && existing.revision > input.revision) return
-    const entities = entitiesToProtocol(input.entities)
-    if (input.text.trim().length === 0 && !entities) {
-      if (existing) db.delete(ref)
-      return
-    }
-    db.replace({
-      kind: DbObjectKind.MessageDraft,
-      id: ref.id,
-      ...peer,
-      text: input.text,
-      ...(entities ? { entities } : {}),
-      revision: input.revision,
-      updatedAt: now,
-    })
+export const writeDraft = (db: Db, saved: DraftInput, now: number): void => {
+  let input = saved
+  const peer = draftPeerForChat(db, input.chatId)
+  const ref = db.ref(DbObjectKind.MessageDraft, messageDraftKey(peer))
+  const existing = db.get(ref)
+  if (existing && input.unseen) {
+    const stored = { text: existing.text, entities: entitiesFromProtocol(existing.entities) }
+    const { text, entities = [] } = joinUnseenDraft(stored, input, input.unseen)
+    input = { ...input, text, entities: [...entities], revision: Math.max(input.revision, existing.revision + 1) }
+  }
+  if (existing && existing.revision > input.revision) return
+  const entities = entitiesToProtocol(input.entities)
+  if (input.text.trim().length === 0 && !entities) {
+    if (existing) db.delete(ref)
+    return
+  }
+  db.replace({
+    kind: DbObjectKind.MessageDraft,
+    id: ref.id,
+    ...peer,
+    text: input.text,
+    ...(entities ? { entities } : {}),
+    revision: input.revision,
+    updatedAt: now,
   })
+}
 
 /**
  * Inside a commit: delete the chat's draft when its revision is at most

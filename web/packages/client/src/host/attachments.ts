@@ -61,6 +61,7 @@ import { consumeDraft } from "./drafts"
 import { hasErrorNamed } from "./errors"
 import type { IntentReport, MediaSendIntents } from "./intents"
 import type { MessageIdentity } from "./message-identity"
+import type { MovedThreads } from "./moved-threads"
 import type { OutgoingSend } from "../realtime/transactions/lanes"
 import { nameForType, typeOf, uploadKindFor } from "./media"
 import { inputPeerForChat } from "./peers"
@@ -78,13 +79,15 @@ type SendContext = Omit<SendMediaMessageContext, "media"> & {
 
 type SendState = { stage: "uploading" | "failed"; failure?: string }
 
-type SendRecord = { id: string; tx?: string; context: SendContext; state: SendState }
+/** `context` says where the message goes now: its thread may be another one than it was written in (`MovedThreads`). */
+type SendRecord = { id: string; tx?: string; readonly context: SendContext; state: SendState }
 
 export type AttachmentCoordinatorOptions = {
   db: Db
   auth: AuthStore
   realtime: RealtimeClient
   identity: MessageIdentity
+  threads: MovedThreads
   media: MediaCore
   store: ByteStore
   userId: UserID
@@ -450,7 +453,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
       ...(intent.groupedId ? { groupedId: BigInt(intent.groupedId) } : {}),
       ...(intent.silent === true ? { silent: true } : {}),
     }
-    const record: SendRecord = { id: newHostRecordId("mediaSend", now), tx, context, state: { stage: "uploading" } }
+    const record = this.recordOf(newHostRecordId("mediaSend", now), tx, context, { stage: "uploading" })
     this.uploads.set(context.randomId.toString(), { attachmentId: context.attachmentId, attachment: context.info })
     this.txs.set(context.randomId.toString(), tx)
     try {
@@ -545,6 +548,18 @@ export class AttachmentCoordinator implements MediaSendIntents {
     await this.forget(record.context.attachmentId)
   }
 
+  private recordOf(id: string, tx: TxId | undefined, context: SendContext, state: SendState): SendRecord {
+    const { threads } = this.options
+    return {
+      id,
+      ...(tx ? { tx } : {}),
+      state,
+      get context() {
+        return threads.inPlace(context)
+      },
+    }
+  }
+
   private hasRow(record: SendRecord) {
     const { db } = this.options
     return db.get(db.ref(DbObjectKind.Message, rowOf(record))) != null
@@ -561,12 +576,7 @@ export class AttachmentCoordinator implements MediaSendIntents {
     const payload = hostRecordPayload(record)
     if (payload?.kind !== "mediaSend") return
     const context = payload.context as SendContext
-    const send: SendRecord = {
-      id: record.id,
-      ...(payload.tx ? { tx: payload.tx } : {}),
-      context,
-      state: (payload.state as SendState | undefined) ?? { stage: "uploading" },
-    }
+    const send = this.recordOf(record.id, payload.tx, context, (payload.state as SendState | undefined) ?? { stage: "uploading" })
     this.sends.set(send.id, send)
     this.uploads.set(context.randomId.toString(), { attachmentId: context.attachmentId, attachment: context.info })
     if (payload.tx) this.txs.set(context.randomId.toString(), payload.tx)
@@ -649,8 +659,8 @@ export class AttachmentCoordinator implements MediaSendIntents {
       )
     } catch (error) {
       const kind = error instanceof TransactionFailure ? error.kind : "ambiguous-result"
-      // The record went with a refusal; `fail` keeps it for a retry.
-      return kind === "rpc-error" || kind === "invalid" ? await this.fail(record, "server") : "stopped"
+      // The record went with a refusal, of the message or of the thread it was for; `fail` keeps it for a retry.
+      return kind === "rpc-error" || kind === "invalid" || kind === "dependency-failed" ? await this.fail(record, "server") : "stopped"
     }
     // Sent: the record went with the result. Keep the bytes as the server's file, then let the upload go.
     this.sends.delete(record.id)

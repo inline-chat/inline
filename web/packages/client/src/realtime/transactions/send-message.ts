@@ -7,7 +7,7 @@ import type { AuthStore } from "../../auth"
 import { applySentUpdates } from "../updates"
 import { lostSince } from "./asked"
 import { Mutation, type Transaction } from "./transaction"
-import { generateTempId, randomPositiveInt64, toBigInt } from "./helpers"
+import { generateTempId, inThread, randomPositiveInt64, toBigInt } from "./helpers"
 import type { OutgoingSend } from "./lanes"
 
 export type SendMessageContext = {
@@ -68,6 +68,10 @@ export class SendMessageTransaction implements Transaction<SendMessageContext> {
 
     const input: RpcCall["input"] = { oneofKind: "sendMessage", sendMessage: payload }
     return input
+  }
+
+  inThread(chatId: ChatID) {
+    return new SendMessageTransaction(inThread(this.context, chatId))
   }
 
   optimistic(db: Db, auth: AuthStore) {

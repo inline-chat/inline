@@ -553,6 +553,13 @@ export type WindowResource = {
    */
   noAccess?: true
   /**
+   * Set instead of `noAccess` for a reply thread that opened before the server
+   * had made it and is no more. What to show in its place: the thread somebody
+   * else started first, which has what was written in this one, or the chat with
+   * its message when the server would not make it and nothing was written.
+   */
+  replacedBy?: ChatID
+  /**
    * The older or newer page last asked for never came, and none is on its way:
    * there is more history at that end than the window has. An `ensure` of that
    * range tries again, and so does the core on its next connection.
@@ -658,7 +665,12 @@ export type Intent =
     }
   /** The direct chat with a person, made when missing; `created.chatId`. */
   | { kind: "openDirectChat"; userId: UserID }
-  /** A reply thread on a message; `created.chatId` (an existing one is returned). */
+  /**
+   * The reply thread of a message, made when it has none; `created.chatId`,
+   * already with `accepted` when it can open before the server has made it. It
+   * is another one with `confirmed` when somebody else started the thread first
+   * (`WindowResource.replacedBy`).
+   */
   | { kind: "createReplyThread"; chatId: ChatID; messageId: MessageID; title?: string }
   /** The bot commands available in a chat (`GET_PEER_BOT_COMMANDS`); `commands`. */
   | { kind: "botCommands"; chatId: ChatID }
@@ -939,7 +951,7 @@ export type IntentResult = {
   rows?: RowKey[]
   /** For a `confirmed` `invokeAction` or `submitForm`: the bot's answer, if it gave one in time. */
   answer?: ActionAnswer
-  /** For a `confirmed` account action: what it made or opened. */
+  /** For a `confirmed` account action, and an `accepted` `createReplyThread`: what it made or opened. */
   created?: { chatId?: ChatID; spaceId?: SpaceID }
   /** For a `confirmed` `spaceInviteLink`. */
   link?: string
