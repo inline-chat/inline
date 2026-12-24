@@ -878,9 +878,9 @@ class GlassComposeAppKit: NSView {
       textEditor.showPlaceholder(true)
     }
     initializedDraft = true
-    if case .chat = usage, let ended = state.endedEdit {
+    if case .chat = usage, state.endedEdit != nil {
       draftBeforeEdit.resume()
-      restoreDraftAfterEdit(keepsTextWithoutDraft: ended == .messageGone)
+      restoreDraftAfterEdit()
     }
   }
 
@@ -2450,6 +2450,7 @@ class GlassComposeAppKit: NSView {
   // MARK: - Reply View
 
   private func setupReplyingView() {
+    if let chatId { state.endEditIfMessageIsGone(chatId: chatId) }
     updateAgentReplyTarget(state.replyingToMsgId)
     if let replyingToMsgId = state.replyingToMsgId {
       updateMessageView(to: replyingToMsgId, kind: .replying, animate: false, shouldUpdateHeight: false)
@@ -4534,10 +4535,17 @@ extension GlassComposeAppKit {
   }
 
   /// The edit was sent or cancelled: the draft it interrupted comes back.
-  private func restoreDraftAfterEdit(keepsTextWithoutDraft: Bool = false) {
+  private func restoreDraftAfterEdit() {
+    let ended = state.endedEdit
     state.draftReturned()
-    let draft = draftBeforeEdit.end { toAttributedString(text: $0.text, entities: $0.entities) }
-    if draft == nil, keepsTextWithoutDraft { return }
+    var draft = draftBeforeEdit.end { toAttributedString(text: $0.text, entities: $0.entities) }
+    if draft == nil {
+      if ended == .messageGone { return }
+      // The same chat in another window has put the draft back already: show that one.
+      if ended == nil, let shared = drafts2.load(peer: peerId) {
+        draft = toAttributedString(text: shared.text, entities: shared.entities)
+      }
+    }
     textEditor.replaceAttributedString(draft ?? textEditor.createAttributedString(""))
     textEditor.textView.setSelectedRange(NSRange(location: textEditor.textView.string.utf16.count, length: 0))
     paragraphDirectionController.refreshAllParagraphDirections()

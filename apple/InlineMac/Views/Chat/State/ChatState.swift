@@ -117,7 +117,7 @@ class ChatState {
   enum EndedEdit: String, Codable {
     /// Something else took its place, such as a forward into this chat.
     case replaced
-    /// Its message was deleted before this launch.
+    /// Its message was deleted while the chat was closed.
     case messageGone
   }
 
@@ -153,21 +153,17 @@ class ChatState {
     if let loadedData = load() {
       data = loadedData
     }
-    dropEditingIfMessageIsGone()
+    endEditIfMessageIsGone(chatId: chatId)
   }
 
-  /// Forgets a saved edit whose message no longer exists locally, so send doesn't edit
-  /// a missing message. The composer goes back to the draft the edit interrupted; without
+  /// Forgets an edit whose message no longer exists locally, at launch or when its chat opens again, so
+  /// send doesn't edit a missing message. The composer goes back to the draft the edit interrupted; without
   /// one, the edited text stays in it as a plain draft.
-  private func dropEditingIfMessageIsGone() {
+  func endEditIfMessageIsGone(chatId: Int64) {
     guard let editingMsgId = data.editingMsgId else { return }
     let message = try? FullMessage.get(messageId: editingMsgId, chatId: chatId)
     guard message == nil else { return }
-    data.endedEdit = .messageGone
-    data.editingMsgId = nil
-    data.replyingToMsgId = data.replyBeforeEdit
-    data.replyBeforeEdit = nil
-    save()
+    endEdit(reply: data.replyBeforeEdit, because: .messageGone)
   }
 
   /// Scroll to a message by ID and highlight
@@ -234,12 +230,12 @@ class ChatState {
 
   /// Ends the edit and leaves the composer replying to `reply`. Both are set before either is published:
   /// the bar goes from one to the other without closing.
-  private func endEdit(reply: Int64?) {
+  private func endEdit(reply: Int64?, because ended: EndedEdit = .replaced) {
     guard data.editingMsgId != nil else { return }
     data.editingMsgId = nil
     data.replyBeforeEdit = nil
     data.replyingToMsgId = reply
-    data.endedEdit = .replaced
+    data.endedEdit = ended
     editingMsgIdPublisher.send(nil)
     if let reply { replyingToMsgIdPublisher.send(reply) }
     save()
