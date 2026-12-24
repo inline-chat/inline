@@ -166,6 +166,8 @@ Mid-turn direct input steers the running turn when the provider supports it.
 
 `/stop` and `/release` stop the agent before Inline hears of it
 (`Actor::stop`, `Actor::hand_back`), so a slow Inline does not keep it working.
+A control or a button press enters its chat's queue in order; its answer is
+told beside the run loop (`Runtime::tell`), so other chats go on meanwhile.
 
 ## Sessions
 

@@ -2589,6 +2589,13 @@ async fn restarted_with_owner_away(
         runtime.loop_roots.insert(chat_id, chat_id);
     }
     before(&runtime, &backend);
+    let stop = run_loop(runtime, &mut cleanup).await;
+    (back, backend, harness, stop, cleanup)
+}
+
+/// Runs the bridge's loop on what the backend pushes, until the test ends or
+/// drops what this returns.
+async fn run_loop(runtime: Runtime, cleanup: &mut Cleanup) -> oneshot::Sender<()> {
     let bot = runtime.agent.bot.clone();
     let mut events = bot.take_lossless_events().unwrap();
     bot.connect(inline_client::ConnectRequest::new(
@@ -2606,7 +2613,7 @@ async fn restarted_with_owner_away(
             })
             .await;
     }));
-    (back, backend, harness, stop, cleanup)
+    stop
 }
 
 fn texts(harness: &FakeHarness) -> Vec<String> {
@@ -4519,6 +4526,102 @@ async fn a_busy_work_answers_with_a_toast_instead_of_holding_the_agent() {
         .await;
     assert!(started.elapsed() < WORK_ANSWER_TIMEOUT + Duration::from_secs(2));
     assert!(toast.unwrap().contains("busy"));
+}
+
+/// While one chat's agent takes its time to stop, the agent's other chats go
+/// on, and whoever stopped it hears that it is busy.
+#[tokio::test]
+async fn a_chat_that_is_slow_to_stop_holds_up_no_other_chat() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.works.insert(9, WorkHandle::silent());
+    runtime.own_threads.insert(10, true);
+    runtime
+        .follows
+        .insert(10, (Some(true), Some(std::time::Instant::now())));
+    for chat_id in [9, 10] {
+        runtime.loop_roots.insert(chat_id, chat_id);
+    }
+    let _stop = run_loop(runtime, &mut cleanup).await;
+    let asked = std::time::Instant::now();
+    backend.push_event_batch(vec![typed(9, 801, "/stop"), typed(10, 802, "elsewhere")]);
+    until(|| texts(&harness) == ["elsewhere"]).await;
+    assert!(asked.elapsed() < WORK_ANSWER_TIMEOUT);
+    let busy = "Fault is busy; this applies as soon as it's ready.";
+    assert_eq!(posted.lock().unwrap().containing(busy), 0);
+    tokio::time::sleep(WORK_ANSWER_TIMEOUT).await;
+    until(|| posted.lock().unwrap().containing(busy) == 1).await;
+}
+
+/// A bridge that stops still tells people what it was about to.
+#[tokio::test]
+async fn an_answer_on_its_way_outlasts_the_loop() {
+    let backend = inline_client::InMemoryBackend::new();
+    let (asked, told) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (sending, sent) = (asked.clone(), told.clone());
+    backend.handle_rpc(move |_, input| {
+        let (sending, sent) = (sending.clone(), sent.clone());
+        Box::pin(async move {
+            if matches!(input, proto::rpc_call::Input::SendMessage(_)) {
+                sending.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                sent.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(inline_client::BackendError::new(
+                inline_client::ClientErrorCategory::Network,
+                "offline",
+            ))
+        })
+    });
+    let (mut runtime, _harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.loop_roots.insert(9, 9);
+    let stop = run_loop(runtime, &mut cleanup).await;
+    // Nothing runs there, and the chat hears so.
+    backend.push_event_batch(vec![typed(9, 805, "/stop")]);
+    until(|| asked.load(Ordering::SeqCst) == 1).await;
+    drop(stop);
+    cleanup.tasks.pop().unwrap().await.unwrap();
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+}
+
+/// `/stop`, `/release` and a new message right after each other keep their
+/// order: the turn ends, the session closes, and the message opens it again.
+#[tokio::test]
+async fn a_stop_a_release_and_a_new_message_keep_their_order() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, true, true, backend.clone());
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    runtime.loop_roots.insert(9, 9);
+    runtime.ensure_work(9, None).await.unwrap();
+    let tx = runtime.works[&9].tx.clone();
+    working_turn(&runtime, &harness, &tx, &posted).await;
+    *harness.session.last_words.lock().unwrap() = Some("Half an answer".to_owned());
+    let _stop = run_loop(runtime, &mut cleanup).await;
+    backend.push_event_batch(vec![
+        typed(9, 811, "/stop"),
+        typed(9, 812, "/release"),
+        typed(9, 813, "and now this"),
+    ]);
+    until(|| texts(&harness) == ["a task", "and now this"]).await;
+    assert_eq!(*harness.session.stops.lock().unwrap(), ["interrupt"; 2]);
+    assert_eq!(harness.opened.lock().unwrap().len(), 2);
+    until(|| posted.lock().unwrap().containing("Fault is released.") == 1).await;
+    // Time enough for anything said twice.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let posted = posted.lock().unwrap();
+    let shown = &posted.messages;
+    assert_eq!(posted.containing("Fault is released."), 1, "{shown:?}");
+    assert_eq!(posted.containing("Half an answer"), 1, "{shown:?}");
+    assert_eq!(posted.containing("busy"), 0, "{shown:?}");
+    assert_eq!(posted.containing("Nothing is running"), 0, "{shown:?}");
+    assert_eq!(texts(&harness).len(), 2);
 }
 
 #[tokio::test]

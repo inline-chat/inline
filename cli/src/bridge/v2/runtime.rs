@@ -151,6 +151,8 @@ const WORK_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 const WORK_FINISH_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a stopping bridge tries to say that it went offline.
 const OFFLINE_REPORT_TIMEOUT: Duration = Duration::from_secs(3);
+/// A stop of the bridge waits this long for answers on their way to people.
+const ANSWERS_FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the bot's client may take to stop.
 const CLIENT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `/status` waits for the work to name its MCP servers.
@@ -581,6 +583,8 @@ pub(crate) struct Runtime {
     voice_holds: HashMap<String, super::ledger::VoiceHoldRecord>,
     /// When "working" is next repeated for held voice messages.
     voice_working_due: Option<tokio::time::Instant>,
+    /// Answers on their way to people beside the loop (see [`Self::tell`]).
+    answers: tokio::task::JoinSet<()>,
     /// Tests: sent messages as Inline holds them, read instead of asking.
     #[cfg(test)]
     cards: HashMap<(i64, i64), super::doc::Doc>,
@@ -783,6 +787,7 @@ impl Runtime {
             counted_agent_messages: RecentMessages::default(),
             voice_holds: HashMap::new(),
             voice_working_due: None,
+            answers: tokio::task::JoinSet::new(),
             #[cfg(test)]
             cards: HashMap::new(),
             #[cfg(test)]
@@ -973,6 +978,9 @@ impl Runtime {
         for work in works {
             work.task.abort();
         }
+        // A button would wait for its answer for good.
+        let told = async { while self.answers.join_next().await.is_some() {} };
+        let _ = tokio::time::timeout(ANSWERS_FINISH_TIMEOUT, told).await;
         // Left connected, the client would take in what comes next and, with
         // nobody left to read it, count it as handled. Stopped, it leaves that
         // to the next start.
@@ -1579,13 +1587,16 @@ impl Runtime {
                         .await
                     }
                     Ok(data) => {
-                        self.ask(chat_id.get(), |reply| Command::Action {
-                            message_id: message_id.get(),
-                            actor: actor_user_id.get(),
-                            data,
-                            reply,
-                        })
-                        .await
+                        let answer = self
+                            .put(chat_id.get(), |reply| Command::Action {
+                                message_id: message_id.get(),
+                                actor: actor_user_id.get(),
+                                data,
+                                reply,
+                            })
+                            .await;
+                        self.tell_presser(chat_id.get(), *interaction_id, answer);
+                        return Ok(());
                     }
                     Err(_) => Some("This button is no longer active.".to_owned()),
                 };
@@ -1621,8 +1632,8 @@ impl Runtime {
                 form_id,
                 values,
             } => {
-                let toast = if form_id == QUESTION_FORM_ID {
-                    self.ask(chat_id.get(), |reply| Command::Form {
+                let answer = if form_id == QUESTION_FORM_ID {
+                    self.put(chat_id.get(), |reply| Command::Form {
                         message_id: message_id.get(),
                         actor: actor_user_id.get(),
                         values: values.clone(),
@@ -1630,17 +1641,17 @@ impl Runtime {
                     })
                     .await
                 } else {
-                    Some("This form is no longer active.".to_owned())
+                    Err("This form is no longer active.".to_owned())
                 };
-                self.answer(*interaction_id, toast).await;
+                self.tell_presser(chat_id.get(), *interaction_id, answer);
                 Ok(())
             }
             ClientEvent::AgentSessionControlRequested {
                 interaction_id,
+                chat_id,
                 agent_session_id,
                 actor_user_id,
                 op,
-                ..
             } => {
                 let chat = self
                     .works
@@ -1665,19 +1676,19 @@ impl Runtime {
                     self.cancel_voice_holds(chat);
                     self.cancel_downloads(chat);
                 }
-                let toast = match (chat, control) {
+                let answer = match (chat, control) {
                     (Some(chat), Some(control)) => {
-                        self.ask(chat, |reply| Command::Control {
+                        self.put(chat, |reply| Command::Control {
                             control,
                             actor: actor_user_id.get(),
                             reply,
                         })
                         .await
                     }
-                    (None, _) => Some("This work is not running on its machine.".to_owned()),
-                    (_, None) => Some("That control is not supported.".to_owned()),
+                    (None, _) => Err("This work is not running on its machine.".to_owned()),
+                    (_, None) => Err("That control is not supported.".to_owned()),
                 };
-                self.answer(*interaction_id, toast).await;
+                self.tell_presser(chat_id.get(), *interaction_id, answer);
                 Ok(())
             }
             // The agent's own work thread (a subthread: `/new` or
@@ -3361,51 +3372,69 @@ impl Runtime {
         self.moved.insert(from, to);
     }
 
-    /// Asks a work actor and waits for its toast. Cards left in a chat the
-    /// work moved out of still reach it.
+    /// Asks a work actor and waits for its toast. Only for what the loop goes
+    /// on with; what is just told to people goes through [`Self::tell`].
     async fn ask(
         &self,
         chat_id: i64,
         command: impl FnOnce(oneshot::Sender<Option<String>>) -> Command,
     ) -> Option<String> {
+        let answer = self.put(chat_id, command).await;
+        work_answer(chat_id, &self.config.agent_name, answer).await
+    }
+
+    /// Queues a command with its work, in order with the chat's messages.
+    /// Cards left in a chat the work moved out of still reach it.
+    async fn put(
+        &self,
+        chat_id: i64,
+        command: impl FnOnce(oneshot::Sender<Option<String>>) -> Command,
+    ) -> WorkAnswer {
         let work = self.works.get(&chat_id).or_else(|| {
             self.moved
                 .get(&chat_id)
                 .and_then(|destination| self.works.get(destination))
         });
         let Some(work) = work else {
-            return Some("This request is no longer pending.".to_owned());
+            return Err("This request is no longer pending.".to_owned());
         };
         let (reply, answer) = oneshot::channel();
         if work.tx.send(command(reply)).await.is_err() {
-            return Some("This work stopped. Mention the agent to start it again.".to_owned());
+            return Err("This work stopped. Mention the agent to start it again.".to_owned());
         }
-        // The command is queued in order either way; a work still opening its
-        // session answers later, and the rest of the agent keeps going.
-        match tokio::time::timeout(WORK_ANSWER_TIMEOUT, answer).await {
-            Ok(answer) => answer.unwrap_or(None),
-            Err(_) => {
-                log::warn!(target: "inline::bridge::v2", "slow step=work_answer chat={chat_id}");
-                Some(format!(
-                    "{} is busy; this applies as soon as it's ready.",
-                    self.config.agent_name
-                ))
-            }
-        }
+        Ok(answer)
+    }
+
+    /// Tells people what came of a queued command, beside the loop: the work
+    /// can wait on its agent or on Inline, and other chats go on meanwhile.
+    fn tell<F>(
+        &mut self,
+        chat_id: i64,
+        answer: WorkAnswer,
+        tell: impl FnOnce(Arc<Agent>, Option<String>) -> F + Send + 'static,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let agent = self.agent.clone();
+        // An update waits until they were told.
+        let lease = crate::bridge::update_activity::global().enter();
+        while self.answers.try_join_next().is_some() {}
+        self.answers.spawn(async move {
+            let _lease = lease;
+            let toast = work_answer(chat_id, &agent.agent_name, answer).await;
+            tell(agent, toast).await;
+        });
+    }
+
+    /// As [`Self::tell`], to whoever pressed a button.
+    fn tell_presser(&mut self, chat_id: i64, interaction_id: InlineId, answer: WorkAnswer) {
+        self.tell(chat_id, answer, move |agent, toast| async move {
+            answer_action(&agent, interaction_id, toast).await;
+        });
     }
 
     async fn answer(&self, interaction_id: InlineId, toast: Option<String>) {
-        if let Err(error) = self
-            .agent
-            .bot
-            .answer_message_action(AnswerMessageActionRequest {
-                interaction_id,
-                toast,
-            })
-            .await
-        {
-            log::warn!(target: "inline::bridge::v2", "action answer failed: {error}");
-        }
+        answer_action(&self.agent, interaction_id, toast).await;
     }
 
     /// Whether the reply is settled: posted, or refused for good.
@@ -4004,13 +4033,6 @@ impl Runtime {
             return Ok(());
         }
         if let Some(control) = control {
-            // /stop in the DM also stops the lead's running tasks.
-            let stopped_tasks =
-                if chat_id == self.config.dm_chat_id && matches!(control, Control::Stop) {
-                    self.stop_tasks(chat_id, group.author.user_id).await
-                } else {
-                    0
-                };
             // Voice messages waiting for their transcript stop waiting, and
             // files still downloading are dropped with what waits behind them.
             let stopped_voice = if matches!(control, Control::Stop) {
@@ -4032,63 +4054,36 @@ impl Runtime {
             } else {
                 0
             };
-            let toast = if self.works.contains_key(&chat_id) {
-                self.ask(chat_id, |reply| Command::Control {
+            let answer = if self.works.contains_key(&chat_id) {
+                self.put(chat_id, |reply| Command::Control {
                     control,
                     actor: group.author.user_id,
                     reply,
                 })
                 .await
             } else {
-                Some("Nothing is running in this thread.".to_owned())
+                Err("Nothing is running in this thread.".to_owned())
             };
-            let toast = match toast {
-                Some(toast) if stopped_voice > 0 && toast.starts_with("Nothing is running") => {
-                    Some(format!(
-                        "Stopped waiting for {} voice message{}.",
-                        if stopped_voice == 1 {
-                            "the".to_owned()
-                        } else {
-                            stopped_voice.to_string()
-                        },
-                        plural(stopped_voice)
-                    ))
+            // /stop in the DM also stops the lead's running tasks, after its own
+            // turn: each can take a moment to answer.
+            let stopped_tasks =
+                if chat_id == self.config.dm_chat_id && matches!(control, Control::Stop) {
+                    self.stop_tasks(chat_id, group.author.user_id).await
+                } else {
+                    0
+                };
+            let also = AlsoStopped {
+                voice: stopped_voice,
+                downloads: stopped_downloads,
+                held: stopped_held,
+                tasks: stopped_tasks,
+            };
+            let message_id = group.message_id;
+            self.tell(chat_id, answer, move |agent, toast| async move {
+                if let Some(text) = also.told_with(toast) {
+                    reply_as(&agent, chat_id, message_id, &text).await;
                 }
-                toast => toast,
-            };
-            let toast = match (stopped_downloads, toast) {
-                (0, toast) => toast,
-                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
-                    Some(downloads_stopped(count))
-                }
-                (count, Some(toast)) => Some(format!("{toast} {}", downloads_stopped(count))),
-                (count, None) => Some(downloads_stopped(count)),
-            };
-            let toast = match (stopped_held, toast) {
-                (0, toast) => toast,
-                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
-                    Some(held_dropped(count))
-                }
-                (count, Some(toast)) => Some(format!("{toast} {}", held_dropped(count))),
-                (count, None) => Some(held_dropped(count)),
-            };
-            let toast = match (stopped_tasks, toast) {
-                (0, toast) => toast,
-                (count, None) => Some(format!(
-                    "Also stopped {count} running task{}.",
-                    plural(count)
-                )),
-                (count, Some(toast)) if toast.starts_with("Nothing is running") => {
-                    Some(format!("Stopped {count} running task{}.", plural(count)))
-                }
-                (count, Some(toast)) => Some(format!(
-                    "{toast} Stopped {count} running task{}.",
-                    plural(count)
-                )),
-            };
-            if let Some(toast) = toast {
-                self.reply(chat_id, group.message_id, &toast).await;
-            }
+            });
             return Ok(());
         }
         // Each widget call is its own input, though calls share their message.
@@ -6952,6 +6947,95 @@ async fn read_message(
         .await?;
     let mut messages = page.messages.into_iter();
     Ok(messages.find(|message| message.message_id.get() == message_id))
+}
+
+/// A work's answer to a queued command, or why there is none to wait for.
+type WorkAnswer = Result<oneshot::Receiver<Option<String>>, String>;
+
+/// What people are told of a queued command. It is carried out in order either
+/// way; a work still opening its session answers later.
+async fn work_answer(chat_id: i64, agent_name: &str, answer: WorkAnswer) -> Option<String> {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(text) => return Some(text),
+    };
+    match tokio::time::timeout(WORK_ANSWER_TIMEOUT, answer).await {
+        Ok(answer) => answer.unwrap_or(None),
+        Err(_) => {
+            log::warn!(target: "inline::bridge::v2", "slow step=work_answer chat={chat_id}");
+            Some(format!(
+                "{agent_name} is busy; this applies as soon as it's ready."
+            ))
+        }
+    }
+}
+
+async fn answer_action(agent: &Agent, interaction_id: InlineId, toast: Option<String>) {
+    let request = AnswerMessageActionRequest {
+        interaction_id,
+        toast,
+    };
+    if let Err(error) = agent.bot.answer_message_action(request).await {
+        log::warn!(target: "inline::bridge::v2", "action answer failed: {error}");
+    }
+}
+
+/// What a control ended besides the turn.
+struct AlsoStopped {
+    voice: usize,
+    downloads: usize,
+    held: usize,
+    tasks: usize,
+}
+
+impl AlsoStopped {
+    /// The work's answer, with this added.
+    fn told_with(&self, toast: Option<String>) -> Option<String> {
+        let toast = match toast {
+            Some(toast) if self.voice > 0 && toast.starts_with("Nothing is running") => {
+                Some(format!(
+                    "Stopped waiting for {} voice message{}.",
+                    if self.voice == 1 {
+                        "the".to_owned()
+                    } else {
+                        self.voice.to_string()
+                    },
+                    plural(self.voice)
+                ))
+            }
+            toast => toast,
+        };
+        let toast = match (self.downloads, toast) {
+            (0, toast) => toast,
+            (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                Some(downloads_stopped(count))
+            }
+            (count, Some(toast)) => Some(format!("{toast} {}", downloads_stopped(count))),
+            (count, None) => Some(downloads_stopped(count)),
+        };
+        let toast = match (self.held, toast) {
+            (0, toast) => toast,
+            (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                Some(held_dropped(count))
+            }
+            (count, Some(toast)) => Some(format!("{toast} {}", held_dropped(count))),
+            (count, None) => Some(held_dropped(count)),
+        };
+        match (self.tasks, toast) {
+            (0, toast) => toast,
+            (count, None) => Some(format!(
+                "Also stopped {count} running task{}.",
+                plural(count)
+            )),
+            (count, Some(toast)) if toast.starts_with("Nothing is running") => {
+                Some(format!("Stopped {count} running task{}.", plural(count)))
+            }
+            (count, Some(toast)) => Some(format!(
+                "{toast} Stopped {count} running task{}.",
+                plural(count)
+            )),
+        }
+    }
 }
 
 /// A short reply from the agent to one message.
