@@ -870,8 +870,14 @@ export async function emitChatListOpenUpdates(input: {
   const projection = await db.transaction(async (tx) => {
     // All callers use this users -> dialogs order. One statement locks every
     // owner in ascending id order, so multi-user batches acquire owners
-    // deterministically.
-    await tx.select({ id: users.id }).from(users).where(inArray(users.id, userIds)).orderBy(asc(users.id)).for("update")
+    // deterministically. No user key changes, so rows naming an owner may still
+    // be stored meanwhile; FOR UPDATE would deadlock with them.
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(inArray(users.id, userIds))
+      .orderBy(asc(users.id))
+      .for("no key update")
 
     const freshRows = await tx
       .select({ dialog: dialogs, spaceId: chats.spaceId, threadNumber: chats.threadNumber })
