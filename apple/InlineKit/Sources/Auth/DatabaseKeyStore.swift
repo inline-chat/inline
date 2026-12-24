@@ -81,13 +81,15 @@ public enum DatabaseKeyStore {
       return .available(key: key)
     }
 
-    let ok = primary.set(key, forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
-    if ok {
-      return .available(key: key)
-    }
-
+    // Add-only: the read can miss a key that is there, and replacing it would lose the database it opens.
+    primary.add(Data(key.utf8), forKey: keychainKey, withAccess: .accessibleAfterFirstUnlock)
     // KeychainStore sets lastResultCode.
     let writeStatus = primary.lastResultCode
+    if let result = availability(afterAdding: key, status: writeStatus, reload: {
+      load(mocked: mocked, namespace: namespace)
+    }) {
+      return result
+    }
     if writeStatus == errSecInteractionNotAllowed || writeStatus == errSecNotAvailable {
       return .locked
     }
@@ -109,8 +111,30 @@ public enum DatabaseKeyStore {
     return .error(status: writeStatus)
   }
 
-  /// Creates a key only when there is none. Unlike `getOrCreate`, which updates first, this can never
-  /// overwrite a key the last read failed to find.
+  /// What adding a new key settles: the new key, or on a duplicate the key that is there. Nil when the add failed
+  /// for another reason. A duplicate that still cannot be read is an error, never a replacement.
+  static func availability(
+    afterAdding key: String,
+    status: OSStatus,
+    reload: () -> DatabaseKeyAvailability
+  ) -> DatabaseKeyAvailability? {
+    switch status {
+    case errSecSuccess:
+      return .available(key: key)
+    case errSecDuplicateItem:
+      switch reload() {
+      case let .available(existing): return .available(key: existing)
+      case .locked: return .locked
+      case .notFound: return .error(status: errSecDuplicateItem)
+      case let .error(status): return .error(status: status)
+      }
+    default:
+      return nil
+    }
+  }
+
+  /// Creates a key only when there is none, and says so, where `getOrCreate` returns the key either way. Neither
+  /// overwrites a key the last read failed to find.
   public static func createIfAbsent(mocked: Bool = false, namespace: String? = nil) -> DatabaseKeyCreation {
     let key: String
     switch makeKey() {
