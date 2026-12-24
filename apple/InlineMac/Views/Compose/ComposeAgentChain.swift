@@ -253,8 +253,8 @@ private struct ComposeAgentUsagePopover: View {
 
 
 /// The circle beside the send button while an Agent's turn runs in this
-/// chat: a quiet stop square, or a play glyph to resume paused work. Sending
-/// stays available; a message while it works steers.
+/// chat: a quiet stop square. Sending stays available; a message while it
+/// works steers.
 @available(macOS 26.0, *)
 struct ComposeAgentRunButton: View {
   @ObservedObject var model: ComposeAgentChainModel
@@ -263,11 +263,10 @@ struct ComposeAgentRunButton: View {
 
   var body: some View {
     if let work = model.runWork {
-      let paused = work.runState == .paused
       let name = model.runWorkName(work)
       let disabledReason = model.controlDisabledReason(work)
-      Button(action: model.toggleRun) {
-        Image(systemName: paused ? "play.fill" : "stop.fill")
+      Button(action: model.stopRun) {
+        Image(systemName: "stop.fill")
           .font(.system(size: size * 0.3, weight: .bold))
           .foregroundStyle(.secondary)
           .frame(width: size, height: size)
@@ -277,11 +276,11 @@ struct ComposeAgentRunButton: View {
       .glassEffect(.regular.interactive(), in: .circle)
       .disabled(disabledReason != nil || model.isControlling || work.runState == .stopping)
       .inlineTooltip(
-        verbatim: paused ? "Resume \(name)" : (work.runState == .stopping ? "Stopping \(name)…" : "Stop \(name)"),
-        description: disabledReason ?? (paused ? "Continue the paused work." : "Sending a message still works; it steers the turn."),
+        verbatim: work.runState == .stopping ? "Stopping \(name)…" : "Stop \(name)",
+        description: disabledReason ?? "Sending a message still works; it steers the turn.",
         placement: .above
       )
-      .accessibilityLabel(paused ? "Resume \(name)" : "Stop \(name)")
+      .accessibilityLabel("Stop \(name)")
     }
   }
 }
