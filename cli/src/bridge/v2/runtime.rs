@@ -115,6 +115,8 @@ const CONNECTION_CHECK: Duration = Duration::from_secs(5);
 /// The first wait before trying the allowlist import again; it doubles up to
 /// [`MAX_RECONNECT_DELAY`] for [`ALLOWLIST_IMPORT_ATTEMPTS`] tries.
 const ALLOWLIST_IMPORT_RETRY: Duration = Duration::from_secs(15);
+/// Between tries to settle the sessions the last run left at work.
+const LEFT_SESSIONS_RETRY: Duration = Duration::from_secs(10);
 const ALLOWLIST_IMPORT_ATTEMPTS: u32 = 8;
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(300);
 
@@ -873,6 +875,11 @@ impl Runtime {
                 }
             }
         };
+        let _left_sessions = skills::AbortOnDrop::spawn(settle_left_sessions(
+            self.agent.bot.clone(),
+            self.config.bot_user_id,
+            voice::now_ms(),
+        ));
         self.recover().await;
         let mut catalogs = self.catalog_rx.take().expect("run once");
         self.first_catalog().await;
@@ -7258,6 +7265,53 @@ fn output_mode(mode: i32) -> OutputMode {
     match proto::AgentOutputMode::try_from(mode) {
         Ok(proto::AgentOutputMode::Friendly) => OutputMode::Friendly,
         _ => OutputMode::Detailed,
+    }
+}
+
+/// A crash leaves its sessions as they last reported, such as "Working", though
+/// the agent ended with the bridge. They are idle until this bridge runs
+/// something in them. `revision` is from before it did, so whatever their works
+/// report since wins.
+async fn settle_left_sessions(bot: InlineClient, bot_user_id: i64, revision: i64) {
+    let sessions = loop {
+        match api::active_sessions(&bot).await {
+            Ok(sessions) => break sessions,
+            Err(error) if error.is_permanent() => {
+                log::warn!(target: "inline::bridge::v2", "sessions left by the last run not read: {error}");
+                return;
+            }
+            Err(_) => tokio::time::sleep(LEFT_SESSIONS_RETRY).await,
+        }
+    };
+    for session in sessions {
+        // OpenCode's own service goes on without the bridge. A pause, a usage
+        // limit or a session open elsewhere can still be true.
+        let ran = session.state.as_ref().is_some_and(|state| {
+            session.provider() != proto::AgentSessionProvider::OpenCode
+                && state.waiting_reason() != proto::AgentWaitingReason::Limit
+                && matches!(
+                    state.run_state(),
+                    proto::AgentRunState::Working
+                        | proto::AgentRunState::Waiting
+                        | proto::AgentRunState::Stopping
+                        | proto::AgentRunState::Releasing
+                )
+        });
+        if session.bot_user_id != bot_user_id || !ran {
+            continue;
+        }
+        let idle = proto::AgentSessionState {
+            run_state: proto::AgentRunState::Idle as i32,
+            revision,
+            ..Default::default()
+        };
+        while let Err(error) = api::update_session_state(&bot, session.id, idle.clone()).await {
+            if error.is_permanent() {
+                log::warn!(target: "inline::bridge::v2", "session {} left by the last run not settled: {error}", session.id);
+                break;
+            }
+            tokio::time::sleep(LEFT_SESSIONS_RETRY).await;
+        }
     }
 }
 
