@@ -523,31 +523,60 @@ public class MessagesProgressiveViewModel {
   ) async throws -> InitialState {
     let publicationRevision = publisher.publicationRevision(for: peer)
     return try await database.reader.read { db in
-      let chatId = try chatId ?? historyChatID(for: peer, db: db)
-      let snapshot = try publisherReloadSnapshot(
-        db, peer: peer, chatId: chatId, currentUserId: currentUserId, reversed: false,
-        existingMessages: [], mode: .replaceLatest(limit: limit)
-      )
-      let dialog = try Dialog.get(peerId: peer).fetchOne(db)
-      let opening = try ChatOpening.resolve(
-        db, peer: peer, chatId: chatId, saved: savedPlace,
-        unreadCount: dialog?.unreadCount, readInboxMaxId: dialog?.readInboxMaxId,
-        latest: snapshot.messages
-      )
-      // The latest page keeps the metadata read with it; another window reads its own.
-      let isLatestPage = opening.messages.map(\.id) == snapshot.messages.map(\.id)
-      return try InitialState(
-        messages: opening.messages,
-        threadAnchor: .resolved(localThreadAnchor(db, peer: peer)),
-        loadedWindowMetadata: isLatestPage
-          ? snapshot.metadata
-          : loadedWindowMetadata(db, peer: peer, messages: opening.messages),
-        publicationRevision: publicationRevision,
-        openAnchor: opening.anchor,
-        unreadBoundary: opening.unreadBoundary,
-        uncachedUnreadBoundary: opening.uncachedUnreadBoundary
+      try openingState(
+        db, peer: peer, chatId: chatId, limit: limit, savedPlace: savedPlace,
+        publicationRevision: publicationRevision, currentUserId: currentUserId
       )
     }
+  }
+
+  /// `prepareInitialState` on the caller's thread, for a chat shown before anything read it ahead.
+  static func initialStateNow(
+    peer: Peer,
+    chatId: Int64? = nil,
+    limit: Int = defaultInitialLimit(),
+    savedPlace: ChatReadingPlace? = nil,
+    database: AppDatabase = .shared,
+    publisher: MessagesPublisher = .shared,
+    currentUserId: Int64? = Auth.shared.getCurrentUserId()
+  ) throws -> InitialState {
+    let publicationRevision = publisher.publicationRevision(for: peer)
+    return try database.reader.read { db in
+      try openingState(
+        db, peer: peer, chatId: chatId, limit: limit, savedPlace: savedPlace,
+        publicationRevision: publicationRevision, currentUserId: currentUserId
+      )
+    }
+  }
+
+  private nonisolated static func openingState(
+    _ db: Database, peer: Peer, chatId: Int64?, limit: Int, savedPlace: ChatReadingPlace?,
+    publicationRevision: UInt64, currentUserId: Int64?
+  ) throws -> InitialState {
+    let chatId = try chatId ?? historyChatID(for: peer, db: db)
+    let snapshot = try publisherReloadSnapshot(
+      db, peer: peer, chatId: chatId, currentUserId: currentUserId, reversed: false,
+      existingMessages: [], mode: .replaceLatest(limit: limit)
+    )
+    let dialog = try Dialog.get(peerId: peer).fetchOne(db)
+    let opening = try ChatOpening.resolve(
+      db, peer: peer, chatId: chatId, saved: savedPlace,
+      unreadCount: dialog?.unreadCount, readInboxMaxId: dialog?.readInboxMaxId,
+      latest: snapshot.messages
+    )
+    // The latest page keeps the metadata read with it; another window reads its own.
+    let isLatestPage = opening.messages.map(\.id) == snapshot.messages.map(\.id)
+    return try InitialState(
+      messages: opening.messages,
+      threadAnchor: .resolved(localThreadAnchor(db, peer: peer)),
+      loadedWindowMetadata: isLatestPage
+        ? snapshot.metadata
+        : loadedWindowMetadata(db, peer: peer, messages: opening.messages),
+      publicationRevision: publicationRevision,
+      openAnchor: opening.anchor,
+      unreadBoundary: opening.unreadBoundary,
+      uncachedUnreadBoundary: opening.uncachedUnreadBoundary
+    )
   }
 
   /// Set an observer to update the UI

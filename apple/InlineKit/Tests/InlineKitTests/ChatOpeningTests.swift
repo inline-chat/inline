@@ -447,6 +447,57 @@ struct ChatOpeningTests {
     #expect(state.messages.contains { $0.message.messageId == 2_200 })
     #expect(store.place(for: Self.peer) == shown)
   }
+
+  /// A chat shown without waiting (an iPad sidebar selection, a notification) opens where one read ahead does.
+  @Test("reading at once opens where reading ahead does", arguments: [
+    (unread: nil, saved: nil, anchor: .latest),
+    (unread: nil, saved: ChatReadingPlace(messageId: 1_000, offset: 12), anchor: .saved(ChatReadingPlace(messageId: 1_000, offset: 12))),
+    (unread: 2_000, saved: nil, anchor: .unread(boundary: 2_000)),
+    (unread: 2_000, saved: ChatReadingPlace(messageId: 1_000, offset: 12), anchor: .unread(boundary: 2_000)),
+  ] as [(unread: Int64?, saved: ChatReadingPlace?, anchor: ChatOpenAnchor)])
+  @MainActor
+  func readNowOpensWherePreparationDoes(
+    opening: (unread: Int64?, saved: ChatReadingPlace?, anchor: ChatOpenAnchor)
+  ) async throws {
+    let fixture = try await Fixture(messageCount: 2_400)
+    if let boundary = opening.unread {
+      try await fixture.setUnread(count: Int(2_400 - boundary), readInboxMaxId: boundary)
+    }
+    let ahead = try await fixture.prepare(saved: opening.saved)
+    let now = try fixture.readNow(saved: opening.saved)
+
+    #expect(now.openAnchor == opening.anchor)
+    #expect(now.openAnchor == ahead.openAnchor)
+    #expect(now.messages.map(\.id) == ahead.messages.map(\.id))
+    #expect(now.loadedWindowMetadata == ahead.loadedWindowMetadata)
+    #expect(now.unreadBoundary == ahead.unreadBoundary)
+    #expect(now.uncachedUnreadBoundary == ahead.uncachedUnreadBoundary)
+    #expect(now.publicationRevision == ahead.publicationRevision)
+  }
+
+  @Test @MainActor
+  func readNowClearsADroppedPlaceAndKeepsAShownOne() async throws {
+    let fixture = try await Fixture(messageCount: 2_400)
+    try await fixture.holeAround1_000()
+    let store = ChatReadingPlaceStore(accountId: { 1 })
+    func readNow() -> MessagesProgressiveViewModel.InitialState? {
+      ChatOpenPreparation.readNow(peer: Self.peer, store: store) { _, saved in try fixture.readNow(saved: saved) }
+    }
+
+    store.save(ChatReadingPlace(messageId: 1_020, offset: 0), for: Self.peer)
+    #expect(readNow()?.openAnchor == .latest)
+    #expect(store.place(for: Self.peer) == nil)
+
+    let shown = ChatReadingPlace(messageId: 2_200, offset: 8)
+    store.save(shown, for: Self.peer)
+    #expect(readNow()?.openAnchor == .saved(shown))
+    #expect(store.place(for: Self.peer) == shown)
+
+    // A failed read keeps the place; the list then opens on its own window.
+    struct ReadFailed: Error {}
+    #expect(ChatOpenPreparation.readNow(peer: Self.peer, store: store) { _, _ in throw ReadFailed() } == nil)
+    #expect(store.place(for: Self.peer) == shown)
+  }
 }
 
 private struct Fixture {
@@ -550,6 +601,12 @@ private struct Fixture {
   ) async throws -> MessagesProgressiveViewModel.InitialState {
     try await MessagesProgressiveViewModel.prepareInitialState(
       peer: peer, limit: limit, savedPlace: saved, database: database, publisher: publisher, currentUserId: 1
+    )
+  }
+
+  @MainActor func readNow(saved: ChatReadingPlace?) throws -> MessagesProgressiveViewModel.InitialState {
+    try MessagesProgressiveViewModel.initialStateNow(
+      peer: .thread(id: 1), limit: 60, savedPlace: saved, database: database, publisher: publisher, currentUserId: 1
     )
   }
 

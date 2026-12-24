@@ -57,6 +57,7 @@ public enum PerfHarnessFixture {
           try pruneJourneyAdditions(db)
         }
         try applyAutoDeleteDemo(db)
+        try applyUnreadDemo(db)
       }
     } catch {
       Log.scoped("PerfHarnessFixture").error("Perf harness seed failed", error: error)
@@ -110,6 +111,29 @@ public enum PerfHarnessFixture {
       Chat.Columns.autoDeletePeriod.set(to: period),
       Column("lastMsgId").set(to: messageId)
     )
+  }
+
+  /// `--perf-harness-unread`: Ben Ortiz's DM has unread messages after its 340th, and every chat's history is
+  /// known whole, so chats open at the unread line and at saved places as they do after a sync.
+  public static var unreadRequested: Bool { CommandLine.arguments.contains("--perf-harness-unread") }
+  private static let unreadChatId: Int64 = 702
+  private static let unreadAfter: Int64 = 340
+
+  private static func applyUnreadDemo(_ db: Database) throws {
+    guard unreadRequested else { return }
+    for spec in chats {
+      try MessageHistoryCoverageStore.subtractAll(
+        db, chatId: spec.id, lowerId: 1, upperId: MessageHistoryHole.positiveMessageIDMax
+      )
+    }
+    let unread = try Message
+      .filter(Column("chatId") == unreadChatId && Column("messageId") > unreadAfter && Column("fromId") != me)
+      .fetchCount(db)
+    guard var dialog = try Dialog.get(peerId: .user(id: 3)).fetchOne(db) else { return }
+    dialog.unreadCount = unread
+    dialog.readInboxMaxId = unreadAfter
+    dialog.serverReadInboxMaxId = unreadAfter
+    try dialog.update(db)
   }
 
   /// A fixed "now", so every launch seeds the same timestamps and day separators.
