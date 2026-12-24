@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import InlineKit
 import InlineProtocol
 import InlineSharedSnapshot
@@ -238,6 +239,42 @@ struct ShareContentTests {
     #expect(prepared.map(\.name) == ["notes.txt", "table.csv", "formatted.txt"])
     #expect(try prepared.map { try String(contentsOf: $0.url, encoding: .utf8) } == ["one", "a,b", "two"])
     #expect(prepared.map(\.mimeType) == ["text/plain", "text/csv", "text/plain"])
+  }
+
+  @Test("everything prepared is in the share's folder, where its thumbnail is written too")
+  func preparedInFolder() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = try ShareWorkspace(root: root)
+    let preparer = ShareFilePreparer(workspace: workspace)
+    func picture(_ type: UTType, frames: Int) throws -> URL {
+      let url = root.appendingPathComponent("picture").appendingPathExtension(for: type)
+      let file = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, frames, nil))
+      for frame in 0 ..< frames {
+        let context = try #require(CGContext(
+          data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: frame == 0 ? 1 : 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        CGImageDestinationAddImage(file, try #require(context.makeImage()), nil)
+      }
+      #expect(CGImageDestinationFinalize(file))
+      return url
+    }
+    let notes = root.appendingPathComponent("notes.txt")
+    try Data("one".utf8).write(to: notes)
+
+    var prepared: [PreparedShareFile] = []
+    for (url, kind) in try [(picture(.png, frames: 1), ShareFileKind.photo), (picture(.gif, frames: 3), .photo), (notes, .document)] {
+      try await prepared.append(preparer.prepare(ShareFile(source: .url(url), suggestedName: nil, typeIdentifier: nil, kind: kind)))
+    }
+    #expect(prepared.map(\.kind) == [.photo, .video, .document])
+    #expect(prepared[1].thumbnail != nil)
+    for file in prepared {
+      #expect(file.url.deletingLastPathComponent().standardizedFileURL.path == workspace.directory.standardizedFileURL.path)
+      #expect(file.byteCount > 0)
+    }
   }
 
   @Test("a text file's text, also given next to the file, goes once", arguments: ["string", "data", "file"])
