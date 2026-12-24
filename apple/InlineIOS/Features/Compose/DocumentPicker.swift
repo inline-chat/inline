@@ -88,7 +88,7 @@ extension ComposeView: UIDocumentPickerDelegate {
   }
 
   func canAttachFileToCurrentMessage() -> Bool {
-    guard let peerId, ChatState.shared.getState(peer: peerId).editingMessageId != nil else { return true }
+    guard isEditing else { return true }
     showFilesEditingFeedback(sending: false)
     return false
   }

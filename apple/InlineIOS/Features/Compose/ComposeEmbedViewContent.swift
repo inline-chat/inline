@@ -169,7 +169,8 @@ class ComposeEmbedViewContent: UIView, UIGestureRecognizerDelegate {
     case .reply:
       ChatState.shared.clearReplyingMessageId(peer: peerId)
     case .edit:
-      ChatState.shared.clearEditingMessageId(peer: peerId)
+      // Only the composer holds an edit.
+      break
     case .forward:
       ChatState.shared.clearForwarding(peer: peerId)
     }

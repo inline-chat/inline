@@ -282,7 +282,7 @@ final class MessageMenuActions: NSObject {
     var editAction: UIAction?
     if message.fromId == Auth.shared.getCurrentUserId() ?? 0, message.hasText, !message.isGridTranscript {
       editAction = UIAction(title: String(localized: "Edit"), image: UIImage(systemName: "bubble.and.pencil")) { _ in
-        ChatState.shared.setEditingMessageId(peer: message.peerId, id: message.messageId)
+        ChatState.shared.editMessage(peer: message.peerId, id: message.messageId)
       }
     }
 

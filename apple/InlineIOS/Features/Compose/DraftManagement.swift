@@ -94,7 +94,9 @@ extension ComposeView {
 
   private var canRestoreDraft: Bool {
     let normalizedText = (textView.text ?? "").replacingOccurrences(of: "\u{FFFC}", with: "")
-    return normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+    // An editor emptied during an edit is still the edit's: a draft put there would be sent as the message.
+    return !isEditing &&
+      normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
       attachmentItems.isEmpty &&
       pendingVideoAttachments.isEmpty &&
       !isVoiceActive

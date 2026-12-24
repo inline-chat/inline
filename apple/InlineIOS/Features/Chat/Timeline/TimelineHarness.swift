@@ -120,7 +120,6 @@ final class TimelineHarnessModel {
       // Chat state is saved in user defaults and the fixture's peer is the same every launch, so a reply
       // left by one run would otherwise raise the composer for the next.
       ChatState.shared.clearReplyingMessageId(peer: fixture.peer)
-      ChatState.shared.clearEditingMessageId(peer: fixture.peer)
       if uncached {
         let latency = TimelineHarnessRootView.argument("--timeline-harness-fetch-ms").flatMap(Int.init) ?? 600
         let fails = arguments.contains("--timeline-harness-fetch-fails")
@@ -256,7 +255,7 @@ private struct TimelineHarnessScreen: View {
           Button("Compose edit") {
             model.run { fixture in
               guard let id = try fixture.newestOutgoingMessageId() else { return }
-              ChatState.shared.setEditingMessageId(peer: fixture.peer, id: id)
+              ChatState.shared.editMessage(peer: fixture.peer, id: id)
             }
           }
           Button("Compose reply") {
@@ -268,7 +267,7 @@ private struct TimelineHarnessScreen: View {
           Button("Compose clear") {
             guard let peer = model.fixture?.peer else { return }
             ChatState.shared.clearReplyingMessageId(peer: peer)
-            ChatState.shared.clearEditingMessageId(peer: peer)
+            model.box.container?.composeView.dismissEmbed(mode: .edit)
           }
           // The attachment strip coming and going (a picked photo, then its thumbnail's close button).
           Button("Compose photo") { model.box.container?.debugAddComposeImage() }
