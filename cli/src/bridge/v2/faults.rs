@@ -3512,6 +3512,52 @@ async fn a_guests_message_waits_until_inline_says_what_they_may_do() {
     }
 }
 
+/// `/stop` drops every message its thread still holds while Inline doesn't
+/// answer: also a guest's, when it is what they may do that isn't known.
+#[tokio::test]
+async fn a_stop_drops_a_guests_message_that_still_waits() {
+    use proto::DialogFollowMode::Unspecified;
+    let from_guest = |event: ClientEvent| {
+        let ClientEvent::MessageStored { mut message } = event else {
+            unreachable!()
+        };
+        message.sender_id = InlineId::new(3);
+        ClientEvent::MessageStored { message }
+    };
+    let (_owner, backend, harness, _stop, _cleanup) = running_with_owner_away().await;
+    let threads = threads(&backend, &[(21, 2, Unspecified), (31, 1, Unspecified)]);
+    {
+        let mut threads = threads.lock().unwrap();
+        threads.guest = Some(Guest::Named);
+        threads.guest_unread = true;
+    }
+    // In the agent's own thread and in one between people, where it works.
+    backend.push_event_batch(vec![typed(21, 621, "one"), mention(31, 622)]);
+    until(|| texts(&harness).len() == 2).await;
+    let posts = threads.lock().unwrap().posts;
+    backend.push_event_batch(vec![
+        from_guest(typed(21, 623, "wait for me")),
+        from_guest(mention(31, 624)),
+    ]);
+    refused_for_long(&threads, 2).await;
+    backend.push_event_batch(vec![
+        typed(21, 625, "/stop"),
+        typed(31, 626, "/stop@fault_bot"),
+    ]);
+    // Both threads hear what it did.
+    until(|| threads.lock().unwrap().posts >= posts + 2).await;
+    threads.lock().unwrap().guest_unread = false;
+    backend.push_event_batch(vec![
+        typed(21, 627, "next"),
+        from_guest(typed(21, 628, "and me")),
+        mention(31, 629),
+    ]);
+    until(|| texts(&harness).len() == 5).await;
+    let dropped = [(21, 623), (31, 624)].map(|(chat, n)| input_id(2, chat, n, "direct"));
+    let received = received_ids(&harness);
+    assert!(dropped.iter().all(|id| !received.contains(id)));
+}
+
 /// Another agent may do what its owner may. While Inline doesn't say whose it
 /// is, its message waits as well. Once that is known, the list of grants isn't
 /// needed for it.
