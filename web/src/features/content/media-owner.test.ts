@@ -3,7 +3,7 @@ import type { ChatID, MessageID, UserID } from "@inline/ids"
 import { describe, expect, it } from "vitest"
 import { createContentEnv } from "./env"
 import { RowContent } from "./row-content"
-import { ringFraction, showsUpload } from "./upload"
+import { downloadFraction, downloadSizeText, showsUpload, uploadFraction } from "./transfer"
 
 const row = (extra: Partial<MessageRow> = {}): MessageRow => ({
   kind: "message",
@@ -58,8 +58,20 @@ describe("upload overlay rules", () => {
       false,
       false,
     ])
-    expect(ringFraction({ phase: "pending", fraction: undefined })).toBe(0.04)
-    expect(ringFraction({ phase: "uploading", fraction: 0.5 })).toBe(0.5)
-    expect(ringFraction({ phase: "processing", fraction: 1 })).toBe(1)
+    expect(uploadFraction({ phase: "pending", fraction: undefined })).toBe(0.04)
+    expect(uploadFraction({ phase: "uploading", fraction: 0.5 })).toBe(0.5)
+    expect(uploadFraction({ phase: "processing", fraction: 1 })).toBe(1)
+  })
+})
+
+describe("download rules", () => {
+  it("shows how far a file is, and its size alone until some of it is here", () => {
+    expect(downloadFraction({ received: 0, total: 5_000_000 })).toBe(0.04)
+    expect(downloadFraction({ received: 1_200_000, total: 5_000_000 })).toBeCloseTo(0.24)
+    // The size is not known yet.
+    expect(downloadFraction({ received: 1_200_000, total: 0 })).toBe(0.04)
+    expect(downloadSizeText("5 MB", undefined, "en")).toBe("5 MB")
+    expect(downloadSizeText("5 MB", { received: 0, total: 5_000_000 }, "en")).toBe("5 MB")
+    expect(downloadSizeText("5 MB", { received: 1_200_000, total: 5_000_000 }, "en")).toBe("1.2 MB / 5 MB")
   })
 })

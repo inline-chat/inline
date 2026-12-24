@@ -24,8 +24,10 @@ export {
   type ContentLayout,
   type ContentNames,
   createContentEnv,
+  type DownloadProgress,
   type OpenMediaInput,
   type PersonPresentation,
+  type RowDownloads,
 } from "./env"
 export { displayFileName, downloadFileName, splitFileName, UNNAMED_FILE, type FileNameParts } from "./file-name"
 export { FormController, formLockReason, type FormSubmit } from "./form-controller"
@@ -63,6 +65,6 @@ export {
   type MessageContentProps,
 } from "./MessageContent"
 export { RichTextView } from "./RichText"
-export { MINIMUM_UPLOAD_FRACTION, ringFraction, showsUpload } from "./upload"
-export { UploadOverlay } from "./UploadOverlay"
+export { downloadFraction, downloadSizeText, MINIMUM_RING_FRACTION, showsUpload, uploadFraction } from "./transfer"
+export { DownloadButton, DownloadOverlay, UploadOverlay } from "./TransferViews"
 export { ForwardLine, RepliesSummary, ServiceRow, type ServiceRowProps, ViaLine } from "./ServiceViews"

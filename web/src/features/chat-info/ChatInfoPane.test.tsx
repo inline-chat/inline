@@ -4,14 +4,15 @@
  * header, the participants list and the Add People picker, with no reports
  * from Solid (no untracked reads).
  */
-import type { ChatRow, DialogRow, UserRow } from "@inline/core-protocol"
+import type { ChatRow, DialogRow, MessageRow, UserRow } from "@inline/core-protocol"
 import { rowKey } from "@inline/core-protocol"
 import { chatId as toChatId, spaceId as toSpaceId, userId as toUserId, type DialogID } from "@inline/ids"
-import { computed } from "@inline/reactive"
+import { computed, signal } from "@inline/reactive"
 import { mount, update, type Mounted } from "@inline/reactive/solid/testing"
 import { IntentTracker } from "@inline/view/features"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createChatInfoModel, type ChatInfoModel } from "./chat-info-model"
+import type { DownloadProgress } from "../content"
+import { createChatInfoModel, type ChatInfoMediaOptions, type ChatInfoModel } from "./chat-info-model"
 import { ChatInfoPane } from "./ChatInfoPane"
 import { testHarness, type TestHarness } from "./testing"
 
@@ -63,7 +64,7 @@ afterEach(() => {
   expect(reports).toEqual([])
 })
 
-const setup = async () => {
+const setup = async (media?: ChatInfoMediaOptions) => {
   h = testHarness({ me })
   const t = h
   t.core.setUsers(users)
@@ -81,6 +82,7 @@ const setup = async () => {
     intents: tracker,
     onOpenProfile: () => {},
     clock: t.time,
+    ...(media ? { media } : {}),
   })
   const m = model
   mounted = mount(() => <ChatInfoPane model={m} />)
@@ -109,6 +111,42 @@ describe("ChatInfoPane", () => {
     update(() => {})
     update(() => m.tabsController.select("settings"))
     expect(container.textContent).toContain("Mark as Unread")
+  })
+
+  it("saves a file from its row, showing how far it is with Cancel in place of Download", async () => {
+    const progress = signal<DownloadProgress | undefined>(undefined)
+    const calls: string[] = []
+    const { t, m, container } = await setup({
+      sources: {} as never,
+      downloads: {
+        progress: () => progress.get(),
+        start: (rowId) => void calls.push(`start ${rowId}`),
+        cancel: (rowId) => void calls.push(`cancel ${rowId}`),
+      },
+    })
+    const file = {
+      kind: "message",
+      id: `${thread.id}:4`,
+      chatId: thread.id,
+      messageId: "4",
+      fromId: me,
+      out: true,
+      date: 1,
+      text: "",
+      state: "sent",
+      media: { kind: "document", document: { id: "8", fileName: "plan.pdf", mimeType: "application/pdf", size: 5_000_000 } },
+    } as unknown as MessageRow
+    t.core.setChatMedia(thread.id, "files", [file], { loading: false, hasMore: false, fetched: true })
+    update(() => m.tabsController.select("files"))
+    await t.flush()
+    update(() => {})
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Download plan.pdf"]')!
+    button.click()
+    update(() => progress.set({ received: 1_200_000, total: 5_000_000 }))
+    expect(container.textContent).toContain("1.2 MB / 5 MB")
+    expect([button.textContent, button.getAttribute("aria-label")]).toEqual(["Cancel", "Cancel download of plan.pdf"])
+    button.click()
+    expect(calls).toEqual([`start ${file.id}`, `cancel ${file.id}`])
   })
 
   it("opens Add People with its search field", async () => {

@@ -170,45 +170,11 @@ describe("bot buttons", () => {
 })
 
 describe("downloads", () => {
-  const doc = (fileName: string) => ({ kind: "document", document: { id: "f1", fileName, mimeType: "application/pdf", size: 3 } }) as never
-
-  it("saves a document's file from the core under a safe name, and says so when it cannot", async () => {
-    const subscribed: unknown[] = []
-    let resource: ReturnType<typeof signal<unknown>> | undefined
-    const client = {
-      subscribe: (query: unknown) => {
-        subscribed.push(query)
-        resource = signal<unknown>(undefined)
-        return { resource, unsubscribe: () => void subscribed.push("unsubscribe") } as never
-      },
-    }
-    const saved: string[] = []
-    const s = setup({
-      files: {
-        client,
-        target: (row) => (row === rowId ? { chatId: "5" as ChatID, messageId: "1" as MessageID } : undefined),
-        save: (blob, name) => void saved.push(`${name}:${blob.size}`),
-      },
-    })
-    const h = handlers(s)
-    h.onDownload?.({ rowId, media: doc("invoice\u202Efdp.exe/../x") })
-    expect(subscribed[0]).toEqual({ kind: "media", media: { kind: "message", chatId: "5", messageId: "1" }, priority: "opened" })
-    resource!.set({ kind: "media", state: "downloading" })
-    resource!.set({ kind: "media", state: "ready", blob: new Blob(["abc"]) })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // Bidi controls gone, path separators replaced.
-    expect(saved).toEqual(["invoicefdp.exe_.._x:3"])
-    expect(subscribed).toContain("unsubscribe")
-
-    h.onDownload?.({ rowId, media: doc("a.pdf") })
-    resource!.set({ kind: "media", state: "failed" })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(saved).toHaveLength(1)
-    expect(s.toasts.at(-1)).toMatchObject({ title: "Couldn't download the file", tone: "error" })
-
-    // A row still sending has no file on the server yet: nothing is asked.
-    h.onDownload?.({ rowId: "5:r9" as MessageRowId, media: doc("b.pdf") })
-    expect(subscribed.filter((entry) => entry !== "unsubscribe")).toHaveLength(2)
+  it("are the session's, made once the content chunk is there", () => {
+    const downloads = { progress: () => undefined, start: () => {}, cancel: () => {} }
+    const s = setup({ downloads: () => downloads })
+    s.arrive()
+    expect(s.content.env.peek()?.downloads).toBe(downloads)
   })
 })
 

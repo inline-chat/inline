@@ -258,7 +258,9 @@ export const mediaSpec = (
     }
     case "document": {
       const [fileName, mimeType] = random.pick(DOCUMENTS)
-      return { kind: "document", seed, fileName, mimeType, size: random.int(800, 60_000) }
+      // The archive takes several parts, so its download has a progress to see.
+      const size = mimeType === "application/zip" ? random.int(4_000_000, 12_000_000) : random.int(800, 60_000)
+      return { kind: "document", seed, fileName, mimeType, size }
     }
     case "voice":
       return { kind: "voice", seed, duration: random.int(2, 40) }

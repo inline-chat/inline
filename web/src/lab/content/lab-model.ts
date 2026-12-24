@@ -258,7 +258,6 @@ export class ContentLab {
   #handlers(): ContentHandlers {
     return {
       onOpenMedia: (input) => this.note(`Open ${input.kind} ${input.key}${input.index !== undefined ? ` (#${input.index + 1})` : ""} in the viewer`),
-      onDownload: (input) => this.note(`Download ${input.media.kind === "document" ? input.media.document.fileName : input.media.kind}`),
       onSubmitForm: async (input) => {
         this.note(`Submitting ${input.formId}: ${JSON.stringify(input.values)}`)
         await delay(800)
@@ -317,6 +316,11 @@ export class ContentLab {
       previews: this.#previews,
       loaded: new LoadedMedia(),
       handlers: this.#handlers(),
+      downloads: {
+        progress: () => undefined,
+        start: (_, media) => this.note(`Download ${media.kind === "document" ? media.document.fileName : media.kind}`),
+        cancel: () => {},
+      },
       me: VIEWER_ID,
       canUse: (grant) => grant !== "approve" || this.canApprove.peek(),
       names: {

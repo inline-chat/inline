@@ -1,17 +1,19 @@
 /**
- * Saving a message's file (a document row's Download button): the bytes come
- * from the core's media layer (`media` query, priority `opened`: the user
- * asked, so no auto-download limit), and the browser saves them from an
- * object URL under a name made safe by `downloadFileName` (bidirectional
- * controls and path separators removed). The file never comes from a URL a
- * page could choose, and the name is never the server's string unchecked.
+ * Saving a message's file: a document row's Download, a file in chat info,
+ * Save in a message's menu. The bytes come from the core's media layer
+ * (`media` query, priority `opened`: the user asked, so no auto-download
+ * limit), and the browser saves them from an object URL under a name made
+ * safe by `downloadFileName` (bidirectional controls and path separators
+ * removed). The file never comes from a URL a page could choose, and the
+ * name is never the server's string unchecked.
  *
  * Framework-free; the DOM part (`saveBlob`) takes the document.
  */
 
 import type { MediaContent, MediaResource, MessageRowId } from "@inline/core-protocol"
 import type { ChatID, MessageID } from "@inline/ids"
-import { effect, type Dispose, type StoreClient } from "@inline/reactive"
+import { effect, signal, type Dispose, type ReadSignal, type StoreClient } from "@inline/reactive"
+import type { DownloadProgress, RowDownloads } from "../content/env"
 import { downloadFileName } from "../content/file-name"
 
 export type DownloadTarget = { readonly chatId: ChatID; readonly messageId: MessageID }
@@ -24,13 +26,20 @@ export class DownloadFailed extends Error {
   }
 }
 
+export type FetchOptions = {
+  readonly signal?: AbortSignal
+  /** While the file is on its way; not called for one that is on the device. */
+  readonly onProgress?: (progress: DownloadProgress) => void
+}
+
 /**
  * The message's file as a `Blob`, once the core has it. Subscribes to the
  * file with priority `opened` and resolves on `ready`, rejects on `failed`
  * or an abort; unsubscribes either way.
  */
-export const messageFileBlob = (client: Pick<StoreClient, "subscribe">, target: DownloadTarget, signal?: AbortSignal): Promise<Blob> =>
+export const messageFileBlob = (client: Pick<StoreClient, "subscribe">, target: DownloadTarget, options: FetchOptions = {}): Promise<Blob> =>
   new Promise<Blob>((resolve, reject) => {
+    const { signal, onProgress } = options
     if (signal?.aborted) {
       reject(new DownloadFailed("aborted"))
       return
@@ -66,6 +75,8 @@ export const messageFileBlob = (client: Pick<StoreClient, "subscribe">, target: 
       } else if (value.state === "failed") {
         finish()
         reject(new DownloadFailed("failed"))
+      } else if (value.state === "queued" || value.state === "downloading") {
+        onProgress?.({ received: value.receivedBytes ?? 0, total: value.totalBytes ?? 0 })
       }
     })
   })
@@ -124,7 +135,7 @@ export const saveBlob = (
 /** Said when a file could not be saved. */
 export const downloadFailedText = { title: "Couldn't download the file", description: "Check your connection and try again." } as const
 
-export type MessageFileDownload = {
+export type FileDownloadsOptions = {
   readonly client: Pick<StoreClient, "subscribe">
   /** The message a row shows; undefined for a row still sending (no server ID: nothing to fetch). */
   readonly target: (rowId: MessageRowId) => DownloadTarget | undefined
@@ -134,23 +145,52 @@ export type MessageFileDownload = {
   readonly toast?: (input: { readonly title: string; readonly description?: string; readonly tone?: "error" }) => void
 }
 
+type Running = { readonly abort: AbortController; readonly progress: ReadSignal<DownloadProgress | undefined> }
+
 /**
- * A row's Download (a document in the message list, a file in chat info's
- * Files tab): the file from the core, saved under `downloadFileName` of the
- * sender's name (never the raw string). Resolves with the name it saved
- * under, or undefined (nothing to fetch, or a failure, which is said).
+ * The files being saved now, by the row they were asked from. One per
+ * session: a download goes on when its chat is left, and shows wherever its
+ * message does.
  */
-export const downloadMessageFile = async (options: MessageFileDownload, rowId: MessageRowId, media: MediaContent): Promise<string | undefined> => {
-  const target = options.target(rowId)
-  if (!target) return undefined
-  const name = mediaFileName(media, target.messageId)
-  try {
-    const blob = await messageFileBlob(options.client, target)
-    if (options.save) options.save(blob, name)
-    else saveBlob(document, blob, name)
-    return name
-  } catch {
-    options.toast?.({ ...downloadFailedText, tone: "error" })
-    return undefined
+export class FileDownloads implements RowDownloads {
+  readonly #options: FileDownloadsOptions
+  readonly #running = signal<ReadonlyMap<MessageRowId, Running>>(new Map())
+
+  constructor(options: FileDownloadsOptions) {
+    this.#options = options
+  }
+
+  progress(rowId: MessageRowId): DownloadProgress | undefined {
+    return this.#running.get().get(rowId)?.progress.get()
+  }
+
+  /** Fetch a row's file and save it, once however often it is asked for meanwhile. Settles when saved, canceled or failed (which is said). */
+  async start(rowId: MessageRowId, media: MediaContent): Promise<void> {
+    const { client, save, toast } = this.#options
+    const target = this.#options.target(rowId)
+    if (!target || this.#running.peek().has(rowId)) return
+    const abort = new AbortController()
+    const progress = signal<DownloadProgress | undefined>(undefined)
+    this.#running.set(new Map(this.#running.peek()).set(rowId, { abort, progress }))
+    try {
+      const blob = await messageFileBlob(client, target, { signal: abort.signal, onProgress: (next) => progress.set(next) })
+      const name = mediaFileName(media, target.messageId)
+      if (save) save(blob, name)
+      else saveBlob(document, blob, name)
+    } catch {
+      if (!abort.signal.aborted) toast?.({ ...downloadFailedText, tone: "error" })
+    } finally {
+      const running = new Map(this.#running.peek())
+      running.delete(rowId)
+      this.#running.set(running)
+    }
+  }
+
+  cancel(rowId: MessageRowId): void {
+    this.#running.peek().get(rowId)?.abort.abort()
+  }
+
+  dispose(): void {
+    for (const { abort } of this.#running.peek().values()) abort.abort()
   }
 }

@@ -28,8 +28,8 @@ export type ChatInfoMediaInput = {
   readonly sources: () => ChatInfoMediaOptions["sources"]
   /** The app's media viewer: the photo or video, the rows to step through (oldest first), the sources. */
   readonly openMedia?: (input: OpenMediaInput, rows: () => readonly MessageRow[], sources: ChatInfoMediaOptions["sources"]) => void
-  /** A file row's Download (`downloadMessageFile`, as the message list's). */
-  readonly download?: ChatInfoMediaOptions["onDownload"]
+  /** A file row's Download (the session's, as the message list's). */
+  readonly downloads?: ChatInfoMediaOptions["downloads"]
   /** A link row (the app's link handler). */
   readonly openLink?: (url: string) => void
 }
@@ -87,7 +87,7 @@ export const chatInfoOptions = (input: ChatInfoPaneInput): ChatInfoModelOptions 
                     media.openMedia?.(open, () => chatInfoMediaRows(input.model?.(), (key) => session.client.store.peekRow(key)), sources),
                 }
               : {}),
-            ...(media.download ? { onDownload: media.download } : {}),
+            ...(media.downloads ? { downloads: media.downloads } : {}),
             ...(media.openLink ? { onOpenLink: media.openLink } : {}),
           },
         }

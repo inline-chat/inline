@@ -142,13 +142,7 @@ export function ChatPane(props: ChatPaneProps) {
       },
       confirm: (request) => shell.messageActions.ask(request),
       toast: (toast) => void shell.toasts.show({ duration: 4000, ...toast }),
-      files: {
-        client: session.client,
-        target: (rowId) => {
-          const target = session.actions.target(rowId)
-          return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
-        },
-      },
+      downloads: (chunk) => shell.fileDownloads(chunk.FileDownloads),
       ...(shell.mediaViewer
         ? {
             openMedia: (input, sources) =>

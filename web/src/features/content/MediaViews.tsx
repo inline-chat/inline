@@ -26,7 +26,7 @@ import {
 } from "@inline/chat-ui"
 import type { MediaContent, PhotoInfo } from "@inline/core-protocol"
 import { attach, attachCurrent, createDerivedModel } from "@inline/reactive/solid"
-import { IconButton, sx } from "@inline/ui/solid"
+import { sx } from "@inline/ui/solid"
 import { color } from "@inline/ui/tokens/color.stylex"
 import { font } from "@inline/ui/tokens/font.stylex"
 import { motion } from "@inline/ui/tokens/motion.stylex"
@@ -36,7 +36,7 @@ import type { JSX } from "@solidjs/web"
 import { type Accessor, createMemo, For, Show, untrack } from "solid-js"
 import { displayFileName, splitFileName } from "./file-name"
 import type { GifPlaybackController } from "./gif-playback"
-import { DownloadIcon, FileKindIcon, ImageOffIcon, PauseIcon, PlayIcon, RetryIcon } from "./icons"
+import { FileKindIcon, ImageOffIcon, PauseIcon, PlayIcon, RetryIcon } from "./icons"
 import { RevealController, type RevealStatus } from "./reveal"
 import type { RowContent } from "./row-content"
 import { listShownPhoto } from "./shown-photos"
@@ -48,8 +48,8 @@ import {
   type MediaSourceState,
   type UploadSource,
 } from "./sources"
-import { showsUpload } from "./upload"
-import { UploadOverlay } from "./UploadOverlay"
+import { downloadSizeText, showsUpload } from "./transfer"
+import { DownloadButton, DownloadOverlay, UploadOverlay } from "./TransferViews"
 import type { VoiceNote } from "./voice-playback"
 
 const MEDIA_RADIUS = "13px" // mediaMetrics.cornerRadius
@@ -270,6 +270,7 @@ export function VisualMedia(props: {
 }) {
   const label = () =>
     props.media.sticker ? "Sticker" : props.media.kind === "photo" ? "Photo" : props.media.kind === "gif" ? "GIF" : "Video"
+  const noun = () => label().toLowerCase()
   const image = createRevealedImage(() => ({
     ctx: props.ctx,
     mediaKey: props.media.key,
@@ -285,6 +286,8 @@ export function VisualMedia(props: {
     () => props.ctx,
     () => props.owner,
   )
+  /** Being saved (Save in the message's menu). */
+  const download = () => props.ctx.env.downloads?.progress(props.ctx.rowId)
   const open = () => {
     const onOpenMedia = props.ctx.env.handlers.onOpenMedia
     const media = props.media
@@ -317,7 +320,7 @@ export function VisualMedia(props: {
           fit={props.media.sticker ? "contain" : "cover"}
         />
         <Show when={gifSource()}>{(source) => <GifLayer ctx={props.ctx} source={source()} />}</Show>
-        {props.media.kind === "video" && !upload() && (
+        {props.media.kind === "video" && !upload() && !download() && (
           <span aria-hidden="true" {...stylex.attrs(styles.play)}>
             <PlayIcon size={18} />
           </span>
@@ -333,10 +336,17 @@ export function VisualMedia(props: {
           </span>
         )}
       </button>
-      <Show when={upload()} fallback={image.status() === "failed" && <RetryOverlay onRetry={image.retry} />}>
-        {(upload) => (
-          <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun={label().toLowerCase()} />
-        )}
+      <Show
+        when={upload()}
+        fallback={
+          <Show when={download()} fallback={image.status() === "failed" && <RetryOverlay onRetry={image.retry} />}>
+            {(progress) => (
+              <DownloadOverlay progress={progress()} noun={noun()} onCancel={() => props.ctx.env.downloads?.cancel(props.ctx.rowId)} />
+            )}
+          </Show>
+        }
+      >
+        {(upload) => <UploadOverlay upload={upload().source} state={upload().state} variant="media" noun={noun()} />}
       </Show>
     </div>
   )
@@ -528,15 +538,15 @@ export function DocumentRow(props: {
           {name().tail && <span {...stylex.attrs(styles.fileTail)}>{name().tail}</span>}
         </span>
         <span {...sx(styles.fileMeta, outgoing() ? styles.onAccentSecondary : styles.secondary)}>
-          {props.model.sizeText}
+          {downloadSizeText(props.model.sizeText, props.ctx.env.downloads?.progress(props.ctx.rowId), props.ctx.env.layout.locale)}
         </span>
       </span>
-      <IconButton
-        label={`Download ${displayName()}`}
-        icon={<DownloadIcon />}
-        size="small"
-        disabled={!props.ctx.env.handlers.onDownload}
-        onClick={() => props.ctx.env.handlers.onDownload?.({ rowId: props.ctx.rowId, media: props.raw })}
+      <DownloadButton
+        // Not one that is still being sent: the server has nothing to give yet.
+        downloads={props.owner && showsUpload(props.owner.state) ? undefined : props.ctx.env.downloads}
+        rowId={props.ctx.rowId}
+        media={props.raw}
+        name={displayName()}
         style={outgoing() ? styles.onAccentControl : undefined}
       />
     </div>

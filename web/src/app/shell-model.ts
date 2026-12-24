@@ -31,6 +31,7 @@ import { destinationChatId, type AccountSession, type MessageTarget } from "@inl
 import { toPngBlob, writeClipboardImage, type ClipboardImageEnv } from "@inline/platform"
 import { SessionAttachments, type AttachmentsChunkSource } from "../features/chat/chat-attachments"
 import type { ChatFind } from "../features/chat/chat-find"
+import type { FileDownloads } from "../features/chat/download"
 import { MediaViewerHost, type MediaViewerChunkSource, type ViewerKeyboard } from "../features/chat/media-viewer-host"
 import { MessageActions, messageRowRect, type MessageLayersFactory } from "../features/chat/message-actions"
 import { registerFindCommands } from "../features/find/commands"
@@ -204,6 +205,7 @@ export class ShellModel {
   readonly #quickSearch = signal<QuickSearchWiring | undefined>(undefined)
   readonly #finds = signal<ReadonlyMap<PaneId, PaneFind>>(new Map())
   #media: { dispose(): void } | undefined
+  #downloads: FileDownloads | undefined
   #pageForms: { readonly unsaved: boolean; dispose(): void } | undefined
   #quickSearchLoad: Promise<QuickSearchWiring | undefined> | undefined
   /** What is typed while Quick Search loads for a Mod+K. */
@@ -273,22 +275,10 @@ export class ShellModel {
               return !!selection && !selection.isCollapsed && selection.toString().length > 0
             },
             rowRect: (rowId: Parameters<typeof messageRowRect>[1]) => messageRowRect(doc, rowId),
-            saveMedia: (target: MessageTarget) => {
-              const media = target.row.media
-              if (!media || target.messageId === undefined) return
-              const messageId = target.messageId
+            saveMedia: ({ rowId, row }: MessageTarget) => {
+              const { media } = row
               // The download code loads on first use (it is not on the first frame).
-              void import("../features/chat/download").then(({ downloadMessageFile }) =>
-                downloadMessageFile(
-                  {
-                    client: this.session.client,
-                    target: () => ({ chatId: target.chatId, messageId }),
-                    toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
-                  },
-                  target.rowId,
-                  media,
-                ),
-              )
+              if (media) void import("../features/chat/download").then(({ FileDownloads }) => this.fileDownloads(FileDownloads).start(rowId, media))
             },
             copyImage: (target: MessageTarget) => {
               if (target.messageId === undefined) return
@@ -490,6 +480,19 @@ export class ShellModel {
   mediaSources<T extends { dispose(): void }>(create: () => T): T {
     if (!this.#media) this.#media = create()
     return this.#media as T
+  }
+
+  /** The session's file downloads, made on first use by whoever has the code: every place that saves a file shows the same ones. */
+  fileDownloads(Downloads: typeof FileDownloads): FileDownloads {
+    this.#downloads ??= new Downloads({
+      client: this.session.client,
+      target: (rowId) => {
+        const target = this.session.actions.target(rowId)
+        return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
+      },
+      toast: (input) => void this.toasts.show({ duration: 4000, ...input }),
+    })
+    return this.#downloads
   }
 
   /**
@@ -706,6 +709,7 @@ export class ShellModel {
     this.composeActivity.dispose()
     this.mediaViewer?.dispose()
     this.attachments?.dispose()
+    this.#downloads?.dispose()
     this.#media?.dispose()
     this.#media = undefined
     this.#pageForms?.dispose()

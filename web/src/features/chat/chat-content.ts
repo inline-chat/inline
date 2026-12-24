@@ -33,14 +33,13 @@
 
 import type { FormSubmissionValue, MessageRowId, rowKey } from "@inline/core-protocol"
 import type { ChatID, UserID } from "@inline/ids"
-import { effect, signal, untracked, type Dispose, type ReadSignal, type StoreClient } from "@inline/reactive"
+import { effect, signal, untracked, type Dispose, type ReadSignal } from "@inline/reactive"
 import type { ToastTone } from "@inline/ui"
 import type { Destination, OpenIntent } from "@inline/view"
 import type { ActionHandle } from "@inline/view/features"
-import type { ContentEnv, MediaSources, OpenMediaInput } from "../content"
+import type { ContentEnv, MediaSources, OpenMediaInput, RowDownloads } from "../content"
 import { PreviewUrls } from "../content/preview-urls"
 import type { ContentChunk } from "./content-chunk"
-import type { DownloadTarget } from "./download"
 import type { ConfirmRequest } from "./message-actions"
 
 /** The chunk as a loadable (`AppViews.content`). */
@@ -85,17 +84,8 @@ export type ChatContentOptions = {
   readonly toast?: (toast: ContentToast) => void
   /** Open the media viewer at this media, over the media layer the content uses. */
   readonly openMedia?: (input: OpenMediaInput, sources: MediaSources) => void
-  /**
-   * A document's Download: the row's file from the core (`client`, the row's
-   * message by `target`), saved under `downloadFileName(...)` by `save`
-   * (default: an `<a download>` over an object URL). The work is in the
-   * content chunk (`content-handlers.ts`, `download.ts`).
-   */
-  readonly files?: {
-    readonly client: Pick<StoreClient, "subscribe">
-    readonly target: (rowId: MessageRowId) => DownloadTarget | undefined
-    readonly save?: (blob: Blob, name: string) => void
-  }
+  /** The session's file downloads, made from the chunk once per session. */
+  readonly downloads?: (chunk: ContentChunk) => RowDownloads
 }
 
 export class ChatContent {
@@ -165,6 +155,7 @@ export class ChatContent {
         names: chunk.contentNames(this.#options.peekRow),
         me: this.#options.userId,
         previews: this.previews,
+        downloads: this.#options.downloads?.(chunk),
         ...(sources ? { sources } : {}),
       }),
     )

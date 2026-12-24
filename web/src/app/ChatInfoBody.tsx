@@ -9,7 +9,7 @@
  * the same one the message lists use, so a thumbnail held by both is
  * fetched once; this chunk imports its factory, which the bundler shares
  * with the content chunk), open photos and videos in the app's viewer, and
- * save files as the message list does.
+ * save files through the downloads the message lists use.
  */
 
 import type { ChatID } from "@inline/ids"
@@ -20,7 +20,7 @@ import { ChatInfoPane, createChatInfoModel, type ChatInfoModel } from "../featur
 import { ThreadSettings } from "../features/account-panes"
 import type { ChatRow } from "@inline/core-protocol"
 import { createMemo, Show } from "solid-js"
-import { downloadMessageFile } from "../features/chat/download"
+import { FileDownloads } from "../features/chat/download"
 import { createCoreMediaSources } from "../features/media/sources"
 import { chatInfoOptions } from "./chat-info-pane"
 import type { AppServices } from "./services"
@@ -50,19 +50,7 @@ export function ChatInfoBody(props: {
         media: {
           sources: () => shell.mediaSources(() => createCoreMediaSources({ client: session.client })),
           ...(shell.mediaViewer ? { openMedia: (input, rows, sources) => void shell.mediaViewer?.open({ input, rows, sources }) } : {}),
-          download: ({ rowId, media }) =>
-            void downloadMessageFile(
-              {
-                client: session.client,
-                target: (id) => {
-                  const target = session.actions.target(id)
-                  return target?.messageId !== undefined ? { chatId: target.chatId, messageId: target.messageId } : undefined
-                },
-                toast,
-              },
-              rowId,
-              media,
-            ),
+          downloads: shell.fileDownloads(FileDownloads),
           // App links open in the app, as in messages; others in a new tab through the platform's allowlist.
           openLink: (url) => {
             const destination = services.parseAppLink(url)

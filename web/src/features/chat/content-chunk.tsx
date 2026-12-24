@@ -14,6 +14,8 @@ import { serviceRowModel } from "@inline/chat-ui"
 export { createContentEnv }
 /** The real media layer over the core's `media` query (`features/media`), created once per session. */
 export { createCoreMediaSources } from "../media/sources"
+/** Saving files, one list per session. */
+export { FileDownloads } from "./download"
 /** What the content calls in the pane, and how it names people. */
 export { contentHandlers, contentNames } from "./content-handlers"
 /** What the title strip's and the pinned bar's menus offer. */
