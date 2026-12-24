@@ -398,7 +398,7 @@ export const sendMessage = async (input: Input, context: FunctionContext): Promi
 
   if (input.nudge) {
     mediaType = "nudge"
-  } else if (input.stickerId) {
+  } else if (input.stickerId !== undefined) {
     // The sticker's still picture is the message's photo, for clients and notifications that don't play stickers.
     const found = await findSendableSticker(input.stickerId, { forwarding: input.isForward ?? false })
     dbFullPhoto = found && await FileModel.getPhotoById(BigInt(found.photoId))

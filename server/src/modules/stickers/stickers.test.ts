@@ -482,6 +482,15 @@ describe("sticker messages", () => {
     expect([row!.mediaType, row!.stickerId]).toEqual(["photo", sticker!.id])
   })
 
+  test("need a sticker that exists, or nothing is stored", async () => {
+    const user = await createUser("sender")
+    const peerId = await selfPeer(user)
+    for (const stickerId of [0n, 5n]) {
+      await expect(sendSticker(user, peerId, stickerId)).rejects.toThrow("This sticker isn't available.")
+    }
+    expect(await history(user, peerId)).toEqual([])
+  })
+
   test("reach the other person live, and their notification shows the sticker's emoji", async () => {
     const [user, friend] = await Promise.all([createUser("sender"), createUser("friend")])
     const { stickers: [sticker] } = await importPack(user)
