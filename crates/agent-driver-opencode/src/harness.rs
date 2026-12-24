@@ -663,11 +663,35 @@ impl HarnessDriver for OpenCodeHarness {
                         .map(data)
                         .unwrap_or_default()
                 }
-                OpenMode::Resume { session } => api
-                    .get(&format!("api/session/{}", session.as_str()), Query::new())
-                    .await
-                    .map(data)
-                    .map_err(api_open_error)?,
+                OpenMode::Resume { session } => {
+                    let path = format!("api/session/{}", session.as_str());
+                    let read = || async {
+                        api.get(&path, Query::new())
+                            .await
+                            .map(data)
+                            .map_err(api_open_error)
+                    };
+                    let info = read().await?;
+                    // OpenCode runs a session in its own folder. One that is
+                    // gone can't be worked in: it moves to the one asked for.
+                    let gone = info
+                        .pointer("/location/directory")
+                        .and_then(Value::as_str)
+                        .is_some_and(|saved| !Path::new(saved).is_dir());
+                    if gone {
+                        let to = json!({"directory": spec.folder.display().to_string()});
+                        api.post(&format!("{path}/move"), to)
+                            .await
+                            .map_err(|error| {
+                                OpenError::Driver(DriverError::Unavailable(format!(
+                                    "OpenCode could not move the session out of its missing folder: {error}"
+                                )))
+                            })?;
+                        read().await?
+                    } else {
+                        info
+                    }
+                }
                 OpenMode::Fork { session, at } => {
                     let before = match at {
                         Some(point) => fork_boundary(&api, session.as_str(), point).await?,

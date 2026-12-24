@@ -416,11 +416,19 @@ impl HarnessDriver for PiHarness {
                 }
                 OpenMode::Resume { session } => {
                     let path = find(session)?;
-                    if let Some(saved) = store::summarize(&path).and_then(|saved| saved.cwd) {
-                        // Pi runs a session in the folder it was made in.
-                        cwd = saved;
+                    // Pi runs a session in the folder it was made in.
+                    let saved = store::summarize(&path).and_then(|saved| saved.cwd);
+                    let path = path.display().to_string();
+                    if saved.as_deref().is_some_and(|saved| !saved.is_dir()) {
+                        // That is gone, and Pi opens it nowhere else: a copy
+                        // goes on in the folder asked for.
+                        let id = uuid::Uuid::new_v4().to_string();
+                        expected = Some(id.clone());
+                        vec!["--fork".to_string(), path, "--session-id".to_string(), id]
+                    } else {
+                        cwd = saved.unwrap_or(cwd);
+                        vec!["--session".to_string(), path]
                     }
-                    vec!["--session".to_string(), path.display().to_string()]
                 }
                 OpenMode::Fork { session, at } => {
                     if at.is_some() {
