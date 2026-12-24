@@ -52,7 +52,7 @@ extension NotificationsManager: UNUserNotificationCenterDelegate {
       return
     }
 
-    if NotificationButtonRunner.isFailureNotice(notification.request.content.userInfo) {
+    if NotificationButtonRunner.isNotice(notification.request.content.userInfo) {
       completionHandler([.banner, .list])
       return
     }

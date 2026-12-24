@@ -1214,18 +1214,23 @@ extension AppDelegate {
   /// A bot button pressed on a notification: sent without opening the chat.
   @MainActor private func runNotificationButton(_ buttonID: String, notification: UNNotification) {
     let content = notification.request.content
-    guard let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
-          let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
-    else { return }
-    let failure = NotificationButtonRunner.FailureNotice(
+    let notice = NotificationButtonRunner.Notice(
       buttonID: buttonID,
       original: content,
       requestIdentifier: notification.request.identifier
     )
+    guard let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
+          let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
+    else {
+      Task { await NotificationButtonRunner.post(notice) }
+      return
+    }
     Task {
-      let sent = await NotificationButtonRunner.run(buttonID: buttonID, target: target, account: account)
-      guard !sent, MessageNotificationAccount.isCurrent(account) else { return }
-      await NotificationButtonRunner.notifyFailure(failure)
+      await NotificationButtonRunner.press(buttonID: buttonID, target: target, account: account, notice: notice) { open, pressedAt in
+        // Anything but a plain web link may ask or explain in a dialog.
+        if !open.isWeb || open.isLoopback { NSApp.activate(ignoringOtherApps: true) }
+        MessageActionPerformer.openResponseURL(open, pressedAt: pressedAt, in: nil)
+      }
     }
   }
 
@@ -1234,7 +1239,7 @@ extension AppDelegate {
     let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !typed.isEmpty else { return }
     let content = notification.request.content
-    let failure = NotificationButtonRunner.FailureNotice(
+    let notice = NotificationButtonRunner.Notice(
       unsent: typed,
       original: content,
       requestIdentifier: notification.request.identifier
@@ -1244,7 +1249,7 @@ extension AppDelegate {
           let target = MessageNotificationTarget(userInfo: content.userInfo, threadIdentifier: content.threadIdentifier),
           let account = MessageNotificationAccount.capture(userInfo: content.userInfo)
     else {
-      Task { await NotificationButtonRunner.notifyFailure(failure) }
+      Task { await NotificationButtonRunner.post(notice) }
       return
     }
     Task {
@@ -1258,7 +1263,7 @@ extension AppDelegate {
       if sent {
         if let peer = target.peer { SidebarState.shared.keepInSidebar(peer) }
       } else {
-        await NotificationButtonRunner.notifyFailure(failure)
+        await NotificationButtonRunner.post(notice)
       }
     }
   }
