@@ -155,6 +155,16 @@ pub struct StdioMcpServer {
     pub tools: Vec<StdioMcpTool>,
 }
 
+impl StdioMcpServer {
+    /// The names of its tools that act.
+    pub fn acting(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .iter()
+            .filter(|tool| !tool.read_only)
+            .map(|tool| tool.name.as_str())
+    }
+}
+
 /// One tool of a [`StdioMcpServer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StdioMcpTool {

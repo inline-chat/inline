@@ -180,8 +180,9 @@ async fn lab_approvals() {
 
 /// One turn that looks and then clicks with the stand-in computer use, launched
 /// as the harness launches it: only the tool that looks is on the allowed list.
-/// Returns what was asked and what ran.
-async fn look_and_click(lab: &Lab, mode: &str, policy: Policy) -> (Vec<String>, Vec<String>) {
+/// Returns what was asked, what of it Claude suggested a lasting rule for, and
+/// what ran.
+async fn look_and_click(lab: &Lab, mode: &str, policy: Policy) -> [Vec<String>; 3] {
     let calls = lab.config_dir.path().join("computer-calls.txt");
     let server = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -217,29 +218,34 @@ async fn look_and_click(lab: &Lab, mode: &str, policy: Policy) -> (Vec<String>, 
             .await;
         assert!(lab.recorder.wait_results(index + 1, TURN).await, "{uuid}");
     }
-    let asked: Vec<String> = lab
-        .recorder
-        .entries()
-        .into_iter()
-        .filter(|entry| entry["dir"] == "control")
-        .filter_map(|entry| {
-            entry["frame"]["can_use_tool"]["tool_name"]
-                .as_str()
-                .map(str::to_owned)
-        })
-        .collect();
+    let (mut asked, mut lasting) = (Vec::new(), Vec::new());
+    for entry in lab.recorder.entries() {
+        let request = &entry["frame"]["can_use_tool"];
+        if entry["dir"] != "control" || !request["tool_name"].is_string() {
+            continue;
+        }
+        let tool = request["tool_name"].as_str().unwrap().to_owned();
+        if request["permission_suggestions"]
+            .as_array()
+            .is_some_and(|rules| rules.iter().any(|rule| rule["type"] == "addRules"))
+        {
+            lasting.push(tool.clone());
+        }
+        asked.push(tool);
+    }
     let ran: Vec<String> = std::fs::read_to_string(&calls)
         .unwrap_or_default()
         .lines()
         .map(str::to_owned)
         .collect();
-    lab.note(json!({"observed": {"mode": mode, "asked": asked, "ran": ran}}));
+    lab.note(json!({"observed": {"mode": mode, "asked": asked, "lasting": lasting, "ran": ran}}));
     finish(lab, &client).await;
-    (asked, ran)
+    [asked, lasting, ran]
 }
 
 /// The permission mode decides about a click, and a No keeps it from running.
-/// Looking never asks.
+/// Looking never asks. Plan mode asks every time: Claude suggests no lasting
+/// rule there, so Inline offers no lasting yes.
 #[tokio::test]
 #[ignore = "lab: needs CLAUDE_LAB_BIN"]
 async fn lab_computer_use_asks_before_a_click() {
@@ -276,8 +282,10 @@ async fn lab_computer_use_asks_before_a_click() {
             return;
         };
         let mode = mode.unwrap_or_else(|| lab.ask_mode());
-        let (asked, ran) = look_and_click(&lab, mode, policy).await;
+        let [asked, lasting, ran] = look_and_click(&lab, mode, policy).await;
         assert_eq!(asked, asks, "{name}: asked");
+        let suggests = if mode == "plan" { &[][..] } else { asks };
+        assert_eq!(lasting, suggests, "{name}: lasting");
         let expected: &[&str] = if runs {
             &["snapshot", "click"]
         } else {

@@ -57,30 +57,33 @@ pub fn permission_modes() -> Vec<DriverSettingOption> {
 /// wins; `PATCH /api/session/{id}` replaces the session rules. An empty
 /// ruleset leaves OpenCode's own. There is deliberately no blanket allow:
 /// a session `*` rule would override the plan agent's edit deny. OpenCode
-/// checks an MCP tool as `<server>_<tool>`, so each tool of `servers` that
-/// acts gets a rule of its own.
+/// checks an MCP tool by its own name, so each tool of `servers` that acts
+/// gets a rule of its own.
 pub fn permission_rules(mode: &str, servers: &[StdioMcpServer]) -> Option<Value> {
     match mode {
         PERMISSION_DEFAULT => Some(json!([])),
-        PERMISSION_ASK => {
-            let acting = servers.iter().flat_map(|server| {
-                server
-                    .tools
-                    .iter()
-                    .filter(|tool| !tool.read_only)
-                    .map(|tool| format!("{}_{}", server.name, tool.name))
-            });
-            Some(
-                ["edit", "shell", "webfetch"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .chain(acting)
-                    .map(|action| json!({"action": action, "resource": "*", "effect": "ask"}))
-                    .collect(),
-            )
-        }
+        PERMISSION_ASK => Some(
+            ["edit", "shell", "webfetch"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(acting_tools(servers))
+                .map(|action| json!({"action": action, "resource": "*", "effect": "ask"}))
+                .collect(),
+        ),
         _ => None,
     }
+}
+
+/// The tools of `servers` that act, by OpenCode's names (`<server>_<tool>`).
+pub fn acting_tools(servers: &[StdioMcpServer]) -> Vec<String> {
+    servers
+        .iter()
+        .flat_map(|server| {
+            server
+                .acting()
+                .map(|tool| format!("{}_{tool}", server.name))
+        })
+        .collect()
 }
 
 fn option(value: &str, label: &str, description: Option<&str>) -> DriverSettingOption {

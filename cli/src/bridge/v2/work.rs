@@ -23,12 +23,12 @@ use inline_agent_bridge::group::{
 };
 use inline_agent_bridge::harness::ChatId;
 use inline_agent_bridge::harness::{
-    Acceptance, CatalogScope, Delivery, DeliveryKind, Envelope, Event, EventStream, FieldAnswer,
-    FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input, InputDisposition, InputFact,
-    InputId, InteractionId, InteractionResponse, Op, OpError, OpKind, OpenError, OpenMode,
-    OpenSpec, Origin, OutputMode, QuestionForm, QueueOp, RunState, RuntimeHealth, SendError,
-    Session, SettingsChange, SteerPriority, TakeOverError, TurnPhase, UnavailableMcpServer,
-    UsageUpdate, UserId, WaitingOn,
+    Acceptance, CatalogScope, Decision, DecisionId, Delivery, DeliveryKind, Envelope, Event,
+    EventStream, FieldAnswer, FieldId, FieldInput, HarnessDriver, HeldBy, HeldSurface, Input,
+    InputDisposition, InputFact, InputId, Interaction, InteractionId, InteractionResponse, Op,
+    OpError, OpKind, OpenError, OpenMode, OpenSpec, Origin, OutputMode, QuestionForm, QueueOp,
+    RunState, RuntimeHealth, SendError, Session, SettingsChange, SteerPriority, TakeOverError,
+    TurnPhase, UnavailableMcpServer, UsageUpdate, UserId, WaitingOn,
 };
 use inline_agent_bridge::{HostToolResult, MAX_SESSION_TITLE_CHARS, ProviderSessionId, TurnId};
 use inline_client::{CreateReplyThreadRequest, FormFieldValue, FormValue, InlineClient, InlineId};
@@ -1497,7 +1497,7 @@ impl Actor {
                 if !permitted {
                     return Some(NO_ACCESS.to_owned());
                 }
-                let Ok(decision) = inline_agent_bridge::harness::DecisionId::new(d) else {
+                let Ok(decision) = DecisionId::new(d) else {
                     return Some("That choice is not available.".to_owned());
                 };
                 self.answer(
@@ -1689,6 +1689,8 @@ impl Actor {
         if let InteractionResponse::Answers { answers } = &response {
             self.renderer.note_answers(&interaction, answers);
         }
+        let lasting = matches!(&response, InteractionResponse::Decision { decision, .. }
+            if decision.as_str() == Decision::ALLOW_IN_THREAD);
         match session
             .control(Op::Answer {
                 interaction,
@@ -1697,6 +1699,7 @@ impl Actor {
             })
             .await
         {
+            Ok(_) if lasting => self.allow_in_thread(actor).await,
             Ok(inline_agent_bridge::harness::OpOutcome::Accepted { native }) => {
                 // Codex async questions come back as follow-up input.
                 if let Some(text) = native.get("follow_up").and_then(|value| value.as_str())
@@ -1734,6 +1737,53 @@ impl Actor {
             Ok(_) => None,
             Err(OpError::InteractionNotPending) => Some(NOT_PENDING.to_owned()),
             Err(error) => Some(format!("Could not send the answer: {}", error.reason())),
+        }
+    }
+
+    /// Keeps a person's lasting yes with this thread and gives it to the
+    /// requests that already wait here, such as a sub-agent's.
+    async fn allow_in_thread(&mut self, actor: i64) -> Option<String> {
+        if let Err(error) = self.agent.ledger.save_thread_yes(self.chat_id, actor) {
+            log::warn!(target: "inline::bridge::v2", "chat={} lasting yes not saved: {error}", self.chat_id);
+            return Some("Allowed this time only: the choice couldn't be saved.".to_owned());
+        }
+        for interaction in self.renderer.thread_yes_requests() {
+            self.answered_in_thread(&interaction).await;
+        }
+        None
+    }
+
+    /// Gives a request the lasting yes someone gave in this thread, if there
+    /// is one and the request takes it. False when a person has to answer.
+    async fn answered_in_thread(&self, interaction: &Interaction) -> bool {
+        if !interaction.takes_thread_yes() {
+            return false;
+        }
+        let user = match self.agent.ledger.thread_yes(self.chat_id) {
+            Ok(user) => user,
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "chat={} lasting yes not read: {error}", self.chat_id);
+                None
+            }
+        };
+        let (Some(user), Some(session)) = (user, self.held_session()) else {
+            return false;
+        };
+        let answer = Op::Answer {
+            interaction: interaction.id.clone(),
+            response: InteractionResponse::Decision {
+                decision: DecisionId::new(Decision::ALLOW_IN_THREAD).expect("static decision id"),
+                message: None,
+            },
+            by: UserId(user),
+        };
+        match session.control(answer).await {
+            // One that ended meanwhile needs no card either.
+            Ok(_) | Err(OpError::InteractionNotPending) => true,
+            Err(error) => {
+                log::warn!(target: "inline::bridge::v2", "chat={} lasting yes not given: {error:?}", self.chat_id);
+                false
+            }
         }
     }
 
@@ -3609,6 +3659,11 @@ impl Actor {
             envelope.seq,
             event_kind(&envelope.event)
         );
+        if let Event::Interaction(interaction) = &envelope.event
+            && self.answered_in_thread(interaction).await
+        {
+            return;
+        }
         if let Event::Item(item) = &envelope.event {
             self.bind_children(item);
         }
