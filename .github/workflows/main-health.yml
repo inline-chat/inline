@@ -18,6 +18,8 @@ on:
       - Hermes stable compatibility
       - OpenClaw stable compatibility
       - TLS Posture
+      - Dependency Audit
+      - Grid Stress
     types: [completed]
     branches: [main]
   schedule:

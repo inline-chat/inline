@@ -4,6 +4,9 @@ paths:
   .github/workflows/apple-validation.yml:
     ignore:
       - 'label "xcode-27" is unknown'
+  .github/workflows/grid-stress.yml:
+    ignore:
+      - 'label "xcode-27" is unknown'
   .github/workflows/macos-tip-nightly.yml:
     ignore:
       - 'label "xcode-27" is unknown'

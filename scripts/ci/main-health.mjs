@@ -17,6 +17,8 @@ export const watchedWorkflows = [
   "Hermes stable compatibility",
   "OpenClaw stable compatibility",
   "TLS Posture",
+  "Dependency Audit",
+  "Grid Stress",
 ]
 
 const decisive = new Set(["success", "failure", "timed_out", "startup_failure"])

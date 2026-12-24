@@ -16,7 +16,7 @@ const seen = new Map<string, { executed: number; skipped: number }>()
 let executed = 0
 let skipped = 0
 
-// An earlier step can fail before any lane runs (the dependency audit, for one).
+// An earlier step can fail before any lane runs (lint, for one).
 // Report that as missing results rather than crash on the absent directory and
 // bury the step that actually failed.
 if (!existsSync(reportRoot)) failures.push(`no test results at ${reportRoot}; no lane ran`)

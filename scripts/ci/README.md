@@ -25,6 +25,14 @@ Helper scripts and contract tests for `.github/workflows`.
   `bun run check` and on main) unless labelled `apple-ci`.
 - The selector writes its plan to the Actions summary.
 
+## Daily checks outside the required ones
+
+These fail for reasons other than the change being tested, so they don't hold up a landing
+or a deploy. Main Health posts to Inline when one turns red.
+
+- `Dependency Audit`: high and critical npm advisories in the server's runtime dependencies.
+- `Grid Stress`: Grid rooms in random order, with many more seeds than a pull request could wait for.
+
 ## Other ownership
 
 - Rust workspace (format, all targets, tests, Clippy): `Rust workspace all targets` in CI.

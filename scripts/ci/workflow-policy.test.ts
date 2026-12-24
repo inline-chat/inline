@@ -139,6 +139,23 @@ describe("public CI contracts", () => {
     )
   })
 
+  it("runs the dependency audit and the random Grid test daily, not in required checks", () => {
+    for (const name of ["integrations.yml", "server-test.yml", "apple-validation.yml"]) {
+      expect(read(`.github/workflows/${name}`), name).not.toMatch(/security-audit|GRID_STRESS_SEEDS/)
+    }
+    for (const [name, command] of [["dependency-audit.yml", "bun server/scripts/security-audit.ts"], ["grid-stress.yml", "--filter GridRoomServiceStressTests"]] as const) {
+      const daily = workflow(name)
+      expect(Object.keys(daily.on).sort(), name).toEqual(["schedule", "workflow_dispatch"])
+      expect(daily.permissions, name).toEqual({ contents: "read" })
+      expect(read(`.github/workflows/${name}`), name).toContain(command)
+    }
+    // The workflow finds the suite by these names, and the suite runs only when it is given seeds.
+    const suite = read("apple/InlineKit/Tests/InlineGridTests/GridRoomServiceStressTests.swift")
+    expect(suite).toContain("struct GridRoomServiceStressTests")
+    expect(suite).toContain('"Grid rooms in random order"')
+    expect(suite).toContain('.enabled(if: ProcessInfo.processInfo.environment["GRID_STRESS_SEEDS"] != nil')
+  })
+
   it("keeps moving upstream hosts out of the CI that gates deploys, and on the compatibility schedules", () => {
     const ci = workflow("integrations.yml") as unknown as { jobs: Record<string, { "continue-on-error"?: unknown; strategy?: { matrix?: { host?: string[] } } }> }
     for (const [name, job] of Object.entries(ci.jobs)) {
