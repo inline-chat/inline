@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { describeWait, heavyLock, isAlive, ownerlessGraceMs } from "./lock"
+import { describeWait, heavyLock, isAlive, ownerlessGraceMs, processStarts } from "./lock"
 
 // Waiters are real processes (`sleep`), so liveness is checked exactly as in a real run.
 const processes: Bun.Subprocess[] = []
@@ -178,6 +178,40 @@ describe("bun run check heavy lock", () => {
     expect(lock.holder()).toEqual({ pid: holder.pid })
     await die(old)
     expect(lock.line()).toEqual([])
+  })
+
+  it("keeps a running holder and its line when ps shows no start times", async () => {
+    const state = tempDir()
+    const lock = heavyLock(state)
+    const [holder, a, b] = [waiter(), waiter(), waiter()]
+    lock.tryLock({ pid: holder.pid })
+    const [ta, tb] = await line(lock, [a, b])
+
+    // What a Mac out of memory gives: every process still runs, but `ps` lists none of them.
+    const blind = heavyLock(state, isAlive, () => new Map())
+    expect(blind.holder()).toMatchObject({ pid: holder.pid })
+    expect(blind.attempt(ta, { pid: a.pid })).toMatchObject({ acquired: false, ahead: 0, holder: { pid: holder.pid } })
+    expect(blind.attempt(tb, { pid: b.pid })).toMatchObject({ acquired: false, ahead: 1 })
+    expect(blind.line()).toEqual([ta, tb])
+
+    // A process that is really gone gives up its lock and its place all the same.
+    await die(holder)
+    await die(a)
+    expect(blind.holder()).toBeUndefined()
+    expect(blind.attempt(tb, { pid: b.pid })).toEqual({ acquired: true })
+    expect(readdirSync(lock.queueDir)).toEqual([])
+    expect(lock.holder()).toMatchObject({ pid: b.pid })
+  })
+
+  it("takes no start times from a ps that fails", () => {
+    const own = `${process.pid} Thu Jan  1 00:00:00 1970`
+    expect(processStarts().get(process.pid)).toBeString()
+    expect(processStarts(["sh", "-c", `echo "${own}"`]).get(process.pid)).toBe("Thu Jan  1 00:00:00 1970")
+    // Stopped halfway, so its last line may be cut short.
+    expect(processStarts(["sh", "-c", `echo "${own}"; exit 1`]).size).toBe(0)
+    expect(processStarts(["sh", "-c", `echo "${own}"; kill -9 $$`]).size).toBe(0)
+    // Never started.
+    expect(processStarts([path.join(tempDir(), "no-ps")]).size).toBe(0)
   })
 
   it("says where a waiter stands and what holds the lock", () => {
