@@ -39,8 +39,8 @@ export const scenario: Scenario = {
         { wait: hello, timeout: 10 }, { shot: "chat" },
         { clear: true }, { type: reply },
         { tree: "composer" },
-        // The send button has no accessibility label yet; UIKit names it after its "arrow.up" symbol.
-        { tap: "Up", timeout: 5 },
+        // Exactly: a direct chat also has a "Send Nudge" button.
+        { tap: "Send", exact: true, timeout: 5 },
         { wait: reply, timeout: 10 }, { sleep: 1 }, { shot: "sent" },
       ], device)
       for (const name of ["chat", "sent"]) {

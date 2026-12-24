@@ -61,7 +61,8 @@ Driver steps (`apple/VerifyDriver`, XCUITest; no Simulator.app window, no focus 
 host file, such as a sign-in code), `wait`, `waitGone`, `assertNo`, `if`/`then`/`else`, `appState`,
 `home`, `sleep`, `shot`, `tree` (accessibility dump). Add `in: "springboard"` to act on banners,
 alerts and the home screen. A query matches an identifier or label exactly, then a label that
-contains the text, so prefer full labels ("Send" also matches "Send Nudge").
+contains the text, so prefer full labels ("Send" also matches "Send Nudge"). `tap` takes `exact: true`
+to leave out the second kind.
 
 ## Dev outbox (server)
 

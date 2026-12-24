@@ -60,7 +60,7 @@ export const scenario: Scenario = {
       { tap: "Close Search", timeout: 5 },
       { waitGone: "Close Search", timeout: 5 }, { sleep: 1 }, { shot: "closed" }, { tree: "closed" },
       // The composer is back, and sends.
-      { clear: true }, { type: `Found it ${ctx.runId}` }, { tap: "Up", timeout: 5 },
+      { clear: true }, { type: `Found it ${ctx.runId}` }, { tap: "Send", exact: true, timeout: 5 },
       { wait: `Found it ${ctx.runId}`, timeout: 10 },
     ]
     const driver = await proof.step("the app opens the chat and lists both matches", async () => {
