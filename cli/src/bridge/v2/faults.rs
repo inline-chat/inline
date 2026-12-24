@@ -1160,6 +1160,11 @@ async fn a_thread_permission_choice_survives_a_restart() {
 /// A click the agent asks about, named by its ref. `lasting` offers the yes
 /// that counts for the thread.
 fn asked_click(harness: &FakeHarness, id: &str, lasting: bool) {
+    let click = Event::Interaction(click(id, lasting));
+    harness.session.hub.emit(click);
+}
+
+fn click(id: &str, lasting: bool) -> inline_agent_bridge::harness::Interaction {
     use inline_agent_bridge::harness::{
         ApprovalSubject, Decision, DecisionId, DecisionKind, Interaction, InteractionId,
         InteractionKind,
@@ -1181,7 +1186,7 @@ fn asked_click(harness: &FakeHarness, id: &str, lasting: bool) {
         let lasting = decision("allow_in_thread", label, DecisionKind::AcceptAndRemember);
         decisions.insert(1, lasting);
     }
-    harness.session.hub.emit(Event::Interaction(Interaction {
+    Interaction {
         id: InteractionId::new(id).unwrap(),
         turn: None,
         item: None,
@@ -1195,7 +1200,7 @@ fn asked_click(harness: &FakeHarness, id: &str, lasting: bool) {
             decisions,
         },
         native: Value::Null,
-    }));
+    }
 }
 
 /// The answers that reached the session, as (interaction, decision).
@@ -1203,8 +1208,8 @@ fn answers(harness: &FakeHarness) -> Vec<(String, String)> {
     harness.session.answers.lock().unwrap().clone()
 }
 
-/// Taps `decision` on the card about `id`, as the owner.
-async fn tap(runtime: &Runtime, posted: &Mutex<Posted>, chat_id: i64, id: &str, decision: &str) {
+/// Gives the lasting yes on the card about `id`.
+async fn tap_lasting(runtime: &Runtime, posted: &Mutex<Posted>, actor: i64, id: &str) {
     until(|| posted.lock().unwrap().containing(id) == 1).await;
     let message_id = *posted
         .lock()
@@ -1215,12 +1220,12 @@ async fn tap(runtime: &Runtime, posted: &Mutex<Posted>, chat_id: i64, id: &str, 
         .unwrap()
         .0;
     let toast = runtime
-        .ask(chat_id, |reply| Command::Action {
+        .ask(9, |reply| Command::Action {
             message_id,
-            actor: 1,
+            actor,
             data: work::ActionData::Decision {
                 i: id.to_owned(),
-                d: decision.to_owned(),
+                d: "allow_in_thread".to_owned(),
             },
             reply,
         })
@@ -1250,7 +1255,7 @@ async fn a_lasting_yes_to_a_click_counts_in_its_thread_until_a_mode_is_picked() 
     asked_click(&harness, "click-two", true);
     until(|| posted.lock().unwrap().containing("click-two") == 1).await;
     assert!(answers(&harness).is_empty());
-    tap(&runtime, &posted, 9, "click-one", "allow_in_thread").await;
+    tap_lasting(&runtime, &posted, 1, "click-one").await;
     assert_eq!(answers(&harness), answered(&["click-one", "click-two"]));
 
     // The next click runs without a card. A request that offers no lasting
@@ -1284,17 +1289,73 @@ async fn a_lasting_yes_to_a_click_counts_in_its_thread_until_a_mode_is_picked() 
     assert_eq!(posted.lock().unwrap().containing("click-five"), 0);
     assert_eq!(answers(&harness), yes);
 
-    // Another thread has its own answer.
-    tap(&runtime, &posted, 9, "click-six", "allow_in_thread").await;
+    // So does /plan.
+    tap_lasting(&runtime, &posted, 1, "click-six").await;
+    runtime.command(9, 1, Grants::OWNER, "plan", "", &[]).await;
+    asked_click(&harness, "click-seven", true);
+    until(|| posted.lock().unwrap().containing("click-seven") == 1).await;
     yes.extend(answered(&["click-six"]));
+    assert_eq!(answers(&harness), yes);
+
+    // Another thread has its own answer.
+    tap_lasting(&runtime, &posted, 1, "click-seven").await;
+    yes.extend(answered(&["click-seven"]));
     let work = runtime.works.remove(&9).unwrap().task;
     work.abort();
     let _ = work.await;
     opened_permission(&mut runtime, &harness, 10, 17).await;
-    asked_click(&harness, "click-seven", true);
-    until(|| posted.lock().unwrap().containing("click-seven") == 1).await;
+    asked_click(&harness, "click-eight", true);
+    until(|| posted.lock().unwrap().containing("click-eight") == 1).await;
     assert_eq!(answers(&harness), yes);
     cleanup.tasks.push(runtime.works.remove(&10).unwrap().task);
+}
+
+/// User 5 may approve while the flag is set; the owner always may.
+struct Teammate(Arc<std::sync::atomic::AtomicBool>);
+
+impl work::AccessSource for Teammate {
+    fn grants(&self, user_id: i64) -> futures_util::future::BoxFuture<'_, Grants> {
+        let grants = Grants {
+            owner: user_id == 1,
+            approve: user_id == 5 && self.0.load(Ordering::SeqCst),
+            ..Grants::NONE
+        };
+        Box::pin(async move { grants })
+    }
+}
+
+#[tokio::test]
+async fn a_lasting_yes_ends_when_its_giver_may_no_longer_approve() {
+    let backend = inline_client::InMemoryBackend::new();
+    let posted = record_posts(&backend);
+    let (mut runtime, harness, mut cleanup) =
+        session_fixture_on(false, false, true, backend.clone());
+    let granted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    Arc::get_mut(&mut runtime.agent).unwrap().access = Arc::new(Teammate(granted.clone()));
+    runtime.agent.names.remember(5, "Teammate".into()).await;
+    opened_permission(&mut runtime, &harness, 9, 15).await;
+    asked_click(&harness, "click-one", true);
+    tap_lasting(&runtime, &posted, 5, "click-one").await;
+    asked_click(&harness, "click-two", true);
+    until(|| answers(&harness).len() == 2).await;
+
+    granted.store(false, Ordering::SeqCst);
+    asked_click(&harness, "click-three", true);
+    until(|| posted.lock().unwrap().containing("click-three") == 1).await;
+    assert_eq!(answers(&harness).len(), 2);
+    cleanup.tasks.push(runtime.works.remove(&9).unwrap().task);
+}
+
+#[tokio::test]
+async fn a_lasting_yes_belongs_to_the_thread_its_card_is_in() {
+    let (runtime, harness, _cleanup) = fixture(false);
+    runtime.agent.names.remember(1, "Owner".into()).await;
+    work::recovery_tests::a_lasting_yes_on_a_card_left_behind(
+        runtime.agent.clone(),
+        harness.session.clone() as Arc<dyn Session>,
+        [click("click-one", true), click("click-two", true)],
+    )
+    .await;
 }
 
 /// A listing where the host's requirements forbid Full access, as a managed
