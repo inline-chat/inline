@@ -1,4 +1,5 @@
 import { Log } from "@in/server/utils/log"
+import { syncTeamBadges } from "./entitlements"
 import { recoverPendingCheckouts } from "./recovery"
 import { checkoutConfig, sweepBilling, sweepTeamSeats, syncSeats } from "./service"
 
@@ -34,6 +35,7 @@ const tick = async () => {
   }
   await step("recover", recoverPendingCheckouts)
   await step("annual seats", sweepTeamSeats)
+  await step("team badges", async () => { await syncTeamBadges() })
 }
 
 /** Expires lapsed plans and keeps per-seat quantities current. Idempotent across servers. */

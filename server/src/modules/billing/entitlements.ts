@@ -1,8 +1,8 @@
 import { db } from "@in/server/db"
-import { billingSubscriptions, billingWalletEntries, spaces, users, type DbBillingSubscription } from "@in/server/db/schema"
+import { billingSubscriptions, billingTeamSeats, billingWalletEntries, members, spaces, users, type DbBillingSubscription } from "@in/server/db/schema"
 import type { Transaction } from "@in/server/db/types"
-import { and, eq, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm"
-import { enqueueProUpdate, type ProPush } from "./notify"
+import { and, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm"
+import { enqueueProUpdate, runProPushes, type ProPush } from "./notify"
 
 export type Subject = { readonly userId: number; readonly spaceId?: undefined } | { readonly spaceId: number; readonly userId?: undefined }
 
@@ -78,6 +78,54 @@ export const subjectOf = (row: { userId: number | null; spaceId: number | null }
 export const subjectKey = (subject: Subject) =>
   subject.userId !== undefined ? `user:${subject.userId}` : `space:${subject.spaceId}`
 
+/** Read and lock the current visibility before issuing a new paid space plan. */
+export const privateBillingSpace = async (tx: Transaction, spaceId: number) => {
+  const [space] = await tx.select({ isPublic: spaces.isPublic }).from(spaces)
+    .where(and(eq(spaces.id, spaceId), isNull(spaces.deleted))).for("share")
+  return space?.isPublic === false
+}
+
+// Both Apple clients already render the public Pro badge. Never turn team
+// membership into a personal billing entitlement or expose the paying space.
+const teamBadge = (tx: Transaction) => {
+  const fullMembers = tx.select({ userId: members.userId }).from(members)
+    .innerJoin(spaces, eq(spaces.id, members.spaceId))
+    .innerJoin(billingSubscriptions, and(eq(billingSubscriptions.spaceId, spaces.id), isNull(billingSubscriptions.endedAt)))
+    .leftJoin(billingTeamSeats, eq(billingTeamSeats.subscriptionId, billingSubscriptions.id))
+    .where(and(
+      eq(spaces.isPro, true), eq(spaces.isPublic, false), isNull(spaces.deleted),
+      sql`${members.canAccessPublicChats} is not false`,
+      // An invite alone isn't a paid seat. Use the existing annual allocation.
+      or(isNull(billingTeamSeats.subscriptionId), sql`${members.userId} = any(${billingTeamSeats.paidUserIds})`),
+    ))
+  return sql<string | null>`case when ${users.bot} is not true and ${users.deleted} is not true
+    and ${users.pendingSetup} is not true and ${inArray(users.id, fullMembers)} then 'pro' else null end`
+}
+
+/** Catch up membership changes on the billing sweep, without extra work on chat reads. */
+export async function syncTeamBadges() {
+  const pushes = await db.transaction(async (tx) => {
+    const badge = teamBadge(tx)
+    const candidates = await tx.select({ id: users.id }).from(users).where(and(
+      eq(users.isPro, false), or(isNull(users.badge), eq(users.badge, "pro")),
+      sql`${users.badge} is distinct from ${badge}`,
+    )).orderBy(users.id).limit(100).for("update", { skipLocked: true })
+    const pending: ProPush[] = []
+    if (!candidates.length) return pending
+    const changed = await tx.update(users).set({ badge })
+      .where(and(inArray(users.id, candidates.map((row) => row.id)), eq(users.isPro, false),
+        sql`${users.badge} is distinct from ${badge}`))
+      .returning({ id: users.id })
+    for (const { id } of changed) {
+      const push = await enqueueProUpdate(tx, { userId: id })
+      if (push) pending.push(push)
+    }
+    return pending
+  })
+  await runProPushes(pushes)
+  return pushes.length
+}
+
 /** The public badge a personal plan shows. */
 export const badgeForPlan = (plan: string): "pro" | "believer" => plan === "believer" ? "believer" : "pro"
 
@@ -89,7 +137,7 @@ export const refreshProFlag = async (tx: Transaction, subject: Subject, now = Da
   const live = await liveSubscription(tx, subject)
   const isPro = await liveGrantsAccess(tx, subject, live, now)
   if (subject.userId !== undefined) {
-    const badge = isPro && live ? badgeForPlan(live.plan) : null
+    const badge = isPro && live ? badgeForPlan(live.plan) : teamBadge(tx)
     const changed = await tx.update(users).set({ isPro, badge })
       .where(and(
         eq(users.id, subject.userId),

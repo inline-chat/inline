@@ -7,6 +7,8 @@ import {
   applyNotification, countSeats, createCheckout, createPortal, reviewTeamSeats, setBillingOpenForTests,
   setCheckoutConfigForTests, sweepTeamSeats, syncSeats, type CheckoutNotification,
 } from "../../modules/billing/service"
+import { adminEndPlan, adminSetPlan } from "../../modules/billing/admin"
+import { syncTeamBadges } from "../../modules/billing/entitlements"
 import { canUseTeamSeat } from "../../modules/billing/teamSeats"
 import { createBillingPortalHandler, getBillingHandler } from "../../realtime/handlers/billing"
 import { addSpaceMember } from "../../functions/space.addMember.shared"
@@ -144,6 +146,72 @@ describe("annual Team seats", () => {
     await receive("invoice.paid", increase)
   }
 
+  test("public spaces cannot buy or be granted a plan even when public joining is off", async () => {
+    await db.update(spaces).set({ isPublic: true }).where(eq(spaces.id, spaceId))
+    expect((await getBillingHandler({}, viewer(payer))).spaces).toHaveLength(0)
+    for (const planCode of config.plans) {
+      await expect(createCheckout({ userId: payer, spaceId, planCode })).rejects.toThrow("billing_unavailable")
+    }
+    await expect(adminSetPlan({ spaceId }, { plan: "business", funding: "comp", paidThrough: null }, null))
+      .rejects.toThrow("invalid_input")
+    expect(await db.select().from(billingOrders)).toHaveLength(0)
+    expect(await db.select().from(billingSubscriptions)).toHaveLength(0)
+  })
+
+  test("a previously issued payment cannot turn a public space Pro, even on a later replay", async () => {
+    for (let i = 0; i < 4; i++) await add()
+    const input = { userId: payer, spaceId, planCode: "team-yearly" }
+    await createCheckout(input)
+    await db.update(spaces).set({ isPublic: true }).where(eq(spaces.id, spaceId))
+    await expect(createCheckout(input)).rejects.toThrow("billing_unavailable")
+    await receive("invoice.paid", base)
+    expect((await db.select().from(billingOrders))[0]).toMatchObject({ status: "reconcile", checkoutUrl: null })
+    await db.update(spaces).set({ isPublic: false }).where(eq(spaces.id, spaceId))
+    await receive("invoice.paid", base)
+    await expect(createCheckout(input)).rejects.toThrow("checkout_in_progress")
+    expect(await db.select().from(billingSubscriptions)).toHaveLength(0)
+    expect((await account()).isPro).toBe(false)
+  })
+
+  test("a paid team seat supplies the Pro badge only, without overriding personal plans or granting it to guests", async () => {
+    await subscribe()
+    const guest = await add({ guest: true })
+    const extra = await add()
+    await account()
+    const profile = async (id: number) => (await db.select({ badge: users.badge, personal: users.isPro })
+      .from(users).where(eq(users.id, id)))[0]!
+    await syncTeamBadges()
+    expect(await profile(payer)).toEqual({ badge: "pro", personal: false })
+    expect(await profile(guest)).toEqual({ badge: null, personal: false })
+    expect(await profile(extra)).toEqual({ badge: null, personal: false })
+    expect(await syncTeamBadges()).toBe(0)
+    await adminSetPlan({ userId: payer }, { plan: "believer", funding: "comp", paidThrough: null }, null)
+    await syncTeamBadges()
+    expect(await profile(payer)).toEqual({ badge: "believer", personal: true })
+    await adminEndPlan({ userId: payer })
+    expect(await profile(payer)).toEqual({ badge: "pro", personal: false })
+    await db.delete(members).where(eq(members.userId, payer))
+    await syncTeamBadges()
+    expect(await profile(payer)).toEqual({ badge: null, personal: false })
+  })
+
+  test("a negotiated Business subscription cannot be replaced by Team checkout", async () => {
+    await adminSetPlan({ spaceId }, { plan: "business", funding: "comp", paidThrough: null }, null)
+    await expect(createCheckout({ userId: payer, spaceId, planCode: "team-monthly" })).rejects.toThrow("already_subscribed")
+    expect((await subscription()).plan).toBe("business")
+    expect(await db.select().from(billingOrders)).toHaveLength(0)
+  })
+
+  test("automatic monthly sync cannot bill for new members in a public space", async () => {
+    for (let i = 0; i < 4; i++) await add()
+    await createCheckout({ userId: payer, spaceId, planCode: "team-monthly" })
+    await receive("invoice.paid", base, { plan: "team-monthly" })
+    await db.update(spaces).set({ isPublic: true }).where(eq(spaces.id, spaceId))
+    await add()
+    expect(await syncSeats()).toBe(0)
+    expect((await subscription()).seats).toBe(5)
+  })
+
   test("one count for a quote and checkout, including a phone-only user and excluding staff and guests", async () => {
     await add({ email: "worker@INLINE.Chat", admin: true })
     await add({ guest: true })
@@ -225,6 +293,11 @@ describe("annual Team seats", () => {
     await db.update(spaces).set({ handle: "AnnualStudio", isPublic: true, canPublicJoin: true }).where(eq(spaces.id, spaceId))
     const publicUser = await testUtils.createUser("public@customer.example")
     await joinPublicSpace({ handle: "AnnualStudio" }, { currentUserId: publicUser.id, currentSessionId: 1 })
+    expect((await account()).seatReview).toBeUndefined()
+    expect((await account()).billableMembers).toBeUndefined()
+    await expect(reviewTeamSeats(payer, spaceId, "stale")).rejects.toThrow("billing_unavailable")
+    expect((await createPortal({ userId: payer, spaceId })).url).toEndWith("/manage")
+    await db.update(spaces).set({ isPublic: false, canPublicJoin: false }).where(eq(spaces.id, spaceId))
     expect((await account()).seatReview).toMatchObject({ targetSeats: 8, provisionalSeats: 2 })
     await deleteMemberHandler({ spaceId: BigInt(spaceId), userId: BigInt(guest.id), blockJoin: false }, viewer(payer))
     expect((await account()).seatReview).toMatchObject({ targetSeats: 7, provisionalSeats: 1 })

@@ -7,6 +7,7 @@ import {
   billingSubscriptions,
   billingWalletEntries,
   members,
+  spaces,
   users,
   type DbBillingOrder,
   type DbBillingSubscription,
@@ -32,6 +33,7 @@ import {
   grantsAccess,
   liveGrantsAccess,
   liveSubscription,
+  privateBillingSpace,
   refreshProFlag,
   subjectKey,
   subjectOf,
@@ -49,18 +51,17 @@ const log = new Log("billing")
 export { checkoutConfig, setCheckoutConfigForTests } from "./checkoutClient"
 
 /**
- * Whether anyone can buy new plans. Production sells once checkout is live;
- * INLINE_BILLING_OPEN=false pauses new sales. Outside production sales are always open.
+ * Production requires a live seller and an explicit opt-in. Non-production cannot sell live plans.
  * A pause leaves existing payers' portal, signed webhooks, credit plans, the sweeper,
  * seat sync and admin running.
  */
 export const salesOpen = (input: { isProd: boolean; flag: string | undefined; live: boolean }) =>
-  !input.isProd || (input.live && input.flag !== "false")
+  input.isProd ? input.live && input.flag === "true" : !input.live && input.flag !== "false"
 
 let billingOpenOverride: boolean | undefined
 export const billingOpen = () => billingOpenOverride
   ?? salesOpen({ isProd, flag: process.env["INLINE_BILLING_OPEN"], live: checkoutConfig()?.live === true })
-/** Tests only: true opens billing to everyone, false limits it to the Inline team. */
+/** Tests only. Closed sandbox billing still allows staff previews. */
 export const setBillingOpenForTests = (open: boolean | undefined) => {
   billingOpenOverride = open
 }
@@ -69,6 +70,7 @@ export const isStaffEmail = (email: string | null | undefined) => !!email && ema
 
 export const billingOpenFor = async (userId: number) => {
   if (billingOpen()) return true
+  if (isProd || checkoutConfig()?.live) return false
   const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1)
   return isStaffEmail(user?.email)
 }
@@ -207,6 +209,23 @@ async function applyCurrentNotification(config: CheckoutConfig, event: CheckoutN
       || (["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)
         && paidStatuses.has(event.paymentStatus ?? "") && (plan.mode === "payment" || !!remote))
     if (order.status === "refunded" && plan.mode === "payment") return "ignored" as const
+    // A previously issued Checkout URL can settle after a visibility change or a
+    // negotiated plan grant. Preserve the payment for manual review, never grant
+    // or overwrite a plan, even if a later webhook arrives after the space reopens.
+    if (order.status === "reconcile") return "ignored" as const
+    if (paid && order.spaceId !== null && order.subscriptionId === null && order.status !== "paid") {
+      const current = await liveSubscription(tx, subject, true)
+      if (protectedSpacePlan(current) || !await privateBillingSpace(tx, order.spaceId)) {
+        await tx.update(billingOrders).set({
+          status: "reconcile", checkoutUrl: null, updatedAt: now,
+          checkoutSessionId: event.checkoutSessionId ?? order.checkoutSessionId,
+          stripeSubscriptionId: subscriptionId ?? order.stripeSubscriptionId,
+          paymentIntentId: order.paymentIntentId ?? event.paymentIntentId,
+        }).where(eq(billingOrders.id, order.id))
+        log.warn("space payment requires manual reconciliation", { order: order.id })
+        return "applied" as const
+      }
+    }
     switch (event.type) {
       case "invoice.paid":
       case "checkout.session.completed":
@@ -420,8 +439,14 @@ const linkOrder = (tx: Transaction, order: DbBillingOrder, subscriptionId: numbe
 
 export const isSpaceAdmin = (userId: number, spaceId: number) => hasSpaceAuthority(db, userId, spaceId)
 
+const liveOffers = new Set(["pro-monthly", "pro-yearly", "team-monthly", "team-yearly"])
+
 export const availablePlans = (config: CheckoutConfig | null = checkoutConfig()) =>
-  config ? config.plans.map(findPlan).filter((plan): plan is CatalogPlan => !!plan && (!plan.testOnly || !config.live)) : []
+  config ? config.plans.map(findPlan).filter((plan): plan is CatalogPlan =>
+    !!plan && (!config.live || (liveOffers.has(plan.code) && (plan.code !== "team-yearly" || reviewsEnabled(config))))) : []
+
+const protectedSpacePlan = (live: DbBillingSubscription | null) =>
+  !!live && (live.plan === "business" || live.plan === "enterprise" || live.funding === "wallet")
 
 const newOrderId = () => `ord_${randomBytes(12).toString("base64url")}`
 const reusableOrderMs = 20 * 60 * 60 * 1000
@@ -444,15 +469,18 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
   const reserve = () => db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('billing_orders'), hashtext(${subjectKey(subject)}))`)
     if (input.spaceId !== undefined && !await hasSpaceAuthority(tx, input.userId, input.spaceId)) throw new BillingError("not_space_admin")
+    if (input.spaceId !== undefined && !await privateBillingSpace(tx, input.spaceId)) throw new BillingError("billing_unavailable")
     const quantity = plan.perSeat && input.spaceId !== undefined ? await countSeats(input.spaceId, tx) : 1
     if (!quantity) throw new BillingError("no_billable_members")
     const pending = await tx.select().from(billingOrders).where(and(
-      eq(billingOrders.status, "pending"),
+      or(eq(billingOrders.status, "pending"), eq(billingOrders.status, "reconcile")),
       eq(billingOrders.livemode, config.live),
       input.spaceId !== undefined ? eq(billingOrders.spaceId, input.spaceId) : eq(billingOrders.userId, input.userId),
-      or(gt(billingOrders.createdAt, new Date(Date.now() - openSessionMs)), isNotNull(billingOrders.stripeSubscriptionId)),
+      or(eq(billingOrders.status, "reconcile"), gt(billingOrders.createdAt, new Date(Date.now() - openSessionMs)), isNotNull(billingOrders.stripeSubscriptionId)),
     )).orderBy(desc(billingOrders.createdAt)).for("update")
     const live = await liveSubscription(tx, subject)
+    if (pending.some((order) => order.status === "reconcile")) throw new BillingError("checkout_in_progress")
+    if (subject.spaceId !== undefined && protectedSpacePlan(live)) throw new BillingError("already_subscribed")
     if (live?.funding === "stripe" && grantsAccess(live)) throw new BillingError("already_subscribed")
     const firstPaymentUnderway = live?.funding === "stripe" && live.status === "incomplete"
 
@@ -520,6 +548,19 @@ export const createCheckout = async (input: { userId: number; planCode: string; 
       .where(and(eq(billingOrders.id, orderId), eq(billingOrders.status, "pending")))
       .returning({ id: billingOrders.id })
     if (!saved) throw new BillingError("checkout_in_progress")
+    if (input.spaceId !== undefined) {
+      const [space] = await db.select({ isPublic: spaces.isPublic }).from(spaces)
+        .where(and(eq(spaces.id, input.spaceId), isNull(spaces.deleted)))
+      if (!space || space.isPublic || !await isSpaceAdmin(input.userId, input.spaceId)
+        || protectedSpacePlan(await liveSubscription(db, subject))) {
+        const closed = await checkoutService.expireSession(config, session.id).catch(() => null)
+        await db.update(billingOrders).set({
+          checkoutUrl: null, updatedAt: new Date(),
+          ...(closed?.id === session.id && closed.status === "expired" ? { status: "expired" } : {}),
+        }).where(and(eq(billingOrders.id, orderId), eq(billingOrders.status, "pending")))
+        throw new BillingError("billing_unavailable")
+      }
+    }
     return { url: session.url, orderId }
   } catch (cause) {
     if (cause instanceof BillingError) throw cause
@@ -568,6 +609,7 @@ export async function reviewTeamSeats(userId: number, spaceId: number, reviewKey
     if (!sub || !isAnnualTeam(sub) || sub.livemode !== config.live) throw new BillingError("no_subscription")
     if (sub.payerUserId !== userId) throw new BillingError("not_payer")
     if (!await hasSpaceAuthority(tx, userId, spaceId)) throw new BillingError("not_space_admin")
+    if (!await privateBillingSpace(tx, spaceId)) throw new BillingError("billing_unavailable")
     const now = new Date()
     const seats = await refreshTeamSeats(tx, sub, now)
     const quote = seatReviewFor(sub, seats, userId, now)
@@ -607,7 +649,7 @@ export async function reviewTeamSeats(userId: number, spaceId: number, reviewKey
     return await db.transaction(async (tx) => {
       const current = await liveSubscription(tx, { spaceId }, true)
       if (!current || current.id !== attempt.id || current.payerUserId !== userId
-        || !await hasSpaceAuthority(tx, userId, spaceId)) throw new BillingError("seat_review_changed")
+        || !await hasSpaceAuthority(tx, userId, spaceId) || !await privateBillingSpace(tx, spaceId)) throw new BillingError("seat_review_changed")
       const now = new Date()
       const seats = await refreshTeamSeats(tx, current, now)
       if (seatReviewFor(current, seats, userId, now)?.reviewKey !== reviewKey
@@ -678,9 +720,9 @@ export async function spaceSeatSummary(spaceId: number, userId: number, open: bo
     const sub = await liveSubscription(tx, { spaceId }, true)
     const admin = await hasSpaceAuthority(tx, userId, spaceId)
     const isPro = await liveGrantsAccess(tx, { spaceId }, sub)
-    if (!admin) {
+    if (!admin || !await privateBillingSpace(tx, spaceId)) {
       if (!sub || sub.payerUserId !== userId || !sub.stripeSubscriptionId || sub.livemode !== config?.live) return null
-      return { sub, admin, isPro }
+      return { sub, admin: false, isPro }
     }
     if (!sub || !isAnnualTeam(sub) || sub.livemode !== config?.live || !reviewsEnabled(config)) {
       return { sub, admin, isPro, billableMembers: await countSeats(spaceId, tx) }
@@ -727,7 +769,8 @@ export const subjectBilling = async (subject: Subject): Promise<SubjectBilling> 
 /** Spaces where the user can buy or manage a plan. */
 export const manageableSpaceIds = async (userId: number) => {
   const rows = await db.select({ spaceId: members.spaceId }).from(members)
-    .where(and(eq(members.userId, userId), or(eq(members.role, "owner"), eq(members.role, "admin"))))
+    .innerJoin(spaces, eq(spaces.id, members.spaceId))
+    .where(and(eq(spaces.isPublic, false), isNull(spaces.deleted), eq(members.userId, userId), or(eq(members.role, "owner"), eq(members.role, "admin"))))
   const config = checkoutConfig()
   if (!config) return rows.map((row) => row.spaceId)
   const paid = await db.select({ spaceId: billingSubscriptions.spaceId }).from(billingSubscriptions).where(and(
@@ -812,6 +855,8 @@ export const syncSeats = async () => {
     eq(billingSubscriptions.livemode, config.live),
     sql`${billingSubscriptions.spaceId} is not null`,
     eq(billingSubscriptions.interval, "month"),
+    sql`exists (select 1 from ${spaces} where ${spaces.id} = ${billingSubscriptions.spaceId}
+      and ${spaces.isPublic} = false and ${spaces.deleted} is null)`,
     eq(billingSubscriptions.cancelAtPeriodEnd, false),
     eq(billingSubscriptions.status, "active"),
   ))

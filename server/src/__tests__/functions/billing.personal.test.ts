@@ -17,7 +17,7 @@ import { setupTestLifecycle, testUtils } from "../setup"
 
 const config: CheckoutConfig = {
   baseUrl: "https://checkout.example", appId: "inline", live: true,
-  apiToken: "t".repeat(40), webhookSecret: "s".repeat(40), plans: ["pro-yearly", "believer"],
+  apiToken: "t".repeat(40), webhookSecret: "s".repeat(40), plans: ["pro-monthly", "pro-yearly", "believer", "business-monthly", "team-yearly"],
 }
 const context = (userId: number) => ({
   userId, sessionId: 1, connectionId: "personal-billing", sendRaw: () => {}, sendRpcReply: () => {},
@@ -28,13 +28,15 @@ const session = (orderId: string, plan: string) => ({
 })
 
 describe("sales gate", () => {
-  test("production sells once checkout is live, and INLINE_BILLING_OPEN=false pauses it", () => {
-    expect(salesOpen({ isProd: true, flag: undefined, live: true })).toBe(true)
+  test("live sales require explicit production opt-in and sandbox stays isolated", () => {
+    expect(salesOpen({ isProd: true, flag: undefined, live: true })).toBe(false)
+    expect(salesOpen({ isProd: true, flag: "typo", live: true })).toBe(false)
+    expect(salesOpen({ isProd: false, flag: "true", live: true })).toBe(false)
     expect(salesOpen({ isProd: true, flag: "true", live: true })).toBe(true)
     expect(salesOpen({ isProd: true, flag: "false", live: true })).toBe(false)
     expect(salesOpen({ isProd: true, flag: undefined, live: false })).toBe(false)
     expect(salesOpen({ isProd: true, flag: "true", live: false })).toBe(false)
-    expect(salesOpen({ isProd: false, flag: "false", live: false })).toBe(true)
+    expect(salesOpen({ isProd: false, flag: "false", live: false })).toBe(false)
   })
 })
 
@@ -66,7 +68,7 @@ describe("personal checkout", () => {
     const first = createCheckout({ userId, planCode: "pro-yearly" })
     try {
       await Promise.race([started.promise, first])
-      await expect(createCheckout({ userId, planCode: "believer" })).rejects.toThrow("checkout_in_progress")
+      await expect(createCheckout({ userId, planCode: "pro-monthly" })).rejects.toThrow("checkout_in_progress")
       expect(create).toHaveBeenCalledTimes(1)
       expect(await db.select().from(billingOrders)).toHaveLength(1)
     } finally {
@@ -180,7 +182,7 @@ describe("personal checkout", () => {
       expect(again).toMatchObject({ orderId: first.orderId, url: first.url })
       expect(create).toHaveBeenCalledTimes(1)
       // Another plan still waits, so a second subscription can't start beside one that may be paid.
-      await expect(createCheckout({ userId, planCode: "believer" })).rejects.toThrow("checkout_in_progress")
+      await expect(createCheckout({ userId, planCode: "pro-monthly" })).rejects.toThrow("checkout_in_progress")
     } finally {
       sub.mockRestore()
       create.mockRestore()
@@ -189,16 +191,16 @@ describe("personal checkout", () => {
 
   test("a checkout that needs no payment settles like a paid one", async () => {
     const create = spyOn(checkoutService, "createSession").mockImplementation(async (_, input) => session(input.orderId, input.plan))
-    const { orderId } = await createCheckout({ userId, planCode: "believer" })
+    const { orderId } = await createCheckout({ userId, planCode: "pro-monthly" })
     const remote = {
-      id: "sub_free", orderId, plan: "believer", status: "active", cancelAtPeriodEnd: false,
+      id: "sub_free", orderId, plan: "pro-monthly", status: "active", cancelAtPeriodEnd: false,
       currentPeriodEnd: Math.floor(Date.now() / 1000) + 365 * 86400, quantity: 1,
     }
     const sub = spyOn(checkoutService, "getSubscription").mockImplementation(async () => ({ ...remote }))
     try {
       await applyNotification(config, {
         id: "evt_free", type: "checkout.session.completed", livemode: true, appId: config.appId,
-        orderId, plan: "believer", checkoutSessionId: `cs_${orderId}`, subscriptionId: remote.id,
+        orderId, plan: "pro-monthly", checkoutSessionId: `cs_${orderId}`, subscriptionId: remote.id,
         paymentStatus: "no_payment_required", objectId: `cs_${orderId}`, created: 1,
       })
       expect((await getBillingHandler({}, context(userId))).me?.isPro).toBe(true)
@@ -257,15 +259,24 @@ describe("personal checkout", () => {
         return update.updatedUser.user?.badge?.kind
       })
       try {
-        expect((await getBillingHandler({}, viewer)).plans.map((offer) => offer.code)).toEqual([...config.plans])
-        const { url } = await createBillingCheckoutHandler({ plan }, viewer)
-        remote.orderId = create.mock.calls[0]![1].orderId
-        expect(url).toBe(session(remote.orderId, plan).url)
+        expect((await getBillingHandler({}, viewer)).plans.map((offer) => offer.code)).toEqual(["pro-monthly", "pro-yearly"])
+        if (plan === "believer") {
+          await expect(createCheckout({ userId, planCode: plan })).rejects.toThrow("unknown_plan")
+          remote.orderId = "ord_legacy"
+          await db.insert(billingOrders).values({
+            id: remote.orderId, buyerUserId: userId, userId, planCode: plan, status: "pending", livemode: true,
+            checkoutSessionId: "cs_live_legacy",
+          })
+        } else {
+          const { url } = await createBillingCheckoutHandler({ plan }, viewer)
+          remote.orderId = create.mock.calls[0]![1].orderId
+          expect(url).toBe(session(remote.orderId, plan).url)
+        }
         await receive("customer.subscription.created", "evt_active")
         await receive("checkout.session.completed", "evt_processing", "unpaid")
         expect(await profile()).toMatchObject({ isPro: false, badge: null })
         expect(await badges()).toEqual([])
-        await expect(createCheckout({ userId, planCode: plan })).rejects.toThrow("checkout_in_progress")
+        await expect(createCheckout({ userId, planCode: "pro-yearly" })).rejects.toThrow("checkout_in_progress")
         const paid = plan === "believer" ? "invoice.paid" : "checkout.session.async_payment_succeeded"
         await receive(paid, "evt_paid", "paid")
         expect(await receive(paid, "evt_paid", "paid")).toMatchObject({ outcome: "duplicate" })
@@ -277,7 +288,7 @@ describe("personal checkout", () => {
         expect(other.isPro).toBeUndefined()
         expect(other.email).toBeUndefined()
         expect(await db.select().from(billingSubscriptions)).toHaveLength(1)
-        await expect(createCheckout({ userId, planCode: plan })).rejects.toThrow("already_subscribed")
+        await expect(createCheckout({ userId, planCode: "pro-yearly" })).rejects.toThrow("already_subscribed")
         remote.status = "past_due"
         await receive("invoice.payment_failed", "evt_retry")
         expect((await getBillingHandler({}, viewer)).me).toMatchObject({

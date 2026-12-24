@@ -5,7 +5,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import { listMonthlyUsdCents, listPeriodUsdCents, plansBySubject, type BillingPlan } from "./catalog"
 import { btcUsdSpot } from "./btcPrice"
 import { creditRunsOutAt, prefetchRates, renewCreditPlan, satsForUsdCents, type RateFor } from "./credit"
-import { grantsAccess, liveGrantsAccess, liveSubscription, refreshProFlag, subjectKey, subjectOf, type Subject } from "./entitlements"
+import { grantsAccess, liveGrantsAccess, liveSubscription, privateBillingSpace, refreshProFlag, subjectKey, subjectOf, type Subject } from "./entitlements"
 import { runProPushes, type ProPush } from "./notify"
 import { walletBalances } from "./service"
 
@@ -249,6 +249,7 @@ const replaceWithManualPlan = async (
 ) => {
   const now = new Date()
   const live = await liveSubscription(tx, subject, true)
+  if (subject.spaceId !== undefined && !await privateBillingSpace(tx, subject.spaceId)) throw new BillingAdminError("invalid_input")
   if (live?.funding === "stripe" && grantsAccess(live)) throw new BillingAdminError("stripe_managed")
   if (live) {
     await tx.update(billingSubscriptions).set({ endedAt: now, status: "replaced", updatedAt: now })
